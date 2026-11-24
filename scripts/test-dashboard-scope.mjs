@@ -363,5 +363,49 @@ assert.deepEqual(plain((await call()).sharedLayout.order),["clients","month","ex
 assert.equal((await saveCards(saved)).status,403);
 assert.equal((await call()).sharedLayout.attendanceTitlePosition,"right");
 assert.deepEqual(plain((await call()).sharedLayout.topMenu),["tickets","receive"],"Saving card order from an older editor preserves the top menu");
+// Exercise the existing appearance endpoint with the same strict session boundary.
+const appearanceApi=fs.readFileSync('app/routes/api.erp-appearance.tsx','utf8');
+vm.runInContext(stripTypeScriptTypes(appearanceApi.slice(appearanceApi.indexOf("export async function action")),{mode:"strip"}).replace("export async function action","async function appearanceAction")+"\nglobalThis.appearanceAction=appearanceAction;",context);
+const saveAppearance=(body,origin="https://erp.example.invalid")=>context.appearanceAction({context:{cloudflare:{env}},request:new Request("https://erp.example.invalid/api/erp-appearance",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body)})});
+const appearanceInput={revision:"",light:{menu:{text:"#123456"}},dark:{},hiddenHelp:["fixture.help"]};
+const storedAppearance=()=>sqlite.prepare("SELECT value FROM settings WHERE key=?").get(context.appearanceKey);
+const initialAppearance=storedAppearance();
+let appearanceLookups=0;
+context.getStaffSession=async(_env,_request,touch,options)=>{
+  appearanceLookups++;
+  assert.equal(touch,false);
+  assert.equal(options?.throwOnError,true);
+  throw Error("Private session dependency failure");
+};
+try {
+  assert.equal((await saveAppearance(appearanceInput,"https://invalid.example")).status,403);
+  assert.equal(appearanceLookups,0);
+  const response=await saveAppearance(appearanceInput);
+  assert.equal(response.status,503);
+  assert.equal(response.headers.get("Cache-Control"),"private,no-store");
+  const body=await response.json();
+  assert.equal(body.retryable,true);
+  assert.equal(body.error,"Session verification temporarily unavailable");
+  assert.ok(!JSON.stringify(body).includes("Private session dependency failure"));
+  assert.equal(appearanceLookups,1);
+  assert.deepEqual(storedAppearance(),initialAppearance);
+} finally {context.getStaffSession=originalSessionLookup;}
+principal=null;
+assert.equal((await saveAppearance(appearanceInput)).status,401);
+principal=actor(100,["dashboard.view"],"staff");
+assert.equal((await saveAppearance(appearanceInput)).status,403);
+assert.deepEqual(storedAppearance(),initialAppearance);
+principal=actor(900,["settings.appearance.manage"],"admin");
+assert.equal((await saveAppearance({...appearanceInput,light:{menu:{text:"invalid"}}})).status,400);
+// Existing settings may have been seeded by earlier cases. Use the current
+// revision, never clear the row, and verify the optimistic concurrency guard.
+const appearanceRevision=initialAppearance?JSON.parse(initialAppearance.value).revision:"";
+const appearanceSaved=await saveAppearance({...appearanceInput,revision:appearanceRevision});
+assert.equal(appearanceSaved.status,200);
+const nextAppearance=(await appearanceSaved.json()).appearance;
+assert.deepEqual(nextAppearance.hiddenHelp,appearanceInput.hiddenHelp);
+assert.equal(nextAppearance.light.menu.text,"#123456");
+assert.equal((await saveAppearance({...appearanceInput,revision:appearanceRevision})).status,409);
+assert.equal(JSON.parse(storedAppearance().value).revision,nextAppearance.revision);
 sqlite.close();
 console.log('PASS dashboard loader: Branch/POP/customer/network/staff isolation, Cash/Digital/Other, Dhaka boundary, null/error and negative RBAC');
