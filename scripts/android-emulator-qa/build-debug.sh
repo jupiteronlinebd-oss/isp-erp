@@ -3,6 +3,17 @@
 set -euo pipefail
 qa=$1
 test ! -e "$qa/src/.git"
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK not set}}"
+mkdir -p "$qa/evidence"
+disk_receipt() { printf '%s\n' "$1"; df -Pk -- "$qa" "$sdk" "$HOME"; }
+disk_receipt start | tee "$qa/evidence/build-free-space.txt"
+trap 'disk_receipt end >> "$qa/evidence/build-free-space.txt" || true' EXIT
+# Fail early if the disposable runner has no useful build headroom. This is only
+# a conservative floor, not a promise about the peak required by Gradle.
+available_kib=$(df -Pk -- "$qa" | awk 'END{print $4}')
+[[ $available_kib =~ ^[0-9]+$ ]] && (( available_kib >= 4 * 1024 * 1024 )) || {
+  echo 'QA build requires at least 4 GiB free after official guest preflight' >&2; exit 1;
+}
 cd "$qa/src/apps/mobile"
 python3 - <<'PY'
 import json
@@ -19,8 +30,11 @@ p.write_text(json.dumps(d))
 PY
 test -n "$GITHUB_SHA"
 export EXPO_PUBLIC_SOURCE_SHA="$GITHUB_SHA"
-npm ci --include=dev --no-audit --no-fund
-npx expo prebuild --platform android --no-install
+# Only remove the cache this invocation created, not the host/global npm cache.
+qa_npm_cache=$(mktemp -d "$qa/npm-cache.XXXXXXXX")
+npm_config_cache="$qa_npm_cache" npm ci --include=dev --no-audit --no-fund
+npm_config_cache="$qa_npm_cache" npx expo prebuild --platform android --no-install
+rm -rf -- "$qa_npm_cache"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost'   -addext 'extendedKeyUsage=serverAuth' -keyout "$qa/key.pem" -out "$qa/cert.pem"
 python3 - "$qa/cert.pem" <<'PY'
 import re
@@ -65,14 +79,24 @@ text,count=re.subn(r'(?m)^react\s*\{\s*$', lambda m:m.group(0)+'\n    debuggable
 if count!=1: raise SystemExit('Refusing unknown Expo Gradle template')
 file.write_text(text)
 PY
-(cd android; ./gradlew --no-daemon :app:assembleDebug)
+disk_receipt before-gradle >> "$qa/evidence/build-free-space.txt"
+(cd android; ./gradlew --no-daemon -PreactNativeArchitectures=x86_64 :app:assembleDebug)
 cp android/app/build/outputs/apk/debug/app-debug.apk "$qa/qa.apk"
-unzip -l "$qa/qa.apk" | grep 'assets/index.android.bundle'
+python3 - "$qa/qa.apk" <<'PYAPK'
+import sys
+from zipfile import ZipFile
+with ZipFile(sys.argv[1]) as apk:
+    names = apk.namelist()
+    abis = {name.split('/')[1] for name in names if name.startswith('lib/') and name.endswith('.so')}
+    if abis != {'x86_64'}:
+        raise SystemExit(f'Expected x86_64-only variant for API35 QA guest; found {sorted(abis)}')
+    if 'assets/index.android.bundle' not in names:
+        raise SystemExit('QA APK lacks embedded JS bundle')
+PYAPK
 mkdir -p "$qa/evidence"
 printf 'source=%s\nprofile=isolated debug overlay only\norigin=https://localhost:8443\n' "$GITHUB_SHA" > "$qa/evidence/provenance.txt"
 sha256sum "$qa/qa.apk" >> "$qa/evidence/provenance.txt"
 sha256sum app.json src/lib/api.ts android/app/src/main/AndroidManifest.xml android/app/src/main/res/xml/qa_network.xml android/app/build.gradle >> "$qa/evidence/provenance.txt"
-sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK not set}}"
 apkanalyzer="$(find -L "$sdk/cmdline-tools" -type f -name apkanalyzer -executable | sort -V | tail -1)"
 test -n "$apkanalyzer"
 test "$("$apkanalyzer" manifest application-id "$qa/qa.apk")" = bd.jupiter.erp.qaoffline
