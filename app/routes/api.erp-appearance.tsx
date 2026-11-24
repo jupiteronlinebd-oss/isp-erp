@@ -13,8 +13,13 @@ export async function action({ request, context }: ActionFunctionArgs) {
     });
   if (request.method !== "POST" || !isSameOrigin(request))
     return reply({ error: "Invalid request." }, 403);
-  const env = context.cloudflare.env as Env,
-    actor = await getStaffSession(env, request);
+  const env = context.cloudflare.env as Env;
+  let actor: Awaited<ReturnType<typeof getStaffSession>>;
+  try {
+    actor = await getStaffSession(env, request, false, { throwOnError: true });
+  } catch {
+    return reply({ error: "Session verification temporarily unavailable", retryable: true }, 503);
+  }
   if (!actor) return reply({ error: "Please sign in again." }, 401);
   if (!hasPermission(actor, "settings.appearance.manage"))
     return reply({ error: "Appearance permission required." }, 403);
