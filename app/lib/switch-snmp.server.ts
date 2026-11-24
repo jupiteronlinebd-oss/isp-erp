@@ -33,7 +33,7 @@ export type SwitchSnmpPayload={
 };
 /** Latest port snapshot + bounded CCTV-style FIFO traffic ring; never updates device or OLT rows. */
 export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPayload){
-  if(payload.snmp_version!=="v2c")throw new Error("Only read-only SNMP v2c collector payloads are accepted");
+  if(payload.snmp_version!=="v2c"&&payload.snmp_version!=="v3")throw new Error("Only read-only SNMP v2c/v3 collector payloads are accepted");
   if(!Number.isSafeInteger(payload.device_id)||Number(payload.device_id)<1)throw new Error("Invalid switch ID");
   const deviceId=Number(payload.device_id);
   const device=await db.prepare(
