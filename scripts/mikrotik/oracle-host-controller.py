@@ -222,6 +222,12 @@ def self_test():
     print("Oracle host discovery, exact revision and global network policy self-tests passed")
 
 
+def credential_is_secure(info):
+    # systemd LoadCredential uses root-owned 0440. Reject write/execute and
+    # world access; the on-disk source remains root-only 0600.
+    return info.st_uid == 0 and not (info.st_mode & 0o137) and info.st_size <= 16384
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
@@ -241,8 +247,7 @@ def main():
         # root-only 0600 file. Permit only group-read; reject writes, execute
         # or any access for other users.
         info = source.stat()
-        if (not source.is_file() or info.st_uid != 0
-                or info.st_mode & 0o137 or info.st_size > 16384):
+        if not source.is_file() or not credential_is_secure(info):
             raise ValueError("private host policy required")
         config = policy(probe.strict_json(source.read_bytes()), probe)
         token = os.environ.get("JUPITER_ORACLE_CONFIG_TOKEN", "")
