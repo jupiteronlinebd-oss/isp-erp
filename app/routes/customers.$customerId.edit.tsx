@@ -159,9 +159,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const connectedNames = parity&&!visible("connected_by")?selectedStaffNames(current.connected_by):[...new Set(form.getAll("connected_by").map((value) => String(value).trim()).filter(Boolean))];
   const assignedNames = parity&&!visible("assigned_to")?selectedStaffNames(current.assigned_to):[...new Set(form.getAll("assigned_to").map((value) => String(value).trim()).filter(Boolean))];
   if (connectedNames.length > 10 || assignedNames.length > 10) return { error: "Select no more than 10 staff members for each assignment." };
-  input.connected_by = connectedNames.join("; ");
-  input.assigned_to = assignedNames.join("; ");
-  if (!input.billing_day) input.billing_day = String(current.billing_day ?? String(input.expire_date || "").slice(8,10));
+  const unchangedEmployees=(key:"connected_by"|"assigned_to",names:string[])=>parity&&JSON.stringify([...selectedStaffNames(current[key])].sort())===JSON.stringify([...names].sort());
+  input.connected_by = unchangedEmployees("connected_by",connectedNames)?String(current.connected_by??""):connectedNames.join("; ");
+  input.assigned_to = unchangedEmployees("assigned_to",assignedNames)?String(current.assigned_to??""):assignedNames.join("; ");
+  if (!input.billing_day && !parity) input.billing_day = String(current.billing_day ?? String(input.expire_date || "").slice(8,10));
   if (input.connected_by.length > 150 || input.assigned_to.length > 150) return { error: "The combined employee assignments are too long. Select fewer staff members." };
   if (form.get("same_as_present") === "1") input.permanent_address = input.present_address;
   const rawLatitude = String(form.get("latitude") ?? "").trim();
@@ -171,9 +172,22 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if ((rawLatitude && !rawLongitude) || (!rawLatitude && rawLongitude)) return { error: "Enter both map coordinates, or leave both unchanged." };
   if (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) return { error: "Latitude must be between -90 and 90." };
   if (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) return { error: "Longitude must be between -180 and 180." };
-  if (!input.name || !input.phone || !input.client_code || !input.username || !input.package_id || !input.client_profile || !input.client_type || !input.billing_status || !input.connection_date || !input.expire_date || !input.assigned_to) return { error: "সব * চিহ্নিত ঘর পূরণ করুন। Customer Name, Phone, Customer Code, Username/IP, Package, Profile, Client Type, Billing Status, Joining Date, Expire Date এবং Assign To আবশ্যক।" };
+  if (!parity && (!input.name || !input.phone || !input.client_code || !input.username || !input.package_id || !input.client_profile || !input.client_type || !input.billing_status || !input.connection_date || !input.expire_date || !input.assigned_to)) return { error: "সব * চিহ্নিত ঘর পূরণ করুন। Customer Name, Phone, Customer Code, Username/IP, Package, Profile, Client Type, Billing Status, Joining Date, Expire Date এবং Assign To আবশ্যক।" };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
-  if (!assignedNames.length) return { error: "Select at least one active employee for Assign To." };
+  if (!parity && !assignedNames.length) return { error: "Select at least one active employee for Assign To." };
+  if(parityLayout){
+    const conditions=Object.fromEntries(conditionSources.map(key=>[key,input[key]||""]));
+    for(const spec of parityLayout.fields){
+      if(spec.hidden||!entryRequired(spec,conditions))continue;
+      if(spec.kind!=="standard"){
+        if(!String(form.get(spec.id)||"").trim())return {error:spec.label+" is required."};
+      }else if((editable as readonly string[]).includes(spec.id)&&!input[spec.id]){
+        // Historical incomplete records may be saved without fabricating new data;
+        // a previously populated required field cannot be deliberately cleared.
+        if(current[spec.id]||["name","package_id","client_code"].includes(spec.id))return {error:spec.label+" is required."};
+      }
+    }
+  }
   const staffNames = [...new Set([...connectedNames, ...assignedNames])];
   const activeStaff = staffNames.length
     ? await db.prepare(`SELECT name FROM staff WHERE is_active=1 AND name IN (${staffNames.map(() => "?").join(",")})`).bind(...staffNames).all<{name:string}>()
@@ -185,7 +199,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (input.billing_start_month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.billing_day && (!/^\d{1,2}$/.test(input.billing_day) || Number(input.billing_day) < 1 || Number(input.billing_day) > 31)) return { error: "Billing day must be between 1 and 31." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
-  if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
+  if (!["active","inactive","left","blocked"].includes(input.status) && (!parity||input.status!==String(current.status??""))) return { error: "Invalid customer status." };
   const legacyBillingStatuses=["pending","active","waived","suspended"];
   const configuredBilling=await db.prepare("SELECT name FROM config_options WHERE category='billing-status' AND status='active'").all<{name:string}>();
   const allowedBilling=new Set([...legacyBillingStatuses,...(configuredBilling.results||[]).map(row=>row.name.toLowerCase()),"left","free","personal","inactive"]);
@@ -251,6 +265,24 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (boxId !== null) {
     const validBox = await db.prepare("SELECT b.id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.id=? AND b.category='box' AND b.status='active'").bind(boxId).first();
     if (!validBox) return { error: "Selected Box is unavailable." };
+  }
+
+  const customPatch:Record<string,string|null>={};
+  let customTable:"customers"|"customer_entry_values"|null=null;
+  if(parityLayout){
+    await attachEntryValues(db,current);
+    const previous:Record<string,string>=JSON.parse(current.custom_form_data||"{}");
+    for(const [key,value] of form.entries()){
+      if(!key.startsWith("custom_"))continue;
+      const spec=parityLayout.fields.find(f=>f.id===key&&!f.hidden&&f.kind!=="standard");
+      if(!spec||typeof value!=="string")return {error:"Custom field settings changed. Reload before saving."};
+      const trimmed=value.trim(),error=customValueError(spec,trimmed);
+      if(error)return {error:spec.label+" · "+error};
+      if(trimmed!==(previous[key]||""))customPatch[key]=trimmed||null;
+    }
+    if(Object.keys(customPatch).length){
+      customTable=await entryValueTable(db);
+    }
   }
 
   const bucket = env.CUSTOMER_DOCUMENTS;
@@ -343,24 +375,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
-  const customPatch:Record<string,string|null>={};
-  let customTable:"customers"|"customer_entry_values"|null=null;
-  if(parityLayout){
-    await attachEntryValues(db,current);
-    const previous:Record<string,string>=JSON.parse(current.custom_form_data||"{}");
-    for(const [key,value] of form.entries()){
-      if(!key.startsWith("custom_"))continue;
-      const spec=parityLayout.fields.find(f=>f.id===key&&!f.hidden&&f.kind!=="standard");
-      if(!spec||typeof value!=="string")return {error:"Custom field settings changed. Reload before saving."};
-      const trimmed=value.trim(),error=customValueError(spec,trimmed);
-      if(error)return {error:spec.label+" · "+error};
-      if(trimmed!==(previous[key]||""))customPatch[key]=trimmed||null;
-    }
-    if(Object.keys(customPatch).length){
-      customTable=await entryValueTable(db);
-      changes.custom_form_data={from:"[existing custom values]",to:"[updated custom values]"};
-    }
-  }
+  if(customTable)changes.custom_form_data={from:"[existing custom values]",to:"[updated custom values]"};
   for (const key of editable) {
     const next = key === "package_id" || key === "box_id" || key === "billing_day" ? (input[key] ? Number(input[key]) : null) : (input[key] || null);
     const old = current[key] ?? null;
@@ -558,35 +573,35 @@ export default function EditCustomerPage() {
   const selectedPackage=(packages as any[]).find(p=>String(p.id)===selectedPackageId);
   const staffNames=(staff as any[]).map(p=>String(p.name));
   const choices=(category:string,fallback:string[],current:unknown)=>[...new Set([...((configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)).length?(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)):fallback),...(current?[String(current)]:[])])];
-  const field=(id:string,type="text",multiline=false)=> <Input label={label(id)} name={id} value={c[id]} type={type} multiline={multiline} required={required(id)}/>;
+  const fieldNode=(id:string,type="text",multiline=false)=> <Input label={label(id)} name={id} value={c[id]} type={type} multiline={multiline} required={required(id)}/>;
   const select=(id:string,values:string[],placeholder=t("Select"))=><label className="client-form-field"><span className="jos-field-caption">{label(id)}{required(id)&&<em className="client-required"> *</em>}</span><select name={id} required={required(id)} defaultValue={String(c[id]??"")} style={control}><option value="">{placeholder}</option>{values.map(v=><option key={v} value={v}>{t(v)}</option>)}</select></label>;
   const inputs:Record<string,React.ReactNode>={
-    name:field("name"),
+    name:fieldNode("name"),
     name_bn:<Input label={label("name_bn")} name="name_bn" placeholder="শুধু যাচাইয়ের জন্য, সংরক্ষিত হয় না"/>,
-    father_name:field("father_name"),
-    mother_name:field("mother_name"),
+    father_name:fieldNode("father_name"),
+    mother_name:fieldNode("mother_name"),
     gender:select("gender",["male","female","other"]),
     date_of_birth:<CustomerAgeField initialValue={c.date_of_birth} label={label("date_of_birth")}/>,
-    occupation:field("occupation"),
+    occupation:fieldNode("occupation"),
     nid_number:<Input label={label("nid_number")} name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>,
-    registration_form_no:field("registration_form_no"),
-    special_note:<div className="client-note">{field("special_note","text",true)}</div>,
+    registration_form_no:fieldNode("registration_form_no"),
+    special_note:<div className="client-note">{fieldNode("special_note","text",true)}</div>,
     customer_photo:<div className="client-form-stack"><Input label={label("customer_photo")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer">{t("View current customer photo")}</a>}</div>,
     registration_form_photo:<div className="client-form-stack"><Input label={label("registration_form_photo")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&canViewSensitiveDocuments&&<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer">{t("View current registration form")}</a>}</div>,
     nid_photo:<CustomerNidDocuments label={label("nid_photo")} compact side="front" customerId={c.id} hasFront={Boolean(c.nid_photo_key)} canView={canViewSensitiveDocuments}/>,
     nid_back_photo:<CustomerNidDocuments label={label("nid_back_photo")} compact side="back" customerId={c.id} hasBack={nidBackAvailable} canView={canViewSensitiveDocuments} backUnavailable={nidBackUnavailable}/>,
-    mobile_number:field("mobile_number","tel"),
-    phone:field("phone","tel"),
-    email:<div className="client-span-two">{field("email","email")}</div>,
-    district:field("district"),
-    upazila:field("upazila"),
-    road_number:field("road_number"),
-    house_number:field("house_number"),
+    mobile_number:fieldNode("mobile_number","tel"),
+    phone:fieldNode("phone","tel"),
+    email:<div className="client-span-two">{fieldNode("email","email")}</div>,
+    district:fieldNode("district"),
+    upazila:fieldNode("upazila"),
+    road_number:fieldNode("road_number"),
+    house_number:fieldNode("house_number"),
     present_address:<div className="client-span-two"><label className="client-form-field"><span className="jos-field-caption">{label("present_address")}</span><textarea name="present_address" rows={3} style={control} value={presentAddress} onChange={e=>setPresentAddress(e.target.value)}/></label></div>,
     permanent_address:<div className="client-span-two client-form-stack"><label className="client-form-field"><span className="jos-field-caption">{label("permanent_address")}</span><textarea name="permanent_address" rows={3} style={control} readOnly={sameAddress} value={sameAddress?presentAddress:permanentAddress} onChange={e=>setPermanentAddress(e.target.value)}/></label><label><input type="checkbox" name="same_as_present" value="1" checked={sameAddress} onChange={e=>setSameAddress(e.target.checked)}/> {t("Same as Present Address (copy it when saved)")}</label></div>,
-    facebook_url:field("facebook_url"),
-    linkedin_url:field("linkedin_url"),
-    twitter_url:field("twitter_url"),
+    facebook_url:fieldNode("facebook_url"),
+    linkedin_url:fieldNode("linkedin_url"),
+    twitter_url:fieldNode("twitter_url"),
     location:<div className="full" style={{gridColumn:"1/-1"}}><strong>{label("location")}</strong><CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/><div className="client-map-coordinates"><Input label={t("Map Latitude")} name="latitude" value={c.latitude} type="number" step="any"/><Input label={t("Map Longitude")} name="longitude" value={c.longitude} type="number" step="any"/></div></div>,
     package_server:<label className="client-form-field"><span className="jos-field-caption">{label("package_server")}</span><input readOnly style={control} value={selectedPackage?.server_name||c.server_name||""}/></label>,
     protocol_type:<label className="client-form-field"><span className="jos-field-caption">{label("protocol_type")}</span><select name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={control}><option value="">{t("Select Protocol")}</option>{[...new Set(["pppoe","ipoe","static-ip","hotspot","dhcp",...(protocol?[protocol]:[])])].map(v=><option key={v} value={v}>{({pppoe:"PPPoE",ipoe:"IPoE","static-ip":"Static IP",hotspot:"Hotspot",dhcp:"DHCP"} as Record<string,string>)[v]||v}</option>)}</select></label>,
@@ -594,30 +609,30 @@ export default function EditCustomerPage() {
     sub_zone:<label className="client-form-field"><span className="jos-field-caption">{label("sub_zone")}</span><select name="sub_zone" value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} style={control}><option value="">{t("Select Sub Zone")}</option>{(subZones as any[]).filter(x=>String(x.parent_id)===zoneId).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>,
     box_id:<label className="client-form-field"><span className="jos-field-caption">{label("box_id")}</span><select name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} style={control}><option value="">{t("Select Box")}</option>{(boxes as any[]).filter(x=>String(x.sub_zone_id)===subZoneId).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}{boxId&&!(boxes as any[]).some(x=>String(x.id)===boxId)&&<option value={boxId}>{boxId}</option>}</select></label>,
     connection_type:select("connection_type",choices("connection-type",["Fiber","Wireless","Ethernet","Other"],c.connection_type)),
-    cable_requirement_m:field("cable_requirement_m","number"),
-    fiber_code:field("fiber_code"),
-    core_number:field("core_number"),
-    core_color:field("core_color"),
-    device_type:field("device_type"),
-    device_serial:<div className="client-form-stack">{field("device_serial")}<CustomerMacScanner targetName="device_serial"/></div>,
-    vendor:field("vendor"),
-    purchase_date:field("purchase_date","date"),
-    client_code:field("client_code"),
+    cable_requirement_m:fieldNode("cable_requirement_m","number"),
+    fiber_code:fieldNode("fiber_code"),
+    core_number:fieldNode("core_number"),
+    core_color:fieldNode("core_color"),
+    device_type:fieldNode("device_type"),
+    device_serial:<div className="client-form-stack">{fieldNode("device_serial")}<CustomerMacScanner targetName="device_serial"/></div>,
+    vendor:fieldNode("vendor"),
+    purchase_date:fieldNode("purchase_date","date"),
+    client_code:fieldNode("client_code"),
     package_id:<label className="client-form-field"><span className="jos-field-caption">{label("package_id")}<em className="client-required"> *</em></span><select name="package_id" value={selectedPackageId} required onChange={e=>{setSelectedPackageId(e.currentTarget.value);const next=(packages as any[]).find(p=>String(p.id)===e.currentTarget.value);if(next)setMonthlyBill(String(next.price));}} style={control}><option value="">{t("Select Package")}</option>{(packages as any[]).map(p=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}{selectedPackageId&&!selectedPackage&&<option value={selectedPackageId}>{selectedPackageId}</option>}</select></label>,
     monthly_bill_override:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-monthly-bill">{label("monthly_bill_override")} <em className="client-required">*</em></label><input id="edit-client-monthly-bill" name="monthly_bill" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={monthlyBill} required onChange={e=>setMonthlyBill(e.target.value)} style={control}/>{selectedPackage&&Number(monthlyBill)!==Number(selectedPackage.price)&&<button type="button" className="client-reset-price" onClick={()=>setMonthlyBill(String(selectedPackage.price))}>{t("Use package rate")} · ৳{selectedPackage.price}</button>}</div>,
-    mikrotik_profile:field("mikrotik_profile"),
+    mikrotik_profile:fieldNode("mikrotik_profile"),
     client_type:select("client_type",choices("client-type",["Regular","Corporate","VIP","Free"],c.client_type),t("Select Type")),
     billing_status:select("billing_status",[...new Set(["left","free","personal","inactive","active",String(c.billing_status||"")].filter(Boolean))]),
-    username:field("username"),
+    username:fieldNode("username"),
     pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-password">{label("pppoe_secret")}</label><div className="client-password"><input id="edit-client-password" name="pppoe_secret" required={required("pppoe_secret")&&!hasPppoeSecret} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t(hasPppoeSecret?"Leave blank to keep existing PPPoE password":"Enter PPPoE password")} style={control}/><button type="button" aria-controls="edit-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)}>{t(showPppoeSecret?"Hide":"Show")}</button></div></div>,
-    connection_date:field("connection_date","date"),
-    billing_start_month:field("billing_start_month","month"),
-    expire_date:field("expire_date","date"),
+    connection_date:fieldNode("connection_date","date"),
+    billing_start_month:fieldNode("billing_start_month","month"),
+    expire_date:fieldNode("expire_date","date"),
     billing_day:<label className="client-form-field"><span className="jos-field-caption">{label("billing_day")}</span><select name="billing_day" defaultValue={String(c.billing_day??"")} style={control}><option value="">{t("Use day from Expire Date")}</option>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></label>,
-    reference_by:field("reference_by"),
+    reference_by:fieldNode("reference_by"),
     connected_by:<EmployeeChoice required={required("connected_by")} name="connected_by" label={label("connected_by")} staff={[...new Set([...staffNames,...selectedStaffNames(c.connected_by)])]} initial={selectedStaffNames(c.connected_by)} selectLabel={t("Select")}/>,
     assigned_to:<EmployeeChoice required={required("assigned_to")} name="assigned_to" label={label("assigned_to")} staff={[...new Set([...staffNames,...selectedStaffNames(c.assigned_to)])]} initial={selectedStaffNames(c.assigned_to)} selectLabel={t("Select")}/>,
-    affiliate_id:field("affiliate_id"),
+    affiliate_id:fieldNode("affiliate_id"),
     is_vip:<label className="client-flag"><span><input name="is_vip" type="checkbox" value="1" defaultChecked={!!c.is_vip}/> {label("is_vip")}</span></label>,
     greeting:<label className="client-flag"><span><input type="checkbox" disabled/> {label("greeting")}</span><small>{t("Greeting SMS is unavailable")}</small></label>,
     ekyc:<div className="client-identity-check"><CustomerKycOcr heading={label("ekyc")} compact onBusyChange={setKycBusy} allowUpdatingExisting/><details className="client-consent-details"><summary>{t("Signed consent and onboarding")}</summary>{canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
