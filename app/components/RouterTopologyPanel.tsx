@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
 import "./router-topology-panel.css";
@@ -11,9 +11,9 @@ type Observation={device_id:number|null;router_id:number;local_interface:string|
 type Inferred={device_id:number;router_id:number;customer_count:number};
 type Props={routers:Router[];registered:Device[];deviceLinks:LinkRow[];assigned:LegacyRow[];observations:Observation[];inferred:Inferred[];canViewNms?:boolean};
 type Evidence="observed"|"assigned"|"inferred";
-export type TopologyRow={device:Device;evidence:Evidence;port:string|null;lastSeen:string|null;customers:number|null};
+export type TopologyRow={device:Device;evidence:Evidence;port:string|null;portConflict:boolean;lastSeen:string|null;customers:number|null};
 
-export function buildRouterTopology(props:Props,routerId:number):TopologyRow[]{
+export function buildRouterTopology(props:Props,routerId:number,now=Date.now()):TopologyRow[]{
   if(!props.routers.some(router=>router.id===routerId))return [];
   const out:TopologyRow[]=[];
   for(const device of props.registered){
@@ -23,20 +23,24 @@ export function buildRouterTopology(props:Props,routerId:number):TopologyRow[]{
     const explicit=props.deviceLinks.some(o=>o.device_id===device.id&&o.router_id===routerId)||props.assigned.some(o=>o.device_id===device.id&&o.mikrotik_router_id===routerId);
     const inferred=props.inferred.find(o=>o.device_id===device.id&&o.router_id===routerId);
     if(!observed.length&&!explicit&&!inferred)continue;
-    const sorted=observed.slice().sort((a,b)=>b.last_seen_at.localeCompare(a.last_seen_at));
-    const ports=Array.from(new Set(observed.map(o=>o.local_interface).filter(Boolean)));
-    out.push({device,evidence:observed.length?"observed":explicit?"assigned":"inferred",port:ports.length===1?ports[0]??null:null,lastSeen:sorted[0]?.last_seen_at??null,customers:inferred?.customer_count??null});
+    const sorted=observed.filter(o=>Number.isFinite(observationTime(o.last_seen_at))&&observationTime(o.last_seen_at)<=now)
+      .sort((a,b)=>observationTime(b.last_seen_at)-observationTime(a.last_seen_at));
+    const current=sorted.filter(o=>isRecent(o.last_seen_at,now));
+    const ports=Array.from(new Set(current.map(o=>o.local_interface?.trim()).filter(Boolean)));
+    out.push({device,evidence:observed.length?"observed":explicit?"assigned":"inferred",port:ports.length===1?ports[0]??null:null,portConflict:ports.length>1,lastSeen:sorted[0]?.last_seen_at??null,customers:inferred?.customer_count??null});
   }
   return out.sort((a,b)=>a.device.name.localeCompare(b.device.name));
 }
-const isRecent=(value:string|null)=>{
-  if(!value)return false;
-  const raw=value.includes("T")?value:value.replace(" ","T");
-  const parsed=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(raw)?raw:raw+"Z");
-  const age=Date.now()-parsed;
+function observationTime(value:string|null){
+  if(!value)return NaN;
+  const raw=value.trim().replace(" ","T");
+  return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw)?raw:raw+"Z");
+}
+function isRecent(value:string|null,now=Date.now()){
+  const age=now-observationTime(value);
   return Number.isFinite(age)&&age>=0&&age<=15*60*1000;
-};
-const statusText=(e:TopologyRow)=>e.evidence==="observed"?(isRecent(e.lastSeen)?"Recent neighbor":"Older observation"):e.evidence==="assigned"?"Assigned (not verified)":"Customer-inferred";
+}
+const statusText=(e:TopologyRow)=>e.evidence==="observed"?(e.portConflict?"Conflicting router ports":isRecent(e.lastSeen)?"Recent neighbor":e.lastSeen?"Older observation":"Unknown"):e.evidence==="assigned"?"Assigned (not verified)":"Customer-inferred";
 function DeviceFace({kind}:{kind:string}){
   return <svg className="rtp-device-face" aria-hidden="true" viewBox="0 0 142 35">
     <path d="M1 8 11 1H131L141 8" fill="#98adbd" stroke="#8199ab"/>
@@ -48,7 +52,7 @@ function DeviceFace({kind}:{kind:string}){
 function DeviceNode({row,t}:{row:TopologyRow;t:(value:string)=>string}){
  const color=row.evidence==="observed"&&isRecent(row.lastSeen)?"recent":row.evidence==="observed"?"stale":row.evidence;
  return <div className={"rtp-node rtp-evidence-"+color}>
-   <DeviceFace kind={row.device.device_type}/><strong title={row.device.name}>{row.device.name}</strong>
+   <DeviceFace kind={row.device.device_type}/><strong title={row.device.name}>{row.device.name}</strong>{row.device.device_type==="switch"&&<Link to={"/network/switch/"+row.device.id} className="rtp-link">{t("Switch port status")} ↗</Link>}
    <span className="rtp-node-meta">{[row.device.vendor,row.device.model].filter(Boolean).join(" / ")||row.device.device_type.toUpperCase()}</span>
    <span className="rtp-node-evidence">{t(statusText(row))}{row.port?" · "+row.port:""}</span>
  </div>;
@@ -62,7 +66,7 @@ export default function RouterTopologyPanel(props:Props){
  const [showPorts,setShowPorts]=useState(true);
  const [showDetails,setShowDetails]=useState(true);
  const router=props.routers.find(r=>String(r.id)===selected)||props.routers[0];
- const rows=useMemo(()=>router?buildRouterTopology(props,router.id):[],[props,router?.id]);
+ const rows=router?buildRouterTopology(props,router.id):[];
  const visible=rows.filter(row=>(kind==="all"||row.device.device_type===kind)&&(evidence==="all"||row.evidence===evidence)&&(!search.trim()||[row.device.name,row.device.vendor,row.device.model,row.port].some(value=>String(value??"").toLowerCase().includes(search.trim().toLowerCase()))));
  const olts=visible.filter(row=>row.device.device_type==="olt"),switches=visible.filter(row=>row.device.device_type==="switch");
  return <section className="rtp" id="router-topology" data-section-key="router-evidence-topology">
@@ -81,7 +85,7 @@ export default function RouterTopologyPanel(props:Props){
    </div>
    <aside className="rtp-filter rtp-info"><h3>{t("View & Data Settings")}</h3><dl><div><dt>OLT</dt><dd>{olts.length}</dd></div><div><dt>{t("Switches")}</dt><dd>{switches.length}</dd></div><div><dt>{t("Recent neighbors")}</dt><dd>{visible.filter(r=>r.evidence==="observed"&&isRecent(r.lastSeen)).length}</dd></div></dl><label className="rtp-checkbox"><input type="checkbox" checked={showPorts} onChange={e=>setShowPorts(e.target.checked)}/>{t("Show router port column")}</label><label className="rtp-checkbox"><input type="checkbox" checked={showDetails} onChange={e=>setShowDetails(e.target.checked)}/>{t("Show evidence details")}</label>{props.canViewNms&&<Link to="/network/nms" className="rtp-link">{t("NMS / FTTH details")} ↗</Link>}<small>{t("Existing permission and Branch / POP scope applies.")}</small></aside>
   </div>
-  <div className="rtp-table-wrap"><table><thead><tr><th>{t("Device")}</th><th>{t("Type")}</th>{showPorts&&<th>{t("Router port")}</th>}<th>{t("Relationship")}</th>{showDetails&&<><th>{t("Observed at (UTC)")}</th><th>{t("Mapped customer count")}</th></>}</tr></thead><tbody>{visible.map(row=><tr key={row.device.id}><td><strong>{row.device.name}</strong></td><td>{row.device.device_type.toUpperCase()}</td>{showPorts&&<td>{row.port||"—"}</td>}<td>{t(statusText(row))}</td>{showDetails&&<><td>{row.lastSeen||"—"}</td><td>{row.customers??"—"}</td></>}</tr>)}{!visible.length&&<tr><td colSpan={3+Number(showPorts)+2*Number(showDetails)}>{t("No matching relationship evidence.")}</td></tr>}</tbody></table></div>
+  <div className="rtp-table-wrap"><table><thead><tr><th>{t("Device")}</th><th>{t("Type")}</th>{showPorts&&<th>{t("Router port")}</th>}<th>{t("Relationship")}</th>{showDetails&&<><th>{t("Observed at (UTC)")}</th><th>{t("Mapped customer count")}</th></>}</tr></thead><tbody>{visible.map(row=><tr key={row.device.id}><td><strong>{row.device.name}</strong></td><td>{row.device.device_type.toUpperCase()}</td>{showPorts&&<td>{row.portConflict?t("Conflicting router ports"):row.port||"—"}</td>}<td>{t(statusText(row))}</td>{showDetails&&<><td>{row.lastSeen||"—"}</td><td>{row.customers??"—"}</td></>}</tr>)}{!visible.length&&<tr><td colSpan={3+Number(showPorts)+2*Number(showDetails)}>{t("No matching relationship evidence.")}</td></tr>}</tbody></table></div>
   </>}
  </section>
 }
