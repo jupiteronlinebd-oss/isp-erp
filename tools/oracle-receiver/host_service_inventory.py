@@ -36,6 +36,31 @@ def status(value, allowed):
     value = (value or "").strip()
     return value if value in allowed else "unknown"
 
+CENTRAL = "jupiterbd-oracle-host.service"
+RESULT = {"success", "resources", "protocol", "timeout", "exit-code", "signal", "core-dump",
+          "watchdog", "start-limit-hit", "oom-kill", "exec-condition"}
+SUBSTATE = {"running", "dead", "failed", "auto-restart", "auto-restart-queued", "start",
+            "start-pre", "start-post", "stop", "stop-sigterm", "exited"}
+
+def bounded_number(value):
+    value = (value or "").strip()
+    return int(value) if re.fullmatch(r"[0-9]{1,9}", value) else None
+
+def central_host_status(query=run):
+    # These fixed systemd properties are safe even when the unit is absent.
+    # Do not request ExecStart, Environment, credential paths or journal text.
+    raw = query(["systemctl", "show", "--no-pager", "-p", "LoadState", "-p", "ActiveState",
+                 "-p", "SubState", "-p", "Result", "-p", "ExecMainStatus", "-p", "NRestarts",
+                 "--", CENTRAL])
+    props = dict(line.split("=", 1) for line in (raw or "").splitlines() if "=" in line)
+    return {"name": CENTRAL, "load": status(props.get("LoadState"), LOAD),
+            "active": status(props.get("ActiveState"), ACTIVE),
+            "substate": status(props.get("SubState"), SUBSTATE),
+            "result": status(props.get("Result"), RESULT),
+            "exit_status": bounded_number(props.get("ExecMainStatus")),
+            "restart_count": bounded_number(props.get("NRestarts")),
+            "authenticated_sync_verified": False}
+
 def inventory(query=run):
     names = set()
     availability = {}
@@ -70,6 +95,7 @@ def inventory(query=run):
             containers.append({"name": name, "state": status(state, DOCKER_STATE)})
     containers.sort(key=lambda item: item["name"])
     return {"availability": availability, "systemd_candidates": services,
+            "central_host": central_host_status(query),
             "additional_units_capped": len(names - set(EXPECTED)) > LIMIT,
             "container_candidates": containers[:LIMIT], "containers_capped": len(containers) > LIMIT,
             "live_polling_verified": False, "configuration_modified": False}
@@ -117,6 +143,13 @@ def self_test():
     assert "PRIVATE" not in data and "unrelated" not in data and "other.service" not in data
     assert all(args[0] in ("systemctl", "docker") for args in seen)
     assert result["configuration_modified"] is False and result["live_polling_verified"] is False
+    central = central_host_status(lambda args: "LoadState=loaded\nActiveState=activating\nSubState=auto-restart\nResult=exit-code\nExecMainStatus=2\nNRestarts=6\nEnvironment=PRIVATE_TOKEN\n")
+    assert central == {"name": CENTRAL, "load": "loaded", "active": "activating",
+                       "substate": "auto-restart", "result": "exit-code",
+                       "exit_status": 2, "restart_count": 6, "authenticated_sync_verified": False}
+    malformed = central_host_status(lambda args: "Result=PRIVATE\nNRestarts=PRIVATE\nExecMainStatus=1234567890123\n")
+    assert malformed["result"] == "unknown" and malformed["exit_status"] is None
+    assert malformed["restart_count"] is None and "PRIVATE" not in json.dumps(malformed)
     missing = inventory(lambda args: None)
     assert not any(missing["availability"].values())
     assert all(s["active"] == "unknown" for s in missing["systemd_candidates"])
