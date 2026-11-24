@@ -55,7 +55,16 @@ jobs:
             sudo env DEBIAN_FRONTEND=noninteractive apt-get "${ubuntu_apt[@]}" install -y --no-install-recommends libpulse0
           fi
       - name: Preflight official Android SDK and API 35 image
-        run: bash scripts/android-emulator-qa/preflight.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          avd_home="$RUNNER_TEMP/jupiter-qa/avd"
+          mkdir -p "$avd_home"
+          export ANDROID_AVD_HOME="$avd_home"
+          bash scripts/android-emulator-qa/preflight.sh
+          test -s "$avd_home/jupiter-qa.ini"
+          grep -Fx "path=$avd_home/jupiter-qa.avd" "$avd_home/jupiter-qa.ini"
+          grep -Fx 'image.sysdir.1=system-images/android-35/google_apis/x86_64/' "$avd_home/jupiter-qa.avd/config.ini"
       - name: Prove API 35 guest boots before building any APK
         shell: bash
         run: |
@@ -63,6 +72,7 @@ jobs:
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           sudo ip netns exec jupiterqa runuser -u "$USER" -- env -i HOME="$HOME" \
             PATH="$sdk/platform-tools:$sdk/emulator:/usr/bin:/bin" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
+            ANDROID_AVD_HOME="$RUNNER_TEMP/jupiter-qa/avd" \
             bash "$GITHUB_WORKSPACE/scripts/android-emulator-qa/boot-preflight.sh" "$RUNNER_TEMP/jupiter-qa/evidence"
       - name: Build exact source with disposable pinned QA overlay
         shell: bash
@@ -81,6 +91,7 @@ jobs:
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           sudo ip netns exec jupiterqa runuser -u "$USER" -- env -i HOME="$HOME" \
             PATH="$sdk/platform-tools:$sdk/emulator:/usr/bin:/bin" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
+            ANDROID_AVD_HOME="$RUNNER_TEMP/jupiter-qa/avd" \
             bash "$GITHUB_WORKSPACE/scripts/android-emulator-qa/run-debug.sh" "$RUNNER_TEMP/jupiter-qa" "$GITHUB_WORKSPACE/scripts/android-emulator-qa"
       - name: Preserve synthetic evidence only (never the APK)
         if: always()
