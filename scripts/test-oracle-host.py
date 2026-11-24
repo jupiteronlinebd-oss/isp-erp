@@ -304,12 +304,18 @@ class LauncherTests(unittest.TestCase):
                 if stage == "credential_file":
                     args[2] += ".missing"
                 stdout = io.StringIO()
+                real_open = os.open
+                def open_with_lock_fixture(path, *flags, **kwargs):
+                    if Path(path).name == "host.lock":
+                        if stage == "lock_file":
+                            raise error
+                        return 123
+                    return real_open(path, *flags, **kwargs)
                 with patch.object(self.launcher.sys, "argv", args), \
                      patch.dict(os.environ, {"JUPITER_ORACLE_CONFIG_TOKEN": token}), \
                      patch.object(self.launcher, "state_directory", return_value=self.state,
                                   side_effect=error if stage == "state_directory" else None), \
-                     patch.object(self.launcher.os, "open", return_value=123,
-                                  side_effect=error if stage == "lock_file" else None), \
+                     patch.object(self.launcher.os, "open", side_effect=open_with_lock_fixture), \
                      patch.object(self.launcher.fcntl, "flock",
                                   side_effect=error if stage == "lock_acquire" else None), \
                      redirect_stdout(stdout), self.assertRaises(SystemExit) as failed:
