@@ -246,6 +246,50 @@ def measured_metrics(r, request, pause=time.sleep, clock=time.monotonic):
                     "sample_seconds": round(elapsed, 3)})
     return metrics
 
+def ping_duration_us(value):
+    # Conservative explicit-unit forms and legacy hh:mm:ss[.ffffff].
+    # No unitless guesses or unbounded arithmetic from remote values.
+    if not isinstance(value, str) or len(value) > 32:
+        raise ValueError("invalid ping duration")
+    clock = re.fullmatch(r"00:00:([0-9]{2})(?:\.([0-9]{1,6}))?", value)
+    compact = re.fullmatch(r"(?:([0-9]{1,2})s)?(?:([0-9]{1,4})ms)?(?:([0-9]{1,6})us)?", value)
+    if clock:
+        duration = int(clock[1]) * 1000000 + int((clock[2] or "").ljust(6, "0"))
+    elif compact and any(part is not None for part in compact.groups()):
+        duration = sum(int(part or 0) * scale for part, scale in zip(compact.groups(), (1000000, 1000, 1)))
+    else:
+        raise ValueError("unsupported ping duration")
+    if duration > 10000000:
+        raise ValueError("ping duration out of range")
+    return duration
+
+def measured_ping(rows):
+    # The fixed command sends exactly three unicast requests. A partial,
+    # unsupported or contradictory reply is not evidence of packet loss.
+    if len(rows) != 3:
+        raise ValueError("incomplete ping observation")
+    times = []
+    for seq, row in enumerate(rows):
+        if row.get("seq") != str(seq):
+            raise ValueError("unexpected ping sequence")
+        status = row.get("status", "")
+        host = row.get("host")
+        if status == "timeout":
+            if row.get("time") not in (None, "") or host not in (None, "", "1.1.1.1"):
+                raise ValueError("contradictory timeout")
+        elif status in ("", "echo reply") and host == "1.1.1.1":
+            times.append(ping_duration_us(row.get("time")))
+        else:
+            raise ValueError("unsupported ping reply")
+        if "sent" in row or "received" in row:
+            if row.get("sent") != str(seq + 1) or row.get("received") != str(len(times)):
+                raise ValueError("contradictory cumulative ping counts")
+    return {"target": "1.1.1.1", "sent": 3, "received": len(times),
+            "packet_loss_percent": round((3 - len(times)) * 100 / 3, 2),
+            "min_rtt_us": min(times) if times else None,
+            "avg_rtt_us": round(sum(times) / len(times), 3) if times else None,
+            "max_rtt_us": max(times) if times else None}
+
 def probe(r, ip, ca, ping, measure=False):
     user, password = os.environ.get(r["username_env"]), os.environ.get(r["password_env"])
     if not user or not password or len(user) > 256 or len(password) > 1024:
@@ -275,7 +319,8 @@ def probe(r, ip, ca, ping, measure=False):
                 if ping:
                     conn.sendall(sentence(PING))
                     rows = reader.response()
-                    result["ping_reply_records"] = sum("time" in row and "host" in row for row in rows)
+                    result["ping"] = measured_ping(rows)
+                    result["ping_reply_records"] = result["ping"]["received"]
                 return result
             for key, flag, cmd in (
                 ("health_records", "read_router_health", RESOURCE),
@@ -362,7 +407,39 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid PPPoE count")
-    print("Oracle API-SSL offline framing, read-only allowlist and measured metric checks passed")
+    for value, expected in (("0ms", 0), ("453us", 453), ("1ms45us", 1045),
+                            ("1s2ms3us", 1002003), ("00:00:00.001045", 1045)):
+        assert ping_duration_us(value) == expected
+    for value in ("", "1", "-1ms", "1ns", "NaN", "11s", "00:00:99", None):
+        try:
+            ping_duration_us(value)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid ping duration accepted")
+    replies = [
+        {"seq": "0", "host": "1.1.1.1", "time": "453us", "sent": "1", "received": "1"},
+        {"seq": "1", "host": "1.1.1.1", "status": "timeout", "sent": "2", "received": "1"},
+        {"seq": "2", "host": "1.1.1.1", "time": "1ms45us", "sent": "3", "received": "2"},
+    ]
+    assert measured_ping(replies) == {"target": "1.1.1.1", "sent": 3, "received": 2,
+                                      "packet_loss_percent": 33.33, "min_rtt_us": 453,
+                                      "avg_rtt_us": 749.0, "max_rtt_us": 1045}
+    lost = measured_ping([{"seq": str(i), "status": "timeout"} for i in range(3)])
+    assert lost["received"] == 0 and lost["packet_loss_percent"] == 100
+    assert all(lost[k] is None for k in ("min_rtt_us", "avg_rtt_us", "max_rtt_us"))
+    for invalid in (replies[:2], [replies[0]]*3,
+                    [{**replies[0], "host": "OTHER"}, *replies[1:]],
+                    [replies[0], {**replies[1], "time": "1ms"}, replies[2]],
+                    [replies[0], replies[1], {**replies[2], "received": "3"}],
+                    [replies[0], replies[1], {**replies[2], "status": "unreachable"}]):
+        try:
+            measured_ping(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid ping observation accepted")
+    print("Oracle API-SSL offline framing, read-only allowlist and measured metric/ping checks passed")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
