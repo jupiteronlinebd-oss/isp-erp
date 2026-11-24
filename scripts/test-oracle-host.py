@@ -202,6 +202,26 @@ class LauncherTests(unittest.TestCase):
         controller = load("oracle-host-controller")
         self.assertEqual(controller.policy(json.loads(credential.read_text()), load("oracle-api-ssl-probe")), policy())
 
+    def test_systemd_credential_0440_is_accepted_without_relaxing_write_or_other(self):
+        credential = Path(self.temp.name) / "host.json"
+        credential.write_text(json.dumps(policy()))
+        argv = ["launcher", "--config", str(credential), "--state", str(self.state),
+                "--bootstrap", str(self.bootstrap)]
+        for mode, expected_stage in ((0o440, "credential_environment"),
+                                     (0o460, "credential_file"),
+                                     (0o444, "credential_file")):
+            with self.subTest(mode=oct(mode)):
+                credential.chmod(mode)
+                output = io.StringIO()
+                with patch.object(self.launcher.sys, "argv", argv), \
+                     patch.dict(os.environ, {"JUPITER_ORACLE_CONFIG_TOKEN": "invalid"}), \
+                     redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+                    self.launcher.main()
+                self.assertEqual(stopped.exception.code, 2)
+                record = json.loads(output.getvalue())
+                self.assertEqual(record["startup_stage"], expected_stage)
+                self.assertEqual(record["error_category"], "invalid_value")
+
     def test_managed_state_link_supports_atomic_adoption_and_rollback(self):
         parent = Path(self.temp.name) / "var/lib"
         private = parent / "private"
