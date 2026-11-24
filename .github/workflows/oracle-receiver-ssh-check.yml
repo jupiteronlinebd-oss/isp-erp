@@ -17,6 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Checkout reviewed main for aggregate inspection
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Validate required configuration and authenticate (no deploy)
         env:
           ORACLE_DEPLOY_SSH_KEY: ${{ secrets.ORACLE_DEPLOY_SSH_KEY }}
@@ -54,33 +59,16 @@ jobs:
           for file in /etc/jupiterbd/olt-collector.json /etc/jupiterbd/olt-collector.env /etc/jupiterbd/switch-collector.json /etc/jupiterbd/mikrotik-api-ssl.json; do
             if test -f "$file"; then printf '%s present\n' "$file"; else printf '%s absent_or_not_visible\n' "$file"; fi
           done
-          echo '== Existing receiver event counts (bounded, no event values) =='
-          if command -v python3 >/dev/null 2>&1; then
-            python3 - <<'PY'
-          import sqlite3
-          from contextlib import closing
-          import json
-          try:
-              with closing(sqlite3.connect("file:/opt/jupiterbd-collector/data/receiver.db?mode=ro", uri=True, timeout=5)) as db:
-                  db.execute("PRAGMA query_only=ON")
-                  rows = db.execute("SELECT CASE WHEN length(CAST(payload AS BLOB)) <= 1048576 THEN payload END FROM events ORDER BY rowid DESC LIMIT 20")
-                  counts = {"sampled": 0, "flow_batch": 0, "nat_mapping_batch": 0, "other_or_invalid": 0}
-                  for (raw,) in rows:
-                      counts["sampled"] += 1
-                      try:
-                          event = json.loads(raw) if isinstance(raw, str) else None
-                          kind = event.get("event_type") if isinstance(event, dict) else None
-                      except (ValueError, RecursionError):
-                          kind = None
-                      key = kind if isinstance(kind, str) and kind in ("flow_batch", "nat_mapping_batch") else "other_or_invalid"
-                      counts[key] += 1
-                  print(json.dumps(counts, sort_keys=True))
-          except (sqlite3.Error, OSError, ValueError):
-              print("Receiver database aggregate inspection unavailable")
-          PY
-          else
-            echo 'Python unavailable; receiver inspection pending'
-          fi
           echo 'Service presence and bounded counts do not prove device polling, delivery ACK, or failover.'
           REMOTE
           fi
+      - name: Inspect existing receiver with shared read-only preflight
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          ORACLE_DEPLOY_HOST: ${{ vars.ORACLE_DEPLOY_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Run the existing checked-in helper via stdin; do not copy or install files.
+          # A permission failure stays visible; never escalate privileges to read logs.
+          ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 - --db /opt/jupiterbd-collector/data/receiver.db --limit 20' < tools/oracle-receiver/log_report_preflight.py
