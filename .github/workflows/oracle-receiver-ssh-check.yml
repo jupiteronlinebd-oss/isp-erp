@@ -72,3 +72,12 @@ jobs:
           # Run the existing checked-in helper via stdin; do not copy or install files.
           # A permission failure stays visible; never escalate privileges to read logs.
           ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 - --db /opt/jupiterbd-collector/data/receiver.db --limit 20' < tools/oracle-receiver/log_report_preflight.py
+      - name: Verify Oracle to ERP HTTPS and authentication guard (read only)
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        env:
+          ORACLE_DEPLOY_HOST: ${{ vars.ORACLE_DEPLOY_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Existing pinned SSH path, one unauthenticated HTTPS GET. No ingestion.
+          ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 - --erp-connectivity' < tools/oracle-receiver/host_service_inventory.py

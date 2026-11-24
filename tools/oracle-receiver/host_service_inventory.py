@@ -7,6 +7,7 @@ Name matches are candidates, not proof of a working data source.
 """
 import argparse
 import json
+import http.client
 import re
 import subprocess
 
@@ -73,6 +74,31 @@ def inventory(query=run):
             "container_candidates": containers[:LIMIT], "containers_capped": len(containers) > LIMIT,
             "live_polling_verified": False, "configuration_modified": False}
 
+def erp_connectivity(connect=http.client.HTTPSConnection):
+    """One fixed-origin TLS-verified GET; no cookies, auth token or response body."""
+    result = {"erp_origin": "https://erp.jupiterbd.net", "https_reachable": False,
+              "http_status": None, "release_sha": None, "auth_guard_verified": False,
+              "authenticated_sync_verified": False, "configuration_modified": False}
+    conn = None
+    try:
+        # HTTPSConnection verifies certificates and does not follow redirects.
+        conn = connect("erp.jupiterbd.net", port=443, timeout=8)
+        conn.request("GET", "/api/dashboard", headers={"Cache-Control": "no-cache"})
+        response = conn.getresponse()
+        result["https_reachable"] = True
+        result["http_status"] = response.status
+        sha = response.getheader("X-Jupiter-Release-Sha") or ""
+        if re.fullmatch(r"[0-9a-f]{40}", sha):
+            result["release_sha"] = sha
+        result["auth_guard_verified"] = response.status == 401 and result["release_sha"] is not None
+    except (OSError, http.client.HTTPException):
+        # Never emit an exception string, response headers/body or credentials.
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
+    return result
+
 def self_test():
     seen = []
     def fixture(args):
@@ -94,13 +120,53 @@ def self_test():
     missing = inventory(lambda args: None)
     assert not any(missing["availability"].values())
     assert all(s["active"] == "unknown" for s in missing["systemd_candidates"])
-    print("Synthetic DNSB-LOG service inventory checks passed")
+    class Reply:
+        def __init__(self, status, sha):
+            self.status, self.sha = status, sha
+        def getheader(self, name):
+            assert name == "X-Jupiter-Release-Sha"
+            return self.sha
+
+    def fixture_connection(code, sha):
+        class Connection:
+            def __init__(self, host, port, timeout):
+                assert (host, port, timeout) == ("erp.jupiterbd.net", 443, 8)
+            def request(self, method, path, headers):
+                assert (method, path) == ("GET", "/api/dashboard")
+                assert headers == {"Cache-Control": "no-cache"}
+            def getresponse(self):
+                return Reply(code, sha)
+            def close(self):
+                pass
+        return Connection
+
+    for code, sha, verified in [(401, "a"*40, True), (302, "a"*40, False),
+                                (200, "a"*40, False), (401, "PRIVATE", False),
+                                (503, None, False)]:
+        probe = erp_connectivity(fixture_connection(code, sha))
+        assert probe["https_reachable"] and probe["http_status"] == code
+        assert probe["auth_guard_verified"] is verified
+        assert not probe["authenticated_sync_verified"]
+        assert "PRIVATE" not in json.dumps(probe)
+    def unreachable(*args, **kwargs):
+        raise OSError("PRIVATE network error")
+    probe = erp_connectivity(unreachable)
+    assert not probe["https_reachable"] and not probe["auth_guard_verified"]
+    assert "PRIVATE" not in json.dumps(probe)
+    print("Synthetic DNSB-LOG service inventory and ERP connectivity checks passed")
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--self-test", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--self-test", action="store_true")
+    mode.add_argument("--erp-connectivity", action="store_true")
     args = p.parse_args()
     if args.self_test:
         self_test()
+    elif args.erp_connectivity:
+        probe = erp_connectivity()
+        print(json.dumps(probe, indent=2, sort_keys=True))
+        if not probe["auth_guard_verified"]:
+            raise SystemExit(1)
     else:
         print(json.dumps(inventory(), indent=2, sort_keys=True))
