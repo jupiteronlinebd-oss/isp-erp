@@ -189,6 +189,41 @@ class LauncherTests(unittest.TestCase):
         controller = load("oracle-host-controller")
         self.assertEqual(controller.policy(json.loads(credential.read_text()), load("oracle-api-ssl-probe")), policy())
 
+    def test_startup_failures_emit_only_bounded_stage_and_category(self):
+        credential = Path(self.temp.name) / "host.json"
+        credential.write_text(json.dumps(policy()))
+        credential.chmod(0o400)
+        argv = ["launcher", "--config", str(credential), "--state", str(self.state),
+                "--bootstrap", str(self.bootstrap)]
+        cases = [
+            ("credential_file", "not_found", "", None),
+            ("credential_environment", "invalid_value", "invalid-PRIVATE_TOKEN", None),
+            ("state_directory", "permission_denied", "d" * 64, PermissionError("PRIVATE_PATH")),
+            ("lock_file", "io_error", "d" * 64, OSError("PRIVATE_PATH")),
+            ("lock_acquire", "lock_busy", "d" * 64, BlockingIOError("PRIVATE_PATH")),
+        ]
+        for stage, category, token, error in cases:
+            with self.subTest(stage=stage):
+                args = argv.copy()
+                if stage == "credential_file":
+                    args[2] += ".missing"
+                stdout = io.StringIO()
+                with patch.object(self.launcher.sys, "argv", args), \
+                     patch.dict(os.environ, {"JUPITER_ORACLE_CONFIG_TOKEN": token}), \
+                     patch.object(self.launcher, "state_directory", return_value=self.state,
+                                  side_effect=error if stage == "state_directory" else None), \
+                     patch.object(self.launcher.os, "open", return_value=123,
+                                  side_effect=error if stage == "lock_file" else None), \
+                     patch.object(self.launcher.fcntl, "flock",
+                                  side_effect=error if stage == "lock_acquire" else None), \
+                     redirect_stdout(stdout), self.assertRaises(SystemExit) as failed:
+                    self.launcher.main()
+                self.assertEqual(failed.exception.code, 2)
+                self.assertEqual(json.loads(stdout.getvalue()), {
+                    "state": "invalid_or_duplicate_host_setup", "startup_stage": stage,
+                    "error_category": category, "collection_active": False})
+                self.assertNotIn("PRIVATE", stdout.getvalue())
+
     def fetch(self, candidate):
         def request(config, token, query):
             self.assertEqual(token, "d" * 64)
