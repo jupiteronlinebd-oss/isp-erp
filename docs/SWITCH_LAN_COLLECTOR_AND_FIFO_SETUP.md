@@ -51,3 +51,5 @@ The example host (192.0.2.10) and device ID (1) are placeholders, NOT real regis
 ERP SNMP community settings are encrypted in D1; they are *not automatically distributed* to the separate LAN collector. The collector reads its own local environment secrets.
 The repository and Cloudflare deployment cannot confirm the real SNMP access or automatically start a Windows service on a private PC.
 No Proxmox VM, RouterOS device, switch SNMP ACL, or existing LAN service is modified by these GitHub updates.
+
+Keep `scripts/snmp-collector-delivery.mjs` beside the existing switch collector when staging files. The authenticated HTTP sender retries transient failures up to three attempts with the original timestamp, and requires an exact ERP batch ACK. A failed or truncated SNMP walk must not be presented as a complete poll. Durable retention across process restarts is not provided by this in-process delivery helper.

@@ -20,6 +20,11 @@ if [[ -f /opt/jupiterbd-olt/olt-snmp-readonly-collector.mjs ]]; then
 else
   warn "OLT collector script not installed"
 fi
+if [[ -f /opt/jupiterbd-olt/snmp-collector-delivery.mjs ]]; then
+  ok "Shared collector delivery helper installed"
+else
+  warn "Shared collector delivery helper not installed"
+fi
 if [[ -f /opt/jupiterbd-olt/node_modules/net-snmp/package.json ]]; then
   ok "net-snmp dependency installed"
 else

@@ -9,7 +9,7 @@ node -e 'if(Number(process.versions.node.split(".")[0])<20)process.exit(1)' || {
 command -v npm >/dev/null || { echo "npm required" >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "systemd required" >&2; exit 1; }
 src="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[[ -f "$src/scripts/olt-snmp-readonly-collector.mjs" && -f "$src/scripts/systemd/jupiterbd-olt-collector.service" ]] || { echo "Run from a complete repository checkout" >&2; exit 1; }
+[[ -f "$src/scripts/olt-snmp-readonly-collector.mjs" && -f "$src/scripts/snmp-collector-delivery.mjs" && -f "$src/scripts/systemd/jupiterbd-olt-collector.service" ]] || { echo "Run from a complete repository checkout" >&2; exit 1; }
 # Fail before changing accounts or installing files when the lockfile is absent.
 # Require an operator-reviewed lockfile for reproducible production installs.
 if [[ ! -f /opt/jupiterbd-olt/package-lock.json ]]; then
@@ -23,6 +23,7 @@ fi
 install -d -m 0755 -o root -g root /opt/jupiterbd-olt
 install -d -m 0750 -o root -g jupiter-olt /etc/jupiterbd
 install -m 0644 -o root -g root "$src/scripts/olt-snmp-readonly-collector.mjs" /opt/jupiterbd-olt/olt-snmp-readonly-collector.mjs
+install -m 0644 -o root -g root "$src/scripts/snmp-collector-delivery.mjs" /opt/jupiterbd-olt/snmp-collector-delivery.mjs
 # Pin to a local package manifest; avoid npm install in the ERP root.
 if [[ ! -f /opt/jupiterbd-olt/package.json ]]; then
   printf '%s\n' '{"private":true,"type":"module","dependencies":{"net-snmp":"^3.0.0"}}' >/opt/jupiterbd-olt/package.json
