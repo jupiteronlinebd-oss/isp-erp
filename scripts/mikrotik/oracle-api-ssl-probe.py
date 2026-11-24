@@ -7,6 +7,7 @@ path. Requires operator-provisioned private routing, trusted certificate and
 dedicated read-only credentials.
 """
 import argparse
+import errno
 import ipaddress
 import io
 import json
@@ -120,6 +121,35 @@ class Reader:
             rows.append(row)
         raise ValueError("row limit")
 
+def private_paths(r, primary):
+    # Optional single alternative, never a public endpoint or new credential.
+    # All paths use the same private TLS trust and explicit identity binding.
+    alternatives = r.get("alternate_management_hosts", [])
+    if not isinstance(alternatives, list) or len(alternatives) > 1:
+        raise ValueError("at most one private alternate path")
+    hosts = [str(ipaddress.ip_address(primary))]
+    for host in alternatives:
+        if not isinstance(host, str) or "%" in host:
+            raise ValueError("private literal alternate IP required")
+        addr = ipaddress.ip_address(host)
+        if not any(addr in n for n in NETWORKS) or str(addr) in hosts:
+            raise ValueError("invalid or duplicate private alternate path")
+        hosts.append(str(addr))
+    return hosts
+
+class ConnectUnavailable(OSError):
+    """Only a recognized TCP connect failure, before TLS or credentials."""
+
+def connect_tcp(ip, dial=socket.create_connection):
+    try:
+        return dial((ip, 8729), timeout=8)
+    except OSError as error:
+        if isinstance(error, TimeoutError) or error.errno in (
+                errno.ETIMEDOUT, errno.EHOSTUNREACH, errno.ENETUNREACH,
+                errno.ECONNREFUSED):
+            raise ConnectUnavailable("private path unavailable") from None
+        raise
+
 def validate(config):
     if (config.get("enabled") is not True or config.get("mode") != "read-only"
             or config.get("transport") != "api-ssl" or config.get("tls_verify") is not True):
@@ -156,6 +186,7 @@ def validate(config):
         for key in ("read_router_health", "read_pppoe_active", "read_interface_traffic"):
             if type(r.get(key)) is not bool:
                 raise ValueError("explicit read flags required")
+        private_paths(r, str(ip))
         checked.append((r, str(ip), ca))
     if not checked:
         raise ValueError("no enabled router")
@@ -246,6 +277,50 @@ def measured_metrics(r, request, pause=time.sleep, clock=time.monotonic):
                     "sample_seconds": round(elapsed, 3)})
     return metrics
 
+def ping_duration_us(value):
+    # Conservative explicit-unit forms and legacy hh:mm:ss[.ffffff].
+    # No unitless guesses or unbounded arithmetic from remote values.
+    if not isinstance(value, str) or len(value) > 32:
+        raise ValueError("invalid ping duration")
+    clock = re.fullmatch(r"00:00:([0-9]{2})(?:\.([0-9]{1,6}))?", value)
+    compact = re.fullmatch(r"(?:([0-9]{1,2})s)?(?:([0-9]{1,4})ms)?(?:([0-9]{1,6})us)?", value)
+    if clock:
+        duration = int(clock[1]) * 1000000 + int((clock[2] or "").ljust(6, "0"))
+    elif compact and any(part is not None for part in compact.groups()):
+        duration = sum(int(part or 0) * scale for part, scale in zip(compact.groups(), (1000000, 1000, 1)))
+    else:
+        raise ValueError("unsupported ping duration")
+    if duration > 10000000:
+        raise ValueError("ping duration out of range")
+    return duration
+
+def measured_ping(rows):
+    # The fixed command sends exactly three unicast requests. A partial,
+    # unsupported or contradictory reply is not evidence of packet loss.
+    if len(rows) != 3:
+        raise ValueError("incomplete ping observation")
+    times = []
+    for seq, row in enumerate(rows):
+        if row.get("seq") != str(seq):
+            raise ValueError("unexpected ping sequence")
+        status = row.get("status", "")
+        host = row.get("host")
+        if status == "timeout":
+            if row.get("time") not in (None, "") or host not in (None, "", "1.1.1.1"):
+                raise ValueError("contradictory timeout")
+        elif status in ("", "echo reply") and host == "1.1.1.1":
+            times.append(ping_duration_us(row.get("time")))
+        else:
+            raise ValueError("unsupported ping reply")
+        if "sent" in row or "received" in row:
+            if row.get("sent") != str(seq + 1) or row.get("received") != str(len(times)):
+                raise ValueError("contradictory cumulative ping counts")
+    return {"target": "1.1.1.1", "sent": 3, "received": len(times),
+            "packet_loss_percent": round((3 - len(times)) * 100 / 3, 2),
+            "min_rtt_us": min(times) if times else None,
+            "avg_rtt_us": round(sum(times) / len(times), 3) if times else None,
+            "max_rtt_us": max(times) if times else None}
+
 def probe(r, ip, ca, ping, measure=False):
     user, password = os.environ.get(r["username_env"]), os.environ.get(r["password_env"])
     if not user or not password or len(user) > 256 or len(password) > 1024:
@@ -255,7 +330,7 @@ def probe(r, ip, ca, ping, measure=False):
     result = {"inventory_router_id": r["erp_inventory_router_id"],
               "telemetry_router_id": r["telemetry_router_id"],
               "api_ssl_authenticated": False, "erp_ingest_verified": False}
-    with socket.create_connection((ip, 8729), timeout=8) as tcp:
+    with connect_tcp(ip) as tcp:
         with context.wrap_socket(tcp, server_hostname=ip) as conn:
             reader = Reader(conn)
             conn.sendall(sentence(("/login", "=name=" + user, "=password=" + password)))
@@ -275,7 +350,8 @@ def probe(r, ip, ca, ping, measure=False):
                 if ping:
                     conn.sendall(sentence(PING))
                     rows = reader.response()
-                    result["ping_reply_records"] = sum("time" in row and "host" in row for row in rows)
+                    result["ping"] = measured_ping(rows)
+                    result["ping_reply_records"] = result["ping"]["received"]
                 return result
             for key, flag, cmd in (
                 ("health_records", "read_router_health", RESOURCE),
@@ -294,6 +370,23 @@ def probe(r, ip, ca, ping, measure=False):
                 else:
                     result[key] = len(rows)
     return result
+
+def probe_paths(r, primary, ca, ping, measure=False, run=probe):
+    paths = private_paths(r, primary)
+    if len(paths) > 1:
+        if not measure:
+            raise ValueError("alternate path requires identity-pinned measured mode")
+        measurement_config(r)
+    for index, host in enumerate(paths):
+        try:
+            result = run(r, host, ca, ping, measure)
+            if len(paths) > 1:
+                result["api_ssl_path_index"] = index
+            return result
+        except ConnectUnavailable:
+            if index == len(paths) - 1:
+                raise
+    raise ValueError("no verified private path")
 
 def self_test():
     for n in (0, 1, 127, 128, 16383, 16384, 65536):
@@ -362,7 +455,90 @@ def self_test():
             pass
         else:
             raise AssertionError("invalid PPPoE count")
-    print("Oracle API-SSL offline framing, read-only allowlist and measured metric checks passed")
+    for value, expected in (("0ms", 0), ("453us", 453), ("1ms45us", 1045),
+                            ("1s2ms3us", 1002003), ("00:00:00.001045", 1045)):
+        assert ping_duration_us(value) == expected
+    for value in ("", "1", "-1ms", "1ns", "NaN", "11s", "00:00:99", None):
+        try:
+            ping_duration_us(value)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid ping duration accepted")
+    replies = [
+        {"seq": "0", "host": "1.1.1.1", "time": "453us", "sent": "1", "received": "1"},
+        {"seq": "1", "host": "1.1.1.1", "status": "timeout", "sent": "2", "received": "1"},
+        {"seq": "2", "host": "1.1.1.1", "time": "1ms45us", "sent": "3", "received": "2"},
+    ]
+    assert measured_ping(replies) == {"target": "1.1.1.1", "sent": 3, "received": 2,
+                                      "packet_loss_percent": 33.33, "min_rtt_us": 453,
+                                      "avg_rtt_us": 749.0, "max_rtt_us": 1045}
+    lost = measured_ping([{"seq": str(i), "status": "timeout"} for i in range(3)])
+    assert lost["received"] == 0 and lost["packet_loss_percent"] == 100
+    assert all(lost[k] is None for k in ("min_rtt_us", "avg_rtt_us", "max_rtt_us"))
+    for invalid in (replies[:2], [replies[0]]*3,
+                    [{**replies[0], "host": "OTHER"}, *replies[1:]],
+                    [replies[0], {**replies[1], "time": "1ms"}, replies[2]],
+                    [replies[0], replies[1], {**replies[2], "received": "3"}],
+                    [replies[0], replies[1], {**replies[2], "status": "unreachable"}]):
+        try:
+            measured_ping(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid ping observation accepted")
+    # Offline alternate-path fixtures: only a TCP dial failure may move
+    # to the other explicitly authorized path; identity/TLS/auth errors
+    # and incomplete measurements are terminal.
+    alternate = {**router, "alternate_management_hosts": ["10.1.0.2"]}
+    assert private_paths(alternate, "10.1.0.1") == ["10.1.0.1", "10.1.0.2"]
+    for bad in (["8.8.8.8"], ["10.1.0.1"], ["10.1.0.2", "10.1.0.3"],
+                "10.1.0.2", ["not-an-ip"], ["fc00::1%eth0"]):
+        try:
+            private_paths({**router, "alternate_management_hosts": bad}, "10.1.0.1")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid alternate path accepted")
+    def denied_dial(*args, **kwargs):
+        raise ConnectionRefusedError(errno.ECONNREFUSED, "PRIVATE")
+    try:
+        connect_tcp("10.1.0.1", denied_dial)
+    except ConnectUnavailable:
+        pass
+    else:
+        raise AssertionError("TCP refusal not classified")
+    calls = []
+    def fake(r, host, ca, ping, measure):
+        calls.append(host)
+        if host == "10.1.0.1":
+            raise ConnectUnavailable("fixture")
+        return {"measured": {"active_pppoe_sessions": 1}}
+    assert probe_paths(alternate, "10.1.0.1", "test CA", False, True, fake) == {
+        "measured": {"active_pppoe_sessions": 1}, "api_ssl_path_index": 1}
+    assert calls == ["10.1.0.1", "10.1.0.2"]
+    for terminal in (ssl.SSLError("TLS"), ValueError("identity mismatch"),
+                     EOFError("incomplete"), TimeoutError("after login")):
+        calls.clear()
+        def fail(r, host, ca, ping, measure):
+            calls.append(host)
+            raise terminal
+        try:
+            probe_paths(alternate, "10.1.0.1", "test CA", False, True, fail)
+        except type(terminal):
+            assert calls == ["10.1.0.1"]
+        else:
+            raise AssertionError("unexpected fallback")
+    calls.clear()
+    try:
+        probe_paths(alternate, "10.1.0.1", "test CA", False, False, fake)
+    except ValueError:
+        assert not calls
+    else:
+        raise AssertionError("unverified fallback enabled")
+    assert probe_paths(router, "10.1.0.2", "test CA", False, False, fake) == {
+        "measured": {"active_pppoe_sessions": 1}}
+    print("Oracle API-SSL offline framing, measured metric/ping and private failover checks passed")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -385,8 +561,10 @@ def main():
         if not isinstance(config, dict):
             raise ValueError("invalid configuration")
         checked = validate(config)
-        if args.measure:
-            for r, _, _ in checked:
+        for r, ip, _ in checked:
+            if len(private_paths(r, ip)) > 1 and not args.measure:
+                raise ValueError("alternate path requires measured mode")
+            if args.measure:
                 measurement_config(r)
     except (OSError, ValueError, TypeError, KeyError):
         print("Invalid private API-SSL configuration", file=sys.stderr)
@@ -394,7 +572,7 @@ def main():
     failed = False
     for r, ip, ca in checked:
         try:
-            print(json.dumps(probe(r, ip, ca, args.ping, args.measure)))
+            print(json.dumps(probe_paths(r, ip, ca, args.ping, args.measure)))
         except (OSError, ValueError, EOFError):
             # Never print remote error strings, addresses or auth details.
             print(json.dumps({"inventory_router_id": r["erp_inventory_router_id"],

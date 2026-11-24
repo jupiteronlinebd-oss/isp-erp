@@ -12,6 +12,7 @@
     "erp_inventory_router_id": null,
     "telemetry_router_id": null,
     "management_host": "PRIVATE_ROUTER_IP",
+    "alternate_management_hosts": [],
     "port": 8729,
     "username_env": "JUPITER_MIKROTIK_API_USER",
     "password_env": "JUPITER_MIKROTIK_API_PASSWORD",

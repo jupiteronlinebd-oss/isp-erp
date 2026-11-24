@@ -42,6 +42,8 @@ if example.get("username_env") != "JUPITER_MIKROTIK_API_USER":
     fail("username must be referenced by environment variable, not embedded")
 if example.get("management_host") != "PRIVATE_ROUTER_IP":
     fail("example must not embed a real management IP")
+if example.get("alternate_management_hosts", []) != []:
+    fail("example must not activate an alternate management path")
 print("Oracle MikroTik API-SSL optional config preflight passed (disabled; no network calls)")
 
 # Exercise the host probe protocol and fixed read-only command list without a network.
