@@ -74,6 +74,116 @@ export async function collectSnmpPaths(device,version,openSession,collect,isVarb
   throw Error("No verified SNMP path");
 }
 
+// A single complete SNMP column must not silently overwrite an index.
+// Keep optional missing/unsupported varbinds distinct from conflicting values.
+export function walkSnmpColumn(session,oid,{repetitions,maxRows,parseIndex,isVarbindError}){
+  return new Promise((resolve,reject)=>{
+    const rows=new Map();let invalid=null;
+    session.subtree(oid,repetitions,values=>{
+      if(invalid)return true;
+      for(const v of values){
+        if(isVarbindError(v)||typeof v.oid!=="string"||!v.oid.startsWith(oid+"."))continue;
+        const index=parseIndex(v.oid.slice(oid.length+1));
+        if(index===null)continue;
+        if(rows.has(index)){invalid=Error("Ambiguous SNMP column index");return true;}
+        if(rows.size>=maxRows){invalid=Error("SNMP table limit exceeded");return true;}
+        rows.set(index,v.value);
+      }
+      return false;
+    },error=>invalid?reject(invalid):error?reject(error):resolve(rows));
+  });
+}
+export function assertUniqueSnmpItemKeys(rows){
+  const seen=new Set();
+  for(const row of rows){
+    const id=row.type+":"+row.key;
+    if(seen.has(id))throw Error("Ambiguous SNMP item key");
+    seen.add(id);
+  }
+}
+
+// Numeric SNMP fields are measurements, not truthy defaults. Missing fields,
+// unsafe JS integers and values outside the wire type must stay unknown.
+const UINT32_MAX=4294967295;
+const UINT64_MAX=(1n<<64n)-1n;
+export function parseSnmpUint32(value){
+  if(Buffer.isBuffer(value))value=value.toString("ascii").trim();
+  if(typeof value==="string"){
+    if(!/^\d{1,10}$/.test(value))return null;
+    value=Number(value);
+  }
+  return Number.isSafeInteger(value)&&value>=0&&value<=UINT32_MAX?value:null;
+}
+export function parseSnmpCounter64(value){
+  if(Buffer.isBuffer(value)){
+    // Preserve net-snmp's eight-byte network-order Counter64 representation.
+    if(value.length===8)return value.readBigUInt64BE();
+    value=value.toString("ascii").trim();
+  }
+  if(typeof value==="number"&&!Number.isSafeInteger(value))return null;
+  if(typeof value==="string"){
+    if(!/^\d{1,20}$/.test(value))return null;
+  }else if(typeof value!=="number"&&typeof value!=="bigint")return null;
+  const count=BigInt(value);
+  return count>=0n&&count<=UINT64_MAX?count:null;
+}
+export function calculateSnmpRateBps(current,prior,elapsed,maxGap){
+  if(typeof current!=="bigint"||typeof prior!=="bigint"||
+     current<0n||prior<0n||current>UINT64_MAX||prior>UINT64_MAX||
+     current<prior||!Number.isFinite(elapsed)||!Number.isFinite(maxGap)||
+     elapsed<2||elapsed>maxGap)return null;
+  const delta=current-prior;
+  if(delta>BigInt(Number.MAX_SAFE_INTEGER))return null;
+  const rate=Number(delta)*8/elapsed;
+  return rate<=1_000_000_000_000&&Number.isSafeInteger(Math.round(rate))?Math.round(rate):null;
+}
+
+// JSON.parse accepts duplicate keys (last value wins). A receipt or config
+// grant with contradictory fields is not authoritative. Validate syntax first,
+// then scan the validated tokens for duplicate decoded keys in each object.
+function strictResponseJson(raw){
+  const value=JSON.parse(raw,(_key,v)=>{
+    if(typeof v==="number"&&!Number.isFinite(v))throw Error("Non-finite response number");
+    return v;
+  });
+  if(!value||typeof value!=="object"||Array.isArray(value))throw Error("Expected response object");
+  const stack=[];
+  const tokens=/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]/g;
+  let m;
+  while((m=tokens.exec(raw))!==null){
+    const token=m[0];
+    if(token==="{")stack.push(new Set());
+    else if(token==="[")stack.push(null);
+    else if(token==="}"||token==="]")stack.pop();
+    else{
+      let end=tokens.lastIndex;
+      while(/[ \t\r\n]/.test(raw[end]||""))end++;
+      if(raw[end]!==":")continue;
+      const keys=stack[stack.length-1],key=JSON.parse(token);
+      if(!keys||keys.has(key))throw Error("Ambiguous response field");
+      keys.add(key);
+    }
+  }
+  return value;
+}
+async function boundedResponseJson(response,limit){
+  if(!response.body)throw Error("Missing response body");
+  const reader=response.body.getReader();
+  const decoder=new TextDecoder("utf-8",{fatal:true});
+  let size=0,raw="";
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>limit){await reader.cancel();throw Error("Oversized response");}
+      raw+=decoder.decode(value,{stream:true});
+    }
+    raw+=decoder.decode();
+  }finally{reader.releaseLock();}
+  return strictResponseJson(raw);
+}
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, pause=sleep, maxAttempts=3}={}) {
   const url = new URL(endpoint);
@@ -106,22 +216,8 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
     if (response.ok) {
       let ack;
       try {
-        // The actual ERP ACK is a small JSON object; don't log raw responses.
-        if (!response.body) throw new Error("Missing ACK");
-        const reader=response.body.getReader();
-        const decoder=new TextDecoder("utf-8",{fatal:true});
-        let size=0, raw="";
-        try {
-          while (true) {
-            const {done,value}=await reader.read();
-            if (done) break;
-            size+=value.byteLength;
-            if (size>8192) { await reader.cancel(); throw new Error("Oversized ACK"); }
-            raw+=decoder.decode(value,{stream:true});
-          }
-          raw+=decoder.decode();
-        } finally { reader.releaseLock(); }
-        ack=JSON.parse(raw);
+        // A small, unambiguous JSON receipt; never log raw responses.
+        ack=await boundedResponseJson(response,8192);
       } catch { throw new Error("Collector ACK missing or invalid"); }
       if (ack?.success !== true || ack.device_id !== batch.device_id ||
           ack.accepted !== count || (isOlt ? ack.timestamp : ack.source_timestamp) !== stamp)
@@ -145,10 +241,7 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
 const oracleConfigEndpoint="https://erp.jupiterbd.net/api/nms/agent-config";
 async function oracleJson(response){
  if(!response.ok){try{await response.body?.cancel()}catch{}throw Error("Oracle configuration request rejected ("+response.status+")")}
- if(!response.body)throw Error("Oracle configuration response missing");
- const reader=response.body.getReader();const decoder=new TextDecoder("utf-8",{fatal:true});let size=0,raw="";
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>16384){await reader.cancel();throw Error("Oracle configuration response too large")}raw+=decoder.decode(value,{stream:true})}raw+=decoder.decode()}finally{reader.releaseLock()}
- return JSON.parse(raw);
+ return boundedResponseJson(response,16384);
 }
 function oracleUrl(id){
  if(!Number.isSafeInteger(id)||id<1)throw Error("Invalid Oracle device ID");

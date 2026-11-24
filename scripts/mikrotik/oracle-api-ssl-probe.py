@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Explicit, one-shot Oracle RouterOS API-SSL readiness probe.
+"""Explicit, one-shot Oracle RouterOS API / API-SSL readiness probe.
 
 Uses the existing optional config shape. No scheduler, ERP writes, customer
 identity output or device configuration changes. Never use as a PPPoE control
-path. Requires operator-provisioned private routing, trusted certificate and
-dedicated read-only credentials.
+path. Plain API requires an operator-verified protected private route; TLS
+requires a trusted certificate. Public DST-NAT requires TLS and source restriction.
+Use dedicated read-only credentials.
 """
 import argparse
+from contextlib import nullcontext
+from unittest.mock import patch
 import errno
 import ipaddress
 import io
@@ -111,13 +114,16 @@ class Reader:
             if words[0] not in ("!re", "!empty") or len(rows) >= MAX_ROWS:
                 raise ValueError("invalid or oversized response")
             if words[0] == "!empty":
+                if login or len(words) != 1:
+                    raise ValueError("unexpected empty response")
                 continue
             row = {}
             for word in words[1:]:
                 if word.startswith("="):
                     key, sep, value = word[1:].partition("=")
-                    if sep:
-                        row[key] = value
+                    if not sep or not key or key in row:
+                        raise ValueError("ambiguous router response attribute")
+                    row[key] = value
             rows.append(row)
         raise ValueError("row limit")
 
@@ -137,23 +143,70 @@ def private_paths(r, primary):
         hosts.append(str(addr))
     return hosts
 
+def expected_serial(r):
+    serial = r.get("expected_routerboard_serial")
+    if not isinstance(serial, str) or not re.fullmatch(r"[A-Za-z0-9-]{3,64}", serial):
+        raise ValueError("verified RouterBOARD serial required")
+    return serial
+
+
+def connection_plan(r, primary):
+    transport = r.get("transport", "api-ssl")
+    access = r.get("access_mode", "private")
+    if transport not in ("api", "api-ssl"):
+        raise ValueError("unsupported router transport")
+    port = r.get("port", 8728 if transport == "api" else 8729)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid RouterOS API port")
+    if not isinstance(primary, str) or "%" in primary:
+        raise ValueError("literal IP required")
+    addr = ipaddress.ip_address(primary)
+    if access == "private":
+        if not any(addr in network for network in NETWORKS):
+            raise ValueError("private routed address required")
+        paths = private_paths(r, str(addr))
+        if transport == "api" and r.get("private_route_confirmed") is not True:
+            raise ValueError("operator-confirmed protected private route required")
+    elif access == "dst_nat":
+        if (transport != "api-ssl" or addr.version != 4 or not addr.is_global
+                or addr.is_multicast or addr.is_reserved or addr.is_loopback
+                or addr.is_link_local or r.get("source_restriction_confirmed") is not True
+                or r.get("alternate_management_hosts", []) != []):
+            raise ValueError("public DST-NAT requires TLS and explicit source restriction")
+        paths = [str(addr)]
+    else:
+        raise ValueError("unsupported access mode")
+    if transport == "api" or access == "dst_nat":
+        expected_serial(r)
+    server_name = r.get("tls_server_name")
+    if server_name is not None:
+        if (transport != "api-ssl" or not isinstance(server_name, str)
+                or len(server_name) > 253 or "." not in server_name
+                or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", x)
+                       for x in server_name.split("."))):
+            raise ValueError("invalid explicit certificate DNS name")
+    return transport, port, paths
+
+
 class ConnectUnavailable(OSError):
     """Only a recognized TCP connect failure, before TLS or credentials."""
 
-def connect_tcp(ip, dial=socket.create_connection):
+def connect_tcp(ip, dial=socket.create_connection, *, port=8729):
     try:
-        return dial((ip, 8729), timeout=8)
+        return dial((ip, port), timeout=8)
     except OSError as error:
         if isinstance(error, TimeoutError) or error.errno in (
                 errno.ETIMEDOUT, errno.EHOSTUNREACH, errno.ENETUNREACH,
                 errno.ECONNREFUSED):
-            raise ConnectUnavailable("private path unavailable") from None
+            raise ConnectUnavailable("configured TCP path unavailable") from None
         raise
 
 def validate(config):
+    transport = config.get("transport")
     if (config.get("enabled") is not True or config.get("mode") != "read-only"
-            or config.get("transport") != "api-ssl" or config.get("tls_verify") is not True):
-        raise ValueError("explicit private read-only configuration required")
+            or transport not in ("api", "api-ssl")
+            or config.get("tls_verify") is not (transport == "api-ssl")):
+        raise ValueError("explicit read-only transport configuration required")
     routers = config.get("routers")
     if not isinstance(routers, list) or not 1 <= len(routers) <= 20:
         raise ValueError("router count")
@@ -172,21 +225,24 @@ def validate(config):
             raise ValueError("unique explicit mappings required")
         ids.add(inv)
         telemetry.add(tid)
-        ip = ipaddress.ip_address(r["management_host"])
-        if not any(ip in n for n in NETWORKS):
-            raise ValueError("private routed address required")
-        if r.get("port", config.get("default_port")) != 8729:
-            raise ValueError("API-SSL port required")
+        if "transport" in r and r["transport"] != transport:
+            raise ValueError("router transport cannot override config transport")
+        r = {**r, "transport": transport,
+             "port": r.get("port", config.get("default_port", 8728 if transport == "api" else 8729))}
+        _, _, paths = connection_plan(r, r["management_host"])
+        ip = paths[0]
         for key in ("username_env", "password_env"):
             if not isinstance(r.get(key), str) or not re.fullmatch(r"JUPITER_[A-Z0-9_]{1,80}", r[key]):
                 raise ValueError("protected env reference required")
         ca = r.get("ca_certificate_path")
-        if not isinstance(ca, str) or not Path(ca).is_absolute():
-            raise ValueError("trusted CA file required")
+        if transport == "api-ssl":
+            if not isinstance(ca, str) or not Path(ca).is_absolute():
+                raise ValueError("trusted CA file required")
+        elif ca is not None:
+            raise ValueError("plain API must not contain TLS configuration")
         for key in ("read_router_health", "read_pppoe_active", "read_interface_traffic"):
             if type(r.get(key)) is not bool:
                 raise ValueError("explicit read flags required")
-        private_paths(r, str(ip))
         checked.append((r, str(ip), ca))
     if not checked:
         raise ValueError("no enabled router")
@@ -201,10 +257,8 @@ def unsigned(value, maximum=UINT64_MAX):
     return n
 
 def measurement_config(r):
-    serial = r.get("expected_routerboard_serial")
+    serial = expected_serial(r)
     interface = r.get("bandwidth_interface")
-    if not isinstance(serial, str) or not re.fullmatch(r"[A-Za-z0-9-]{3,64}", serial):
-        raise ValueError("verified RouterBOARD serial required")
     if (not isinstance(interface, str) or not 1 <= len(interface) <= 128 or
             interface != interface.strip() or any(ord(c) < 32 or ord(c) == 127 for c in interface)):
         raise ValueError("verified interface name required")
@@ -321,23 +375,46 @@ def measured_ping(rows):
             "avg_rtt_us": round(sum(times) / len(times), 3) if times else None,
             "max_rtt_us": max(times) if times else None}
 
-def probe(r, ip, ca, ping, measure=False):
+def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
+          tls_context=ssl.create_default_context):
+    # Revalidate the selected path before reading or transmitting credentials.
+    transport, port, _ = connection_plan({**r, "alternate_management_hosts": []}, ip)
+    if measure:
+        measurement_config(r)
     user, password = os.environ.get(r["username_env"]), os.environ.get(r["password_env"])
     if not user or not password or len(user) > 256 or len(password) > 1024:
         raise ValueError("credentials unavailable")
-    context = ssl.create_default_context(cafile=ca)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context = None
+    if transport == "api-ssl":
+        if not isinstance(ca, str) or not Path(ca).is_absolute():
+            raise ValueError("trusted CA file required")
+        context = tls_context(cafile=ca)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+            raise ValueError("TLS certificate verification required")
+    elif ca is not None:
+        raise ValueError("plain API must not contain TLS configuration")
     result = {"inventory_router_id": r["erp_inventory_router_id"],
               "telemetry_router_id": r["telemetry_router_id"],
+              "transport": transport, "api_authenticated": False,
               "api_ssl_authenticated": False, "erp_ingest_verified": False}
-    with connect_tcp(ip) as tcp:
-        with context.wrap_socket(tcp, server_hostname=ip) as conn:
+    with connect_tcp(ip, dial, port=port) as tcp:
+        channel = (context.wrap_socket(tcp, server_hostname=r.get("tls_server_name") or ip)
+                   if context is not None else nullcontext(tcp))
+        with channel as conn:
             reader = Reader(conn)
             conn.sendall(sentence(("/login", "=name=" + user, "=password=" + password)))
             # v7 login returns !done on success; a challenge/extra data is not accepted.
             if reader.response(login=True):
                 raise ValueError("unexpected login response")
-            result["api_ssl_authenticated"] = True
+            result["api_authenticated"] = True
+            result["api_ssl_authenticated"] = transport == "api-ssl"
+            # New transport modes never interpret measurements for an unpinned router.
+            if not measure and (transport == "api" or r.get("access_mode") == "dst_nat"):
+                conn.sendall(sentence(IDENTITY))
+                identity = reader.response()
+                if len(identity) != 1 or identity[0].get("serial-number") != expected_serial(r):
+                    raise ValueError("RouterBOARD identity mismatch")
             if measure:
                 allowed = (IDENTITY, RESOURCE, PPPOE_ONLY, interface_query(r["bandwidth_interface"]))
                 def read_metric(cmd):
@@ -372,7 +449,7 @@ def probe(r, ip, ca, ping, measure=False):
     return result
 
 def probe_paths(r, primary, ca, ping, measure=False, run=probe):
-    paths = private_paths(r, primary)
+    transport, _, paths = connection_plan(r, primary)
     if len(paths) > 1:
         if not measure:
             raise ValueError("alternate path requires identity-pinned measured mode")
@@ -381,19 +458,42 @@ def probe_paths(r, primary, ca, ping, measure=False, run=probe):
         try:
             result = run(r, host, ca, ping, measure)
             if len(paths) > 1:
-                result["api_ssl_path_index"] = index
+                result["api_ssl_path_index" if transport == "api-ssl" else "api_path_index"] = index
             return result
         except ConnectUnavailable:
             if index == len(paths) - 1:
                 raise
-    raise ValueError("no verified private path")
+    raise ValueError("no verified configured path")
 
 def self_test():
     for n in (0, 1, 127, 128, 16383, 16384, 65536):
         word = b"x" * n
         assert Reader(io.BytesIO(encode_length(n) + word)).word() == ("x" * n if n else None)
     assert Reader(io.BytesIO(sentence(("!re", "=name=PRIVATE")) + sentence(("!done",)))).response() == [{"name": "PRIVATE"}]
-    for bad in (sentence(("!trap", "=message=PRIVATE")), b"\xff", b"\x05x"):
+    # Duplicate attributes must never let a second serial, counter, service
+    # or ping field override the first. '=' inside a value remains legitimate.
+    done = sentence(("!done",))
+    assert Reader(io.BytesIO(sentence(("!re", "=name=test=port")) + done)).response() == [{"name": "test=port"}]
+    for key, first, second in (
+            ("serial-number", "OTHER", "TEST-SERIAL"), ("rx-byte", "999", "1600"),
+            ("service", "pptp", "pppoe"), ("seq", "9", "0"),
+            ("cpu-load", "99", "20")):
+        try:
+            Reader(io.BytesIO(sentence(("!re", f"={key}={first}", f"={key}={second}")) + done)).response()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("ambiguous metric field accepted")
+    for bad_login in (sentence(("!empty",)) + done, sentence(("!done", "=ret=challenge"))):
+        try:
+            Reader(io.BytesIO(bad_login)).response(login=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unexpected login response accepted")
+    for bad in (sentence(("!trap", "=message=PRIVATE")), b"\xff", b"\x05x",
+                sentence(("!re", "=bad")) + done, sentence(("!re", "==value")) + done,
+                sentence(("!empty", "=message=unexpected")) + done):
         try:
             Reader(io.BytesIO(bad)).response()
         except (ValueError, EOFError):
@@ -538,7 +638,96 @@ def self_test():
         raise AssertionError("unverified fallback enabled")
     assert probe_paths(router, "10.1.0.2", "test CA", False, False, fake) == {
         "measured": {"active_pppoe_sessions": 1}}
-    print("Oracle API-SSL offline framing, measured metric/ping and private failover checks passed")
+    # Offline transport fixtures: no real address is dialed. The caller supplies
+    # an explicit private route confirmation; a global public path cannot use API.
+    local = {**router, "enabled": True, "erp_inventory_router_id": 1,
+             "telemetry_router_id": 2, "management_host": "10.1.0.1",
+             "allow_pppoe_changes": False, "username_env": "JUPITER_TEST_USER",
+             "password_env": "JUPITER_TEST_PASSWORD", "read_pppoe_active": False,
+             "read_interface_traffic": False}
+    plain = {**local, "port": 8728, "private_route_confirmed": True}
+    tls = {**local, "port": 2208, "ca_certificate_path": "/fixture/ca.pem"}
+    public = {**tls, "management_host": "8.8.8.8", "access_mode": "dst_nat",
+              "source_restriction_confirmed": True, "tls_server_name": "router.example.com"}
+    def config(transport, item):
+        return {"enabled": True, "mode": "read-only", "transport": transport,
+                "tls_verify": transport == "api-ssl", "routers": [item]}
+    for transport, item in (("api", plain), ("api-ssl", tls), ("api-ssl", public)):
+        item_checked, host, ca = validate(config(transport, item))[0]
+        assert connection_plan(item_checked, host)[1] == item["port"]
+        assert item_checked["transport"] == transport
+    for transport, item in (
+            ("api", {**plain, "management_host": "8.8.8.8"}),
+            ("api", {**plain, "private_route_confirmed": False}),
+            ("api", {**plain, "access_mode": "dst_nat", "management_host": "8.8.8.8",
+                     "source_restriction_confirmed": True}),
+            ("api", {**plain, "expected_routerboard_serial": None}),
+            ("api-ssl", {**public, "source_restriction_confirmed": False}),
+            ("api-ssl", {**public, "alternate_management_hosts": ["10.1.0.2"]}),
+            ("api-ssl", {**public, "tls_server_name": "bad/name"}),
+            ("api-ssl", {**public, "expected_routerboard_serial": None}),
+            ("api-ssl", {**tls, "port": True}),
+            ("api-ssl", {**tls, "port": 65536})):
+        try:
+            validate(config(transport, item))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsafe transport configuration accepted")
+    for transport, item in (("api", plain), ("api-ssl", public)):
+        checked_item, host, ca = validate(config(transport, item))[0]
+        incoming = (sentence(("!done",)) +
+                    sentence(("!re", "=serial-number=TEST-SERIAL")) + done +
+                    sentence(("!re", "=uptime=1d")) + done)
+        events = []
+        class FakeSocket:
+            def __init__(self):
+                self.incoming = io.BytesIO(incoming)
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def settimeout(self, seconds):
+                pass
+            def recv(self, n):
+                return self.incoming.read(n)
+            def sendall(self, data):
+                events.append(("send", data))
+        def fake_dial(address, timeout):
+            assert address == (host, item["port"]) and timeout == 8
+            events.append(("dial", address))
+            return FakeSocket()
+        class FakeContext:
+            check_hostname = True
+            verify_mode = ssl.CERT_REQUIRED
+            def wrap_socket(self, tcp, server_hostname):
+                assert server_hostname == "router.example.com"
+                events.append(("tls", server_hostname))
+                return tcp
+        def fake_tls(cafile):
+            assert transport == "api-ssl" and cafile == "/fixture/ca.pem"
+            return FakeContext()
+        with patch.dict(os.environ, {"JUPITER_TEST_USER": "fixture-user",
+                                     "JUPITER_TEST_PASSWORD": "fixture-password"}):
+            observed = probe(checked_item, host, ca, False, dial=fake_dial, tls_context=fake_tls)
+        assert observed["api_authenticated"] and observed["api_ssl_authenticated"] == (transport == "api-ssl")
+        assert observed["health_records"] == 1 and observed["erp_ingest_verified"] is False
+        assert len([event for event in events if event[0] == "tls"]) == (transport == "api-ssl")
+        sent = [data for event, data in events if event == "send"]
+        assert sent == [sentence(("/login", "=name=fixture-user", "=password=fixture-password")),
+                        sentence(IDENTITY), sentence(RESOURCE)]
+        assert "fixture-password" not in json.dumps(observed)
+        incoming = sentence(("!done",)) + sentence(("!re", "=serial-number=OTHER")) + done
+        events.clear()
+        with patch.dict(os.environ, {"JUPITER_TEST_USER": "fixture-user",
+                                     "JUPITER_TEST_PASSWORD": "fixture-password"}):
+            try:
+                probe(checked_item, host, ca, False, dial=fake_dial, tls_context=fake_tls)
+            except ValueError:
+                assert len([e for e in events if e[0] == "send"]) == 2
+            else:
+                raise AssertionError("wrong RouterBOARD accepted")
+    print("Oracle API/API-SSL offline framing, measured metric/ping and private failover checks passed")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -562,12 +751,12 @@ def main():
             raise ValueError("invalid configuration")
         checked = validate(config)
         for r, ip, _ in checked:
-            if len(private_paths(r, ip)) > 1 and not args.measure:
+            if len(connection_plan(r, ip)[2]) > 1 and not args.measure:
                 raise ValueError("alternate path requires measured mode")
             if args.measure:
                 measurement_config(r)
     except (OSError, ValueError, TypeError, KeyError):
-        print("Invalid private API-SSL configuration", file=sys.stderr)
+        print("Invalid read-only API/API-SSL configuration", file=sys.stderr)
         sys.exit(2)
     failed = False
     for r, ip, ca in checked:

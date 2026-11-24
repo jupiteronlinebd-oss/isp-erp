@@ -27,13 +27,36 @@ assert 'data.readings.length > 150' in receiver
 assert 'source_timestamp: timestamp' in collector
 assert 'safeSecretEqual(auth[1], expected)' in receiver
 assert 'ON CONFLICT(device_id) DO UPDATE' in receiver
+assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString())")
+assert "await walkSnmpColumn(session,oid" in collector
+switch_collector = Path("scripts/switch-snmp-readonly-collector.mjs").read_text()
+assert "return walkSnmpColumn(session,oid" in switch_collector
+assert "previousSample?.name===name" in switch_collector
+assert "performance.now()" in switch_collector
+assert "previous.delete(key)" in switch_collector
+assert "calculateSnmpRateBps(rx,prev?.rx,elapsed,maxGap)" in switch_collector
 print("OLT collector/receiver compatibility checks passed")
 
 # Exercise the shared transport with synthetic HTTP responses only, no network.
 import subprocess
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig} from './scripts/snmp-collector-delivery.mjs';
+import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps} from './scripts/snmp-collector-delivery.mjs';
+// Unknown SNMP fields and imprecise counters must not become zero traffic.
+for(const bad of [undefined,null,'',' ','-1','1.5','1e3',false,4294967296,NaN])
+ assert.equal(parseSnmpUint32(bad),null);
+assert.equal(parseSnmpUint32(0),0);
+assert.equal(parseSnmpUint32('4294967295'),4294967295);
+assert.equal(parseSnmpUint32(Buffer.from('1000')),1000);
+for(const bad of [undefined,null,'',' ',false,-1,-1n,1.5,NaN,Infinity,Number.MAX_SAFE_INTEGER+1,'18446744073709551616',1n<<64n])
+ assert.equal(parseSnmpCounter64(bad),null);
+assert.equal(parseSnmpCounter64('18446744073709551615'),(1n<<64n)-1n);
+assert.equal(parseSnmpCounter64(Buffer.from('0000000000000064','hex')),100n);
+assert.equal(parseSnmpCounter64(0),0n);
+assert.equal(calculateSnmpRateBps(200n,100n,10,120),80);
+assert.equal(calculateSnmpRateBps(100n,100n,10,120),0);
+for(const [current,prior,elapsed] of [[100n,200n,10],[100n,null,10],[null,100n,10],[200n,100n,0],[200n,100n,121],[200n,100n,NaN],[(1n<<64n)-1n,0n,10],[1000000000000n,0n,2]])
+ assert.equal(calculateSnmpRateBps(current,prior,elapsed,120),null);
 const token='x'.repeat(32), stamp='2026-11-24T00:00:00.000Z';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:stamp,readings:[{key:'fixture'}]};
 const url='https://erp.jupiterbd.net/api/olt/collector';
@@ -51,6 +74,21 @@ assert.deepEqual(delays,[1000]);
 for(const bad of [{...ack,accepted:0},{...ack,device_id:8},{...ack,timestamp:'wrong'},{success:false}]){
   let n=0;await assert.rejects(deliverSnmpBatch(url,token,batch,{fetcher:async()=>{n++;return response(bad)},pause:async()=>{}}));assert.equal(n,1);
 }
+// Contradictory keys, escaped equivalent keys and non-finite values must
+// fail closed even when the last value would otherwise match a valid ACK.
+for(const raw of [
+ JSON.stringify(ack).replace('"success":true','"success":false,"success":true'),
+ JSON.stringify(ack).replace('"device_id":7','"device_id":8,"device_\\u0069d":7'),
+ JSON.stringify(ack).replace(/}$/,' ,"extra":{"a":1,"a":2}}'),
+ JSON.stringify(ack).replace(/}$/,' ,"extra":1e999}'),
+ 'null','[]','{'
+]){
+ let n=0;await assert.rejects(deliverSnmpBatch(url,token,batch,{fetcher:async()=>{n++;return new Response(raw)},pause:async()=>{}}));assert.equal(n,1);
+}
+// Repeated field names in separate nested objects and escaped quotes in string
+// values are legitimate and must not be mistaken for duplicate keys.
+const validExtra={...ack,extra:[{a:1},{a:2}],text:'{"a":1,"a":2}'};
+await deliverSnmpBatch(url,token,batch,{fetcher:async()=>response(validExtra)});
 for(const status of [401,403,422]) {
   let n=0;await assert.rejects(deliverSnmpBatch(url,token,batch,{fetcher:async()=>{n++;return response({},status)},pause:async()=>{}}));assert.equal(n,1);
 }
@@ -94,6 +132,31 @@ opened=[];closed=[];
 const ok=await collectSnmpPaths(d,'v3',p=>session(p,'ok'),async()=>[2],()=>false);
 assert.equal(ok.mode,'dst_nat');assert.deepEqual(opened,['dst_nat']);assert.deepEqual(closed,opened);
 
+// Duplicate indexes across successive GET-BULK callbacks must not produce a
+// last-wins status/counter. A failure is not a reason to poll the alternate.
+const columnOid='1.3.6.1.2.1.2.2.1.8';
+function fakeWalk(chunks,error=null){
+ return {subtree(oid,repetitions,feed,done){
+   assert.equal(oid,columnOid);
+   for(const chunk of chunks)if(feed(chunk))break;
+   done(error);
+ }};
+}
+const vb=(index,value)=>({oid:columnOid+'.'+index,value});
+const options={repetitions:12,maxRows:2,parseIndex:s=>/^[1-9]\d*$/.test(s)?Number(s):null,isVarbindError:v=>v.unsupported===true};
+assert.deepEqual([...await walkSnmpColumn(fakeWalk([[vb('1',1)],[vb('2',2)]]),columnOid,options)],[[1,1],[2,2]]);
+assert.deepEqual([...await walkSnmpColumn(fakeWalk([[{...vb('1',0),unsupported:true},vb('1',2),vb('1.2',9)]]),columnOid,options)],[[1,2]]);
+for(const chunks of [[[vb('1',1),vb('1',2)]],[[vb('1',1)],[vb('1',2)]]])
+ await assert.rejects(walkSnmpColumn(fakeWalk(chunks),columnOid,options),/Ambiguous SNMP column index/);
+await assert.rejects(walkSnmpColumn(fakeWalk([[vb('1',1),vb('2',1),vb('3',1)]]),columnOid,options),/SNMP table limit/);
+await assert.rejects(walkSnmpColumn(fakeWalk([[vb('1',1)]],Error('timeout')),columnOid,options),/timeout/);
+opened=[];closed=[];
+await assert.rejects(collectSnmpPaths(d,'v3',p=>session(p,'ok'),async()=>walkSnmpColumn(fakeWalk([[vb('1',1),vb('1',2)]]),columnOid,options),()=>false),/Ambiguous SNMP column index/);
+assert.deepEqual(opened,['dst_nat']);assert.deepEqual(closed,opened);
+const onus=Array.from({length:101},(_,i)=>({type:'onu',key:'ONU-'+i}));
+assertUniqueSnmpItemKeys([...onus,{type:'pon',key:'ONU-0'}]);
+assert.throws(()=>assertUniqueSnmpItemKeys([...onus,{type:'onu',key:'ONU-0'}]),/Ambiguous SNMP item key/);
+
 const syncKey="a".repeat(64),revision="b".repeat(64);
 const local={device_id:7,oracle_sync:"test",expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999",host:"10.1.0.2",port:161};
 const candidate={success:true,device_id:7,kind:"switch",host:"10.44.0.2",port:161,version:"v2c",path_mode:"private",revision,approved:true,expected_sys_name:local.expected_sys_name,expected_sys_object_id:local.expected_sys_object_id,credential:{community:"fixture-read-only"}};
@@ -105,6 +168,13 @@ for(const bad of [{...candidate,device_id:8},{...candidate,expected_sys_name:"di
  await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response(bad)}));
 }
 await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response({},403)}));
+for(const raw of [
+ JSON.stringify(candidate).replace('"approved":true','"approved":false,"approved":true'),
+ JSON.stringify(candidate).replace('"community":"fixture-read-only"','"community":"other","community":"fixture-read-only"'),
+ JSON.stringify(candidate).replace(/}$/,' ,"extra":1e999}')
+]){
+ await assert.rejects(pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>new Response(raw)}));
+}
 const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>response(candidate)});
 assert.equal(active.allowCollect,true);
 const ackFetch=async(u,o)=>{const body=JSON.parse(o.body);assert.deepEqual(Object.keys(body).sort(),["result","revision"]);return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"})};
