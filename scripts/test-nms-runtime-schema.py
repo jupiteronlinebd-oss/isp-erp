@@ -180,12 +180,13 @@ const source=fs.readFileSync("app/lib/nms-snmp-secret.server.ts","utf8");
 const mod={exports:{}};
 const auth={digestHex:async v=>crypto.createHash("sha256").update(v).digest("hex"),safeSecretEqual:(a,b)=>a===b};
 new Function("require","module","exports",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{assert.equal(n,"./auth.server");return auth},mod,mod.exports);
-const {encryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine}=mod.exports;
-const kv=new Map(),rows=new Map();
+const {encryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
+const kv=new Map(),rows=new Map(),routers=new Map();
 function statement(sql,args=[]){
  return {bind(...a){return statement(sql,a)},async first(){
   if(sql.startsWith("SELECT value FROM settings"))return kv.has(args[0])?{value:kv.get(args[0])}:null;
   if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return rows.get(args[0])||null;
+  if(sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t"))return routers.get(args[0])||null;
   assert.fail(sql);
  },async run(){
   let changes=0;
@@ -242,5 +243,32 @@ const db={prepare:sql=>statement(sql),batch:async xs=>{const r=[];for(const x of
  assert.ok(!JSON.stringify([...kv]).includes("fixture-credential"));
  assert.ok(!JSON.stringify([...kv]).includes("fixture-auth-password"));
  console.log("Oracle machine/admin behavioral tests: scope, revoke, reauthorization replay, settings changes and approval gate passed");
+ // Real router control functions, separate exact-ID test candidate and mapping.
+ routers.set(3,{id:3,telemetry_router_id:30,branch_id:1,pop_id:1});
+ const ra=(op,extra={})=>oracleRouterAdmin(env,1,{operation:op,router_id:3,...extra});
+ const rm=(id=3,body,token=key)=>oracleRouterMachine(new Request("https://erp.example.net/api/nms/agent-config?collector=oracle-router&router_id="+id,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),env);
+ const stage={host:"8.8.8.8",port:2208,transport:"api-ssl",expected_routerboard_serial:"TEST-SERIAL",username:"fixture-router-user",password:"fixture-router-pass",read_only_confirmed:true,source_restriction_confirmed:true};
+ assert.equal((await rm()).status,403);
+ assert.equal((await ra("oracle_router_stage",{...stage,transport:"api"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...stage,source_restriction_confirmed:false})).status,400);
+ assert.equal((await ra("oracle_router_stage",stage)).status,200);
+ const firstRouter=await (await rm()).json();
+ assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");
+ assert.equal((await rm(4)).status,403);assert.equal((await rm(3,null,"f".repeat(64))).status,401);
+ const browser=await (await ra("oracle_router_status")).json();
+ assert.equal(browser.state,"pending");assert.equal(browser.credential,undefined);assert.equal(browser.ciphertext,undefined);
+ assert.ok(!JSON.stringify([...kv]).includes("fixture-router-pass"));
+ const a={revision:firstRouter.revision,result:"passed",reason:"verified"};
+ assert.equal((await rm(3,a)).status,200);
+ assert.equal((await rm(3,a)).status,200);
+ assert.equal((await rm(3,{...a,result:"failed",reason:"tcp_unreachable"})).status,409);
+ const passed=await (await rm()).json();assert.equal(passed.result,"passed");assert.equal(passed.credential,undefined);assert.equal(passed.erp_ingest_verified,false);
+ assert.equal((await ra("oracle_router_stage",{...stage,host:"1.1.1.1",port:3329})).status,200);
+ const moved=await (await rm()).json();assert.equal(moved.port,3329);assert.notEqual(moved.revision,firstRouter.revision);
+ assert.equal((await rm(3,a)).status,409);
+ routers.get(3).pop_id=2;assert.equal((await rm()).status,403);
+ assert.equal((await ra("oracle_router_stage",{...stage,host:"10.1.0.2",transport:"api",private_route_confirmed:true})).status,200);
+ assert.equal((await ra("oracle_router_revoke")).status,200);assert.equal((await rm()).status,403);
+ console.log("Oracle router candidate encrypted, dynamic IP/port, mapping, stale ACK and revocation checks passed");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """],check=True)

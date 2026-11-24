@@ -59,3 +59,8 @@ assert 'onSubmit={prepareOracleConfig}' in page and 'enabled:false,mode:"read-on
 assert 'source_restriction_confirmed:false' in page and 'private_route_confirmed:false' in page
 assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt
 print("Three transport choices preserve existing registration and export only a disabled Oracle draft")
+
+assert 'operation:"oracle_router_stage"' in page and 'operation:"oracle_router_status"' in page
+assert 'Download one-time Oracle enrollment' in page and 'Test & Save via Oracle' in page
+assert 'allow_public_dst_nat:false,private_networks:[]' in page
+print("Oracle test stage and one-time enrollment are separate from direct API and live collection")

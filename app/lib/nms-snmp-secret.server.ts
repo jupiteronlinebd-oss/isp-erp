@@ -152,3 +152,102 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  if(Number(updated.meta?.changes)!==1)return noStore({success:false,error:"Permission changed during test"},409);
  return noStore({success:true,device_id:id,revision:g.revision,result:next.last_result,approved:next.approved});
 }
+
+
+// Oracle router readiness uses the SAME installation configuration registration,
+// audit store and machine route. Separate grants cannot replace the live router
+// inventory, API credentials, agent token, PPPoE controls or telemetry.
+const routerGrantKey=(id:number)=>"nms.oracle.sync.router.v1."+id;
+type RouterLink={id:number;telemetry_router_id:number;branch_id:number|null;pop_id:number|null};
+const routerReasons=["verified","tcp_unreachable","tls_verification_failed","local_policy_rejected","api_identity_or_resource_failed"] as const;
+type RouterTestReason=typeof routerReasons[number];
+type RouterGrant={generation:string;revision:string;binding:string;host:string;port:number;transport:"api"|"api-ssl";access_mode:"private"|"dst_nat";expected_routerboard_serial:string;ciphertext:string;last_result:"pending"|"passed"|"failed";reason:RouterTestReason|null;verified_at:string|null};
+const routerSerial=(v:unknown)=>typeof v==="string"&&/^[A-Za-z0-9-]{3,64}$/.test(v);
+const routerCredential=(v:unknown,max:number)=>typeof v==="string"&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
+async function linkedOracleRouter(db:D1Database,id:number){
+ return db.prepare("SELECT r.id,t.id AS telemetry_router_id,r.branch_id,r.pop_id FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.mikrotik_router_id=r.id AND t.is_active=1 WHERE r.id=? AND r.is_active=1").bind(id).first<RouterLink>();
+}
+const routerBinding=(r:RouterLink)=>JSON.stringify([r.id,r.telemetry_router_id,r.branch_id,r.pop_id]);
+function routerGrant(raw:string|null){
+ const g=parse<RouterGrant>(raw);
+ return g&&hashPattern.test(g.generation)&&hashPattern.test(g.revision)&&typeof g.binding==="string"&&
+  typeof g.host==="string"&&ipv4Mode(g.host)===g.access_mode&&Number.isSafeInteger(g.port)&&g.port>=1&&g.port<=65535&&
+  ["api","api-ssl"].includes(g.transport)&&(g.transport==="api-ssl"||g.access_mode==="private")&&routerSerial(g.expected_routerboard_serial)&&
+  typeof g.ciphertext==="string"&&g.ciphertext.startsWith("nms1.")&&["pending","passed","failed"].includes(g.last_result)&&
+  (g.reason===null||routerReasons.includes(g.reason))?g:null;
+}
+function routerTestStatus(g:RouterGrant|null,reg:Registration|null,row:RouterLink,raw:string|null){
+ const current=g&&reg&&g.generation===reg.generation&&g.binding===routerBinding(row);
+ return {success:true,registered:!!reg,router_id:row.id,telemetry_router_id:row.telemetry_router_id,
+   state:current?g.last_result:raw===null?"not_configured":"stale_or_revoked",
+   ...(current?{revision:g.revision,host:g.host,port:g.port,transport:g.transport,reason:g.reason,verified_at:g.verified_at}:{}),
+   collection_active:false,erp_ingest_verified:false};
+}
+// Caller must be an authenticated same-origin administrator with router manage
+// permission. Every staged endpoint needs explicit new read-only credentials.
+export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:any){
+ const id=body.router_id,op=body.operation;
+ if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Select an existing linked router."},400);
+ const row=await linkedOracleRouter(env.DB,id);
+ if(!row)return noStore({success:false,error:"Active inventory and HTTPS telemetry link required."},404);
+ const reg=registration(await setting(env.DB,oracleKey)),key=routerGrantKey(id),raw=await setting(env.DB,key);
+ if(op==="oracle_router_status")return noStore(routerTestStatus(routerGrant(raw),reg,row,raw));
+ if(op==="oracle_router_revoke"){
+   if(raw!==null&&!await saveControl(env.DB,key,raw,{revoked:true},staffId,op,id))return noStore({success:false,error:"Oracle test changed; refresh."},409);
+   return noStore({success:true,message:"Oracle router test revoked; active router unchanged."});
+ }
+ if(op!=="oracle_router_stage")return noStore({success:false,error:"Unknown Oracle router operation."},400);
+ if(!reg)return noStore({success:false,error:"Generate the existing Oracle configuration key in NMS first."},409);
+ const host=body.host,port=body.port,transport=body.transport,serial=body.expected_routerboard_serial;
+ const access=typeof host==="string"?ipv4Mode(host):null;
+ if(!access||!Number.isSafeInteger(port)||port<1||port>65535||!["api","api-ssl"].includes(transport)||
+   !routerSerial(serial)||!routerCredential(body.username,128)||!routerCredential(body.password,256)||body.read_only_confirmed!==true||
+   (access==="dst_nat"&&(transport!=="api-ssl"||body.source_restriction_confirmed!==true))||
+   (access==="private"&&body.private_route_confirmed!==true))
+   return noStore({success:false,error:"Use a verified IPv4, custom port, pinned serial and dedicated read-only credentials. Public requires TLS and source restriction; private requires protected routing."},400);
+ let ciphertext:string;
+ try{ciphertext=await encryptNmsSnmpCredential({username:body.username,password:body.password},env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Encrypted Oracle configuration storage unavailable."},503)}
+ const binding=routerBinding(row);
+ const g:RouterGrant={generation:reg.generation,revision:await digestHex(JSON.stringify([binding,reg.generation,hexToken(),host,port,transport,serial,ciphertext])),
+  binding,host,port,transport,access_mode:access,expected_routerboard_serial:serial,ciphertext,last_result:"pending",reason:null,verified_at:null};
+ if(!await saveControl(env.DB,key,raw,g,staffId,op,id))return noStore({success:false,error:"Oracle test changed; refresh."},409);
+ return noStore({...routerTestStatus(g,reg,row,JSON.stringify(g)),message:"Candidate saved encrypted; waiting for the enrolled Oracle host to test. Active router unchanged."});
+}
+// Exact ID only; no list/export. Credentials are returned only for a pending
+// candidate to the existing authenticated installation collector. A terminal
+// ACK never exposes credentials or claims an ERP telemetry ingestion.
+export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
+ const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
+ const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
+ if(!token||!reg||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
+ const id=Number(new URL(request.url).searchParams.get("router_id"));
+ if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Router ID required"},400);
+ const row=await linkedOracleRouter(env.DB,id),key=routerGrantKey(id),raw=await setting(env.DB,key),g=routerGrant(raw);
+ if(!row||!g||g.generation!==reg.generation||g.binding!==routerBinding(row))return noStore({success:false,error:"Oracle router candidate unavailable; reauthorize in ERP."},403);
+ const receipt={success:true,router_id:id,telemetry_router_id:row.telemetry_router_id,revision:g.revision,result:g.last_result,reason:g.reason,verified_at:g.verified_at,collection_active:false,erp_ingest_verified:false};
+ if(request.method==="GET"){
+   if(g.last_result!=="pending")return noStore(receipt);
+   let credential:any;
+   try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
+   if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))return noStore({success:false,error:"Oracle credential unavailable"},503);
+   return noStore({...receipt,host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,credential:{username:credential.username,password:credential.password}});
+ }
+ if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);
+ if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))return noStore({success:false,error:"JSON required"},415);
+ let b:any;
+ try{
+   if(!request.body)throw Error("Missing ACK");
+   const reader=request.body.getReader(),chunks:Uint8Array[]=[];let size=0;
+   while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1024){await reader.cancel();return noStore({success:false,error:"ACK too large"},413)}chunks.push(value)}
+   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength}b=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+ }catch{return noStore({success:false,error:"Invalid ACK"},400)}
+ if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).sort().join(",")!=="reason,result,revision"||
+   b.revision!==g.revision||!["passed","failed"].includes(b.result)||!routerReasons.includes(b.reason)||(b.result==="passed")!==(b.reason==="verified"))
+   return noStore({success:false,error:"ACK revision or result mismatch"},409);
+ if(g.last_result!=="pending")return b.result===g.last_result&&b.reason===g.reason?noStore(receipt):noStore({success:false,error:"Terminal test already recorded"},409);
+ const next:RouterGrant={...g,last_result:b.result,reason:b.reason,verified_at:new Date().toISOString()};
+ const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.mikrotik_router_id=r.id AND t.is_active=1 WHERE r.id=? AND t.id=? AND r.is_active=1 AND r.branch_id IS ? AND r.pop_id IS ?)")
+   .bind(JSON.stringify(next),key,raw,oracleKey,regRaw,id,row.telemetry_router_id,row.branch_id,row.pop_id).run();
+ if(Number(updated.meta?.changes)!==1)return noStore({success:false,error:"Candidate or router mapping changed during test"},409);
+ return noStore({...receipt,result:next.last_result,reason:next.reason,verified_at:next.verified_at});
+}
