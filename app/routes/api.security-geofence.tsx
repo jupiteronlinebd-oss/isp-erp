@@ -8,7 +8,10 @@ const canManage=(s:StaffSession)=>admin(s)||hasPermission(s,"security.geofence.m
 const accessSql="(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes target JOIN staff_branch_scopes viewer ON target.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=target.pop_id) WHERE target.staff_id=s.id AND viewer.staff_id=?))";
 const validDay=(v:string)=>v===""||(/^20\d{2}-(0[1-9]|1[0-2])-([0-2]\d|3[01])$/.test(v)&&!Number.isNaN(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v);
 export async function loader({request,context}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
+ const env=context.cloudflare.env as AuthEnv;
+ let s:StaffSession|null;
+ try{s=await getStaffSession(env,request,false,{throwOnError:true});}
+ catch{return response({success:false,error:"Session verification temporarily unavailable",retryable:true},503);}
  if(!s)return response({success:false,error:"Authentication required"},401);
  if(!canView(s))return response({success:false,error:"Geo-fence report permission required"},403);
  const u=new URL(request.url),from=u.searchParams.get("from")||"",to=u.searchParams.get("to")||"";
@@ -31,7 +34,10 @@ export async function loader({request,context}:LoaderFunctionArgs){
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return response({success:false,error:"Invalid request origin or method"},403);
- const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
+ const env=context.cloudflare.env as AuthEnv;
+ let s:StaffSession|null;
+ try{s=await getStaffSession(env,request,false,{throwOnError:true});}
+ catch{return response({success:false,error:"Session verification temporarily unavailable",retryable:true},503);}
  if(!s)return response({success:false,error:"Authentication required"},401);
  if(!canManage(s))return response({success:false,error:"Geo-fence management permission required"},403);
  let body:any;try{body=await request.json()}catch{return response({success:false,error:"Invalid JSON"},400);}
