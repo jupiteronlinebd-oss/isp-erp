@@ -74,6 +74,34 @@ export async function collectSnmpPaths(device,version,openSession,collect,isVarb
   throw Error("No verified SNMP path");
 }
 
+// A single complete SNMP column must not silently overwrite an index.
+// Keep optional missing/unsupported varbinds distinct from conflicting values.
+export function walkSnmpColumn(session,oid,{repetitions,maxRows,parseIndex,isVarbindError}){
+  return new Promise((resolve,reject)=>{
+    const rows=new Map();let invalid=null;
+    session.subtree(oid,repetitions,values=>{
+      if(invalid)return true;
+      for(const v of values){
+        if(isVarbindError(v)||typeof v.oid!=="string"||!v.oid.startsWith(oid+"."))continue;
+        const index=parseIndex(v.oid.slice(oid.length+1));
+        if(index===null)continue;
+        if(rows.has(index)){invalid=Error("Ambiguous SNMP column index");return true;}
+        if(rows.size>=maxRows){invalid=Error("SNMP table limit exceeded");return true;}
+        rows.set(index,v.value);
+      }
+      return false;
+    },error=>invalid?reject(invalid):error?reject(error):resolve(rows));
+  });
+}
+export function assertUniqueSnmpItemKeys(rows){
+  const seen=new Set();
+  for(const row of rows){
+    const id=row.type+":"+row.key;
+    if(seen.has(id))throw Error("Ambiguous SNMP item key");
+    seen.add(id);
+  }
+}
+
 // JSON.parse accepts duplicate keys (last value wins). A receipt or config
 // grant with contradictory fields is not authoritative. Validate syntax first,
 // then scan the validated tokens for duplicate decoded keys in each object.

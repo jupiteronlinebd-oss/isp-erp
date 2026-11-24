@@ -12,7 +12,7 @@
  * NO SET calls, NO RouterOS configuration changes, NO secrets in HTTPS body.
  */
 import {readFile} from "node:fs/promises";
-import {deliverSnmpBatch,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig} from "./snmp-collector-delivery.mjs";
+import {deliverSnmpBatch,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn} from "./snmp-collector-delivery.mjs";
 const cfgPath=process.argv[2]||process.env.SWITCH_COLLECTOR_CONFIG;
 if(!cfgPath)throw Error("Supply a switch collector JSON config path");
 const config=JSON.parse(await readFile(cfgPath,"utf8"));
@@ -53,18 +53,10 @@ const counter64=value=>{
 };
 const safeCounter=value=>value!==null&&value<=BigInt(Number.MAX_SAFE_INTEGER)?Number(value):null;
 function walk(session,oid){
- return new Promise((resolve,reject)=>{
-  const records=new Map();let count=0,tooMany=false;
-  session.subtree(oid,12,values=>{
-   for(const v of values){
-    if(snmp.isVarbindError(v)||!v.oid.startsWith(oid+"."))continue;
-    const index=Number(v.oid.slice(oid.length+1));
-    if(!Number.isSafeInteger(index)||index<1)continue;
-    records.set(index,v.value);
-    if(++count>1000){tooMany=true;return true;}
-   }
-   return false;
-  },error=>error?reject(error):tooMany?reject(new Error("SNMP table limit exceeded")):resolve(records));
+ return walkSnmpColumn(session,oid,{
+   repetitions:12,maxRows:1000,
+   parseIndex:suffix=>/^[1-9]\d*$/.test(suffix)&&Number.isSafeInteger(Number(suffix))?Number(suffix):null,
+   isVarbindError:vb=>snmp.isVarbindError(vb)
  });
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
