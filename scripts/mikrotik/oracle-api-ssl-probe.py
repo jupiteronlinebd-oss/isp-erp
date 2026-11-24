@@ -111,13 +111,16 @@ class Reader:
             if words[0] not in ("!re", "!empty") or len(rows) >= MAX_ROWS:
                 raise ValueError("invalid or oversized response")
             if words[0] == "!empty":
+                if login or len(words) != 1:
+                    raise ValueError("unexpected empty response")
                 continue
             row = {}
             for word in words[1:]:
                 if word.startswith("="):
                     key, sep, value = word[1:].partition("=")
-                    if sep:
-                        row[key] = value
+                    if not sep or not key or key in row:
+                        raise ValueError("ambiguous router response attribute")
+                    row[key] = value
             rows.append(row)
         raise ValueError("row limit")
 
@@ -393,7 +396,30 @@ def self_test():
         word = b"x" * n
         assert Reader(io.BytesIO(encode_length(n) + word)).word() == ("x" * n if n else None)
     assert Reader(io.BytesIO(sentence(("!re", "=name=PRIVATE")) + sentence(("!done",)))).response() == [{"name": "PRIVATE"}]
-    for bad in (sentence(("!trap", "=message=PRIVATE")), b"\xff", b"\x05x"):
+    # Duplicate attributes must never let a second serial, counter, service
+    # or ping field override the first. '=' inside a value remains legitimate.
+    done = sentence(("!done",))
+    assert Reader(io.BytesIO(sentence(("!re", "=name=test=port")) + done)).response() == [{"name": "test=port"}]
+    for key, first, second in (
+            ("serial-number", "OTHER", "TEST-SERIAL"), ("rx-byte", "999", "1600"),
+            ("service", "pptp", "pppoe"), ("seq", "9", "0"),
+            ("cpu-load", "99", "20")):
+        try:
+            Reader(io.BytesIO(sentence(("!re", f"={key}={first}", f"={key}={second}")) + done)).response()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("ambiguous metric field accepted")
+    for bad_login in (sentence(("!empty",)) + done, sentence(("!done", "=ret=challenge"))):
+        try:
+            Reader(io.BytesIO(bad_login)).response(login=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unexpected login response accepted")
+    for bad in (sentence(("!trap", "=message=PRIVATE")), b"\xff", b"\x05x",
+                sentence(("!re", "=bad")) + done, sentence(("!re", "==value")) + done,
+                sentence(("!empty", "=message=unexpected")) + done):
         try:
             Reader(io.BytesIO(bad)).response()
         except (ValueError, EOFError):
