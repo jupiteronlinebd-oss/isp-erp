@@ -40,3 +40,59 @@ export function fieldWrites(db:D1Database,entity:Entity,actor:number,rows:Awaite
 }
 export async function existingValues(db:D1Database,entity:Entity){const col=records[entity];const rows=await db.prepare("SELECT "+col+" AS id,field_key,value_json FROM erp_ui_field_values WHERE entity=?").bind(entity).all<{id:number;field_key:string;value_json:string}>();const values:Record<number,Record<string,unknown>>={};for(const r of rows.results){(values[r.id]||={})[r.field_key]=JSON.parse(r.value_json);}return values;}
 
+
+/** Read only the authorized customer record, not the tenant's other values. */
+export async function readCustomerEditFields(db:D1Database,id:number){
+ const sections=await formSections(db,"customer");
+ const values:Record<string,unknown>=Object.create(null);
+ if(sections.length){
+  const rows=await db.prepare("SELECT field_key,value_json FROM erp_ui_field_values WHERE entity='customer' AND customer_id=?").bind(id).all<{field_key:string;value_json:string}>();
+  const known=new Set(sections.flatMap(s=>s.fields.map(f=>f.key)));
+  for(const r of rows.results)if(known.has(r.field_key))values[r.field_key]=JSON.parse(r.value_json);
+ }
+ const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(sections)));
+ const revision=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+ return {sections,values,revision};
+}
+
+/** Keep saved legacy choices visible on edit without accepting newly selected inactive options. */
+export function editFieldSections(sections:UiSection[],values:Record<string,unknown>):UiSection[]{
+ return sections.map(s=>({...s,fields:s.fields.map(f=>{
+  if(f.type!=="choice"&&f.type!=="multiChoice")return f;
+  const stored=values[f.key],selected=Array.isArray(stored)?stored.map(String):stored==null?[]:[String(stored)];
+  const options=(f.options||[]).filter(o=>o.active!==false);
+  for(const key of selected)if(key&&!options.some(o=>o.key===key)){
+   const previous=f.options?.find(o=>o.key===key);
+   options.push({key,label:previous?.label||{en:key,bn:key},active:true});
+  }
+  return {...f,options};
+ })}));
+}
+
+/** An edit only writes changed, currently visible values. Hidden/omitted data stays intact. */
+export async function captureCustomerEditFields(db:D1Database,id:number,data:FormData){
+ const input=fieldInput(data);
+ const revision=data.get("published_revision");
+ if(revision===null){
+  if(Object.keys(input).length)throw Error("Form settings changed. Reload before saving.");
+  return [];
+ }
+ const {sections,values,revision:currentRevision}=await readCustomerEditFields(db,id);
+ if(revision!==currentRevision)throw Error("Form settings changed. Reload before saving.");
+ const fields=sections.flatMap(s=>s.fields);
+ const known=new Set(fields.map(f=>f.key));
+ for(const key of Object.keys(input))if(!known.has(key))throw Error("Form field changed. Reload before saving.");
+ const rows:{key:string;json:string|null}[]=[];
+ for(const f of fields){
+  if(!Object.hasOwn(input,f.key)&&f.type!=="multiChoice")continue;
+  const raw=Object.hasOwn(input,f.key)?input[f.key]:[];
+  const previous=Object.hasOwn(values,f.key)?values[f.key]:f.default;
+  const normalize=(value:unknown)=>{const list=Array.isArray(value)?value:value==null?[]:[value];return list.map(String).map(v=>v.trim()).filter(Boolean);};
+  const old=normalize(previous),next=normalize(raw);
+  if(f.type==="multiChoice"){old.sort();next.sort();}
+  if(JSON.stringify(old)===JSON.stringify(next))continue;
+  try{const v=resolveValue(f,raw);rows.push({key:f.key,json:v===null?null:JSON.stringify(v)});}
+  catch(e){throw Error(f.label.en+" · "+f.label.bn+" — "+(e as Error).message);}
+ }
+ return rows;
+}

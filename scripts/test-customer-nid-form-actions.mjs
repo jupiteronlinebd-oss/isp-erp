@@ -59,7 +59,7 @@ async function load(filename,{real=false}={}) {
     const start = source.indexOf(isNew?'export async function loader(':'const editable =');
     const end = source.indexOf(isNew?'const inputStyle:':'const field:',start);
     assert.ok(start>=0&&end>start,'Customer server section must remain discoverable');
-    const imports = source.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line));
+    const imports = source.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
     source = imports.join('\n')+'\nimport {redirect} from "react-router";\n'+source.slice(start,end);
   }
   const module = new vm.SourceTextModule(stripTypeScriptTypes(source,{mode:'strip'}),{context,identifier:absolute});
@@ -136,6 +136,107 @@ const currentBack = (state,id=1) => state.sqlite.prepare("SELECT object_key FROM
 const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
+
+// #826: exercise the same configured entry layout on a real existing-record update.
+// Missing hidden values, a forged hidden input, documents, balance and identity must survive.
+{
+  const state=fixture();
+  principal=actor(100,['*'],'admin');
+  const initial=(await create.loader(args(state,undefined,1,'GET'))).layout;
+  const key='custom_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const other='custom_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const fields=[...initial.fields.map(f=>['special_note','phone','is_vip'].includes(f.id)?{...f,hidden:true}:f),
+    {id:key,label:'Install note',kind:'text',section:'contact',hidden:false,rule:'optional',source:'',equals:''},
+    {id:other,label:'Other note',kind:'text',section:'service',hidden:false,rule:'optional',source:'',equals:''}];
+  const config=new FormData();
+  config.set('intent','entry-layout');
+  config.set('layout',JSON.stringify({revision:initial.revision,fields,sections:initial.sections}));
+  const saved=await call(create.action,args(state,config));
+  assert.ok((saved instanceof Response?await saved.json():saved).saved);
+  const revision=(await create.loader(args(state,undefined,1,'GET'))).layout.revision;
+  state.sqlite.prepare("UPDATE customers SET special_note='Private legacy note',is_vip=1,balance=432 WHERE id=1").run();
+  state.sqlite.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(1,?)").run(JSON.stringify({[key]:'old',[other]:'retain'}));
+  const body=form({intent:'entry-parity',entry_revision:String(revision),[key]:'old'});
+  body.delete('phone');
+  body.delete('monthly_bill');
+  body.set('special_note','must not overwrite');
+  const before=row(state);
+  const beforeWrites=state.writes;
+  assertSaved(await call(edit.action,args(state,body)),'Configured Edit no-op');
+  assert.deepEqual(row(state),before);
+  assert.equal(state.writes,beforeWrites);
+  body.set('name','Updated fixture customer');
+  body.set(key,'updated');
+  assertSaved(await call(edit.action,args(state,body)),'Configured Edit update');
+  const after=row(state);
+  assert.equal(after.id,before.id);
+  assert.equal(after.name,'Updated fixture customer');
+  for(const field of ['phone','special_note','is_vip','monthly_bill','balance','client_code','username','nid_photo_key','mikrotik_router_id'])assert.equal(after[field],before[field],field+' must remain unchanged');
+  assert.equal(currentBack(state),originalBack);
+  assert.equal(state.sqlite.prepare("SELECT COUNT(*) n FROM customers").get().n,2);
+  assert.deepEqual(JSON.parse(state.sqlite.prepare("SELECT custom_form_data FROM customer_entry_values WHERE id=1").get().custom_form_data),{[key]:'updated',[other]:'retain'});
+  body.set('entry_revision',String(revision-1));
+  body.set('name','stale update');
+  assertFailure(await call(edit.action,args(state,body)),'Stale form layout');
+  assert.equal(row(state).name,'Updated fixture customer');
+  principal=actor();
+  state.sqlite.close();
+}
+
+// #826: reuse the authorized Add form configuration action and remain in Edit.
+{
+  const state=fixture();
+  const quick=new FormData();
+  quick.set('intent','quick-add-location');
+  quick.set('category','sub-zone');
+  quick.set('parent_id','90');
+  quick.set('location_name','Fixture sub-zone');
+  principal=actor();
+  assertFailure(await call(edit.action,args(state,quick)),'Unauthorized quick add');
+  principal=actor(100,['*'],'admin');
+  const result=await call(edit.action,args(state,quick));
+  assert.ok(result instanceof Response&&result.status===200);
+  assert.ok((await result.json()).saved);
+  assert.equal(state.sqlite.prepare("SELECT parent_id FROM config_options WHERE name='Fixture sub-zone'").get().parent_id,90);
+  assert.equal(state.sqlite.prepare("SELECT COUNT(*) n FROM customers").get().n,2);
+  principal=actor();
+  state.sqlite.close();
+}
+
+// #826: existing published values are scoped to one customer and only changed
+// visible values are written, while a stale publication is rejected.
+{
+  const state=fixture();
+  principal=actor(100,['*'],'admin');
+  state.sqlite.exec(`CREATE TABLE erp_ui_revisions(id INTEGER PRIMARY KEY,config_json TEXT);
+    CREATE TABLE erp_ui_publication(singleton INTEGER PRIMARY KEY,revision_id INTEGER);
+    CREATE TABLE erp_ui_field_values(id INTEGER PRIMARY KEY,entity TEXT,field_key TEXT,customer_id INTEGER,value_json TEXT,edited_by INTEGER,updated_at TEXT,UNIQUE(customer_id,field_key));
+    INSERT INTO erp_ui_publication VALUES(1,1);`);
+  const field=(key,visible)=>({key,source:'custom',label:{en:key,bn:key},type:'text',visible,required:false,width:1});
+  const config={forms:[{entity:'customer',sections:[{key:'test',visible:true,label:{en:'Details',bn:'Details'},fields:[field('fixture_note',true),field('hidden_note',false)]}]}]};
+  state.sqlite.prepare('INSERT INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify(config));
+  const put=state.sqlite.prepare("INSERT INTO erp_ui_field_values(entity,field_key,customer_id,value_json,edited_by) VALUES('customer',?,?,?,100)");
+  put.run('fixture_note',1,JSON.stringify('old'));
+  put.run('hidden_note',1,JSON.stringify('private legacy'));
+  put.run('fixture_note',2,JSON.stringify('other customer'));
+  const initial=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(initial.publishedValues.fixture_note,'old');
+  assert.ok(!Object.hasOwn(initial.publishedValues,'hidden_note'));
+  assert.equal(initial.publishedSections[0].fields.length,1);
+  const body=form({intent:'entry-parity',entry_revision:String(initial.entryLayout.revision),published_revision:initial.publishedRevision,'ui_field.fixture_note':'new'});
+  assertSaved(await call(edit.action,args(state,body)),'Published edit');
+  const get=state.sqlite.prepare('SELECT value_json FROM erp_ui_field_values WHERE customer_id=? AND field_key=?');
+  assert.equal(JSON.parse(get.get(1,'fixture_note').value_json),'new');
+  assert.equal(JSON.parse(get.get(1,'hidden_note').value_json),'private legacy');
+  assert.equal(JSON.parse(get.get(2,'fixture_note').value_json),'other customer');
+  body.set('ui_field.hidden_note','forged');
+  assertFailure(await call(edit.action,args(state,body)),'Hidden published field');
+  body.delete('ui_field.hidden_note');
+  body.set('published_revision','stale');
+  assertFailure(await call(edit.action,args(state,body)),'Stale publication');
+  principal=actor();
+  state.sqlite.close();
+}
 
 // Scoped choices, copied addresses and package metadata are resolved in the real form action.
 {

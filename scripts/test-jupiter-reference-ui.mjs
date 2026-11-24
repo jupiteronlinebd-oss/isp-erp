@@ -34,7 +34,7 @@ for (const section of ["Personal Information", "Contact Information", "Network &
 }
 for (const name of ["name","phone","username","client_code","package_id","billing_status","pppoe_secret","customer_photo","registration_form_photo"]) {
   assert.ok(add.includes('name="' + name + '"'), "Existing new-client field missing: " + name);
-  assert.ok(edit.includes('name="' + name + '"'), "Existing edit-client field missing: " + name);
+  assert.ok(edit.includes('name="' + name + '"') || edit.includes('fieldNode("' + name + '"') || edit.includes('select("' + name + '"'), "Existing edit-client field missing: " + name);
 }
 assert.ok(add.includes("<CustomerNidDocuments") && edit.includes("<CustomerNidDocuments"), "Both multipart forms must render the shared NID fields");
 for (const name of ["nid_photo", "nid_back_photo"]) {
@@ -45,11 +45,15 @@ assert.ok(edit.includes("<CustomerKycOcr"), "Existing Smart KYC was removed from
 assert.ok(add.includes("<CustomerMapPicker"), "Existing New Customer map was removed");
 assert.ok(edit.includes("<CustomerMapPicker"), "Existing Edit Customer map was removed");
 assert.ok(add.includes('className="new-customer-action-bar"'), "New Customer sticky Save area missing");
-assert.ok(edit.includes('className="customer-edit-action-bar"'), "Edit Customer Save area missing");
-assert.ok(edit.includes('data-edit-tab-panel="personal"'), "Existing tabbed edit panels must remain");
-assert.ok(edit.includes('aria-selected={showAllSections}'), "Edit must offer screenshot-style complete form");
-assert.ok(edit.includes('setShowAllSections(false)'), "Tabbed edit and hidden invalid field handling must remain");
-assert.ok(edit.includes('noValidate onSubmit={validateBeforeSubmit}'), "Existing cross-tab validation must remain");
+// Owner request #826 replaces the former tabbed layout with the configured Add layout.
+assert.ok(edit.includes('className="new-customer-action-bar"'), "Edit uses the Add Customer sticky Save area");
+assert.ok(edit.includes('layout.sections.map(') && edit.includes('layout.fields.filter(f=>f.section===section&&!f.hidden)'), "Edit must follow the same published section order and field visibility");
+assert.ok(edit.includes('name="entry_revision" value={layout.revision}'), "Edit must submit the current layout revision");
+assert.ok(edit.includes('(hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")'), "Omitted profile fields must retain existing values");
+assert.ok(edit.includes('parity&&!visible("is_vip")?Number(current.is_vip||0)'), "Hidden VIP field must retain its saved state");
+assert.ok(edit.includes('json_patch(COALESCE(customer_entry_values.custom_form_data'), "Custom fields must merge without replacing hidden data");
+assert.ok(edit.includes('onSubmit={e=>{if(kycBusy)e.preventDefault();}}'), "Edit must prevent saving while KYC processing is running");
+assert.ok(!edit.includes('data-edit-tab-panel="personal"'), "Edit must not use a different tabbed form");
 
 // Screenshot composition, with real DB metrics rather than screenshot sample numbers.
 for (const key of ["jbd-command-bar", "jbd-executive-grid", "jbd-command-mini", "jbd-reference-row", "jbd-operations-panels"]) {
@@ -61,7 +65,7 @@ assert.match(dashboard, /if\s*\(!session\)\s*throw new Response\(/, "Anonymous r
 assert.ok(theme.includes(".jbd-dashboard:not([data-theme=\"dark\"])"), "Dashboard must preserve dark-mode design");
 assert.ok(theme.includes("@media(max-width:750px)"), "Client forms and dashboard must remain responsive");
 assert.ok(theme.includes(".j-shell:not([data-theme=\"dark\"]) .j-sidebar"), "Branding must preserve dark theme overrides");
-console.log("PASS: reference logo, live V3 dashboard, preserved create/edit forms, KYC, map, tabs and responsive UI");
+console.log("PASS: reference logo, live V3 dashboard, preserved create/edit forms, KYC, map, shared layout and responsive UI");
 
 // Exercise actual published rules with both table density choices. Repeated
 // data-list-col markers on grouped fields/avatar/traffic must not gain padding.

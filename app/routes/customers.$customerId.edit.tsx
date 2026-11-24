@@ -1,9 +1,14 @@
 import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
-import {customValueError} from "../lib/customer-entry";
+import {customValueError,entryRequired,conditionSources,type EntryField,type EntrySection} from "../lib/customer-entry";
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
+import {CustomerFieldIssues,CustomerFieldMessage} from "../components/CustomerFieldIssues";
+import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
+import {PublishedFields} from "../components/PublishedFields";
+import {readCustomerEditFields,editFieldSections,captureCustomerEditFields,fieldWrites} from "../lib/ui-fields.server";
+import {action as addCustomerAction} from "./customers.new";
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
@@ -33,7 +38,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   }
   const [customer, packages, boxes, zones, subZones, staff, configRows] = await Promise.all([
     db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>(),
-    db.prepare("SELECT id,name,speed_mbps,price FROM packages WHERE is_active=1 ORDER BY price").all(),
+    db.prepare("SELECT p.id,p.name,p.speed_mbps,p.price,p.mikrotik_profile_name AS profile_name,r.name AS server_name FROM packages p LEFT JOIN erp_mikrotik_routers r ON r.id=p.mikrotik_router_id AND r.is_active=1 WHERE p.is_active=1 ORDER BY p.price").all(),
     db.prepare("SELECT b.id,b.name,b.parent_id AS sub_zone_id,sz.parent_id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all(),
     db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
     db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
@@ -77,7 +82,11 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
     WHERE r.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
     ORDER BY r.name`).bind(isAdmin?1:0,session!.staffId).all<{id:number;name:string;connection_mode:string}>():{results:[] as {id:number;name:string;connection_mode:string}[]};
   const entryLayout=await readEntryLayout(db);
-  return { extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  const canManageLocations=Boolean(isAdmin);
+  const canManageFields=hasPermission(session,"customers.create")&&(canManageLocations||hasPermission(session,"customers.form.manage"));
+  const used=canManageFields?(await db.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(db)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key):[];
+  const published=await readCustomerEditFields(db,id);
+  return { publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -113,6 +122,22 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   const current = await db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>();
   if (!current) throw new Response("Customer not found", { status: 404 });
+  // Reuse the Add route's existing, authorized configuration actions. Only
+  // these two explicit configuration intents can be delegated; never creation.
+  if(form.get("intent")==="entry-layout"||form.get("intent")==="quick-add-location"){
+    const headers=new Headers(request.headers);
+    headers.delete("content-type");
+    headers.delete("content-length");
+    const configurationRequest=new Request(request.url,{method:"POST",headers,body:form});
+    const response=await addCustomerAction({context,params,request:configurationRequest} as ActionFunctionArgs);
+    if(form.get("intent")==="quick-add-location"&&response instanceof Response&&response.status>=300&&response.status<400){
+      // The creation form redirects back to itself; on edit, stay on the
+      // existing customer and let the fetcher revalidate the location options.
+      const destination=response.headers.get("Location");
+      if(destination&&new URL(destination,request.url).pathname==="/customers/new")return Response.json({saved:true});
+    }
+    return response;
+  }
   if(form.get("intent")==="extra-values") {
     const config=await readEntryLayout(db);
     await attachEntryValues(db,current);
@@ -147,39 +172,61 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }else nextRouterId=null;
   }
 
+  const parity=form.get("intent")==="entry-parity";
+  const parityLayout=parity?await readEntryLayout(db):null;
+  if(parityLayout && Number(form.get("entry_revision"))!==parityLayout.revision)return {error:"Form settings changed. Reload before saving."};
+  const visible=(key:string)=>!parityLayout || parityLayout.fields.some(f=>f.id===key&&!f.hidden);
+  // Hidden or edit-only fields that were not submitted retain their current value.
   const input: Record<string,string> = {};
-  for (const key of editable) input[key] = String(form.get(key) ?? "").trim();
+  for (const key of editable) {
+    const hidden=parityLayout?.fields.some(f=>f.id===key&&f.hidden);
+    input[key] = String((hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")).trim();
+  }
   if(!form.has("billing_start_month")) input.billing_start_month=String(current.billing_start_month ?? "");
-  const connectedNames = [...new Set(form.getAll("connected_by").map((value) => String(value).trim()).filter(Boolean))];
-  const assignedNames = [...new Set(form.getAll("assigned_to").map((value) => String(value).trim()).filter(Boolean))];
+  const connectedNames = parity&&!visible("connected_by")?selectedStaffNames(current.connected_by):[...new Set(form.getAll("connected_by").map((value) => String(value).trim()).filter(Boolean))];
+  const assignedNames = parity&&!visible("assigned_to")?selectedStaffNames(current.assigned_to):[...new Set(form.getAll("assigned_to").map((value) => String(value).trim()).filter(Boolean))];
   if (connectedNames.length > 10 || assignedNames.length > 10) return { error: "Select no more than 10 staff members for each assignment." };
-  input.connected_by = connectedNames.join("; ");
-  input.assigned_to = assignedNames.join("; ");
-  if (!input.billing_day) input.billing_day = String(current.billing_day ?? String(input.expire_date || "").slice(8,10));
+  const unchangedEmployees=(key:"connected_by"|"assigned_to",names:string[])=>parity&&JSON.stringify([...selectedStaffNames(current[key])].sort())===JSON.stringify([...names].sort());
+  input.connected_by = unchangedEmployees("connected_by",connectedNames)?String(current.connected_by??""):connectedNames.join("; ");
+  input.assigned_to = unchangedEmployees("assigned_to",assignedNames)?String(current.assigned_to??""):assignedNames.join("; ");
+  if (!input.billing_day && !parity) input.billing_day = String(current.billing_day ?? String(input.expire_date || "").slice(8,10));
   if (input.connected_by.length > 150 || input.assigned_to.length > 150) return { error: "The combined employee assignments are too long. Select fewer staff members." };
-  if (form.get("same_as_present") === "1") input.permanent_address = input.present_address;
-  const rawLatitude = String(form.get("latitude") ?? "").trim();
-  const rawLongitude = String(form.get("longitude") ?? "").trim();
+  if (form.get("same_as_present") === "1" && visible("permanent_address")) input.permanent_address = input.present_address;
+  const rawLatitude = visible("location")?String(form.get("latitude") ?? "").trim():"";
+  const rawLongitude = visible("location")?String(form.get("longitude") ?? "").trim():"";
   const latitude = rawLatitude ? Number(rawLatitude) : (current.latitude ?? null);
   const longitude = rawLongitude ? Number(rawLongitude) : (current.longitude ?? null);
   if ((rawLatitude && !rawLongitude) || (!rawLatitude && rawLongitude)) return { error: "Enter both map coordinates, or leave both unchanged." };
   if (latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) return { error: "Latitude must be between -90 and 90." };
   if (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180)) return { error: "Longitude must be between -180 and 180." };
-  if (!input.name || !input.phone || !input.client_code || !input.username || !input.package_id || !input.client_profile || !input.client_type || !input.billing_status || !input.connection_date || !input.expire_date || !input.assigned_to) return { error: "সব * চিহ্নিত ঘর পূরণ করুন। Customer Name, Phone, Customer Code, Username/IP, Package, Profile, Client Type, Billing Status, Joining Date, Expire Date এবং Assign To আবশ্যক।" };
+  if (!parity && (!input.name || !input.phone || !input.client_code || !input.username || !input.package_id || !input.client_profile || !input.client_type || !input.billing_status || !input.connection_date || !input.expire_date || !input.assigned_to)) return { error: "সব * চিহ্নিত ঘর পূরণ করুন। Customer Name, Phone, Customer Code, Username/IP, Package, Profile, Client Type, Billing Status, Joining Date, Expire Date এবং Assign To আবশ্যক।" };
   if (input.client_code.length > 60 || input.username.length > 100) return { error: "Customer Code or PPPoE Username is too long." };
-  if (!assignedNames.length) return { error: "Select at least one active employee for Assign To." };
+  if (!parity && !assignedNames.length) return { error: "Select at least one active employee for Assign To." };
+  if(parityLayout){
+    const conditions=Object.fromEntries(conditionSources.map(key=>[key,input[key]||""]));
+    for(const spec of parityLayout.fields){
+      if(spec.hidden||!entryRequired(spec,conditions))continue;
+      if(spec.kind!=="standard"){
+        if(!String(form.get(spec.id)||"").trim())return {error:spec.label+" is required."};
+      }else if((editable as readonly string[]).includes(spec.id)&&!input[spec.id]){
+        // Historical incomplete records may be saved without fabricating new data;
+        // a previously populated required field cannot be deliberately cleared.
+        if(current[spec.id]||["name","package_id","client_code"].includes(spec.id))return {error:spec.label+" is required."};
+      }
+    }
+  }
   const staffNames = [...new Set([...connectedNames, ...assignedNames])];
   const activeStaff = staffNames.length
     ? await db.prepare(`SELECT name FROM staff WHERE is_active=1 AND name IN (${staffNames.map(() => "?").join(",")})`).bind(...staffNames).all<{name:string}>()
     : { results: [] as {name:string}[] };
   const activeStaffNames = new Set(activeStaff.results.map((x:any)=>x.name));
-  if (connectedNames.some((name) => !activeStaffNames.has(name))) return { error: "Select only active employees for Connected By." };
-  if (assignedNames.some((name) => !activeStaffNames.has(name))) return { error: "Select only active employees for Assign To." };
+  if (connectedNames.some((name) => !activeStaffNames.has(name)&&!(parity&&selectedStaffNames(current.connected_by).includes(name)))) return { error: "Select only active employees for Connected By." };
+  if (assignedNames.some((name) => !activeStaffNames.has(name)&&!(parity&&selectedStaffNames(current.assigned_to).includes(name)))) return { error: "Select only active employees for Assign To." };
   for (const key of ["connection_date","expire_date","date_of_birth","purchase_date"]) if (input[key] && !/^\d{4}-\d{2}-\d{2}$/.test(input[key])) return { error: "Invalid " + key.replaceAll("_"," ") + "." };
   if (input.billing_start_month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.billing_start_month)) return { error: "Invalid billing start month." };
   if (input.billing_day && (!/^\d{1,2}$/.test(input.billing_day) || Number(input.billing_day) < 1 || Number(input.billing_day) > 31)) return { error: "Billing day must be between 1 and 31." };
   if (input.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) return { error: "Invalid email address." };
-  if (!["active","inactive","left","blocked"].includes(input.status)) return { error: "Invalid customer status." };
+  if (!["active","inactive","left","blocked"].includes(input.status) && (!parity||input.status!==String(current.status??""))) return { error: "Invalid customer status." };
   const legacyBillingStatuses=["pending","active","waived","suspended"];
   const configuredBilling=await db.prepare("SELECT name FROM config_options WHERE category='billing-status' AND status='active'").all<{name:string}>();
   const allowedBilling=new Set([...legacyBillingStatuses,...(configuredBilling.results||[]).map(row=>row.name.toLowerCase()),"left","free","personal","inactive"]);
@@ -194,7 +241,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const pppoeMatchesCode = input.username ? await db.prepare("SELECT id FROM customers WHERE lower(trim(client_code))=lower(trim(?)) AND id<>? LIMIT 1").bind(input.username,id).first() : null;
   if (pppoeMatchesCode) return { error: "This PPPoE Username is already used as another customer's Customer Code." };
 
-  const nidNumber = String(form.get("nid_number") ?? "").trim();
+  const nidNumber = visible("nid_number")?String(form.get("nid_number") ?? "").trim():"";
   if (nidNumber.length > 40) return { error: "NID number must be 40 characters or fewer." };
   let encryptedNid: string | null = null;
   if (nidNumber) {
@@ -202,7 +249,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     catch (error) { return { error: error instanceof Error ? error.message : "Could not encrypt NID." }; }
   }
 
-  const secret = String(form.get("pppoe_secret") ?? "").trim();
+  const secret = visible("pppoe_secret")?String(form.get("pppoe_secret") ?? "").trim():"";
   if (secret.length > 256) return { error: "PPPoE Secret must be 256 characters or fewer." };
   let encryptedSecret: string | null = null;
   if (secret) {
@@ -227,7 +274,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     if(deviceRouter&&effectiveRouter&&Number(deviceRouter)!==Number(effectiveRouter))
       return {error:"Selected router conflicts with this client's connected-device router. Fix the device mapping first; no router command was sent."};
   }
-  const submittedMonthlyBill = String(form.get("monthly_bill") ?? "").trim();
+  const submittedMonthlyBill = String((parity&&!visible("monthly_bill_override")?current.monthly_bill:form.get("monthly_bill")) ?? (parity?current.monthly_bill??0:"")).trim();
   const manualMonthlyBill = submittedMonthlyBill !== "" ? Number(submittedMonthlyBill) : Number.NaN;
   if (!Number.isFinite(manualMonthlyBill) || manualMonthlyBill < 0 || manualMonthlyBill > 10000000) return { error: "Monthly Bill must be a valid amount between 0 and 10,000,000." };
   let monthlyBill = Number(current.monthly_bill || 0);
@@ -247,6 +294,36 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     if (!validBox) return { error: "Selected Box is unavailable." };
   }
 
+  const customPatch:Record<string,string|null>={};
+  let customTable:"customers"|"customer_entry_values"|null=null;
+  if(parityLayout){
+    await attachEntryValues(db,current);
+    const previous:Record<string,string>=JSON.parse(current.custom_form_data||"{}");
+    for(const [key,value] of form.entries()){
+      if(!key.startsWith("custom_"))continue;
+      const spec=parityLayout.fields.find(f=>f.id===key&&!f.hidden&&f.kind!=="standard");
+      if(!spec||typeof value!=="string")return {error:"Custom field settings changed. Reload before saving."};
+      const trimmed=value.trim(),error=customValueError(spec,trimmed);
+      if(error)return {error:spec.label+" · "+error};
+      if(trimmed!==(previous[key]||""))customPatch[key]=trimmed||null;
+    }
+    if(Object.keys(customPatch).length){
+      customTable=await entryValueTable(db);
+    }
+  }
+
+  if(parityLayout){
+    const protectedFields:Record<string,string>={customer_photo:"customer_photo",registration_form_photo:"registration_form_photo",nid_photo:"nid_photo",nid_back_photo:"nid_back_photo",kyc_document_image:"ekyc"};
+    for(const [name,key] of Object.entries(protectedFields)){
+      const value=form.get(name);
+      if(!visible(key)&&value instanceof File&&value.size>0)return {error:"A hidden document field cannot be updated."};
+    }
+  }
+  let publishedChanges:Awaited<ReturnType<typeof captureCustomerEditFields>>=[];
+  if(parity){
+    try{publishedChanges=await captureCustomerEditFields(db,id,form);}
+    catch(error){return {error:error instanceof Error?error.message:"Published fields could not be validated."};}
+  }
   const bucket = env.CUSTOMER_DOCUMENTS;
   const kycFile=form.get("kyc_document_image");
   const hasKycImage=kycFile instanceof File&&kycFile.size>0;
@@ -337,6 +414,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
+  if(customTable)changes.custom_form_data={from:"[existing custom values]",to:"[updated custom values]"};
+  if(publishedChanges.length)changes.published_fields={from:"[existing custom values]",to:"[updated custom values]"};
   for (const key of editable) {
     const next = key === "package_id" || key === "box_id" || key === "billing_day" ? (input[key] ? Number(input[key]) : null) : (input[key] || null);
     const old = current[key] ?? null;
@@ -351,7 +430,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   for (const column of Object.keys(documentChanges)) changes[column] = { from: current[column] ? "[existing file]" : null, to: "[new file uploaded]" };
   if (newNidBackObjectKey) changes.nid_back_photo = { from: previousNidBack ? "[previous private image retained]" : null, to: "[new private back image uploaded]" };
   if(hasKycImage)changes.kyc_document={from:null,to:"[new private document added]"};
-  const nextVip = form.get("is_vip") === "1" ? 1 : 0;
+  const nextVip = parity&&!visible("is_vip")?Number(current.is_vip||0):(form.get("is_vip") === "1" ? 1 : 0);
   if (Number(current.is_vip || 0) !== nextVip) changes.is_vip = { from: Number(current.is_vip || 0), to: nextVip };
   if (Object.keys(changes).length === 0 && !encryptedSecret && !encryptedNid && !hasKycImage) return redirect(`/customers/${id}`);
 
@@ -362,6 +441,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     await db.batch([
     db.prepare(`UPDATE customers SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
       .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
+    ...(customTable==="customer_entry_values"?[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(?,json_patch('{}',?)) ON CONFLICT(id) DO UPDATE SET custom_form_data=json_patch(COALESCE(customer_entry_values.custom_form_data,'{}'),?)").bind(id,JSON.stringify(customPatch),JSON.stringify(customPatch))]:customTable==="customers"?[db.prepare("UPDATE customers SET custom_form_data=json_patch(COALESCE(custom_form_data,'{}'),?) WHERE id=?").bind(JSON.stringify(customPatch),id)]:[]),
+    ...fieldWrites(db,"customer",editorSession.staffId,publishedChanges,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
     ...(current.status !== "left" && input.status === "left" ? [db.prepare("INSERT INTO customer_left_history(customer_id,left_at,assigned_staff_id) SELECT ?,datetime('now'),(SELECT id FROM staff WHERE name=? LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM customer_left_history h WHERE h.customer_id=? AND h.recovery_status='nonrecovered')").bind(id,assignedNames[0] || "",id)] : []),
@@ -428,143 +509,293 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 }
 
 const field: React.CSSProperties = { display:"grid",gap:6,fontSize:12,color:"#475569" };
-const control: React.CSSProperties = { width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #cbd5e1",borderRadius:7,fontSize:14,background:"#fff" };
-function CustomerMapPicker({initialLatitude,initialLongitude}:any) {
+const control: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"border-box",padding:"11px 13px",border:"1px solid #d8dce1",borderRadius:7,background:"#fff",fontSize:12,color:"#17233b",minHeight:38,outlineColor:"#2563eb" };
+function CustomerMapPicker({label,initialLatitude,initialLongitude}:{label:string;initialLatitude:unknown;initialLongitude:unknown}) {
   const { t } = useUiLanguage();
-  const translateRef = useRef(t);
-  translateRef.current = t;
   const mapElement = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<any>(null);
+  const markerRef = useRef<any>(null);
+  const gpsMarkerRef = useRef<any>(null);
+  const [latitude, setLatitude] = useState(String(initialLatitude??""));
+  const [longitude, setLongitude] = useState(String(initialLongitude??""));
+  const [status, setStatus] = useState("সেভ করা গ্রাহকের অবস্থান দেখানো হচ্ছে; পরিবর্তনের জন্য ম্যাপে ট্যাপ করুন।");
+  const [gpsPromptOpen, setGpsPromptOpen] = useState(false);
   useEffect(() => {
     let cancelled = false;
     const w = window as any;
     const loadMap = async () => {
-      if (initialLatitude == null || initialLongitude == null || initialLatitude === "" || initialLongitude === "") return;
       if (!document.getElementById("leaflet-css")) {
         const link = document.createElement("link"); link.id = "leaflet-css"; link.rel = "stylesheet";
         link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(link);
       }
-      const ensureScript = () => new Promise<void>((resolve,reject) => {
+      const ensureScript = () => new Promise<void>((resolve, reject) => {
         if (w.L) return resolve();
         const existing = document.getElementById("leaflet-js") as HTMLScriptElement | null;
-        if (existing) { existing.addEventListener("load",()=>resolve(),{once:true}); existing.addEventListener("error",()=>reject(),{once:true}); return; }
-        const script=document.createElement("script"); script.id="leaflet-js"; script.src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-        script.onload=()=>resolve(); script.onerror=()=>reject(); document.body.appendChild(script);
+        if (existing) { existing.addEventListener("load", () => resolve(), { once:true }); existing.addEventListener("error", () => reject(), { once:true }); return; }
+        const script = document.createElement("script"); script.id = "leaflet-js"; script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+        script.onload = () => resolve(); script.onerror = () => reject(); document.body.appendChild(script);
       });
       try {
         await ensureScript();
-        if (cancelled || !mapElement.current) return;
-        const lat=Number(initialLatitude),lng=Number(initialLongitude);
-        const map=w.L.map(mapElement.current,{dragging:false,touchZoom:false,doubleClickZoom:false,scrollWheelZoom:false,boxZoom:false,keyboard:false,zoomControl:false,attributionControl:true}).setView([lat,lng],16);
-        w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; OpenStreetMap contributors"}).addTo(map);
-        w.L.marker([lat,lng]).addTo(map);
-      } catch { if (mapElement.current) mapElement.current.textContent=translateRef.current("Saved customer location map could not be loaded."); }
+        if (cancelled || !mapElement.current || mapRef.current) return;
+        const map = w.L.map(mapElement.current).setView([23.8103, 90.4125], 12);
+        mapRef.current = map;
+        w.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"&copy; OpenStreetMap contributors" }).addTo(map);
+        const placePin = (lat:number, lng:number) => {
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          if (!markerRef.current) markerRef.current = w.L.marker([lat,lng], {draggable:true}).addTo(map);
+          else markerRef.current.setLatLng([lat,lng]);
+          markerRef.current.off("dragend");
+          markerRef.current.on("dragend", () => { const p=markerRef.current.getLatLng(); setLatitude(p.lat.toFixed(6)); setLongitude(p.lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে"); });
+          setLatitude(lat.toFixed(6)); setLongitude(lng.toFixed(6)); setStatus("অবস্থান নির্বাচন করা হয়েছে");
+        };
+        map.on("click", (e:any) => placePin(e.latlng.lat,e.latlng.lng));
+        (map as any).__placePin = placePin;
+        if(initialLatitude!==null&&initialLatitude!==undefined&&initialLatitude!==""&&initialLongitude!==null&&initialLongitude!==undefined&&initialLongitude!==""){
+          const lat=Number(initialLatitude),lng=Number(initialLongitude);
+          if(Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180){
+            map.setView([lat,lng],16);
+            markerRef.current=w.L.marker([lat,lng],{draggable:true}).addTo(map);
+            markerRef.current.on("dragend",()=>{const p=markerRef.current.getLatLng();placePin(p.lat,p.lng);});
+          }
+        }
+        setTimeout(() => map.invalidateSize(), 100);
+
+      } catch { if (!cancelled) setStatus("ম্যাপ লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করুন।"); }
     };
-    void loadMap();
-    return () => { cancelled=true; };
-  },[initialLatitude,initialLongitude]);
+    loadMap();
+    return () => { cancelled = true; if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; markerRef.current = null; } };
+  }, []);
+  const requestGps = () => {
+    if (!window.isSecureContext) {
+      setStatus("GPS ব্যবহারের জন্য HTTPS প্রয়োজন। নিরাপদ https:// ঠিকানা দিয়ে পেজটি খুলুন।");
+      return;
+    }
+    if (!navigator.geolocation) {
+      setStatus("এই ব্রাউজারে Location/GPS সুবিধা নেই। Chrome-এর Location permission ও ফোনের Location চালু করুন।");
+      return;
+    }
+    setStatus("ব্রাউজারের Location permission চাইছি… Allow চাপুন।");
+    navigator.geolocation.getCurrentPosition(pos => {
+      const lat=pos.coords.latitude, lng=pos.coords.longitude;
+      const map=mapRef.current;
+      if (map) {
+        map.setView([lat,lng],18);
+        map.invalidateSize();
+        const w = window as any;
+        if (!gpsMarkerRef.current) {
+          gpsMarkerRef.current = w.L.circleMarker([lat,lng], {radius:9,color:"#ffffff",weight:3,fillColor:"#941b81",fillOpacity:1}).addTo(map);
+          gpsMarkerRef.current.bindTooltip("আপনার বর্তমান অবস্থান");
+        } else gpsMarkerRef.current.setLatLng([lat,lng]);
+        if ((map as any).__placePin) (map as any).__placePin(lat,lng);
+        setStatus("GPS অবস্থান পাওয়া গেছে; গ্রাহকের Pin স্বয়ংক্রিয়ভাবে বসানো হয়েছে।");
+      } else setStatus("GPS পাওয়া গেছে, কিন্তু ম্যাপ প্রস্তুত নয়। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।");
+    }, error => {
+      if (error.code === 1) {
+        setStatus("অনুমতি দেওয়া হয়নি। Chrome-এ এই সাইটের address bar-এর সাইট তথ্য → Permissions → Location → Allow করুন। Android Settings → Apps → Chrome → Permissions → Location-ও Allow দিন; এরপর পেজ Reload করে GPS চাপুন।");
+      } else if (error.code === 2) {
+        setStatus("ফোনের অবস্থান পাওয়া যাচ্ছে না। ফোনের Location চালু করুন, Precise location নির্বাচন করুন এবং বাইরে/জানালার কাছে গিয়ে আবার চেষ্টা করুন। চাইলে ম্যাপে হাতে Pin বসাতে পারবেন।");
+      } else if (error.code === 3) {
+        setStatus("GPS পেতে ৩০ সেকেন্ডেও সাড়া মেলেনি। ফোনের Location ও Precise location চালু রেখে আবার চেষ্টা করুন; অথবা ম্যাপে হাতে Pin বসান।");
+      } else {
+        setStatus("অবস্থান পাওয়া যায়নি। Chrome-এর Site settings এবং Android-এর App location permission পরীক্ষা করে আবার চেষ্টা করুন।");
+      }
+    }, {enableHighAccuracy:true,timeout:20000,maximumAge:0});
+  };
+  function syncCoordinates() {
+    if(!latitude || !longitude) return;
+    const lat=Number(latitude),lng=Number(longitude);
+    if(Number.isFinite(lat) && Math.abs(lat)<=90 && Number.isFinite(lng) && Math.abs(lng)<=180) {
+      mapRef.current?.setView([lat,lng],17);
+      mapRef.current?.__placePin?.(lat,lng);
+    }
+  }
+  const useMyLocation = () => setGpsPromptOpen(true);
   return <div className="full" style={{gridColumn:"1/-1",display:"grid",gap:8}}>
-    <strong style={{fontSize:12,color:"#334155"}}>{t("Saved Customer Location Map")}</strong>
-    <div ref={mapElement} style={{height:280,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",background:"#e2e8f0",display:"grid",placeItems:"center"}}>{initialLatitude == null || initialLongitude == null ? t("No saved customer location.") : t("Saved customer location loading…")}</div>
-    <small style={{fontSize:12,color:"#64748b"}}>{t("The map shows the saved location. Edit Latitude and Longitude below and save to store the new location in audit history.")}</small>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+      <strong style={{fontSize:12,color:"#334155"}}>{label}</strong>
+      <button type="button" onClick={useMyLocation} aria-label="Use GPS location" title="Use GPS location" style={{border:"1px solid #2563eb",borderRadius:10,width:40,height:40,display:"grid",placeItems:"center",padding:0,background:"#eff6ff",color:"#1d4ed8",fontSize:22,cursor:"pointer"}}>📍</button>
+    </div>
+    <div ref={mapElement} style={{height:200,width:"100%",borderRadius:12,border:"1px solid #cbd5e1",zIndex:0,background:"#e2e8f0"}} />
+    {gpsPromptOpen && <div role="presentation" onClick={() => setGpsPromptOpen(false)} style={{position:"fixed",inset:0,zIndex:2000,background:"rgba(15,23,42,.62)",display:"flex",alignItems:"center",justifyContent:"center",padding:18}}>
+      <section role="dialog" aria-modal="true" aria-labelledby="gps-permission-title" onClick={e => e.stopPropagation()} style={{width:"100%",maxWidth:420,background:"#fff",borderRadius:16,padding:20,boxShadow:"0 20px 60px rgba(0,0,0,.25)",color:"#243448"}}>
+        <div style={{fontSize:28,textAlign:"center",marginBottom:8}}>📍</div>
+        <h3 id="gps-permission-title" style={{fontSize:21,fontWeight:800,textAlign:"center",margin:"0 0 12px"}}>বর্তমান অবস্থান ব্যবহারের অনুমতি</h3>
+        <p style={{fontSize:15,fontWeight:600,lineHeight:1.75,color:"#334155",margin:"0 0 14px"}}>আপনার ফোনের বর্তমান অবস্থান ম্যাপে দেখাতে Browser Location permission প্রয়োজন। পরের ধাপে ব্রাউজার নিজে Allow/Block চাইবে।</p>
+        <div style={{background:"#f1f5f9",borderRadius:10,padding:16,fontSize:15,fontWeight:700,lineHeight:1.9,color:"#1e293b",marginBottom:18}}>
+          <div>🔒 GPS ব্যবহারের জন্য ওয়েবসাইটটি <strong>HTTPS</strong> হতে হবে।</div>
+          <div>📡 ফোনের <strong>Location/GPS চালু</strong> থাকতে হবে।</div>
+          <div>🌐 Browser এবং Android Chrome-এর <strong>Location permission Allow</strong> করতে হবে।</div>
+        </div>
+        <div style={{display:"flex",gap:9}}>
+          <button type="button" onClick={() => setGpsPromptOpen(false)} style={{flex:1,padding:"14px 10px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",fontSize:14,fontWeight:700,minHeight:50}}>এখন নয়</button>
+          <button type="button" onClick={() => { setGpsPromptOpen(false); requestGps(); }} style={{flex:1,padding:"14px 10px",border:0,borderRadius:9,background:"#21465e",color:"#fff",fontSize:16,fontWeight:800,minHeight:50,boxShadow:"0 2px 5px rgba(33,70,94,.25)"}}>{t("Allow & Continue")}</button>
+        </div>
+      </section>
+    </div>}
+    <div style={{fontSize:14,fontWeight:700,lineHeight:1.6,color:"#334155"}}>{status}{latitude && longitude ? " · "+latitude+", "+longitude : ""}</div>
+    <div className="client-map-coordinates">
+      <label className="client-form-field"><span className="jos-field-caption">{t("Map Latitude")}</span><input type="number" step="any" min="-90" max="90" name="latitude" value={latitude} required={!!longitude} style={control} onChange={e=>setLatitude(e.target.value)} onBlur={syncCoordinates}/></label>
+      <label className="client-form-field"><span className="jos-field-caption">{t("Map Longitude")}</span><input type="number" step="any" min="-180" max="180" name="longitude" value={longitude} required={!!latitude} style={control} onChange={e=>setLongitude(e.target.value)} onBlur={syncCoordinates}/></label>
+    </div>
   </div>;
 }
+
 function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password<input name="pppoe_secret" type="text" autoComplete="new-password" maxLength={256} placeholder="Enter new password; leave blank to keep current secret" style={control}/><small style={{color:"#64748b"}}>Password is visible while entering. Leave blank to retain the saved password.</small></label>; }
-function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step}:any) {
-  return <label style={field}>{label}{multiline
-    ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={3} style={{...control,borderRadius:10,resize:"vertical"}}/>
-    : <input style={control} name={name} type={type} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>}
+function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step,children}:any) {
+  return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{required?String(label).replace(/\s*\*$/,""):label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>{children || (multiline
+    ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...control,resize:"vertical",minHeight:name==="special_note"?36:76}}/>
+    : <input style={control} name={name} type={type} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>)}
+    {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
+    <CustomerFieldMessage name={name} value={required}/>
   </label>;
 }
-function Section({title,children,columns=3,id}:any) {
-  return <section id={id} className="customer-edit-card" style={{gridColumn:"1/-1",background:"#fff",border:"1px solid #c7d8ef",borderRadius:14,boxShadow:"0 8px 24px rgba(37,99,235,.10)",overflow:"hidden",marginBottom:4}}>
-    <h2 style={{margin:0,padding:"14px 18px",background:"linear-gradient(90deg,#e8f1ff,#f5f3ff)",color:"#1e293b",fontSize:15,borderBottom:"1px solid #e2e8f0"}}>{title}</h2>
-    <div className="edit-grid" style={{padding:18,display:"grid",gridTemplateColumns:`repeat(${columns},minmax(0,1fr))`,gap:16}}>{children}</div>
+function Section({title,children,tone,id}:any) {
+  return <section id={id} className="new-customer-card" data-help-section="" data-tone={tone}>
+    <header><h2>{title}</h2></header>
+    <div className="registration-grid">{children}</div>
   </section>;
 }
 function SelectField({label,name,value,children}:any) {
-  return <label style={field}>{label}<select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
+  return <label className="client-form-field"><span className="jos-field-caption">{label}</span><select name={name} defaultValue={value??""} style={control}>{children}</select></label>;
 }
-function CustomerAgeField({initialValue="",label="Date of Birth"}:{initialValue?:string|null;label?:string}) {
+function CustomerAgeField({required=false,label,initialValue=""}:{required?:boolean;label:string;initialValue?:string|null}) {
   const [dob,setDob]=useState(String(initialValue??"").slice(0,10));
+  const dobRef=useRef<HTMLInputElement>(null);
+  useEffect(()=>{
+    const el=dobRef.current;
+    if(!el)return;
+    const sync=()=>setDob(el.value);
+    el.addEventListener("input",sync);
+    el.addEventListener("change",sync);
+    sync();
+    return ()=>{el.removeEventListener("input",sync);el.removeEventListener("change",sync);};
+  },[]);
   const age=(()=>{
     if(!/^\d{4}-\d{2}-\d{2}$/.test(dob))return null;
     const date=new Date(dob+"T00:00:00"),today=new Date();
-    if(Number.isNaN(date.getTime())||date>today)return null;
+    if(Number.isNaN(date.getTime())||date>today||date.getFullYear()!==Number(dob.slice(0,4))||date.getMonth()+1!==Number(dob.slice(5,7))||date.getDate()!==Number(dob.slice(8,10)))return null;
     let years=today.getFullYear()-date.getFullYear();
     if(today.getMonth()<date.getMonth()||(today.getMonth()===date.getMonth()&&today.getDate()<date.getDate()))years--;
     return years>=0&&years<=130?years:null;
   })();
-  return <label style={{display:"grid",gap:6,minWidth:0,fontSize:12}}>{label}<input type="date" name="date_of_birth" value={dob} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}</label>;
+  return <label className="client-form-field"><span className="jos-field-caption">{label}{required && <em className="client-required"> *</em>}</span><input required={required} ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}<CustomerFieldMessage name="date_of_birth"/></label>;
 }
+function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{initial?:string[];required:boolean;name:string;label:string;staff:string[];selectLabel:string}) {
+  const [selected,setSelected]=useState<string[]>(initial);
+  const {t}=useUiLanguage();
+  const canSelectAll=staff.length>0 && staff.length<=10 && staff.join("; ").length<=150;
+  return <fieldset className="client-employees"><legend>{label}{required && <em className="client-required"> *</em>}</legend><details><summary aria-label={label} data-validation-field={name}>{selected.length?selected.join(", "):selectLabel}</summary>
+    <div>{!staff.length && <small>{t("No available employees")}</small>}
+      {canSelectAll && <label><input type="checkbox" checked={selected.length===staff.length} data-validation-field={name} onChange={e=>setSelected(e.currentTarget.checked?[...staff]:[])}/>{t("Select All")}</label>}
+      {staff.map(person=><label key={person}><input type="checkbox" name={name} value={person} checked={selected.includes(person)} disabled={!selected.includes(person) && (selected.length>=10 || [...selected,person].join("; ").length>150)}
+      onChange={e=>setSelected(current=>e.target.checked?[...current,person]:current.filter(value=>value!==person))}/>{person}</label>)}</div>
+  </details><CustomerFieldMessage name={name} value={selected}/></fieldset>;
+}
+
 export default function EditCustomerPage() {
-  const { t } = useUiLanguage();
-  const {extraFields,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
-  const configChoices=(category:string,fallback:string[],current:unknown)=>[...new Set([...((configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)).length?(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)):fallback),...(current?[String(current)]:[])])];
+  const {t}=useUiLanguage();
+  const {publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
-  const secretFetcher=useFetcher<typeof action>();
+  const locationFetcher=useFetcher<{saved?:boolean;error?:string}>();
+  const [quickTarget,setQuickTarget]=useState("");
+  const [quickZoneName,setQuickZoneName]=useState("");
+  const [quickSubZoneName,setQuickSubZoneName]=useState("");
+  const [quickBoxName,setQuickBoxName]=useState("");
+  const [kycBusy,setKycBusy]=useState(false);
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const [boxId,setBoxId]=useState(String(c.box_id??""));
+  const filteredSubZones=(subZones as any[]).filter(x=>String(x.parent_id)===zoneId);
+  const filteredBoxes=(boxes as any[]).filter(x=>String(x.sub_zone_id)===subZoneId);
+  const [selectedPackageId,setSelectedPackageId]=useState(String(c.package_id??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
-  const [kycBusy,setKycBusy]=useState(false);
-  const [activeTab,setActiveTab]=useState("personal");
-   const [showAllSections,setShowAllSections]=useState(true);
-  const [zoneSearch,setZoneSearch]=useState("");
-  const [subZoneSearch,setSubZoneSearch]=useState("");
-  const [boxSearch,setBoxSearch]=useState("");
+  const [protocol,setProtocol]=useState(String(c.protocol_type??""));
+  const [presentAddress,setPresentAddress]=useState(String(c.present_address??""));
+  const [permanentAddress,setPermanentAddress]=useState(String(c.permanent_address??""));
+  const [sameAddress,setSameAddress]=useState(false);
+  const [showPppoeSecret,setShowPppoeSecret]=useState(false);
   const [routerSearch,setRouterSearch]=useState("");
-  const [packageSearch,setPackageSearch]=useState("");
-  const filteredZones=(zones as any[]).filter((x:any)=>(String(x.id)===zoneId||String(x.name).toLowerCase().includes(zoneSearch.toLowerCase())));
-  const filteredSubZones=(subZones as any[]).filter((x:any)=>String(x.parent_id)===zoneId&&(String(x.id)===subZoneId||String(x.name).toLowerCase().includes(subZoneSearch.toLowerCase())));
-  const filteredBoxes=(boxes as any[]).filter((x:any)=>String(x.sub_zone_id)===subZoneId&&(String(x.id)===String(c.box_id??"")||String(x.name).toLowerCase().includes(boxSearch.toLowerCase())));
-  const filteredRouters=(routerOptions as any[]).filter((x:any)=>(String(x.id)===String(c.mikrotik_router_id??"")||String(x.name).toLowerCase().includes(routerSearch.toLowerCase())));
-  const filteredPackages=(packages as any[]).filter((x:any)=>(String(x.id)===String(c.package_id??"")||String(x.name).toLowerCase().includes(packageSearch.toLowerCase())));
-  const validateBeforeSubmit=(event:React.FormEvent<HTMLFormElement>)=>{
-    const form=event.currentTarget;
-    const invalid=form.querySelector<HTMLElement>(":invalid");
-    if(!invalid)return;
-    event.preventDefault();
-    const panel=invalid.closest<HTMLElement>("[data-edit-tab-panel]");
-    if(panel&&panel.dataset.editTabPanel){
-      setShowAllSections(false);
-       setActiveTab(panel.dataset.editTabPanel);
-      window.setTimeout(()=>{invalid.focus();(invalid as HTMLInputElement).reportValidity?.();},0);
-    } else {
-      (invalid as HTMLInputElement).reportValidity?.();
-    }
-  };
-  const extraFetcher=useFetcher<{error?:string;extraSaved?:boolean}>();
+  const [conditionValues,setConditionValues]=useState<Record<string,string>>({billing_status:String(c.billing_status??""),client_type:String(c.client_type??""),connection_type:String(c.connection_type??"")});
+  const condition={...conditionValues,protocol_type:protocol};
+  const required=(id:string)=>{const spec=layout.fields.find(f=>f.id===id);return !!spec&&entryRequired(spec,condition);};
+  const label=(id:string)=>{const text=layout.fields.find(f=>f.id===id)?.label||id;return id==="monthly_bill_override"&&text==="Monthly Bill"?t("Monthly Bill (৳)"):id==="username"&&protocol==="pppoe"&&text==="Username / IP"?"PPPoE Username":t(text);};
   const extraValues:Record<string,string>=JSON.parse(c.custom_form_data||"{}");
-  const formOpen=<Form className="customer-edit-form" method="post" encType="multipart/form-data" noValidate onSubmit={validateBeforeSubmit} style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:16,padding:14,display:"grid",gap:12,paddingBottom:100}}>
-      {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:7}}>{result.error}</div>}
-      <div role="tablist" aria-label={t("Customer edit sections")} className="customer-edit-tabs" style={{position:"sticky",top:0,zIndex:15,display:"flex",gap:8,overflowX:"auto",padding:"10px 0",background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>
-        <button id="edit-tab-all" type="button" role="tab" aria-selected={showAllSections} aria-controls="edit-customer-form-sections" onClick={()=>setShowAllSections(true)} style={{whiteSpace:"nowrap",padding:"10px 14px",borderRadius:8,border:showAllSections?"1px solid #075af2":"1px solid #cbd5e1",background:showAllSections?"#075af2":"#fff",color:showAllSections?"#fff":"#334155",fontWeight:700,cursor:"pointer"}}>{t("All Sections")}</button>
-        {[["personal","Personal Info"],["kyc","e-KYC & Documents"],["contact","Contact & Location"],["network","Network & Product"],["service","Service & Billing"]].map(([id,label])=><button key={id} id={`edit-tab-${id}`} type="button" role="tab" aria-selected={!showAllSections&&activeTab===id} aria-controls={`edit-panel-${id}`} onClick={()=>{setShowAllSections(false);setActiveTab(id);}} style={{whiteSpace:"nowrap",padding:"10px 14px",borderRadius:999,border:!showAllSections&&activeTab===id?"1px solid #21465e":"1px solid #cbd5e1",background:!showAllSections&&activeTab===id?"#21465e":"#fff",color:!showAllSections&&activeTab===id?"#fff":"#334155",fontWeight:700,cursor:"pointer"}}>{t(label)}</button>)}
-      </div>
-      <div id="edit-customer-form-sections" className="customer-edit-panels" style={{gridColumn:"1/-1",display:"grid",gap:12}}>
-      <div id="edit-panel-personal" role="tabpanel" aria-labelledby="edit-tab-personal" data-edit-tab-panel="personal" style={{display:showAllSections||activeTab==="personal"?"block":"none"}}>
-<Section title={t("Personal Information")}>
-
-        <Input label={t("Customer Name")} name="name" value={c.name} required/>
-        <Input label={t("Occupation")} name="occupation" value={c.occupation}/>
-        <Input label={t("Remarks / Special Note")} name="special_note" value={c.special_note} multiline/>
-        <div style={field}><Input label={t(c.customer_photo_key ? "Replace Customer Photo (JPG/PNG/WebP, max 5 MB)" : "Customer Photo (JPG/PNG/WebP, max 5 MB)")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current customer photo")}</a>}</div>
-      
-      </Section>
-      </div>
-      <div id="edit-panel-kyc" role="tabpanel" aria-labelledby="edit-tab-kyc" data-edit-tab-panel="kyc" style={{display:showAllSections||activeTab==="kyc"?"block":"none"}}>
-<Section id="customer-kyc" title={t("Existing Customer e-KYC / OCR · পুরোনো ক্লায়েন্টের e-KYC")}>
-
-                <Input label={t("National ID Number (enter only to replace; encrypted at rest)") } name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>
-        <Input label={t("Registration Form No.")} name="registration_form_no" value={c.registration_form_no}/>
-        <SelectField label={t("Gender")} name="gender" value={c.gender}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">{t("Other")}</option></SelectField>
-        <CustomerAgeField initialValue={c.date_of_birth} label={t("Date of Birth")}/>
-        <Input label={t("Father's Name")} name="father_name" value={c.father_name}/>
-        <Input label={t("Mother's Name")} name="mother_name" value={c.mother_name}/>
-        <CustomerNidDocuments customerId={c.id} hasFront={Boolean(c.nid_photo_key)} hasBack={nidBackAvailable} canView={canViewSensitiveDocuments} backUnavailable={nidBackUnavailable}/>
-        <div style={field}><Input label={t(c.registration_form_photo_key ? "Replace Registration Form Picture (JPG/PNG/WebP, max 5 MB)" : "Registration Form Picture (JPG/PNG/WebP, max 5 MB)")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&(canViewSensitiveDocuments?<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer" style={{fontSize:12,color:"#941b81"}}>{t("View current registration form")}</a>:<small>{t("Saved registration form · NID view permission required")}</small>)}</div>
-<CustomerKycOcr onBusyChange={setKycBusy} allowUpdatingExisting/>
-        {canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
+  const selectedPackage=(packages as any[]).find(p=>String(p.id)===selectedPackageId);
+  const staffNames=(staff as any[]).map(p=>String(p.name));
+  const choices=(category:string,fallback:string[],current:unknown)=>[...new Set([...((configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)).length?(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name)):fallback),...(current?[String(current)]:[])])];
+  const fieldNode=(id:string,type="text",multiline=false)=> <Input label={label(id)} name={id} value={c[id]} type={type} multiline={multiline} required={required(id)}/>;
+  const select=(id:string,values:string[],placeholder=t("Select"))=><label className="client-form-field"><span className="jos-field-caption">{label(id)}{required(id)&&<em className="client-required"> *</em>}</span><select name={id} required={required(id)} defaultValue={String(c[id]??"")} style={control}><option value="">{placeholder}</option>{values.map(v=><option key={v} value={v}>{t(v)}</option>)}</select></label>;
+  const inputs:Record<string,React.ReactNode>={
+    name:fieldNode("name"),
+    name_bn:<Input label={label("name_bn")} name="name_bn" placeholder="শুধু যাচাইয়ের জন্য, সংরক্ষিত হয় না"/>,
+    father_name:fieldNode("father_name"),
+    mother_name:fieldNode("mother_name"),
+    gender:select("gender",["male","female","other"]),
+    date_of_birth:<CustomerAgeField initialValue={c.date_of_birth} label={label("date_of_birth")} required={required("date_of_birth")}/>,
+    occupation:fieldNode("occupation"),
+    nid_number:<Input label={label("nid_number")} name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>,
+    registration_form_no:fieldNode("registration_form_no"),
+    special_note:<div className="client-note">{fieldNode("special_note","text",true)}</div>,
+    customer_photo:<div className="client-form-stack"><Input label={label("customer_photo")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer">{t("View current customer photo")}</a>}</div>,
+    registration_form_photo:<div className="client-form-stack"><Input label={label("registration_form_photo")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&canViewSensitiveDocuments&&<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer">{t("View current registration form")}</a>}</div>,
+    nid_photo:<CustomerNidDocuments label={label("nid_photo")} compact side="front" customerId={c.id} hasFront={Boolean(c.nid_photo_key)} canView={canViewSensitiveDocuments}/>,
+    nid_back_photo:<CustomerNidDocuments label={label("nid_back_photo")} compact side="back" customerId={c.id} hasBack={nidBackAvailable} canView={canViewSensitiveDocuments} backUnavailable={nidBackUnavailable}/>,
+    mobile_number:fieldNode("mobile_number","tel"),
+    phone:fieldNode("phone","tel"),
+    email:<div className="client-span-two">{fieldNode("email","email")}</div>,
+    district:fieldNode("district"),
+    upazila:fieldNode("upazila"),
+    road_number:fieldNode("road_number"),
+    house_number:fieldNode("house_number"),
+    present_address:<div className="client-span-two"><label className="client-form-field"><span className="jos-field-caption">{label("present_address")}</span><textarea name="present_address" rows={3} style={control} value={presentAddress} onChange={e=>setPresentAddress(e.target.value)}/></label></div>,
+    permanent_address:<div className="client-span-two client-form-stack"><label className="client-form-field"><span className="jos-field-caption">{label("permanent_address")}</span><textarea name="permanent_address" rows={3} style={control} readOnly={sameAddress} value={sameAddress?presentAddress:permanentAddress} onChange={e=>setPermanentAddress(e.target.value)}/></label><label><input type="checkbox" name="same_as_present" value="1" checked={sameAddress} onChange={e=>setSameAddress(e.target.checked)}/> {t("Same as Present Address (copy it when saved)")}</label></div>,
+    facebook_url:fieldNode("facebook_url"),
+    linkedin_url:fieldNode("linkedin_url"),
+    twitter_url:fieldNode("twitter_url"),
+    location:<CustomerMapPicker label={label("location")} initialLatitude={c.latitude} initialLongitude={c.longitude}/>,
+    package_server:<label className="client-form-field"><span className="jos-field-caption">{label("package_server")}</span><input readOnly style={control} value={selectedPackage?.server_name||c.server_name||""}/></label>,
+    protocol_type:<label className="client-form-field"><span className="jos-field-caption">{label("protocol_type")}</span><select name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={control}><option value="">{t("Select Protocol")}</option>{[...new Set(["pppoe","ipoe","static-ip","hotspot","dhcp",...(protocol?[protocol]:[])])].map(v=><option key={v} value={v}>{({pppoe:"PPPoE",ipoe:"IPoE","static-ip":"Static IP",hotspot:"Hotspot",dhcp:"DHCP"} as Record<string,string>)[v]||v}</option>)}</select></label>,
+    zone:<div className="client-form-stack">
+          <Input required={required("zone")} label={label("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
+          {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>{setQuickZoneName(e.target.value);setQuickTarget("");}} maxLength={120} placeholder="New Zone name" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("zone");if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div>{quickTarget==="zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
+    sub_zone:<div className="client-form-stack">
+          <Input required={required("sub_zone")} label={label("sub_zone")} name="sub_zone"><select required={required("sub_zone")} name="sub_zone" value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} disabled={!zoneId} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
+          {canManageLocations && <details><summary style={{fontSize:11,color:zoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:zoneId?"pointer":"not-allowed"}}>＋ Add Sub Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickSubZoneName} onChange={e=>{setQuickSubZoneName(e.target.value);setQuickTarget("");}} disabled={!zoneId} maxLength={120} placeholder="New Sub Zone" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={!zoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("sub-zone");if(quickSubZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"sub-zone",parent_id:zoneId,location_name:quickSubZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:zoneId?1:.5}}>Add</button></div>{quickTarget==="sub-zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
+    box_id:<div className="client-form-stack">
+          <Input required={required("box_id")} label={label("box_id")} name="box_id"><select required={required("box_id")} name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} disabled={!subZoneId} style={control}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}{boxId&&!filteredBoxes.some((x:any)=>String(x.id)===boxId)&&<option value={boxId}>{boxId}</option>}</select></Input>{!subZoneId&&<input type="hidden" name="box_id" value={boxId}/>}
+          {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>{setQuickBoxName(e.target.value);setQuickTarget("");}} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("box");if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div>{quickTarget==="box" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
+        </div>,
+    connection_type:select("connection_type",choices("connection-type",["Fiber","Wireless","Ethernet","Other"],c.connection_type)),
+    cable_requirement_m:fieldNode("cable_requirement_m","number"),
+    fiber_code:fieldNode("fiber_code"),
+    core_number:fieldNode("core_number"),
+    core_color:fieldNode("core_color"),
+    device_type:fieldNode("device_type"),
+    device_serial:<div className="client-form-stack">{fieldNode("device_serial")}<CustomerMacScanner targetName="device_serial"/></div>,
+    vendor:fieldNode("vendor"),
+    purchase_date:fieldNode("purchase_date","date"),
+    client_code:fieldNode("client_code"),
+    package_id:<label className="client-form-field"><span className="jos-field-caption">{label("package_id")}<em className="client-required"> *</em></span><select name="package_id" value={selectedPackageId} required onChange={e=>{setSelectedPackageId(e.currentTarget.value);const next=(packages as any[]).find(p=>String(p.id)===e.currentTarget.value);if(next)setMonthlyBill(String(next.price));}} style={control}><option value="">{t("Select Package")}</option>{(packages as any[]).map(p=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}{selectedPackageId&&!selectedPackage&&<option value={selectedPackageId}>{selectedPackageId}</option>}</select></label>,
+    monthly_bill_override:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-monthly-bill">{label("monthly_bill_override")} <em className="client-required">*</em></label><input id="edit-client-monthly-bill" name="monthly_bill" type="number" inputMode="decimal" min="0" max="10000000" step="0.01" value={monthlyBill} required onChange={e=>setMonthlyBill(e.target.value)} style={control}/>{selectedPackage&&Number(monthlyBill)!==Number(selectedPackage.price)&&<button type="button" className="client-reset-price" onClick={()=>setMonthlyBill(String(selectedPackage.price))}>{t("Use package rate")} · ৳{selectedPackage.price}</button>}</div>,
+    mikrotik_profile:fieldNode("mikrotik_profile"),
+    client_type:select("client_type",choices("client-type",["Regular","Corporate","VIP","Free"],c.client_type),t("Select Type")),
+    billing_status:select("billing_status",[...new Set(["left","free","personal","inactive","active",String(c.billing_status||"")].filter(Boolean))]),
+    username:fieldNode("username"),
+    pppoe_secret:<div className="client-form-field"><label className="jos-field-caption" htmlFor="edit-client-password">{label("pppoe_secret")}</label><div className="client-password"><input id="edit-client-password" name="pppoe_secret" required={required("pppoe_secret")&&!hasPppoeSecret} type={showPppoeSecret?"text":"password"} autoComplete="new-password" maxLength={256} placeholder={t(hasPppoeSecret?"Leave blank to keep existing PPPoE password":"Enter PPPoE password")} style={control}/><button type="button" aria-controls="edit-client-password" aria-pressed={showPppoeSecret} onClick={()=>setShowPppoeSecret(v=>!v)}>{t(showPppoeSecret?"Hide":"Show")}</button></div></div>,
+    connection_date:fieldNode("connection_date","date"),
+    billing_start_month:fieldNode("billing_start_month","month"),
+    expire_date:fieldNode("expire_date","date"),
+    billing_day:<label className="client-form-field"><span className="jos-field-caption">{label("billing_day")}</span><select name="billing_day" defaultValue={String(c.billing_day??"")} style={control}><option value="">{t("Use day from Expire Date")}</option>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></label>,
+    reference_by:fieldNode("reference_by"),
+    connected_by:<EmployeeChoice required={required("connected_by")} name="connected_by" label={label("connected_by")} staff={[...new Set([...staffNames,...selectedStaffNames(c.connected_by)])]} initial={selectedStaffNames(c.connected_by)} selectLabel={t("Select")}/>,
+    assigned_to:<EmployeeChoice required={required("assigned_to")} name="assigned_to" label={label("assigned_to")} staff={[...new Set([...staffNames,...selectedStaffNames(c.assigned_to)])]} initial={selectedStaffNames(c.assigned_to)} selectLabel={t("Select")}/>,
+    affiliate_id:fieldNode("affiliate_id"),
+    is_vip:<label className="client-flag"><span><input name="is_vip" type="checkbox" value="1" defaultChecked={!!c.is_vip}/> {label("is_vip")}</span></label>,
+    greeting:<label className="client-flag"><span><input type="checkbox" disabled/> {label("greeting")}</span><small>{t("Greeting SMS is unavailable")}</small></label>,
+    ekyc:<div className="client-identity-check"><CustomerKycOcr heading={label("ekyc")} compact onBusyChange={setKycBusy} allowUpdatingExisting/><details className="client-consent-details"><summary>{t("Signed consent and onboarding")}</summary>{canViewKyc?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>
           <strong>{t("Saved KYC Scan History · আগের স্ক্যান")}</strong>
           {kycDocuments.length===0?<small>{t("No saved KYC scans. New scans are appended; earlier scans are retained.")}</small>:kycDocuments.map(doc=><div key={`${doc.source}-${doc.id}`} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
             <span>{doc.document_type.replaceAll("_"," ")} · {doc.created_at} · {Math.max(1,Math.round(doc.size_bytes/1024))} KB</span>
@@ -577,37 +808,38 @@ export default function EditCustomerPage() {
             <span>{record.onboarding_type==="corporate_sme"?t("Corporate / SME"):t("Home")} · {record.accepted_at} · OTP: {record.otp_status} · {record.consent_version}</span>
             <a href={"/api/customer-onboarding-consents/"+record.id+"/signature"} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>{t("View protected signature")}</a>
           </div>)}
-        </div>:null}
-      
-      </Section>
-      </div>
-      <div id="edit-panel-contact" role="tabpanel" aria-labelledby="edit-tab-contact" data-edit-tab-panel="contact" style={{display:showAllSections||activeTab==="contact"?"block":"none"}}>
-<Section title={t("Contact Information")}>
-
-        <CustomerMapPicker initialLatitude={c.latitude} initialLongitude={c.longitude}/>
-        <Input label={t("Map Latitude")} name="latitude" value={c.latitude} type="number" step="any" placeholder={t("e.g. 23.8103")}/>
-        <Input label={t("Map Longitude")} name="longitude" value={c.longitude} type="number" step="any" placeholder={t("e.g. 90.4125")}/>
-        <Input label={t("Mobile Number")} name="mobile_number" value={c.mobile_number}/>
-        <Input label={t("Phone Number")} name="phone" value={c.phone} required/>
-        <Input label={t("Email Address")} name="email" value={c.email} type="email"/>
-        <Input label={t("District")} name="district" value={c.district}/>
-        <Input label={t("Upazila / Thana")} name="upazila" value={c.upazila}/>
-        <Input label={t("Road Number")} name="road_number" value={c.road_number}/>
-        <Input label={t("House Number")} name="house_number" value={c.house_number}/>
-        <Input label={t("Facebook URL")} name="facebook_url" value={c.facebook_url}/>
-        <Input label={t("LinkedIn URL")} name="linkedin_url" value={c.linkedin_url}/>
-        <Input label={t("Twitter URL")} name="twitter_url" value={c.twitter_url}/>
-        <Input label={t("Present Address")} name="present_address" value={c.present_address} multiline/>
-        <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="same_as_present" value="1"/> {t("Same as Present Address (copy it when saved)")}</label>
-        <Input label={t("Permanent Address")} name="permanent_address" value={c.permanent_address} multiline/>
+        </div>:null}</details></div>
+  };
+  function renderFields(section:EntrySection){
+    const nodes:React.ReactNode[]=[];
+    const visible=layout.fields.filter(f=>f.section===section&&!f.hidden);
+    const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
+    const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Input name={f.id} label={f.label} value={extraValues[f.id]} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
+    for(let i=0;i<visible.length;i++){
+      const f=visible[i],group=family(f.id);
+      if(!group){nodes.push(render(f));continue;}
+      const items=[render(f)];
+      while(i+1<visible.length&&family(visible[i+1].id)===group)items.push(render(visible[++i]));
+      nodes.push(<div className={group} key={f.id}>{items}</div>);
+    }
+    return nodes;
+  }
+  return <main className="new-customer-page">
+    <header className="client-form-intro"><div><Link to="/customers">{t("Customers")}</Link><h1>{t("Edit Customer")}</h1></div><div className="client-entry-header-actions">{canManageFields&&<CustomerEntrySettings layout={layout} used={used}/>}<span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div></header>
+    <CustomerFieldIssues issue={null}>
+    <Form className="customer-edit-form" method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} onChange={e=>{const el=e.target;if(el instanceof HTMLSelectElement&&conditionSources.includes(el.name))setConditionValues(v=>({...v,[el.name]:el.value}));}} style={{background:"transparent",borderRadius:10,padding:0}}>
+      {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
+      <input type="hidden" name="intent" value="entry-parity"/>
+      <input type="hidden" name="entry_revision" value={layout.revision}/>
+      <input type="hidden" name="published_revision" value={publishedRevision}/>
+      <input type="hidden" name="client_profile" value={c.client_profile??""}/>
+      <input type="hidden" name="server_name" value={c.server_name??""}/>
+      {layout.sections.map(({id:section,label:title})=><Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
+      <PublishedFields sections={publishedSections} values={publishedValues}/>
+      <details className="client-consent-details"><summary>{t("Existing client controls")}</summary><Section title={t("Existing client controls")} tone="service">
+        <Link to={"/customers/"+c.id}>{t("Back to Profile")}</Link>
+        <SelectField label={t("Customer Status")} name="status" value={c.status}>{!["active","inactive","left","blocked"].includes(String(c.status??""))&&<option value={String(c.status??"")}>{t("Current status")}</option>}<option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <Input label={t("Address (legacy)")} name="address" value={c.address} multiline/>
-      
-      </Section>
-      </div>
-      <div id="edit-panel-network" role="tabpanel" aria-labelledby="edit-tab-network" data-edit-tab-panel="network" style={{display:showAllSections||activeTab==="network"?"block":"none"}}>
-<Section title={t("Network & Product Information")}>
-
-        <input type="hidden" name="server_name" value={c.server_name??""}/>
         {canInternet&&<label style={field}>{t("MikroTik Router for PPPoE ON/OFF")}
           <input aria-label={t("Search routers")} type="search" value={routerSearch} onChange={e=>setRouterSearch(e.target.value)} placeholder={t("Search routers")} style={control}/><select name="mikrotik_router_id" defaultValue={c.mikrotik_router_id??""} style={control}>
             <option value="">{t("Use Package Router (if assigned)")}</option>
@@ -615,69 +847,13 @@ export default function EditCustomerPage() {
           </select>
           <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
-        <label style={field}>{t("Zone")}<input aria-label={t("Search zones")} type="search" value={zoneSearch} onChange={e=>setZoneSearch(e.target.value)} placeholder={t("Search zones")} style={control}/><select value={zoneId} onChange={e=>{setZoneId(e.target.value);setSubZoneId("");setBoxId("");}} style={control}><option value="">{t("Select Zone")}</option>{filteredZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>{t("Sub Zone")}<input aria-label={t("Search sub-zones")} type="search" value={subZoneSearch} onChange={e=>setSubZoneSearch(e.target.value)} placeholder={t("Search sub-zones")} style={control}/><select value={subZoneId} onChange={e=>{setSubZoneId(e.target.value);setBoxId("");}} style={control}><option value="">{t("Select Sub Zone")}</option>{filteredSubZones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
-        <label style={field}>{t("Box")}<input aria-label={t("Search boxes")} type="search" value={boxSearch} onChange={e=>setBoxSearch(e.target.value)} placeholder={t("Search boxes")} style={control}/><select name="box_id" value={boxId} onChange={e=>setBoxId(e.target.value)} style={control}><option value="">{t("Unassigned")}</option>{filteredBoxes.map((b:any)=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
-        <SelectField label={t("Connection Type")} name="connection_type" value={c.connection_type}><option value="">{t("Select")}</option>{configChoices("connection-type",["Optical Fiber","Fiber","UTP","Wireless","Ethernet","Other"],c.connection_type).map((v:string)=><option key={v} value={v}>{v}</option>)}</SelectField>
-        <Input label={t("Cable Requirement (Meter)")} name="cable_requirement_m" value={c.cable_requirement_m} type="number"/>
-        <Input label={t("MikroTik / RADIUS Profile")} name="mikrotik_profile" value={c.mikrotik_profile} placeholder={t("Router profile name")}/>
-        <Input label={t("Fiber Code")} name="fiber_code" value={c.fiber_code}/>
-        <Input label={t("Number of Core")} name="core_number" value={c.core_number}/>
-        <Input label={t("Core Color")} name="core_color" value={c.core_color}/>
-        <Input label={t("Device")} name="device_type" value={c.device_type}/>
-        <Input label={t("Device MAC / Serial No.")} name="device_serial" value={c.device_serial}/>
-        <CustomerMacScanner targetName="device_serial"/>
-        <Input label={t("Vendor")} name="vendor" value={c.vendor}/>
-        <Input label={t("Purchase Date")} name="purchase_date" value={c.purchase_date} type="date"/>
-        <label style={field}>{t("Package *")}<input aria-label={t("Search packages")} type="search" value={packageSearch} onChange={e=>setPackageSearch(e.target.value)} placeholder={t("Search packages")} style={control}/><select name="package_id" defaultValue={c.package_id??""} required style={control} onChange={(event)=>{const selected=(packages as any[]).find((p:any)=>String(p.id)===event.target.value);if(selected)setMonthlyBill(String(selected.price??0));}}><option value="">{t("No package")}</option>{filteredPackages.map((p:any)=><option key={p.id} value={p.id}>{p.name} · {p.speed_mbps} Mbps · ৳{p.price}</option>)}</select></label>
-      
-      </Section>
-      </div>
-      <div id="edit-panel-service" role="tabpanel" aria-labelledby="edit-tab-service" data-edit-tab-panel="service" style={{display:showAllSections||activeTab==="service"?"block":"none"}}>
-<Section title={t("Service Information")} columns={5}>
-
-        <Input label={t("Customer Code *")} name="client_code" value={c.client_code} required/>
-        <Input label={t("Username / IP *")} name="username" value={c.username} required/>
-        <label style={field}>{t("PPPoE Password *")}<input name="pppoe_secret" type="password" required={!hasPppoeSecret} autoComplete="new-password" maxLength={256} defaultValue="" placeholder={t(hasPppoeSecret ? "Leave blank to keep existing PPPoE password" : "PPPoE password")} style={control}/></label>
-        <label style={field}>{t("Monthly Bill (৳)")}<input name="monthly_bill" type="number" min="0" max="10000000" step="0.01" value={monthlyBill} onChange={(event)=>setMonthlyBill(event.target.value)} style={control}/></label>
-        <input type="hidden" name="client_profile" value={c.client_profile||"Home"}/>
-        <SelectField label={t("Protocol Type")} name="protocol_type" value={String(c.protocol_type||"").toLowerCase()}><option value="">{t("Select Protocol")}</option>{configChoices("protocol-type",["pppoe","ipoe","static-ip","hotspot","dhcp"],String(c.protocol_type||"").toLowerCase()).map((v:string)=><option key={v.toLowerCase()} value={v.toLowerCase()}>{v}</option>)}</SelectField>
-        <SelectField label={t("Client Type *")} name="client_type" value={c.client_type} required><option value="">{t("Select Type")}</option>{configChoices("client-type",["Regular","Home","Corporate","VIP","Free"],c.client_type).map((v:string)=><option key={v} value={v}>{t(v)}</option>)}</SelectField>
-        <SelectField label={t("Customer Status")} name="status" value={c.status}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
-        <SelectField label={t("Billing Status *")} name="billing_status" value={c.billing_status} required>{!["left","free","personal","inactive","active"].includes(String(c.billing_status||"").toLowerCase()) && <option value={String(c.billing_status||"")} hidden>{t("Current legacy status")}</option>}{["left","free","personal","inactive","active"].map((v:string)=><option key={v} value={v}>{t(String((configOptions||[]).find((o:any)=>o.category==="billing-status" && String(o.code||o.name).toLowerCase()===v)?.name||v.charAt(0).toUpperCase()+v.slice(1)))}</option>)}</SelectField>
-        <Input label={t("Joining Date *")} name="connection_date" value={c.connection_date} type="date" required/>
-        <Input label={t("Billing Start Month")} name="billing_start_month" value={c.billing_start_month} type="month"/>
-        <Input label={t("Expire Date *")} name="expire_date" value={c.expire_date} type="date" required/>
-        <Input label={t("Monthly Billing Day (1–31; defaults to Expire Date)")} name="billing_day" value={c.billing_day ?? String(c.expire_date || "").slice(8,10)} type="number"/>
-        <Input label={t("Reference By")} name="reference_by" value={c.reference_by}/>
-        <label style={field}>{t("Connected By (select up to 10)")}<select name="connected_by" multiple defaultValue={selectedStaffNames(c.connected_by)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.connected_by).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-connected-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>{t("Select multiple employees with Ctrl or Cmd.")}</small></label>
-        <label style={field}>{t("Assign To * (select up to 10)")}<select name="assigned_to" multiple required defaultValue={selectedStaffNames(c.assigned_to)} size={Math.min(5,Math.max(3,(staff as any[]).length))} style={{...control,minHeight:105}}>{selectedStaffNames(c.assigned_to).filter((name:string)=>!(staff as any[]).some((s:any)=>s.name===name)).map((name:string)=><option key={`old-assigned-${name}`} value={name}>{name} (inactive)</option>)}{(staff as any[]).map((s:any)=><option key={s.id} value={s.name}>{s.name}</option>)}</select><small>{t("Select multiple employees with Ctrl or Cmd.")}</small></label>
-        <Input label={t("Affiliate ID")} name="affiliate_id" value={c.affiliate_id}/>
-        <label style={{...field,display:"flex",alignItems:"center",gap:8}}><input type="checkbox" name="is_vip" value="1" defaultChecked={!!c.is_vip}/> {t("VIP Client")}</label>
-      
-      </Section>
-      </div>
-      </div>
-      <div className="customer-edit-action-bar" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:50,padding:"10px 14px calc(10px + env(safe-area-inset-bottom))",background:"rgba(255,255,255,.96)",backdropFilter:"blur(10px)",borderTop:"1px solid #e2e8f0",boxShadow:"0 -8px 24px rgba(15,23,42,.10)"}}>
-        <div style={{maxWidth:1500,margin:"0 auto",display:"flex",justifyContent:"flex-end",gap:10,flexWrap:"wrap"}}>
-          <Link to={"/customers/"+c.id} style={{padding:"10px 16px",border:"1px solid #cbd5e1",borderRadius:9,background:"#fff",color:"#334155",textDecoration:"none"}}>{t("Cancel")}</Link>
-          <button type="submit" disabled={kycBusy} style={{padding:"10px 18px",background:"#21465e",color:"#fff",border:0,borderRadius:9,fontWeight:700,opacity:kycBusy?.65:1}}>{t("Save Changes")}</button>
-        </div>
-      </div>
-    </Form>;
-  return <main className="customer-edit-page" style={{width:"100%",maxWidth:1500,margin:"0 auto",padding:"8px 14px 120px",color:"#243448",boxSizing:"border-box"}}>
-    <style>{".edit-grid>*{min-width:0}.customer-edit-tabs button:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}@media(max-width:767px){.edit-grid{grid-template-columns:1fr!important;gap:16px!important}.edit-grid>*{grid-column:1/-1!important}.edit-grid input,.edit-grid select,.edit-grid textarea{font-size:16px!important;max-width:100%;min-width:0}.customer-edit-tabs{margin-inline:-4px}}@media(max-width:430px){.edit-grid{grid-template-columns:1fr!important}.customer-edit-action-bar>div{justify-content:stretch}.customer-edit-action-bar a,.customer-edit-action-bar button{flex:1;text-align:center}}"}</style>
-    <Link to={"/customers/"+c.id} style={{color:"#941b81",fontSize:13}}>{t("Back to Profile")}</Link>
-    <h1 className="customer-edit-headline" style={{fontSize:23,margin:"12px 0 4px"}}>{t("Edit Customer")}</h1><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/> {canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}
-    <p style={{fontSize:12,color:"#64748b",marginBottom:18}}>{t("Edit Customer form only changes personal, contact, network and service information. Balance, payment history and invoice amounts cannot be changed here.")}</p>
-    {extraFields.length>0 && <extraFetcher.Form method="post" className="client-extra-editor" key={c.custom_form_data}>
-      <strong>{t("Custom fields")}</strong><input type="hidden" name="intent" value="extra-values"/><input type="hidden" name="previous" value={c.custom_form_data||"{}"}/>
-      {extraFields.map(f=><label key={f.id}>{f.label}{f.kind==="textarea"?<textarea name={f.id} defaultValue={extraValues[f.id]||""} maxLength={4000}/>:<input type={f.kind} step={f.kind==="number"?"any":undefined} name={f.id} defaultValue={extraValues[f.id]||""} maxLength={400}/>}</label>)}
-      <button disabled={extraFetcher.state!=="idle"}>{t("Save custom fields")}</button>
-      {extraFetcher.data?.error && <small role="alert">{extraFetcher.data.error}</small>}{extraFetcher.data?.extraSaved && <small role="status">{t("Saved")}</small>}
-    </extraFetcher.Form>}
-    {formOpen}
+      </Section></details>
+      <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
+        <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
+        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
+      </div></div>
+    </Form>
+    </CustomerFieldIssues>
+    <details className="client-consent-details"><summary>{t("Connection status")}</summary><CustomerStatusToggle id={Number(c.id)} status={c.status} allowed={canToggle}/>{canInternet?<><CustomerConnectionControl customerId={Number(c.id)} observedStatus={c.connection_status}/><ConnectionDuration status={c.connection_status} since={c.connection_status==="online"?c.online_since:c.offline_since}/></>:null}</details>
   </main>;
 }
-
-

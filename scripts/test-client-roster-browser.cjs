@@ -493,6 +493,101 @@ async function checkUpdateChannels(page,peer){
   assert.deepEqual(await updateCounts(page),local,'Duplicate and invalid events do not cause a same-tab revalidation loop');
   assert.deepEqual(await updateCounts(peer),remote,'The duplicate cross-tab delivery does not refresh again');
 }
+
+/* #826: render both real form components with synthetic loader data. Only
+ * server operations, router hooks and translations are mocked. Browser checks
+ * use the production form CSS; no customer or network request is submitted. */
+async function verifyClientFormParity(browser) {
+  const vm=require('node:vm'),ts=require('typescript'),React=require('react');
+  const {renderToStaticMarkup}=require('react-dom/server');
+  let loaderData;
+  const modules=new Map();
+  const router={
+    useLoaderData:()=>loaderData,useActionData:()=>undefined,
+    useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
+    useRevalidator:()=>({state:'idle',revalidate(){throw Error('Unexpected revalidation');}}),
+    Link:({to,children,...props})=>React.createElement('a',{href:to,...props},children),
+    Form:({children,...props})=>React.createElement('form',props,children),
+  };
+  function load(relative){
+    const absolute=path.resolve(repo,relative);
+    if(modules.has(absolute))return modules.get(absolute);
+    const exports={};modules.set(absolute,exports);
+    const code=ts.transpileModule(fs.readFileSync(absolute,'utf8'),{
+      fileName:absolute,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}
+    }).outputText;
+    vm.runInNewContext(code,{exports,console,Date,URL,Response,crypto:globalThis.crypto,require(specifier){
+      if(specifier==='react'||specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='react-router')return router;
+      if(specifier.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
+      // Server-only imports are unused in this render. A submit is impossible.
+      if(specifier.includes('.server')||specifier.endsWith('/db')||specifier.endsWith('/customer-entry-storage')||specifier.endsWith('/customers.new'))return {};
+      if(!specifier.startsWith('.'))throw Error('Unexpected form render import: '+specifier);
+      const base=path.resolve(path.dirname(absolute),specifier);
+      const file=[base,base+'.ts',base+'.tsx'].find(candidate=>fs.existsSync(candidate)&&fs.statSync(candidate).isFile());
+      if(!file)throw Error('Missing form render dependency: '+specifier);
+      return load(file);
+    }},{filename:absolute});
+    return exports;
+  }
+  const entry=load('app/lib/customer-entry.ts');
+  const add=load('app/routes/customers.new.tsx').default;
+  const edit=load('app/routes/customers.$customerId.edit.tsx').default;
+  const custom={id:'custom_11111111-1111-4111-8111-111111111111',label:'Fixture installation note',section:'identity',kind:'text',hidden:false,rule:'optional',source:'',equals:''};
+  const layout={revision:4,sections:entry.initialSections,fields:[...entry.initialFields.map(f=>f.id==='special_note'?{...f,hidden:true}:f),custom]};
+  const packages=[{id:1,name:'Fixture 20 Mbps',speed_mbps:20,price:1000,profile_name:'fixture',server_name:'Fixture router'}];
+  const zones=[{id:10,name:'Fixture zone'}],subZones=[{id:20,parent_id:10,name:'Fixture sub-zone'}],boxes=[{id:30,parent_id:20,sub_zone_id:20,zone_id:10,name:'Fixture box'}];
+  const publishedSections=[{key:'fixture',label:{en:'Fixture details',bn:'Fixture details'},visible:true,fields:[{key:'fixture_note',label:{en:'Fixture note',bn:'Fixture note'},source:'custom',type:'text',visible:true,required:false,width:1}]}];
+  const shared={layout,used:[],canManageFields:true,canManageLocations:true,packages,zones,subZones,boxes,configOptions:[],publishedSections};
+  loaderData={...shared,billingMonth:'2026-11',canEditMonthlyBill:true,staff:['Fixture employee']};
+  const addHtml=renderToStaticMarkup(React.createElement(add));
+  loaderData={...shared,entryLayout:layout,publishedValues:{fixture_note:'Existing note'},publishedRevision:'fixture',
+    customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
+    selectedZoneId:10,selectedSubZoneId:20,staff:[{id:1,name:'Fixture employee'}],routerOptions:[],hasPppoeSecret:true,canViewSensitiveDocuments:false,canViewKyc:false,kycDocuments:[],onboardingConsents:[],nidBackAvailable:false,nidBackUnavailable:false,canToggle:false,canInternet:false};
+  const editHtml=renderToStaticMarkup(React.createElement(edit));
+  const css=['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')).join('\n');
+  for(const width of [1440,390,360])for(const theme of ['light','dark']){
+    const snapshots={};
+    for(const [mode,html] of [['add',addHtml],['edit',editHtml]]){
+      const page=await browser.newPage({viewport:{width,height:width>1000?960:844},deviceScaleFactor:1});
+      try{
+        await page.route('**/*',route=>route.abort());
+        await page.setContent('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell" data-theme="'+theme+'">'+html+'</div></body></html>');
+        await settleLayout(page);
+        const metric=await page.evaluate(()=>{
+          const form=document.querySelector('main.new-customer-page form');
+          const cards=[...form.querySelectorAll(':scope>.new-customer-card')];
+          const controls=['name','phone','client_code','username','package_id','billing_day'].map(name=>{
+            const element=form.querySelector('[name="'+name+'"]'),style=getComputedStyle(element);
+            return {name,border:style.borderRadius,font:style.fontSize,background:style.backgroundColor,height:style.minHeight};
+          });
+          return {sections:cards.map(card=>({tone:card.dataset.tone,title:card.querySelector('header h2').textContent,columns:getComputedStyle(card.querySelector('.registration-grid')).gridTemplateColumns.split(' ').length})),
+            controls,documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth,
+            save:form.querySelector('button[type="submit"]').textContent.trim(),forms:document.querySelectorAll('main.new-customer-page form').length,
+            name:form.querySelector('[name="name"]').value,packageId:form.querySelector('[name="package_id"]').value,
+            secret:form.querySelector('[name="pppoe_secret"]').value,hiddenNote:!!form.querySelector('[name="special_note"]'),
+            custom:form.querySelector('[name="custom_11111111-1111-4111-8111-111111111111"]').value,
+            published:form.querySelector('[name="ui_field.fixture_note"]').value};
+        });
+        snapshots[mode]=metric;
+        await page.screenshot({path:path.join(output,'client-form-'+mode+'-'+width+'-'+theme+'.png'),fullPage:true});
+        assert.equal(metric.forms,1,'One multipart form per route');
+        assert.equal(metric.hiddenNote,false,'Both forms honor hidden fields');
+        assert.equal(metric.secret,'','Existing secret must never be prefilled in plaintext');
+        assert.equal(metric.save,'Save & Exit');
+        assert.ok(metric.documentWidth<=width+1&&metric.bodyWidth<=width+1,mode+' form must fit viewport at '+width+' '+theme);
+      }finally{await page.close();}
+    }
+    assert.deepEqual(snapshots.edit.sections,snapshots.add.sections,'Configured section order and responsive columns match');
+    assert.deepEqual(snapshots.edit.controls,snapshots.add.controls,'Common form controls have the same visual CSS');
+    assert.equal(snapshots.edit.name,'Fixture Customer');
+    assert.equal(snapshots.edit.packageId,'1');
+    assert.equal(snapshots.edit.custom,'Existing cabinet');
+    assert.equal(snapshots.edit.published,'Existing note');
+    console.log('PASS actual Add/Edit form parity '+width+' '+theme);
+  }
+}
+
 async function main() {
   const built = await buildPreview(output);
   const { server, origin } = await serve();
@@ -500,6 +595,7 @@ async function main() {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    await verifyClientFormParity(browser);
     for (const name of ['customers', 'billing', 'monitoring']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: width > 1000 ? 960 : 844 }, deviceScaleFactor: 1 });
       page.setDefaultTimeout(10_000);
