@@ -6,14 +6,30 @@ const SESSION_KEY = 'jupiter-mobile-session-v1';
 export type ActorKind = 'staff' | 'client';
 export type MobileIdentity = { kind: ActorKind; name: string; role: string; permissions: string[]; customerCode?: string; staffId?: number };
 type StoredSession = { kind: ActorKind; token: string };
+
+/** Serialize native secure-storage operations. A delayed clear from an old
+ * session must not erase a newer login token saved in the meantime. */
+let secureStoreTail: Promise<void> = Promise.resolve();
+function secureStoreOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const current = secureStoreTail.then(operation, operation);
+  secureStoreTail = current.then(() => undefined, () => undefined);
+  return current;
+}
 async function readSession(): Promise<StoredSession | null> {
   if (Platform.OS === 'web') return null;
-  const raw = await SecureStore.getItemAsync(SESSION_KEY);
-  if (!raw) return null;
-  try { const value=JSON.parse(raw) as StoredSession; if ((value?.kind === 'staff' || value?.kind === 'client') && typeof value.token === 'string' && /^[0-9a-f]{64}$/i.test(value.token)) return value; await SecureStore.deleteItemAsync(SESSION_KEY); return null; }
-  catch { await SecureStore.deleteItemAsync(SESSION_KEY); return null; }
+  return secureStoreOperation(async () => {
+    const raw = await SecureStore.getItemAsync(SESSION_KEY);
+    if (!raw) return null;
+    try {
+      const value = JSON.parse(raw) as StoredSession;
+      if ((value?.kind === 'staff' || value?.kind === 'client') && typeof value.token === 'string' && /^[0-9a-f]{64}$/i.test(value.token)) return value;
+      await SecureStore.deleteItemAsync(SESSION_KEY); return null;
+    } catch { await SecureStore.deleteItemAsync(SESSION_KEY); return null; }
+  });
 }
-export async function clearMobileSession() { if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(SESSION_KEY); }
+export async function clearMobileSession() {
+  if (Platform.OS !== 'web') await secureStoreOperation(() => SecureStore.deleteItemAsync(SESSION_KEY));
+}
 export async function apiRequest(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
@@ -29,6 +45,6 @@ export async function saveMobileSession(kind: ActorKind, token: unknown) {
   if (Platform.OS === 'web') return;
   if (kind !== 'staff' && kind !== 'client') throw new Error('ERP returned an invalid account type.');
   if (typeof token !== 'string' || !/^[0-9a-f]{64}$/i.test(token)) throw new Error('ERP did not establish a secure mobile session.');
-  await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token } satisfies StoredSession));
+  await secureStoreOperation(() => SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token } satisfies StoredSession)));
 }
 export async function storedActorKind(): Promise<ActorKind | null> { return (await readSession())?.kind || null; }
