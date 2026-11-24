@@ -74,6 +74,52 @@ export async function collectSnmpPaths(device,version,openSession,collect,isVarb
   throw Error("No verified SNMP path");
 }
 
+// JSON.parse accepts duplicate keys (last value wins). A receipt or config
+// grant with contradictory fields is not authoritative. Validate syntax first,
+// then scan the validated tokens for duplicate decoded keys in each object.
+function strictResponseJson(raw){
+  const value=JSON.parse(raw,(_key,v)=>{
+    if(typeof v==="number"&&!Number.isFinite(v))throw Error("Non-finite response number");
+    return v;
+  });
+  if(!value||typeof value!=="object"||Array.isArray(value))throw Error("Expected response object");
+  const stack=[];
+  const tokens=/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]/g;
+  let m;
+  while((m=tokens.exec(raw))!==null){
+    const token=m[0];
+    if(token==="{")stack.push(new Set());
+    else if(token==="[")stack.push(null);
+    else if(token==="}"||token==="]")stack.pop();
+    else{
+      let end=tokens.lastIndex;
+      while(/[ \t\r\n]/.test(raw[end]||""))end++;
+      if(raw[end]!==":")continue;
+      const keys=stack[stack.length-1],key=JSON.parse(token);
+      if(!keys||keys.has(key))throw Error("Ambiguous response field");
+      keys.add(key);
+    }
+  }
+  return value;
+}
+async function boundedResponseJson(response,limit){
+  if(!response.body)throw Error("Missing response body");
+  const reader=response.body.getReader();
+  const decoder=new TextDecoder("utf-8",{fatal:true});
+  let size=0,raw="";
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>limit){await reader.cancel();throw Error("Oversized response");}
+      raw+=decoder.decode(value,{stream:true});
+    }
+    raw+=decoder.decode();
+  }finally{reader.releaseLock();}
+  return strictResponseJson(raw);
+}
+
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, pause=sleep, maxAttempts=3}={}) {
   const url = new URL(endpoint);
@@ -106,22 +152,8 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
     if (response.ok) {
       let ack;
       try {
-        // The actual ERP ACK is a small JSON object; don't log raw responses.
-        if (!response.body) throw new Error("Missing ACK");
-        const reader=response.body.getReader();
-        const decoder=new TextDecoder("utf-8",{fatal:true});
-        let size=0, raw="";
-        try {
-          while (true) {
-            const {done,value}=await reader.read();
-            if (done) break;
-            size+=value.byteLength;
-            if (size>8192) { await reader.cancel(); throw new Error("Oversized ACK"); }
-            raw+=decoder.decode(value,{stream:true});
-          }
-          raw+=decoder.decode();
-        } finally { reader.releaseLock(); }
-        ack=JSON.parse(raw);
+        // A small, unambiguous JSON receipt; never log raw responses.
+        ack=await boundedResponseJson(response,8192);
       } catch { throw new Error("Collector ACK missing or invalid"); }
       if (ack?.success !== true || ack.device_id !== batch.device_id ||
           ack.accepted !== count || (isOlt ? ack.timestamp : ack.source_timestamp) !== stamp)
@@ -145,10 +177,7 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
 const oracleConfigEndpoint="https://erp.jupiterbd.net/api/nms/agent-config";
 async function oracleJson(response){
  if(!response.ok){try{await response.body?.cancel()}catch{}throw Error("Oracle configuration request rejected ("+response.status+")")}
- if(!response.body)throw Error("Oracle configuration response missing");
- const reader=response.body.getReader();const decoder=new TextDecoder("utf-8",{fatal:true});let size=0,raw="";
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>16384){await reader.cancel();throw Error("Oracle configuration response too large")}raw+=decoder.decode(value,{stream:true})}raw+=decoder.decode()}finally{reader.releaseLock()}
- return JSON.parse(raw);
+ return boundedResponseJson(response,16384);
 }
 function oracleUrl(id){
  if(!Number.isSafeInteger(id)||id<1)throw Error("Invalid Oracle device ID");
