@@ -155,3 +155,19 @@ assert 'COALESCE(excluded.snmp_credential_ciphertext,nms_device_settings.snmp_cr
 assert 'Save changed connection settings with polling paused' in nms_api
 assert 'Enter read-only credentials for a new host or SNMP version' in nms_api
 print("NMS connection editor preserves encrypted credentials and does not claim live sync")
+
+# The machine route is distinct from old router-agent token handling.
+secret_source=(ROOT/"app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf-8")
+agent_config=(ROOT/"app/routes/api.nms.agent-config.tsx").read_text(encoding="utf-8")
+assert 'manageOracleSync:admin(session)' in nms_api
+assert 'if(!admin(session))return json({success:false,error:"Administrator permission required for Oracle grants"}' in nms_api
+assert 'data-section-key="oracle-config-permission"' in nms_ui
+assert 'oracle_sync_revoke' in secret_source and 'oracle_sync_authorize' in secret_source
+assert 'token_hash:await digestHex(token)' in secret_source
+assert 'c.revision!==g.revision' in secret_source
+assert 'g.generation!==reg.generation' in secret_source
+assert 'fresh(g.verified_at)' in secret_source
+assert 'collector")==="oracle"' in agent_config
+assert "nms_agent_registrations WHERE token_hash=?" in agent_config
+assert 'nms.oracle.sync.device.v1.' in secret_source
+print("PASS Oracle permission and exact-revision config sync contracts (no network)")

@@ -56,3 +56,7 @@ Keep `scripts/snmp-collector-delivery.mjs` beside the existing switch collector 
 
 ## Optional alternate private path
 The existing v2c collector may use one or two explicit private IPv4 `access_paths` with `mode:"private"`, host and port. Supply verified `expected_sys_name` and `expected_sys_object_id`, confirm inventory identity independently, and match top-level host/port to the first path. These may represent LAN or approved VPN routes; the code does not provision them. Only transport failures try a second path; identity/authentication failures stop. A change of path clears the previous counter baseline to avoid cross-path rate artifacts. Legacy config remains unchanged. Public DST-NAT is rejected for the existing v2c collector; a secure private path or separately reviewed v3 capability is required. No service installation or device changes are authorized.
+
+
+## Optional ERP configuration sync
+For existing private v2c devices, use the same Oracle Collector permission panel and one-time key described in [OLT_SNMP_READONLY_COLLECTOR.md](OLT_SNMP_READONLY_COLLECTOR.md). Set local `oracle_sync:"test"` only after independently confirming sysName/sysObjectID. The collector pulls the exact authorized saved configuration per cycle and reports a read-only identity ACK. Explicit `collect` mode plus matching ERP approval are necessary for live metrics; revocation and changed settings fail closed. The switch rate baseline resets when the revision changes. No public v2c, service activation, or new collector is performed.

@@ -6,7 +6,7 @@
  * Only subtree/GET-BULK operations are used. There are NO SNMP SET calls.
  */
 import { readFile } from "node:fs/promises";
-import { deliverSnmpBatch, collectSnmpPaths } from "./snmp-collector-delivery.mjs";
+import { deliverSnmpBatch, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig } from "./snmp-collector-delivery.mjs";
 
 const configPath = process.argv[2] || process.env.OLT_COLLECTOR_CONFIG;
 if (!configPath) throw new Error("Usage: node olt-snmp-readonly-collector.mjs ./collector.json");
@@ -33,14 +33,14 @@ function fromEnv(name) {
   }
   return process.env[name];
 }
-function sessionFor(olt) {
+function sessionFor(olt,credential=null) {
   const port = olt.port === undefined ? 161 : Number(olt.port);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new Error("Invalid SNMP UDP port for OLT " + olt.device_id);
   }
   const options = { port, retries: 1, timeout: 4000, transport: "udp4" };
   if (olt.snmp_version === "v2c") {
-    return snmp.createSession(olt.host, fromEnv(olt.community_env), { ...options, version: snmp.Version2c });
+    return snmp.createSession(olt.host, credential?.community ?? fromEnv(olt.community_env), { ...options, version: snmp.Version2c });
   }
   if (olt.snmp_version === "v3") {
     // A dedicated read-only SNMPv3 authPriv account is recommended.
@@ -48,9 +48,9 @@ function sessionFor(olt) {
       name: olt.user,
       level: snmp.SecurityLevel.authPriv,
       authProtocol: snmp.AuthProtocols.sha,
-      authKey: fromEnv(olt.auth_key_env),
+      authKey: credential?.auth_password ?? fromEnv(olt.auth_key_env),
       privProtocol: snmp.PrivProtocols.aes,
-      privKey: fromEnv(olt.priv_key_env)
+      privKey: credential?.privacy_password ?? fromEnv(olt.priv_key_env)
     }, options);
   }
   throw new Error("SNMP version must be v2c or v3");
@@ -128,7 +128,7 @@ async function submit(olt, rows, timestamp) {
     });
   }
 }
-async function poll(olt) {
+async function poll(olt,credential=null) {
   if (!Number.isSafeInteger(olt.device_id) || olt.device_id < 1 ||
       typeof olt.host !== "string" || !olt.host.trim() ||
       /[\\s/:@]/.test(olt.host)) {
@@ -138,7 +138,7 @@ async function poll(olt) {
     throw new Error("Vendor-specific PON/ONU MIB columns not configured for device " + olt.device_id);
   }
   const measured=await collectSnmpPaths(olt,olt.snmp_version,
-    path=>sessionFor({...olt,host:path.host,port:path.port}),
+    path=>sessionFor({...olt,host:path.host,port:path.port},credential),
     async session=>({pon:await sampleTable(session,"pon",olt.columns.pon||[]),
       onu:await sampleTable(session,"onu",olt.columns.onu||[])}),
     vb=>snmp.isVarbindError(vb));
@@ -156,8 +156,15 @@ do {
   const started = Date.now();
   for (const olt of config.olts) {
     if (!running) break;
-    try { await poll(olt); }
-    catch (error) { console.error(new Date().toISOString(), "OLT", olt.device_id, String(error?.message || error)); }
+    try {
+      if(olt.oracle_sync!==undefined){
+        const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
+        const sync=await pullOracleSnmpConfig(olt,"olt",key);
+        const ready=await verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key);
+        if(ready&&running)await poll(sync.device,sync.credential);
+      }else await poll(olt);
+    }
+    catch (error) { console.error(new Date().toISOString(), "OLT", olt.device_id, olt.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":String(error?.message || error)); }
   }
   if (running) await sleep(Math.max(0, interval * 1000 - (Date.now() - started)));
 } while (running);

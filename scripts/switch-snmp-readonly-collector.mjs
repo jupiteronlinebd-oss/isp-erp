@@ -12,7 +12,7 @@
  * NO SET calls, NO RouterOS configuration changes, NO secrets in HTTPS body.
  */
 import {readFile} from "node:fs/promises";
-import {deliverSnmpBatch,collectSnmpPaths} from "./snmp-collector-delivery.mjs";
+import {deliverSnmpBatch,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig} from "./snmp-collector-delivery.mjs";
 const cfgPath=process.argv[2]||process.env.SWITCH_COLLECTOR_CONFIG;
 if(!cfgPath)throw Error("Supply a switch collector JSON config path");
 const config=JSON.parse(await readFile(cfgPath,"utf8"));
@@ -68,24 +68,24 @@ function walk(session,oid){
  });
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function poll(switchConfig){
+async function poll(switchConfig,credential=null,revision="legacy"){
  const deviceId=Number(switchConfig.device_id);
  const host=String(switchConfig.host||"");
  const port=Number(switchConfig.port||161);
  const communityName=String(switchConfig.community_env||"SWITCH_SNMP_COMMUNITY");
  if(!Number.isSafeInteger(deviceId)||deviceId<1||!/^[a-zA-Z0-9.-]+$/.test(host)||!Number.isSafeInteger(port)||port<1||port>65535)
   throw Error("Invalid configured switch device id, host or SNMP port");
- if(!/^[A-Z][A-Z0-9_]*$/.test(communityName)||!process.env[communityName])
+ if(!credential&&(!/^[A-Z][A-Z0-9_]*$/.test(communityName)||!process.env[communityName]))
   throw Error("Set environment secret "+communityName);
  const measured=await collectSnmpPaths({...switchConfig,host,port},"v2c",
-  path=>snmp.createSession(path.host,process.env[communityName],{version:snmp.Version2c,port:path.port,timeout:3500,retries:1,transport:"udp4"}),
+  path=>snmp.createSession(path.host,credential?.community??process.env[communityName],{version:snmp.Version2c,port:path.port,timeout:3500,retries:1,transport:"udp4"}),
   async session=>{
     const columns={};
     for(const [name,oid] of Object.entries(OIDS))columns[name]=await walk(session,oid);
     return columns;
   },vb=>snmp.isVarbindError(vb));
  const columns=measured.data;
- const pathKey=measured.mode+":"+measured.index;
+ const pathKey=revision+":"+measured.mode+":"+measured.index;
  if(previousPath.has(deviceId)&&previousPath.get(deviceId)!==pathKey){
    for(const key of previous.keys())if(key.startsWith(deviceId+":"))previous.delete(key);
  }
@@ -131,7 +131,14 @@ let running=true;process.on("SIGINT",()=>{running=false;});process.on("SIGTERM",
 do{
  for(const switchConfig of config.switches){
   if(!running)break;
-  try{await poll(switchConfig);}catch(e){console.error("Switch "+switchConfig.device_id+": "+(e instanceof Error?e.message:String(e)));}
+  try{
+    if(switchConfig.oracle_sync!==undefined){
+      const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
+      const sync=await pullOracleSnmpConfig(switchConfig,"switch",key);
+      const ready=await verifyOracleSnmpConfig(sync,path=>snmp.createSession(path.host,sync.credential.community,{version:snmp.Version2c,port:path.port,timeout:3500,retries:1,transport:"udp4"}),vb=>snmp.isVarbindError(vb),key);
+      if(ready&&running)await poll(sync.device,sync.credential,sync.revision);
+    }else await poll(switchConfig);
+  }catch(e){console.error("Switch "+switchConfig.device_id+": "+(switchConfig.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":(e instanceof Error?e.message:String(e))));}
  }
  if(running)await sleep(interval*1000);
 }while(running);
