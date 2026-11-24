@@ -35,13 +35,28 @@ assert "previousSample?.name===name" in switch_collector
 assert "performance.now()" in switch_collector
 assert "previous.delete(key)" in switch_collector
 assert "calculateSnmpRateBps(rx,prev?.rx,elapsed,maxGap)" in switch_collector
+assert "boundedSwitchIndexes(columns.ifName,columns.ifDescr)" in switch_collector
+assert "if(ports.length>=450)break" not in switch_collector
+assert "ports.slice(i,i+80)" in switch_collector
+assert "openSwitchSnmpSession(snmp,device,path,credential)" in switch_collector
+assert "openSwitchSnmpSession(snmp,sync.device,path,sync.credential)" in switch_collector
+assert "snmp_version:version" in switch_collector
 print("OLT collector/receiver compatibility checks passed")
 
 # Exercise the shared transport with synthetic HTTP responses only, no network.
 import subprocess
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps} from './scripts/snmp-collector-delivery.mjs';
+import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes,switchSnmpVersion,openSwitchSnmpSession} from './scripts/snmp-collector-delivery.mjs';
+// Poll more than the former 450-port cutoff without truncating, and reject
+// oversized combined columns before the collector starts sending chunks.
+const names=new Map(Array.from({length:600},(_,i)=>[600-i,'port']));
+const descriptions=new Map([[1,'duplicate'],[601,'extra'],[1000,'extra']]);
+const complete=boundedSwitchIndexes(names,descriptions);
+assert.equal(complete.length,602);
+assert.deepEqual(complete.slice(-3),[600,601,1000]);
+assert.equal(boundedSwitchIndexes(new Map(Array.from({length:1000},(_,i)=>[i+1,'p'])),new Map()).length,1000);
+assert.throws(()=>boundedSwitchIndexes(new Map(Array.from({length:1000},(_,i)=>[i+1,'p'])),new Map([[1001,'extra']])),/sample limit/);
 // Unknown SNMP fields and imprecise counters must not become zero traffic.
 for(const bad of [undefined,null,'',' ','-1','1.5','1e3',false,4294967296,NaN])
  assert.equal(parseSnmpUint32(bad),null);
@@ -104,6 +119,28 @@ const d={host:natPath.host,port:natPath.port,expected_sys_name:'fixture',
 assert.equal(resolveSnmpPaths({host:'10.1.0.2'},'v2c')[0].mode,'legacy');
 assert.equal(resolveSnmpPaths(d,'v3').length,2);
 assert.throws(()=>resolveSnmpPaths(d,'v2c'));
+// Verify the actual shared Switch session factory without sockets or secrets.
+const swV3={...d,snmp_version:'v3',source_restriction_confirmed:true,user:'fixture-user',auth_key_env:'FIXTURE_AUTH',priv_key_env:'FIXTURE_PRIV'};
+const fakeSnmp={Version2c:1,SecurityLevel:{authPriv:3},AuthProtocols:{sha:4},PrivProtocols:{aes:5},
+ createSession:(host,community,options)=>({host,community,options}),
+ createV3Session:(host,user,options)=>({host,user,options})};
+const fixtureEnv={FIXTURE_AUTH:'fixture-auth-password',FIXTURE_PRIV:'fixture-priv-password',SWITCH_SNMP_COMMUNITY:'fixture-private'};
+const oldSwitch={host:'10.44.0.2',port:2161};
+assert.equal(switchSnmpVersion(oldSwitch),'v2c');
+assert.deepEqual(openSwitchSnmpSession(fakeSnmp,oldSwitch,{mode:'legacy',host:oldSwitch.host,port:2161},null,fixtureEnv),
+ {host:oldSwitch.host,community:'fixture-private',options:{port:2161,timeout:3500,retries:1,transport:'udp4',version:1}});
+const v3Session=openSwitchSnmpSession(fakeSnmp,swV3,natPath,null,fixtureEnv);
+assert.equal(v3Session.options.port,1161);
+assert.deepEqual(v3Session.user,{name:'fixture-user',level:3,authProtocol:4,authKey:fixtureEnv.FIXTURE_AUTH,privProtocol:5,privKey:fixtureEnv.FIXTURE_PRIV});
+const syncSession=openSwitchSnmpSession(fakeSnmp,swV3,natPath,{auth_password:'fixture-remote-auth',privacy_password:'fixture-remote-priv'},{});
+assert.equal(syncSession.user.authKey,'fixture-remote-auth');
+assert.throws(()=>switchSnmpVersion({...swV3,source_restriction_confirmed:false}),/source restriction/);
+assert.throws(()=>switchSnmpVersion({...oldSwitch,snmp_version:'v3'}),/identity-pinned/);
+assert.throws(()=>switchSnmpVersion({...oldSwitch,snmp_version:'v1'}));
+assert.throws(()=>openSwitchSnmpSession(fakeSnmp,swV3,{...natPath,port:9999},null,fixtureEnv),/path mismatch/);
+assert.throws(()=>openSwitchSnmpSession(fakeSnmp,swV3,natPath,null,{}),/protected/);
+assert.throws(()=>openSwitchSnmpSession(fakeSnmp,swV3,natPath,{auth_password:'short',privacy_password:'fixture-remote-priv'},{}),/authPriv/);
+assert.equal(switchSnmpVersion({...swV3,host:privatePath.host,port:privatePath.port,access_paths:[privatePath],source_restriction_confirmed:false}),'v3');
 assert.throws(()=>resolveSnmpPaths({...d,expected_sys_name:''},'v3'));
 assert.throws(()=>resolveSnmpPaths({...d,access_paths:[natPath,natPath]},'v3'));
 assert.throws(()=>resolveSnmpPaths({...d,access_paths:[natPath,{...privatePath,host:'1.1.1.1'}]},'v3'));
@@ -160,27 +197,44 @@ assert.throws(()=>assertUniqueSnmpItemKeys([...onus,{type:'onu',key:'ONU-0'}]),/
 const syncKey="a".repeat(64),revision="b".repeat(64);
 const local={device_id:7,oracle_sync:"test",expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999",host:"10.1.0.2",port:161};
 const candidate={success:true,device_id:7,kind:"switch",host:"10.44.0.2",port:161,version:"v2c",path_mode:"private",revision,approved:true,expected_sys_name:local.expected_sys_name,expected_sys_object_id:local.expected_sys_object_id,credential:{community:"fixture-read-only"}};
-const pulled=await pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async(u,o)=>{
- assert.equal(u.origin,"https://erp.jupiterbd.net");assert.equal(u.searchParams.get("device_id"),"7");assert.equal(o.redirect,"error");assert.equal(o.headers.Authorization,"Bearer "+syncKey);return response(candidate);
+const syncEndpoint="https://erp.example.net:8443/api/switch/collector";
+const pulled=await pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async(u,o)=>{
+ assert.equal(u.origin,"https://erp.example.net:8443");assert.equal(u.pathname,"/api/nms/agent-config");assert.equal(u.searchParams.get("device_id"),"7");assert.equal(o.redirect,"error");assert.equal(o.headers.Authorization,"Bearer "+syncKey);return response(candidate);
 }});
-assert.equal(pulled.allowCollect,false);assert.equal(pulled.device.host,"10.44.0.2");assert.equal(local.host,"10.1.0.2");
+assert.equal(pulled.collectorEndpoint,syncEndpoint);assert.equal(pulled.allowCollect,false);assert.equal(pulled.device.host,"10.44.0.2");assert.equal(local.host,"10.1.0.2");
 for(const bad of [{...candidate,device_id:8},{...candidate,expected_sys_name:"different"},{...candidate,host:"8.8.8.8",path_mode:"dst_nat"},{...candidate,credential:{community:"public"}}]){
- await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response(bad)}));
+ await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(bad)}));
 }
-await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response({},403)}));
+await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({},403)}));
 for(const raw of [
  JSON.stringify(candidate).replace('"approved":true','"approved":false,"approved":true'),
  JSON.stringify(candidate).replace('"community":"fixture-read-only"','"community":"other","community":"fixture-read-only"'),
  JSON.stringify(candidate).replace(/}$/,' ,"extra":1e999}')
 ]){
- await assert.rejects(pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>new Response(raw)}));
+ await assert.rejects(pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>new Response(raw)}));
 }
-const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>response(candidate)});
+// Fail before sending credentials for missing, insecure or unrelated paths.
+for(const endpoint of [undefined,"http://erp.example.net/api/switch/collector","https://user:pass@erp.example.net/api/switch/collector","https://erp.example.net/api/olt/collector","https://erp.example.net/api/switch/collector?x=1","https://erp.example.net/api/switch/collector#x"]){
+ await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:endpoint,fetcher:async()=>assert.fail("unexpected fetch")}));
+}
+const remoteOverride=await pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({...candidate,collectorEndpoint:"https://unrelated.example.net/api/switch/collector"})});
+assert.equal(remoteOverride.collectorEndpoint,syncEndpoint);
+await pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:"https://erp.jupiterbd.net/api/switch/collector",fetcher:async u=>{assert.equal(u.origin,"https://erp.jupiterbd.net");return response(candidate)}});
+const publicLocal={...local,snmp_version:'v3',host:natPath.host,port:natPath.port,source_restriction_confirmed:true};
+const publicCandidate={...candidate,version:'v3',host:natPath.host,port:natPath.port,path_mode:'dst_nat',credential:{security_name:'fixture-user',auth_password:'fixture-auth-password',privacy_password:'fixture-priv-password'}};
+const publicGrant=await pullOracleSnmpConfig(publicLocal,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(publicCandidate)});
+assert.equal(publicGrant.device.snmp_version,'v3');assert.equal(publicGrant.allowCollect,false);
+assert.equal(openSwitchSnmpSession(fakeSnmp,publicGrant.device,natPath,publicGrant.credential,{}).options.port,1161);
+for(const badLocal of [local,{...publicLocal,source_restriction_confirmed:false},{...publicLocal,port:1162},{...publicLocal,host:'1.1.1.1'}])
+ await assert.rejects(pullOracleSnmpConfig(badLocal,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(publicCandidate)}));
+const privateGrant=await pullOracleSnmpConfig({...local,snmp_version:'v3'},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({...publicCandidate,host:privatePath.host,port:privatePath.port,path_mode:'private'})});
+assert.equal(privateGrant.device.snmp_version,'v3');
+const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(candidate)});
 assert.equal(active.allowCollect,true);
-const ackFetch=async(u,o)=>{const body=JSON.parse(o.body);assert.deepEqual(Object.keys(body).sort(),["result","revision"]);return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"})};
+const ackFetch=async(u,o)=>{assert.equal(u.origin,"https://erp.example.net:8443");assert.equal(u.pathname,"/api/nms/agent-config");const body=JSON.parse(o.body);assert.deepEqual(Object.keys(body).sort(),["result","revision"]);return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"})};
 assert.equal(await verifyOracleSnmpConfig(pulled,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch}),false);
 assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"wrong"),()=>false,syncKey,{fetcher:ackFetch}),false);
-assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch}),true);
-await assert.rejects(ackOracleSnmpConfig(7,revision,"passed",syncKey,{fetcher:async()=>response({success:true,device_id:8,revision,result:"passed",approved:true})}));
+assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch,collectorEndpoint:"https://unrelated.example.net/api/switch/collector"}),true);
+await assert.rejects(ackOracleSnmpConfig(7,revision,"passed",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({success:true,device_id:8,revision,result:"passed",approved:true})}));
 """],check=True)
 print("Synthetic SNMP shared delivery retry and ACK checks passed")

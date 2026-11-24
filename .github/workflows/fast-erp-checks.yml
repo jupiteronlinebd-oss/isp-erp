@@ -113,6 +113,8 @@ jobs:
         run: |
           node scripts/test-geofence-alert-sessions.mjs
           node scripts/test-session-location-guard.mjs
+      - name: Isolated ISP business identity regression
+        run: node scripts/test-tenant-business-boundaries.mjs
       - name: Mobile authenticated optional dashboard data
         run: node scripts/test-mobile-client-optional-data.mjs
       - name: Native role and permission navigation

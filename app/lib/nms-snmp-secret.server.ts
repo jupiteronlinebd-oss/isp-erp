@@ -50,11 +50,11 @@ async function candidate(env:OracleSyncEnv,r:DeviceRow|null,name:string,oid:stri
     !Number.isSafeInteger(r.port)||Number(r.port)<1||Number(r.port)>65535||r.polling_enabled!==0||!validIdentity(name,oid))return null;
  const path=ipv4Mode(r.host);
  if((r.mode==="wireguard_snmp"?path!=="private":r.mode==="direct_snmp"?path!=="dst_nat":true)||
-    !["v2c","v3"].includes(String(r.version))||(r.kind==="switch"&&r.version!=="v2c")||
-    (path==="dst_nat"&&(r.kind!=="olt"||r.version!=="v3")))return null;
+    !["v2c","v3"].includes(String(r.version))||
+    (path==="dst_nat"&&r.version!=="v3"))return null;
  const c=await decryptNmsSnmpCredential(r.ciphertext,env.NID_ENCRYPTION_KEY);
  const valid=(v:unknown,min:number,max:number)=>typeof v==="string"&&v.length>=min&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
- // Existing net-snmp OLT implementation supports SHA1/AES authPriv.
+ // Existing read-only net-snmp collectors support SHA1/AES authPriv.
  let credential:Record<string,string>;
  if(r.version==="v2c"){
    if(!valid(c?.community,1,128)||["public","private"].includes(c.community.toLowerCase()))return null;
@@ -110,7 +110,7 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any)
    // A new authorization must never accept an ACK from an earlier grant, even for identical settings.
    const authorizationNonce=hexToken();
    const c=await candidateOrNull(env,r,body.expected_sys_name,body.expected_sys_object_id,authorizationNonce);
-   if(!c)return noStore({success:false,error:"Save a paused Oracle connection with supported read-only credentials and valid IPv4 path first. Public OLT requires SHA1/AES SNMPv3 authPriv; Switch supports private v2c."},409);
+   if(!c)return noStore({success:false,error:"Save a paused Oracle connection with supported read-only credentials and valid IPv4 path first. Public OLT/Switch requires SHA1/AES SNMPv3 authPriv; Switch also requires a locally verified source restriction."},409);
    const next:Grant={generation:reg.generation,authorization_nonce:authorizationNonce,revision:c.revision,expected_sys_name:c.expected_sys_name,expected_sys_object_id:c.expected_sys_object_id,last_result:"pending",verified_at:null,approved:false};
    if(!await saveControl(env.DB,key,old,next,staffId,op,id))return noStore({success:false,error:"Grant changed; refresh."},409);
    return noStore({success:true,message:"Current saved revision authorized for Oracle read-only test; collection not approved."});
