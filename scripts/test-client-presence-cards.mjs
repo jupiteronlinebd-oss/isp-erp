@@ -72,7 +72,7 @@ for (const [field,allowed] of [
 }
 
 const dashboardApi = readFileSync(new URL("../app/routes/api.dashboard.tsx", import.meta.url), "utf8");
-assert.match(dashboardApi, /getStaffSession\(env, request\)/, "dashboard API must authenticate independently of Worker routing");
+assert.match(dashboardApi, /getStaffSession\(env,\s*request,\s*false,\s*\{\s*throwOnError:\s*true\s*\}\)/, "dashboard API must independently authenticate without touching the session and preserve dependency errors");
 assert.match(dashboardApi, /hasPermission\(session, "dashboard.view"\)/, "dashboard API must enforce RBAC");
 for (const key of ["customers", "activeCustomers", "invoices", "unpaidInvoices", "payments", "openTickets", "devices", "onlineDevices", "staff"]) {
   assert.match(dashboardApi, new RegExp(key + ": canRead\\("), "dashboard API must redact " + key);

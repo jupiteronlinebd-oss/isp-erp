@@ -7,7 +7,9 @@ export async function action({request,context}:ActionFunctionArgs) {
   if(request.method!=="POST") return reply({error:"Method not allowed"},405);
   if(!isSameOrigin(request)) return reply({error:"Invalid origin"},403);
   const env=context.cloudflare.env as Env;
-  const session=await getStaffSession(env,request);
+  let session:Awaited<ReturnType<typeof getStaffSession>>;
+  try {session=await getStaffSession(env,request,false,{throwOnError:true});}
+  catch {return reply({error:"Session verification temporarily unavailable",retryable:true},503);}
   if(!session) return reply({error:"Please sign in again"},401);
   if(!["admin","super_admin"].includes(session.role) || !hasPermission(session,"dashboard.view")) return reply({error:"Administrator access required"},403);
   const input:unknown=await request.json().catch(()=>null);

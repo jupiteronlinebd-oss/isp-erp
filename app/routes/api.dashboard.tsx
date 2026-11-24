@@ -6,7 +6,12 @@ const privateHeaders = { "Cache-Control": "no-store", "Vary": "Cookie, Authoriza
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
-  const session = await getStaffSession(env, request);
+  let session: Awaited<ReturnType<typeof getStaffSession>>;
+  try {
+    session = await getStaffSession(env, request, false, { throwOnError: true });
+  } catch {
+    return Response.json({ success: false, error: "Session verification temporarily unavailable", retryable: true }, { status: 503, headers: privateHeaders });
+  }
   if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401, headers: privateHeaders });
   if (!hasPermission(session, "dashboard.view")) {
     return Response.json({ success: false, error: "Dashboard view permission required" }, { status: 403, headers: privateHeaders });
