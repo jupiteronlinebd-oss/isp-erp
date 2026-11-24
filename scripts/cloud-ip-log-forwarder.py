@@ -109,6 +109,8 @@ CREATE TABLE IF NOT EXISTS spool(event_id TEXT PRIMARY KEY,payload TEXT NOT NULL
     return db
 
 def enqueue(db,batch,source):
+    binding=db.execute("SELECT source FROM binding WHERE id=1").fetchone()
+    if binding!=(source,): raise ValueError("Spool source binding mismatch")
     eid,payload,count=normalize(batch,source)
     digest=hashlib.sha256(payload.encode()).hexdigest()
     with db:
@@ -136,41 +138,80 @@ def post(router,token,payload):
     except (OSError,ValueError,urllib.error.URLError):
         return 0,{}
 
-def drain(db,router,token,limit=20,send=post,pause=time.sleep):
+def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1):
     if not re.fullmatch(r"[a-fA-F0-9]{64}",token or ""): raise ValueError("Router token required in environment")
-    if not 1<=limit<=100: raise ValueError("Invalid drain limit")
-    # One transaction per delivery. A second sender cannot claim the same
-    # local event concurrently. Crash after remote success: stable ID retries.
+    if not 1<=limit<=100 or type(retry_attempts) is not int or not 1<=retry_attempts<=5:
+        raise ValueError("Invalid drain or retry limit")
+    if db.execute("SELECT router_id FROM binding WHERE id=1").fetchone()!=(router,):
+        raise ValueError("Spool router binding mismatch")
+    # Keep the existing default (one attempt). Explicitly enabled bounded
+    # transient retries never hold the SQLite lock while backing off.
+    # All failures retain the payload and stable event ID for later replay.
     count=0
+    last_event=None
+    tries=0
     while count<limit:
         with db:
             db.execute("BEGIN IMMEDIATE")
-            row=db.execute("SELECT event_id,payload,record_count FROM spool WHERE state='pending' ORDER BY rowid LIMIT 1").fetchone()
+            row=db.execute("SELECT event_id,payload,record_count,digest FROM spool WHERE state='pending' ORDER BY rowid LIMIT 1").fetchone()
             if not row: break
-            eid,payload,n=row
-            at=dt.datetime.fromisoformat(json.loads(payload)["timestamp"].replace("Z","+00:00"))
-            age=(dt.datetime.now(UTC)-at).total_seconds()
+            eid,payload,n,digest=row
+            if eid!=last_event:
+                last_event=eid
+                tries=0
+            try:
+                envelope=json.loads(payload)
+                intact=(hashlib.sha256(payload.encode()).hexdigest()==digest and
+                        isinstance(envelope,dict) and envelope.get("event_id")==eid and
+                        envelope.get("event_type") in ("flow_batch","nat_mapping_batch") and
+                        isinstance(envelope.get("records"),list) and
+                        len(envelope["records"])==n and 1<=n<=50 and
+                        len(payload.encode())<=MAX_BYTES)
+                at=dt.datetime.fromisoformat(envelope["timestamp"].replace("Z","+00:00")) if intact else None
+                if at is None or at.tzinfo is None: raise ValueError("Spool integrity")
+                age=(dt.datetime.now(UTC)-at).total_seconds()
+            except (ValueError,TypeError,AttributeError,KeyError,OverflowError,RecursionError):
+                db.execute("UPDATE spool SET last_status='integrity_error' WHERE event_id=?",(eid,))
+                break
             if age>30*86400 or age < -300:
                 db.execute("UPDATE spool SET last_status='outside_ingest_time_window' WHERE event_id=?",(eid,))
                 break
             try: status,reply=send(router,token,payload)
             except (OSError,ValueError): status,reply=0,{}
-            ack=(200<=status<300 and isinstance(reply,dict) and reply.get("success") is True and ((reply.get("duplicate") is True and type(reply.get("accepted")) is int and reply["accepted"]==0) or (type(reply.get("accepted")) is int and reply["accepted"]==n and reply.get("event_type")==json.loads(payload)["event_type"])))
+            tries+=1
+            # The deployed Worker returns either processed duplicate + zero
+            # accepted, or full accepted count and matching type. Never
+            # accept contradictory duplicate/accepted combinations.
+            ack=(type(status) is int and 200<=status<300 and
+                 isinstance(reply,dict) and reply.get("success") is True and
+                 type(reply.get("accepted")) is int and
+                 ((reply.get("duplicate") is True and reply["accepted"]==0 and
+                   reply.get("event_type",envelope["event_type"])==envelope["event_type"]) or
+                  (reply.get("duplicate",False) is False and reply["accepted"]==n and
+                   reply.get("event_type")==envelope["event_type"])))
             if ack:
-                # Keep ID/digest tombstones to catch replay, not customer data.
                 db.execute("UPDATE spool SET state='acked',payload='',attempts=attempts+1,last_status='ack',acked_at=CURRENT_TIMESTAMP WHERE event_id=?",(eid,))
                 count+=1
             else:
-                db.execute("UPDATE spool SET attempts=attempts+1,last_status=? WHERE event_id=?",("http_"+str(status),eid))
-        if not ack: break
-        pause(1) # conservative initial throughput; benchmark before raising
+                safe_status=status if type(status) is int and 100<=status<=599 else 0
+                db.execute("UPDATE spool SET attempts=attempts+1,last_status=? WHERE event_id=?",("http_"+str(safe_status),eid))
+        if ack:
+            last_event=None
+            pause(1)
+            continue
+        # Auth, conflict, malformed success and other permanent/ambiguous
+        # responses stop without discarding the pending record. A future
+        # explicit drain can retry them after operator reconciliation.
+        transient=(type(status) is int and (status in (0,408,429) or 500<=status<=599))
+        if not transient or tries>=retry_attempts: break
+        pause(min(30,2**(tries-1)))
     return count
 
 def main():
     os.umask(0o077)
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--spool",required=True);p.add_argument("--router-id",type=int,required=True);p.add_argument("--source",required=True)
-    sub=p.add_subparsers(dest="cmd",required=True);sub.add_parser("enqueue");sub.add_parser("status");d=sub.add_parser("drain");d.add_argument("--limit",type=int,default=20);d.add_argument("--enable-send",action="store_true")
+    sub=p.add_subparsers(dest="cmd",required=True);sub.add_parser("enqueue");sub.add_parser("status");d=sub.add_parser("drain");d.add_argument("--limit",type=int,default=20);d.add_argument("--enable-send",action="store_true");d.add_argument("--retry-attempts",type=int,choices=range(1,6),default=1)
     a=p.parse_args()
     if a.router_id<1 or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",a.source):p.error("Invalid router or source")
     db=open_spool(a.spool,a.router_id,a.source)
@@ -186,7 +227,7 @@ def main():
             print(json.dumps(dict(db.execute("SELECT state,COUNT(*) FROM spool GROUP BY state").fetchall())))
         else:
             if not a.enable_send: raise ValueError("Sending requires explicit --enable-send")
-            print(json.dumps({"acked_batches":drain(db,a.router_id,os.environ.get("JUPITER_ROUTER_TOKEN",""),a.limit)}))
+            print(json.dumps({"acked_batches":drain(db,a.router_id,os.environ.get("JUPITER_ROUTER_TOKEN",""),a.limit,retry_attempts=a.retry_attempts)}))
     finally: db.close()
 
 if __name__=="__main__":
