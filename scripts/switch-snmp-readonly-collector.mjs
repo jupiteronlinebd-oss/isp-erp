@@ -12,7 +12,7 @@
  * NO SET calls, NO RouterOS configuration changes, NO secrets in HTTPS body.
  */
 import {readFile} from "node:fs/promises";
-import {deliverSnmpBatch,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn} from "./snmp-collector-delivery.mjs";
+import {deliverSnmpBatch,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps} from "./snmp-collector-delivery.mjs";
 const cfgPath=process.argv[2]||process.env.SWITCH_COLLECTOR_CONFIG;
 if(!cfgPath)throw Error("Supply a switch collector JSON config path");
 const config=JSON.parse(await readFile(cfgPath,"utf8"));
@@ -38,19 +38,8 @@ const OIDS={
 const previous=new Map();
 const previousPath=new Map();
 const text=value=>Buffer.isBuffer(value)?value.toString("utf8").trim():String(value??"").trim();
-const num=value=>{const n=Number(text(value));return Number.isFinite(n)&&n>=0&&Number.isSafeInteger(n)?n:null;};
-const counter64=value=>{
- if(value===undefined||value===null)return null;
- if(typeof value==="bigint")return value>=0n?value:null;
- if(Buffer.isBuffer(value)){
-   // net-snmp represents Counter64 as an eight-byte network-order buffer.
-   if(value.length===8)return value.readBigUInt64BE();
-   const str=value.toString("ascii").trim();
-   return /^\d+$/.test(str)?BigInt(str):null;
- }
- const str=String(value).trim();
- return /^\d+$/.test(str)?BigInt(str):null;
-};
+const num=parseSnmpUint32;
+const counter64=parseSnmpCounter64;
 const safeCounter=value=>value!==null&&value<=BigInt(Number.MAX_SAFE_INTEGER)?Number(value):null;
 function walk(session,oid){
  return walkSnmpColumn(session,oid,{
@@ -82,7 +71,8 @@ async function poll(switchConfig,credential=null,revision="legacy"){
    for(const key of previous.keys())if(key.startsWith(deviceId+":"))previous.delete(key);
  }
  previousPath.set(deviceId,pathKey);
- const now=Date.now(),stamp=new Date(now).toISOString(),ports=[];
+ // Wall time labels the observation; monotonic time measures the rate.
+ const now=performance.now(),stamp=new Date().toISOString(),ports=[],observed=new Set();
   const indexes=new Set([...columns.ifName.keys(),...columns.ifDescr.keys()]);
   for(const idx of [...indexes].sort((a,b)=>a-b)){
    if(ports.length>=450)break;
@@ -96,22 +86,26 @@ async function poll(switchConfig,credential=null,revision="legacy"){
    const statusEnum=num(columns.ifOperStatus.get(idx));
    const status=statusEnum===1?"up":statusEnum===2?"down":"unknown";
    const highMbps=num(columns.ifHighSpeed.get(idx));
-   const speedBps=highMbps!=null?highMbps*1_000_000:null;
+   const speedBps=highMbps!=null&&highMbps>0?highMbps*1_000_000:null;
    const rx=counter64(columns.ifHCInOctets.get(idx)),tx=counter64(columns.ifHCOutOctets.get(idx));
    const key=deviceId+":"+idx;
-   const prev=previous.get(key);
+   observed.add(key);
+   // Reused ifIndex, changed interface name, missing counters or a long
+   // sampling outage cannot establish a comparable bandwidth baseline.
+   const previousSample=previous.get(key);
+   const prev=previousSample?.name===name?previousSample:null;
    const elapsed=prev?(now-prev.at)/1000:0;
-   const rate=(cur,prior)=>{
-     if(cur===null||prior===null||prior===undefined||cur<prior||elapsed<2)return null;
-     const bps=Number(cur-prior)*8/elapsed;
-     return Number.isSafeInteger(Math.round(bps))&&bps<=1_000_000_000_000?Math.round(bps):null;
-   };
-   const rxBps=rate(rx,prev?.rx??null),txBps=rate(tx,prev?.tx??null);
-   if(rx!=null||tx!=null)previous.set(key,{rx,tx,at:now});
+   const maxGap=Math.max(120,interval*3);
+   const rxBps=calculateSnmpRateBps(rx,prev?.rx,elapsed,maxGap);
+   const txBps=calculateSnmpRateBps(tx,prev?.tx,elapsed,maxGap);
+   if(rx!=null||tx!=null)previous.set(key,{rx,tx,at:now,name});
+   else previous.delete(key);
    ports.push({if_index:idx,if_name:name.slice(0,90),if_descr:descr.slice(0,120),
       if_alias:text(columns.ifAlias.get(idx)).slice(0,200),if_type:type,status,
       speed_bps:speedBps,rx_bytes:safeCounter(rx),tx_bytes:safeCounter(tx),rx_bps:rxBps,tx_bps:txBps});
   }
+  for(const key of previous.keys())
+   if(key.startsWith(deviceId+":")&&!observed.has(key))previous.delete(key);
   if(!ports.length){console.warn("No verified physical Ethernet ports from switch "+deviceId);return;}
   // Maximum receiver batch is 512 ports and 160kB; split large sets safely.
   for(let i=0;i<ports.length;i+=80){

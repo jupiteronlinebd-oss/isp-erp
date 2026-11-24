@@ -102,6 +102,42 @@ export function assertUniqueSnmpItemKeys(rows){
   }
 }
 
+// Numeric SNMP fields are measurements, not truthy defaults. Missing fields,
+// unsafe JS integers and values outside the wire type must stay unknown.
+const UINT32_MAX=4294967295;
+const UINT64_MAX=(1n<<64n)-1n;
+export function parseSnmpUint32(value){
+  if(Buffer.isBuffer(value))value=value.toString("ascii").trim();
+  if(typeof value==="string"){
+    if(!/^\d{1,10}$/.test(value))return null;
+    value=Number(value);
+  }
+  return Number.isSafeInteger(value)&&value>=0&&value<=UINT32_MAX?value:null;
+}
+export function parseSnmpCounter64(value){
+  if(Buffer.isBuffer(value)){
+    // Preserve net-snmp's eight-byte network-order Counter64 representation.
+    if(value.length===8)return value.readBigUInt64BE();
+    value=value.toString("ascii").trim();
+  }
+  if(typeof value==="number"&&!Number.isSafeInteger(value))return null;
+  if(typeof value==="string"){
+    if(!/^\d{1,20}$/.test(value))return null;
+  }else if(typeof value!=="number"&&typeof value!=="bigint")return null;
+  const count=BigInt(value);
+  return count>=0n&&count<=UINT64_MAX?count:null;
+}
+export function calculateSnmpRateBps(current,prior,elapsed,maxGap){
+  if(typeof current!=="bigint"||typeof prior!=="bigint"||
+     current<0n||prior<0n||current>UINT64_MAX||prior>UINT64_MAX||
+     current<prior||!Number.isFinite(elapsed)||!Number.isFinite(maxGap)||
+     elapsed<2||elapsed>maxGap)return null;
+  const delta=current-prior;
+  if(delta>BigInt(Number.MAX_SAFE_INTEGER))return null;
+  const rate=Number(delta)*8/elapsed;
+  return rate<=1_000_000_000_000&&Number.isSafeInteger(Math.round(rate))?Math.round(rate):null;
+}
+
 // JSON.parse accepts duplicate keys (last value wins). A receipt or config
 // grant with contradictory fields is not authoritative. Validate syntax first,
 // then scan the validated tokens for duplicate decoded keys in each object.
