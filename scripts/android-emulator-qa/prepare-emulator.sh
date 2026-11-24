@@ -15,18 +15,22 @@ a() { timeout --kill-after=2s 8s adb -s "$SERIAL" "$@"; }
 qa_disable_guest_radios "$SERIAL"
 routing=$(mktemp)
 trap 'rm -f -- "$routing"' EXIT
-if ! qa_await_offline_radios "$SERIAL" "$routing"; then
-  # On a fresh API 35 boot, Android can restore the airplane-mode Wi-Fi
-  # override after the first disable. Retry once, before any APK installation,
-  # only for the observed override; never treat wifi_on=2 as offline.
-  host_namespace_is_loopback_only || exit 3
-  [[ "$(a shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
-  [[ "$(a shell settings get global wifi_on | tr -d '\r')" == 2 ]]
-  echo 'Fresh guest Wi-Fi override persisted; retrying radio disable once before install'
-  qa_disable_guest_radios "$SERIAL"
-  qa_await_offline_radios "$SERIAL" "$routing"
-fi
+check_offline() {
+  local stage=$1
+  if ! qa_await_offline_radios "$SERIAL" "$routing"; then
+    # Android may restore its airplane-mode Wi-Fi override during fresh boot
+    # or APK installation. Only retry that exact state in the isolated namespace.
+    # Never accept wifi_on=2, and require the same two stable offline samples.
+    host_namespace_is_loopback_only || return 3
+    [[ "$(a shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]] || return 3
+    [[ "$(a shell settings get global wifi_on | tr -d '\r')" == 2 ]] || return 3
+    printf 'Guest Wi-Fi override persisted %s; retrying radio disable once\n' "$stage"
+    qa_disable_guest_radios "$SERIAL" || return 3
+    qa_await_offline_radios "$SERIAL" "$routing" || return 3
+  fi
+}
+check_offline 'before install'
 a reverse --remove-all
 timeout --kill-after=2s 105s adb -s "$SERIAL" install "$APK"
-qa_await_offline_radios "$SERIAL" "$routing"
+check_offline 'after install'
 echo 'Offline preconditions passed. No APK activity launched. See README before launch.'
