@@ -160,27 +160,35 @@ assert.throws(()=>assertUniqueSnmpItemKeys([...onus,{type:'onu',key:'ONU-0'}]),/
 const syncKey="a".repeat(64),revision="b".repeat(64);
 const local={device_id:7,oracle_sync:"test",expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999",host:"10.1.0.2",port:161};
 const candidate={success:true,device_id:7,kind:"switch",host:"10.44.0.2",port:161,version:"v2c",path_mode:"private",revision,approved:true,expected_sys_name:local.expected_sys_name,expected_sys_object_id:local.expected_sys_object_id,credential:{community:"fixture-read-only"}};
-const pulled=await pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async(u,o)=>{
- assert.equal(u.origin,"https://erp.jupiterbd.net");assert.equal(u.searchParams.get("device_id"),"7");assert.equal(o.redirect,"error");assert.equal(o.headers.Authorization,"Bearer "+syncKey);return response(candidate);
+const syncEndpoint="https://erp.example.net:8443/api/switch/collector";
+const pulled=await pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async(u,o)=>{
+ assert.equal(u.origin,"https://erp.example.net:8443");assert.equal(u.pathname,"/api/nms/agent-config");assert.equal(u.searchParams.get("device_id"),"7");assert.equal(o.redirect,"error");assert.equal(o.headers.Authorization,"Bearer "+syncKey);return response(candidate);
 }});
-assert.equal(pulled.allowCollect,false);assert.equal(pulled.device.host,"10.44.0.2");assert.equal(local.host,"10.1.0.2");
+assert.equal(pulled.collectorEndpoint,syncEndpoint);assert.equal(pulled.allowCollect,false);assert.equal(pulled.device.host,"10.44.0.2");assert.equal(local.host,"10.1.0.2");
 for(const bad of [{...candidate,device_id:8},{...candidate,expected_sys_name:"different"},{...candidate,host:"8.8.8.8",path_mode:"dst_nat"},{...candidate,credential:{community:"public"}}]){
- await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response(bad)}));
+ await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(bad)}));
 }
-await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{fetcher:async()=>response({},403)}));
+await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({},403)}));
 for(const raw of [
  JSON.stringify(candidate).replace('"approved":true','"approved":false,"approved":true'),
  JSON.stringify(candidate).replace('"community":"fixture-read-only"','"community":"other","community":"fixture-read-only"'),
  JSON.stringify(candidate).replace(/}$/,' ,"extra":1e999}')
 ]){
- await assert.rejects(pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>new Response(raw)}));
+ await assert.rejects(pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>new Response(raw)}));
 }
-const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{fetcher:async()=>response(candidate)});
+// Fail before sending credentials for missing, insecure or unrelated paths.
+for(const endpoint of [undefined,"http://erp.example.net/api/switch/collector","https://user:pass@erp.example.net/api/switch/collector","https://erp.example.net/api/olt/collector","https://erp.example.net/api/switch/collector?x=1","https://erp.example.net/api/switch/collector#x"]){
+ await assert.rejects(pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:endpoint,fetcher:async()=>assert.fail("unexpected fetch")}));
+}
+const remoteOverride=await pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({...candidate,collectorEndpoint:"https://unrelated.example.net/api/switch/collector"})});
+assert.equal(remoteOverride.collectorEndpoint,syncEndpoint);
+await pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:"https://erp.jupiterbd.net/api/switch/collector",fetcher:async u=>{assert.equal(u.origin,"https://erp.jupiterbd.net");return response(candidate)}});
+const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(candidate)});
 assert.equal(active.allowCollect,true);
-const ackFetch=async(u,o)=>{const body=JSON.parse(o.body);assert.deepEqual(Object.keys(body).sort(),["result","revision"]);return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"})};
+const ackFetch=async(u,o)=>{assert.equal(u.origin,"https://erp.example.net:8443");assert.equal(u.pathname,"/api/nms/agent-config");const body=JSON.parse(o.body);assert.deepEqual(Object.keys(body).sort(),["result","revision"]);return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"})};
 assert.equal(await verifyOracleSnmpConfig(pulled,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch}),false);
 assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"wrong"),()=>false,syncKey,{fetcher:ackFetch}),false);
-assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch}),true);
-await assert.rejects(ackOracleSnmpConfig(7,revision,"passed",syncKey,{fetcher:async()=>response({success:true,device_id:8,revision,result:"passed",approved:true})}));
+assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch,collectorEndpoint:"https://unrelated.example.net/api/switch/collector"}),true);
+await assert.rejects(ackOracleSnmpConfig(7,revision,"passed",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({success:true,device_id:8,revision,result:"passed",approved:true})}));
 """],check=True)
 print("Synthetic SNMP shared delivery retry and ACK checks passed")

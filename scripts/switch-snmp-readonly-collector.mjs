@@ -120,7 +120,7 @@ do{
   try{
     if(switchConfig.oracle_sync!==undefined){
       const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
-      const sync=await pullOracleSnmpConfig(switchConfig,"switch",key);
+      const sync=await pullOracleSnmpConfig(switchConfig,"switch",key,{collectorEndpoint:config.endpoint});
       const ready=await verifyOracleSnmpConfig(sync,path=>snmp.createSession(path.host,sync.credential.community,{version:snmp.Version2c,port:path.port,timeout:3500,retries:1,transport:"udp4"}),vb=>snmp.isVarbindError(vb),key);
       if(ready&&running)await poll(sync.device,sync.credential,sync.revision);
     }else await poll(switchConfig);

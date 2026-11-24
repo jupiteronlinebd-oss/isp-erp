@@ -31,6 +31,16 @@ valid = {
 }
 # Synthetic OID tests syntax only; they are NOT evidence of a real vendor MIB.
 check(valid, True)
+for endpoint in ("https://erp.example.net/api/olt/collector",
+                 "https://erp.example.net:8443/api/olt/collector"):
+    check({**valid, "endpoint": endpoint}, True)
+for endpoint in ("http://erp.example.net/api/olt/collector",
+                 "https://user:pass@erp.example.net/api/olt/collector",
+                 "https://erp.example.net/api/switch/collector",
+                 "https://erp.example.net/api/olt/collector?x=1",
+                 "https://erp.example.net/api/olt/collector#x",
+                 "https://erp.example.net:70000/api/olt/collector", None):
+    check({**valid, "endpoint": endpoint}, False)
 for mutate in (
     lambda c: c["olts"][0].update(host="192.0.2.10"),
     lambda c: c["olts"][0].update(port=70000),
