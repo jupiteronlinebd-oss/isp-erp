@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Opt-in spool for NORMALIZED source batches only; not a syslog/IPFIX decoder.
+No router commands, credentials in files, or source-file deletion."""
+import argparse
+import datetime as dt
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import sys
+import time
+import urllib.error
+import urllib.request
+
+UTC = dt.timezone.utc
+MAX_BYTES = 8192
+MAX_PENDING = 10000
+MAX_ROWS = 100000
+ORIGIN = "https://erp.jupiterbd.net"
+FLOW = {"source_ip", "source_port", "destination_ip", "destination_port", "protocol", "bytes", "packets", "first_seen_at", "last_seen_at", "translated_source_ip", "translated_source_port", "flow_direction"}
+NAT = {"private_ip", "private_port", "public_ip", "public_port", "destination_ip", "destination_port", "protocol", "mapping_started_at", "mapping_ended_at"}
+
+def timestamp(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})", value):
+        raise ValueError("Explicit offset timestamp required")
+    return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+def integer(v, maximum):
+    if type(v) is not int or not 0 <= v <= maximum:
+        raise ValueError("Invalid integer")
+    return v
+
+def normalize(batch, source):
+    if not isinstance(batch, dict) or set(batch) != {"source_id", "event_type", "timestamp", "records"}:
+        raise ValueError("Unexpected batch fields")
+    sid = batch["source_id"]
+    if not isinstance(sid, str) or not 1 <= len(sid) <= 256 or any(ord(c)<32 for c in sid):
+        raise ValueError("Stable source event ID required")
+    kind = batch["event_type"]
+    if kind not in ("flow_batch", "nat_mapping_batch"):
+        raise ValueError("Only Flow/NAT metadata is accepted")
+    at = timestamp(batch["timestamp"])
+    rows = batch["records"]
+    if not isinstance(rows,list) or not 1<=len(rows)<=50:
+        raise ValueError("Batch size must be 1–50")
+    result=[]
+    for row in rows:
+        flow=kind=="flow_batch"
+        if not isinstance(row,dict) or set(row)-(FLOW if flow else NAT):
+            raise ValueError("Unexpected record fields; do not supply unverified identity or packet content")
+        required={"source_ip","destination_ip","protocol","bytes","packets","first_seen_at","last_seen_at"} if flow else {"private_ip","private_port","public_ip","public_port","protocol","mapping_started_at"}
+        if not required.issubset(row) or any(row[k] is None for k in required):
+            raise ValueError("Missing required fields")
+        out={}
+        for k,v in row.items():
+            if v is None:
+                out[k]=None
+            elif k.endswith("_ip"):
+                if not isinstance(v,str) or "%" in v: raise ValueError("Invalid address")
+                out[k]=str(ipaddress.ip_address(v))
+            elif k.endswith("_port"):
+                out[k]=integer(v,65535)
+            elif k in ("bytes","packets"):
+                out[k]=integer(v,9007199254740991)
+            elif k.endswith("_at"):
+                out[k]=timestamp(v)
+            elif k=="protocol":
+                protocols=("tcp","udp","icmp","icmpv6","other","gre","esp") if flow else ("tcp","udp","icmp","icmpv6","other")
+                if not isinstance(v,str) or v.lower() not in protocols: raise ValueError("Unsupported protocol")
+                out[k]=v.lower()
+            elif k=="flow_direction":
+                if v not in ("inbound","outbound","unknown"): raise ValueError("Invalid direction")
+                out[k]=v
+        start=out["first_seen_at" if flow else "mapping_started_at"]
+        end=out.get("last_seen_at" if flow else "mapping_ended_at")
+        if end and end<start: raise ValueError("Reversed observation interval")
+        result.append(out)
+    event_id="cloudlog:"+hashlib.sha256((source+"\0"+sid).encode()).hexdigest()
+    payload=json.dumps({"event_id":event_id,"event_type":kind,"timestamp":at,"records":result},ensure_ascii=True,separators=(",",":"),sort_keys=True)
+    if len(payload.encode())>MAX_BYTES: raise ValueError("Batch exceeds 8 KiB")
+    return event_id,payload,len(result)
+
+def open_spool(path,router_id,source):
+    # Run under a dedicated account in a private directory. Never accept a
+    # symbolic link or relax the permissions of an existing operator file.
+    path=Path(path).absolute()
+    parent=path.parent
+    if not parent.is_dir() or parent.is_symlink() or stat.S_IMODE(parent.stat().st_mode)&0o077 or parent.stat().st_uid!=os.getuid():
+        raise ValueError("Spool parent must be an owned private directory (0700)")
+    if path.exists() or path.is_symlink():
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)&0o077:
+            raise ValueError("Spool file must be an owned private regular file")
+    else:
+        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
+    db=sqlite3.connect(path,timeout=10)
+    db.execute("PRAGMA synchronous=FULL")
+    db.executescript("""CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1),router_id INTEGER NOT NULL,source TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS spool(event_id TEXT PRIMARY KEY,payload TEXT NOT NULL,digest TEXT NOT NULL,record_count INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,last_status TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,acked_at TEXT);
+""")
+    with db:
+        db.execute("INSERT OR IGNORE INTO binding VALUES(1,?,?)",(router_id,source))
+        if db.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()!=(router_id,source):
+            raise ValueError("Spool binding mismatch")
+    return db
+
+def enqueue(db,batch,source):
+    eid,payload,count=normalize(batch,source)
+    digest=hashlib.sha256(payload.encode()).hexdigest()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        prior=db.execute("SELECT digest FROM spool WHERE event_id=?",(eid,)).fetchone()
+        if prior:
+            if prior[0]!=digest: raise ValueError("Source event ID reused with changed data")
+            return False
+        pending,total=db.execute("SELECT SUM(state!='acked'),COUNT(*) FROM spool").fetchone()
+        if (pending or 0)>=MAX_PENDING or total>=MAX_ROWS: raise ValueError("Spool limit reached; stop producer and review capacity")
+        db.execute("INSERT INTO spool(event_id,payload,digest,record_count) VALUES(?,?,?,?)",(eid,payload,digest,count))
+    return True
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def post(router,token,payload):
+    req=urllib.request.Request(ORIGIN+"/api/network-accounting-ingest/"+str(router),data=payload.encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},method="POST")
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as response:
+            raw=response.read(16385)
+            return response.status,json.loads(raw) if len(raw)<=16384 else {}
+    except urllib.error.HTTPError as e:
+        return e.code,{}
+    except (OSError,ValueError,urllib.error.URLError):
+        return 0,{}
+
+def drain(db,router,token,limit=20,send=post,pause=time.sleep):
+    if not re.fullmatch(r"[a-fA-F0-9]{64}",token or ""): raise ValueError("Router token required in environment")
+    if not 1<=limit<=100: raise ValueError("Invalid drain limit")
+    # One transaction per delivery. A second sender cannot claim the same
+    # local event concurrently. Crash after remote success: stable ID retries.
+    count=0
+    while count<limit:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT event_id,payload,record_count FROM spool WHERE state='pending' ORDER BY rowid LIMIT 1").fetchone()
+            if not row: break
+            eid,payload,n=row
+            at=dt.datetime.fromisoformat(json.loads(payload)["timestamp"].replace("Z","+00:00"))
+            age=(dt.datetime.now(UTC)-at).total_seconds()
+            if age>30*86400 or age < -300:
+                db.execute("UPDATE spool SET last_status='outside_ingest_time_window' WHERE event_id=?",(eid,))
+                break
+            try: status,reply=send(router,token,payload)
+            except (OSError,ValueError): status,reply=0,{}
+            ack=(200<=status<300 and isinstance(reply,dict) and reply.get("success") is True and ((reply.get("duplicate") is True and type(reply.get("accepted")) is int and reply["accepted"]==0) or (type(reply.get("accepted")) is int and reply["accepted"]==n and reply.get("event_type")==json.loads(payload)["event_type"])))
+            if ack:
+                # Keep ID/digest tombstones to catch replay, not customer data.
+                db.execute("UPDATE spool SET state='acked',payload='',attempts=attempts+1,last_status='ack',acked_at=CURRENT_TIMESTAMP WHERE event_id=?",(eid,))
+                count+=1
+            else:
+                db.execute("UPDATE spool SET attempts=attempts+1,last_status=? WHERE event_id=?",("http_"+str(status),eid))
+        if not ack: break
+        pause(1) # conservative initial throughput; benchmark before raising
+    return count
+
+def main():
+    os.umask(0o077)
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--spool",required=True);p.add_argument("--router-id",type=int,required=True);p.add_argument("--source",required=True)
+    sub=p.add_subparsers(dest="cmd",required=True);sub.add_parser("enqueue");sub.add_parser("status");d=sub.add_parser("drain");d.add_argument("--limit",type=int,default=20);d.add_argument("--enable-send",action="store_true")
+    a=p.parse_args()
+    if a.router_id<1 or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",a.source):p.error("Invalid router or source")
+    db=open_spool(a.spool,a.router_id,a.source)
+    try:
+        if a.cmd=="enqueue":
+            # Only newline-delimited normalized batches; no raw source guess.
+            count=0
+            for line in sys.stdin.buffer:
+                if len(line)>32768: raise ValueError("Input line too large")
+                if line.strip(): count+=int(enqueue(db,json.loads(line),a.source))
+            print(json.dumps({"new_batches":count}))
+        elif a.cmd=="status":
+            print(json.dumps(dict(db.execute("SELECT state,COUNT(*) FROM spool GROUP BY state").fetchall())))
+        else:
+            if not a.enable_send: raise ValueError("Sending requires explicit --enable-send")
+            print(json.dumps({"acked_batches":drain(db,a.router_id,os.environ.get("JUPITER_ROUTER_TOKEN",""),a.limit)}))
+    finally: db.close()
+
+if __name__=="__main__":
+    try: main()
+    except (ValueError,OSError,sqlite3.Error) as e:
+        # Never echo raw inputs, paths, token, remote body, or customer data.
+        print("Forwarder stopped; inspect configuration and retained spool.",file=sys.stderr)
+        sys.exit(1)
