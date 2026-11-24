@@ -308,13 +308,13 @@ export async function pullOracleSnmpConfig(local,kind,token,{fetcher=fetch,colle
  if(c.version==="v2c"?!valid(secret?.community,1,128)||["public","private"].includes(secret.community.toLowerCase()):!valid(secret?.security_name,1,64)||!valid(secret?.auth_password,8,128)||!valid(secret?.privacy_password,8,128))throw Error("Invalid Oracle credential");
  const device={...local,host:c.host,port:c.port,snmp_version:c.version,user:secret.security_name,access_paths:[{mode:c.path_mode,host:c.host,port:c.port}]};
  resolveSnmpPaths(device,c.version);
- if(kind==="switch"){
-   switchSnmpVersion(device);
-   // A public path's source restriction applies only to the locally verified
-   // endpoint. An ERP IP/port change requires a fresh local review as well.
-   if(c.path_mode==="dst_nat"&&(local.host!==c.host||Number(local.port??161)!==c.port))
-     throw Error("Public Switch SNMP endpoint changed; verify source restriction again");
- }
+ if(kind==="switch")switchSnmpVersion(device);
+ // Remote grants cannot attest the collector-side source ACL. Both OLT and
+ // Switch public paths must match the locally verified endpoint. A changed IP
+ // or port needs a fresh local review before any SNMP session is opened.
+ if(c.path_mode==="dst_nat"&&(local.source_restriction_confirmed!==true||
+    local.host!==c.host||Number(local.port??161)!==c.port))
+   throw Error("Public Oracle SNMP endpoint requires locally verified source restriction");
  return {device,credential:secret,revision:c.revision,approved:c.approved,allowCollect:c.approved&&local.oracle_sync==="collect",collectorEndpoint:pinnedEndpoint};
 }
 export async function ackOracleSnmpConfig(id,revision,result,token,{fetcher=fetch,collectorEndpoint}={}){
