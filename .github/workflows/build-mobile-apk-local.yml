@@ -1,9 +1,11 @@
-name: Build JupiterBD Android APK on Ubuntu (draft candidate)
+name: Build JupiterBD Android APK on Ubuntu (manual candidate)
 on:
-  push:
-    branches: [test/mobile-integrated-711-713-20261123]
-    paths: ['.github/workflows/build-mobile-apk-local.yml']
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: 'Full SHA of the reviewed main or integrated candidate commit'
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -11,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android-local-apk:
-    if: github.repository == 'jupiteronlinebd-oss/isp-erp' && github.ref == 'refs/heads/test/mobile-integrated-711-713-20261123'
+    if: github.repository == 'jupiteronlinebd-oss/isp-erp'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     defaults:
@@ -20,6 +22,18 @@ jobs:
     env:
       CI: '1'
     steps:
+      - name: Reject unapproved ref or unexpected SHA before any credential access
+        working-directory: .
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/test/mobile-integrated-711-713-20261123) ;;
+            *) echo 'Ref is not an approved Android build branch'; exit 1 ;;
+          esac
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -100,10 +114,10 @@ jobs:
           const tools = await findBuildTools();
           const metadata = parseBadging(execFileSync(tools.aapt, ['dump','badging',apk], {encoding:'utf8',timeout:120000,maxBuffer:8*1024*1024}));
           const app = JSON.parse(readFileSync('app.json','utf8')).expo;
-          if (Number(metadata.versionCode) <= 16) throw Error('APK versionCode must exceed last verified version 16');
+          if (Number(metadata.versionCode) <= 18) throw Error('APK versionCode must exceed last verified version 18');
           const inspected = inspectApk(apk, tools, {appBuildVersion:metadata.versionCode,appVersion:app.version});
           const pinned = 'f73260cc3780a78ea7450f043ad31f5071c353096bf09152cfadf7e47d22c75f';
-          if (inspected.signingCertificateSha256.length !== 1 || inspected.signingCertificateSha256[0] !== pinned) throw Error('Existing v15/v16 signer continuity failed');
+          if (inspected.signingCertificateSha256.length !== 1 || inspected.signingCertificateSha256[0] !== pinned) throw Error('Existing verified APK signer continuity failed');
           const hash = createHash('sha256');
           for await (const chunk of createReadStream(apk)) hash.update(chunk);
           const manifest = {sourceSha:process.env.GITHUB_SHA, buildType:'github-runner-local-eas', workflowRunId:process.env.GITHUB_RUN_ID, apkFile:'JupiterBD-ERP-Android.apk', version:inspected.versionName, ...inspected, embeddedSourceVerified:true, signerContinuityVerified:true, sizeBytes:statSync(apk).size, sha256:hash.digest('hex'), verifiedAt:new Date().toISOString()};
