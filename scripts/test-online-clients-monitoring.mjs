@@ -611,6 +611,16 @@ assert.ok(!compactHtml.includes('role="switch"'),'Read-only compact view does no
 assert.ok(!compactHtml.includes('Foreign OLT'));
 assert.match(compactHtml,/data-level="normal"[^>]*>-18\.4 dBm<\/strong>/,'Recent online ONU renders measured RX');
 assert.match(compactHtml,/Customize Columns/);
+assert.match(compactHtml,/<h1>Client, Port &amp; ONU Control Panel<\/h1>/);
+assert.match(compactHtml,/name="interface"/);
+assert.match(compactHtml,/Switch Port/);
+assert.match(compactHtml,/No verified physical switch port mapping/);
+assert.ok(compact.options.interfaces.includes('bridge-olt'));
+const interfaceMatch=await call('?view=network&interface=bridge-olt');
+assert.ok(interfaceMatch.clients.some(c=>c.id===1));
+const interfaceMissing=await call('?view=network&interface=unknown-interface');
+assert.equal(interfaceMissing.matching,0,'Unverified interface name must not match a customer');
+
 for(const state of ['los','offline','unknown']){
  sqlite.prepare('UPDATE nms_olt_onus SET status=?').run(state);
  routeData=await call('?view=network&q=shared');
