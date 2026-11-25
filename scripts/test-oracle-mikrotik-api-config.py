@@ -80,7 +80,8 @@ assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt
 # DST-NAT port 2207) and prefill saved inventory values, not silently reset to
 # the protocol default 8728/8729. This is UI-only, not public plain API approval.
 assert 'const [oraclePortDraft,setOraclePortDraft]=useState("")' in page
-assert 'setOraclePortDraft(selected&&selected.port>0?String(selected.port):"")' in page
+assert 'setOraclePortDraft(selected?.oracle_test?.port?String(selected.oracle_test.port):selected&&selected.port>0?String(selected.port):"")' in page
+assert 'setOracleHostDraft(selected?.oracle_test?.host||' in page
 assert 'value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}}' in page
 # A status refresh must restore the staged custom endpoint without overwriting
 # an unsaved edit or mixing different router IDs / protocols.
@@ -98,8 +99,16 @@ assert 'if(connectionDialogOpen&&(!canManage||routerLoadError))' in page
 assert 'Custom API port (1–65535)' in page
 assert 'port,transport:oracleTransport' in page
 assert 'Public IPv4 / protected private IPv4' in page
-assert 'name="public_plain_api_confirmed"' in page and 'public_plain_api_confirmed:form.get(' in page
-assert 'name="source_restriction_confirmed"' in page
+# Compact confirmation preserves the explicit protected/private and public-plain risk flags.
+assert 'name="connection_safety_confirmed" required' in page
+assert 'const confirmed=form.get("connection_safety_confirmed")==="on"' in page
+assert 'read_only_confirmed:confirmed,source_restriction_confirmed:confirmed&&!oraclePrivate,private_route_confirmed:confirmed&&oraclePrivate,public_plain_api_confirmed:confirmed&&!oraclePrivate&&oracleTransport==="api"' in page
+assert 'accept that plain API traffic and credentials are unencrypted' in page
+assert 'key={oracleTransport+":"+oracleHostDraft+":"+oraclePortDraft}' in page
+assert 'const expectedRevision=savedOracleCredential?oracleStatus?.revision:undefined' in page
+assert 'expected_revision:expectedRevision' in page
+assert 'oracleStatus?.host===oracleHostDraft.trim()&&oracleStatus?.port===Number(oraclePortDraft)&&oracleStatus?.revision' in page
+assert 'required={!retainOracleCredential}' in page
 assert 'one-time local Oracle policy opt-in' in page
 print("Oracle custom API port form preserves explicit user-entered and saved port values")
 
