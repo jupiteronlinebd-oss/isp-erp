@@ -785,3 +785,70 @@ void (async () => {
   assert.equal(reads,3);
   console.log('PASS Storage Governance loader: retryable auth outage, genuine expiry, RBAC and read-only report.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// OLT Dashboard reads only after strict session verification. A storage outage
+// must not masquerade as expiry or bypass existing Branch/POP permission checks.
+void (async () => {
+  let state='store', reads=0;
+  const session={staffId:7,role:'staff',permissions:[]};
+  const route={};
+  const js=ts.transpileModule(fs.readFileSync('app/routes/network-olt-dashboard.tsx','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+  }).outputText;
+  vm.runInNewContext(js,{
+    exports:route,Response,URL,
+    require(name){
+      if(name==='react/jsx-runtime')return require(name);
+      if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
+      if(name==='../components/UiText')return {};
+      if(name==='../lib/auth.server')return {
+        async getStaffSession(_env,_request,touch,options){
+          assert.equal(touch,false);
+          assert.equal(options?.throwOnError,true);
+          if(state==='store')throw Error('Private session-store failure');
+          return state==='expired'?null:session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes(p),
+      };
+      throw Error('Unexpected import: '+name);
+    },
+  });
+  const env={DB:{prepare(sql){
+    assert.match(sql,/^SELECT /);
+    assert.match(sql,/staff_branch_scopes/);
+    assert.match(sql,/s\.pop_id IS NULL OR s\.pop_id=d\.pop_id/);
+    reads++;
+    return {bind(admin,id){
+      assert.equal(admin,session.role==='staff'?0:1);
+      assert.equal(id,7);
+      return {all:async()=>({results:[]})};
+    }};
+  }}};
+  const load=()=>route.loader({request:new Request('https://erp.jupiterbd.net/network/olt-dashboard'),context:{cloudflare:{env}}});
+  let unavailable;
+  try {await load();} catch(error){unavailable=error;}
+  assert.ok(unavailable instanceof Response);
+  assert.equal(unavailable.status,503);
+  assert.equal(unavailable.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(await unavailable.text(),'Session verification temporarily unavailable; retry shortly');
+  state='expired';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===302&&error.headers.get('Location')==='/login');
+  state='healthy';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===403);
+  assert.equal(reads,0);
+  for(const [role,permissions,manage,customer] of [
+    ['staff',['network.olt.view'],false,false],
+    ['staff',['network.olt.view','network.olt.manage','customers.view'],true,true],
+    ['admin',[],true,true],
+    ['super_admin',[],true,true],
+  ]){
+    session.role=role;session.permissions=permissions;
+    const result=await load();
+    assert.equal(result.olts.length,0);
+    assert.equal(result.canManage,manage);
+    assert.equal(result.canCustomerDetails,customer);
+  }
+  assert.equal(reads,4);
+  console.log('PASS OLT Dashboard: temporary session outage, actual expiry, permission denial and scoped authorized reads.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
