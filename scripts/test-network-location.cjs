@@ -298,6 +298,29 @@ async function test() {
   fault='';
   assert.deepEqual((await loadDiscoveryRouterInventory(fixtureDb,true,1)).routers.map(r=>r.id),[2,1],'Admin inventory excludes inactive routers only');
   routerFixture.close();
+  // The unified Add path creates an identity, never adopts a same-name record.
+  const createNew=async(user,name,branch,pop,registration=null)=>{
+    const result=await registerScopedHttpsRouter(db,user,name,branch,pop,registration,false,true);
+    return {status:result.status,...await result.json()};
+  };
+  const noLocation=await createNew(admin,'New API Bridge',null,null);
+  assert.equal(noLocation.status,200);
+  assert.equal(noLocation.already_registered,false);
+  const savedId=noLocation.router.mikrotik_router_id;
+  const savedRow=database.prepare('SELECT host,port,username,password_ciphertext,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?').get(savedId);
+  assert.equal(savedRow.branch_id,null);assert.equal(savedRow.pop_id,null);assert.equal(savedRow.port,0);
+  assert.equal(savedRow.password_ciphertext,'');
+  const countNew=scalar('SELECT count(*) FROM erp_mikrotik_routers');
+  assert.equal((await createNew(admin,'new api bridge',null,null)).status,409);
+  assert.equal((await createNew(staff(7),'No scope',null,null)).status,403);
+  assert.equal((await createNew(admin,'Invalid location',null,11)).status,403);
+  assert.equal((await createNew(admin,'Legacy',2,21,40)).status,400);
+  assert.equal(scalar('SELECT count(*) FROM erp_mikrotik_routers'),countNew);
+  assert.deepEqual(database.prepare('SELECT host,port,username,password_ciphertext,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?').get(savedId),savedRow);
+  const scopedNew=await createNew(staff(7),'Scoped new bridge',1,11);
+  assert.equal(scopedNew.status,200);assert.equal((await createNew(staff(7),'Scoped new bridge',1,11)).status,409);
+  assert.equal((await createNew(staff(8),'Other scope blocked',1,11)).status,403);
+  console.log('PASS new-only identity registration: optional admin location, scope, duplicate denial and unchanged existing credentials');
   console.log('PASS discovery router inventory survives legacy/missing metadata; scoped and truthful diagnostics');
   console.log('PASS scoped registration, retry/rollback, legacy placement, isolated discovery and device write permissions');
 }

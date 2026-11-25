@@ -254,9 +254,10 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
     const {branch_id:branchId,pop_id:popId=null,registration_id:registrationId=null}=body;
     const name=typeof body.name==="string"?body.name.trim():"";
     const validId=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>0;
-    if(!name||name.length>80||!validId(branchId)||(popId!==null&&!validId(popId))||(registrationId!==null&&!validId(registrationId)))
+    const newOnly=body.new_only===true;
+    if(!name||name.length>80||(!validId(branchId)&&!(newOnly&&branchId===null&&popId===null))||(popId!==null&&!validId(popId))||(registrationId!==null&&!validId(registrationId)))
       return Response.json({success:false,error:"Enter a router name and a valid Branch/POP."},{status:400});
-    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId,body.collection_on===true);
+    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId,body.collection_on===true,newOnly);
   }
   // Reversible removal only. Never deactivate a connected, mapped or credentialed HTTPS router.
   if(body?.operation==="archive"||body?.operation==="restore"){

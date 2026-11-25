@@ -23,17 +23,22 @@ export async function listTelemetryRegistrations(db: D1Database, role: string, s
 // Create both identities in one D1 transaction. An older unassigned registration
 // can only be placed by an administrator who selects that registration explicitly.
 export async function registerScopedHttpsRouter(db: D1Database, session: {staffId: number; role: string},
-  name: string, branchId: number, popId: number | null, registrationId: number | null, collect = false): Promise<Response> {
+  name: string, branchId: number | null, popId: number | null, registrationId: number | null, collect = false, newOnly = false): Promise<Response> {
   const admin = session.role === "admin" || session.role === "super_admin";
   if (registrationId !== null && !admin) return Response.json({success:false,error:"Administrator permission required."},{status:403});
+  // New-only registration never selects an existing router by name.
+  if (newOnly && registrationId !== null) return Response.json({success:false,error:"New registration cannot link a saved router."},{status:400});
+  if (branchId === null && (!admin || popId !== null || !newOnly))
+    return Response.json({success:false,error:"An assigned Branch/POP is required."},{status:403});
   const host = "router-agent-" + crypto.randomUUID() + ".invalid";
   const inputs = [name, branchId, popId, registrationId, session.staffId, admin ? 1 : 0, host];
   const context = `WITH request(name,branch,pop,registration,staff,admin,host) AS (VALUES(?,?,?,?,?,?,?)),
-    location AS (SELECT q.* FROM request q JOIN branches b ON b.id=q.branch AND b.status='active'
-      WHERE (q.pop IS NULL OR EXISTS (SELECT 1 FROM pops p WHERE p.id=q.pop AND p.branch_id=b.id AND p.status='active'))
+    location AS (SELECT q.* FROM request q LEFT JOIN branches b ON b.id=q.branch AND b.status='active'
+      WHERE (q.branch IS NULL AND q.pop IS NULL AND q.admin=1)
+      OR (b.id IS NOT NULL AND (q.pop IS NULL OR EXISTS (SELECT 1 FROM pops p WHERE p.id=q.pop AND p.branch_id=b.id AND p.status='active'))
       AND (q.admin=1 OR EXISTS (SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=q.staff AND s.branch_id=b.id
-        AND (s.pop_id IS NULL OR s.pop_id=q.pop)))),
-    named AS (SELECT r.* FROM erp_mikrotik_routers r JOIN location q ON r.branch_id=q.branch
+        AND (s.pop_id IS NULL OR s.pop_id=q.pop))))),
+    named AS (SELECT r.* FROM erp_mikrotik_routers r JOIN location q ON r.branch_id IS q.branch
       AND r.pop_id IS q.pop AND lower(trim(r.name))=lower(q.name)) `;
   const prepare = (sql: string) => db.prepare(context + sql).bind(...inputs);
   const results = await db.batch([
@@ -60,6 +65,7 @@ export async function registerScopedHttpsRouter(db: D1Database, session: {staffI
       AND (SELECT count(*) FROM named)=1`)
   ]);
   if (!results[0].results?.length) return Response.json({success:false,error:"Select an active location in your assigned Branch/POP."},{status:403});
+  if (newOnly && Number(results[1].meta.changes)!==1) return Response.json({success:false,error:"A router with this name already exists or needs review. Open its saved Edit form; no credentials or links were changed."},{status:409});
   const router = results[4].results?.[0];
   if (!router) return Response.json({success:false,error:"An existing registration needs review. Select the saved router in HTTPS setup to confirm its identity."},{status:409});
   return Response.json({success:true,router,already_registered:results[1].meta.changes===0},{headers:{"Cache-Control":"no-store"}});
