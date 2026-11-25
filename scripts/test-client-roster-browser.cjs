@@ -703,6 +703,22 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'-client-columns.png')});
         await menu.locator('summary').click();
         await page.screenshot({path:path.join(output,label+'-client-panel.png')});
+        const diagnostics=page.locator('.ocm-compact-scroll button[data-menu-key="client-network-diagnostics"]');
+        assert.equal(await diagnostics.count(),5,'One combined scoped network diagnostic per client');
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url.startsWith('/api/nms')).length),0,'Closed diagnostics do not poll individual customers');
+        await diagnostics.first().click();
+        const diagnosticDialog=page.locator('dialog[data-roster-dialog="network-diagnostics"]');
+        await diagnosticDialog.waitFor({state:'visible'});
+        await diagnosticDialog.getByText('Fixture OLT',{exact:true}).waitFor();
+        assert.match(await diagnosticDialog.innerText(),/Measured subscriber bandwidth/);
+        assert.match(await diagnosticDialog.innerText(),/Optical & Hardware Health/);
+        assert.match(await diagnosticDialog.innerText(),/-18\.4 dBm/);
+        const diagRequests=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.url.startsWith('/api/nms')));
+        assert.ok(diagRequests.length===1&&diagRequests[0].method==='GET','Combined dialog uses one existing read-only subscriber request');
+        await page.screenshot({path:path.join(output,label+'-client-diagnostics.png')});
+        await diagnosticDialog.getByRole('button',{name:'Close',exact:true}).last().click();
+        await diagnosticDialog.waitFor({state:'hidden'});
+
         assert.deepEqual(errors,[],'Reference UI renders without application errors');
         assert.deepEqual(external,[],'No unexpected external requests in network preview; all external requests remain blocked');
         console.log('PASS '+label);
