@@ -417,7 +417,7 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  beforeDeviceAck=()=>{rows.get(8).host="10.44.0.9"};
  assert.equal((await callOracle("oracle_sync_approve")).status,409);
  assert.equal(audits.length,beforeDelegatedApproval);
- rows.get(8).host="10.44.0.2";
+ rows.get(8).host="10.44.0.8"; // restore the exact authorized host after the approval race
  assert.equal((await callOracle("oracle_sync_approve")).status,200);
  actor=manager;
  beforeScopedWrite=()=>{scopes.delete(41)};
