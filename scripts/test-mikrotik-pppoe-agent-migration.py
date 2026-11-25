@@ -156,6 +156,20 @@ assert "telemetry_last_seen_at" in handler
 assert "ir.mikrotik_router_id=r.id AND ir.is_active=1" in handler
 assert "datetime('now','-120 seconds')" in handler
 assert 'if(op==="edit-metadata")' in handler
+# New API-SSL registration can omit descriptive metadata; branch-scoped staff cannot bypass their scope.
+direct_form=page.split('id="nm-direct-router-form"',1)[1].split('</form>',1)[0]
+server_name_input=direct_form.split('name="name"',1)[1].split('/>',1)[0]
+assert "required" not in server_name_input
+assert 'allowUnassignedRouter:isAdmin' in page
+assert 'allowUnassigned={allowUnassignedRouter}' in direct_form
+assert 'initial={allowUnassignedRouter?{branch_id:null,pop_id:null}:undefined}' in direct_form
+assert 'const name=requestedName||row.name;' in handler
+assert 'const name=requestedName||existingRouter?.name||host.slice(0,80);' in handler
+assert 'const resolvedBranchId=branchId??existingRouter?.branch_id??null;' in handler
+assert 'const resolvedPopId=popId??(branchId===null||branchId===existingRouter?.branch_id?existingRouter?.pop_id:null)??null;' in handler
+assert 'networkBranchPopAllowed(db,session,branchId,popId)' in handler
+assert 'networkBranchPopAllowed(db,session,resolvedBranchId,resolvedPopId)' in handler
+assert 'now,resolvedBranchId,resolvedPopId)' in handler
 assert 'if(op==="hide-list"||op==="show-list")' in handler
 assert "erp_mikrotik_router_visibility" in handler
 assert "mikrotik.router.metadata_edited" in handler
