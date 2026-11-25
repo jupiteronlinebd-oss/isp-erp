@@ -102,7 +102,88 @@ node scripts/test-jupiter-reference-ui.mjs
 node scripts/test-new-client-reference-fields.mjs
 node scripts/test-kyc-document-detection.mjs
 node scripts/test-month-end-inactivity.mjs
-node scripts/test-client-roster-browser.cjs
+# Cloudflare Ubuntu 24.04 has no root access and omits Chromium shared libraries.
+# Fetch authenticated Ubuntu packages into a temporary user-owned directory.
+# Do not install host packages, relax APT authentication, or skip visual tests.
+(
+  set -Eeuo pipefail
+  . /etc/os-release
+  if [[ "$ID" != ubuntu || "$VERSION_ID" != 24.04 || "$(dpkg --print-architecture)" != amd64 ]]; then
+    echo "Unsupported Workers Builds browser environment; review rootless dependencies." >&2
+    exit 1
+  fi
+  browser_deps="$(mktemp -d)"
+  trap 'rm -rf -- "$browser_deps"' EXIT
+  mkdir -p "$browser_deps"/{lists/partial,archives/partial,downloads,root,empty-conf.d,font-cache}
+  test -r /usr/share/keyrings/ubuntu-archive-keyring.gpg
+  cat > "$browser_deps/sources.list" <<'APT_SOURCES'
+deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe
+deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main universe
+deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security main universe
+APT_SOURCES
+  cat > "$browser_deps/apt.conf" <<APT_CONFIG_EOF
+Dir::Etc::main "/dev/null";
+Dir::Etc::parts "$browser_deps/empty-conf.d";
+Dir::Etc::sourcelist "$browser_deps/sources.list";
+Dir::Etc::sourceparts "-";
+Dir::State::lists "$browser_deps/lists";
+Dir::Cache::archives "$browser_deps/archives";
+Dir::Cache::pkgcache "";
+Dir::Cache::srcpkgcache "";
+Acquire::Languages "none";
+Acquire::Retries "2";
+APT::Update::Error-Mode "any";
+Debug::NoLocking "true";
+APT_CONFIG_EOF
+  export APT_CONFIG="$browser_deps/apt.conf"
+  export LC_ALL=C
+  echo "Resolving rootless Chromium runtime libraries from signed Ubuntu repositories"
+  apt-get update
+  chromium_packages=(
+    libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64
+    libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64
+    libnspr4 libnss3 libpango-1.0-0 libx11-6 libx11-xcb1 libxcb1
+    libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2
+    libfontconfig1 libfreetype6 fonts-liberation fonts-noto-core fonts-noto-color-emoji
+  )
+  apt-get -s --no-install-recommends install "${chromium_packages[@]}" > "$browser_deps/plan"
+  if grep -q '^Remv ' "$browser_deps/plan"; then
+    echo "Refusing a Chromium dependency plan that requires package removal" >&2
+    exit 1
+  fi
+  # Use the resolved dependency closure and exact versions from signed APT indexes.
+  mapfile -t browser_packages < <(awk '/^Inst / { for (i=3;i<=NF;i++) if (substr($i,1,1)=="(") { print $2 "=" substr($i,2); break } }' "$browser_deps/plan")
+  for package in "${browser_packages[@]}"; do
+    if [[ ! "$package" =~ ^[a-z0-9][a-z0-9+.-]*(:amd64)?=[a-zA-Z0-9.+:~_-]+$ ]]; then
+      echo "Invalid APT package selection; refusing to proceed" >&2; exit 1
+    fi
+    case "${package%%=*}" in
+      libc6|libc6:*|libc-bin|libc-bin:*|libgcc-s1|libgcc-s1:*|libstdc++6|libstdc++6:*)
+        echo "Refusing to overlay a core system runtime library" >&2; exit 1 ;;
+    esac
+  done
+  if ((${#browser_packages[@]})); then
+    (cd "$browser_deps/downloads" && apt-get download "${browser_packages[@]}")
+    for package_file in "$browser_deps"/downloads/*.deb; do
+      dpkg-deb -x "$package_file" "$browser_deps/root"
+    done
+  fi
+  # Only the synthetic browser test receives these local libraries and fonts.
+  export LD_LIBRARY_PATH="$browser_deps/root/usr/lib/x86_64-linux-gnu:$browser_deps/root/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  cat > "$browser_deps/fonts.conf" <<FONTCONFIG_EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+  <dir>/usr/share/fonts</dir>
+  <dir>$browser_deps/root/usr/share/fonts</dir>
+  <cachedir>$browser_deps/font-cache</cachedir>
+</fontconfig>
+FONTCONFIG_EOF
+  export FONTCONFIG_FILE="$browser_deps/fonts.conf"
+  echo "Running mandatory Chromium visual regression with user-space libraries"
+  node scripts/test-client-roster-browser.cjs
+)
 npm run build
 node scripts/test-worker-navigation.mjs
 npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
