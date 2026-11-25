@@ -1,4 +1,13 @@
 export const bn = {
+  "RouterOS API": "RouterOS API",
+  "RouterOS API-SSL · TLS": "RouterOS API-SSL · TLS",
+  "Primary & failover connections": "প্রধান ও বিকল্প সংযোগ",
+  "Existing router for settings": "সেটিংসের জন্য বিদ্যমান রাউটার",
+  "HTTPS REST / Tunnel / Agent failover": "HTTPS REST / Tunnel / Agent ফেইলওভার",
+  "Register a new router first, or choose an existing active router. Open its saved connection priorities without changing credentials or collection.": "প্রথমে নতুন রাউটার নিবন্ধন করুন, অথবা সক্রিয় রাউটার নির্বাচন করুন। ক্রেডেনশিয়াল বা তথ্য সংগ্রহ পরিবর্তন না করে সংযোগের অগ্রাধিকার খুলুন।",
+  "Discovery / monitoring settings": "ডিসকভারি / মনিটরিং সেটিংস",
+  "Enable discovery, ping, traffic and monitoring in the existing collection panel. Live OLT, switch and ONU results require verified reports.": "বিদ্যমান কালেকশন প্যানেলে ডিসকভারি, পিং, ট্রাফিক ও মনিটরিং চালু করুন। লাইভ OLT, সুইচ ও ONU তথ্যের জন্য যাচাইকৃত রিপোর্ট প্রয়োজন।",
+  "Client, Port & ONU Control Panel": "ক্লায়েন্ট, পোর্ট ও ONU কন্ট্রোল প্যানেল",
   "Router inventory loaded; some discovery metadata is unavailable.": "রাউটার তালিকা পাওয়া গেছে; কিছু ডিসকভারি তথ্য অনুপলব্ধ।",
   "Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens.": "বিদ্যমান রাউটার দেখা যাবে। ডিপ্লয় করা স্কিমা ও রিপোর্টের উৎস যাচাই করুন; রাউটার পুনরায় তৈরি বা সচল টোকেন পরিবর্তন করবেন না।",
   "Agent version / heartbeat": "এজেন্ট ভার্সন / হার্টবিট",
