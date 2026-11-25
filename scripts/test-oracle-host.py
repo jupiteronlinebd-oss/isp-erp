@@ -113,6 +113,43 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.calls, [None])
         self.assertEqual(self.dials, [])
 
+    def test_restart_after_lost_terminal_ack_does_not_repeat_device_probe(self):
+        # Model a committed ERP receipt followed by a lost HTTP response.
+        original_request = self.request
+        def lost_ack(endpoint, inv, token, body=None):
+            reply = original_request(endpoint, inv, token, body)
+            if body is not None:
+                self.grant = {key: reply[key] for key in
+                              ("success", "router_id", "telemetry_router_id",
+                               "revision", "result", "reason", "collection_active",
+                               "erp_ingest_verified")}
+                raise OSError("fixture connection lost after commit")
+            return reply
+        self.request = lost_ack
+        self.assertEqual(self.cycle()["unavailable"], 1)
+        self.assertEqual(len(self.dials), 1)
+        self.assertEqual(self.grant["result"], "passed")
+        # A fresh process has no in-memory result; the exact ERP receipt is
+        # authoritative even if the manifest still contains endpoint metadata.
+        self.controller = load("oracle-host-controller")
+        self.probe = load("oracle-api-ssl-probe")
+        self.request = original_request
+        self.calls.clear()
+        self.assertEqual(self.cycle()["passed"], 1)
+        self.assertEqual(self.calls, [None])
+        self.assertEqual(len(self.dials), 1)
+
+    def test_restart_with_terminal_failed_receipt_does_not_restage(self):
+        self.grant = {key: self.grant[key] for key in
+                      ("success", "router_id", "telemetry_router_id",
+                       "revision", "collection_active", "erp_ingest_verified")}
+        self.grant.update(result="failed", reason="api_login_failed")
+        self.controller = load("oracle-host-controller")
+        self.probe = load("oracle-api-ssl-probe")
+        self.assertEqual(self.cycle()["failed"], 1)
+        self.assertEqual(self.calls, [None])
+        self.assertEqual(self.dials, [])
+
     def test_mapping_pin_transport_and_sni_races_skip_without_ack(self):
         for field, value in (("telemetry_router_id", 100), ("expected_routerboard_serial", "CHANGED-PIN"),
                              ("transport", "api-ssl"), ("tls_server_name", "new.example.net"), ("port", 8729)):
@@ -436,6 +473,31 @@ class LauncherTests(unittest.TestCase):
         again = self.launcher.tick(policy(), "/fixture/host.json", "d" * 64, self.state, self.bootstrap,
                                    fetch=self.fetch(candidate), check=lambda _: None, run=run)
         self.assertEqual(again["version"], self.old["version"])
+
+    def test_offline_restart_preserves_adopted_bundle_until_erp_recovers(self):
+        candidate = bundle("\n# adopted before outage fixture\n")
+        self.launcher.tick(policy(), "/fixture/host.json", "d" * 64,
+                           self.state, self.bootstrap, fetch=self.fetch(candidate),
+                           check=lambda _: None, run=lambda *_: True)
+        saved = (self.state / "active.json").read_bytes()
+        self.launcher = load("oracle-host-launcher")
+        self.launcher.ROOT_UID = os.geteuid()
+        calls = []
+        def unavailable(*args):
+            raise OSError("fixture ERP outage")
+        def run(path, config, version):
+            self.assertEqual(path, self.state / "versions" / candidate["version"])
+            calls.append(version)
+            return True
+        for fetch in (unavailable, self.fetch(candidate)):
+            result = self.launcher.tick(
+                policy(), "/fixture/host.json", "d" * 64, self.state,
+                self.bootstrap, fetch=fetch, check=lambda _: self.fail("unexpected bundle staging"),
+                run=run)
+            self.assertEqual(result["version"], candidate["version"])
+            self.assertFalse(result["collection_active"])
+            self.assertEqual((self.state / "active.json").read_bytes(), saved)
+        self.assertEqual(calls, [candidate["version"], candidate["version"]])
 
     def test_hash_path_duplicate_and_size_rejected(self):
         candidates = []
