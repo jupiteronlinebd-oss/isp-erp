@@ -221,7 +221,7 @@ function routerGrant(raw:string|null):RouterGrant|null{
 }
 function routerTestStatus(g:RouterGrant|null,reg:Registration|null,row:RouterLink,raw:string|null){
  const current=g&&reg&&g.generation===reg.generation&&g.binding===routerBinding(row);
- return {success:true,registered:!!reg,router_id:row.id,telemetry_router_id:row.telemetry_router_id,
+ return {success:true,registered:!!reg,router_id:row.id,telemetry_router_id:row.telemetry_router_id,credentials_saved:!!current,
    state:current?g.last_result:raw===null?"not_configured":"stale_or_revoked",
    serial_verification:current&&g.last_result==="passed"?(g.expected_routerboard_serial===null?"not_checked":"matched"):"not_tested",
    ...(current?{revision:g.revision,host:g.host,port:g.port,transport:g.transport,reason:g.reason,verified_at:g.verified_at}:{}),

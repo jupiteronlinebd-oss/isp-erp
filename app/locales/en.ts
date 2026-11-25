@@ -4342,4 +4342,6 @@ export const en = {
   "Router identity mismatch": "Router identity mismatch",
   "API resource verification failed": "API resource verification failed",
   "Cause not yet verified": "Cause not yet verified",
+  "Password saved securely": "Password saved securely",
+  "Saved password is hidden. Enter new credentials to change this connection.": "Saved password is hidden. Enter new credentials to change this connection.",
 } as const;

@@ -148,7 +148,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   // Keep the operator-entered custom API port rather than defaulting to 8728/8729 on selection.
   const [oracleHostDraft,setOracleHostDraft]=useState("");
   const [oraclePortDraft,setOraclePortDraft]=useState("");
-  const [oracleStatus,setOracleStatus]=useState<{router_id:number;state:string;registered:boolean;host?:string;port?:number;reason?:string;verified_at?:string;transport?:"api"|"api-ssl";serial_verification?:"matched"|"not_checked"|"not_tested"}|null>(null);
+  const [oracleStatus,setOracleStatus]=useState<{router_id:number;state:string;registered:boolean;credentials_saved?:boolean;host?:string;port?:number;reason?:string;verified_at?:string;transport?:"api"|"api-ssl";serial_verification?:"matched"|"not_checked"|"not_tested"}|null>(null);
   const oracleView=registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle");
   useEffect(()=>{
     if(!connectionDialogOpen||!oracleView||!oracleSelected||!canManage||!canEditTelemetry||routerLoadError)return;
@@ -358,6 +358,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   };
   const oracleTransport=registrationTransport==="api"?"api":"api-ssl";
   const oracleEligible=savedRouters.filter(r=>r.is_active===1&&Number.isSafeInteger(r.telemetry_router_id)&&Number(r.telemetry_router_id)>0);
+  const savedOracleCredential=oracleStatus?.router_id===Number(oracleSelected)&&oracleStatus.credentials_saved===true&&oracleStatus.transport===oracleTransport;
   const chooseOracleRouter=(id:string)=>{
     const selected=oracleEligible.find(router=>router.id===Number(id));
     oracleEndpointEdited.current=false;
@@ -374,7 +375,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     setSettingsRouterId(router?String(router.id):"");
     if(router){
       chooseOracleRouter(String(router.id));
-      setRegistrationTransport(router.api_ssl_configured===0||router.port<=0?"api":"api-ssl");
+      setRegistrationTransport(router.oracle_test?.transport??(router.api_ssl_configured===0||router.port<=0?"api":"api-ssl"));
       setSslRoute("oracle");
     }else{
       chooseOracleRouter("");setRegistrationTransport("api-ssl");setSslRoute("direct");
@@ -385,7 +386,11 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     if(!canManage||routerLoadError||pending||router.is_active!==1)return;
     openRouterConnection(router);
     const hasEndpoint=router.api_ssl_configured!==0&&router.port>0&&!router.host.toLowerCase().endsWith(".invalid");
-    setRegistrationTransport(hasEndpoint?"api-ssl":"https-agent");setSslRoute("direct");
+    // Edit opens the saved Oracle transport when one exists. Direct ERP and
+    // HTTPS-only registrations retain their previous defaults and remain selectable.
+    const oracleTransport=canEditTelemetry&&oracleEligible.some(r=>r.id===router.id)?router.oracle_test?.transport:undefined;
+    if(oracleTransport){setRegistrationTransport(oracleTransport);setSslRoute("oracle");}
+    else{setRegistrationTransport(hasEndpoint?"api-ssl":"https-agent");setSslRoute("direct");}
     setInlineSettings({failover:true,collection:true});
   };
   const prepareOracleConfig=async(event:React.FormEvent<HTMLFormElement>)=>{
@@ -529,7 +534,9 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           <label style={label}>{t("Custom API port (1–65535)")}<input name="port" style={input} type="number" min={1} max={65535} value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}} placeholder={oracleTransport==="api"?"8728":"8729"} required/></label>
 
           <label style={label}>{t("Read-only API username")}<input name="username" style={input} autoComplete="off" maxLength={128} required/></label>
-          <label style={label}>{t("Read-only API password")}<input name="password" style={input} type="password" autoComplete="new-password" maxLength={256} required/></label>
+          <label style={label}>{t("Read-only API password")}<input name="password" style={input} type="password" autoComplete="new-password" maxLength={256} placeholder={savedOracleCredential?t("Password saved securely"):""} required/>
+            {savedOracleCredential&&<small style={{color:"#64748b"}}>{t("Saved password is hidden. Enter new credentials to change this connection.")}</small>}
+          </label>
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="read_only_confirmed" required/> {t("Dedicated read-only API credentials independently verified")}</label>
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="private_route_confirmed"/> {t("Protected private route verified (private addresses only)")}</label>
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="source_restriction_confirmed"/> {t("Public forwarded endpoint restricted to the Oracle collector source IP (independently verified)")}</label>

@@ -4561,4 +4561,6 @@ export const bn = {
   "Router identity mismatch": "রাউটারের পরিচয় মিলছে না",
   "API resource verification failed": "API রিসোর্স যাচাই ব্যর্থ",
   "Cause not yet verified": "কারণ এখনো যাচাই হয়নি",
+  "Password saved securely": "পাসওয়ার্ড নিরাপদে সংরক্ষিত",
+  "Saved password is hidden. Enter new credentials to change this connection.": "সংরক্ষিত পাসওয়ার্ড লুকানো আছে। সংযোগ বদলাতে নতুন ইউজারনেম ও পাসওয়ার্ড দিন।",
 } as const;
