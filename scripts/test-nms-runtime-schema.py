@@ -317,8 +317,8 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");
  assert.equal(firstRouter.source_restriction_confirmed,true);assert.equal(firstRouter.private_route_confirmed,undefined);assert.equal(firstRouter.public_plain_api_confirmed,undefined);
  const storedTls=kv.get("nms.oracle.sync.router.v1.3");
- const {source_restriction_confirmed:removedAttestation,...legacyTls}=JSON.parse(storedTls);
- kv.set("nms.oracle.sync.router.v1.3",JSON.stringify(legacyTls));
+ const {source_restriction_confirmed:removedAttestation,...legacyTlsWithoutSourceEvidence}=JSON.parse(storedTls);
+ kv.set("nms.oracle.sync.router.v1.3",JSON.stringify(legacyTlsWithoutSourceEvidence));
  const legacyTlsReply=await (await rm()).json();
  assert.equal(legacyTlsReply.result,"pending");assert.equal(legacyTlsReply.source_restriction_confirmed,undefined);assert.equal(legacyTlsReply.collection_active,false);
  kv.set("nms.oracle.sync.router.v1.3",JSON.stringify({...JSON.parse(storedTls),source_restriction_confirmed:false}));
