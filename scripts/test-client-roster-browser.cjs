@@ -595,6 +595,67 @@ async function main() {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    // The actual new router settings and compact control-panel routes, using
+    // the same isolated fixture renderer. Never connect to a production router.
+    for(const width of [1536,390])for(const theme of ['light','dark']){
+      const page=await browser.newPage({viewport:{width,height:width>1000?900:844},deviceScaleFactor:1});
+      const label='network-reference-'+width+'-'+theme,errors=[],external=[];
+      page.setDefaultTimeout(10000);
+      page.on('pageerror',error=>errors.push(error.message));
+      await page.route('**/*',route=>{
+        if(new URL(route.request().url()).origin===origin)return route.continue();
+        external.push(route.request().url());return route.abort();
+      });
+      try{
+        await page.goto(origin+'/?page=router-settings&theme='+theme);
+        await page.locator('button[name="mikrotik-open-connection"]').click();
+        const dialog=page.locator('dialog.nm-router-dialog');
+        await dialog.waitFor({state:'visible'});
+        await settleLayout(page);
+        assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729');
+        const box=await dialog.boundingBox(),footer=await dialog.locator('.nm-dialog-footer').boundingBox();
+        assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Modal and footer stay inside viewport');
+        await dialog.locator('input[name="port"]').fill('2207');
+        assert.equal(await dialog.locator('input[name="port"]').inputValue(),'2207');
+        await page.screenshot({path:path.join(output,label+'-add-router.png')});
+        await dialog.locator('.nm-dialog-x').click();
+        await dialog.waitFor({state:'hidden'});
+        await page.locator('.nm-router-inventory tbody tr').first().getByRole('button',{name:'Edit',exact:true}).click();
+        await dialog.waitFor({state:'visible'});
+        await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
+        await dialog.locator('.router-collection-grid input[role="switch"]').first().waitFor({state:'attached'});
+        assert.equal(await dialog.locator('input[name="port"]').inputValue(),'2207','Edit retains the saved custom port');
+        await settleLayout(page);
+        await page.screenshot({path:path.join(output,label+'-edit-router.png')});
+        await dialog.locator('[data-section-key="mikrotik-saved-router-settings"]').scrollIntoViewIfNeeded();
+        await page.screenshot({path:path.join(output,label+'-failover.png')});
+        await dialog.locator('[data-section-key="mikrotik-discovery-settings"]').scrollIntoViewIfNeeded();
+        await page.screenshot({path:path.join(output,label+'-discovery.png')});
+        const writes=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='POST'&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
+        assert.deepEqual(writes,[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        await page.goto(origin+'/?page=network-control&theme='+theme);
+        await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
+        assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);
+        assert.equal(await page.locator('.ocm-reference-panel input[name="q"]').count(),1);
+        await page.locator('.ocm-reference-panel .ocm-column-menu summary').click();
+        const menu=page.locator('.ocm-reference-panel .ocm-column-menu');
+        await menu.getByLabel('Switch Port',{exact:true}).uncheck();
+        assert.equal(await page.locator('.ocm-compact-scroll th').filter({hasText:'Switch Port'}).count(),0);
+        await menu.getByLabel('Switch Port',{exact:true}).check();
+        assert.equal(await page.locator('.ocm-compact-scroll th').filter({hasText:'Switch Port'}).count(),1);
+        await settleLayout(page);
+        await page.screenshot({path:path.join(output,label+'-client-columns.png')});
+        await menu.locator('summary').click();
+        await page.screenshot({path:path.join(output,label+'-client-panel.png')});
+        assert.deepEqual(errors,[],'Reference UI renders without application errors');
+        assert.deepEqual(external,[],'No external requests in network preview');
+        console.log('PASS '+label);
+      }catch(error){
+        failures.push(label+': '+error.message+' '+errors.join('; '));
+        await page.screenshot({path:path.join(output,label+'-failure.png')}).catch(()=>{});
+        console.error('FAIL '+failures.at(-1));
+      }finally{await page.close();}
+    }
     await verifyClientFormParity(browser);
     for (const name of ['customers', 'billing', 'monitoring']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: width > 1000 ? 960 : 844 }, deviceScaleFactor: 1 });
