@@ -68,6 +68,7 @@ assert 'required={!dialogRouter}' in page
 assert 'if(dialogEditId!==null&&selected?.id!==dialogEditId)' in page
 assert 'defaultValue={dialogRouter&&dialogRouter.port>0?dialogRouter.port:8729}' in page
 assert 'setSettingsRouterId(router?String(router.id):"")' in page
+assert 't("Automatic Failover")' in page and 't("Manage")' in page
 assert 'onSubmit={dialogRouter?saveMetadata:saveRouter}' in page and '<MikrotikPppoeAgentSetup routers={savedRouters}' in page
 assert 'className="nm-dialog-footer"' in page and 'form="nm-direct-router-form"' in page and 'form="nm-oracle-router-form"' in page
 assert 'data-section-key="mikrotik-primary-connection"' in page

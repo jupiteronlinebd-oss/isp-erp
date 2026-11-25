@@ -322,6 +322,15 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.doesNotMatch(settingsDialog,/Generate Router Script/,'Direct API-SSL must not display script generation');
   assert.match(settingsDialog,/name="name" form="nm-direct-router-form"/);
   assert.match(settingsDialog,/name="branch_id" form="nm-direct-router-form"/);
+  assert.match(settingsDialog,/Automatic Failover/);
+  const reorder=loadLocalTypescript('app/components/RouterFailoverSettings.tsx').reorderRouterModes;
+  const modes=[{mode_key:'direct_rest',priority:1,enabled:1},{mode_key:'tunnel_rest',priority:2,enabled:0},{mode_key:'outbound_agent',priority:3,enabled:1}];
+  for(const mode of modes)for(const rank of [1,2,3]){
+    const updated=reorder(modes,mode.mode_key,rank);
+    assert.equal(updated.find(r=>r.mode_key===mode.mode_key).priority,rank);
+    assert.equal(new Set(updated.map(r=>r.priority)).size,3);
+    assert.ok(updated.every(r=>r.enabled===modes.find(m=>m.mode_key===r.mode_key).enabled));
+  }
   assert.doesNotMatch(settingsDialog,/OLT detected: [0-9]+|ONU count: [0-9]+/,'No synthetic device counts');
 
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
@@ -335,6 +344,8 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.equal(display('Oracle collector unavailable'),'Network Collector unavailable');
   assert.equal(display('Oracle receiver unavailable','receiver'),'Remote Receiver unavailable');
   assert.equal(display('oracle_sync_status'),'oracle_sync_status','Internal operation identity is preserved');
+  assert.ok(linkedRow.includes('192.0.2.17:2207'),'Configured bridge endpoint shown instead of placeholder');
+  assert.doesNotMatch(linkedRow,/HTTPS-only inventory record|User: router-agent|Test \/ Edit Connection/);
   assert.match(linkedRow,/role="switch" aria-checked="true"[^>]*disabled=""/,'Linked server remains protected from archive');
   const originalRows=routeData.routers;
   routeData={...routeData,routers:[...originalRows,{...existingInventory,id:5,name:'Unused archived router',is_active:0,telemetry_router_id:null},{...existingInventory,id:6,name:'Unused active router',telemetry_router_id:null}]};
