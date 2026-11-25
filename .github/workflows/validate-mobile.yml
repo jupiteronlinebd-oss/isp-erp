@@ -5,6 +5,9 @@ on:
     paths:
       - 'apps/mobile/**'
       - '.github/workflows/validate-mobile.yml'
+      - '.github/workflows/build-mobile-apk.yml'
+      - 'scripts/verify-mobile-apk.mjs'
+      - 'scripts/test-mobile-apk-artifact.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,6 +23,15 @@ jobs:
         with:
           node-version: '22'
       - name: Install mobile dependencies
-        run: npm install --include=dev --no-audit --no-fund
+        run: npm ci --include=dev --no-audit --no-fund
+      - name: Lint mobile app
+        run: npm run lint
       - name: Typecheck mobile app
         run: npm run typecheck
+      - name: Test APK verification failure gates
+        run: node ../../scripts/test-mobile-apk-artifact.mjs
+      - name: Validate Android JavaScript and assets (not an APK)
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+        run: npx expo export --platform android --output-dir dist-android-validation
