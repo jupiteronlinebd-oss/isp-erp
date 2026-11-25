@@ -111,6 +111,41 @@ let attempts=0;await assert.rejects(deliverSnmpBatch(url,token,batch,{fetcher:as
 const sw={device_id:7,source_timestamp:stamp,ports:[{}]};
 await deliverSnmpBatch('https://erp.jupiterbd.net/api/switch/collector',token,sw,{fetcher:async()=>response({success:true,device_id:7,accepted:1,source_timestamp:stamp})});
 await assert.rejects(deliverSnmpBatch('https://user:pass@erp.jupiterbd.net/api/olt/collector',token,batch,{fetcher:async()=>assert.fail('unexpected fetch')}));
+// HTTP headers may arrive after the receiver commits, then the ACK stream
+// can fail. Both existing collectors must resend only the original sample.
+const switchUrl='https://erp.jupiterbd.net/api/switch/collector';
+const switchAck={success:true,device_id:7,accepted:1,source_timestamp:stamp};
+function interruptedAck(){
+ let sent=false;
+ return new Response(new ReadableStream({pull(controller){
+   if(!sent){sent=true;controller.enqueue(new TextEncoder().encode('{"success":'));return;}
+   controller.error(new Error('fixture connection reset'));
+ }}),{status:200});
+}
+for(const [endpoint,payload,receipt] of [[url,batch,ack],[switchUrl,sw,switchAck]]){
+ const bodies=[],waits=[];
+ const got=await deliverSnmpBatch(endpoint,token,payload,{
+   fetcher:async(_u,o)=>{bodies.push(o.body);return bodies.length===1?interruptedAck():response(receipt)},
+   pause:async ms=>waits.push(ms)
+ });
+ assert.deepEqual(got,receipt);
+ assert.deepEqual(bodies,[JSON.stringify(payload),JSON.stringify(payload)]);
+ assert.deepEqual(waits,[1000]);
+ let n=0;const delays=[];
+ await assert.rejects(deliverSnmpBatch(endpoint,token,payload,{
+   fetcher:async()=>{n++;return interruptedAck()},pause:async ms=>delays.push(ms)
+ }),/ACK transport failed; batch not acknowledged/);
+ assert.equal(n,3);assert.deepEqual(delays,[1000,2000]);
+ // A clean EOF with malformed JSON or invalid UTF-8 is a protocol failure,
+ // not an interrupted transport. Never acknowledge it or keep retrying.
+ for(const badBody of ['{"success":',new Uint8Array([255])]){
+   let badCalls=0;
+   await assert.rejects(deliverSnmpBatch(endpoint,token,payload,{
+     fetcher:async()=>{badCalls++;return new Response(badBody)},pause:async()=>assert.fail('malformed ACK retried')
+   }),/ACK missing or invalid/);
+   assert.equal(badCalls,1);
+ }
+}
 
 const privatePath={mode:'private',host:'10.44.0.2',port:161};
 const natPath={mode:'dst_nat',host:'8.8.8.8',port:1161};
