@@ -320,10 +320,16 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(settingsDialog,/class="nm-dialog-footer"/);
   assert.match(settingsDialog,/form="nm-direct-router-form"/);
   assert.doesNotMatch(settingsDialog,/Generate Router Script/,'Direct API-SSL must not display script generation');
-  assert.match(settingsDialog,/name="name" form="nm-direct-router-form"/);
-  assert.doesNotMatch(settingsDialog.match(/<input[^>]*name="name"[^>]*>/)?.[0]||"",/\brequired\b/);
+  // React can reorder attributes. Verify both attributes on the same input,
+  // regardless of their serialization order; do not relax form ownership.
+  const nameInput=settingsDialog.match(/<input\b(?=[^>]*\bname="name")[^>]*>/)?.[0];
+  assert.ok(nameInput,'The optional server name input exists');
+  assert.match(nameInput,/\bform="nm-direct-router-form"/);
+  assert.doesNotMatch(nameInput,/\brequired\b/);
   assert.match(settingsDialog,/Auto detect from router/);
-  assert.match(settingsDialog,/name="branch_id" form="nm-direct-router-form"/);
+  const branchInput=settingsDialog.match(/<select\b(?=[^>]*\bname="branch_id")[^>]*>/)?.[0];
+  assert.ok(branchInput,'Branch selector exists');
+  assert.match(branchInput,/\bform="nm-direct-router-form"/);
   assert.match(settingsDialog,/Automatic Failover/);
   const reorder=loadLocalTypescript('app/components/RouterFailoverSettings.tsx').reorderRouterModes;
   const modes=[{mode_key:'direct_rest',priority:1,enabled:1},{mode_key:'tunnel_rest',priority:2,enabled:0},{mode_key:'outbound_agent',priority:3,enabled:1}];
