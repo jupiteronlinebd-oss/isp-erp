@@ -179,24 +179,41 @@ function request(value = token,capability = {}) {
   // documented D1 50-byte LIKE/GLOB limit so the former query fails here too.
   const db = new DatabaseSync(":memory:");
   try {
-    db.exec("CREATE TABLE mikrotik_agent_commands (id INTEGER PRIMARY KEY, router_id INTEGER, status TEXT, claimed_at TEXT, completed_at TEXT, last_error TEXT)");
+    db.exec("CREATE TABLE mikrotik_agent_commands (id INTEGER PRIMARY KEY, router_id INTEGER NOT NULL, customer_id INTEGER NOT NULL, status TEXT, claimed_at TEXT, completed_at TEXT, last_error TEXT)");
+    db.exec("CREATE UNIQUE INDEX idx_mikrotik_agent_one_open_command ON mikrotik_agent_commands(router_id,customer_id) WHERE status IN ('pending','claimed')");
+    db.exec("CREATE INDEX idx_mikrotik_agent_command_queue ON mikrotik_agent_commands(router_id,status,id)");
     const selected = "Selected PPPoE profile is not in the latest profile sync";
     const missing = "No MikroTik PPPoE profile is mapped to this client";
     const rows = [
-      [1,27,"failed",selected+": Home"],
-      [2,27,"failed",missing],
-      [3,27,"failed",selected.toUpperCase()],
-      [4,28,"failed",selected],
-      [5,27,"failed","Unrelated router failure"],
-      [6,27,"claimed",selected],
-      [7,27,"pending",missing],
-      [8,27,"failed","Prefix: "+selected],
-      [9,27,"failed",null],
-      [10,27,"failed",selected.slice(0,-1)]
+      [1,27,101,"failed",selected+": Home"],
+      [2,27,102,"failed",missing],
+      [3,27,103,"failed",selected.toUpperCase()],
+      [4,28,104,"failed",selected],
+      [5,27,105,"failed","Unrelated router failure"],
+      [6,27,106,"claimed",selected],
+      [7,27,107,"pending",missing],
+      [8,27,108,"failed","Prefix: "+selected],
+      [9,27,109,"failed",null],
+      [10,27,110,"failed",selected.slice(0,-1)],
+      [11,27,111,"failed",selected],
+      [12,27,111,"failed",missing],
+      [13,27,112,"failed",selected],
+      [14,27,112,"pending",null],
+      [15,27,113,"claimed",null],
+      [16,27,113,"failed",missing],
+      [17,27,114,"failed",selected],
+      [18,27,114,"completed",null],
+      [19,27,115,"failed",selected],
+      [20,27,115,"failed","Other failure"],
+      [21,28,101,"pending",null],
+      // Reproduce ten historical warning failures and an existing open
+      // command for the same router/customer, without production data.
+      ...Array.from({length:10},(_,i)=>[22+i,27,116,"failed",selected]),
+      [32,27,116,"pending",null]
     ];
-    const insert = db.prepare("INSERT INTO mikrotik_agent_commands VALUES (?,?,?,'claimed','completed',?)");
+    const insert = db.prepare("INSERT INTO mikrotik_agent_commands VALUES (?,?,?,?,'claimed','completed',?)");
     rows.forEach(row => insert.run(...row));
-    const read = () => db.prepare("SELECT id,router_id,status,claimed_at,completed_at,last_error FROM mikrotik_agent_commands ORDER BY id").all();
+    const read = () => db.prepare("SELECT id,router_id,customer_id,status,claimed_at,completed_at,last_error FROM mikrotik_agent_commands ORDER BY id").all();
     const before = read();
     let executions = 0;
     const {env} = environment({recoverCommands(sql,values) {
@@ -216,7 +233,7 @@ function request(value = token,capability = {}) {
     assert.equal(executions,1);
     const after=read();
     for (const row of after) {
-      if ([1,2,3].includes(row.id)) {
+      if ([1,2,3,12].includes(row.id)) {
         assert.equal(row.status,"pending");
         assert.equal(row.claimed_at,null);
         assert.equal(row.completed_at,null);
@@ -225,6 +242,9 @@ function request(value = token,capability = {}) {
         assert.deepEqual(row,before[row.id-1],"Unrelated errors, other routers and non-failed commands stay unchanged");
       }
     }
+    assert.equal((await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.21"}),env)).status,200);
+    assert.equal(executions,2);
+    assert.deepEqual(read(),after,"Repeated polls must preserve the same open commands and never revive older work");
   } finally { db.close(); }
 }
 {
