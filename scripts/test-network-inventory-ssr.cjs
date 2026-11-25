@@ -287,7 +287,12 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(settingsDialog.indexOf('Server &amp; Location')<settingsDialog.indexOf('Primary Connection &amp; Protocol'));
   assert.ok(settingsDialog.indexOf('Primary Connection &amp; Protocol')<settingsDialog.indexOf('Primary &amp; failover connections'));
   assert.ok(settingsDialog.indexOf('Primary &amp; failover connections')<settingsDialog.indexOf('Auto-discovery &amp; connected devices'));
-  assert.match(settingsDialog,/name="port"[^>]*min="1"[^>]*max="65535"/);
+  const portInput=settingsDialog.match(/<input\b(?=[^>]*\bname="port")[^>]*>/)?.[0];
+  assert.ok(portInput,'Actual custom port input is rendered');
+  assert.match(portInput,/\btype="number"/);
+  assert.match(portInput,/\bmin="1"/);
+  assert.match(portInput,/\bmax="65535"/);
+  assert.match(portInput,/\bvalue="8729"/);
   assert.match(settingsDialog,/class="nm-dialog-footer"/);
   assert.match(settingsDialog,/form="nm-direct-router-form"/);
   assert.match(settingsDialog,/Generate Router Script/);
