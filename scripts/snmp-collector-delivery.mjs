@@ -228,7 +228,7 @@ async function boundedResponseJson(response,limit){
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, pause=sleep, maxAttempts=3}={}) {
+export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, pause=sleep, maxAttempts=3, beforeAttempt}={}) {
   const url = new URL(endpoint);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       !["/api/olt/collector", "/api/switch/collector"].includes(url.pathname))
@@ -242,8 +242,12 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
       typeof token !== "string" || token.length < 32 ||
       !Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 3)
     throw new Error("Invalid collector batch or retry configuration");
+  if(beforeAttempt!==undefined&&typeof beforeAttempt!=="function")throw new Error("Invalid collection authorization guard");
   const body = JSON.stringify(batch); // identical observation and timestamp on retry
   for (let attempt=1; attempt<=maxAttempts; attempt++) {
+    // A revoked or changed ERP grant stops delivery, including retry after an
+    // interrupted ACK. Never retry a denied permission as a transport failure.
+    if(beforeAttempt)await beforeAttempt();
     let response;
     try {
       response = await fetcher(url, {
@@ -331,6 +335,23 @@ export async function pullOracleSnmpConfig(local,kind,token,{fetcher=fetch,colle
     local.host!==c.host||Number(local.port??161)!==c.port))
    throw Error("Public Oracle SNMP endpoint requires locally verified source restriction");
  return {device,credential:secret,revision:c.revision,approved:c.approved,allowCollect:c.approved&&local.oracle_sync==="collect",collectorEndpoint:pinnedEndpoint};
+}
+// Recheck the exact previously approved grant immediately before each upload.
+ // The old receiver still uses its existing collector token; this client-side
+ // guard reduces stale-grant delivery but is not an atomic receiver-side gate.
+export function oracleCollectionGuard(sync,kind,token,{fetcher=fetch}={}){
+ if(!sync||sync.allowCollect!==true||sync.approved!==true||!(/^[a-f0-9]{64}$/.test(sync.revision||""))||!["olt","switch"].includes(kind))
+   throw Error("Approved Oracle collection grant required");
+ const endpoint=oracleCollectorEndpoint(sync.collectorEndpoint,kind);
+ const id=sync.device?.device_id,revision=sync.revision,headers=oracleHeaders(token);
+ const url=oracleUrl(id,endpoint);
+ url.searchParams.set("receipt_only","1");url.searchParams.set("revision",revision);
+ return async()=>{
+   const c=await oracleJson(await fetcher(url,{headers,redirect:"error",signal:AbortSignal.timeout(15000)}));
+   if(c?.success!==true||c.device_id!==id||c.kind!==kind||c.revision!==revision||c.approved!==true||
+      Object.keys(c).sort().join(",")!=="approved,device_id,kind,revision,success")
+     throw Error("Oracle collection permission changed");
+ };
 }
 export async function ackOracleSnmpConfig(id,revision,result,token,{fetcher=fetch,collectorEndpoint}={}){
  if(!/^[a-f0-9]{64}$/.test(revision)||!["passed","failed"].includes(result))throw Error("Invalid Oracle test ACK");

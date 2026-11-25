@@ -6,7 +6,7 @@
  * Only subtree/GET-BULK operations are used. There are NO SNMP SET calls.
  */
 import { readFile } from "node:fs/promises";
-import { deliverSnmpBatch, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys } from "./snmp-collector-delivery.mjs";
+import { deliverSnmpBatch, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,assertUniqueSnmpItemKeys } from "./snmp-collector-delivery.mjs";
 
 const configPath = process.argv[2] || process.env.OLT_COLLECTOR_CONFIG;
 if (!configPath) throw new Error("Usage: node olt-snmp-readonly-collector.mjs ./collector.json");
@@ -112,16 +112,16 @@ async function sampleTable(session, type, fields) {
     return ok;
   });
 }
-async function submit(olt, rows, timestamp) {
+async function submit(olt, rows, timestamp, beforeAttempt) {
   // Bounded D1 requests; all chunks of one poll share a timestamp for idempotency.
   for (let i = 0; i < rows.length; i += 100) {
     await deliverSnmpBatch(endpoint, token, {
       device_id: olt.device_id, snmp_version: olt.snmp_version,
       source_timestamp: timestamp, readings: rows.slice(i, i + 100)
-    });
+    }, {beforeAttempt});
   }
 }
-async function poll(olt,credential=null) {
+async function poll(olt,credential=null,beforeAttempt) {
   if (!Number.isSafeInteger(olt.device_id) || olt.device_id < 1 ||
       typeof olt.host !== "string" || !olt.host.trim() ||
       /[\\s/:@]/.test(olt.host)) {
@@ -143,7 +143,7 @@ async function poll(olt,credential=null) {
     }
     // Reject colliding normalized keys across the entire poll, before splitting.
     assertUniqueSnmpItemKeys(rows);
-    await submit(olt, rows, new Date().toISOString());
+    await submit(olt, rows, new Date().toISOString(), beforeAttempt);
     console.log(new Date().toISOString(), "OLT", olt.device_id, "PON", pon.length, "ONU", onu.length,
       "path", measured.mode, measured.index);
 }
@@ -156,7 +156,7 @@ do {
         const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
         const sync=await pullOracleSnmpConfig(olt,"olt",key,{collectorEndpoint:config.endpoint});
         const ready=await verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key);
-        if(ready&&running)await poll(sync.device,sync.credential);
+        if(ready&&running)await poll(sync.device,sync.credential,oracleCollectionGuard(sync,"olt",key));
       }else await poll(olt);
     }
     catch (error) { console.error(new Date().toISOString(), "OLT", olt.device_id, olt.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":String(error?.message || error)); }

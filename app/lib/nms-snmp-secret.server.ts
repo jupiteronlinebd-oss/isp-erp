@@ -173,7 +173,7 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any,
 }
 export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
- const reg=registration(await setting(env.DB,oracleKey));
+ const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
  if(!token||!reg||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
  const url=new URL(request.url),id=Number(url.searchParams.get("device_id"));
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Device ID required"},400);
@@ -183,6 +183,18 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  if(!c||c.revision!==g.revision)return noStore({success:false,error:"Saved settings changed or unsupported; reauthorize in ERP"},409);
  if(request.method==="GET"){
    // No list/export: this token is limited to explicitly granted device revisions.
+   // Re-read authorization after decryption; do not hand out an old grant after
+   // a concurrent revocation or registration change.
+   if(await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,key)!==raw)
+     return noStore({success:false,error:"Permission changed; retry configuration"},409);
+   if(url.searchParams.get("receipt_only")==="1"){
+     // A delivery recheck needs no device credentials, host or SNMP community.
+     // It is a snapshot, not a receiver-side transactional authorization lock.
+     const revision=url.searchParams.get("revision");
+     if(!revision||!hashPattern.test(revision)||revision!==g.revision||!g.approved||g.last_result!=="passed")
+       return noStore({success:false,error:"Current approved collection revision required"},409);
+     return noStore({success:true,device_id:id,kind:c.kind,revision:g.revision,approved:true});
+   }
    return noStore({success:true,...c,approved:g.approved===true});
  }
  if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);

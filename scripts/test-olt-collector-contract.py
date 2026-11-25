@@ -27,7 +27,7 @@ assert 'data.readings.length > 150' in receiver
 assert 'source_timestamp: timestamp' in collector
 assert 'safeSecretEqual(auth[1], expected)' in receiver
 assert 'ON CONFLICT(device_id) DO UPDATE' in receiver
-assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString())")
+assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString(), beforeAttempt)")
 assert "await walkSnmpColumn(session,oid" in collector
 switch_collector = Path("scripts/switch-snmp-readonly-collector.mjs").read_text()
 assert "return walkSnmpColumn(session,oid" in switch_collector
@@ -47,7 +47,7 @@ print("OLT collector/receiver compatibility checks passed")
 import subprocess
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes,switchSnmpVersion,openSwitchSnmpSession} from './scripts/snmp-collector-delivery.mjs';
+import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes,switchSnmpVersion,openSwitchSnmpSession} from './scripts/snmp-collector-delivery.mjs';
 // Poll more than the former 450-port cutoff without truncating, and reject
 // oversized combined columns before the collector starts sending chunks.
 const names=new Map(Array.from({length:600},(_,i)=>[600-i,'port']));
@@ -275,6 +275,27 @@ const privateGrant=await pullOracleSnmpConfig({...local,snmp_version:'v3'},"swit
 assert.equal(privateGrant.device.snmp_version,'v3');
 const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(candidate)});
 assert.equal(active.allowCollect,true);
+// An existing configured collector must stop before upload/retry if the ERP
+// revokes or changes its grant. The receipt contains no device credentials.
+const collectionReceipt={success:true,device_id:7,kind:"switch",revision,approved:true};
+let checks=0;
+const guard=oracleCollectionGuard(active,"switch",syncKey,{fetcher:async(u,o)=>{
+ assert.equal(u.origin,"https://erp.example.net:8443");assert.equal(u.pathname,"/api/nms/agent-config");
+ assert.equal(u.searchParams.get("receipt_only"),"1");assert.equal(u.searchParams.get("revision"),revision);
+ assert.equal(u.searchParams.get("device_id"),"7");assert.equal(o.headers.Authorization,"Bearer "+syncKey);
+ assert.equal(o.redirect,"error");checks++;return response(collectionReceipt);
+}});
+await guard();assert.equal(checks,1);
+assert.throws(()=>oracleCollectionGuard(pulled,"switch",syncKey),/Approved Oracle/);
+assert.throws(()=>oracleCollectionGuard(active,"olt",syncKey),/Invalid collector endpoint/);
+for(const denied of [{...collectionReceipt,approved:false},{...collectionReceipt,device_id:8},{...collectionReceipt,revision:"c".repeat(64)},{...collectionReceipt,credential:{community:"private"}}]){
+ const deniedGuard=oracleCollectionGuard(active,"switch",syncKey,{fetcher:async()=>response(denied)});
+ await assert.rejects(deliverSnmpBatch(switchUrl,token,sw,{beforeAttempt:deniedGuard,fetcher:async()=>assert.fail("upload after denied grant")}));
+}
+let guardCalls=0,uploads=0;
+const revokedOnRetry=oracleCollectionGuard(active,"switch",syncKey,{fetcher:async()=>++guardCalls===1?response(collectionReceipt):response({},403)});
+await assert.rejects(deliverSnmpBatch(switchUrl,token,sw,{beforeAttempt:revokedOnRetry,fetcher:async()=>{uploads++;return response({},503)},pause:async()=>{}}));
+assert.equal(guardCalls,2);assert.equal(uploads,1);
 const ackFetch=async(u,o)=>{assert.equal(u.origin,"https://erp.example.net:8443");assert.equal(u.pathname,"/api/nms/agent-config");const body=JSON.parse(o.body);assert.deepEqual(Object.keys(body).sort(),["result","revision"]);return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"})};
 assert.equal(await verifyOracleSnmpConfig(pulled,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch}),false);
 assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"wrong"),()=>false,syncKey,{fetcher:ackFetch}),false);
