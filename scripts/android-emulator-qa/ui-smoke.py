@@ -10,7 +10,11 @@ from ui_snapshot import fresh_ui_tree
 
 out=Path(sys.argv[1])
 def adb(*args):
-    return subprocess.check_output(['adb','-s','emulator-5554',*args],timeout=8)
+    # Android input can block while the IME settles on a cold, restored viewport.
+    # Keep read-only polling at 8s; allow a bounded 25s only for input mutations.
+    # Never replay a timed-out mutation: the guest might already have applied it.
+    timeout=25 if args[:2]==('shell','input') else 8
+    return subprocess.check_output(['adb','-s','emulator-5554',*args],timeout=timeout)
 def screenshot(name, dimensions=None):
     frame=adb('exec-out','screencap','-p')
     if not frame.startswith(b'\x89PNG\r\n\x1a\n') or len(frame)<24 or frame[12:16]!=b'IHDR':
@@ -79,12 +83,17 @@ def visible(names, step, *, action=False):
     # No full UI dump is retained; PNGs are taken only at explicit synthetic checkpoints.
     (out/'ui-smoke.txt').open('a').write(step+' passed\n')
     return tree
-fields=lambda tree:[n for n in tree.iter('node') if n.attrib.get('class')=='android.widget.EditText']
+fields=lambda tree:[n for n in tree.iter('node') if n.get('package')==APP and n.get('class')=='android.widget.EditText']
 def login(identifier):
-    tree=await_tree(lambda t:len(fields(t))>=2)
-    tap(fields(tree)[0]); adb('shell','input','text',identifier)
-    tree=await_tree(lambda t:len(fields(t))>=2)
+    tree=await_tree(lambda t:len(fields(t))==2)
+    tap(fields(tree)[0])
+    (out/'ui-smoke.txt').open('a').write('Synthetic identifier field tapped\n')
+    adb('shell','input','text',identifier)
+    # Check the actual fresh UI before entering the password; do not save field values.
+    tree=await_tree(lambda t:len(fields(t))==2 and fields(t)[0].get('text')==identifier)
+    (out/'ui-smoke.txt').open('a').write('Synthetic identifier entry verified\n')
     tap(fields(tree)[1]); adb('shell','input','text','Synthetic-only-pass!')
+    (out/'ui-smoke.txt').open('a').write('Synthetic password input command completed\n')
     adb('shell','input','keyevent','4')
     adb('emu','geo','fix','90.1','23.5')
     actions={'Log in','লগ ইন'}
