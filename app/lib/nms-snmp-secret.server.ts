@@ -197,7 +197,7 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
 // inventory, API credentials, agent token, PPPoE controls or telemetry.
 const routerGrantKey=(id:number)=>"nms.oracle.sync.router.v1."+id;
 type RouterLink={id:number;telemetry_router_id:number;branch_id:number|null;pop_id:number|null};
-const routerReasons=["verified","tcp_unreachable","tls_verification_failed","local_policy_rejected","api_identity_or_resource_failed"] as const;
+const routerReasons=["verified","tcp_unreachable","tls_verification_failed","local_policy_rejected","api_identity_or_resource_failed","api_login_failed","api_identity_failed","api_resource_failed"] as const;
 type RouterTestReason=typeof routerReasons[number];
 type RouterGrant={generation:string;revision:string;binding:string;host:string;port:number;transport:"api"|"api-ssl";access_mode:"private"|"dst_nat";expected_routerboard_serial:string|null;tls_server_name:string|null;public_plain_api_confirmed?:true;source_restriction_confirmed?:true;private_route_confirmed?:true;ciphertext:string;last_result:"pending"|"passed"|"failed";reason:RouterTestReason|null;verified_at:string|null};
 const routerSerial=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9-]{3,64}$/.test(v);
