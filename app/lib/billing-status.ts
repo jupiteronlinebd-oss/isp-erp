@@ -23,3 +23,7 @@ export function isNonBillableStatus(value: unknown): boolean {
   const status = normalizeBillingStatus(value);
   return status === "free" || status === "left";
 }
+
+// Shared by the recurring preview and generation queries (customer alias c).
+// Do not treat other or historical billing statuses as Free.
+export const RECURRING_MONTHLY_CHARGE_SQL = "round(coalesce(c.monthly_bill, 0), 2) > 0 AND lower(trim(coalesce(c.billing_status, ''))) <> 'free'";

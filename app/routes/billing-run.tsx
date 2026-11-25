@@ -3,6 +3,7 @@ import { Form, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { RECURRING_MONTHLY_CHARGE_SQL } from "../lib/billing-status";
 import { dhakaCalendarParts } from "../lib/invoice-generation-calendar";
 
 function currentPeriod() {
@@ -46,13 +47,13 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const dueEligibility = mode === "client_billing_date" ? `AND (c.billing_start_month IS NULL OR c.billing_start_month <= '${period}') AND ${issueDateExpr} <= ?` : "";
   const preview = await db.prepare(`
     SELECT
-      SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
+      SUM(CASE WHEN ${RECURRING_MONTHLY_CHARGE_SQL}
         ${dueEligibility}
         AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?))) THEN 1 ELSE 0 END) AS eligible,
       SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
         AND EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?))) THEN 1 ELSE 0 END) AS already_billed,
-      SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)<=0 THEN 1 ELSE 0 END) AS no_monthly_charge,
-      coalesce(SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
+      SUM(CASE WHEN NOT (${RECURRING_MONTHLY_CHARGE_SQL}) THEN 1 ELSE 0 END) AS no_monthly_charge,
+      coalesce(SUM(CASE WHEN ${RECURRING_MONTHLY_CHARGE_SQL}
         ${dueEligibility}
         AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?)))
         THEN round(c.monthly_bill,2) ELSE 0 END),0) AS total_amount
