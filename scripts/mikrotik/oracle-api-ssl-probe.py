@@ -395,6 +395,15 @@ def measured_ping(rows):
             "avg_rtt_us": round(sum(times) / len(times), 3) if times else None,
             "max_rtt_us": max(times) if times else None}
 
+class RouterTestPhaseError(ValueError):
+    """Sanitized phase failure for the ERP one-shot test; never include remote text."""
+    def __init__(self, reason):
+        if reason not in ("api_login_failed", "api_identity_failed", "api_resource_failed"):
+            raise ValueError("invalid test failure phase")
+        super().__init__(reason)
+        self.reason = reason
+
+
 def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
           tls_context=ssl.create_default_context, credential=None, test_only=False):
     # Revalidate the selected path before reading or transmitting credentials.
@@ -425,23 +434,40 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                    if context is not None else nullcontext(tcp))
         with channel as conn:
             reader = Reader(conn)
-            conn.sendall(sentence(("/login", "=name=" + user, "=password=" + password)))
-            # v7 login returns !done on success; a challenge/extra data is not accepted.
-            if reader.response(login=True):
-                raise ValueError("unexpected login response")
+            try:
+                conn.sendall(sentence(("/login", "=name=" + user, "=password=" + password)))
+                # v7 login returns !done on success; a challenge/extra data is not accepted.
+                if reader.response(login=True):
+                    raise ValueError("unexpected login response")
+            except ssl.SSLError:
+                raise
+            except (OSError, ValueError, EOFError, TypeError, KeyError):
+                if test_only:
+                    raise RouterTestPhaseError("api_login_failed") from None
+                raise
             result["api_authenticated"] = True
             result["api_ssl_authenticated"] = transport == "api-ssl"
             if test_only:
                 serial = optional_test_serial(r)
                 result["identity_verified"] = False
                 if serial is not None:
-                    conn.sendall(sentence(IDENTITY))
-                    identity = reader.response()
-                    if len(identity) != 1 or identity[0].get("serial-number") != serial:
-                        raise ValueError("RouterBOARD identity mismatch")
+                    try:
+                        conn.sendall(sentence(IDENTITY))
+                        identity = reader.response()
+                        if len(identity) != 1 or identity[0].get("serial-number") != serial:
+                            raise ValueError("RouterBOARD identity mismatch")
+                    except ssl.SSLError:
+                        raise
+                    except (OSError, ValueError, EOFError, TypeError, KeyError):
+                        raise RouterTestPhaseError("api_identity_failed") from None
                     result["identity_verified"] = True
-                conn.sendall(sentence(RESOURCE))
-                health_metrics(reader.response())
+                try:
+                    conn.sendall(sentence(RESOURCE))
+                    health_metrics(reader.response())
+                except ssl.SSLError:
+                    raise
+                except (OSError, ValueError, EOFError, TypeError, KeyError):
+                    raise RouterTestPhaseError("api_resource_failed") from None
                 result["resource_verified"] = True
                 return result
             # New transport modes never interpret measurements for an unpinned router.
@@ -649,6 +675,8 @@ def sync_test_once(endpoint, local, token, request=sync_request, run=probe):
             reason = "tcp_unreachable"
         except ssl.SSLError:
             reason = "tls_verification_failed"
+        except RouterTestPhaseError as failure:
+            reason = failure.reason
         except (OSError, ValueError, EOFError, TypeError, KeyError):
             reason = "api_identity_or_resource_failed"
     outcome = "passed" if reason == "verified" else "failed"
@@ -705,6 +733,11 @@ def sync_self_test():
     def resource_only(*args, **kwargs):
         return {"resource_verified":True,"identity_verified":False}
     assert sync_test_once(endpoint,local,token,request,resource_only)["reason"]=="api_identity_or_resource_failed"
+    for phase in ("api_login_failed", "api_identity_failed", "api_resource_failed"):
+        def phase_failure(*args, **kwargs):
+            raise RouterTestPhaseError(phase)
+        assert sync_test_once(endpoint,local,token,request,phase_failure)["reason"]==phase
+        assert calls[-1]=={"revision":"b"*64,"result":"failed","reason":phase}
     # A changed public IP/port comes from the ERP, not the enrollment file.
     grant.update(host="1.1.1.1",port=3329,revision="c"*64)
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
@@ -799,16 +832,26 @@ def sync_probe_self_test():
             assert [value for event,value in events if event=="send"] == [login]+([sentence(IDENTITY)] if serial else [])+[sentence(RESOURCE)]
             assert "fixture-password" not in json.dumps(observed)
         # A provided pin still stops before reading resources when it mismatches.
-        events.clear()
-        incoming=done+sentence(("!re","=serial-number=OTHER"))+done+resource
-        try:run({**router,"expected_routerboard_serial":"TEST-SERIAL"},test_only=True)
-        except ValueError:assert [value for event,value in events if event=="send"]==[login,sentence(IDENTITY)]
-        else:raise AssertionError("wrong serial accepted in connection test")
-        events.clear()
-        incoming=done+done
-        try:run(router,test_only=True)
-        except ValueError:assert [value for event,value in events if event=="send"]==[login,sentence(RESOURCE)]
-        else:raise AssertionError("missing resources accepted without serial")
+        # Classify each phase, including malformed or rejected login; never copy
+        # the router's error text or credentials into an ERP receipt.
+        for response, serial, phase, sent in (
+                (sentence(("!trap","=message=PRIVATE-REMOTE-DETAIL"))+done, None,
+                 "api_login_failed", [login]),
+                (b"", None, "api_login_failed", [login]),
+                (done+sentence(("!re","=serial-number=OTHER"))+done+resource,
+                 "TEST-SERIAL", "api_identity_failed", [login,sentence(IDENTITY)]),
+                (done+done, None, "api_resource_failed", [login,sentence(RESOURCE)]),
+                (done+sentence(("!trap","=message=PRIVATE-REMOTE-DETAIL"))+done,
+                 None, "api_resource_failed", [login,sentence(RESOURCE)])):
+            events.clear()
+            incoming=response
+            try:
+                run({**router,"expected_routerboard_serial":serial},test_only=True)
+            except RouterTestPhaseError as failure:
+                assert str(failure)==phase and failure.reason==phase
+                assert [value for event,value in events if event=="send"]==sent
+            else:
+                raise AssertionError("failed test phase accepted")
         # A JSON field cannot relax legacy probe requirements or path policy.
         for item, options in (({**router,"test_only":True},{}),
                               ({**router,"expected_routerboard_serial":"bad/serial"},{"test_only":True}),
