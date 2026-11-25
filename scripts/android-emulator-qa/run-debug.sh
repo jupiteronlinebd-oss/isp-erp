@@ -142,7 +142,7 @@ record_startup 'qa_resumed=yes'
 # Only allowlisted constant markers are retained; raw logcat is never archived.
 capture_auth_stages() {
   adb_limit 8s -s emulator-5554 logcat -d -s ReactNativeJS:V 2>/dev/null |
-    grep -oE 'JUPITER_QA_AUTH (login-start|permission-start|gps-start|gps-returned|gps-settings-unsatisfied|gps-location-unavailable|gps-timeout|gps-request-denied|gps-services-disabled|gps-rejected-other|location-services-on|location-services-off|gps-provider-on|gps-provider-off|gps-provider-unknown|network-provider-on|network-provider-off|network-provider-unknown|provider-status-failed|storage-clear-start|request-start|request-returned|storage-save-start|identity-start|identity-returned|login-failed)' > "$qa/evidence/auth-stages.txt" || true
+    grep -oE 'JUPITER_QA_AUTH (login-start|permission-start|gps-start|gps-returned|gps-settings-unsatisfied|gps-location-unavailable|gps-timeout|gps-request-denied|gps-services-disabled|gps-rejected-other|gps-native-request-rejected|gps-native-request-cancelled|gps-native-unauthorized|gps-native-unknown|location-services-on|location-services-off|gps-provider-on|gps-provider-off|gps-provider-unknown|network-provider-on|network-provider-off|network-provider-unknown|provider-status-failed|storage-clear-start|request-start|request-returned|storage-save-start|identity-start|identity-returned|login-failed)' > "$qa/evidence/auth-stages.txt" || true
   if [[ ! -s "$qa/evidence/auth-stages.txt" ]]; then
     printf '%s\n' 'No allowlisted auth stages observed' > "$qa/evidence/auth-stages.txt"
   fi
