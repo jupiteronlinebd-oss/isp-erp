@@ -5,10 +5,10 @@ import { listTelemetryRegistrations, type TelemetryRegistration } from "../lib/m
 import {RouterFailoverSettings} from "../components/RouterFailoverSettings";
 import { useUiLanguage } from "../lib/use-ui-language";
 import MikrotikPppoeAgentSetup, { type RegistrationRequest } from "../components/MikrotikPppoeAgentSetup";
-import { buildMikrotikRouterAgentInstaller } from "../lib/mikrotik-router-agent-installer";
+import { buildMikrotikRouterAgentInstaller, DEFAULT_PPPOE_INSTALL_SECONDS, DEFAULT_MONITOR_INSTALL_SECONDS, MAX_INSTALL_INTERVAL_SECONDS, parseInstallSeconds, getRouterAgentScriptNames } from "../lib/mikrotik-router-agent-installer";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useRef, useState } from "react";
-import { useLoaderData, useParams } from "react-router";
+import { useLoaderData, useParams, useRouteLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 type RouterRow = { id: number; name: string; host: string; port: number; username: string; protocol_version: string; timeout_seconds: number; routeros_version: string | null; board_name: string | null; last_test_at: string | null; last_test_status: string; last_test_message: string | null; api_ssl_configured?:number; telemetry_router_id:number|null; telemetry_last_seen_at:string|null; telemetry_online:number; connection_mode?:string; router_agent_last_seen_at?:string|null; router_agent_version?:string|null; router_agent_online?:number; ui_hidden?:number; is_active: number; branch_id:number|null; pop_id:number|null; branch_name?:string|null; pop_name?:string|null };
@@ -181,6 +181,18 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const [agentTokenError,setAgentTokenError]=useState("");
   const [agentTokenCopied,setAgentTokenCopied]=useState(false);
   const [agentInstallerCopied,setAgentInstallerCopied]=useState(false);
+  const shell=useRouteLoaderData("root") as {brand?:{companyName?:string}|null}|undefined;
+  const scriptBrandName=shell?.brand?.companyName?.trim()||"";
+  const scriptNames=getRouterAgentScriptNames(scriptBrandName);
+  const [agentScriptPart,setAgentScriptPart]=useState<"both"|"monitor"|"pppoe">("both");
+  const [pppoeInstallSeconds,setPppoeInstallSeconds]=useState(String(DEFAULT_PPPOE_INSTALL_SECONDS));
+  const [monitorInstallSeconds,setMonitorInstallSeconds]=useState(String(DEFAULT_MONITOR_INSTALL_SECONDS));
+  const [applyExistingIntervals,setApplyExistingIntervals]=useState(true);
+  const parsedPppoeSeconds=parseInstallSeconds(pppoeInstallSeconds);
+  const parsedMonitorSeconds=parseInstallSeconds(monitorInstallSeconds);
+  const validScriptPart=(part:"both"|"monitor"|"pppoe")=>
+    (part==="monitor"||parsedPppoeSeconds!==undefined)&&(part==="pppoe"||parsedMonitorSeconds!==undefined);
+  const selectedIntervalsValid=Boolean(scriptBrandName)&&validScriptPart(agentScriptPart);
   // A one-time staged key must disappear immediately when the user loses
   // management scope or the server cannot verify the router inventory.
   const stagedAgentToken=canManage&&!routerLoadError&&savedRouters.some(r=>r.id===agentTokenResult?.routerId&&r.telemetry_router_id)?agentTokenResult:null;
@@ -201,8 +213,9 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   };
   const rotateRouterAgentToken=async(router:RouterRow)=>{
     if(!canManage||agentTokenBusy!==null)return;
+    if(!scriptBrandName){setAgentTokenError(t("Published ISP branding is unavailable. Refresh before generating an installer."));return;}
     if(!Number.isSafeInteger(Number(router.telemetry_router_id))||Number(router.telemetry_router_id)<1){setAgentTokenError(t("First, link this router to its existing HTTPS telemetry registration. No token or script was changed."));return;}
-    const confirmed=window.confirm(`${t("Stage a new key and create the two-script Router Agent 1.22 installer for")} ${router.name}? ${t("It updates only jos-erp-router-agent and jos-erp-telemetry-heartbeat, keeps both existing schedules, and leaves Email-BKP untouched. Existing keys remain accepted until the new Router Agent checks in. Nothing changes on the router until you paste it into its terminal.")}`);
+    const confirmed=window.confirm(`${t("Stage a new key and create the two-script Router Agent 1.23 installer for")} ${router.name}? ${t("It updates only the verified ERP scripts and their selected schedules, and leaves Email-BKP untouched. Existing keys remain accepted until the new Router Agent checks in. Nothing changes on the router until you paste it into its terminal.")}`);
     if(!confirmed)return;
     const form=new FormData();form.set("router_id",String(router.id));form.set("action","rotate");
     setAgentTokenBusy(router.id);setAgentTokenResult(null);setAgentTokenError("");setAgentTokenCopied(false);setAgentInstallerCopied(false);
@@ -226,18 +239,20 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     const timer=window.setInterval(()=>{void reloadRouters().catch(()=>{});},30000);
     return()=>{window.clearInterval(timer);refreshSequence.current++;};
   },[routers]);
-  const buildStagedAgentInstaller=(token:string,part:"both"|"monitor"|"pppoe"="both")=>{
+  const buildStagedAgentInstaller=(token:string,part:"both"|"monitor"|"pppoe"=agentScriptPart)=>{
     if(!/^josmt_[0-9a-f]{64}$/.test(token))throw new Error("The staged key format is invalid.");
     const router=savedRouters.find(row=>row.id===stagedAgentToken?.routerId);
     if(!router?.telemetry_router_id)throw new Error("This router has no linked HTTPS telemetry registration; no installer was generated.");
-    return buildMikrotikRouterAgentInstaller(token,window.location.origin,router.telemetry_router_id,part);
+    if(!scriptBrandName)throw new Error("Published ISP branding is unavailable.");
+    if(!validScriptPart(part))throw new Error("Enter a valid non-negative whole number of seconds for the selected scripts.");
+    return buildMikrotikRouterAgentInstaller(token,window.location.origin,router.telemetry_router_id,part,{pppoeSeconds:part==="monitor"?undefined:parsedPppoeSeconds,monitorSeconds:part==="pppoe"?undefined:parsedMonitorSeconds,updateExistingIntervals:applyExistingIntervals,brandName:scriptBrandName});
   };
-  const downloadAgentScript=(part:"monitor"|"pppoe")=>{
+  const downloadAgentScript=()=>{
     if(!stagedAgentToken)return;
     try{
-      const script=buildStagedAgentInstaller(stagedAgentToken.token,part);
+      const script=buildStagedAgentInstaller(stagedAgentToken.token);
       const href=URL.createObjectURL(new Blob([script+"\n"],{type:"text/plain"}));
-      const anchor=document.createElement("a");anchor.href=href;anchor.download=part==="monitor"?"jos_monitor.rsc":"jos_pppoe.rsc";
+      const anchor=document.createElement("a");anchor.href=href;anchor.download=scriptNames.installer;
       anchor.click();window.setTimeout(()=>URL.revokeObjectURL(href),1000);
     }catch(e){setAgentTokenError(e instanceof Error?e.message:"Could not create script file");}
   };
@@ -597,10 +612,22 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       {modeSettingsRouter&&!routerLoadError&&!routerAccessDenied&&savedRouters.some(r=>r.id===modeSettingsRouter.id&&r.is_active===1)&&<RouterFailoverSettings key={modeSettingsRouter.id} id={modeSettingsRouter.id} name={modeSettingsRouter.name} canManage={canManage} onInstall={modeSettingsRouter.connection_mode==="router_agent"?undefined:()=>void rotateRouterAgentToken(modeSettingsRouter)}/>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
       {stagedAgentToken?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
-        <strong style={{color:"#701a75"}}>{stagedAgentToken.routerName} · two-script MikroTik installer</strong>
-        <p style={{margin:0,fontSize:13,lineHeight:1.5,color:"#4a2552"}}>{t("Paste the single block into the MikroTik terminal. It safely adds or updates exactly two core scripts:")} <code>jos-erp-router-agent</code> {t("for PPPoE control and accounting, and")} <code>jos-erp-telemetry-heartbeat</code> {t("for read-only router health, interfaces, traffic, and ping telemetry.")} {t("The second script reuses the staged Router Agent key only for this linked router; no separate telemetry key is generated or rotated. Existing schedules are preserved, a missing monitor schedule is added at 30 seconds, and")} <code>Email-BKP</code> {t("is untouched. If script names, router endpoint or schedule ownership do not match, installation stops safely. Verify Agent 1.22 and fresh telemetry after the router checks in.")}</p>
-        <textarea aria-label={t("One-time two-script MikroTik installer")} readOnly autoComplete="off" spellCheck={false} value={buildStagedAgentInstaller(stagedAgentToken.token)} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
-        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" onClick={()=>downloadAgentScript("monitor")}>jos_monitor.rsc</button><button type="button" onClick={()=>downloadAgentScript("pppoe")}>jos_pppoe.rsc</button><button type="button" onClick={()=>void copyStagedAgentInstaller()} style={{...button,padding:"8px 12px",background:"#7c3aed"}}>{agentInstallerCopied?t("Installer copied"):t("Copy MikroTik installer")}</button><button type="button" onClick={()=>{setAgentTokenResult(null);setAgentTokenCopied(false);setAgentInstallerCopied(false);}} style={{...button,padding:"8px 12px",background:"#64748b"}}>{t("Hide installer")}</button></div>
+        <strong style={{color:"#701a75"}}>{scriptBrandName} · {stagedAgentToken.routerName} · {t("MikroTik installer")}</strong>
+        <p style={{margin:0,fontSize:13,lineHeight:1.5,color:"#4a2552"}}>{t("Paste the single block into the MikroTik terminal. It safely adds or updates exactly two core scripts:")} <code>{scriptNames.pppoe}</code> {t("for PPPoE control only, and")} <code>{scriptNames.monitor}</code> {t("for read-only router health, interfaces, active sessions, traffic, accounting and ping telemetry.")} {t("The second script reuses the staged Router Agent key only for this linked router; no separate telemetry key is generated or rotated. Existing verified schedules use the selected intervals unless you opt out, and")} <code>Email-BKP</code> {t("is untouched. If script names, router endpoint or schedule ownership do not match, installation stops safely. Verify Agent 1.23 and fresh telemetry after the router checks in.")}</p>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8}}>
+          <label>{t("Script to generate")}<select aria-label={t("Script to generate")} value={agentScriptPart} onChange={e=>{setAgentScriptPart(e.target.value as "both"|"monitor"|"pppoe");setAgentInstallerCopied(false);}} style={{width:"100%",minHeight:38}}><option value="both">{t("Both scripts")}</option><option value="pppoe">{t("PPPoE Agent")}</option><option value="monitor">{t("Network Monitoring")}</option></select></label>
+          {agentScriptPart!=="monitor"&&<label>{t("PPPoE command interval (seconds)")}<input type="number" inputMode="numeric" min={0} max={MAX_INSTALL_INTERVAL_SECONDS} step={1} aria-label={t("PPPoE command interval (seconds)")} aria-invalid={parsedPppoeSeconds===undefined} value={pppoeInstallSeconds} onChange={e=>{setPppoeInstallSeconds(e.target.value);setAgentInstallerCopied(false);}} style={{width:"100%",minHeight:38}}/></label>}
+          {agentScriptPart!=="pppoe"&&<label>{t("Monitoring interval (seconds)")}<input type="number" inputMode="numeric" min={0} max={MAX_INSTALL_INTERVAL_SECONDS} step={1} aria-label={t("Monitoring interval (seconds)")} aria-invalid={parsedMonitorSeconds===undefined} value={monitorInstallSeconds} onChange={e=>{setMonitorInstallSeconds(e.target.value);setAgentInstallerCopied(false);}} style={{width:"100%",minHeight:38}}/></label>}
+        </div>
+        <label style={{display:"flex",gap:7,alignItems:"flex-start",fontSize:13}}><input type="checkbox" checked={applyExistingIntervals} onChange={e=>{setApplyExistingIntervals(e.target.checked);setAgentInstallerCopied(false);}}/>{t("Apply the selected interval and automatic run setting to existing named schedulers when I run this installer")}</label>
+        <small>{t("One installer contains the selected script or both scripts. New scripts and schedulers use your published ISP company name. Existing verified ERP scripts are replaced in place, retaining their names to prevent duplicates or broken references. Ambiguous or unrelated items are never deleted. Choose Both scripts to complete the staged key handover in one installer.")}</small>
+        <small>{t("Enter whole seconds. 0 disables automatic runs (manual only); a positive value enables a new schedule, or an existing schedule when selected. Selections change generated scripts only; running the installer on your router applies them.")}</small>
+        {!scriptBrandName&&<small role="alert" style={{color:"#991b1b"}}>{t("Published ISP branding is unavailable. Refresh before generating an installer.")}</small>}
+        {!validScriptPart(agentScriptPart)&&<small role="alert" style={{color:"#991b1b"}}>{t("Enter whole seconds from 0 to")} {MAX_INSTALL_INTERVAL_SECONDS}.</small>}
+        {((agentScriptPart!=="monitor"&&parsedPppoeSeconds!==undefined&&parsedPppoeSeconds>0&&parsedPppoeSeconds<15)||(agentScriptPart!=="pppoe"&&parsedMonitorSeconds!==undefined&&parsedMonitorSeconds>0&&parsedMonitorSeconds<45))&&<small role="alert" style={{color:"#92400e"}}>{t("Short intervals increase RouterOS and Cloudflare load. Validate isolated PPPoE polling and load limits before installing.")}</small>}
+        {((agentScriptPart!=="monitor"&&parsedPppoeSeconds!==undefined&&parsedPppoeSeconds>45)||(agentScriptPart!=="pppoe"&&parsedMonitorSeconds!==undefined&&parsedMonitorSeconds>60))&&<small role="alert" style={{color:"#92400e"}}>{t("Long intervals may make current freshness indicators stale between polls; validate interval-aware status before installing.")}</small>}
+        <textarea aria-label={t("One-time two-script MikroTik installer")} readOnly autoComplete="off" spellCheck={false} value={selectedIntervalsValid?buildStagedAgentInstaller(stagedAgentToken.token):""} onFocus={event=>event.currentTarget.select()} rows={14} style={{width:"100%",minWidth:0,boxSizing:"border-box",resize:"vertical",border:"1px solid #d8b4fe",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12,whiteSpace:"pre",background:"#1e293b",color:"#f8fafc"}}/>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" disabled={!selectedIntervalsValid} onClick={downloadAgentScript}>{t("Download installer")} · {scriptNames.installer}</button><button type="button" disabled={!selectedIntervalsValid} onClick={()=>void copyStagedAgentInstaller()} style={{...button,padding:"8px 12px",background:"#7c3aed"}}>{agentInstallerCopied?t("Installer copied"):t("Copy MikroTik installer")}</button><button type="button" onClick={()=>{setAgentTokenResult(null);setAgentTokenCopied(false);setAgentInstallerCopied(false);}} style={{...button,padding:"8px 12px",background:"#64748b"}}>{t("Hide installer")}</button></div>
         <details style={{fontSize:12,color:"#6b4b70"}}><summary style={{cursor:"pointer"}}>{t("Manual fallback: show token only")}</summary><div style={{display:"grid",gap:7,marginTop:8}}><input aria-label={t("One-time Router Agent token manual fallback")} readOnly autoComplete="off" spellCheck={false} value={stagedAgentToken.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid #d8b4fe",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13}}/><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#475569",justifySelf:"start"}}>{agentTokenCopied?"Copied":"Copy token"}</button></div></details>
         <small style={{color:"#6b4b70"}}>{t("Hiding clears the one-time installer and token from this screen. If you lose it before the router checks in, stage a fresh key; the current key remains valid meanwhile.")}</small>
       </div>:null}

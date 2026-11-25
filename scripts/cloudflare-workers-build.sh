@@ -92,6 +92,7 @@ node scripts/test-oracle-host-installer.mjs
 node scripts/test-oracle-setup-ui.cjs
 python3 scripts/test-olt-collector-contract.py
 node scripts/test-router-agent-upgrade.mjs
+node scripts/test-mikrotik-discovery-cascade.cjs
 node scripts/test-command-center-v3.mjs
 node scripts/test-release-sha-header.mjs
 node scripts/test-customer-audit-legacy.mjs

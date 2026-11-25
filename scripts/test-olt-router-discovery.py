@@ -34,7 +34,7 @@ assert "olt_neighbors" in agent and "agent_version" in agent
 assert agent.count("source=$newSource") == 4 and agent.count("sourceBlock,") == 2, "Both the new and existing script branches must receive v1.22 source"
 assert "if ([:len $scriptIds]=1) do={" in agent
 assert "source=$oldSource" in agent, "Previous source must remain recoverable on installer failure"
-assert "Router Agent updated to 1.22" in agent
+assert "Router Agent updated to 1.22" in agent and "Router Agent updated to 1.23" in agent
 assert "Agent source verification failed; original script restored" in agent
 assert "installedSource" in agent and "olt_neighbors" in agent
 assert "Existing Router Agent script endpoint did not match" in agent
