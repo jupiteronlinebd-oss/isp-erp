@@ -1,14 +1,14 @@
 // Synthetic visual-test data and router/network boundaries; no production access.
-const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),page=['billing','monitoring','scheduler','daily','print'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
+const search=new URLSearchParams(location.search),requestedPage=window.__previewPage||search.get('page'),compactNetwork=requestedPage==='network-control',page=compactNetwork?'monitoring':['billing','monitoring','scheduler','daily','print','router-settings'].includes(requestedPage)?requestedPage:'customers',mode=search.get('theme')==='dark'?'dark':'light';
 const videoScenario=search.get('scenario')==='video',language=videoScenario||search.get('language')==='bn'?'bn':'en';
 const billingParityScenario=page==='billing'&&search.get('layout')==='billing-stamped',expandedRosterScenario=videoScenario||billingParityScenario;
 const readOnlyMonitoring=page==='monitoring'&&search.get('permissions')==='read-only';
 const hiddenBillingMonitoring=page==='monitoring'&&search.get('permissions')==='billing-hidden';
 const savedState=__savedRosterStates[page==='billing'?'billing':'clients']?.[videoScenario?'video':search.get('layout')]?.[search.get('permissions')==='fields-denied'?'denied':'authorized'];
 try{localStorage.setItem('jupiter-dashboard-theme',mode);localStorage.setItem('jupiter-ui-language',language);document.cookie=`jupiter-language=${language}; Path=/`;}catch{}
-const routePath=page==='scheduler'?'/customers/scheduler':page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':page==='print'?'/billing/invoices/print':'/customers';
+const routePath=page==='router-settings'?'/modules/mikrotik':page==='scheduler'?'/customers/scheduler':page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':page==='print'?'/billing/invoices/print':'/customers';
 const DataContext=React.createContext(null);
-const routeLocation={pathname:routePath,search:'',hash:'',key:'fixture'};
+const routeLocation={pathname:routePath,search:compactNetwork?'?view=network':'',hash:'',key:'fixture'};
 const rootData={language,ui:null,brand:null,appearance:null,stats:{openTickets:3,unpaidInvoices:2},subscription:null,sessionRole:'super_admin',sessionPermissions:['*'],assignedRoleNames:['Super Admin'],staffPhotoId:null,staffName:'Admin'};
 if(readOnlyMonitoring)Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['customers.view'],assignedRoleNames:['Monitoring'],staffName:'Observer'});
 if(hiddenBillingMonitoring)Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['customers.view','customers.update','network.mikrotik.manage','network.nms.view','network.olt.view','btrc.accounting.view','billing.view','payments.view','payments.create'],assignedRoleNames:['Staff'],staffName:'Staff'});
@@ -137,10 +137,19 @@ function billingSettingsRequest(url,payload){
  }
  return JSON.parse(JSON.stringify(settings));
 }
+const fixtureRouter={id:51,name:'DEMO Core-PPPoE',host:'192.0.2.51',port:2207,username:'demo-readonly',protocol_version:'v3',timeout_seconds:10,routeros_version:'7.x',board_name:'Demo CCR',last_test_at:null,last_test_status:'not_tested',last_test_message:null,api_ssl_configured:1,telemetry_router_id:61,telemetry_last_seen_at:null,telemetry_online:0,connection_mode:'api_ssl',router_agent_last_seen_at:null,router_agent_version:null,router_agent_online:0,ui_hidden:0,is_active:1,branch_id:1,pop_id:11,branch_name:'Demo Branch',pop_name:'Demo POP'};
+const routerSettings={routers:[fixtureRouter],standaloneTelemetry:[],canEditTelemetry:true,routerLoadError:false,canManage:true,branches:[{id:1,name:'Demo Branch',can_unassign:1,whole_branch:1}],pops:[{id:11,branch_id:1,name:'Demo POP'}]};
 window.fetch=async(url,options={})=>{
  const method=(options.method||'GET').toUpperCase(),u=new URL(String(url),'https://fixture.invalid');
  let body=null;try{body=typeof options.body==='string'?JSON.parse(options.body):null;}catch{}
  window.__fixtureRequests.push({url:String(url),method,...(body?{body}:{})});
+ if(page==='router-settings'){
+  if(method!=='GET')return Response.json({success:false,error:'Preview only: writes and live probes disabled.'},{status:403});
+  if(u.pathname==='/api/mikrotik/routers')return Response.json({success:true,data:[fixtureRouter],standaloneTelemetry:[]});
+  if(u.pathname==='/api/mikrotik/pppoe-agents')return Response.json({success:true,agents:[],telemetry_routers:[],unlinked_telemetry:[],can_link:false});
+  if(u.pathname==='/api/mikrotik/collection')return Response.json({success:true,version:'fixture',policy:{discovery:true,ping:false,graph:true,monitoring:true}});
+  if(u.pathname==='/api/mikrotik/connection-modes')return Response.json({success:true,modes:['direct_rest','tunnel_rest','outbound_agent'].map((mode_key,index)=>({mode_key,priority:index+1,enabled:index===2?1:0,endpoint_url:null,health_status:'not_tested',latency_ms:null,last_checked_at:null,last_seen_at:null,last_error:null,is_active_route:0}))});
+ }
  if(u.pathname==='/api/customers'&&u.searchParams.get('view')==='profile'){
   const id=Number(u.searchParams.get('customer_id')),row=rows.find(item=>item.id===id);
   if(!row)return Response.json({success:false,error:'Customer unavailable'},{status:404});
@@ -194,7 +203,7 @@ const revalidate=()=>{
 const useFixtureRevalidator=()=>{const snapshot=React.useSyncExternalStore(React.useCallback(listener=>{revalidationListeners.add(listener);return()=>revalidationListeners.delete(listener)},[]),()=>revalidationSnapshot,()=>revalidationSnapshot);return React.useMemo(()=>({state:snapshot.state,revalidate}),[snapshot]);};
 const Router={
  Link:link,NavLink:navLink,Form:({children,navigate,reloadDocument,...props})=>React.createElement('form',{...props,onSubmit:event=>event.preventDefault()},children),
- useLoaderData:()=>React.useContext(DataContext),useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
+ useLoaderData:()=>React.useContext(DataContext),useParams:()=>page==='router-settings'?{module:'mikrotik'}:{},useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
  Outlet:()=>React.createElement(DataContext.Provider,{value:routeData},React.createElement(Route)),
  Meta:()=>React.createElement('title',null,'JupiterBD — local UI fixture'),Links:()=>React.createElement('style',{'data-fixture-styles':true},styleText),Scripts:()=>null,ScrollRestoration:()=>null,
  useFetcher:()=>{
@@ -263,6 +272,15 @@ const monitoring={clients:monitoringClients,stats:{total:5,online:3,offline:1,un
  canViewBillingStatus:canViewMonitoringBilling,canPay:!readOnlyMonitoring,canViewPayments:!readOnlyMonitoring,canEditPayment:!readOnlyMonitoring&&!hiddenBillingMonitoring,
  canViewExpiry:canViewMonitoringBilling,canViewPaymentMetadata:canViewMonitoringBilling,
  availability:{sessions:true,usage:true,allocations:true}};
+if(compactNetwork){
+ Object.assign(monitoring,{networkView:true,canReadCompactOptical:!readOnlyMonitoring,compactOpticalAvailable:true,canSearchMac:!readOnlyMonitoring,interfaceSourceUnavailable:false});
+ Object.assign(monitoring.options,{interfaces:['bridge-demo']});
+ monitoring.f.interface='';
+ if(!readOnlyMonitoring)for(const c of monitoringClients){
+  c.compactOptical={olt_name:'DEMO OLT',pon_port_key:'PON-1',onu_key:String(c.id),rx_power_dbm:c.id===2?null:c.id===3?-28.9:-18.4,status:c.id===2?'los':'online',last_seen_at:new Date().toISOString(),router_bridge_interface:'bridge-demo',router_vlan_id:100};
+  c.network.live_pppoe_mac='02:00:00:00:00:'+String(c.id).padStart(2,'0');
+ }
+}
 const daily={initialCustomer:null,canCreate:true,canApprove:false,canAssignReceiver:true,canEditRemarks:false,
   payments:[{id:90,customer_id:1,customer_name:rows[0].name,client_code:rows[0].client_code,customer_phone:rows[0].phone,
     invoice_id:101,amount:600,applied_amount:500,advance_amount:100,discount_amount:0,monthly_bill:500,
@@ -289,7 +307,7 @@ const scheduleKind=search.get('kind')==='status'?'status':'package',scheduleFrom
 const scheduler={kind:scheduleKind,customerId:1,back:scheduleFrom==='billing'?'/billing/list':scheduleFrom==='monitoring'?'/network/online-clients':'/customers',from:scheduleFrom,ready:true,
  customer:{id:1,name:rows[0].name,username:rows[0].username,desired_state:'on',...(scheduleKind==='package'?{package_id:1,package_name:'Basic 20 Mbps',monthly_bill:500}:{})},
  eligibility:null,packages:scheduleKind==='package'?[{id:2,name:'Premium 50 Mbps',price:900,mikrotik_router_id:10,mikrotik_profile_name:'premium'}]:[],schedules:[],snapshotKey:'fixture-snapshot',number:'JBD-SCH-00000000-0000-4000-8000-000000000001',customers:[],staff:[],canWrite:true};
-const routeData=page==='scheduler'?scheduler:page==='billing'?billing:page==='monitoring'?monitoring:page==='daily'?daily:page==='print'?printData:clients;
+const routeData=page==='router-settings'?routerSettings:page==='scheduler'?scheduler:page==='billing'?billing:page==='monitoring'?monitoring:page==='daily'?daily:page==='print'?printData:clients;
 window.__fixtureUpdates=[];
 window.__fixtureCustomerUpdates=__r('app/lib/customer-updates.ts');
 window.__fixtureCustomerUpdates.subscribeCustomerUpdates(update=>window.__fixtureUpdates.push(update));
