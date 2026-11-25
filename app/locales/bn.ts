@@ -4571,4 +4571,11 @@ export const bn = {
   "Cause not yet verified": "কারণ এখনো যাচাই হয়নি",
   "Password saved securely": "পাসওয়ার্ড নিরাপদে সংরক্ষিত",
   "Saved password is hidden. Enter new credentials to change this connection.": "সংরক্ষিত পাসওয়ার্ড লুকানো আছে। সংযোগ বদলাতে নতুন ইউজারনেম ও পাসওয়ার্ড দিন।",
+  "Connection Successful": "সংযোগ পরীক্ষা সফল",
+  "Connection Failed": "সংযোগ পরীক্ষা ব্যর্থ",
+  "Connection result unavailable": "সংযোগ পরীক্ষার ফল পাওয়া যাচ্ছে না",
+  "No verified result received yet.": "এখনো যাচাইকৃত ফল পাওয়া যায়নি।",
+  "Saved connection changed; reopen Edit to check the current result.": "সংরক্ষিত সংযোগ বদলেছে; বর্তমান ফল দেখতে Edit আবার খুলুন।",
+  "Saved securely; waiting for Oracle to verify the connection.": "নিরাপদে সংরক্ষিত; Oracle-এর সংযোগ যাচাইয়ের অপেক্ষায়।",
+  "Saved connection result could not be verified.": "সংরক্ষিত সংযোগের ফল যাচাই করা যায়নি।",
 } as const;

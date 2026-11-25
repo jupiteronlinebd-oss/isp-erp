@@ -102,11 +102,29 @@ const modules:Record<string,{title:string;description:string;status:string}>={
 };
 
 
+
+const oracleTestReasons:Record<string,string>={tcp_unreachable:"TCP unreachable",tls_verification_failed:"TLS certificate verification failed",local_policy_rejected:"Local policy rejected",api_identity_or_resource_failed:"API authentication / resource verification failed",api_login_failed:"API login failed",api_identity_failed:"Router identity mismatch",api_resource_failed:"API resource verification failed"};
+type OracleDialogStatus={router_id:number;state:string;registered:boolean;credentials_saved?:boolean;revision?:string;host?:string;port?:number;reason?:string|null;verified_at?:string|null;transport?:"api"|"api-ssl";serial_verification?:"matched"|"not_checked"|"not_tested"};
+type OracleSaveSubmission={router_id:number;revision:string;host:string;port:number;transport:"api"|"api-ssl"};
+// A save receipt is not a connection result. Only the exact submitted revision
+// can produce a successful result; stale replies and lost status remain unknown.
+function oracleSaveFeedback(submission:OracleSaveSubmission|null,status:OracleDialogStatus|null){
+ if(!submission)return null;
+ if(!status)return {state:"unknown",label:"Connection result unavailable",detail:"No verified result received yet."} as const;
+ if(status.router_id!==submission.router_id||status.revision!==submission.revision||
+    status.host!==submission.host||status.port!==submission.port||status.transport!==submission.transport)
+  return {state:"unknown",label:"Connection result unavailable",detail:"Saved connection changed; reopen Edit to check the current result."} as const;
+ if(status.state==="pending")return {state:"pending",label:"Testing…",detail:"Saved securely; waiting for Oracle to verify the connection."} as const;
+ const timed=typeof status.verified_at==="string"&&Number.isFinite(Date.parse(status.verified_at));
+ if(status.state==="passed"&&timed&&status.reason==="verified")return {state:"passed",label:"Connection Successful",detail:"Read-only test — not live API status"} as const;
+ if(status.state==="failed"&&timed&&status.reason&&status.reason!=="verified")return {state:"failed",label:"Connection Failed",detail:oracleTestReasons[status.reason]||"Cause not yet verified"} as const;
+ return {state:"unknown",label:"Connection result unavailable",detail:"No verified result received yet."} as const;
+}
+
 function OracleRouterEvidence({status,t,format}:{status?:OracleInventoryTestStatus;t:(key:string)=>string;format:(stamp:string|null)=>string}){
  const state=status?.state??"unavailable";
  const shared=state==="restricted"?"Oracle status restricted":state==="unavailable"?"Oracle status unavailable":
   state==="not_linked"?"Inventory not linked":state==="stale_or_revoked"?"Oracle test stale or revoked":null;
- const reasons:Record<string,string>={tcp_unreachable:"TCP unreachable",tls_verification_failed:"TLS certificate verification failed",local_policy_rejected:"Local policy rejected",api_identity_or_resource_failed:"API authentication / resource verification failed",api_login_failed:"API login failed",api_identity_failed:"Router identity mismatch",api_resource_failed:"API resource verification failed"};
  return <div data-oracle-test-state={state} style={{display:"grid",gap:6,marginTop:8,borderTop:"1px solid #e9edf1",paddingTop:8}}>
   {(["api","api-ssl"] as const).map(transport=>{
    const current=status?.transport===transport;
@@ -118,7 +136,7 @@ function OracleRouterEvidence({status,t,format}:{status?:OracleInventoryTestStat
     {current&&status&&<><div style={{fontSize:11,color:"#64748b",overflowWrap:"anywhere"}}>{status.host}:{status.port}</div>
      {status.verified_at&&<div style={{fontSize:11,color:"#64748b"}}>{format(status.verified_at)}</div>}
      {state==="passed"&&<div style={{fontSize:11,color:"#64748b"}}>{t("Read-only test — not live API status")}{status.serial_verification==="not_checked"?" · "+t("Router serial not checked"):""}</div>}
-     {state==="failed"&&<div style={{fontSize:11,color:"#64748b"}}>{t(reasons[status.reason||""]||"Cause not yet verified")}</div>}
+     {state==="failed"&&<div style={{fontSize:11,color:"#64748b"}}>{t(oracleTestReasons[status.reason||""]||"Cause not yet verified")}</div>}
     </>}
    </div>
   })}
@@ -148,15 +166,20 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   // Keep the operator-entered custom API port rather than defaulting to 8728/8729 on selection.
   const [oracleHostDraft,setOracleHostDraft]=useState("");
   const [oraclePortDraft,setOraclePortDraft]=useState("");
-  const [oracleStatus,setOracleStatus]=useState<{router_id:number;state:string;registered:boolean;credentials_saved?:boolean;host?:string;port?:number;reason?:string;verified_at?:string;transport?:"api"|"api-ssl";serial_verification?:"matched"|"not_checked"|"not_tested"}|null>(null);
+  const [oracleStatus,setOracleStatus]=useState<OracleDialogStatus|null>(null);
+  const [oracleSubmission,setOracleSubmission]=useState<OracleSaveSubmission|null>(null);
+  const oracleStatusEpoch=useRef(0),oracleMutationBusy=useRef(false);
   const oracleView=registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle");
   useEffect(()=>{
     if(!connectionDialogOpen||!oracleView||!oracleSelected||!canManage||!canEditTelemetry||routerLoadError)return;
-    let cancelled=false;const controller=new AbortController();
-    async function refresh(){try{
+    let cancelled=false,inFlight=false;const controller=new AbortController();
+    async function refresh(){
+      if(cancelled||inFlight||oracleMutationBusy.current)return;
+      inFlight=true;const epoch=oracleStatusEpoch.current;
+      try{
       const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify({operation:"oracle_router_status",router_id:Number(oracleSelected)})});
       const status=await response.json();
-      if(!cancelled){
+      if(!cancelled&&!oracleMutationBusy.current&&epoch===oracleStatusEpoch.current){
         const current=response.ok&&status.success===true&&status.router_id===Number(oracleSelected)?status:null;
         setOracleStatus(current);
         // Restore the actual saved Oracle candidate, not an HTTPS-only inventory placeholder.
@@ -165,7 +188,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           setOracleHostDraft(current.host);setOraclePortDraft(String(current.port));
         }
       }
-    }catch{if(!cancelled)setOracleStatus(null)}}
+    }catch{if(!cancelled&&!oracleMutationBusy.current&&epoch===oracleStatusEpoch.current)setOracleStatus(null)}finally{inFlight=false}}
     void refresh();const timer=window.setInterval(()=>void refresh(),10000);
     return()=>{cancelled=true;controller.abort();window.clearInterval(timer)};
   },[connectionDialogOpen,oracleView,oracleSelected,canManage,canEditTelemetry,routerLoadError,registrationTransport]);
@@ -374,13 +397,15 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const oracleTransport=registrationTransport==="api"?"api":"api-ssl";
   const oracleEligible=savedRouters.filter(r=>r.is_active===1&&Number.isSafeInteger(r.telemetry_router_id)&&Number(r.telemetry_router_id)>0);
   const savedOracleCredential=oracleStatus?.router_id===Number(oracleSelected)&&oracleStatus.credentials_saved===true&&oracleStatus.transport===oracleTransport;
+  const oracleFeedback=oracleView&&oracleSubmission?.router_id===Number(oracleSelected)&&oracleSubmission.transport===oracleTransport?
+    oracleSaveFeedback(oracleSubmission,oracleStatus):null;
   const chooseOracleRouter=(id:string)=>{
     const selected=oracleEligible.find(router=>router.id===Number(id));
     oracleEndpointEdited.current=false;
     setOracleSelected(id);
     setOracleHostDraft(selected?.host&&!selected.host.toLowerCase().endsWith(".invalid")?selected.host:"");
     setOraclePortDraft(selected&&selected.port>0?String(selected.port):"");
-    setOracleStatus(null);setResult(undefined);
+    oracleStatusEpoch.current++;setOracleSubmission(null);setOracleStatus(null);setResult(undefined);
   };
   const openRouterConnection=(router?:RouterRow)=>{
     if(!canManage||routerLoadError||pending)return;
@@ -440,21 +465,26 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       setPending(true);setResult(undefined);
       try{const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_router_revoke",router_id:selected.id})});
         const payload=await response.json();if(!response.ok||!payload.success)throw Error(payload.error||"Oracle revoke failed.");
-        setOracleStatus(null);setResult({success:true,message:payload.message});
+        oracleStatusEpoch.current++;setOracleSubmission(null);setOracleStatus(null);setResult({success:true,message:payload.message});
       }catch(e){setResult({error:e instanceof Error?e.message:"Oracle revoke failed."})}finally{setPending(false)}
       return;
     }
     if(action==="queue"){
-      // The server validates the address class and its corresponding attestations.
+      // Invalidate status reads started before this save; no earlier receipt may be shown as the new result.
+      oracleStatusEpoch.current++;oracleMutationBusy.current=true;setOracleSubmission(null);setOracleStatus(null);
       setPending(true);setResult(undefined);
       try{
         const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_router_stage",router_id:selected.id,host,port,transport:oracleTransport,
           expected_routerboard_serial:oracleSerial,tls_server_name:oracleTransport==="api-ssl"?(String(form.get("tls_server_name")||"").trim()||null):null,username:String(form.get("username")||""),password:String(form.get("password")||""),
           read_only_confirmed:form.get("read_only_confirmed")==="on",source_restriction_confirmed:form.get("source_restriction_confirmed")==="on",private_route_confirmed:form.get("private_route_confirmed")==="on",public_plain_api_confirmed:form.get("public_plain_api_confirmed")==="on"})});
         const payload=await response.json();if(!response.ok||!payload.success)throw Error(payload.error||"Oracle test request failed.");
-        setOracleStatus(payload);setResult({success:true,message:payload.message});
+        if(payload.router_id!==selected.id||payload.host!==host||payload.port!==port||payload.transport!==oracleTransport||
+          payload.state!=="pending"||typeof payload.revision!=="string"||!/^[a-f0-9]{64}$/.test(payload.revision))
+          throw Error(t("Saved connection result could not be verified."));
+        setOracleSubmission({router_id:selected.id,revision:payload.revision,host,port,transport:oracleTransport});
+        setOracleStatus(payload);
         const password=element.querySelector<HTMLInputElement>('input[name="password"]');if(password)password.value="";
-      }catch(e){setResult({error:e instanceof Error?e.message:"Oracle test request failed."})}finally{setPending(false)}
+      }catch(e){setResult({error:e instanceof Error?e.message:"Oracle test request failed."})}finally{oracleMutationBusy.current=false;setPending(false)}
       return;
     }
     const octets=host.split(".");
@@ -483,7 +513,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   // Present the existing registration modes directly rather than hiding API
   // behind a narrow dropdown. Selection changes only the local form draft.
   const connectionModeControl=<div className="nm-transport-picker" role="group" aria-label={t("Connection Mode")}><strong>{t("Connection Mode")}</strong><div className="nm-transport-options">
-    {([{value:"api",name:"RouterOS API"},{value:"api-ssl",name:"RouterOS API-SSL · TLS"},{value:"https-agent",name:"HTTPS Agent · CGNAT"}] as const).map(mode=><button key={mode.value} type="button" data-connection-mode={mode.value} aria-pressed={registrationTransport===mode.value} disabled={pending} onClick={()=>{setRegistrationTransport(mode.value);setResult(undefined);}}><span>{t(mode.name)}</span>{mode.value!=="https-agent"&&<small>{mode.value==="api"?"8728":"8729"}</small>}</button>)}
+    {([{value:"api",name:"RouterOS API"},{value:"api-ssl",name:"RouterOS API-SSL · TLS"},{value:"https-agent",name:"HTTPS Agent · CGNAT"}] as const).map(mode=><button key={mode.value} type="button" data-connection-mode={mode.value} aria-pressed={registrationTransport===mode.value} disabled={pending} onClick={()=>{setRegistrationTransport(mode.value);setOracleSubmission(null);setResult(undefined);}}><span>{t(mode.name)}</span>{mode.value!=="https-agent"&&<small>{mode.value==="api"?"8728":"8729"}</small>}</button>)}
   </div></div>;
   return <div className="nm-router-setup" style={{width:"100%",minWidth:0,display:"grid",gap:12}}>
     <section className="nm-router-registration" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:9,padding:16}}>
@@ -514,7 +544,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       </form>}
       {!(registrationTransport==="api-ssl"&&sslRoute==="direct")&&<fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-registration-transport"><legend>{t("Connection & Protocol")}</legend><div className="nm-router-fields">
         {connectionModeControl}
-        {registrationTransport==="api-ssl"&&<label className="nm-transport-path" style={label}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
+        {registrationTransport==="api-ssl"&&<label className="nm-transport-path" style={label}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setOracleSubmission(null);setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
         <small className="nm-router-help">{t("Choose a supported registration mode. REST and failover priorities are configured per saved router using its connection settings.")}</small>
       </div></fieldset>}
       {registrationTransport==="api-ssl"&&sslRoute==="direct"&&<>
@@ -525,7 +555,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         <NetworkLocationFields branches={branches} pops={pops} allowUnassigned={branches.length===0||branches.some(b=>b.can_unassign===1)}/>
         </div></fieldset>}<fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-primary-connection"><legend>{t("Primary Connection & Protocol")}</legend><div className="nm-router-fields nm-router-primary-fields">
         {connectionModeControl}
-        {registrationTransport==="api-ssl"&&<label className="nm-transport-path" style={label}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
+        {registrationTransport==="api-ssl"&&<label className="nm-transport-path" style={label}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setOracleSubmission(null);setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
         <label style={label}>{t("Public IP / DNS")}<input style={input} name="host" defaultValue={dialogRouter&&!dialogRouter.host.endsWith(".invalid")?dialogRouter.host:""} placeholder="router.example.com" required maxLength={253}/></label>
         <label style={label}>{t("API-SSL port")}<input style={input} name="port" type="number" defaultValue={dialogRouter&&dialogRouter.port>0?dialogRouter.port:8729} min={1} max={65535} required/></label>
         </div><h3 className="nm-router-auth-title">{t("Authentication & Timeout")}</h3><div className="nm-router-fields nm-router-auth-fields">
@@ -594,7 +624,10 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       </div>
       <footer className="nm-dialog-footer">
         <a className="nm-dialog-close nm-script-link" href="#https-router-setup" aria-disabled={pending} onClick={event=>{if(pending)event.preventDefault();else setConnectionDialogOpen(false);}}>{t("Generate Router Script")}</a>
-        <span role="status" className="nm-dialog-result" style={{color:result?.error?"#b42318":result?.success?"#087443":"var(--nm-form-muted)"}}>{result?.error||result?.message||(registrationTransport==="api-ssl"&&sslRoute==="direct"?t("Saving runs a read-only /system/resource/print check first."):"")}</span>
+        <span role="status" aria-live="polite" className="nm-dialog-result" data-oracle-save-result={oracleFeedback?.state}
+          style={{color:result?.error?"#b42318":oracleFeedback?.state==="passed"?"#087443":oracleFeedback?.state==="failed"?"#b42318":oracleFeedback?"#9a6700":result?.success?"#087443":"var(--nm-form-muted)"}}>
+          {result?.error||(oracleFeedback&&oracleSubmission?<><strong>{t(oracleFeedback.label)}</strong> · {oracleSubmission.host}:{oracleSubmission.port} · {t(oracleFeedback.detail)}{oracleFeedback.state==="passed"&&oracleStatus?.serial_verification==="not_checked"?" · "+t("Router serial not checked"):""}</>:oracleView&&oracleMutationBusy.current?t("Testing…"):result?.message||(registrationTransport==="api-ssl"&&sslRoute==="direct"?t("Saving runs a read-only /system/resource/print check first."):""))}
+        </span>
         <div className="nm-dialog-footer-actions">
           <button type="button" className="nm-dialog-close" disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>{t("Close")}</button>
           {registrationTransport==="api-ssl"&&sslRoute==="direct"&&<button style={button} className="nm-dialog-save" type="submit" form="nm-direct-router-form" disabled={pending||dialogRouterMissing}>{pending?t("Testing…"):t(dialogRouter?"Test & Save Connection":"Test & Save Server")}</button>}
