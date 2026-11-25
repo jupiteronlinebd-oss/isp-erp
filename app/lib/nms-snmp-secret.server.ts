@@ -209,7 +209,12 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  if(!body||Object.keys(body).some(k=>!["revision","result"].includes(k))||body.revision!==g.revision||!["passed","failed"].includes(body.result))return noStore({success:false,error:"ACK revision or result mismatch"},409);
  // A failed test revokes approval. A later pass needs explicit approval again.
  const next:Grant={...g,last_result:body.result,verified_at:new Date().toISOString(),approved:body.result==="passed"&&g.approved};
- const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(JSON.stringify(next),key,raw,oracleKey,JSON.stringify(reg)).run();
+ // A test may finish after the configured device moved, was archived or its
+ // credentials/path changed. Bind the very same snapshot in the atomic ACK
+ // write; comparing the grant alone cannot detect a concurrent device edit.
+ // Use the exact stored registration bytes (not a re-serialized object).
+ if(!r)return noStore({success:false,error:"Device changed during test"},409);
+ const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=? AND lower(coalesce(d.device_type,d.type,''))=? AND coalesce(d.management_host,d.ip_address) IS ? AND s.snmp_port IS ? AND s.snmp_version IS ? AND s.connection_mode IS ? AND s.snmp_credential_ciphertext IS ? AND d.branch_id IS ? AND d.pop_id IS ? AND d.status IS ? AND s.polling_enabled IS ?)").bind(JSON.stringify(next),key,raw,oracleKey,regRaw,r.id,r.kind,r.host,r.port,r.version,r.mode,r.ciphertext,r.branch_id,r.pop_id,r.status,r.polling_enabled).run();
  if(Number(updated.meta?.changes)!==1)return noStore({success:false,error:"Permission changed during test"},409);
  return noStore({success:true,device_id:id,revision:g.revision,result:next.last_result,approved:next.approved});
 }

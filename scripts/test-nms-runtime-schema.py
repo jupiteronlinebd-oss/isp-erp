@@ -220,7 +220,7 @@ new Function("require","module","exports",ts.transpileModule(source,{compilerOpt
 const {encryptNmsSnmpCredential,decryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
 const kv=new Map(),rows=new Map(),routers=new Map(),audits=[];
 const scopes=new Map();
-let beforeScopedWrite=null;
+let beforeScopedWrite=null,beforeDeviceAck=null;
 function inScope(staff,id,branch,pop,kind){
  const row=rows.get(id),scope=scopes.get(staff);
  return !!row&&!!scope&&row.branch_id===scope.branch&&(scope.pop===null||row.pop_id===scope.pop)&&
@@ -230,7 +230,7 @@ let lastChanges=0,batchQueue=Promise.resolve();
 function statement(sql,args=[]){
  return {bind(...a){return statement(sql,a)},async first(){
   if(sql.startsWith("SELECT value FROM settings"))return kv.has(args[0])?{value:kv.get(args[0])}:null;
-  if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return (!sql.includes("staff_branch_scopes")||inScope(args[1],args[0]))?(rows.get(args[0])||null):null;
+  if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return (!sql.includes("staff_branch_scopes")||inScope(args[1],args[0]))?(rows.has(args[0])?{...rows.get(args[0])}:null):null;
   if(sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t"))return routers.get(args[0])||null;
   assert.fail(sql);
  },async all(){
@@ -242,7 +242,13 @@ function statement(sql,args=[]){
   if(scoped&&beforeScopedWrite){const cb=beforeScopedWrite;beforeScopedWrite=null;cb()}
   if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])&&(!scoped||inScope(...args.slice(2)))){kv.set(args[0],args[1]);changes=1}}
   else if(sql.startsWith("INSERT INTO settings(key,value,updated_at) SELECT")){if(kv.get(args[2])===args[3]){kv.set(args[0],args[1]);changes=1}}
-  else if(sql.startsWith("UPDATE settings SET value=")){if(kv.get(args[1])===args[2]&&(scoped?inScope(...args.slice(3)):(!sql.includes("EXISTS")||kv.get(args[3])===args[4]))){kv.set(args[1],args[0]);changes=1}}
+  else if(sql.startsWith("UPDATE settings SET value=")){
+   const guardedAck=sql.includes("FROM network_devices d LEFT JOIN nms_device_settings");
+   if(guardedAck&&beforeDeviceAck){const cb=beforeDeviceAck;beforeDeviceAck=null;cb()}
+   const row=guardedAck?rows.get(args[5]):null;
+   const snapshotMatches=!guardedAck||!!row&&[row.id,row.kind,row.host,row.port,row.version,row.mode,row.ciphertext,row.branch_id,row.pop_id,row.status,row.polling_enabled].every((v,i)=>v===args[i+5]);
+   if(kv.get(args[1])===args[2]&&snapshotMatches&&(scoped?inScope(...args.slice(3)):(!sql.includes("EXISTS")||kv.get(args[3])===args[4]))){kv.set(args[1],args[0]);changes=1}
+  }
   else if(sql.startsWith("INSERT INTO nms_audit_logs")){assert.ok(!JSON.stringify(args).includes("fixture-credential"));if(lastChanges===1){audits.push(args);changes=1}}
   else assert.fail(sql);
   lastChanges=changes;
@@ -277,7 +283,20 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await collectionReceipt(7,first.revision,"f".repeat(64))).status,401);
  assert.equal((await machine(8)).status,403);assert.equal((await machine(7,null,"f".repeat(64))).status,401);
  assert.equal((await admin("oracle_sync_approve")).status,409);
+ // Change each candidate field at the ACK write, after candidate validation.
+ // No stale test may become passed or authorize collection.
+ const deviceGrantKey="nms.oracle.sync.device.v1.7",pendingGrant=kv.get(deviceGrantKey);
+ for(const [field,value] of [["host","10.44.0.9"],["port",1161],["kind","olt"],["version","v3"],["mode","direct_snmp"],["ciphertext","changed"],["branch_id",2],["pop_id",2],["status","archived"],["polling_enabled",1]]){
+   const saved={...rows.get(7)};
+   beforeDeviceAck=()=>{rows.get(7)[field]=value};
+   assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,409,field);
+   assert.equal(kv.get(deviceGrantKey),pendingGrant,field);
+   rows.set(7,saved);
+ }
+ // Whitespace in the unchanged stored registration is not a rotation.
+ kv.set("nms.oracle.sync.registration.v1",JSON.stringify(JSON.parse(originalRegistration),null,2));
  assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,200);
+ kv.set("nms.oracle.sync.registration.v1",originalRegistration);
  assert.equal((await admin("oracle_sync_approve")).status,200);
  assert.equal((await (await machine(7)).json()).approved,true);
  const approvedReceipt=await collectionReceipt(7,first.revision);
