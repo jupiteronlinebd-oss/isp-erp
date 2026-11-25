@@ -308,9 +308,9 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  // just string assertions. Every delegated grant is explicit and scoped.
  const apiSource=fs.readFileSync("app/routes/api.nms.tsx","utf8"),apiMod={exports:{}};
  let actor=null;
- const routeAuth={...auth,getStaffSession:async()=>actor,hasPermission:(s,p)=>s.permissions.includes("*")||s.permissions.includes(p),isSameOrigin:r=>r.headers.get("Origin")===new URL(r.url).origin};
+ const delegatedGrantRouteAuth={...auth,getStaffSession:async()=>actor,hasPermission:(s,p)=>s.permissions.includes("*")||s.permissions.includes(p),isSameOrigin:r=>r.headers.get("Origin")===new URL(r.url).origin};
  new Function("require","module","exports",ts.transpileModule(apiSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{
-  if(n==="../lib/auth.server")return routeAuth;
+  if(n==="../lib/auth.server")return delegatedGrantRouteAuth;
   if(n==="../lib/nms-snmp-secret.server")return mod.exports;
   if(n==="../lib/customer-branch-scope.server"||n==="../lib/online-client-monitoring.server"||n==="../lib/verified-customer-onu.server")return {};
   throw Error("Unexpected import "+n);
