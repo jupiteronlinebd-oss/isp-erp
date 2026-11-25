@@ -680,6 +680,25 @@ async function main() {
         await dialog.waitFor({state:'visible'});
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
         await dialog.locator('.router-collection-grid input[role="switch"]').first().waitFor({state:'attached'});
+        const settingsFonts=await dialog.evaluate(el=>{
+          const measure=selector=>{const node=el.querySelector(selector);return node?parseFloat(getComputedStyle(node).fontSize):0;};
+          const mobile=matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (orientation:portrait)').matches;
+          return {mobile,heading:measure('.nm-dialog-header h2'),mode:measure('.nm-failover-settings fieldset legend'),credentials:measure('.nm-failover-settings fieldset details summary'),collection:measure('.router-collection-grid label strong'),description:measure('.router-collection-grid label small'),save:measure('.router-collection-panel button')};
+        });
+        assert.ok(settingsFonts.heading>=23,'Connection settings heading is readable');
+        assert.ok(settingsFonts.mode>=(settingsFonts.mobile?18:16),'Mode section heading is readable');
+        assert.ok(settingsFonts.credentials>=14,'Credential disclosure has readable text');
+        assert.ok(settingsFonts.collection>=(settingsFonts.mobile?16:15),'Collection switches have readable labels');
+        assert.ok(settingsFonts.description>=(settingsFonts.mobile?14:13),'Collection descriptions have readable text');
+        assert.ok(settingsFonts.save>=(settingsFonts.mobile?15:14),'Settings action text is readable');
+        const settingsWeights=await dialog.evaluate(el=>{
+          const weight=selector=>{const node=el.querySelector(selector);return node?Number(getComputedStyle(node).fontWeight):0;};
+          return {heading:weight('.nm-dialog-header h2'),mode:weight('.nm-failover-settings fieldset legend'),collection:weight('.router-collection-grid label strong'),description:weight('.router-collection-grid label small'),button:weight('.router-collection-panel button')};
+        });
+        assert.ok(settingsWeights.heading>=800&&settingsWeights.mode>=800,'Strong heading hierarchy');
+        assert.ok(settingsWeights.collection>=700&&settingsWeights.description>=500&&settingsWeights.button>=700,'Clear bold monitoring labels and actions');
+
+
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'2207','Edit retains the saved custom port');
         await settleLayout(page);
         await page.screenshot({path:path.join(output,label+'-edit-router.png')});

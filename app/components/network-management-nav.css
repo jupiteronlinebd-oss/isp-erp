@@ -250,3 +250,68 @@
  .j-shell .j-content .ocm-page .ocm-advanced>summary{min-height:44px}
  .j-shell .j-content .ocm-page .ocm-search-submit{min-height:44px!important}
 }
+
+/* Router settings readability: same saved controls, no connection behavior changes. */
+.j-shell .j-content .nm-router-setup{--nm-settings-muted:#475569;--nm-settings-link:#175caa;--nm-settings-edge:#aebdcb}
+.j-shell[data-theme=dark] .j-content .nm-router-setup{--nm-settings-muted:#b8c9dc;--nm-settings-link:#93c5fd;--nm-settings-edge:#51687e}
+.j-shell .j-content .nm-router-setup .nm-router-dialog{font-size:15px;line-height:1.55;color:var(--nm-form-ink)}
+.j-shell .j-content .nm-router-dialog .nm-dialog-header h2{font-size:24px!important;font-weight:750;line-height:1.35}
+.j-shell .j-content .nm-router-dialog .nm-router-fieldset legend{font-size:17px!important;font-weight:700;color:var(--nm-form-ink)!important}
+.j-shell .j-content .nm-router-dialog .nm-router-fields label,.j-shell .j-content .nm-router-dialog .nm-router-oracle-form label{font-size:15px!important;font-weight:600}
+.j-shell .j-content .nm-router-dialog .nm-router-help,.j-shell .j-content .nm-router-dialog .nm-router-help summary,.j-shell .j-content .nm-router-dialog .nm-dialog-note,.j-shell .j-content .nm-router-dialog .nm-dialog-body>p,.j-shell .j-content .nm-router-dialog .nm-dialog-body>div[style*="font-size: 13px"]{font-size:14px!important;line-height:1.55;color:var(--nm-settings-muted)!important}
+.j-shell .j-content .nm-router-dialog .nm-dialog-body a:not(.nm-dialog-save){color:var(--nm-settings-link);font-weight:650}
+.j-shell .j-content .nm-router-setup :is(.nm-failover-settings,.router-collection-panel){font-size:15px;line-height:1.5;min-width:0}
+.j-shell .j-content .nm-router-setup :is(.nm-failover-settings,.router-collection-panel) h3{font-size:18px!important;font-weight:750;line-height:1.4;color:var(--nm-form-ink)!important}
+.j-shell .j-content .nm-router-setup .nm-failover-settings>strong{font-size:14px!important;font-weight:650;color:var(--nm-form-ink)}
+.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset{border-color:var(--nm-settings-edge);min-width:0}
+.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset>legend{font-size:16px!important;font-weight:750;color:var(--nm-form-ink)!important}
+.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset>strong{font-size:15px!important;font-weight:700}
+.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset label{font-size:14px!important;font-weight:600;line-height:1.45}
+.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset summary{font-size:14px!important;line-height:1.5;font-weight:650;color:var(--nm-settings-link);cursor:pointer;padding:6px 0}
+.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset small,.j-shell .j-content .nm-router-setup .router-collection-panel small,.j-shell .j-content .nm-router-setup .router-collection-panel p{font-size:13px!important;line-height:1.5;color:var(--nm-settings-muted)!important}
+.j-shell .j-content .nm-router-setup .router-collection-grid label strong{font-size:15px!important;font-weight:700;line-height:1.4}
+.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset :is(input:not([type=checkbox]),select){font-size:15px!important;min-height:40px;min-width:0;border-color:var(--nm-settings-edge)}
+.j-shell .j-content .nm-router-setup :is(.nm-failover-settings,.router-collection-panel) button,.j-shell .j-content .nm-router-dialog .nm-dialog-close,.j-shell .j-content .nm-router-dialog .nm-dialog-save,.j-shell .j-content .nm-router-registration button[name="mikrotik-refresh-list"]{font-family:inherit;font-weight:650;font-size:14px!important;line-height:1.4;min-height:40px;padding:9px 13px;white-space:normal;overflow-wrap:anywhere}
+.j-shell .j-content .nm-router-setup :is(.nm-failover-settings,.router-collection-panel) button:not(:disabled),.j-shell .j-content .nm-router-dialog .nm-dialog-close:not(:disabled):not(.nm-dialog-save),.j-shell .j-content .nm-router-registration button[name="mikrotik-refresh-list"]:not(:disabled){color:var(--nm-form-ink)!important;background:var(--nm-form-paper)!important;border:1px solid var(--nm-settings-edge)}
+.j-shell .j-content .nm-router-setup :is(.nm-failover-settings,.router-collection-panel) button:disabled,.j-shell .j-content .nm-router-dialog button:disabled{opacity:.7;cursor:not-allowed}
+@media(max-width:760px),(hover:none) and (pointer:coarse) and (orientation:portrait){
+ .j-shell .j-content .nm-router-dialog .nm-dialog-header h2{font-size:clamp(23px,3vw,30px)!important}
+ .j-shell .j-content .nm-router-dialog .nm-router-fieldset legend,.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset>legend,.j-shell .j-content .nm-router-setup :is(.nm-failover-settings,.router-collection-panel) h3{font-size:clamp(18px,2.5vw,25px)!important}
+ .j-shell .j-content .nm-router-dialog .nm-router-fields label,.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset label,.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset>strong,.j-shell .j-content .nm-router-setup .router-collection-grid label strong{font-size:clamp(16px,2.2vw,22px)!important}
+ .j-shell .j-content .nm-router-dialog .nm-router-help,.j-shell .j-content .nm-router-dialog .nm-router-help summary,.j-shell .j-content .nm-router-dialog .nm-dialog-body>div[style*="font-size: 13px"],.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset small,.j-shell .j-content .nm-router-setup .nm-failover-settings fieldset summary,.j-shell .j-content .nm-router-setup .nm-failover-settings>strong,.j-shell .j-content .nm-router-setup .router-collection-panel small,.j-shell .j-content .nm-router-setup .router-collection-panel p{font-size:clamp(14px,2vw,20px)!important}
+ .j-shell .j-content .nm-router-setup .nm-failover-settings fieldset :is(input:not([type=checkbox]),select){font-size:clamp(16px,2.4vw,24px)!important;min-height:44px}
+ .j-shell .j-content .nm-router-setup :is(.nm-failover-settings,.router-collection-panel) button,.j-shell .j-content .nm-router-dialog :is(.nm-dialog-close,.nm-dialog-save),.j-shell .j-content .nm-router-registration button[name="mikrotik-refresh-list"]{font-size:clamp(15px,2vw,21px)!important;min-height:44px}
+ .j-shell .j-content .nm-router-dialog .nm-dialog-footer{flex-wrap:wrap}
+ .j-shell .j-content .nm-router-dialog .nm-dialog-footer-actions{min-width:0;max-width:100%;flex-wrap:wrap}
+}
+
+/* Network high-legibility typography: stronger hierarchy without changing status or actions. */
+.j-shell .j-content .nm-workspace{--nm-muted:#475569}
+.j-shell[data-theme=dark] .j-content .nm-workspace{--nm-muted:#c5d3e2}
+.j-shell .j-content .nm-router-setup{--nm-form-muted:#475569;--nm-settings-muted:#334155}
+.j-shell[data-theme=dark] .j-content .nm-router-setup{--nm-form-muted:#c5d3e2;--nm-settings-muted:#c5d3e2}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(h1,h2,h3,.nm-workspace-copy>strong),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(h1,h2,h3){font-weight:800!important;letter-spacing:normal}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(th,legend),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(th,legend){font-weight:750!important}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td,label),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td,label){font-weight:600}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td strong,td b,.roster-name,[data-tone],.ocm-status),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td strong,td b){font-weight:750!important}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(button,.nm-primary a,.nm-secondary a,.ocm-btn,.ocm-tabs a),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-weight:700!important}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(p,small),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,small){font-weight:500;line-height:1.55}
+.j-shell .j-content .nm-router-table td:not(:last-child)>div{font-weight:550}
+.j-shell .j-content .nm-router-dialog :is(.nm-router-fields label,.nm-router-oracle-form label,.nm-failover-settings fieldset label){font-weight:700!important}
+.j-shell .j-content .nm-router-dialog :is(.nm-router-fieldset legend,.nm-failover-settings fieldset>legend,.router-collection-panel h3,.nm-failover-settings h3){font-weight:800!important}
+.j-shell .j-content .nm-router-setup :is(.nm-failover-settings fieldset>strong,.router-collection-grid label strong){font-weight:750!important}
+.j-shell .j-content .nm-router-setup :is(.nm-failover-settings fieldset summary,.nm-dialog-body a:not(.nm-dialog-save)){font-weight:700}
+.j-shell .j-content .nm-router-setup :is(.nm-router-help,.nm-dialog-note,.nm-failover-settings fieldset small,.router-collection-panel small,.router-collection-panel p){font-weight:550!important}
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select),.j-shell .j-content > .nm-workspace ~ :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=hidden]),select){font-weight:600}
+.j-shell .j-content .nm-router-dialog :is(input:not([type=checkbox],[type=radio],[type=hidden]),select){border-color:var(--nm-settings-edge)!important}
+.j-shell .j-content .nm-router-dialog :is(input,select,textarea)::placeholder{color:var(--nm-settings-muted);opacity:1;font-weight:500}
+.j-shell .j-content .nm-router-dialog .nm-router-fields>*{min-width:0}
+.j-shell .j-content .nm-router-dialog .nm-dialog-footer :is(button,a){text-align:center}
+@media(max-width:760px),(hover:none) and (pointer:coarse) and (orientation:portrait){
+ .j-shell .j-content .nm-router-table tbody td:before{font-size:13px;font-weight:700;color:var(--nm-form-muted)}
+ .j-shell .j-content .nm-router-table tbody td:first-child>strong{font-size:20px;font-weight:800!important}
+ .j-shell .j-content .nm-router-table tbody td:not(:last-child)>div{font-size:14px!important}
+ .j-shell .j-content .nm-workspace-copy strong{font-size:clamp(22px,3vw,28px)}
+ .j-shell .j-content .nm-router-dialog .nm-dialog-header h2{font-size:clamp(24px,3vw,30px)!important}
+ .j-shell .j-content .nm-router-dialog .nm-router-fieldset legend{overflow-wrap:anywhere;max-width:100%}
+}
