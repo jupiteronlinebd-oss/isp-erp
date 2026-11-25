@@ -399,6 +399,11 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       return;
     }
     if(action==="queue"){
+      // The server remains the authority. Explain the missing route attestation
+      // locally rather than submit a knowingly invalid candidate.
+      if(oracleTransport==="api"&&form.get("private_route_confirmed")!=="on"){
+        setResult({error:t("Protected private route verified (private addresses only)")});return;
+      }
       setPending(true);setResult(undefined);
       try{
         const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_router_stage",router_id:selected.id,host,port,transport:oracleTransport,
@@ -504,7 +509,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           <label style={label}>{t("Read-only API username")}<input name="username" style={input} autoComplete="off" maxLength={128} required/></label>
           <label style={label}>{t("Read-only API password")}<input name="password" style={input} type="password" autoComplete="new-password" maxLength={256} required/></label>
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="read_only_confirmed" required/> {t("Dedicated read-only API credentials independently verified")}</label>
-          <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="private_route_confirmed"/> {t("Protected private route verified (private addresses only)")}</label>
+          <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="private_route_confirmed" required={oracleTransport==="api"}/> {t("Protected private route verified (private addresses only)")}{oracleTransport==="api"&&<strong aria-hidden="true"> *</strong>}</label>
           {oracleTransport==="api-ssl"&&<label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="source_restriction_confirmed"/> {t("Public forwarded endpoint source restriction independently verified")}</label>}
 
           <button type="submit" value="queue" hidden tabIndex={-1} aria-hidden="true" disabled={pending}>{t("Test & Save via Oracle")}</button>
