@@ -852,3 +852,54 @@ void (async () => {
   assert.equal(reads,4);
   console.log('PASS OLT Dashboard: temporary session outage, actual expiry, permission denial and scoped authorized reads.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// Traffic Graphs menu: an auth-store outage must not masquerade as expiry.
+// Keep the existing category permission order and do not refresh idle TTL.
+void (async () => {
+  let state='store';
+  const session={staffId:7,role:'staff',permissions:[]};
+  const route={};
+  const js=ts.transpileModule(fs.readFileSync('app/routes/network-traffic-graphs.tsx','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+  }).outputText;
+  vm.runInNewContext(js,{
+    exports:route,Response,URL,
+    require(name){
+      if(name==='react'||name==='react/jsx-runtime')return require(name);
+      if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
+      if(name==='../lib/use-ui-language'||name==='../lib/traffic-graph')return {};
+      if(name==='../lib/auth.server')return {
+        async getStaffSession(_env,_request,touch,options){
+          assert.equal(touch,false);
+          assert.equal(options?.throwOnError,true);
+          if(state==='store')throw Error('Private session-store failure');
+          return state==='expired'?null:session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes('*')||s.permissions.includes(p),
+      };
+      throw Error('Unexpected import: '+name);
+    },
+  });
+  const load=()=>route.loader({request:new Request('https://erp.jupiterbd.net/network/traffic-graphs'),context:{cloudflare:{env:{}}}});
+  let unavailable;
+  try {await load();} catch(error){unavailable=error;}
+  assert.ok(unavailable instanceof Response);
+  assert.equal(unavailable.status,503);
+  assert.equal(unavailable.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(await unavailable.text(),'Session verification temporarily unavailable; retry shortly');
+  state='expired';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===302&&error.headers.get('Location')==='/login');
+  state='healthy';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===403);
+  for(const [permissions,expected] of [
+    [['network.switch.view'],'switch'],
+    [['network.olt.view','network.switch.view'],'olt'],
+    [['network.mikrotik.view','network.olt.view'],'mikrotik'],
+    [['*'],'mikrotik'],
+  ]){
+    session.permissions=permissions;
+    assert.equal((await load()).defaultType,expected);
+  }
+  console.log('PASS Traffic Graphs loader: retryable session outage, actual expiry, RBAC and category order.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
