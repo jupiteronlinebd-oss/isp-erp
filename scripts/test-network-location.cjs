@@ -12,7 +12,7 @@ function compiled(source, globals = {}) {
   return exports;
 }
 const controls=compiled(read('app/lib/mikrotik-collection.server.ts'));
-const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
+const {registerScopedHttpsRouter, listTelemetryRegistrations, withRouterTelemetryMetadata} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);
@@ -320,6 +320,16 @@ async function test() {
   const scopedNew=await createNew(staff(7),'Scoped new bridge',1,11);
   assert.equal(scopedNew.status,200);assert.equal((await createNew(staff(7),'Scoped new bridge',1,11)).status,409);
   assert.equal((await createNew(staff(8),'Other scope blocked',1,11)).status,403);
+  database.exec(read('migrations/0039_mikrotik_live_telemetry.sql'));
+  database.prepare("INSERT INTO network_router_telemetry(router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp) VALUES(?,?,?,?,?,?,?,?,?,?)").run(noLocation.router.id,'fixture-event','Fixture Router','CCR','7.24','1d',10,1024,2048,'2026-11-26T00:00:00Z');
+  const enriched=await withRouterTelemetryMetadata(db,[{is_active:1,telemetry_router_id:noLocation.router.id},{is_active:1,telemetry_router_id:scopedNew.router.id},{is_active:0,telemetry_router_id:noLocation.router.id}]);
+  assert.equal(enriched[0].reported_metadata.identity,'Fixture Router');
+  assert.equal(enriched[0].reported_metadata.routeros_version,'7.24');
+  assert.equal(enriched[1].reported_metadata,null);
+  assert.equal(enriched[2].reported_metadata,null);
+  const absent=await withRouterTelemetryMetadata({prepare(){throw Error('fixture storage unavailable')}},[{is_active:1,telemetry_router_id:1}]);
+  assert.equal(absent[0].reported_metadata,null);
+  console.log('PASS scoped reported router metadata; missing snapshots do not hide inventory');
   console.log('PASS new-only identity registration: optional admin location, scope, duplicate denial and unchanged existing credentials');
   console.log('PASS discovery router inventory survives legacy/missing metadata; scoped and truthful diagnostics');
   console.log('PASS scoped registration, retry/rollback, legacy placement, isolated discovery and device write permissions');

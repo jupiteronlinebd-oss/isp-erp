@@ -4398,4 +4398,10 @@ export const en = {
   "Outbound HTTPS Agent": "Outbound HTTPS Agent",
   "Choose each connection as primary, secondary or tertiary. Changing a priority swaps the two ranks. Disabled paths are skipped. Saving priorities does not verify or establish a connection.": "Choose each connection as primary, secondary or tertiary. Changing a priority swaps the two ranks. Disabled paths are skipped. Saving priorities does not verify or establish a connection.",
   "Optional tunnel path. Configure and verify protected access before enabling. This setting does not create a Cloudflare Tunnel or Access policy.": "Optional tunnel path. Configure and verify protected access before enabling. This setting does not create a Cloudflare Tunnel or Access policy.",
+  "Server name (optional)": "Server name (optional)",
+  "Auto detect from router": "Auto detect from router",
+  "Waiting for router identity": "Waiting for router identity",
+  "System Identity": "System Identity",
+  "Last reported": "Last reported",
+  "RouterOS Version": "RouterOS Version",
 } as const;

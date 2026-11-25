@@ -4617,4 +4617,10 @@ export const bn = {
   "Outbound HTTPS Agent": "আউটবাউন্ড HTTPS এজেন্ট",
   "Choose each connection as primary, secondary or tertiary. Changing a priority swaps the two ranks. Disabled paths are skipped. Saving priorities does not verify or establish a connection.": "প্রতিটি সংযোগের অগ্রাধিকার নির্ধারণ করুন। পরিবর্তনে দুইটির ক্রম বদলাবে। বন্ধ সংযোগ বাদ যাবে। শুধু অগ্রাধিকার সংরক্ষণে সংযোগ যাচাই বা চালু হয় না।",
   "Optional tunnel path. Configure and verify protected access before enabling. This setting does not create a Cloudflare Tunnel or Access policy.": "ঐচ্ছিক টানেল সংযোগ। চালুর আগে সুরক্ষিত প্রবেশাধিকার যাচাই করুন। এই সেটিং টানেল বা Access policy তৈরি করে না।",
+  "Server name (optional)": "সার্ভারের নাম (ঐচ্ছিক)",
+  "Auto detect from router": "রাউটার থেকে স্বয়ংক্রিয় শনাক্ত",
+  "Waiting for router identity": "রাউটারের পরিচয়ের অপেক্ষায়",
+  "System Identity": "সিস্টেম পরিচয়",
+  "Last reported": "শেষ রিপোর্ট",
+  "RouterOS Version": "RouterOS ভার্সন",
 } as const;

@@ -321,6 +321,8 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(settingsDialog,/form="nm-direct-router-form"/);
   assert.doesNotMatch(settingsDialog,/Generate Router Script/,'Direct API-SSL must not display script generation');
   assert.match(settingsDialog,/name="name" form="nm-direct-router-form"/);
+  assert.doesNotMatch(settingsDialog.match(/<input[^>]*name="name"[^>]*>/)?.[0]||"",/\brequired\b/);
+  assert.match(settingsDialog,/Auto detect from router/);
   assert.match(settingsDialog,/name="branch_id" form="nm-direct-router-form"/);
   assert.match(settingsDialog,/Automatic Failover/);
   const reorder=loadLocalTypescript('app/components/RouterFailoverSettings.tsx').reorderRouterModes;
@@ -348,6 +350,10 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.doesNotMatch(linkedRow,/HTTPS-only inventory record|User: router-agent|Test \/ Edit Connection/);
   assert.match(linkedRow,/role="switch" aria-checked="true"[^>]*disabled=""/,'Linked server remains protected from archive');
   const originalRows=routeData.routers;
+  routeData={...routeData,routers:[{...existingInventory,name:'Pending router 12345678-1234-4234-8234-123456789012',reported_metadata:{identity:'Fixture auto identity',board_name:'CCR',routeros_version:'7.24',uptime:'1d',cpu_load:10,total_memory:1048576,received_at:'2026-11-26T00:00:00Z'}}]};
+  const reported=inventoryRow(renderToStaticMarkup(React.createElement(exported.default)),4);
+  assert.ok(reported.includes('Fixture auto identity')&&reported.includes('7.24')&&reported.includes('CCR'));
+  routeData={...routeData,routers:originalRows};
   routeData={...routeData,routers:[...originalRows,{...existingInventory,id:5,name:'Unused archived router',is_active:0,telemetry_router_id:null},{...existingInventory,id:6,name:'Unused active router',telemetry_router_id:null}]};
   const allHtml=renderToStaticMarkup(React.createElement(exported.default));
   assert.match(inventoryRow(allHtml,5),/role="switch" aria-checked="false"/,'Archived registration is visible and can be restored');
