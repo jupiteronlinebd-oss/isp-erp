@@ -203,6 +203,7 @@ function strictResponseJson(raw){
   }
   return value;
 }
+class ResponseReadInterrupted extends Error {}
 async function boundedResponseJson(response,limit){
   if(!response.body)throw Error("Missing response body");
   const reader=response.body.getReader();
@@ -210,7 +211,12 @@ async function boundedResponseJson(response,limit){
   let size=0,raw="";
   try{
     while(true){
-      const {done,value}=await reader.read();
+      // Only a rejected stream read indicates interrupted response transport.
+      // Invalid JSON, encoding, size or conflicting receipt fields are not transient.
+      let chunk;
+      try { chunk=await reader.read(); }
+      catch { throw new ResponseReadInterrupted("Response transport interrupted"); }
+      const {done,value}=chunk;
       if(done)break;
       size+=value.byteLength;
       if(size>limit){await reader.cancel();throw Error("Oversized response");}
@@ -255,7 +261,16 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
       try {
         // A small, unambiguous JSON receipt; never log raw responses.
         ack=await boundedResponseJson(response,8192);
-      } catch { throw new Error("Collector ACK missing or invalid"); }
+      } catch (error) {
+        // The receiver may have committed before the response stream failed.
+        // Retry the identical batch, not a fresh poll; still require exact ACK.
+        if (error instanceof ResponseReadInterrupted) {
+          if (attempt === maxAttempts) throw new Error("Collector ACK transport failed; batch not acknowledged");
+          await pause(1000 * 2**(attempt-1));
+          continue;
+        }
+        throw new Error("Collector ACK missing or invalid");
+      }
       if (ack?.success !== true || ack.device_id !== batch.device_id ||
           ack.accepted !== count || (isOlt ? ack.timestamp : ack.source_timestamp) !== stamp)
         throw new Error("Collector ACK does not match batch");
