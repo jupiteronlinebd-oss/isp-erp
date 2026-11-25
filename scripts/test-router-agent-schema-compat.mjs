@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
@@ -40,7 +41,7 @@ function localModule(name){
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");
 
-function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false } = {}) {
+function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false, recoverCommands = null } = {}) {
   const calls = [], writes = [];
   const identity = {
     collectionRaw, routerId: 27, name: "TEST", isActive: 1, tokenIsActive: 1,
@@ -86,6 +87,9 @@ function environment({ collectionRaw=null, legacy = false, unexpected = false, m
           if (sql.includes("online_since_at=CASE")) {
             if (heartbeatWriteError) throw new Error("D1_ERROR: database is locked");
             if (legacy || missingOnlineSince) throw new Error("D1_ERROR: no such column: online_since_at");
+          }
+          if (recoverCommands && sql.includes("UPDATE mikrotik_agent_commands") && sql.includes("SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL")) {
+            recoverCommands(sql,this.values);
           }
           writes.push(sql);
           return { meta: { changes: 1 } };
@@ -168,4 +172,59 @@ function request(value = token,capability = {}) {
   assert.ok(writes.some(sql=>sql.includes("last_seen_at=datetime('now')")));
   assert.ok(Array.isArray(body.commands));
 }
+
+{
+  // Run the actual poll recovery SQL against isolated SQLite. Emulate the
+  // documented D1 50-byte LIKE/GLOB limit so the former query fails here too.
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE mikrotik_agent_commands (id INTEGER PRIMARY KEY, router_id INTEGER, status TEXT, claimed_at TEXT, completed_at TEXT, last_error TEXT)");
+    const selected = "Selected PPPoE profile is not in the latest profile sync";
+    const missing = "No MikroTik PPPoE profile is mapped to this client";
+    const rows = [
+      [1,27,"failed",selected+": Home"],
+      [2,27,"failed",missing],
+      [3,27,"failed",selected.toUpperCase()],
+      [4,28,"failed",selected],
+      [5,27,"failed","Unrelated router failure"],
+      [6,27,"claimed",selected],
+      [7,27,"pending",missing],
+      [8,27,"failed","Prefix: "+selected],
+      [9,27,"failed",null],
+      [10,27,"failed",selected.slice(0,-1)]
+    ];
+    const insert = db.prepare("INSERT INTO mikrotik_agent_commands VALUES (?,?,?,'claimed','completed',?)");
+    rows.forEach(row => insert.run(...row));
+    const read = () => db.prepare("SELECT id,router_id,status,claimed_at,completed_at,last_error FROM mikrotik_agent_commands ORDER BY id").all();
+    const before = read();
+    let executions = 0;
+    const {env} = environment({recoverCommands(sql,values) {
+      for (const match of sql.matchAll(/\b(?:LIKE|GLOB)\s+'([^']*)'/gi)) {
+        assert.ok(Buffer.byteLength(match[1])<=50,"D1 pattern exceeds 50 bytes");
+      }
+      assert.deepEqual(values,[27],"Recovery remains scoped to the authenticated router");
+      db.prepare(sql).run(...values);
+      executions++;
+    }});
+    assert.equal((await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.0"}),env)).status,200);
+    assert.equal(executions,0,"Unsupported older agents must not recover warning failures");
+    assert.deepEqual(read(),before);
+    const response = await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.21"}),env);
+    assert.equal(response.status,200,"Modern agent polls must not hit the D1 pattern limit");
+    assert.equal((await response.json()).success,true);
+    assert.equal(executions,1);
+    const after=read();
+    for (const row of after) {
+      if ([1,2,3].includes(row.id)) {
+        assert.equal(row.status,"pending");
+        assert.equal(row.claimed_at,null);
+        assert.equal(row.completed_at,null);
+        assert.equal(row.last_error,null);
+      } else {
+        assert.deepEqual(row,before[row.id-1],"Unrelated errors, other routers and non-failed commands stay unchanged");
+      }
+    }
+  } finally { db.close(); }
+}
+console.log("PASS Router Agent D1 pattern limit: current agent poll, exact retry scope, legacy and unrelated commands preserved");
 console.log("PASS Router Agent schema compatibility: missing uptime metadata, legacy, modern, rejected key, unexpected DB errors");

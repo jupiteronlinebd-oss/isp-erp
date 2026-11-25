@@ -291,8 +291,14 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const rm=(id=3,body,token=key)=>oracleRouterMachine(new Request("https://erp.example.net/api/nms/agent-config?collector=oracle-router&router_id="+id,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),env);
  const stage={host:"8.8.8.8",port:2208,transport:"api-ssl",expected_routerboard_serial:"TEST-SERIAL",username:"fixture-router-user",password:"fixture-router-pass",read_only_confirmed:true,source_restriction_confirmed:true};
  assert.equal((await rm()).status,403);
- assert.equal((await ra("oracle_router_stage",{...stage,transport:"api"})).status,400);
- assert.equal((await ra("oracle_router_stage",{...stage,source_restriction_confirmed:false})).status,400);
+ const plainPublic=await ra("oracle_router_stage",{...stage,transport:"api"});
+ assert.equal(plainPublic.status,400);assert.match((await plainPublic.json()).error,/Public IPv4 requires API-SSL/);
+ const unconfirmedPublic=await ra("oracle_router_stage",{...stage,source_restriction_confirmed:false});
+ assert.equal(unconfirmedPublic.status,400);assert.match((await unconfirmedPublic.json()).error,/source-restricted access/);
+ const invalidPort=await ra("oracle_router_stage",{...stage,port:65536});
+ assert.equal(invalidPort.status,400);assert.match((await invalidPort.json()).error,/between 1 and 65535/);
+ const unconfirmedPrivate=await ra("oracle_router_stage",{...stage,host:"10.1.0.2",transport:"api",private_route_confirmed:false});
+ assert.equal(unconfirmedPrivate.status,400);assert.match((await unconfirmedPrivate.json()).error,/protected private route/);
  assert.equal((await ra("oracle_router_stage",stage)).status,200);
  const firstRouter=await (await rm()).json();
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");
