@@ -604,7 +604,12 @@ async function main() {
       page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>{
         if(new URL(route.request().url()).origin===origin)return route.continue();
-        external.push(route.request().url());return route.abort();
+        // Existing ERP typography requests a static Google Fonts stylesheet.
+        // Keep it blocked in the offline fixture, just like every external
+        // request; only this exact stylesheet is an expected attempt.
+        const request=route.request();
+        if(!(request.method()==='GET'&&request.resourceType()==='stylesheet'&&request.url()==='https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap'))external.push(request.url());
+        return route.abort();
       });
       try{
         await page.goto(origin+'/?page=router-settings&theme='+theme);
@@ -648,7 +653,7 @@ async function main() {
         await menu.locator('summary').click();
         await page.screenshot({path:path.join(output,label+'-client-panel.png')});
         assert.deepEqual(errors,[],'Reference UI renders without application errors');
-        assert.deepEqual(external,[],'No external requests in network preview');
+        assert.deepEqual(external,[],'No unexpected external requests in network preview; all external requests remain blocked');
         console.log('PASS '+label);
       }catch(error){
         failures.push(label+': '+error.message+' '+errors.join('; '));
