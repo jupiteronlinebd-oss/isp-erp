@@ -89,7 +89,11 @@ print("PPPoE Agent code guards: hashed separate key, CGNAT identity, mapping, TL
 # Router-registration UI regressions: ensure HTTPS/CGNAT can be added from MikroTik Server.
 server_page = (ROOT / "app" / "routes" / "module-placeholder.tsx").read_text(encoding="utf-8")
 assert '<MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage}' in server_page and 'onRegistrationChanged={reloadRouters}' in server_page
-assert 'Add / Register MikroTik Router (API-SSL)' in server_page
+assert 'Add MikroTik Server' in server_page and 'data-section-key="mikrotik-primary-connection"' in server_page
+assert 'id="nm-direct-router-form"' in server_page
+assert 'value={dialogRouter?"edit-api-ssl":"save-test"}' in server_page
+assert 'onSubmit={dialogRouter?saveMetadata:saveRouter}' in server_page
+assert 'registrationTransport==="api-ssl"&&sslRoute==="direct"' in server_page
 assert 'Add HTTPS / CGNAT Telemetry Router' in panel
 assert 'Add HTTPS Router' in panel
 assert '"/api/network-ingest/routers"' in panel, "Must reuse the existing registration API"

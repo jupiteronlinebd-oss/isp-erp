@@ -6,7 +6,7 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
 type SettingsResult={success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
-export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;name:string;canManage:boolean;onInstall?:()=>void}){
+export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean}){
   const {t}=useUiLanguage();
   const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
@@ -23,7 +23,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;
         let latest=j.modes as Mode[];
         const stale=latest.some(m=>m.enabled && m.mode_key!=="outbound_agent" && (!m.last_checked_at ||
           Date.now()-Date.parse(m.last_checked_at.replace(" ","T")+"Z")>=30000));
-        if(canManage && stale){
+        if(autoProbe && canManage && stale){
           const probe=await fetch(url,{method:"POST",signal:controller.signal,headers:{"Content-Type":"application/json"},
             body:JSON.stringify({op:"test_all",router_id:id})});
           const checked=await probe.json() as SettingsResult;
@@ -36,7 +36,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;
     void refresh();const interval=setInterval(refresh,15000);
     document.addEventListener("visibilitychange",refresh);
     return ()=>{controller.abort();clearInterval(interval);document.removeEventListener("visibilitychange",refresh);};
-  },[id,canManage]);
+  },[id,canManage,autoProbe]);
   const edit=(key:string,fields:Partial<Mode>)=>setDraft(old=>(old??live).map(m=>m.mode_key===key?{...m,...fields}:m));
   async function send(op:"save"|"test_all"){
     setBusy(true);setMessage("");
@@ -49,7 +49,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;
     }catch(e){setMessage(e instanceof Error?e.message:"Request failed");}finally{setBusy(false);}
   }
   const active=live.find(m=>m.is_active_route);
-  return <section data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
+  return <section className="nm-failover-settings" data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
     <h3>{name} · {t("Router connections")}</h3>
     {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+labels[active.mode_key]:t("No confirmed active path")}</strong>}
     {(draft??live).map(m=>{
@@ -57,7 +57,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall}:{id:number;
       const badge=!state.enabled?t("Disabled"):state.health_status==="connected"?"🟢 "+t("Connected"):state.health_status==="stale"?t("Last check expired"):state.health_status==="not_tested"?t("Not tested"):state.health_status==="unreachable"?"⚠️ "+t("Unreachable"):"🔴 "+t("Disconnected");
       return <fieldset data-mode={m.mode_key} key={m.mode_key} disabled={!canManage||busy} style={{display:"grid",gap:6}}>
         <legend>{labels[m.mode_key]}</legend><strong>{badge}</strong>
-        <label><input name={m.mode_key+"-enabled"} type="checkbox" checked={!!m.enabled} onChange={e=>edit(m.mode_key,{enabled:Number(e.target.checked)})}/> {t("Enabled")}</label>
+        <label className="nm-mode-switch"><input name={m.mode_key+"-enabled"} type="checkbox" role="switch" checked={!!m.enabled} onChange={e=>edit(m.mode_key,{enabled:Number(e.target.checked)})}/> {t("Enabled")}</label>
         <label>{t("Priority")} <select name={m.mode_key+"-priority"} value={m.priority} onChange={e=>{
           const n=Number(e.target.value);setDraft((draft??live).map(row=>row===m?{...row,priority:n}:row.priority===n?{...row,priority:m.priority}:row));
         }}>{[1,2,3].map(n=><option key={n}>{n}</option>)}</select></label>

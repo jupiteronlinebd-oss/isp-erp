@@ -282,6 +282,22 @@ async function verifyNetworkInventoryLoaderFailures() {
     branch_id:1,pop_id:10,is_active:1,telemetry_router_id:2,telemetry_online:0};
   routeData.routers=[existingInventory];
   const initialHtml = renderToStaticMarkup(React.createElement(exported.default));
+  const settingsDialog=initialHtml.match(/<dialog[^>]*class="nm-router-dialog"[\s\S]*?<\/dialog>/)?.[0];
+  assert.ok(settingsDialog,'The real settings modal is rendered');
+  assert.ok(settingsDialog.indexOf('Server &amp; Location')<settingsDialog.indexOf('Primary Connection &amp; Protocol'));
+  assert.ok(settingsDialog.indexOf('Primary Connection &amp; Protocol')<settingsDialog.indexOf('Primary &amp; failover connections'));
+  assert.ok(settingsDialog.indexOf('Primary &amp; failover connections')<settingsDialog.indexOf('Auto-discovery &amp; connected devices'));
+  const portInput=settingsDialog.match(/<input\b(?=[^>]*\bname="port")[^>]*>/)?.[0];
+  assert.ok(portInput,'Actual custom port input is rendered');
+  assert.match(portInput,/\btype="number"/);
+  assert.match(portInput,/\bmin="1"/);
+  assert.match(portInput,/\bmax="65535"/);
+  assert.match(portInput,/\bvalue="8729"/);
+  assert.match(settingsDialog,/class="nm-dialog-footer"/);
+  assert.match(settingsDialog,/form="nm-direct-router-form"/);
+  assert.match(settingsDialog,/Generate Router Script/);
+  assert.doesNotMatch(settingsDialog,/OLT detected: [0-9]+|ONU count: [0-9]+/,'No synthetic device counts');
+
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
   assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
   const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';

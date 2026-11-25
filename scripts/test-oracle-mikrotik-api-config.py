@@ -53,8 +53,26 @@ subprocess.run([sys.executable, str(Path(__file__).parent / 'mikrotik/oracle-api
 # Oracle draft is never submitted to the existing direct Test & Save endpoint.
 page = Path("app/routes/module-placeholder.tsx").read_text(encoding="utf-8")
 assert 'data-section-key="mikrotik-registration-transport"' in page
-assert all(x in page for x in ('value:"api",name:"API"', "API-SSL · TLS", "HTTPS Agent · CGNAT"))
-assert 'onSubmit={saveRouter}' in page and '<MikrotikPppoeAgentSetup routers={savedRouters}' in page
+assert all(x in page for x in ('value:"api",name:"RouterOS API"', "RouterOS API-SSL · TLS", "HTTPS Agent · CGNAT"))
+assert 'data-section-key="mikrotik-saved-router-settings"' in page
+assert 'data-section-key="mikrotik-discovery-settings"' in page
+assert 'if(!settingsRouter||!canManage||routerLoadError||pending)return;' in page
+assert 'openSavedSettings("failover")' in page and 'openSavedSettings("collection")' in page
+assert 'setInlineSettings(current=>({...current,[kind]:!current[kind]}))' in page
+assert 'key={"modal-mode-"+settingsRouter.id}' in page and 'autoProbe={false}' in page
+assert 'key={"modal-collection-"+settingsRouter.id}' in page
+assert 'setDialogEditId(router?.id??null)' in page
+assert 'if(router.is_active===1)openRouterSettings(router)' in page
+assert 'value={dialogRouter?"edit-api-ssl":"save-test"}' in page
+assert 'required={!dialogRouter}' in page
+assert 'if(dialogEditId!==null&&selected?.id!==dialogEditId)' in page
+assert 'defaultValue={dialogRouter&&dialogRouter.port>0?dialogRouter.port:8729}' in page
+assert 'setSettingsRouterId(router?String(router.id):"")' in page
+assert 'onSubmit={dialogRouter?saveMetadata:saveRouter}' in page and '<MikrotikPppoeAgentSetup routers={savedRouters}' in page
+assert 'className="nm-dialog-footer"' in page and 'form="nm-direct-router-form"' in page and 'form="nm-oracle-router-form"' in page
+assert 'data-section-key="mikrotik-primary-connection"' in page
+failover = Path("app/components/RouterFailoverSettings.tsx").read_text(encoding="utf-8")
+assert 'if(autoProbe && canManage && stale)' in failover, "Opening modal settings must not automatically probe a router"
 assert 'onSubmit={prepareOracleConfig}' in page and 'enabled:false,mode:"read-only"' in page
 assert 'source_restriction_confirmed:false' in page and 'private_route_confirmed:false' in page
 assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt

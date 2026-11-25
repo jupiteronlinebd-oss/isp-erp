@@ -113,6 +113,10 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const [sslRoute,setSslRoute]=useState<"direct"|"oracle">("direct");
   const [oracleSelected,setOracleSelected]=useState("");
   const [connectionDialogOpen,setConnectionDialogOpen]=useState(false);
+  const [settingsRouterId,setSettingsRouterId]=useState("");
+  const [dialogEditId,setDialogEditId]=useState<number|null>(null);
+  const [dialogRevision,setDialogRevision]=useState(0);
+  const [inlineSettings,setInlineSettings]=useState({failover:false,collection:false});
   const connectionDialog=useRef<HTMLDialogElement>(null);
   const oracleEndpointEdited=useRef(false);
   // Keep the operator-entered custom API port rather than defaulting to 8728/8729 on selection.
@@ -243,6 +247,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       const response=await fetch("/api/mikrotik/routers",{method:"POST",body:new FormData(form),credentials:"same-origin",headers:{Accept:"application/json"}});
       const payload=await response.json().catch(()=>({})) as {success?:boolean;message?:string;error?:string};
       if(!response.ok||!payload.success)throw new Error(payload.error||"Router edit failed.");
+      for(const password of form.querySelectorAll<HTMLInputElement>('input[type="password"]'))password.value="";
       await reloadRouters();setEditRouterId(null);setResult({success:true,message:payload.message||"Router information saved."});
     }catch(error){setResult({error:error instanceof Error?error.message:"Router edit failed."});}
     finally{setPending(false);}
@@ -309,6 +314,15 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const collectionButton=(kind:"inventory"|"telemetry",id:number)=><button type="button" aria-controls="router-collection-panel"
     aria-expanded={collectionTarget?.kind===kind&&collectionTarget.id===id}
     onClick={()=>setCollectionTarget(current=>current?.kind===kind&&current.id===id?null:{kind,id})}>{t("Collection settings")}</button>;
+  const savedSettingsRouters=savedRouters.filter(r=>r.is_active===1);
+  const settingsRouter=savedSettingsRouters.find(r=>String(r.id)===settingsRouterId);
+  const dialogRouter=dialogEditId===null?undefined:savedSettingsRouters.find(r=>r.id===dialogEditId);
+  const dialogRouterMissing=dialogEditId!==null&&!dialogRouter;
+  const openSavedSettings=(kind:"failover"|"collection")=>{
+    if(!settingsRouter||!canManage||routerLoadError||pending)return;
+    setInlineSettings(current=>({...current,[kind]:!current[kind]}));
+    setCollectionTarget(null);setModeSettingsRouter(null);
+  };
   const oracleTransport=registrationTransport==="api"?"api":"api-ssl";
   const oracleEligible=savedRouters.filter(r=>r.is_active===1&&Number.isSafeInteger(r.telemetry_router_id)&&Number(r.telemetry_router_id)>0);
   const chooseOracleRouter=(id:string)=>{
@@ -321,6 +335,10 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   };
   const openRouterConnection=(router?:RouterRow)=>{
     if(!canManage||routerLoadError||pending)return;
+    setDialogEditId(router?.id??null);setDialogRevision(n=>n+1);
+    setInlineSettings({failover:false,collection:false});setEditRouterId(null);
+    setCollectionTarget(null);setModeSettingsRouter(null);
+    setSettingsRouterId(router?String(router.id):"");
     if(router){
       chooseOracleRouter(String(router.id));
       setRegistrationTransport(router.api_ssl_configured===0||router.port<=0?"api":"api-ssl");
@@ -330,6 +348,13 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     }
     setConnectionDialogOpen(true);
   };
+  const openRouterSettings=(router:RouterRow)=>{
+    if(!canManage||routerLoadError||pending||router.is_active!==1)return;
+    openRouterConnection(router);
+    const hasEndpoint=router.api_ssl_configured!==0&&router.port>0&&!router.host.toLowerCase().endsWith(".invalid");
+    setRegistrationTransport(hasEndpoint?"api-ssl":"https-agent");setSslRoute("direct");
+    setInlineSettings({failover:true,collection:true});
+  };
   const prepareOracleConfig=async(event:React.FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
     if(!canManage||routerLoadError||routerAccessDenied||registrationTransport==="https-agent"||
@@ -337,6 +362,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     const element=event.currentTarget,form=new FormData(element);
     const action=(event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")||"legacy";
     const selected=oracleEligible.find(r=>r.id===Number(form.get("router_id")));
+    if(dialogEditId!==null&&selected?.id!==dialogEditId){setResult({error:"Select the same saved router."});return;}
     if(!selected?.telemetry_router_id){setResult({error:"Select an existing active linked router."});return;}
     const host=String(form.get("host")||"").trim(),port=Number(form.get("port"));
     const serial=String(form.get("serial")||"").trim(),iface=String(form.get("interface")||"").trim();
@@ -412,39 +438,47 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       </div>
       {canManage&&!routerLoadError&&<dialog className="nm-router-dialog" ref={connectionDialog} aria-labelledby="mikrotik-connection-dialog-title" data-section-key="mikrotik-connection-dialog" onCancel={event=>{event.preventDefault();if(!pending)setConnectionDialogOpen(false);}} onClose={()=>{if(!connectionDialog.current?.open)setConnectionDialogOpen(false);}} >
       <header className="nm-dialog-header">
-        <h2 id="mikrotik-connection-dialog-title">{t(oracleSelected?"Router connection settings":"Add MikroTik Server")}</h2>
+        <h2 id="mikrotik-connection-dialog-title">{t(dialogEditId!==null?"Router connection settings":"Add MikroTik Server")}</h2>
         <button className="nm-dialog-x" type="button" aria-label={t("Close")} disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>×</button>
       </header><div className="nm-dialog-body">
-      <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-registration-transport"><legend>{t("Connection & Protocol")}</legend><div className="nm-router-fields">
+      {dialogRouterMissing&&<p role="alert">{t("The selected router is no longer available. Close and refresh the router list.")}</p>}
+      {dialogRouter&&<form key={"metadata-"+dialogRouter.id+":"+dialogRevision} onSubmit={saveMetadata} className="nm-router-form">
+        <input type="hidden" name="op" value="edit-metadata"/><input type="hidden" name="id" value={dialogRouter.id}/>
+        <fieldset className="nm-router-fieldset nm-router-identity"><legend>{t("Server & Location")}</legend>
+          <div className="nm-router-fields">
+            <label style={label}>{t("Server name")}<input style={input} name="name" defaultValue={dialogRouter.name} maxLength={80} required/></label>
+            <label style={label}>{t("Branch / POP")}<input style={input} readOnly value={[dialogRouter.branch_name,dialogRouter.pop_name].filter(Boolean).join(" / ")||t("Main / Unassigned")}/></label>
+            <label style={label}>{t("Timeout (seconds)")}<input style={input} name="timeoutSeconds" type="number" defaultValue={dialogRouter.timeout_seconds} min={5} max={30} required/></label>
+          </div>
+          <button type="submit" className="nm-dialog-close" disabled={pending}>{t("Save router details")}</button>
+        </fieldset>
+      </form>}
+      {!(registrationTransport==="api-ssl"&&sslRoute==="direct")&&<fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-registration-transport"><legend>{t("Connection & Protocol")}</legend><div className="nm-router-fields">
         <label style={label}>{t("Connection Mode")}<select style={input} value={registrationTransport} disabled={pending} onChange={e=>{const mode=e.target.value;if(mode==="api"||mode==="api-ssl"||mode==="https-agent"){setRegistrationTransport(mode);setResult(undefined);}}}>
-          {([{value:"api",name:"API"},{value:"api-ssl",name:"API-SSL · TLS"},{value:"https-agent",name:"HTTPS Agent · CGNAT"}] as const).map(mode=><option key={mode.value} value={mode.value}>{t(mode.name)}{mode.value==="api"?" (8728)":mode.value==="api-ssl"?" (8729)":""}</option>)}
+          {([{value:"api",name:"RouterOS API"},{value:"api-ssl",name:"RouterOS API-SSL · TLS"},{value:"https-agent",name:"HTTPS Agent · CGNAT"}] as const).map(mode=><option key={mode.value} value={mode.value}>{t(mode.name)}{mode.value==="api"?" (8728)":mode.value==="api-ssl"?" (8729)":""}</option>)}
         </select></label>
         {registrationTransport==="api-ssl"&&<label style={label}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
         <small className="nm-router-help">{t("Choose a supported registration mode. REST and failover priorities are configured per saved router using its connection settings.")}</small>
-      </div></fieldset>
+      </div></fieldset>}
       {registrationTransport==="api-ssl"&&sslRoute==="direct"&&<>
-      <p style={{fontSize:13,color:"#64748b",margin:"0 0 10px"}}>{t("Direct ERP → RouterOS API over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save. If only Oracle has access to the forwarded port, select Oracle instead.")}</p>
-      <h2 style={{fontSize:17,margin:"0 0 9px",color:"#18364d"}}>{t("Add / Register MikroTik Router (API-SSL)")}</h2>
-      <div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:"10px 12px",marginBottom:14,fontSize:13,color:"#164e63"}}>
-        <strong>{t("Private IP / CGNAT MikroTik?")}</strong> {t("This API-SSL registration requires a public endpoint. For a private router, use")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)} style={{color:"#0369a1",fontWeight:700}}>{t("MikroTik Server → HTTPS / CGNAT Router Setup")}</a>. {t(". Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.")}
-      </div>
-      {canManage&&<form className="nm-router-form" method="post" action="/api/mikrotik/routers" onSubmit={saveRouter} style={{display:"grid",gap:10,alignItems:"end"}}>
-        <input type="hidden" name="op" value="save-test"/>
-        <fieldset className="nm-router-fieldset"><legend>{t("Server & Location")}</legend><div className="nm-router-fields">
+      {canManage&&!dialogRouterMissing&&<form key={"direct-"+dialogRevision} id="nm-direct-router-form" className="nm-router-form" method="post" action="/api/mikrotik/routers" onSubmit={dialogRouter?saveMetadata:saveRouter} style={{display:"grid",gap:10,alignItems:"end"}}>
+        <input type="hidden" name="op" value={dialogRouter?"edit-api-ssl":"save-test"}/>{dialogRouter&&<input type="hidden" name="id" value={dialogRouter.id}/>}
+        {!dialogRouter&&<fieldset className="nm-router-fieldset nm-router-identity"><legend>{t("Server & Location")}</legend><div className="nm-router-fields">
         <label style={label}>{t("Server name")}<input style={input} name="name" placeholder={t("e.g. Main POP")} required maxLength={80}/></label>
         <NetworkLocationFields branches={branches} pops={pops} allowUnassigned={branches.length===0||branches.some(b=>b.can_unassign===1)}/>
-        </div></fieldset><fieldset className="nm-router-fieldset nm-router-protocol"><legend>{t("Primary Connection & Protocol")}</legend><div className="nm-router-fields">
-        <label style={label}>{t("Public IP / DNS")}<input style={input} name="host" placeholder="router.example.com" required maxLength={253}/></label>
-        <label style={label}>{t("API-SSL port")}<input style={input} name="port" type="number" defaultValue={8729} min={1} max={65535} required/></label>
+        </div></fieldset>}<fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-primary-connection"><legend>{t("Primary Connection & Protocol")}</legend><div className="nm-router-fields nm-router-primary-fields">
+        <label style={label}>{t("Connection Mode")}<select style={input} value={registrationTransport} disabled={pending} onChange={e=>{const mode=e.target.value;if(mode==="api"||mode==="api-ssl"||mode==="https-agent"){setRegistrationTransport(mode);setResult(undefined);}}}>
+          {([{value:"api",name:"RouterOS API"},{value:"api-ssl",name:"RouterOS API-SSL · TLS"},{value:"https-agent",name:"HTTPS Agent · CGNAT"}] as const).map(mode=><option key={mode.value} value={mode.value}>{t(mode.name)}{mode.value==="api"?" (8728)":mode.value==="api-ssl"?" (8729)":""}</option>)}
+        </select></label>
+        {registrationTransport==="api-ssl"&&<label style={label}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
+        <label style={label}>{t("Public IP / DNS")}<input style={input} name="host" defaultValue={dialogRouter&&!dialogRouter.host.endsWith(".invalid")?dialogRouter.host:""} placeholder="router.example.com" required maxLength={253}/></label>
+        <label style={label}>{t("API-SSL port")}<input style={input} name="port" type="number" defaultValue={dialogRouter&&dialogRouter.port>0?dialogRouter.port:8729} min={1} max={65535} required/></label>
         </div></fieldset><fieldset className="nm-router-fieldset"><legend>{t("Authentication & Timeout")}</legend><div className="nm-router-fields">
-        <label style={label}>{t("API username")}<input style={input} name="username" autoComplete="username" required maxLength={128}/></label>
-        <label style={label}>{t("API password")}<input style={input} name="password" type="password" autoComplete="new-password" required maxLength={256}/></label>
-        <label style={label}>{t("Timeout (seconds)")}<input style={input} name="timeoutSeconds" type="number" defaultValue={10} min={5} max={30} required/></label>
-        </div></fieldset><fieldset className="nm-router-fieldset"><legend>{t("Automation & Monitoring")}</legend><div className="nm-router-fields"><CollectionPresetField/><small className="nm-router-help">{t("Configure individual collection features and failover for a saved router below.")}</small></div></fieldset>
-        <div className="nm-router-actions" style={{gridColumn:"1/-1",display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-          <button type="button" className="nm-dialog-close" disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>{t("Close")}</button><button style={button} type="submit" disabled={pending}>{pending?t("Testing…"):t("Test & Save Server")}</button>
-          <span style={{fontSize:13,color:result?.success?"#087443":result?.error?"#a33b35":"#68778a"}}>{result?.success?result.message:result?.error||"Saving runs a read-only /system/resource/print check first."}</span>
-        </div>
+        <label style={label}>{t("API username")}<input style={input} name="username" defaultValue={dialogRouter?.username||""} autoComplete="username" required maxLength={128}/></label>
+        <label style={label}>{t("API password")}<input style={input} name="password" type="password" autoComplete="new-password" required={!dialogRouter} placeholder={dialogRouter?t("Leave blank to keep existing password at same endpoint"):undefined} maxLength={256}/></label>
+        {!dialogRouter&&<label style={label}>{t("Timeout (seconds)")}<input style={input} name="timeoutSeconds" type="number" defaultValue={10} min={5} max={30} required/></label>}
+        </div></fieldset>{!dialogRouter&&<fieldset className="nm-router-fieldset"><legend>{t("Automation & Monitoring")}</legend><div className="nm-router-fields"><CollectionPresetField/><small className="nm-router-help">{t("Configure individual collection features and failover for a saved router below.")}</small></div></fieldset>}
+        <details className="nm-router-help"><summary>{t("Connection requirements")}</summary><p>{t("Direct ERP → RouterOS API over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save. If only Oracle has access to the forwarded port, select Oracle instead.")}</p><p>{t("Private IP / CGNAT MikroTik?")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open HTTPS / CGNAT Router Setup")}</a>. {t(". Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.")}</p></details>
       </form>}
       </>}
       {registrationTransport==="https-agent"&&<div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:12,fontSize:13}}>{t("Use the existing outbound HTTPS registration for private / CGNAT routers. Reuse a saved router and its existing token.")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open HTTPS / CGNAT Router Setup")}</a></div>}
@@ -454,8 +488,8 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         <p style={{fontSize:13,margin:0,color:"#475569"}}>{t(oracleTransport==="api"?"Plain API does not require a certificate, but sends credentials without encryption. Use only an independently verified protected private route. Never expose plain API publicly.":"Use the external TCP port, trusted TLS certificate and source-restricted DST-NAT. Oracle verifies the certificate and checks the RouterBOARD serial when provided.")}</p>
         <p role="status" style={{fontSize:13,margin:0,color:"#9a6700"}}>{t("Save the router connection here. Oracle receives it automatically after the one-time ERP setup; no router-by-router Oracle installation is needed.")}</p>
         <p style={{fontSize:12,margin:0,color:"#475569"}}>{t("Custom port examples: 2207, 4010, 4011. The port is not forced to 8728 or 8729. Plain API authentication requires a verified protected private route; public IP authentication requires TLS. Connection tests do not enable collection.")}</p>
-        {canManage&&canEditTelemetry&&!routerLoadError&&!routerAccessDenied&&oracleEligible.length>0?<form className="nm-router-oracle-form" key={oracleTransport+":"+oracleSelected} onSubmit={prepareOracleConfig} data-section-key="mikrotik-oracle-probe-draft" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
-          <label style={label}>{t("Existing linked router")}<select name="router_id" style={input} required disabled={pending} value={oracleSelected} onChange={e=>chooseOracleRouter(e.target.value)}><option value="" disabled>{t("Select router")}</option>{oracleEligible.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select></label>
+        {canManage&&canEditTelemetry&&!routerLoadError&&!routerAccessDenied&&oracleEligible.length>0&&(!dialogEditId||oracleEligible.some(r=>r.id===dialogEditId))?<form id="nm-oracle-router-form" className="nm-router-oracle-form" key={oracleTransport+":"+oracleSelected} onSubmit={prepareOracleConfig} data-section-key="mikrotik-oracle-probe-draft" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,alignItems:"end"}}>
+          <label style={label}>{t("Existing linked router")}<select name="router_id" style={input} required disabled={pending||dialogEditId!==null} value={oracleSelected} onChange={e=>chooseOracleRouter(e.target.value)}><option value="" disabled>{t("Select router")}</option>{oracleEligible.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select>{dialogEditId!==null&&<input type="hidden" name="router_id" value={dialogEditId}/>}</label>
           <label style={label}>{t(oracleTransport==="api"?"Protected private IPv4":"Public DST-NAT / protected private IPv4")}<input name="host" style={input} value={oracleHostDraft} onChange={e=>{oracleEndpointEdited.current=true;setOracleHostDraft(e.target.value);}} required maxLength={15} placeholder={oracleTransport==="api"?"10.0.0.1":"203.0.113.10"}/></label>
           <label style={label}>{t("Custom API port (1–65535)")}<input name="port" style={input} type="number" min={1} max={65535} value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}} placeholder={oracleTransport==="api"?"8728":"8729"} required/></label>
 
@@ -464,10 +498,8 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="read_only_confirmed" required/> {t("Dedicated read-only API credentials independently verified")}</label>
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="private_route_confirmed"/> {t("Protected private route verified (private addresses only)")}</label>
           {oracleTransport==="api-ssl"&&<label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="source_restriction_confirmed"/> {t("Public forwarded endpoint source restriction independently verified")}</label>}
-          <div style={{gridColumn:"1/-1",display:"flex",gap:12,flexWrap:"wrap",alignItems:"center"}}>
-            <button type="button" className="nm-dialog-close" disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>{t("Close")}</button><button type="submit" value="queue" style={button} disabled={pending}>{t("Test & Save via Oracle")}</button>
-            <span role="status" style={{fontSize:13,color:result?.error?"#b42318":"#475569"}}>{result?.error||result?.message||""}</span>
-          </div>
+
+          <button type="submit" value="queue" hidden tabIndex={-1} aria-hidden="true" disabled={pending}>{t("Test & Save via Oracle")}</button>
           <details style={{gridColumn:"1/-1",fontSize:13}}><summary style={{cursor:"pointer"}}>{t("Advanced setup")}</summary><div style={{display:"grid",gap:8,paddingTop:10}}>
             <label style={label}>{t("RouterBOARD serial (optional)")}<input name="serial" style={input} maxLength={64}/></label>
             <label style={label}>{t("Bandwidth interface name")}<input name="interface" style={input} maxLength={128}/></label>
@@ -482,11 +514,38 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           </div>}
         </form>:<p style={{fontSize:13}}>{t("Select or link an existing router in HTTPS setup before preparing Oracle configuration.")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing setup")}</a></p>}
       </div>}
-      <div className="nm-dialog-note"><strong>{t("Auto-discovery & connected devices")}</strong><p>{t("After registration, open Collection settings for this router to enable discovery, ping, traffic and monitoring. Use 3 Modes for REST and agent failover. Live OLT, switch and ONU results appear only after verified collection; no sample counts are used.")}</p><a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing router script setup")} ↗</a></div>
-      </div></dialog>}
+      <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-saved-router-settings">
+        <legend>{t("Primary & failover connections")}</legend>
+        <div className="nm-router-fields">
+          <label style={label}>{t("Existing router for settings")}<select style={input} value={settingsRouterId} onChange={e=>{setSettingsRouterId(e.target.value);setInlineSettings({failover:false,collection:false});}} disabled={pending||dialogEditId!==null||!savedSettingsRouters.length}><option value="">{t("Select router")}</option>{savedSettingsRouters.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select></label>
+          <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} onClick={()=>openSavedSettings("failover")}>{t("HTTPS REST / Tunnel / Agent failover")} {inlineSettings.failover?"▴":"▾"}</button>
+          <small className="nm-router-help">{t("Register a new router first, or choose an existing active router. Open its saved connection priorities without changing credentials or collection.")}</small>
+        </div>
+        {connectionDialogOpen&&settingsRouter&&inlineSettings.failover&&<RouterFailoverSettings key={"modal-mode-"+settingsRouter.id} id={settingsRouter.id} name={settingsRouter.name} canManage={canManage} autoProbe={false}/>}
+      </fieldset>
+      <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-discovery-settings">
+        <legend>{t("Auto-discovery & connected devices")}</legend>
+        <div className="nm-router-fields">
+          <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} onClick={()=>openSavedSettings("collection")}>{t("Discovery / monitoring settings")} {inlineSettings.collection?"▴":"▾"}</button>
+          <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing router script setup")} ↗</a>
+          <small className="nm-router-help">{t("Enable discovery, ping, traffic and monitoring in the existing collection panel. Live OLT, switch and ONU results require verified reports.")}</small>
+        </div>
+        {connectionDialogOpen&&settingsRouter&&inlineSettings.collection&&<RouterCollectionSettings key={"modal-collection-"+settingsRouter.id} kind="inventory" id={settingsRouter.id} name={settingsRouter.name} canManage={canManage}/>}
+      </fieldset>
+      </div>
+      <footer className="nm-dialog-footer">
+        <a className="nm-dialog-close nm-script-link" href="#https-router-setup" aria-disabled={pending} onClick={event=>{if(pending)event.preventDefault();else setConnectionDialogOpen(false);}}>{t("Generate Router Script")}</a>
+        <span role="status" className="nm-dialog-result" style={{color:result?.error?"#b42318":result?.success?"#087443":"var(--nm-form-muted)"}}>{result?.error||result?.message||(registrationTransport==="api-ssl"&&sslRoute==="direct"?t("Saving runs a read-only /system/resource/print check first."):"")}</span>
+        <div className="nm-dialog-footer-actions">
+          <button type="button" className="nm-dialog-close" disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>{t("Close")}</button>
+          {registrationTransport==="api-ssl"&&sslRoute==="direct"&&<button style={button} className="nm-dialog-save" type="submit" form="nm-direct-router-form" disabled={pending||dialogRouterMissing}>{pending?t("Testing…"):t(dialogRouter?"Test & Save Connection":"Test & Save Server")}</button>}
+          {oracleView&&canEditTelemetry&&!routerAccessDenied&&oracleEligible.length>0&&(!dialogEditId||oracleEligible.some(r=>r.id===dialogEditId))&&<button type="submit" className="nm-dialog-save" form="nm-oracle-router-form" value="queue" style={button} disabled={pending}>{pending?t("Testing…"):t("Test & Save via Oracle")}</button>}
+          {registrationTransport==="https-agent"&&<a className="nm-dialog-save nm-dialog-close" href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open HTTPS / CGNAT Router Setup")}</a>}
+        </div>
+      </footer></dialog>}
       {!canManage&&<p style={{fontSize:13,color:"#64748b"}}>{t("You have read-only access to MikroTik routers in your assigned Branch/POP scope.")}</p>}
     </section>
-    <section className="nm-router-inventory" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:9,padding:16}}>
+    <section id="mikrotik-saved-routers" className="nm-router-inventory" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:9,padding:16}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>{t("Saved Routers")}</h2>
       <div role="group" aria-label={t("Router registration status")} style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
         <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>{t("Active Routers (")}{(routerLoadError||routerAccessDenied||standalone===null)?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length+unlinked.filter(r=>r.is_active===1).length})</button>
@@ -507,7 +566,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           {router.is_active===1&&canEditTelemetry&&oracleEligible.some(r=>r.id===router.id)&&<button type="button" name="mikrotik-row-oracle-connection" disabled={pending} onClick={()=>openRouterConnection(router)} style={{...button,padding:"7px 10px"}}>{t("Test / Edit Connection")}</button>}
           {router.is_active===1&&collectionButton("inventory",router.id)}
           <button type="button" disabled={pending} onClick={()=>setModeSettingsRouter(modeSettingsRouter?.id===router.id?null:router)} style={{...button,padding:"7px 10px",background:"#0f766e"}}>3 Modes</button>
-          <button type="button" disabled={pending} onClick={()=>{setEditRouterId(router.id);setEditName(router.name);setEditTimeout(String(router.timeout_seconds));}} style={{...button,padding:"7px 10px",background:"#226a97"}}>{t("Edit")}</button>
+          <button type="button" disabled={pending} onClick={()=>{if(router.is_active===1)openRouterSettings(router);else{setEditRouterId(router.id);setEditName(router.name);setEditTimeout(String(router.timeout_seconds));}}} style={{...button,padding:"7px 10px",background:"#226a97"}}>{t("Edit")}</button>
           {router.is_active===1&&router.connection_mode==="router_agent"?<button type="button" disabled={pending||agentTokenBusy!==null} onClick={()=>void rotateRouterAgentToken(router)} title={t("Stage a key and prepare the combined Router Agent 1.22 and read-only telemetry installer. Nothing changes on RouterOS until you paste it into its terminal.")} style={{...button,padding:"7px 10px",background:"#7c3aed"}}>{agentTokenBusy===router.id?"Preparing…":"Install 2 Scripts / Stage Key"}</button>:null}
           <form method="post" action="/api/mikrotik/routers" onSubmit={changeRouterArchive}><input type="hidden" name="op" value={router.is_active?"archive":"restore"}/><input type="hidden" name="id" value={router.id}/><button title={t(router.is_active?"Reversible archive only; active linked routers are protected":"Restore the archived router")} type="submit" style={{...button,background:router.is_active?"#b42318":"#087443",padding:"7px 10px"}} disabled={pending}>{router.is_active?"Remove (Archive)":"Restore"}</button></form>{router.is_active===1?<form onSubmit={changeRouterVisibility}><input type="hidden" name="op" value={router.ui_hidden===1?"show-list":"hide-list"}/><input type="hidden" name="id" value={router.id}/><button type="submit" title={t("UI-only visibility: keeps router active for HTTPS Telemetry, PPPoE and customers")} disabled={pending} style={{...button,padding:"7px 10px",background:router.ui_hidden===1?"#087443":"#475569"}}>{router.ui_hidden===1?"Show Again":"Hide from API-SSL List"}</button></form>:null}</div>:<span style={{color:"#64748b"}}>{t("View only")}</span>}</td>
       </tr>)}{visibleTelemetry.map(router=><tr key={"https-"+router.id} data-registration-type="standalone-https">

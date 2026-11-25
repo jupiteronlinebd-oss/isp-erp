@@ -25,6 +25,7 @@ const destinations: Section[] = [
   ]},
   { id:"clients",label:"Clients & ONU",bn:"ক্লায়েন্ট ও ONU",icon:"users",links:[
     {to:"/network/online-clients",label:"Online Clients Monitoring",permissions:["customers.view","customers.list"]},
+    {to:"/network/online-clients?view=network",label:"Client, Port & ONU Control Panel",permissions:["customers.view","customers.list"]},
     {to:"/network#olt-topology-details",label:"PON / Splitter / ONU Topology",permissions:["network.olt.view"]}
   ]},
   { id:"traffic",label:"Traffic & Ping",bn:"ট্রাফিক ও পিং",icon:"chart",links:[
@@ -44,21 +45,27 @@ export function visibleNetworkSections(role: string | null | undefined, permissi
   return destinations.map(section=>({...section,links:section.links.filter(link=>admin||!link.permissions||link.permissions.some(permission=>permissions.includes(permission)))})).filter(section=>section.links.length);
 }
 
-function matches(to: string, pathname: string, hash: string) {
-  const [path,anchor]=to.split("#");
-  return path===pathname && (!anchor || hash==="#"+anchor);
+function matches(to: string, pathname: string, hash: string, search="") {
+  const [destination,anchor]=to.split("#");
+  const [path,query]=destination.split("?");
+  if(path!==pathname||(anchor&&hash!=="#"+anchor))return false;
+  if(path==="/network/online-clients"){
+    const compact=new URLSearchParams(search).get("view")==="network";
+    return Boolean(query)===compact;
+  }
+  return true;
 }
-function currentSection(sections: Section[], pathname: string, hash: string) {
+function currentSection(sections: Section[], pathname: string, hash: string, search: string) {
   // Prefer a specific anchor over the general diagram destination.
   if(hash) {
-    const anchored=sections.find(section=>section.links.some(link=>link.to.includes("#")&&matches(link.to,pathname,hash)));
+    const anchored=sections.find(section=>section.links.some(link=>link.to.includes("#")&&matches(link.to,pathname,hash,search)));
     if(anchored)return anchored;
   }
   if(pathname.startsWith("/network/switch/"))return sections.find(section=>section.id==="devices");
-  return sections.find(section=>section.links.some(link=>matches(link.to,pathname,hash)));
+  return sections.find(section=>section.links.some(link=>matches(link.to,pathname,hash,search)));
 }
 export function isNetworkManagementPath(pathname: string) {
-  return pathname.startsWith("/network/switch/")||destinations.some(section=>section.links.some(link=>link.to.split("#")[0]===pathname));
+  return pathname.startsWith("/network/switch/")||destinations.some(section=>section.links.some(link=>link.to.split(/[?#]/)[0]===pathname));
 }
 const glyphs: Record<string,ReactNode> = {
   dashboard:<><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
@@ -68,10 +75,10 @@ const glyphs: Record<string,ReactNode> = {
   chart:<><path d="M3 3v18h18M6 15l4-5 4 3 6-8"/></>,
   settings:<><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a17 17 0 0 1 0 16M12 4a17 17 0 0 0 0 16"/></>,
 };
-export function NetworkManagementNav({role,permissions,pathname,hash,lang,t}:{role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;lang:string;t:(value:string)=>string}){
+export function NetworkManagementNav({role,permissions,pathname,hash,search="",lang,t}:{role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;search?:string;lang:string;t:(value:string)=>string}){
   if(!isNetworkManagementPath(pathname))return null;
   const sections=visibleNetworkSections(role,permissions);
-  const active=currentSection(sections,pathname,hash);
+  const active=currentSection(sections,pathname,hash,search);
   if(!active||!sections.length)return null;
   return <section className="nm-workspace" aria-label={lang==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"} data-section-key="network-management-workspace">
     <header className="nm-workspace-header">
@@ -80,6 +87,6 @@ export function NetworkManagementNav({role,permissions,pathname,hash,lang,t}:{ro
       <span className="nm-workspace-section">{lang==="bn"?active.bn:active.label}</span>
     </header>
     <nav className="nm-primary" aria-label={lang==="bn"?"নেটওয়ার্ক বিভাগ":"Network sections"}>{sections.map(section=><Link key={section.id} to={section.links[0].to} className={section.id===active.id?"nm-primary-active":undefined} aria-current={section.id===active.id?"location":undefined}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{glyphs[section.icon]}</svg><span>{lang==="bn"?section.bn:section.label}</span></Link>)}</nav>
-    {active.links.length>1&&<nav className="nm-secondary" aria-label={lang==="bn"?"বিভাগের টুলস":"Section tools"}>{active.links.map(link=><Link key={link.to} to={link.to} aria-current={matches(link.to,pathname,hash)?"page":undefined}>{t(link.label)}</Link>)}</nav>}
+    {active.links.length>1&&<nav className="nm-secondary" aria-label={lang==="bn"?"বিভাগের টুলস":"Section tools"}>{active.links.map(link=><Link key={link.to} to={link.to} aria-current={matches(link.to,pathname,hash,search)?"page":undefined}>{t(link.label)}</Link>)}</nav>}
   </section>;
 }
