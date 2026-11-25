@@ -506,6 +506,7 @@ async function verifyClientFormParity(browser) {
     useLoaderData:()=>loaderData,useActionData:()=>undefined,
     useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
     useRevalidator:()=>({state:'idle',revalidate(){throw Error('Unexpected revalidation');}}),
+    useNavigate:()=>()=>{throw Error('Unexpected navigation in read-only client form fixture');},
     Link:({to,children,...props})=>React.createElement('a',{href:to,...props},children),
     Form:({children,...props})=>React.createElement('form',props,children),
   };

@@ -348,6 +348,9 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.equal(display('oracle_sync_status'),'oracle_sync_status','Internal operation identity is preserved');
   assert.ok(linkedRow.includes('192.0.2.17:2207'),'Configured bridge endpoint shown instead of placeholder');
   assert.doesNotMatch(linkedRow,/HTTPS-only inventory record|User: router-agent|Test \/ Edit Connection/);
+  assert.match(linkedRow,/Direct API-SSL not configured/);
+  assert.match(linkedRow,/Previous test metadata is not evidence of API-SSL connectivity/);
+  assert.match(linkedRow,/Heartbeat-based/);
   assert.match(linkedRow,/role="switch" aria-checked="true"[^>]*disabled=""/,'Linked server remains protected from archive');
   const originalRows=routeData.routers;
   routeData={...routeData,routers:[{...existingInventory,name:'Pending router 12345678-1234-4234-8234-123456789012',reported_metadata:{identity:'Fixture auto identity',board_name:'CCR',routeros_version:'7.24',uptime:'1d',cpu_load:10,total_memory:1048576,received_at:'2026-11-26T00:00:00Z'}}]};

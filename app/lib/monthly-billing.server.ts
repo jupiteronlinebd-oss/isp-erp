@@ -1,3 +1,6 @@
+import { activationInvoiceSchemaReady, runTrackedMonthlyBilling } from "./activation-invoice-writer.server";
+import { RECURRING_MONTHLY_CHARGE_SQL } from "./billing-status";
+
 type MonthlyBillingInput = {
   period: string;
   dueDate: string;
@@ -30,6 +33,9 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
   const clientDueFilter = input.generationMode === "client_billing_date"
     ? `AND (c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period) AND ${clientIssueDate} <= ?`
     : "";
+  const trackedFilter = await activationInvoiceSchemaReady(db)
+    ? "AND NOT EXISTS (SELECT 1 FROM activation_invoice_coverage tracked WHERE tracked.customer_id=c.id)"
+    : "";
   const statements = [
     db.prepare(`
       INSERT OR IGNORE INTO invoices
@@ -41,9 +47,10 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
       FROM customers c
       CROSS JOIN (SELECT ? AS period, ? AS issue_date, ? AS due_date, ? AS run_id, ? AS due_day, ? AS fixed_billing_day) cycle
       WHERE c.archived_at IS NULL
-        AND lower(c.status) = 'active'
-        AND round(coalesce(c.monthly_bill, 0), 2) > 0
+        AND lower(trim(c.status)) = 'active'
+        AND ${RECURRING_MONTHLY_CHARGE_SQL}
         ${clientDueFilter}
+        ${trackedFilter}
         AND NOT EXISTS (
           SELECT 1 FROM invoices existing
           WHERE existing.customer_id = c.id
@@ -88,7 +95,10 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
   };
 }
 
-export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
+export async function runScheduledMonthlyBilling(db: D1Database, now: Date, rollout?: {
+  readonly ACTIVATION_BILLING_REVIEW?: string;
+  readonly AUTOMATIC_BILLING_LEGACY_START_PERIOD?: string;
+}) {
   const settings = await db.prepare(`
     SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,
       generation_mode,fixed_billing_day,invoice_due_day
@@ -102,9 +112,18 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
   const mode = settings.generation_mode === "client_billing_date" ? "client_billing_date" : "monthly_fixed_date";
   const fixedDay = Number(settings.fixed_billing_day || settings.billing_day || 1);
   if (Number(parts.hour) !== Number(settings.billing_hour) || Number(parts.minute) !== Number(settings.billing_minute)) return null;
-  if (mode === "monthly_fixed_date" && Number(parts.day) !== Math.min(fixedDay, new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate())) return null;
   const period = `${parts.year}-${parts.month}`;
   const dueDay = Number(settings.invoice_due_day || settings.due_day || 10);
+  const asOfDate = `${period}-${parts.day}`;
+  const tracked = await runTrackedMonthlyBilling(db,asOfDate,dueDay,{sms:Boolean(settings.notify_sms),email:Boolean(settings.notify_email)});
+  // The existing monthly cohort must not automatically backfill past months
+  // at cutover. A separately reviewed issuance, if any, is not part of cron.
+  if (rollout?.ACTIVATION_BILLING_REVIEW === "1") {
+    const earliest = rollout.AUTOMATIC_BILLING_LEGACY_START_PERIOD ?? "";
+    if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(earliest) || period < earliest)
+      return tracked.created || tracked.skipped ? tracked : null;
+  }
+  if (mode === "monthly_fixed_date" && Number(parts.day) !== Math.min(fixedDay, new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate())) return tracked.created || tracked.skipped ? tracked : null;
   const lastDay = new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate();
   const effectiveFixedDay = Math.min(fixedDay,lastDay);
   const invoiceDuePeriod = dueDay < effectiveFixedDay
