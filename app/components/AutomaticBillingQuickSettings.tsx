@@ -3,7 +3,7 @@ import { Link, useFetcher } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 type Mode="start_of_month"|"date_to_date";
-type Snapshot={generation_mode:"monthly_fixed_date"|"client_billing_date";fixed_billing_day:number;updated_at:string};
+type Snapshot={generation_mode:"monthly_fixed_date"|"client_billing_date";fixed_billing_day:number;updated_at:string;revision:string};
 type Result={success:boolean;settings?:Snapshot;error?:string;saved?:true};
 const endpoint="/api/monthly-billing-settings";
 export default function AutomaticBillingQuickSettings(){
