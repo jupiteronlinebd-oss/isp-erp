@@ -113,6 +113,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const [sslRoute,setSslRoute]=useState<"direct"|"oracle">("direct");
   const [oracleSelected,setOracleSelected]=useState("");
   const [connectionDialogOpen,setConnectionDialogOpen]=useState(false);
+  const [settingsRouterId,setSettingsRouterId]=useState("");
   const connectionDialog=useRef<HTMLDialogElement>(null);
   const oracleEndpointEdited=useRef(false);
   // Keep the operator-entered custom API port rather than defaulting to 8728/8729 on selection.
@@ -309,6 +310,16 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const collectionButton=(kind:"inventory"|"telemetry",id:number)=><button type="button" aria-controls="router-collection-panel"
     aria-expanded={collectionTarget?.kind===kind&&collectionTarget.id===id}
     onClick={()=>setCollectionTarget(current=>current?.kind===kind&&current.id===id?null:{kind,id})}>{t("Collection settings")}</button>;
+  const savedSettingsRouters=savedRouters.filter(r=>r.is_active===1);
+  const settingsRouter=savedSettingsRouters.find(r=>String(r.id)===settingsRouterId);
+  const openSavedSettings=(kind:"failover"|"collection")=>{
+    if(!settingsRouter||!canManage||routerLoadError||pending)return;
+    setRouterView(settingsRouter.ui_hidden===1?"hidden":"active");
+    setEditRouterId(null);
+    if(kind==="failover"){setCollectionTarget(null);setModeSettingsRouter(settingsRouter);}
+    else{setModeSettingsRouter(null);setCollectionTarget({kind:"inventory",id:settingsRouter.id});}
+    setConnectionDialogOpen(false);
+  };
   const oracleTransport=registrationTransport==="api"?"api":"api-ssl";
   const oracleEligible=savedRouters.filter(r=>r.is_active===1&&Number.isSafeInteger(r.telemetry_router_id)&&Number(r.telemetry_router_id)>0);
   const chooseOracleRouter=(id:string)=>{
@@ -321,6 +332,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   };
   const openRouterConnection=(router?:RouterRow)=>{
     if(!canManage||routerLoadError||pending)return;
+    setSettingsRouterId(router?String(router.id):"");
     if(router){
       chooseOracleRouter(String(router.id));
       setRegistrationTransport(router.api_ssl_configured===0||router.port<=0?"api":"api-ssl");
@@ -417,7 +429,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       </header><div className="nm-dialog-body">
       <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-registration-transport"><legend>{t("Connection & Protocol")}</legend><div className="nm-router-fields">
         <label style={label}>{t("Connection Mode")}<select style={input} value={registrationTransport} disabled={pending} onChange={e=>{const mode=e.target.value;if(mode==="api"||mode==="api-ssl"||mode==="https-agent"){setRegistrationTransport(mode);setResult(undefined);}}}>
-          {([{value:"api",name:"API"},{value:"api-ssl",name:"API-SSL · TLS"},{value:"https-agent",name:"HTTPS Agent · CGNAT"}] as const).map(mode=><option key={mode.value} value={mode.value}>{t(mode.name)}{mode.value==="api"?" (8728)":mode.value==="api-ssl"?" (8729)":""}</option>)}
+          {([{value:"api",name:"RouterOS API"},{value:"api-ssl",name:"RouterOS API-SSL · TLS"},{value:"https-agent",name:"HTTPS Agent · CGNAT"}] as const).map(mode=><option key={mode.value} value={mode.value}>{t(mode.name)}{mode.value==="api"?" (8728)":mode.value==="api-ssl"?" (8729)":""}</option>)}
         </select></label>
         {registrationTransport==="api-ssl"&&<label style={label}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
         <small className="nm-router-help">{t("Choose a supported registration mode. REST and failover priorities are configured per saved router using its connection settings.")}</small>
@@ -482,11 +494,26 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           </div>}
         </form>:<p style={{fontSize:13}}>{t("Select or link an existing router in HTTPS setup before preparing Oracle configuration.")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing setup")}</a></p>}
       </div>}
-      <div className="nm-dialog-note"><strong>{t("Auto-discovery & connected devices")}</strong><p>{t("After registration, open Collection settings for this router to enable discovery, ping, traffic and monitoring. Use 3 Modes for REST and agent failover. Live OLT, switch and ONU results appear only after verified collection; no sample counts are used.")}</p><a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing router script setup")} ↗</a></div>
+      <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-saved-router-settings">
+        <legend>{t("Primary & failover connections")}</legend>
+        <div className="nm-router-fields">
+          <label style={label}>{t("Existing router for settings")}<select style={input} value={settingsRouterId} onChange={e=>setSettingsRouterId(e.target.value)} disabled={pending||!savedSettingsRouters.length}><option value="">{t("Select router")}</option>{savedSettingsRouters.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select></label>
+          <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} onClick={()=>openSavedSettings("failover")}>{t("HTTPS REST / Tunnel / Agent failover")}</button>
+          <small className="nm-router-help">{t("Register a new router first, or choose an existing active router. Open its saved connection priorities without changing credentials or collection.")}</small>
+        </div>
+      </fieldset>
+      <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-discovery-settings">
+        <legend>{t("Auto-discovery & connected devices")}</legend>
+        <div className="nm-router-fields">
+          <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} onClick={()=>openSavedSettings("collection")}>{t("Discovery / monitoring settings")}</button>
+          <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing router script setup")} ↗</a>
+          <small className="nm-router-help">{t("Enable discovery, ping, traffic and monitoring in the existing collection panel. Live OLT, switch and ONU results require verified reports.")}</small>
+        </div>
+      </fieldset>
       </div></dialog>}
       {!canManage&&<p style={{fontSize:13,color:"#64748b"}}>{t("You have read-only access to MikroTik routers in your assigned Branch/POP scope.")}</p>}
     </section>
-    <section className="nm-router-inventory" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:9,padding:16}}>
+    <section id="mikrotik-saved-routers" className="nm-router-inventory" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:9,padding:16}}>
       <h2 style={{fontSize:18,margin:"0 0 6px",color:"#18364d"}}>{t("Saved Routers")}</h2>
       <div role="group" aria-label={t("Router registration status")} style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
         <button type="button" onClick={()=>setRouterView("active")} style={{...button,padding:"7px 12px",background:routerView==="active"?"#1e415c":"#e5e7eb",color:routerView==="active"?"#fff":"#334155"}}>{t("Active Routers (")}{(routerLoadError||routerAccessDenied||standalone===null)?"?":savedRouters.filter(r=>r.is_active===1&&r.ui_hidden!==1).length+unlinked.filter(r=>r.is_active===1).length})</button>
