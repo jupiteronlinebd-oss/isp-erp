@@ -1,5 +1,18 @@
 import { buildMikrotikTelemetrySource } from "./mikrotik-telemetry-source";
 
+export const PPPOE_INSTALL_INTERVALS = [10, 15, 20, 30, 60] as const;
+export const MONITOR_INSTALL_INTERVALS = [30, 60, 120, 300] as const;
+export type RouterAgentInstallOptions = {
+  pppoeSeconds?: number;
+  monitorSeconds?: number;
+  updateExistingIntervals?: boolean;
+};
+function selectedInterval(value: number | undefined, allowed: readonly number[], fallback: number): number {
+  const result = value === undefined ? fallback : value;
+  if (!allowed.includes(result)) throw new Error("Unsupported scheduler interval.");
+  return result;
+}
+
 // Quote the program once for both add and upgrade. Escape RouterOS variable interpolation.
 function installerSource(source:string):string {
   const lines=source.split("\n").map((line,i,all)=>
@@ -396,7 +409,7 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
   return lines;
 }
 
-function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, routerId: number): string {
+function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, routerId: number, seconds: number, updateExisting: boolean): string {
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
   if (!Number.isSafeInteger(routerId) || routerId < 1) throw new Error("A linked telemetry router is required for the two-script installer.");
   let parsed: URL;
@@ -449,20 +462,28 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     '      /system script set $scriptId policy=$oldPolicy source=$oldSource;',
     '      :error "Telemetry source verification failed; previous source restored";',
     '    }',
-    '    :put "Updated read-only telemetry script; its current scheduler interval and start time remain unchanged.";',
+    '    :put "Updated read-only telemetry script; its start time remains unchanged. Schedule handled below.";',
     '  } else={',
     '    /system script add name=$scriptName policy=ftp,read,test source=$newSource;',
     '    :put "Added the read-only telemetry script.";',
     '  }',
     '  :if ([:len $schedulerIds]=0) do={',
-    '    /system scheduler add name=$schedulerName interval=30s start-time=startup on-event="/system script run jos-erp-telemetry-heartbeat" policy=ftp,read,test;',
-    '    :put "Added the read-only telemetry scheduler at 30 seconds.";',
-    '  } else={ :put "Existing telemetry scheduler was left in place." }',
+    '    /system scheduler add name=$schedulerName interval='+seconds+'s start-time=startup on-event="/system script run jos-erp-telemetry-heartbeat" policy=ftp,read,test;',
+    '    :put "Added the read-only telemetry scheduler at '+seconds+' seconds.";',
+    ...(updateExisting ? [
+      '  } else={',
+      '    /system scheduler set [:pick $schedulerIds 0] interval='+seconds+'s;',
+      '    :put "Updated only the verified telemetry scheduler interval to '+seconds+' seconds.";',
+      '  }',
+    ] : ['  } else={ :put "Existing telemetry scheduler was left in place." }']),
     "}",
   ].join("\n");
 }
 
-export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both"): string {
+export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both", options: RouterAgentInstallOptions = {}): string {
+  const pppoeSeconds = selectedInterval(options.pppoeSeconds, PPPOE_INSTALL_INTERVALS, 15);
+  const monitorSeconds = selectedInterval(options.monitorSeconds, MONITOR_INSTALL_INTERVALS, 30);
+  const updateExisting = options.updateExistingIntervals === true;
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
   let api: string;
   try {
@@ -521,21 +542,24 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '      /system script set $scriptId source=$oldSource;',
     '      :error "Agent source verification failed; original script restored";',
     '    };',
-    '    :put "Router Agent updated to 1.22. Existing scheduler and other scripts unchanged.";',
+    '    :put "Router Agent updated to 1.22. Other scripts unchanged; schedule handled below.";',
     '  } else={',
     '    /system script add name=$scriptName policy=ftp,read,write,test,password source=$newSource;',
     '    :put "Added the separate Router Agent script; existing scripts were not changed.";',
     '  }',
     '  :if ([:len $schedulerIds]=0) do={',
-    '    /system scheduler add name=$schedulerName interval=15s start-time=startup on-event="/system script run jos-erp-router-agent" policy=ftp,read,write,test,password;',
+    '    /system scheduler add name=$schedulerName interval='+pppoeSeconds+'s start-time=startup on-event="/system script run jos-erp-router-agent" policy=ftp,read,write,test,password;',
     '    :put "Added the Router Agent scheduler; existing schedulers were not changed.";',
     '  } else={',
-    '    :put "Existing Router Agent scheduler was left unchanged.";',
+    ...(updateExisting ? [
+      '    /system scheduler set [:pick $schedulerIds 0] interval='+pppoeSeconds+'s;',
+      '    :put "Updated only the verified Router Agent scheduler interval to '+pppoeSeconds+' seconds.";',
+    ] : ['    :put "Existing Router Agent scheduler was left unchanged.";']),
     '  }',
     "}",
   ].join("\n");
   if (part==="pppoe" || monitorRouterId === null) return agentInstaller;
-  const telemetryInstaller = buildMikrotikTelemetryInstallerBlock(token, origin, monitorRouterId);
+  const telemetryInstaller = buildMikrotikTelemetryInstallerBlock(token, origin, monitorRouterId, monitorSeconds, updateExisting);
   if(part==="monitor")return telemetryInstaller;
   return telemetryInstaller + "\n\n" + agentInstaller;
 }

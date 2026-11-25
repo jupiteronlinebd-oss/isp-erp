@@ -107,6 +107,21 @@ async function main(){
   }
   assert.ok(monitor.includes("/ip neighbor print") && !pppoe.includes("/ip neighbor print"));
   assert.ok(agent.includes("interval=15s") && agent.includes("/ack"));
+  const intervalOptions={pppoeSeconds:20,monitorSeconds:120,updateExistingIntervals:true};
+  const customMonitor=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor",intervalOptions);
+  const customPppoe=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe",intervalOptions);
+  assert.ok(customMonitor.includes("interval=120s")&&!customMonitor.includes("interval=20s"));
+  assert.ok(customPppoe.includes("interval=20s")&&!customPppoe.includes("interval=120s"));
+  assert.ok(customMonitor.includes("/system scheduler set [:pick $schedulerIds 0] interval=120s"));
+  assert.ok(customPppoe.includes("/system scheduler set [:pick $schedulerIds 0] interval=20s"));
+  assert.ok(!monitor.includes("/system scheduler set [:pick $schedulerIds 0] interval="));
+  assert.ok(!pppoe.includes("/system scheduler set [:pick $schedulerIds 0] interval="));
+  assert.equal(buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"both",intervalOptions),customMonitor+"\n\n"+customPppoe);
+  assert.ok(buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe",{pppoeSeconds:10}).includes("interval=10s"));
+  for(const invalid of [0,1,9,11,999,NaN,10.5,"10s; /system reboot"]){
+    assert.throws(()=>buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe",{pppoeSeconds:invalid}),/Unsupported scheduler interval/);
+  }
+  assert.throws(()=>buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor",{monitorSeconds:10}),/Unsupported scheduler interval/);
   console.log("PASS migrations, scoped ONU correlation, conflicts, manual mapping, RX thresholds, heartbeat, priority, create, toggle, active path, locking and two-script installer");
 }
 main().catch(e=>{console.error(e);process.exitCode=1});
