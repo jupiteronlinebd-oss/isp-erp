@@ -614,6 +614,18 @@ async function main() {
       });
       try{
         await page.goto(origin+'/?page=router-settings&theme='+theme);
+        if(width===980){
+          const sidebar=page.locator('.j-sidebar');
+          const toggle=page.locator('.j-menu-toggle');
+          await sidebar.waitFor({state:'hidden'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'false','Closed tablet drawer must not cover page controls');
+          await toggle.click();
+          await sidebar.waitFor({state:'visible'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+          await page.locator('.j-sidebar-backdrop').click({position:{x:width-20,y:100}});
+          await sidebar.waitFor({state:'hidden'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+        }
         await page.locator('button[name="mikrotik-open-connection"]').click();
         const dialog=page.locator('dialog.nm-router-dialog');
         await dialog.waitFor({state:'visible'});
