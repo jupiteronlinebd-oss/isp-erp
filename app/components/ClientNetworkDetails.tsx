@@ -130,7 +130,7 @@ export function ClientNetworkDetails({customerId,allowed,label,mode="optical",mo
     <small>{t("Measured intervals only. Missing samples remain gaps.")}</small>
  </>;
  const content=<>
-   <header><div><strong>{title}</strong>{mode==="diagnostics"&&customerName&&<div className="client-diagnostic-identity">{customerName}{pppoeUsername?" · "+pppoeUsername:""}</div>}</div><button type="button" aria-label={t("Close")} onClick={close}>×</button></header>
+   <header>{mode==="diagnostics"?<div><strong>{title}</strong>{customerName&&<div className="client-diagnostic-identity">{customerName}{pppoeUsername?" · "+pppoeUsername:""}</div>}</div>:<strong>{title}</strong>}<button type="button" aria-label={t("Close")} onClick={close}>×</button></header>
    {!data&&!error?<p role="status">{t("Loading…")}</p>:error?<div role="alert"><p>{t("Network details unavailable. Try again.")}</p><button type="button" onClick={()=>setAttempt(n=>n+1)}>{t("Retry")}</button></div>:data&&mode==="diagnostics"?<div className="client-diagnostic-panels">
     <section className="client-diagnostic-card"><h3>{t("Measured subscriber bandwidth")}</h3>{trafficContent}</section>
     <section className="client-diagnostic-card"><h3>{t("Optical & Hardware Health")}</h3>{opticalContent}<p className="client-network-freshness">{t("Temperature, voltage and physical switch port are not provided by this source.")}</p></section>
