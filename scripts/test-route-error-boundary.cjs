@@ -94,12 +94,22 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSe
 const networkNavModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
-}).outputText,{exports:networkNavModule,require:name=>name==='react-router'?{Link:link}:name.endsWith('.css')?{}:require(name)});
+}).outputText,{exports:networkNavModule,URLSearchParams,require:name=>name==='react-router'?{Link:link}:name.endsWith('.css')?{}:require(name)});
 // Test the actual shared network workspace visibility, not a copied menu.
 const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(role,permissions).flatMap(section=>section.links.map(link=>link.to));
 assert.equal(sectionLinks(null,[]).length,0);
 assert.equal(sectionLinks('staff',['billing.view']).length,0);
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
+assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
+assert.ok(!sectionLinks('staff',['billing.view']).includes('/network/online-clients?view=network'));
+const renderNetworkView=search=>renderToStaticMarkup(React.createElement(networkNavModule.NetworkManagementNav,{role:'staff',permissions:['customers.view'],pathname:'/network/online-clients',hash:'',search,lang:'en',t:value=>value}));
+const compactNav=renderNetworkView('?view=network&q=sample');
+assert.match(compactNav,/href="\/network\/online-clients\?view=network"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients\?view=network"/);
+assert.equal((compactNav.match(/aria-current="page"/g)||[]).length,1);
+const standardNav=renderNetworkView('?q=sample');
+assert.match(standardNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);
+assert.equal((standardNav.match(/aria-current="page"/g)||[]).length,1);
+
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
 assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/olt-router-discovery#router-topology'));
