@@ -92,6 +92,43 @@ async function main(){
   router.agent_last_seen="2000-01-01 00:00:00";
   assert.equal(await dispatchPppoe(env,router,rows,subject,queue),"applied");assert.equal(queued,1);
   await withCustomerDispatch(db,11,async()=>{assert.equal((await withCustomerDispatch(db,11,async()=>assert.fail())).status,409);return new Response();});
+  // A mutation may already have reached the router even if the response or
+  // readback fails. Never replay via the secondary REST route or HTTPS agent.
+  // Keep the earlier pre-write failure/failover test intact.
+  const safetyRows=rows.map(row=>({...row,priority:row.mode_key==="direct_rest"?1:row.mode_key==="tunnel_rest"?2:3}));
+  const safetyRouter={...router,agent_last_seen:new Date().toISOString()};
+  const originalFetch=global.fetch;
+  const safetyQueueBefore=queued;
+  try{
+    for(const phase of ["lost_create_response","lost_update_response","invalid_readback","lost_kick_response"]){
+      const routes=[];let writeCount=0,reads=0;
+      const creating=phase==="lost_create_response";
+      const disabling=phase==="lost_kick_response";
+      const selected={...subject,create:creating,enabled:!disabling};
+      const account={".id":"*B",name:subject.username,service:"pppoe",profile:subject.profile,comment:"JupiterBD ERP customer "+subject.customerId,disabled:"true"};
+      global.fetch=async(url,opts)=>{
+        const u=new URL(url);routes.push(u.hostname);
+        assert.equal(u.hostname,"direct.example","uncertain write reached fallback route");
+        const method=opts.method;
+        if(method!=="GET"){
+          writeCount++;
+          if(phase!=="invalid_readback")throw Error("fixture response lost after mutation");
+          return Response.json({...account,disabled:"false"});
+        }
+        if(u.pathname.endsWith("/ppp/active"))return Response.json([{".id":"*C",name:subject.username,service:"pppoe"}]);
+        reads++;
+        if(creating)return Response.json([]);
+        if(phase==="invalid_readback"&&reads>1)return Response.json([]);
+        return Response.json([account]);
+      };
+      assert.equal(await dispatchPppoe(env,safetyRouter,safetyRows,selected,queue),"failed");
+      assert.equal(writeCount,1,"exactly one mutation attempt");
+      assert.ok(routes.length>=2&&routes.every(host=>host==="direct.example"));
+      assert.equal(queued,safetyQueueBefore,"no agent enqueue after uncertain REST write");
+      const health=await modesFor(db,1);
+      assert.equal(health.find(m=>m.mode_key==="direct_rest").last_error,"Router write outcome unconfirmed; verify before retry");
+    }
+  }finally{global.fetch=originalFetch;}
   // Execute the actual UI rank reducer with TS transpilation, not a duplicate.
   const prioritySource=readFileSync("app/components/RouterFailoverSettings.tsx","utf8");
   const priorityJs=ts.transpileModule(prioritySource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
