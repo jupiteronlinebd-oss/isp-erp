@@ -319,7 +319,9 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(portInput,/\bvalue="8729"/);
   assert.match(settingsDialog,/class="nm-dialog-footer"/);
   assert.match(settingsDialog,/form="nm-direct-router-form"/);
-  assert.match(settingsDialog,/Generate Router Script/);
+  assert.doesNotMatch(settingsDialog,/Generate Router Script/,'Direct API-SSL must not display script generation');
+  assert.match(settingsDialog,/name="name" form="nm-direct-router-form"/);
+  assert.match(settingsDialog,/name="branch_id" form="nm-direct-router-form"/);
   assert.doesNotMatch(settingsDialog,/OLT detected: [0-9]+|ONU count: [0-9]+/,'No synthetic device counts');
 
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);

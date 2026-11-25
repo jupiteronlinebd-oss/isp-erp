@@ -141,4 +141,7 @@ assert 'setInlineSettings({failover:true,collection:true})' not in page
 assert 'required={!retainOracleCredential}' in oracle_form
 assert 'expected_revision:expectedRevision' in page
 assert 'dialogEditId!==null?<input type="hidden" name="router_id" value={dialogEditId}/>' in oracle_form
+assert 'new_only:true' in page and 'if(creating)selected=await registerNewRouter(form)' in page
+assert 'name="name" form={newRouterFormId}' in page and 'form={newRouterFormId}' in page
+assert 'Existing linked router' not in oracle_form
 assert 'Leave blank to keep current username' in oracle_form and 'Leave blank to keep current password' in oracle_form

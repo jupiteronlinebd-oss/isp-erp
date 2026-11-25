@@ -656,11 +656,17 @@ async function main() {
         assert.equal(await picker.count(),1,'Exactly one transport picker is present');
         assert.equal(await picker.locator('button[data-connection-mode]').count(),3,'API, API-SSL and HTTPS Agent are all visible choices');
         for(const mode of ['api','api-ssl','https-agent'])assert.equal(await picker.locator('[data-connection-mode="'+mode+'"]').isVisible(),true);
+        await dialog.locator('input[name="name"]').fill('New fixture router');
         await picker.locator('[data-connection-mode="api"]').click();
         assert.equal(await dialog.locator('[data-connection-mode="api"]').getAttribute('aria-pressed'),'true');
         assert.equal(await dialog.locator('#nm-direct-router-form').count(),0,'Plain API does not submit through direct TLS form');
+        assert.equal(await dialog.locator('input[name="name"]').inputValue(),'New fixture router');
+        assert.equal(await dialog.locator('input[name="name"]').getAttribute('form'),'nm-oracle-router-form');
+        assert.equal(await dialog.locator('#nm-oracle-router-form select[name="router_id"]').count(),0,'New API registration never selects a saved router');
         await dialog.locator('[data-connection-mode="https-agent"]').click();
         assert.equal(await dialog.locator('[data-connection-mode="https-agent"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await dialog.locator('input[name="name"]').inputValue(),'New fixture router');
+        assert.equal(await dialog.locator('input[name="name"]').getAttribute('form'),'nm-https-router-form');
         await dialog.locator('[data-connection-mode="api-ssl"]').click();
         assert.equal(await dialog.locator('[data-connection-mode="api-ssl"]').getAttribute('aria-pressed'),'true');
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729','Selecting API-SSL exposes its original custom-port input');
