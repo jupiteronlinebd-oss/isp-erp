@@ -1,3 +1,4 @@
+import { BILLING_SCHEDULE_REVISION_SQL } from "../lib/billing-schedule-revision";
 import { activationInvoiceSchemaReady } from "../lib/activation-invoice-writer.server";
 import { manualInvoiceCreationDisabled } from "../lib/activation-billing-review.server";
 import { useEffect, useState } from "react";
@@ -33,14 +34,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const requested = url.searchParams.get("period") || currentPeriod();
   const period = validPeriod(requested) ? requested : currentPeriod();
   const db = env.DB;
-  const legacySettings = await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1").first<any>();
-  let settings = { ...legacySettings, generation_mode: "monthly_fixed_date", fixed_billing_day: Number(legacySettings?.billing_day || 1), invoice_due_day: Number(legacySettings?.due_day || 10) };
+  let settings:any;
   try {
-    const advanced = await db.prepare("SELECT generation_mode,fixed_billing_day,invoice_due_day FROM monthly_billing_settings WHERE id=1").first<any>();
-    if (advanced) settings = { ...settings, ...advanced };
+    settings=await db.prepare(`SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,
+      generation_mode,fixed_billing_day,invoice_due_day,${BILLING_SCHEDULE_REVISION_SQL} AS revision
+      FROM monthly_billing_settings WHERE id=1`).first();
   } catch {
-    // Before the add-only billing mode migration is installed, show the legacy fixed-date settings.
+    // Before the mode migration the legacy view may be read, but do not post
+    // settings from a load that could not establish a coherent revision.
+    const legacy=await db.prepare("SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1").first<any>();
+    settings={...legacy,generation_mode:"monthly_fixed_date",fixed_billing_day:Number(legacy?.billing_day||1),invoice_due_day:Number(legacy?.due_day||10)};
   }
+  settings??={generation_mode:"monthly_fixed_date",fixed_billing_day:1,invoice_due_day:10};
   const mode: "monthly_fixed_date" | "client_billing_date" = settings.generation_mode === "client_billing_date" ? "client_billing_date" : "monthly_fixed_date";
   const today = dhakaCalendarParts(new Date());
   const asOfDate = `${today.year}-${String(today.month).padStart(2,"0")}-${String(today.day).padStart(2,"0")}`;
@@ -113,7 +118,7 @@ export default function BillingRunPage() {
   };
   const saveSchedule = (event:React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();setSettingsNotice("");
-    settingsFetcher.submit({enabled:scheduleEnabled,generation_mode:generationMode,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
+    settingsFetcher.submit({expected_revision:data.settings.revision,enabled:scheduleEnabled,generation_mode:generationMode,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
   };
   useEffect(()=>{if(!settingsFetcher.data)return;setSettingsNotice(settingsFetcher.data.success?t("Automatic billing schedule saved."):settingsFetcher.data.error||t("Settings could not be saved."));if(settingsFetcher.data.success)revalidator.revalidate();},[settingsFetcher.data,revalidator]);
 
@@ -158,7 +163,7 @@ export default function BillingRunPage() {
         <div><label htmlFor="schedule-minute">{t("Minute")}</label><select id="schedule-minute" value={billingMinute} onChange={event=>setBillingMinute(Number(event.currentTarget.value))}>{Array.from({length:12},(_,i)=><option key={i*5} value={i*5}>{String(i*5).padStart(2,"0")}</option>)}</select></div>
         <div><label htmlFor="schedule-due-day">{t("Due day each month")}</label><select id="schedule-due-day" value={dueDay} onChange={event=>setDueDay(Number(event.currentTarget.value))}>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
         <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> {t("Automatic SMS")}</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> {t("Automatic email")}</label></div>
-        <button className="run-button" type="submit" disabled={settingsFetcher.state!=="idle"}>{settingsFetcher.state!=="idle"?t("Saving."):t("Save Schedule")}</button>
+        <button className="run-button" type="submit" disabled={!data.settings.revision||settingsFetcher.state!=="idle"}>{settingsFetcher.state!=="idle"?t("Saving."):t("Save Schedule")}</button>
       </Form>
       {settingsNotice&&<div className="run-notice" role="status">{settingsNotice}</div>}
     </section>}
