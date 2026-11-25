@@ -81,15 +81,21 @@ const noStore=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Ca
 const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.now()-Date.parse(stamp)<=10*60_000;
 // The existing settings store holds hashes, encrypted secrets and bounded grants.
 // A conditional UPDATE/INSERT and audit occur in one D1 batch.
-async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null,scopedDevice?:DeviceRow){
+// Use one device and registration snapshot for grant authorization, approval and ACK.
+const deviceSnapshotSQL="EXISTS(SELECT 1 FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=? AND lower(coalesce(d.device_type,d.type,''))=? AND coalesce(d.management_host,d.ip_address) IS ? AND s.snmp_port IS ? AND s.snmp_version IS ? AND s.connection_mode IS ? AND s.snmp_credential_ciphertext IS ? AND d.branch_id IS ? AND d.pop_id IS ? AND d.status IS ? AND s.polling_enabled IS ?)";
+const registrationSnapshotSQL="EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)";
+const deviceSnapshotArgs=(r:DeviceRow)=>[r.id,r.kind,r.host,r.port,r.version,r.mode,r.ciphertext,r.branch_id,r.pop_id,r.status,r.polling_enabled];
+async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null,scopedDevice?:DeviceRow,revisionGuard?:{row:DeviceRow;registration:string}){
  const value=JSON.stringify(next);
  // Recheck the same Branch/POP and device kind inside the conditional write,
  // rather than relying on an earlier browser or authorization snapshot.
  const scope="EXISTS(SELECT 1 FROM network_devices d JOIN staff_branch_scopes sc ON sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id) WHERE d.id=? AND d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type,''))=?)";
  const scopeArgs=scopedDevice?[staffId,scopedDevice.id,scopedDevice.branch_id,scopedDevice.pop_id,scopedDevice.kind]:[];
- const write=previous===null?(scopedDevice?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE "+scope).bind(key,value,...scopeArgs):
+ const checks=[...(scopedDevice?[scope]:[]),...(revisionGuard?[registrationSnapshotSQL,deviceSnapshotSQL]:[])];
+ const guardArgs=[...scopeArgs,...(revisionGuard?[oracleKey,revisionGuard.registration,...deviceSnapshotArgs(revisionGuard.row)]:[])];
+ const write=previous===null?(checks.length?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE "+checks.join(" AND ")).bind(key,value,...guardArgs):
  db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value)):
- db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?"+(scopedDevice?" AND "+scope:"")).bind(value,key,previous,...scopeArgs);
+ db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?"+(checks.length?" AND "+checks.join(" AND "):"")).bind(value,key,previous,...guardArgs);
  const result=await db.batch([write,db.prepare("INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json) SELECT ?,?,'oracle_config_sync',?,? WHERE changes()=1").bind(staffId,action,id===null?null:String(id),JSON.stringify({device_id:id,changed:true}))]);
  return Number(result[0]?.meta?.changes)===1;
 }
@@ -153,7 +159,8 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any,
    if(!await saveControl(env.DB,key,old,{revoked:true},staffId,op,id,scopedDevice))return noStore({success:false,error:"Grant changed; refresh."},409);
    return noStore({success:true,message:"Oracle device permission revoked."});
  }
- if(!reg)return noStore({success:false,error:"Generate the Oracle configuration key first."},409);
+ if(!reg||raw===null)return noStore({success:false,error:"Generate the Oracle configuration key first."},409);
+ const revisionGuard={row:r,registration:raw};
  if(op==="oracle_sync_authorize"){
    if(!validIdentity(body.expected_sys_name,body.expected_sys_object_id))return noStore({success:false,error:"Enter independently verified sysName and sysObjectID."},400);
    // A new authorization must never accept an ACK from an earlier grant, even for identical settings.
@@ -161,12 +168,12 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any,
    const c=await candidateOrNull(env,r,body.expected_sys_name,body.expected_sys_object_id,authorizationNonce);
    if(!c)return noStore({success:false,error:"Save a paused Oracle connection with supported read-only credentials and valid IPv4 path first. Public OLT/Switch requires SHA1/AES SNMPv3 authPriv; Switch also requires a locally verified source restriction."},409);
    const next:Grant={generation:reg.generation,authorization_nonce:authorizationNonce,revision:c.revision,expected_sys_name:c.expected_sys_name,expected_sys_object_id:c.expected_sys_object_id,last_result:"pending",verified_at:null,approved:false};
-   if(!await saveControl(env.DB,key,old,next,staffId,op,id,scopedDevice))return noStore({success:false,error:"Grant changed; refresh."},409);
+   if(!await saveControl(env.DB,key,old,next,staffId,op,id,scopedDevice,revisionGuard))return noStore({success:false,error:"Grant changed; refresh."},409);
    return noStore({success:true,message:"Current saved revision authorized for Oracle read-only test; collection not approved."});
  }
  if(op==="oracle_sync_approve"){
    if(!matches||!g||g.last_result!=="passed"||!fresh(g.verified_at))return noStore({success:false,error:"A fresh matching Oracle test ACK is required."},409);
-   if(!await saveControl(env.DB,key,old,{...g,approved:true},staffId,op,id,scopedDevice))return noStore({success:false,error:"Grant changed; refresh."},409);
+   if(!await saveControl(env.DB,key,old,{...g,approved:true},staffId,op,id,scopedDevice,revisionGuard))return noStore({success:false,error:"Grant changed; refresh."},409);
    return noStore({success:true,message:"Verified revision approved for collection on an explicitly enabled Oracle collector."});
  }
  return noStore({success:false,error:"Unknown Oracle sync operation."},400);
@@ -214,7 +221,7 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  // write; comparing the grant alone cannot detect a concurrent device edit.
  // Use the exact stored registration bytes (not a re-serialized object).
  if(!r)return noStore({success:false,error:"Device changed during test"},409);
- const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=? AND lower(coalesce(d.device_type,d.type,''))=? AND coalesce(d.management_host,d.ip_address) IS ? AND s.snmp_port IS ? AND s.snmp_version IS ? AND s.connection_mode IS ? AND s.snmp_credential_ciphertext IS ? AND d.branch_id IS ? AND d.pop_id IS ? AND d.status IS ? AND s.polling_enabled IS ?)").bind(JSON.stringify(next),key,raw,oracleKey,regRaw,r.id,r.kind,r.host,r.port,r.version,r.mode,r.ciphertext,r.branch_id,r.pop_id,r.status,r.polling_enabled).run();
+ const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND "+registrationSnapshotSQL+" AND "+deviceSnapshotSQL).bind(JSON.stringify(next),key,raw,oracleKey,regRaw,...deviceSnapshotArgs(r)).run();
  if(Number(updated.meta?.changes)!==1)return noStore({success:false,error:"Permission changed during test"},409);
  return noStore({success:true,device_id:id,revision:g.revision,result:next.last_result,approved:next.approved});
 }

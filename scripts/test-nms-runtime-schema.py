@@ -240,15 +240,19 @@ function statement(sql,args=[]){
   let changes=0;
   const scoped=sql.includes("staff_branch_scopes");
   if(scoped&&beforeScopedWrite){const cb=beforeScopedWrite;beforeScopedWrite=null;cb()}
-  if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])&&(!scoped||inScope(...args.slice(2)))){kv.set(args[0],args[1]);changes=1}}
-  else if(sql.startsWith("INSERT INTO settings(key,value,updated_at) SELECT")){if(kv.get(args[2])===args[3]){kv.set(args[0],args[1]);changes=1}}
-  else if(sql.startsWith("UPDATE settings SET value=")){
-   const guardedAck=sql.includes("FROM network_devices d LEFT JOIN nms_device_settings");
-   if(guardedAck&&beforeDeviceAck){const cb=beforeDeviceAck;beforeDeviceAck=null;cb()}
-   const row=guardedAck?rows.get(args[5]):null;
-   const snapshotMatches=!guardedAck||!!row&&[row.id,row.kind,row.host,row.port,row.version,row.mode,row.ciphertext,row.branch_id,row.pop_id,row.status,row.polling_enabled].every((v,i)=>v===args[i+5]);
-   if(kv.get(args[1])===args[2]&&snapshotMatches&&(scoped?inScope(...args.slice(3)):(!sql.includes("EXISTS")||kv.get(args[3])===args[4]))){kv.set(args[1],args[0]);changes=1}
+  const snapshotGuard=sql.includes("FROM network_devices d LEFT JOIN nms_device_settings");
+  if(snapshotGuard&&beforeDeviceAck){const cb=beforeDeviceAck;beforeDeviceAck=null;cb()}
+  function guards(start){
+   if(scoped&&!inScope(...args.slice(start,start+5)))return false;
+   const offset=start+(scoped?5:0);
+   if(!snapshotGuard)return scoped||!sql.includes("EXISTS")||kv.get(args[offset])===args[offset+1];
+   if(kv.get(args[offset])!==args[offset+1])return false;
+   const row=rows.get(args[offset+2]);
+   return !!row&&[row.id,row.kind,row.host,row.port,row.version,row.mode,row.ciphertext,row.branch_id,row.pop_id,row.status,row.polling_enabled].every((v,i)=>v===args[offset+2+i]);
   }
+  if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])&&guards(2)){kv.set(args[0],args[1]);changes=1}}
+  else if(sql.startsWith("INSERT INTO settings(key,value,updated_at) SELECT")){if(kv.get(args[2])===args[3]){kv.set(args[0],args[1]);changes=1}}
+  else if(sql.startsWith("UPDATE settings SET value=")){if(kv.get(args[1])===args[2]&&guards(3)){kv.set(args[1],args[0]);changes=1}}
   else if(sql.startsWith("INSERT INTO nms_audit_logs")){assert.ok(!JSON.stringify(args).includes("fixture-credential"));if(lastChanges===1){audits.push(args);changes=1}}
   else assert.fail(sql);
   lastChanges=changes;
@@ -275,7 +279,14 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const scopedStatus=await (await admin("oracle_sync_status")).json();assert.equal(scopedStatus.registered,true);assert.equal(scopedStatus.authorized,false);assert.equal(scopedStatus.configured,false);
  const machine=(id,body,token=key)=>oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id="+id,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),env);
  const authorize=()=>admin("oracle_sync_authorize",{expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999"});
- assert.equal((await machine(7)).status,403);assert.equal((await authorize()).status,200);
+ assert.equal((await machine(7)).status,403);
+ const beforeAuthorizationAudits=audits.length;
+ beforeDeviceAck=()=>{rows.get(7).port=1161};
+ assert.equal((await authorize()).status,409);
+ assert.equal(kv.has("nms.oracle.sync.device.v1.7"),false);
+ assert.equal(audits.length,beforeAuthorizationAudits);
+ rows.get(7).port=161;
+ assert.equal((await authorize()).status,200);
  const first=await (await machine(7)).json();assert.equal(first.approved,false);assert.equal(first.credential.community,"fixture-credential");
  const collectionReceipt=(id,revision,token=key)=>oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id="+id+"&receipt_only=1&revision="+revision,{headers:{Authorization:"Bearer "+token}}),env);
  assert.equal((await collectionReceipt(7,first.revision)).status,409);
@@ -296,6 +307,16 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  // Whitespace in the unchanged stored registration is not a rotation.
  kv.set("nms.oracle.sync.registration.v1",JSON.stringify(JSON.parse(originalRegistration),null,2));
  assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,200);
+ kv.set("nms.oracle.sync.registration.v1",originalRegistration);
+ const verifiedGrant=kv.get(deviceGrantKey),beforeApprovalAudits=audits.length;
+ beforeDeviceAck=()=>{rows.get(7).port=1161};
+ assert.equal((await admin("oracle_sync_approve")).status,409);
+ assert.equal(kv.get(deviceGrantKey),verifiedGrant);
+ rows.get(7).port=161;
+ beforeDeviceAck=()=>{kv.set("nms.oracle.sync.registration.v1","changed-registration")};
+ assert.equal((await admin("oracle_sync_approve")).status,409);
+ assert.equal(kv.get(deviceGrantKey),verifiedGrant);
+ assert.equal(audits.length,beforeApprovalAudits);
  kv.set("nms.oracle.sync.registration.v1",originalRegistration);
  assert.equal((await admin("oracle_sync_approve")).status,200);
  assert.equal((await (await machine(7)).json()).approved,true);
@@ -384,6 +405,11 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await callOracle("oracle_sync_revoke")).status,403);
  assert.equal((await callOracle("oracle_sync_approve")).status,409);
  assert.equal((await machine(8,{revision:deviceGrant.revision,result:"passed"})).status,200);
+ const beforeDelegatedApproval=audits.length;
+ beforeDeviceAck=()=>{rows.get(8).host="10.44.0.9"};
+ assert.equal((await callOracle("oracle_sync_approve")).status,409);
+ assert.equal(audits.length,beforeDelegatedApproval);
+ rows.get(8).host="10.44.0.2";
  assert.equal((await callOracle("oracle_sync_approve")).status,200);
  actor=manager;
  beforeScopedWrite=()=>{scopes.delete(41)};
