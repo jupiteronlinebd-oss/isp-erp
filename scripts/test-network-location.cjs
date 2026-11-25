@@ -220,6 +220,7 @@ async function test() {
   const start=source.indexOf('function observationTimestamp('),end=source.indexOf('export async function loader(',start);
   assert.ok(start>=0&&end>start);
   const {loadDiscoveryRouterInventory,buildDiscoveryDeviceViews,filterDiscoveryDeviceViews}=compiled(source.slice(start,end));
+  {
   const when=Date.parse('2026-11-25T00:15:00Z');
   const devices=[{id:1,name:'Local OLT',device_type:'olt',vendor:'BDCOM',model:'GPON',management_host:'192.0.2.1',management_port:161},{id:2,name:'Local Switch',device_type:'switch',vendor:'Huawei'},{id:3,name:'Unassigned OLT',device_type:'olt'}];
   const routers=[{id:10,name:'Local router'},{id:11,name:'Other local router'}];
@@ -243,6 +244,7 @@ async function test() {
   assert.equal(conflict.uplinks[0].port,null);
   assert.equal(conflict.uplinks[0].conflict,true);
   console.log('PASS scoped device manager filtering and observed-port freshness; assignments never invent physical ports');
+  }
   const routerFixture=new DatabaseSync(':memory:');
   routerFixture.exec(`
    CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
