@@ -17,7 +17,9 @@ python3 --version
 node -e 'if(Number(process.versions.node.split(".")[0])!==22)throw Error("Node 22 required")'
 npm install --include=optional --no-audit --no-fund
 npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
-npx playwright install --with-deps chromium
+# Managed Workers Builds cannot sudo/su to install OS packages.
+# Download the pinned headless browser as the current user; keep the browser test mandatory.
+npx playwright install --only-shell chromium
 
 npm run test:hrm-weekly-off
 npm run test:hrm-login-geofence
