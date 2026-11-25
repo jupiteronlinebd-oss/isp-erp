@@ -672,6 +672,9 @@ async function main() {
           const font=await dialog.locator('input[name="port"]').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
           assert.ok(font>=16,'Readable phone input text');
         }
+        const advanced=dialog.locator('[data-section-key="mikrotik-advanced-router-settings"]');
+        assert.equal(await advanced.evaluate(el=>el.open),false,'Advanced options start collapsed');
+        await advanced.locator(':scope > summary').click();
         const preset=dialog.locator('select[name="collection_on"]');
         assert.equal(await preset.inputValue(),'off');
         await preset.selectOption('on');
@@ -691,7 +694,14 @@ async function main() {
         await dialog.waitFor({state:'hidden'});
         await page.locator('.nm-router-inventory tbody tr').first().getByRole('button',{name:'Edit',exact:true}).click();
         await dialog.waitFor({state:'visible'});
+        assert.equal(await advanced.evaluate(el=>el.open),false,'Edit opens the compact form without expanding advanced settings');
+        assert.equal(await dialog.locator('.nm-failover-settings').count(),0);
+        assert.equal(await dialog.locator('.router-collection-grid').count(),0);
+        await page.screenshot({path:path.join(output,label+'-edit-router-compact.png')});
+        await advanced.locator(':scope > summary').click();
+        await dialog.locator('[data-section-key="mikrotik-saved-router-settings"] button[aria-expanded]').click();
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
+        await dialog.locator('[data-section-key="mikrotik-discovery-settings"] button[aria-expanded]').click();
         await dialog.locator('.router-collection-grid input[role="switch"]').first().waitFor({state:'attached'});
         const settingsFonts=await dialog.evaluate(el=>{
           const measure=selector=>{const node=el.querySelector(selector);return node?parseFloat(getComputedStyle(node).fontSize):0;};
