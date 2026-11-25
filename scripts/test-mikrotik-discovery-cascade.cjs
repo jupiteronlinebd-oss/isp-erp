@@ -118,10 +118,29 @@ async function main(){
   assert.ok(!pppoe.includes("/system scheduler set [:pick $schedulerIds 0] interval="));
   assert.equal(buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"both",intervalOptions),customMonitor+"\n\n"+customPppoe);
   assert.ok(buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe",{pppoeSeconds:10}).includes("interval=10s"));
-  for(const invalid of [0,1,9,11,999,NaN,10.5,"10s; /system reboot"]){
-    assert.throws(()=>buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe",{pppoeSeconds:invalid}),/Unsupported scheduler interval/);
+  assert.ok(monitor.includes("interval=45s disabled=no"));
+  assert.ok(pppoe.includes("interval=15s disabled=no"));
+  const keyForInterval="josmt_"+"a".repeat(64), originForInterval="https://erp.example";
+  const buildInterval=(part,seconds,updateExistingIntervals=false)=>buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,part,{...(part==="monitor"?{monitorSeconds:seconds}:{pppoeSeconds:seconds}),updateExistingIntervals});
+  for(const part of ["monitor","pppoe"]){
+    for(const seconds of [1,9,11,45,61,999,86400,2147483647]){
+      const custom=buildInterval(part,seconds);
+      assert.ok(custom.includes("interval="+seconds+"s disabled=no"));
+      assert.ok(custom.includes('[:totime "'+seconds+'s"]'));
+    }
+    const manual=buildInterval(part,0,true);
+    assert.ok(manual.includes("/system scheduler add name=$schedulerName interval=0s disabled=yes"));
+    assert.ok(manual.includes("/system scheduler set [:pick $schedulerIds 0] interval=0s disabled=yes"));
+    assert.ok(!buildInterval(part,0).includes("/system scheduler set [:pick $schedulerIds 0]"));
+    assert.ok(buildInterval(part,45,true).includes("/system scheduler set [:pick $schedulerIds 0] interval=45s disabled=no"));
+    for(const invalid of [-1,2147483648,NaN,Infinity,10.5,"10s; /system reboot",null]){
+      assert.throws(()=>buildInterval(part,invalid),/Unsupported scheduler interval/);
+    }
   }
-  assert.throws(()=>buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor",{monitorSeconds:10}),/Unsupported scheduler interval/);
+  const {parseInstallSeconds}=require("../app/lib/mikrotik-router-agent-installer.ts");
+  for(const [raw,expected] of [["0",0],["15",15],["45",45],["999",999],["2147483647",2147483647],["",undefined],["-1",undefined],["1.5",undefined],["1e5",undefined],["2147483648",undefined]]){
+    assert.equal(parseInstallSeconds(raw),expected);
+  }
   console.log("PASS migrations, scoped ONU correlation, conflicts, manual mapping, RX thresholds, heartbeat, priority, create, toggle, active path, locking and two-script installer");
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

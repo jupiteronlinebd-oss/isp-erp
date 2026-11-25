@@ -1,16 +1,35 @@
 import { buildMikrotikTelemetrySource } from "./mikrotik-telemetry-source";
 
-export const PPPOE_INSTALL_INTERVALS = [10, 15, 20, 30, 60] as const;
-export const MONITOR_INSTALL_INTERVALS = [30, 60, 120, 300] as const;
+// Application-side safety bound; not a claim about every RouterOS version's time range.
+export const MAX_INSTALL_INTERVAL_SECONDS = 2147483647;
+export const DEFAULT_PPPOE_INSTALL_SECONDS = 15;
+export const DEFAULT_MONITOR_INSTALL_SECONDS = 45;
+export function validInstallSeconds(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_INSTALL_INTERVAL_SECONDS;
+}
+export function parseInstallSeconds(value: string): number | undefined {
+  if (!/^\d+$/.test(value)) return undefined;
+  const seconds = Number(value);
+  return validInstallSeconds(seconds) ? seconds : undefined;
+}
 export type RouterAgentInstallOptions = {
   pppoeSeconds?: number;
   monitorSeconds?: number;
   updateExistingIntervals?: boolean;
 };
-function selectedInterval(value: number | undefined, allowed: readonly number[], fallback: number): number {
+function selectedInterval(value: number | undefined, fallback: number): number {
   const result = value === undefined ? fallback : value;
-  if (!allowed.includes(result)) throw new Error("Unsupported scheduler interval.");
+  if (!validInstallSeconds(result)) throw new Error("Unsupported scheduler interval.");
   return result;
+}
+// A zero interval alone runs once at boot in RouterOS. Disable the scheduler
+// explicitly for manual-only mode. Positive values enable automatic polling
+// only on a new schedule or when the operator opted in to modifying it.
+function scheduleFields(seconds: number): string {
+  return "interval="+seconds+"s disabled="+(seconds===0?"yes":"no");
+}
+function intervalPreflight(seconds: number): string {
+  return '  :if ([:typeof [:totime "'+seconds+'s"]]!="time") do={:error "RouterOS does not accept this interval; no changes made"};';
 }
 
 // Quote the program once for both add and upgrade. Escape RouterOS variable interpolation.
@@ -428,6 +447,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     "{",
     '  :local scriptName "jos-erp-telemetry-heartbeat";',
     '  :local schedulerName "jos-erp-telemetry-heartbeat";',
+    intervalPreflight(seconds),
     '  :local replacementToken "' + token + '";',
     '  :local expectedEndpoint "/api/network-ingest/' + routerId + '";',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid Router Agent key; no telemetry changes made"};',
@@ -468,12 +488,12 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     '    :put "Added the read-only telemetry script.";',
     '  }',
     '  :if ([:len $schedulerIds]=0) do={',
-    '    /system scheduler add name=$schedulerName interval='+seconds+'s start-time=startup on-event="/system script run jos-erp-telemetry-heartbeat" policy=ftp,read,test;',
-    '    :put "Added the read-only telemetry scheduler at '+seconds+' seconds.";',
+    '    /system scheduler add name=$schedulerName '+scheduleFields(seconds)+' start-time=startup on-event="/system script run jos-erp-telemetry-heartbeat" policy=ftp,read,test;',
+    '    :put "Added the telemetry scheduler: '+(seconds===0?'manual only (disabled)':seconds+' seconds')+'.";',
     ...(updateExisting ? [
       '  } else={',
-      '    /system scheduler set [:pick $schedulerIds 0] interval='+seconds+'s;',
-      '    :put "Updated only the verified telemetry scheduler interval to '+seconds+' seconds.";',
+      '    /system scheduler set [:pick $schedulerIds 0] '+scheduleFields(seconds)+';',
+      '    :put "Updated only the verified telemetry scheduler: '+(seconds===0?'manual only (disabled)':seconds+' seconds, enabled')+'.";',
       '  }',
     ] : ['  } else={ :put "Existing telemetry scheduler was left in place." }']),
     "}",
@@ -481,8 +501,8 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
 }
 
 export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both", options: RouterAgentInstallOptions = {}): string {
-  const pppoeSeconds = selectedInterval(options.pppoeSeconds, PPPOE_INSTALL_INTERVALS, 15);
-  const monitorSeconds = selectedInterval(options.monitorSeconds, MONITOR_INSTALL_INTERVALS, 30);
+  const pppoeSeconds = selectedInterval(options.pppoeSeconds, DEFAULT_PPPOE_INSTALL_SECONDS);
+  const monitorSeconds = selectedInterval(options.monitorSeconds, DEFAULT_MONITOR_INSTALL_SECONDS);
   const updateExisting = options.updateExistingIntervals === true;
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
   let api: string;
@@ -502,6 +522,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     "{",
     '  :local scriptName "jos-erp-router-agent";',
     '  :local schedulerName "jos-erp-router-agent";',
+    intervalPreflight(pppoeSeconds),
     '  :local replacementToken "' + token + '";',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid staged token; no changes made"};',
     '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent token; no changes made"};',
@@ -548,12 +569,12 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '    :put "Added the separate Router Agent script; existing scripts were not changed.";',
     '  }',
     '  :if ([:len $schedulerIds]=0) do={',
-    '    /system scheduler add name=$schedulerName interval='+pppoeSeconds+'s start-time=startup on-event="/system script run jos-erp-router-agent" policy=ftp,read,write,test,password;',
-    '    :put "Added the Router Agent scheduler; existing schedulers were not changed.";',
+    '    /system scheduler add name=$schedulerName '+scheduleFields(pppoeSeconds)+' start-time=startup on-event="/system script run jos-erp-router-agent" policy=ftp,read,write,test,password;',
+    '    :put "Added the Router Agent scheduler: '+(pppoeSeconds===0?'manual only (disabled)':pppoeSeconds+' seconds')+'; other schedulers unchanged.";',
     '  } else={',
     ...(updateExisting ? [
-      '    /system scheduler set [:pick $schedulerIds 0] interval='+pppoeSeconds+'s;',
-      '    :put "Updated only the verified Router Agent scheduler interval to '+pppoeSeconds+' seconds.";',
+      '    /system scheduler set [:pick $schedulerIds 0] '+scheduleFields(pppoeSeconds)+';',
+      '    :put "Updated only the verified Router Agent scheduler: '+(pppoeSeconds===0?'manual only (disabled)':pppoeSeconds+' seconds, enabled')+'.";',
     ] : ['    :put "Existing Router Agent scheduler was left unchanged.";']),
     '  }',
     "}",
