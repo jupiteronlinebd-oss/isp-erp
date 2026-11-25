@@ -159,8 +159,18 @@ print("NMS connection editor preserves encrypted credentials and does not claim 
 # The machine route is distinct from old router-agent token handling.
 secret_source=(ROOT/"app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf-8")
 agent_config=(ROOT/"app/routes/api.nms.agent-config.tsx").read_text(encoding="utf-8")
-assert 'manageOracleSync:admin(session)' in nms_api
-assert 'if(!admin(session))return json({success:false,error:"Administrator permission required for Oracle grants"}' in nms_api
+assert 'manageOracleHost:admin(session)' in nms_api
+assert 'manageOracleGrant:oracleGrantManage(session)' in nms_api
+assert 'approveOracleCollection:oracleGrantApprove(session)' in nms_api
+assert 'canManageHost&&key&&' in nms_ui
+assert 'canManageGrant&&status.configured&&' in nms_ui
+assert 'canApprove&&<button' in nms_ui
+# New permissions must be selectable but no existing role receives them by default.
+before_permissions=db.execute("SELECT COUNT(*) FROM role_permissions").fetchone()[0]
+oracle_permissions=(ROOT/"migrations/0163_oracle_device_grant_permissions.sql").read_text(encoding="utf-8")
+for _ in range(2): db.executescript(oracle_permissions)
+assert db.execute("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('network.nms.oracle.grants.manage','network.nms.oracle.collection.approve')").fetchone()[0]==2
+assert db.execute("SELECT COUNT(*) FROM role_permissions").fetchone()[0]==before_permissions
 assert 'if(operation?.startsWith("oracle_sync_")){' in nms_api
 assert 'if(operation?.startsWith("oracle_router_")){' in nms_api
 assert '!admin(session)||!hasPermission(session,"network.mikrotik.manage")' in nms_api
@@ -209,11 +219,18 @@ const fixtureBundle={schema:1,version:"c".repeat(64),capabilities:["router-api-t
 new Function("require","module","exports",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{if(n==="./auth.server")return auth;assert.equal(n,"./oracle-host-bundle.server");return {getOracleHostBundle:async()=>fixtureBundle}},mod,mod.exports);
 const {encryptNmsSnmpCredential,decryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
 const kv=new Map(),rows=new Map(),routers=new Map(),audits=[];
+const scopes=new Map();
+let beforeScopedWrite=null;
+function inScope(staff,id,branch,pop,kind){
+ const row=rows.get(id),scope=scopes.get(staff);
+ return !!row&&!!scope&&row.branch_id===scope.branch&&(scope.pop===null||row.pop_id===scope.pop)&&
+  (branch===undefined||(row.branch_id===branch&&row.pop_id===pop&&row.kind===kind));
+}
 let lastChanges=0,batchQueue=Promise.resolve();
 function statement(sql,args=[]){
  return {bind(...a){return statement(sql,a)},async first(){
   if(sql.startsWith("SELECT value FROM settings"))return kv.has(args[0])?{value:kv.get(args[0])}:null;
-  if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return rows.get(args[0])||null;
+  if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return (!sql.includes("staff_branch_scopes")||inScope(args[1],args[0]))?(rows.get(args[0])||null):null;
   if(sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t"))return routers.get(args[0])||null;
   assert.fail(sql);
  },async all(){
@@ -221,9 +238,11 @@ function statement(sql,args=[]){
   return {results:[...routers.values()].filter(r=>r.id>args[1]&&kv.has(args[0]+r.id)).sort((a,b)=>a.id-b.id).slice(0,51).map(r=>({...r,grant_value:kv.get(args[0]+r.id)}))};
  },async run(){
   let changes=0;
-  if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])){kv.set(args[0],args[1]);changes=1}}
+  const scoped=sql.includes("staff_branch_scopes");
+  if(scoped&&beforeScopedWrite){const cb=beforeScopedWrite;beforeScopedWrite=null;cb()}
+  if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])&&(!scoped||inScope(...args.slice(2)))){kv.set(args[0],args[1]);changes=1}}
   else if(sql.startsWith("INSERT INTO settings(key,value,updated_at) SELECT")){if(kv.get(args[2])===args[3]){kv.set(args[0],args[1]);changes=1}}
-  else if(sql.startsWith("UPDATE settings SET value=")){if(kv.get(args[1])===args[2]&&(!sql.includes("EXISTS")||kv.get(args[3])===args[4])){kv.set(args[1],args[0]);changes=1}}
+  else if(sql.startsWith("UPDATE settings SET value=")){if(kv.get(args[1])===args[2]&&(scoped?inScope(...args.slice(3)):(!sql.includes("EXISTS")||kv.get(args[3])===args[4]))){kv.set(args[1],args[0]);changes=1}}
   else if(sql.startsWith("INSERT INTO nms_audit_logs")){assert.ok(!JSON.stringify(args).includes("fixture-credential"));if(lastChanges===1){audits.push(args);changes=1}}
   else assert.fail(sql);
   lastChanges=changes;
@@ -285,6 +304,69 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.ok(!JSON.stringify([...kv]).includes("fixture-credential"));
  assert.ok(!JSON.stringify([...kv]).includes("fixture-auth-password"));
  console.log("Oracle machine/admin behavioral tests: scope, revoke, reauthorization replay, settings changes and approval gate passed");
+ // Execute the actual route action against the existing control functions, not
+ // just string assertions. Every delegated grant is explicit and scoped.
+ const apiSource=fs.readFileSync("app/routes/api.nms.tsx","utf8"),apiMod={exports:{}};
+ let actor=null;
+ const routeAuth={...auth,getStaffSession:async()=>actor,hasPermission:(s,p)=>s.permissions.includes("*")||s.permissions.includes(p),isSameOrigin:r=>r.headers.get("Origin")===new URL(r.url).origin};
+ new Function("require","module","exports",ts.transpileModule(apiSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{
+  if(n==="../lib/auth.server")return routeAuth;
+  if(n==="../lib/nms-snmp-secret.server")return mod.exports;
+  if(n==="../lib/customer-branch-scope.server"||n==="../lib/online-client-monitoring.server"||n==="../lib/verified-customer-onu.server")return {};
+  throw Error("Unexpected import "+n);
+ },apiMod,apiMod.exports);
+ const callOracle=(operation,extra={},origin="https://erp.example.net")=>apiMod.exports.action({context:{cloudflare:{env}},request:new Request("https://erp.example.net/api/nms",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify({operation,device_id:8,...extra})})});
+ rows.set(8,{...rows.get(8),host:"10.44.0.8",branch_id:1,pop_id:1});
+ scopes.set(41,{branch:1,pop:1});
+ scopes.set(42,{branch:1,pop:2});
+ const core=["network.nms.view","network.nms.devices.manage","network.nms.snmp.manage"];
+ const manager={staffId:41,role:"network_engineer",permissions:[...core,"network.nms.oracle.grants.manage"]};
+ const approver={staffId:41,role:"manager",permissions:[...core,"network.nms.oracle.collection.approve"]};
+ const identity={expected_sys_name:"fixture-8",expected_sys_object_id:"1.3.6.1.4.1.99999"};
+ const registryBeforeDelegation=kv.get("nms.oracle.sync.registration.v1");
+ assert.equal((await callOracle("oracle_sync_status")).status,401);
+ actor={...manager,permissions:core};
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,403);
+ actor=manager;
+ for(const operation of ["oracle_sync_installer","oracle_sync_create_key","oracle_sync_replace_key","oracle_sync_unknown"]){
+  assert.equal((await callOracle(operation,{confirm_replace:true})).status,403);
+ }
+ assert.equal((await callOracle("oracle_sync_status",{device_id:undefined})).status,403);
+ assert.equal((await callOracle("oracle_sync_authorize",identity,"https://other.example.net")).status,403);
+ assert.equal((await callOracle("oracle_sync_authorize",{...identity,device_id:"8"})).status,403);
+ actor={...manager,staffId:42};
+ assert.equal((await callOracle("oracle_sync_status")).status,404);
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,404);
+ actor=manager;
+ const beforeScopeRace=audits.length;
+ beforeScopedWrite=()=>{rows.get(8).pop_id=2};
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,409);
+ assert.equal(audits.length,beforeScopeRace);
+ assert.equal(kv.has("nms.oracle.sync.device.v1.8"),false);
+ rows.get(8).pop_id=1;
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,200);
+ const deviceGrant=await (await machine(8)).json();
+ assert.equal(deviceGrant.approved,false);
+ const scopedView=await (await callOracle("oracle_sync_status")).json();
+ assert.equal(scopedView.authorized,true);
+ assert.equal(scopedView.credential,undefined);assert.equal(scopedView.oracle_config_token,undefined);
+ assert.equal((await callOracle("oracle_sync_approve")).status,403);
+ actor=approver;
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,403);
+ assert.equal((await callOracle("oracle_sync_revoke")).status,403);
+ assert.equal((await callOracle("oracle_sync_approve")).status,409);
+ assert.equal((await machine(8,{revision:deviceGrant.revision,result:"passed"})).status,200);
+ assert.equal((await callOracle("oracle_sync_approve")).status,200);
+ actor=manager;
+ beforeScopedWrite=()=>{scopes.delete(41)};
+ assert.equal((await callOracle("oracle_sync_revoke")).status,409);
+ assert.equal((await (await machine(8)).json()).approved,true);
+ scopes.set(41,{branch:1,pop:null});
+ assert.equal((await callOracle("oracle_sync_revoke")).status,200);
+ assert.equal((await machine(8)).status,403);
+ assert.equal(kv.get("nms.oracle.sync.registration.v1"),registryBeforeDelegation);
+ assert.equal((await oracleSyncAdmin(env,41,{operation:"oracle_sync_installer",device_id:8},true)).status,403);
+ console.log("Oracle delegated grant and approval permissions, scope races, key isolation and explicit revoke passed");
  // Real router control functions, separate exact-ID test candidate and mapping.
  routers.set(3,{id:3,telemetry_router_id:30,branch_id:1,pop_id:1});
  const ra=(op,extra={})=>oracleRouterAdmin(env,1,{operation:op,router_id:3,...extra});

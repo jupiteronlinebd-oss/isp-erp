@@ -49,8 +49,9 @@ function ipv4Mode(host:string){
  if(a===0||a===127||a>=224||(a===169&&b===254)||(a===192&&((b===0&&(c===0||c===2))||(b===88&&c===99)))||(a===198&&(b===18||b===19||(b===51&&c===100)))||(a===203&&b===0&&c===113))return null;
  return "dst_nat";
 }
-async function rowFor(db:D1Database,id:number){
- return db.prepare("SELECT d.id,lower(coalesce(d.device_type,d.type,'')) AS kind,coalesce(d.management_host,d.ip_address) AS host,s.snmp_port AS port,s.snmp_version AS version,s.connection_mode AS mode,s.snmp_credential_ciphertext AS ciphertext,d.branch_id,d.pop_id,d.status,s.polling_enabled FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=?").bind(id).first<DeviceRow>();
+async function rowFor(db:D1Database,id:number,scopeStaffId?:number){
+ const scope=scopeStaffId===undefined?"":" AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))";
+ return db.prepare("SELECT d.id,lower(coalesce(d.device_type,d.type,'')) AS kind,coalesce(d.management_host,d.ip_address) AS host,s.snmp_port AS port,s.snmp_version AS version,s.connection_mode AS mode,s.snmp_credential_ciphertext AS ciphertext,d.branch_id,d.pop_id,d.status,s.polling_enabled FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=?"+scope).bind(id,...(scopeStaffId===undefined?[]:[scopeStaffId])).first<DeviceRow>();
 }
 async function candidate(env:OracleSyncEnv,r:DeviceRow|null,name:string,oid:string,authorizationNonce:string){
  if(!r||!["olt","switch"].includes(r.kind)||String(r.status||"").toLowerCase()==="archived"||!r.ciphertext||!r.host||
@@ -80,10 +81,15 @@ const noStore=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Ca
 const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.now()-Date.parse(stamp)<=10*60_000;
 // The existing settings store holds hashes, encrypted secrets and bounded grants.
 // A conditional UPDATE/INSERT and audit occur in one D1 batch.
-async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null){
+async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null,scopedDevice?:DeviceRow){
  const value=JSON.stringify(next);
- const write=previous===null?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value):
- db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?").bind(value,key,previous);
+ // Recheck the same Branch/POP and device kind inside the conditional write,
+ // rather than relying on an earlier browser or authorization snapshot.
+ const scope="EXISTS(SELECT 1 FROM network_devices d JOIN staff_branch_scopes sc ON sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id) WHERE d.id=? AND d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type,''))=?)";
+ const scopeArgs=scopedDevice?[staffId,scopedDevice.id,scopedDevice.branch_id,scopedDevice.pop_id,scopedDevice.kind]:[];
+ const write=previous===null?(scopedDevice?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE "+scope).bind(key,value,...scopeArgs):
+ db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value)):
+ db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?"+(scopedDevice?" AND "+scope:"")).bind(value,key,previous,...scopeArgs);
  const result=await db.batch([write,db.prepare("INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json) SELECT ?,?,'oracle_config_sync',?,? WHERE changes()=1").bind(staffId,action,id===null?null:String(id),JSON.stringify({device_id:id,changed:true}))]);
  return Number(result[0]?.meta?.changes)===1;
 }
@@ -108,9 +114,13 @@ async function oracleHostStatus(env:OracleSyncEnv,reg:Registration|null){
  const current=!!reg&&host?.generation===reg.generation&&typeof host.last_seen_at==="string"&&Number.isFinite(Date.parse(host.last_seen_at));
  return {connected:current&&fresh(host.last_seen_at),last_seen_at:current?host.last_seen_at:null,version:current&&typeof host.version==="string"&&hashPattern.test(host.version)?host.version:null};
 }
-// Called only after the existing NMS staff authentication, same-origin and admin checks.
-export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any){
+// Called only after staff authentication, same-origin and operation-specific
+// permission checks. Delegated callers can never read or replace the host key.
+export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any,delegated=false){
  const op=body.operation;
+ if(delegated&&(!Number.isSafeInteger(staffId)||staffId<1||!Number.isSafeInteger(body.device_id)||body.device_id<1||
+    !["oracle_sync_status","oracle_sync_authorize","oracle_sync_approve","oracle_sync_revoke"].includes(op)))
+   return noStore({success:false,error:"Scoped Oracle device permission required"},403);
  const raw=await setting(env.DB,oracleKey),reg=registration(raw);
  if(op==="oracle_sync_status"&&body.device_id===undefined)return noStore({success:true,registered:!!reg,host:await oracleHostStatus(env,reg)});
  if(op==="oracle_sync_installer"){
@@ -131,15 +141,16 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any)
  }
  const id=body.device_id;
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Select a valid device."},400);
- const r=await rowFor(env.DB,id);
+ const r=await rowFor(env.DB,id,delegated?staffId:undefined);
  if(!r||!["olt","switch"].includes(r.kind))return noStore({success:false,error:"Select an OLT or Switch."},404);
+ const scopedDevice=delegated?r:undefined;
  const key=grantKey(id),old=await setting(env.DB,key),g=grant(old);
  const current=g&&reg&&g.generation===reg.generation?await candidateOrNull(env,r,g.expected_sys_name,g.expected_sys_object_id,g.authorization_nonce):null;
  const matches=!!current&&current.revision===g?.revision;
  if(op==="oracle_sync_status")return noStore({success:true,registered:!!reg,authorized:matches,configured:!!g,expected_sys_name:g?.expected_sys_name||"",expected_sys_object_id:g?.expected_sys_object_id||"",last_result:matches?g?.last_result:"pending",verified_at:matches?g?.verified_at:null,approved:matches&&g?.approved===true,needs_reauthorize:!!g&&!matches});
  if(op==="oracle_sync_revoke"){
    if(old===null)return noStore({success:true,message:"No grant exists."});
-   if(!await saveControl(env.DB,key,old,{revoked:true},staffId,op,id))return noStore({success:false,error:"Grant changed; refresh."},409);
+   if(!await saveControl(env.DB,key,old,{revoked:true},staffId,op,id,scopedDevice))return noStore({success:false,error:"Grant changed; refresh."},409);
    return noStore({success:true,message:"Oracle device permission revoked."});
  }
  if(!reg)return noStore({success:false,error:"Generate the Oracle configuration key first."},409);
@@ -150,12 +161,12 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any)
    const c=await candidateOrNull(env,r,body.expected_sys_name,body.expected_sys_object_id,authorizationNonce);
    if(!c)return noStore({success:false,error:"Save a paused Oracle connection with supported read-only credentials and valid IPv4 path first. Public OLT/Switch requires SHA1/AES SNMPv3 authPriv; Switch also requires a locally verified source restriction."},409);
    const next:Grant={generation:reg.generation,authorization_nonce:authorizationNonce,revision:c.revision,expected_sys_name:c.expected_sys_name,expected_sys_object_id:c.expected_sys_object_id,last_result:"pending",verified_at:null,approved:false};
-   if(!await saveControl(env.DB,key,old,next,staffId,op,id))return noStore({success:false,error:"Grant changed; refresh."},409);
+   if(!await saveControl(env.DB,key,old,next,staffId,op,id,scopedDevice))return noStore({success:false,error:"Grant changed; refresh."},409);
    return noStore({success:true,message:"Current saved revision authorized for Oracle read-only test; collection not approved."});
  }
  if(op==="oracle_sync_approve"){
    if(!matches||!g||g.last_result!=="passed"||!fresh(g.verified_at))return noStore({success:false,error:"A fresh matching Oracle test ACK is required."},409);
-   if(!await saveControl(env.DB,key,old,{...g,approved:true},staffId,op,id))return noStore({success:false,error:"Grant changed; refresh."},409);
+   if(!await saveControl(env.DB,key,old,{...g,approved:true},staffId,op,id,scopedDevice))return noStore({success:false,error:"Grant changed; refresh."},409);
    return noStore({success:true,message:"Verified revision approved for collection on an explicitly enabled Oracle collector."});
  }
  return noStore({success:false,error:"Unknown Oracle sync operation."},400);
