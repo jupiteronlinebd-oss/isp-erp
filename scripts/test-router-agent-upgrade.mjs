@@ -13,7 +13,7 @@ const between = (start, end) => {
   return source.slice(i, j);
 };
 
-assert.ok(source.includes("agent_version") && source.includes("1.22"), "Current Router Agent version must be declared");
+assert.ok(source.includes("agent_version") && source.includes('SPLIT_AGENT_VERSION="1.23"') && source.includes("1.22"), "Split and compatible legacy agent versions must be declared");
 const upgrade = between("'  :if ([:len $scriptIds]=1) do={',", "'  } else={',");
 for (const marker of [
   "Existing Router Agent script endpoint did not match",
@@ -23,13 +23,16 @@ for (const marker of [
   "Router Agent upgrade failed; previous script restored",
   "Agent source verification failed; original script restored",
   "Router Agent updated to 1.22",
+  "Router Agent updated to 1.23",
 ]) assert.ok(upgrade.includes(marker), `Missing safe upgrade guard: ${marker}`);
 assert.ok(upgrade.includes("source=$newSource") && source.includes("installerSource(source)"), "Existing script must receive full current source, not token-only replacement");
 assert.ok(upgrade.includes("/system script set $scriptId source=$oldSource"), "Rollback must restore original source");
 for (const marker of ["/poll", "accounting_due", "/ack", "1.22"]) {
   assert.ok(upgrade.includes(marker), `Upgrade verification must check ${marker}`);
 }
-assert.ok(source.includes("Existing Router Agent scheduler was left unchanged."), "Preserve existing scheduler");
+assert.ok(source.includes("Existing Router Agent scheduler was left unchanged."), "Preserve existing scheduler when the operator opts out");
+assert.ok(upgrade.includes("agent_role") && upgrade.includes("ipam_binding"), "Verify the distinct split-agent program and reject legacy IPAM content");
+assert.ok(source.includes("Ambiguous ERP scripts; no changes made"), "Do not replace an ambiguous or unrelated script");
 assert.ok(source.includes("Telemetry scheduler exists without its script; no changes made"), "Preserve telemetry safeguards");
 // Optional IPv6 metadata cannot be a precondition for IPv4 accounting. Keep
 // this guard separate from the outer block that reports a whole-batch failure.
