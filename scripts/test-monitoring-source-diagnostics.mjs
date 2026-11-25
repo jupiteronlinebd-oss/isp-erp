@@ -134,4 +134,44 @@ const networkPage=readFileSync(new URL("../app/components/NetworkWorkspace.tsx",
 assert.ok(!networkPage.includes('p.online?'),"UI must distinguish false from an unavailable/null measurement");
 assert.ok(networkPage.includes('p.online===false?t("OFFLINE"):t("UNKNOWN")'));
 assert.ok(networkPage.includes('t("● PROBES UNAVAILABLE")'));
+// Run the actual dashboard snapshot selector against isolated multi-router
+// fixtures: telemetry registration IDs are NOT ERP router inventory IDs.
+const start=networkPage.indexOf("export function isFreshRouterSample(");
+const end=networkPage.indexOf("export default function NetworkWorkspace",start);
+assert.ok(start>=0&&end>start);
+const dashboardExports={};
+runInNewContext(ts.transpileModule(networkPage.slice(start,end),{
+ compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+}).outputText,{exports:dashboardExports,Date});
+const pick=dashboardExports.selectedRouterSnapshot, stamp=Date.now(), at=ms=>new Date(stamp+ms).toISOString();
+const dashboardData={
+ erpRouters:[{id:1,name:"Fixture A"},{id:2,name:"Fixture B"}],
+ routers:[{id:101,mikrotik_router_id:1,is_active:1},{id:1,mikrotik_router_id:2,is_active:1},{id:999,mikrotik_router_id:1,is_active:0}],
+ telemetry:[{router_id:1,cpu_load:99,received_at:at(-1000)},{router_id:101,cpu_load:7,received_at:at(-5000)}],
+ trafficSamples:[
+  {router_id:1,interface_name:"aggregate",rx_bps:999,source_timestamp:at(-1000),received_at:at(-1000)},
+  {router_id:999,interface_name:"aggregate",rx_bps:888,source_timestamp:at(-1000),received_at:at(-1000)},
+  {router_id:101,interface_name:"aggregate",rx_bps:123,source_timestamp:at(-2000),received_at:at(-1000)}],
+ devices:[{id:8,device_type:"olt",status:"active"},{id:9,device_type:"switch",status:"active"},{id:10,device_type:"olt",status:"archived"}],
+ mappings:[{router_id:101,device_id:8},{router_id:101,device_id:8},{router_id:1,device_id:9},{router_id:101,device_id:10}]
+};
+// The existing active-only API returns no is_active on the inventory rows.
+assert.equal(dashboardExports.activeInventoryRouters(dashboardData).length,2);
+assert.equal(dashboardExports.activeInventoryRouters({erpRouters:[{id:1},{id:2,is_active:0}]}).length,1);
+assert.ok(networkPage.includes("activeInventoryRouters(ingestData)"),"Dropdown uses the actual status endpoint projection");
+const livePorts={router:{id:1},polled_at:at(-2000),interfaces:[{name:"sfp1",status:"up"}]};
+let view=pick(dashboardData,"1",livePorts,false,false,stamp);
+assert.equal(view.aggregate.rx_bps,123);assert.equal(view.telemetry.cpu_load,7);
+assert.equal(view.olts,1);assert.equal(view.switches,0);assert.equal(view.ports.length,1);
+view=pick(dashboardData,"2",livePorts,false,false,stamp);
+assert.equal(view.aggregate.rx_bps,999);assert.equal(view.ports,null,"Previous router port response must not appear under new selection");
+assert.equal(pick(dashboardData,"3",livePorts,false,false,stamp).aggregate,null);
+assert.equal(pick(dashboardData,"1",livePorts,true,false,stamp).aggregate,null,"Failed ingest refresh cannot show previous aggregate as live");
+assert.equal(pick(dashboardData,"1",livePorts,false,true,stamp).ports,null,"Failed interface refresh cannot show previous port state as live");
+assert.equal(pick(dashboardData,"1",livePorts,false,false,stamp+181000).ports,null);
+assert.equal(pick(dashboardData,"1",livePorts,false,false,stamp+181000).aggregate,null);
+assert.equal(pick(dashboardData,"1",{...livePorts,polled_at:at(1000)},false,false,stamp).ports,null,"Future samples are not live");
+assert.equal(pick(dashboardData,"1",{...livePorts,interfaces:[]},false,false,stamp).ports.length,0,"Measured empty response is distinct from no sample");
+assert.ok(networkPage.includes('hidden={!shown("ports")}')&&networkPage.includes('hidden={!shown("telemetry")}'),"Dashboard sections remain individually configurable");
+console.log("PASS selected router overview: namespace identity, permitted mapped counts, stale/future/failed samples and independent view options");
 console.log("PASS safe PPPoE snapshot, source freshness and unknown RouterOS transport-error monitoring");

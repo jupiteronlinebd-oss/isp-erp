@@ -214,6 +214,66 @@ async function test() {
   await assert.rejects(approve(failing),/fixture_audit/);
   assert.equal(scalar("SELECT count(*) FROM network_devices WHERE ip_address='192.0.2.9'"),0);
 
+  // Exercise the actual discovery inventory helper without optional metadata.
+  // Missing discovery tables or old agent schema must not erase inventory.
+  const source=read('app/routes/network-olt-router-discovery.tsx');
+  const start=source.indexOf('function observationTimestamp('),end=source.indexOf('export async function loader(',start);
+  assert.ok(start>=0&&end>start);
+  const {loadDiscoveryRouterInventory}=compiled(source.slice(start,end));
+  const routerFixture=new DatabaseSync(':memory:');
+  routerFixture.exec(`
+   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
+   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+   INSERT INTO erp_mikrotik_routers VALUES(1,'JOS-R5 fixture',1,1,11),(2,'Foreign POP',1,1,12),(3,'Disabled',0,1,11);
+   INSERT INTO staff_branch_scopes VALUES(7,1,11);
+   CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY,last_seen_at TEXT);
+   INSERT INTO mikrotik_router_agent_tokens VALUES(1,'2026-11-01 00:00:00'),(2,'2026-11-01 00:00:00');
+  `);
+  let fault='',readCount=0;
+  const fixtureDb={prepare(sql){assert.match(sql,/^SELECT /);return {bind(...args){return {async all(){
+    readCount++;if(fault&&sql.includes(fault))throw Error('fixture storage unavailable');
+    assert.ok(args.length<=2,'All metadata reads use a bounded JSON ID array');
+    return {results:routerFixture.prepare(sql).all(...args)};
+  }}}}}};
+  let inventory=await loadDiscoveryRouterInventory(fixtureDb,false,7);
+  assert.deepEqual(inventory.routers.map(r=>r.id),[1]);
+  assert.equal(inventory.routers[0].last_seen_at,'2026-11-01 00:00:00');
+  assert.equal(inventory.routers[0].agent_version,null);
+  assert.equal(inventory.routers[0].last_neighbor_count,null);
+  assert.ok(inventory.unavailable.includes('OLT / Switch discovery'));
+  assert.ok(inventory.unavailable.includes('Agent version / heartbeat'));
+  assert.ok(!inventory.unavailable.includes('Agent heartbeat'),'Legacy heartbeat fallback still works');
+  const countBefore=readCount;
+  assert.deepEqual((await loadDiscoveryRouterInventory(fixtureDb,false,999)).routers,[]);
+  assert.equal(readCount,countBefore+1,'No optional metadata reads for empty scope');
+  routerFixture.exec(`
+   ALTER TABLE erp_mikrotik_routers ADD COLUMN connection_mode TEXT;
+   ALTER TABLE mikrotik_router_agent_tokens ADD COLUMN agent_version TEXT;
+   UPDATE erp_mikrotik_routers SET connection_mode='api_ssl' WHERE id=1;
+   UPDATE mikrotik_router_agent_tokens SET agent_version='1.22' WHERE router_id=1;
+   CREATE TABLE olt_router_discovery_runs(router_id INTEGER PRIMARY KEY,last_received_at TEXT,last_neighbor_count INTEGER);
+   CREATE TABLE network_discovery_receipts(router_id INTEGER PRIMARY KEY,last_received_at TEXT,last_record_count INTEGER);
+   INSERT INTO olt_router_discovery_runs VALUES(1,'2026-11-01 00:02:00',4),(2,'2026-11-01 00:02:00',8);
+   INSERT INTO network_discovery_receipts VALUES(1,'2026-11-01 00:01:00',0),(2,'2026-11-01 00:03:00',9);
+  `);
+  inventory=await loadDiscoveryRouterInventory(fixtureDb,false,7);
+  assert.deepEqual(inventory.unavailable,[]);
+  assert.equal(inventory.routers[0].connection_mode,'api_ssl');
+  assert.equal(inventory.routers[0].agent_version,'1.22');
+  assert.equal(inventory.routers[0].last_neighbor_count,4,'A stale modern receipt must not override newer legacy evidence');
+  routerFixture.exec("UPDATE network_discovery_receipts SET last_received_at='2026-11-01 00:03:00',last_record_count=0 WHERE router_id=1");
+  assert.equal((await loadDiscoveryRouterInventory(fixtureDb,false,7)).routers[0].last_neighbor_count,0,'An actual zero-count report remains zero');
+  fault='FROM network_discovery_receipts';
+  inventory=await loadDiscoveryRouterInventory(fixtureDb,false,7);
+  assert.equal(inventory.routers.length,1);
+  assert.equal(inventory.routers[0].last_neighbor_count,4);
+  assert.ok(inventory.unavailable.includes('OLT / Switch discovery'));
+  fault='SELECT r.id,r.name FROM erp_mikrotik_routers';
+  await assert.rejects(loadDiscoveryRouterInventory(fixtureDb,false,7),/fixture storage unavailable/);
+  fault='';
+  assert.deepEqual((await loadDiscoveryRouterInventory(fixtureDb,true,1)).routers.map(r=>r.id),[2,1],'Admin inventory excludes inactive routers only');
+  routerFixture.close();
+  console.log('PASS discovery router inventory survives legacy/missing metadata; scoped and truthful diagnostics');
   console.log('PASS scoped registration, retry/rollback, legacy placement, isolated discovery and device write permissions');
 }
 test().catch(error=>{console.error(error);process.exitCode=1;});

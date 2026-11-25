@@ -40,7 +40,7 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
     if (specifier === './lib/customer-updates') return customerUpdates;
     if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
@@ -91,6 +91,21 @@ const searchModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSearch.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link}:require(name)});
+const networkNavModule = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+}).outputText,{exports:networkNavModule,require:name=>name==='react-router'?{Link:link}:name.endsWith('.css')?{}:require(name)});
+// Test the actual shared network workspace visibility, not a copied menu.
+const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(role,permissions).flatMap(section=>section.links.map(link=>link.to));
+assert.equal(sectionLinks(null,[]).length,0);
+assert.equal(sectionLinks('staff',['billing.view']).length,0);
+assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
+assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/olt-router-discovery#router-topology'));
+assert.ok(sectionLinks('admin',['*']).includes('/modules/mikrotik'));
+assert.ok(networkNavModule.isNetworkManagementPath('/network/switch/42'));
+assert.ok(!networkNavModule.isNetworkManagementPath('/billing/list'));
 let shellPath = '/billing/list', shellData;
 const localSearch = React.createElement('form', {method:'get',action:'/billing/list','aria-label':'Local billing search'},
   React.createElement('input',{name:'q',defaultValue:'local query'}),React.createElement('button',{type:'submit'},'Search billing'));
@@ -100,6 +115,7 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='react'||name==='react/jsx-runtime')return require(name);
     if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
     if(name==='./components/CustomerSearch')return searchModule;
+    if(name==='./components/NetworkManagementNav')return networkNavModule;
     if(name==='./lib/customer-updates')return customerUpdates;
     if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
     if(name==='./lib/ui-navigation')return {navGroups:[]};
@@ -250,7 +266,7 @@ void (async () => {
       if (name.endsWith('.css')) return {};
       if ([
         './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
-        './lib/ui-navigation', './components/ErpAppearance', './components/StaffAccountMenu',
+        './lib/ui-navigation', './components/NetworkManagementNav', './components/ErpAppearance', './components/StaffAccountMenu',
         './components/PageHelp', './components/CustomerSearch',
         './lib/software-subscription', './locales', './lib/ui-language-context',
         './components/SessionLocationGuard', './components/StaffErpPageAudit',
@@ -701,4 +717,61 @@ void (async () => {
   }
   assert.equal(reads,8);
   console.log('PASS Backup & Recovery loader: retryable auth outage, genuine login redirect, permission denial and existing read/manage access.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+
+
+// Storage Governance uses the same read-only auth semantics as Backup & Recovery.
+void (async () => {
+  let state='store', reads=0;
+  const session={staffId:7,role:'staff',permissions:[]};
+  const route={}, report={status:'unknown'};
+  const js=ts.transpileModule(fs.readFileSync('app/routes/storage-governance.tsx','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+  }).outputText;
+  const db={};
+  vm.runInNewContext(js,{
+    exports:route,Response,
+    require(name){
+      if(name==='react'||name==='react/jsx-runtime')return require(name);
+      if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
+      if(name==='../lib/use-ui-language')return {};
+      if(name==='../lib/auth.server')return {
+        async getStaffSession(_env,_request,touch,options){
+          assert.equal(touch,false);
+          assert.equal(options?.throwOnError,true);
+          if(state==='store')throw Error('Private session-store failure');
+          return state==='expired'?null:session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes(p),
+      };
+      if(name==='../lib/storage-governance.server')return {async readStorageGovernance(value){
+        assert.equal(value,db);reads++;return report;
+      }};
+      throw Error('Unexpected import: '+name);
+    },
+  });
+  const env={DB:db,CACHE:{},BACKUPS:{}};
+  const load=()=>route.loader({request:new Request('https://erp.jupiterbd.net/storage-governance'),context:{cloudflare:{env}}});
+  let unavailable;
+  try {await load();} catch(error){unavailable=error;}
+  assert.ok(unavailable instanceof Response);
+  assert.equal(unavailable.status,503);
+  assert.equal(unavailable.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(await unavailable.text(),'Session verification temporarily unavailable; retry shortly');
+  state='expired';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===302&&error.headers.get('Location')==='/login');
+  state='healthy';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===403);
+  assert.equal(reads,0);
+  for(const [role,permissions] of [['staff',['backup.view']],['admin',[]],['super_admin',[]]]){
+    session.role=role;session.permissions=permissions;
+    const result=await load();
+    assert.equal(result.report,report);
+    assert.equal(result.bindings.d1,true);
+    assert.equal(result.bindings.kv,true);
+    assert.equal(result.bindings.r2_documents,false);
+    assert.equal(result.bindings.r2_backups,true);
+  }
+  assert.equal(reads,3);
+  console.log('PASS Storage Governance loader: retryable auth outage, genuine expiry, RBAC and read-only report.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,4 +1,5 @@
 import {advertisedVendor} from "../lib/network-vendor";
+import RouterTopologyPanel from "../components/RouterTopologyPanel";
 import { UiText } from "../components/UiText";
 import type { LoaderFunctionArgs } from "react-router";
 import { useState } from "react";
@@ -16,12 +17,56 @@ type Candidate={id:number;router_id:number;router_name:string;source:string;devi
 type DeviceRow={id:number;name:string;device_type:string;vendor:string|null;model:string|null;management_host:string|null;management_port:number|null;branch_id:number|null;pop_id:number|null;branch_name:string|null;pop_name:string|null;status:string};
 type DeviceLink={device_id:number;router_id:number;router_name:string};
 
-const fresh=(value:string|null)=>value!==null&&Date.now()-Date.parse(value.replace(" ","T")+"Z")<=15*60*1000;
+function observationTimestamp(value:string|null){
+ if(!value)return NaN;
+ const raw=value.trim().replace(" ","T");
+ return Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw)?raw:raw+"Z");
+}
+const fresh=(value:string|null)=>{const age=Date.now()-observationTimestamp(value);return Number.isFinite(age)&&age>=0&&age<=15*60*1000;};
 const bd=(value:string|null)=>{
  if(!value)return "—";
- const d=new Date(value.replace(" ","T")+"Z");
+ const d=new Date(observationTimestamp(value));
  return Number.isFinite(d.getTime())?d.toLocaleString("en-GB",{timeZone:"Asia/Dhaka",day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}):"—";
 };
+// Inventory is authoritative; optional discovery/agent schema or storage failures
+// must not turn an existing active router into an empty registration list.
+export async function loadDiscoveryRouterInventory(db:D1Database,admin:boolean,staffId:number){
+ type Base={id:number;name:string};
+ type Agent={router_id:number;last_seen_at:string|null;agent_version?:string|null};
+ type Receipt={router_id:number;last_received_at:string|null;last_neighbor_count:number|null};
+ const base=await db.prepare("SELECT r.id,r.name FROM erp_mikrotik_routers r WHERE r.is_active=1 AND "+
+   "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
+   "ORDER BY r.name LIMIT 500").bind(admin?1:0,staffId).all<Base>();
+ const inventory=base.results||[];
+ const unavailable:string[]=[];
+ if(!inventory.length)return {routers:[] as Router[],unavailable};
+ // A single bound array avoids D1's variable limit. Only IDs from the scoped
+ // active inventory can be read, including on the fallback paths.
+ const ids=JSON.stringify(inventory.map(row=>row.id));
+ const read=async<T,>(label:string,sql:string)=>{
+  try{return {rows:(await db.prepare(sql).bind(ids).all<T>()).results||[],available:true};}
+  catch{unavailable.push(label);return {rows:[] as T[],available:false};}
+ };
+ const [modes,agent,legacy,modern]=await Promise.all([
+  read<{id:number;connection_mode:string}>("Connection mode","SELECT id,connection_mode FROM erp_mikrotik_routers WHERE id IN (SELECT value FROM json_each(?))"),
+  read<Agent>("Agent version / heartbeat","SELECT router_id,last_seen_at,agent_version FROM mikrotik_router_agent_tokens WHERE router_id IN (SELECT value FROM json_each(?))"),
+  read<Receipt>("Legacy OLT discovery","SELECT router_id,last_received_at,last_neighbor_count FROM olt_router_discovery_runs WHERE router_id IN (SELECT value FROM json_each(?))"),
+  read<Receipt>("OLT / Switch discovery","SELECT router_id,last_received_at,last_record_count AS last_neighbor_count FROM network_discovery_receipts WHERE router_id IN (SELECT value FROM json_each(?))")
+ ]);
+ const heartbeat=agent.available?agent:await read<Agent>("Agent heartbeat","SELECT router_id,last_seen_at FROM mikrotik_router_agent_tokens WHERE router_id IN (SELECT value FROM json_each(?))");
+ const routers:Router[]=inventory.map(row=>{
+  const meta=heartbeat.rows.find(item=>item.router_id===row.id);
+  // Prefer the newer report, not a stale modern receipt over a fresh legacy one.
+  const receipts=[modern.rows.find(item=>item.router_id===row.id),legacy.rows.find(item=>item.router_id===row.id)]
+   .filter((item):item is Receipt=>Boolean(item&&Number.isFinite(observationTimestamp(item.last_received_at))&&observationTimestamp(item.last_received_at)<=Date.now()))
+   .sort((a,b)=>observationTimestamp(b.last_received_at)-observationTimestamp(a.last_received_at));
+  return {...row,connection_mode:modes.rows.find(item=>item.id===row.id)?.connection_mode||"",
+   last_seen_at:meta?.last_seen_at??null,agent_version:meta?.agent_version??null,
+   last_discovery_at:receipts[0]?.last_received_at??null,last_neighbor_count:receipts[0]?.last_neighbor_count??null};
+ });
+ return {routers,unavailable:unavailable.sort()};
+}
+
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
  const session=await getStaffSession(env,request);
@@ -31,20 +76,15 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const canViewSwitch=admin||hasPermission(session,"network.switch.view");
  if(!canViewOlt&&!canViewSwitch)throw new Response("Network device view permission required",{status:403});
  const db=env.DB;
- const [oltsR,routersR]=await Promise.all([
+ const [oltsR,routerInventory]=await Promise.all([
   db.prepare("SELECT d.id,d.name,coalesce(d.vendor,d.brand) AS vendor,d.model,d.management_host,d.management_port,d.ip_address,b.name AS branch_name,p.name AS pop_name "+
    "FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id "+
    "WHERE (d.device_type='olt' OR (d.device_type IS NULL AND lower(d.type)='olt')) AND "+
    "(?=1 OR EXISTS (SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=d.branch_id AND (s.pop_id IS NULL OR s.pop_id=d.pop_id))) ORDER BY d.name LIMIT 500")
    .bind(admin?1:0,session.staffId).all<Olt>(),
-  db.prepare("SELECT r.id,r.name,r.connection_mode,t.last_seen_at,t.agent_version,coalesce(nd.last_received_at,run.last_received_at) AS last_discovery_at,coalesce(nd.last_record_count,run.last_neighbor_count) AS last_neighbor_count "+
-   "FROM erp_mikrotik_routers r LEFT JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id "+
-   "LEFT JOIN olt_router_discovery_runs run ON run.router_id=r.id "+
-   "LEFT JOIN network_discovery_receipts nd ON nd.router_id=r.id WHERE r.is_active=1 AND "+
-   "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=r.branch_id AND (s.pop_id IS NULL OR s.pop_id=r.pop_id))) "+
-   "ORDER BY r.name LIMIT 500").bind(admin?1:0,session.staffId).all<Router>().catch(()=>({results:[] as Router[]}))
+  loadDiscoveryRouterInventory(db,admin,session.staffId).catch(()=>{throw new Response("Router inventory temporarily unavailable",{status:503,headers:{"Cache-Control":"private, no-store"}});})
  ]);
- const olts=canViewOlt?(oltsR.results||[]):[],routers=routersR.results||[];
+ const olts=canViewOlt?(oltsR.results||[]):[],routers=routerInventory.routers;
  const ids=olts.map(d=>d.id);
  const placeholders=ids.map(()=>"?").join(",");
  const [obsR,assignedR,candidatesR,inferredR]=await Promise.all([
@@ -82,7 +122,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const observations=obsR.results||[],assigned=assignedR.results||[],candidates=candidatesR.results||[],inferred=inferredR.results||[];
 
  // Both OLT and Switch inventory are shown without touching existing OLT observations.
- const [candidateRowsResult,registeredResult,linksResult]=await Promise.all([
+ const [candidateRowsResult,registeredResult,linksResult,matchedNeighborsResult]=await Promise.all([
    db.prepare(
      "SELECT c.id,c.router_id,r.name AS router_name,c.source,c.device_type_hint,c.identity,c.platform,c.management_ip,c.mac_address,c.local_interface,c.evidence,c.last_seen_at,c.seen_count "+
      "FROM network_discovery_candidates c JOIN erp_mikrotik_routers r ON r.id=c.router_id "+
@@ -101,21 +141,46 @@ export async function loader({context,request}:LoaderFunctionArgs){
      "SELECT m.device_id,m.router_id,r.name AS router_name FROM network_device_router_links m "+
      "JOIN erp_mikrotik_routers r ON r.id=m.router_id JOIN network_devices d ON d.id=m.device_id AND d.branch_id IS r.branch_id AND d.pop_id IS r.pop_id WHERE m.removed_at IS NULL AND "+
      "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))"
-   ).bind(admin?1:0,session.staffId).all<DeviceLink>().catch(()=>({results:[] as DeviceLink[]}))
+   ).bind(admin?1:0,session.staffId).all<DeviceLink>().catch(()=>({results:[] as DeviceLink[]})),
+   // Only registered, scoped, unignored LLDP/MNDP inventory matches are
+   // topology observations. ARP alone never establishes a physical link.
+   db.prepare(`SELECT c.device_id,c.router_id,r.name AS router_name,c.management_ip,
+      c.identity AS advertised_identity,c.platform AS advertised_platform,c.mac_address,c.local_interface,
+      'lldp_mndp' AS match_basis,c.last_seen_at,c.seen_count
+      FROM network_discovery_candidates c
+      JOIN erp_mikrotik_routers r ON r.id=c.router_id AND r.is_active=1
+      JOIN network_devices d ON d.id=c.device_id AND d.branch_id=r.branch_id AND d.pop_id IS r.pop_id
+      WHERE c.source='lldp_mndp' AND c.evidence='inventory_match' AND c.ignored_at IS NULL
+        AND lower(coalesce(d.status,''))!='archived'
+        AND ((lower(coalesce(d.device_type,d.type))='olt' AND ?=1) OR
+             (lower(coalesce(d.device_type,d.type))='switch' AND ?=1))
+        AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))
+        AND ((nullif(trim(c.mac_address),'') IS NOT NULL AND upper(replace(trim(d.mac_address),'-',':'))=upper(replace(trim(c.mac_address),'-',':')))
+          OR (nullif(trim(d.mac_address),'') IS NULL AND nullif(trim(c.management_ip),'') IS NOT NULL
+              AND (c.management_ip=d.ip_address OR c.management_ip=d.management_host)
+              AND nullif(trim(c.identity),'') IS NOT NULL AND lower(trim(c.identity))=lower(trim(d.name))))
+        AND NOT EXISTS(SELECT 1 FROM network_devices other WHERE other.id<>d.id
+          AND other.branch_id=d.branch_id AND other.pop_id IS d.pop_id AND lower(coalesce(other.status,''))!='archived'
+          AND ((nullif(trim(c.mac_address),'') IS NOT NULL AND upper(replace(trim(other.mac_address),'-',':'))=upper(replace(trim(c.mac_address),'-',':')))
+            OR (nullif(trim(c.management_ip),'') IS NOT NULL AND (other.ip_address=c.management_ip OR other.management_host=c.management_ip))))
+      ORDER BY c.last_seen_at DESC LIMIT 3000`).bind(canViewOlt?1:0,canViewSwitch?1:0,admin?1:0,session.staffId).all<Observation>().catch(()=>({results:[] as Observation[]}))
  ]);
  const newCandidates=candidateRowsResult.results||[];
  const registered=(registeredResult.results||[]).filter(d=>d.device_type==="olt"?canViewOlt:canViewSwitch);
  const visibleDevices=new Set(registered.map(d=>d.id));
  const deviceLinks=(linksResult.results||[]).filter(link=>visibleDevices.has(link.device_id));
+ const visibleRouters=new Set(routers.map(r=>r.id));
+ const topologyObservations=[...observations,...(matchedNeighborsResult.results||[])].filter(o=>o.device_id!==null&&visibleDevices.has(o.device_id)&&visibleRouters.has(o.router_id));
  const canManageOlt=admin||hasPermission(session,"network.olt.manage");
  const canManageSwitch=admin||hasPermission(session,"network.switch.manage");
- return {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch};
+ const canViewNms=admin||hasPermission(session,"network.nms.view");
+ return {olts,routers,routerMetadataUnavailable:routerInventory.unavailable,observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms};
 }
 const card:React.CSSProperties={padding:16,background:"#fff",border:"1px solid #dae4ed",borderRadius:12};
 const small:React.CSSProperties={fontSize:12,color:"#5e7386"};
 const tag=(good:boolean):React.CSSProperties=>({fontSize:11,fontWeight:700,padding:"4px 8px",borderRadius:7,background:good?"#dcfce7":"#eef2f7",color:good?"#166534":"#526478"});
 export default function OltRouterDiscovery(){
- const {olts,routers,observations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch}=useLoaderData<typeof loader>();
+ const {olts,routers,routerMetadataUnavailable=[],observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms}=useLoaderData<typeof loader>();
  const [selected,setSelected]=useState<Candidate|null>(null);
  const [editDevice,setEditDevice]=useState<DeviceRow|null>(null);
  const [pending,setPending]=useState(false);
@@ -167,6 +232,7 @@ export default function OltRouterDiscovery(){
  for(const row of inferred)clientEvidence.set(row.device_id,[...(clientEvidence.get(row.device_id)||[]),row]);
  const detected=olts.filter(o=>(linked.get(o.id)||[]).some(x=>fresh(x.last_seen_at)));
  const outdatedAgents=routers.filter(r=>{
+   if(routerMetadataUnavailable.includes("Agent version / heartbeat"))return false;
    const m=/^(\d+)\.(\d+)/.exec(r.agent_version||"");
    return !m||Number(m[1])<1||(Number(m[1])===1&&Number(m[2])<19);
  });
@@ -191,6 +257,8 @@ export default function OltRouterDiscovery(){
   </header>
   <section style={{padding:13,background:"#e9f6fb",border:"1px solid #b9dae8",borderRadius:10,fontSize:12,color:"#24556c"}}>
    <UiText value={"RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না। পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।"} leadingSpace trailingSpace /></section>
+  {routerMetadataUnavailable.length>0&&<section role="status" style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1",color:"#80510e"}}><strong><UiText value={"Router inventory loaded; some discovery metadata is unavailable."}/></strong><p style={{...small,margin:"6px 0 0"}}>{routerMetadataUnavailable.map((source,i)=><span key={source}>{i>0?" · ":""}<UiText value={source}/></span>)}</p><p style={{...small,margin:"6px 0 0"}}><UiText value={"Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens."}/></p></section>}
+  <RouterTopologyPanel routers={routers} registered={registered} deviceLinks={deviceLinks} assigned={assigned} observations={topologyObservations} inferred={inferred} canViewNms={canViewNms}/>
   {(outdatedAgents.length>0||noIp.length>0||noMapping.length>0||sharedManagement.length>0||noDirectNeighbors.length>0||agentReadyWithoutDiscovery.length>0)&&<section style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1"}}>
    <h2 style={{fontSize:17,margin:"0 0 7px"}}><UiText value={"Why are Router / OLT matches showing zero?"} /></h2>
    {outdatedAgents.length>0&&<p style={{...small,margin:"5px 0",color:"#80510e"}}>
@@ -284,7 +352,7 @@ export default function OltRouterDiscovery(){
        <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Ignore this discovered candidate? It will not delete a registered device."))void action("ignore",{candidate_id:String(c.id)});}} style={{padding:"7px 10px",borderRadius:7,border:"1px solid #b6c4d1",background:"#fff"}}><UiText value={"Remove / Ignore"} /></button></>}
      </td>
     </tr>)}
-    {!newCandidates.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}><UiText value={"No unmatched candidates yet. Upgrade the existing Router Agent to 1.20 Discovery and verify its outbound reports."} /></td></tr>}
+    {!newCandidates.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}><UiText value={routerMetadataUnavailable.includes("OLT / Switch discovery")?"Discovery metadata unavailable; verify the existing schema and reporting source.":"No unmatched candidates yet. Verify the existing Router Agent discovery reports."} /></td></tr>}
     </tbody></table></div>
   </section>
   <section style={card}>
