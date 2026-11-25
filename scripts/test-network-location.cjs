@@ -12,7 +12,7 @@ function compiled(source, globals = {}) {
   return exports;
 }
 const controls=compiled(read('app/lib/mikrotik-collection.server.ts'));
-const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
+const {registerScopedHttpsRouter, listTelemetryRegistrations, withRouterTelemetryMetadata, detectRouterLocation} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);
@@ -298,6 +298,62 @@ async function test() {
   fault='';
   assert.deepEqual((await loadDiscoveryRouterInventory(fixtureDb,true,1)).routers.map(r=>r.id),[2,1],'Admin inventory excludes inactive routers only');
   routerFixture.close();
+  // The unified Add path creates an identity, never adopts a same-name record.
+  const createNew=async(user,name,branch,pop,registration=null)=>{
+    const result=await registerScopedHttpsRouter(db,user,name,branch,pop,registration,false,true);
+    return {status:result.status,...await result.json()};
+  };
+  const noLocation=await createNew(admin,'New API Bridge',null,null);
+  assert.equal(noLocation.status,200);
+  assert.equal(noLocation.already_registered,false);
+  const savedId=noLocation.router.mikrotik_router_id;
+  const savedRow=database.prepare('SELECT host,port,username,password_ciphertext,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?').get(savedId);
+  assert.equal(savedRow.branch_id,null);assert.equal(savedRow.pop_id,null);assert.equal(savedRow.port,0);
+  assert.equal(savedRow.password_ciphertext,'');
+  const countNew=scalar('SELECT count(*) FROM erp_mikrotik_routers');
+  assert.equal((await createNew(admin,'new api bridge',null,null)).status,409);
+  assert.equal((await createNew(staff(7),'No scope',null,null)).status,403);
+  assert.equal((await createNew(admin,'Invalid location',null,11)).status,403);
+  assert.equal((await createNew(admin,'Legacy',2,21,40)).status,400);
+  assert.equal(scalar('SELECT count(*) FROM erp_mikrotik_routers'),countNew);
+  assert.deepEqual(database.prepare('SELECT host,port,username,password_ciphertext,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?').get(savedId),savedRow);
+  const scopedNew=await createNew(staff(7),'Scoped new bridge',1,11);
+  assert.equal(scopedNew.status,200);assert.equal((await createNew(staff(7),'Scoped new bridge',1,11)).status,409);
+  assert.equal((await createNew(staff(8),'Other scope blocked',1,11)).status,403);
+  database.exec(read('migrations/0039_mikrotik_live_telemetry.sql'));
+  database.prepare("INSERT INTO network_router_telemetry(router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp) VALUES(?,?,?,?,?,?,?,?,?,?)").run(noLocation.router.id,'fixture-event','Fixture Router','CCR','7.24','1d',10,1024,2048,'2026-11-26T00:00:00Z');
+  const enriched=await withRouterTelemetryMetadata(db,[{is_active:1,telemetry_router_id:noLocation.router.id},{is_active:1,telemetry_router_id:scopedNew.router.id},{is_active:0,telemetry_router_id:noLocation.router.id}]);
+  assert.equal(enriched[0].reported_metadata.identity,'Fixture Router');
+  assert.equal(enriched[0].reported_metadata.routeros_version,'7.24');
+  assert.equal(enriched[1].reported_metadata,null);
+  assert.equal(enriched[2].reported_metadata,null);
+  const absent=await withRouterTelemetryMetadata({prepare(){throw Error('fixture storage unavailable')}},[{is_active:1,telemetry_router_id:1}]);
+  assert.equal(absent[0].reported_metadata,null);
+  // Auto location only uses the saved network inventory, with no external IP lookup.
+  // Fixtures deliberately reuse a public/documentation host on different forwarded ports.
+  const addLocationRouter=database.prepare("INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,branch_id,pop_id) VALUES(?,?,?,?,?,?,?)");
+  addLocationRouter.run('Location A','192.0.2.55',2207,'unique-router-user-a','',1,11);
+  addLocationRouter.run('Location B','192.0.2.55',2208,'unique-router-user-b','',2,21);
+  addLocationRouter.run('Location C','192.0.2.56',2207,'unique-router-user-c','',1,11);
+  addLocationRouter.run('Location D','192.0.2.57',2207,'shared-user','',1,12);
+  addLocationRouter.run('Location E','192.0.2.58',2207,'shared-user','',2,21);
+  addLocationRouter.run('Invalid POP','192.0.2.59',2207,'invalid-pop-user','',2,22);
+  const detect=input=>detectRouterLocation(db,admin,input);
+  assert.deepEqual(await detect({host:'192.0.2.55',port:2207}),{branch_id:1,pop_id:11,source:'endpoint'});
+  assert.deepEqual(await detect({host:'192.0.2.55',port:2208}),{branch_id:2,pop_id:21,source:'endpoint'});
+  assert.equal(await detect({host:'192.0.2.55',port:9999}),null);
+  assert.deepEqual(await detect({host:'192.0.2.56',port:9999}),{branch_id:1,pop_id:11,source:'host'});
+  assert.deepEqual(await detect({username:'unique-router-user-b'}),{branch_id:2,pop_id:21,source:'username'});
+  assert.equal(await detect({host:'192.0.2.56',port:9999,username:'unique-router-user-b'}),null);
+  assert.equal(await detect({username:'shared-user'}),null);
+  assert.equal(await detect({username:'invalid-pop-user'}),null);
+  assert.equal(await detect({host:'192.0.2.250',username:'unknown-user'}),null);
+  assert.equal(await detect({username:'router-agent'}),null);
+  assert.equal(await detectRouterLocation(db,staff(7),{host:'192.0.2.55',port:2208}),null);
+  assert.equal(await detectRouterLocation({prepare(){throw Error('offline inventory')}},admin,{host:'192.0.2.55'}),null);
+  console.log('PASS optional router location from exact endpoint or unique saved inventory evidence; conflicts and missing evidence stay unassigned');
+  console.log('PASS scoped reported router metadata; missing snapshots do not hide inventory');
+  console.log('PASS new-only identity registration: optional admin location, scope, duplicate denial and unchanged existing credentials');
   console.log('PASS discovery router inventory survives legacy/missing metadata; scoped and truthful diagnostics');
   console.log('PASS scoped registration, retry/rollback, legacy placement, isolated discovery and device write permissions');
 }

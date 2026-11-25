@@ -1,0 +1,48 @@
+import { useEffect,useRef,useState } from "react";
+import { firstBill,billQuoteKey } from "../lib/activation-invoice-plan";
+import {useUiLanguage} from "../lib/use-ui-language";
+
+type Settings={today:string;useClientDay:boolean;fixedDay:number;dueDay:number};
+type Source={status:string;billingStatus:string;billingDay:string;bill:string};
+export function FirstBillActivationReview({settings,initial,wasBillable,isNew=false,coveredThrough}:{settings:Settings;initial:Source;wasBillable:boolean;isNew?:boolean;coveredThrough?:string|null}){
+  const node=useRef<HTMLDivElement>(null);
+  const [form,setForm]=useState(initial);
+  const [choice,setChoice]=useState<""|"partial"|"full"|"custom">("");
+  const [end,setEnd]=useState("");
+  const {t}=useUiLanguage();
+  useEffect(()=>{
+    const container=node.current?.closest("form");
+    if(!container)return;
+    const read=()=>{
+      const get=(name:string,fallback:string)=>{
+        const field=container.elements.namedItem(name);
+        return field && "value" in field?String(field.value):fallback;
+      };
+      setForm({status:get("status",initial.status),billingStatus:get("billing_status",initial.billingStatus),
+        billingDay:get("billing_day",initial.billingDay)||(isNew?get("expire_date","").slice(8,10):""),bill:get(isNew?"monthly_bill_override":"monthly_bill",initial.bill)});
+    };
+    let timer=0;
+    const afterInput=()=>{window.clearTimeout(timer);timer=window.setTimeout(read,0);};
+    read();container.addEventListener("input",afterInput);container.addEventListener("change",afterInput);
+    return()=>{window.clearTimeout(timer);container.removeEventListener("input",afterInput);container.removeEventListener("change",afterInput);};
+  },[initial.status,initial.billingStatus,initial.billingDay,initial.bill,isNew]);
+  const visible=!wasBillable && form.status.trim().toLowerCase()==="active" && form.billingStatus.trim().toLowerCase()==="active" && Math.round(Number(form.bill)*100)>0;
+  const calc=(mode:"partial"|"full"|"custom")=>{
+    const day=settings.useClientDay&&form.billingDay?Number(form.billingDay):settings.fixedDay;
+    try{return firstBill(settings.today,day,Math.round(Number(form.bill)*100),mode,end);}catch{return null;}
+  };
+  const selected=choice?calc(choice):null;
+  const alreadyCovered=Boolean(coveredThrough&&coveredThrough>=settings.today);
+  return <div ref={node}>{visible&&alreadyCovered&&<p>{t("An existing bill covers this activation through")} {coveredThrough}. {t("No additional bill will be created.")}</p>}{visible&&!alreadyCovered&&<fieldset style={{display:"grid",gap:8,margin:"12px 0",padding:12}}>
+    <legend>{t("First bill on activation")}</legend>
+    {(["partial","full","custom"] as const).map((mode)=>{
+      const bill=calc(mode);
+      const label={partial:"Partial",full:"Full",custom:"Custom date"}[mode];
+      return <label key={mode}><input name="first_bill_choice" type="radio" value={mode} required checked={choice===mode} onChange={()=>setChoice(mode)}/> {t(label)}
+        {bill&&<> · {bill.start} → {bill.end} · {bill.days} {t("days")} · ৳{(bill.poisha/100).toFixed(2)}</>}
+      </label>;
+    })}
+    {choice==="custom"&&<label>{t("Bill through date")} <input type="date" name="first_bill_end" min={settings.today} max="2100-12-31" required value={end} onChange={e=>setEnd(e.target.value)}/></label>}
+    {selected&&<input type="hidden" name="first_bill_review" value={billQuoteKey(selected,settings.dueDay)}/>}
+  </fieldset>}</div>;
+}

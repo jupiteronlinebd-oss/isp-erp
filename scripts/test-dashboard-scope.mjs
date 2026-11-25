@@ -12,7 +12,7 @@ let principal=null;
 const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
 context.published=async()=>({revision:0,config:{}});
 const modules=new Map();
-async function load(file){
+function moduleFor(file){
   const absolute=path.resolve(file);
   if(modules.has(absolute))return modules.get(absolute);
   const base=path.basename(absolute);
@@ -21,7 +21,11 @@ async function load(file){
   if(mock){const module=new vm.SyntheticModule(Object.keys(mock),function(){for(const [k,v] of Object.entries(mock))this.setExport(k,v);},{context,identifier:absolute});modules.set(absolute,module);return module;}
   const module=new vm.SourceTextModule(stripTypeScriptTypes(fs.readFileSync(absolute,'utf8'),{mode:'strip'}),{context,identifier:absolute});
   modules.set(absolute,module);
-  await module.link((specifier,owner)=>load(path.resolve(path.dirname(owner.identifier),specifier+'.ts')));
+  return module;
+}
+async function load(file){
+  const module=moduleFor(file);
+  if(module.status==='unlinked') await module.link((specifier,owner)=>moduleFor(path.resolve(path.dirname(owner.identifier),specifier+'.ts')));
   return module;
 }
 for(const [file,names] of [
