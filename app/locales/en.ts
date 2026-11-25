@@ -4350,4 +4350,10 @@ export const en = {
   "Router identity mismatch": "Router identity mismatch",
   "API resource verification failed": "API resource verification failed",
   "Cause not yet verified": "Cause not yet verified",
+  "Password saved securely": "Password saved securely",
+  "Saved encrypted credential": "Saved encrypted credential",
+  "Password is hidden. Retest uses saved settings only; enter username and password to change the connection.": "Password is hidden. Retest uses saved settings only; enter username and password to change the connection.",
+  "Retest saved connection": "Retest saved connection",
+  "Endpoint changed; enter new credentials to save.": "Endpoint changed; enter new credentials to save.",
+  "Saved Oracle connection changed; refresh or enter new credentials.": "Saved Oracle connection changed; refresh or enter new credentials.",
 } as const;

@@ -4569,4 +4569,10 @@ export const bn = {
   "Router identity mismatch": "রাউটারের পরিচয় মিলছে না",
   "API resource verification failed": "API রিসোর্স যাচাই ব্যর্থ",
   "Cause not yet verified": "কারণ এখনো যাচাই হয়নি",
+  "Password saved securely": "পাসওয়ার্ড নিরাপদে সংরক্ষিত",
+  "Saved encrypted credential": "এনক্রিপ্ট করা তথ্য সংরক্ষিত",
+  "Password is hidden. Retest uses saved settings only; enter username and password to change the connection.": "পাসওয়ার্ড লুকানো আছে। আবার পরীক্ষা করতে সংরক্ষিত সেটিংস ব্যবহার করুন; সংযোগ পরিবর্তনে ইউজারনেম ও পাসওয়ার্ড দিন।",
+  "Retest saved connection": "সংরক্ষিত সংযোগ আবার পরীক্ষা করুন",
+  "Endpoint changed; enter new credentials to save.": "Endpoint বদলেছে; সংরক্ষণ করতে নতুন তথ্য দিন।",
+  "Saved Oracle connection changed; refresh or enter new credentials.": "সংরক্ষিত Oracle সংযোগ বদলেছে; রিফ্রেশ করুন অথবা নতুন লগইন তথ্য দিন।",
 } as const;

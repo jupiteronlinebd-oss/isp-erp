@@ -477,6 +477,34 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await rm(3,a)).status,200);
  assert.equal((await rm(3,{...a,result:"failed",reason:"tcp_unreachable"})).status,409);
  const passed=await (await rm()).json();assert.equal(passed.result,"passed");assert.equal(passed.credential,undefined);assert.equal(passed.erp_ingest_verified,false);
+ const savedTestKey="nms.oracle.sync.router.v1.3",savedTestRaw=kv.get(savedTestKey);
+ const savedStatus=await (await ra("oracle_router_status")).json();
+ assert.equal(savedStatus.credentials_saved,true);
+ assert.equal(savedStatus.password,undefined);assert.equal(savedStatus.credential,undefined);assert.equal(savedStatus.ciphertext,undefined);
+ const retestInput={revision:savedStatus.revision,host:savedStatus.host,port:savedStatus.port,transport:savedStatus.transport};
+ for(const extra of [{host:"9.9.9.9"},{port:9999},{transport:"api"},{revision:"d".repeat(64)}]){
+  assert.equal((await ra("oracle_router_retest",{...retestInput,...extra})).status,409);
+  assert.equal(kv.get(savedTestKey),savedTestRaw);
+ }
+ assert.equal((await ra("oracle_router_retest",{...retestInput,password:"fixture-invalid"})).status,400);
+ assert.equal(kv.get(savedTestKey),savedTestRaw);
+ kv.set(savedTestKey,JSON.stringify({...JSON.parse(savedTestRaw),ciphertext:"nms1.invalid.ciphertext"}));
+ assert.equal((await ra("oracle_router_retest",retestInput)).status,503);
+ kv.set(savedTestKey,savedTestRaw);
+ const reuse=await ra("oracle_router_retest",retestInput);assert.equal(reuse.status,200);
+ const reuseReceipt=await reuse.json();
+ assert.equal(reuseReceipt.state,"pending");assert.equal(reuseReceipt.credentials_saved,true);assert.notEqual(reuseReceipt.revision,savedStatus.revision);
+ assert.equal(JSON.parse(kv.get(savedTestKey)).ciphertext,JSON.parse(savedTestRaw).ciphertext);
+ assert.equal((await (await rm()).json()).credential.password,"fixture-router-pass");
+ assert.ok(!JSON.stringify(reuseReceipt).includes("fixture-router-pass"));
+ assert.equal((await rm(3,{revision:savedStatus.revision,result:"passed",reason:"verified"})).status,409);
+ const pendingReuse=await (await ra("oracle_router_retest",{...retestInput,revision:reuseReceipt.revision})).json();
+ assert.equal(pendingReuse.revision,reuseReceipt.revision);
+ assert.equal((await rm(3,{revision:reuseReceipt.revision,result:"passed",reason:"verified"})).status,200);
+ // Restore isolated fixture for remaining independent revision cases.
+ kv.set(savedTestKey,savedTestRaw);
+ console.log("PASS Oracle exact saved credential retest: no browser secrets, no endpoint forwarding, stale ACK rejected");
+
  assert.equal((await (await ra("oracle_router_status")).json()).serial_verification,"matched");
  const managementKey="nms.oracle.sync.router.management.v1.3",testKey="nms.oracle.sync.router.v1.3";
  const manageBody={test_revision:firstRouter.revision,management_confirmed:true,username:"fixture-write-user",password:"fixture-write-password"};

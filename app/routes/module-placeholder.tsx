@@ -148,7 +148,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   // Keep the operator-entered custom API port rather than defaulting to 8728/8729 on selection.
   const [oracleHostDraft,setOracleHostDraft]=useState("");
   const [oraclePortDraft,setOraclePortDraft]=useState("");
-  const [oracleStatus,setOracleStatus]=useState<{router_id:number;state:string;registered:boolean;host?:string;port?:number;reason?:string;verified_at?:string;transport?:"api"|"api-ssl";serial_verification?:"matched"|"not_checked"|"not_tested"}|null>(null);
+  const [oracleStatus,setOracleStatus]=useState<{router_id:number;state:string;registered:boolean;credentials_saved?:boolean;revision?:string;host?:string;port?:number;reason?:string;verified_at?:string;transport?:"api"|"api-ssl";serial_verification?:"matched"|"not_checked"|"not_tested"}|null>(null);
   const oracleView=registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle");
   useEffect(()=>{
     if(!connectionDialogOpen||!oracleView||!oracleSelected||!canManage||!canEditTelemetry||routerLoadError)return;
@@ -373,6 +373,8 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   };
   const oracleTransport=registrationTransport==="api"?"api":"api-ssl";
   const oracleEligible=savedRouters.filter(r=>r.is_active===1&&Number.isSafeInteger(r.telemetry_router_id)&&Number(r.telemetry_router_id)>0);
+  const savedOracleCredential=oracleStatus?.router_id===Number(oracleSelected)&&oracleStatus.credentials_saved===true&&oracleStatus.transport===oracleTransport;
+  const sameSavedOracleEndpoint=savedOracleCredential&&oracleStatus?.host===oracleHostDraft.trim()&&oracleStatus?.port===Number(oraclePortDraft);
   const chooseOracleRouter=(id:string)=>{
     const selected=oracleEligible.find(router=>router.id===Number(id));
     oracleEndpointEdited.current=false;
@@ -389,7 +391,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     setSettingsRouterId(router?String(router.id):"");
     if(router){
       chooseOracleRouter(String(router.id));
-      setRegistrationTransport(router.api_ssl_configured===0||router.port<=0?"api":"api-ssl");
+      setRegistrationTransport(router.oracle_test?.transport??(router.api_ssl_configured===0||router.port<=0?"api":"api-ssl"));
       setSslRoute("oracle");
     }else{
       chooseOracleRouter("");setRegistrationTransport("api-ssl");setSslRoute("direct");
@@ -437,6 +439,18 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         const payload=await response.json();if(!response.ok||!payload.success)throw Error(payload.error||"Oracle revoke failed.");
         setOracleStatus(null);setResult({success:true,message:payload.message});
       }catch(e){setResult({error:e instanceof Error?e.message:"Oracle revoke failed."})}finally{setPending(false)}
+      return;
+    }
+    if(action==="retest"){
+      if(!sameSavedOracleEndpoint||!oracleStatus?.revision||oracleStatus.router_id!==selected.id||host!==oracleStatus.host||port!==oracleStatus.port){
+        setResult({error:t("Saved Oracle connection changed; refresh or enter new credentials.")});return;
+      }
+      setPending(true);setResult(undefined);
+      try{
+        const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_router_retest",router_id:selected.id,revision:oracleStatus.revision,host,port,transport:oracleTransport})});
+        const payload=await response.json();if(!response.ok||!payload.success)throw Error(payload.error||"Oracle retest failed.");
+        setOracleStatus(payload);setResult({success:true,message:payload.message});
+      }catch(e){setResult({error:e instanceof Error?e.message:"Oracle retest failed."})}finally{setPending(false)}
       return;
     }
     if(action==="queue"){
@@ -544,7 +558,13 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           <label style={label}>{t("Custom API port (1–65535)")}<input name="port" style={input} type="number" min={1} max={65535} value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}} placeholder={oracleTransport==="api"?"8728":"8729"} required/></label>
 
           <label style={label}>{t("Read-only API username")}<input name="username" style={input} autoComplete="off" maxLength={128} required/></label>
-          <label style={label}>{t("Read-only API password")}<input name="password" style={input} type="password" autoComplete="new-password" maxLength={256} required/></label>
+          <label style={label}>{t("Read-only API password")}<input name="password" style={input} type="password" autoComplete="new-password" maxLength={256} placeholder={savedOracleCredential?t("Password saved securely"):""} required/></label>
+          {savedOracleCredential&&<div role="status" style={{gridColumn:"1/-1",fontSize:13,display:"grid",gap:6}}>
+            <strong data-tone="online" style={{color:"#087443"}}>{t("Saved encrypted credential")}</strong>
+            <span>{t("Password is hidden. Retest uses saved settings only; enter username and password to change the connection.")}</span>
+            <button type="submit" value="retest" name="oracle-retest-saved" formNoValidate disabled={pending||!sameSavedOracleEndpoint||oracleStatus?.state==="pending"} style={{...button,padding:"7px 10px",background:"#0f766e"}}>{t("Retest saved connection")}</button>
+            {!sameSavedOracleEndpoint&&<span>{t("Endpoint changed; enter new credentials to save.")}</span>}
+          </div>}
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="read_only_confirmed" required/> {t("Dedicated read-only API credentials independently verified")}</label>
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="private_route_confirmed"/> {t("Protected private route verified (private addresses only)")}</label>
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="source_restriction_confirmed"/> {t("Public forwarded endpoint restricted to the Oracle collector source IP (independently verified)")}</label>

@@ -267,7 +267,7 @@ function routerGrant(raw:string|null):RouterGrant|null{
 }
 function routerTestStatus(g:RouterGrant|null,reg:Registration|null,row:RouterLink,raw:string|null){
  const current=g&&reg&&g.generation===reg.generation&&g.binding===routerBinding(row);
- return {success:true,registered:!!reg,router_id:row.id,telemetry_router_id:row.telemetry_router_id,
+ return {success:true,registered:!!reg,router_id:row.id,telemetry_router_id:row.telemetry_router_id,credentials_saved:!!current,
    state:current?g.last_result:raw===null?"not_configured":"stale_or_revoked",
    serial_verification:current&&g.last_result==="passed"?(g.expected_routerboard_serial===null?"not_checked":"matched"):"not_tested",
    ...(current?{revision:g.revision,host:g.host,port:g.port,transport:g.transport,reason:g.reason,verified_at:g.verified_at}:{}),
@@ -375,6 +375,30 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
  if(op==="oracle_router_revoke"){
    if(raw!==null&&!await saveControl(env.DB,key,raw,{revoked:true},staffId,op,id))return noStore({success:false,error:"Oracle test changed; refresh."},409);
    return noStore({success:true,message:"Oracle router test revoked; active router unchanged."});
+ }
+
+ // Explicitly retest only the exact saved encrypted grant, never forward
+ // stored credentials to a changed endpoint, router, protocol or identity.
+ if(op==="oracle_router_retest"){
+   const saved=routerGrant(raw);
+   if(!saved||!reg||regRaw===null||raw===null||saved.generation!==reg.generation||saved.binding!==routerBinding(row)||
+     body.revision!==saved.revision||body.host!==saved.host||body.port!==saved.port||body.transport!==saved.transport)
+     return noStore({success:false,error:"Saved Oracle connection changed; refresh or enter new credentials."},409);
+   if(Object.keys(body).sort().join(",")!=="host,operation,port,revision,router_id,transport")
+     return noStore({success:false,error:"Retest only accepts the unchanged saved connection."},400);
+   let credential:any;
+   try{credential=await decryptNmsSnmpCredential(saved.ciphertext,env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Saved Oracle credential unavailable; enter new credentials."},503)}
+   if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))
+     return noStore({success:false,error:"Saved Oracle credential unavailable; enter new credentials."},503);
+   if(saved.last_result==="pending")return noStore({...routerTestStatus(saved,reg,row,raw),message:"A test of the saved connection is already pending."});
+   const next:RouterGrant={...saved,revision:await digestHex(JSON.stringify([saved.revision,hexToken(),saved.binding,saved.ciphertext])),
+     last_result:"pending",reason:null,verified_at:null};
+   const update=env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.id=(SELECT min(t2.id) FROM network_ingest_routers t2 WHERE t2.mikrotik_router_id=r.id AND t2.is_active=1) WHERE r.id=? AND t.id=? AND r.is_active=1 AND r.branch_id IS ? AND r.pop_id IS ?)")
+     .bind(JSON.stringify(next),key,raw,oracleKey,regRaw,id,row.telemetry_router_id,row.branch_id,row.pop_id);
+   const updated=await env.DB.batch([update,env.DB.prepare("INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json) SELECT ?,?,'oracle_config_sync',?,? WHERE changes()=1")
+     .bind(staffId,op,String(id),JSON.stringify({device_id:id,changed:true}))]);
+   if(Number(updated[0]?.meta?.changes)!==1)return noStore({success:false,error:"Saved connection or router mapping changed; refresh."},409);
+   return noStore({...routerTestStatus(next,reg,row,JSON.stringify(next)),message:"Retest queued using the saved encrypted credential. Active router unchanged."});
  }
  if(op!=="oracle_router_stage")return noStore({success:false,error:"Unknown Oracle router operation."},400);
  const host=body.host,port=body.port,transport=body.transport,serial=optionalRouterSerial(body.expected_routerboard_serial);
