@@ -70,32 +70,39 @@ export async function action({ request, context }: ActionFunctionArgs) {
     seen.add(dedup);
     verified.push({ type: type as string, key, status: r.status as string, pon, rx, tx });
   }
-  const device = await env.DB.prepare(
-    "SELECT id,COALESCE(NULLIF(vendor,''),NULLIF(brand,''),'unknown') AS vendor," +
-    "COALESCE(NULLIF(management_host,''),NULLIF(ip_address,'')) AS host " +
-    "FROM network_devices WHERE id=? AND (device_type='olt' OR (device_type IS NULL AND lower(type)='olt'))"
-  ).bind(deviceId).first<{ id: number; vendor: string; host: string | null }>();
-  if (!device || !device.host) return respond({ success: false, error: "Registered OLT with management host required" }, 404);
+  try {
+    const device = await env.DB.prepare(
+      "SELECT id,COALESCE(NULLIF(vendor,''),NULLIF(brand,''),'unknown') AS vendor," +
+      "COALESCE(NULLIF(management_host,''),NULLIF(ip_address,'')) AS host " +
+      "FROM network_devices WHERE id=? AND (device_type='olt' OR (device_type IS NULL AND lower(type)='olt'))"
+    ).bind(deviceId).first<{ id: number; vendor: string; host: string | null }>();
+    if (!device || !device.host) return respond({ success: false, error: "Registered OLT with management host required" }, 404);
 
-  // Additive connector metadata only. Do not enable remote polling, alter SNMP secrets,
-  // update manual PON/customer rows, or assign a MikroTik router.
-  const statements = [
-    env.DB.prepare(
-      "INSERT INTO olt_connector_configs " +
-      "(device_id,vendor_key,management_host,snmp_version,polling_enabled,connection_status,last_attempt_at,last_success_at) " +
-      "VALUES(?,?,?,?,0,'online',datetime('now'),datetime('now')) " +
-      "ON CONFLICT(device_id) DO UPDATE SET connection_status='online'," +
-      "last_attempt_at=datetime('now'),last_success_at=datetime('now'),last_error_code=NULL,updated_at=datetime('now')"
-    ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version)
-  ];
-  for (const r of verified) {
-    const meta = JSON.stringify({ origin: "snmp-readonly", pon_key: r.pon });
-    statements.push(env.DB.prepare(
-      "INSERT INTO olt_connector_samples(device_id,sample_type,item_key,status,rx_power_dbm,tx_power_dbm,source_timestamp,payload_json) " +
-      "SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (" +
-      "SELECT 1 FROM olt_connector_samples WHERE device_id=? AND sample_type=? AND item_key=? AND source_timestamp=?)"
-    ).bind(deviceId,r.type,r.key,r.status,r.rx,r.tx,timestamp,meta,deviceId,r.type,r.key,timestamp));
+    // Additive connector metadata only. Do not enable remote polling, alter SNMP secrets,
+    // update manual PON/customer rows, or assign a MikroTik router.
+    const statements = [
+      env.DB.prepare(
+        "INSERT INTO olt_connector_configs " +
+        "(device_id,vendor_key,management_host,snmp_version,polling_enabled,connection_status,last_attempt_at,last_success_at) " +
+        "VALUES(?,?,?,?,0,'online',datetime('now'),datetime('now')) " +
+        "ON CONFLICT(device_id) DO UPDATE SET connection_status='online'," +
+        "last_attempt_at=datetime('now'),last_success_at=datetime('now'),last_error_code=NULL,updated_at=datetime('now')"
+      ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version)
+    ];
+    for (const r of verified) {
+      const meta = JSON.stringify({ origin: "snmp-readonly", pon_key: r.pon });
+      statements.push(env.DB.prepare(
+        "INSERT INTO olt_connector_samples(device_id,sample_type,item_key,status,rx_power_dbm,tx_power_dbm,source_timestamp,payload_json) " +
+        "SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (" +
+        "SELECT 1 FROM olt_connector_samples WHERE device_id=? AND sample_type=? AND item_key=? AND source_timestamp=?)"
+      ).bind(deviceId,r.type,r.key,r.status,r.rx,r.tx,timestamp,meta,deviceId,r.type,r.key,timestamp));
+    }
+    await env.DB.batch(statements);
+  } catch {
+    // Storage errors are transient, not successful receipts. The existing
+    // collector retries the identical sample within its bounded budget.
+    console.warn("OLT SNMP observation storage unavailable");
+    return respond({ success: false, error: "Could not store OLT observations" }, 503);
   }
-  await env.DB.batch(statements);
   return respond({ success: true, device_id: deviceId, accepted: verified.length, timestamp });
 }
