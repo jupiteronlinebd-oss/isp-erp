@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Cloudflare Workers Builds: offline test/build only. No deployment or migrations.
+# Initial connected Workers Builds validation; version upload only (not production activation).
 # Test entrypoints reused from the reviewed github-ubuntu-deploy and fast-erp-checks workflows.
 # Keep this list aligned with the existing workflow gates.
 set -Eeuo pipefail
