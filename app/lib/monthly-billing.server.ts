@@ -43,7 +43,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
       FROM customers c
       CROSS JOIN (SELECT ? AS period, ? AS issue_date, ? AS due_date, ? AS run_id, ? AS due_day, ? AS fixed_billing_day) cycle
       WHERE c.archived_at IS NULL
-        AND lower(c.status) = 'active'
+        AND lower(trim(c.status)) = 'active'
         AND ${RECURRING_MONTHLY_CHARGE_SQL}
         ${clientDueFilter}
         AND NOT EXISTS (

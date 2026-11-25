@@ -58,7 +58,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
         AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?)))
         THEN round(c.monthly_bill,2) ELSE 0 END),0) AS total_amount
     FROM customers c
-    WHERE c.archived_at IS NULL AND lower(c.status)='active'
+    WHERE c.archived_at IS NULL AND lower(trim(c.status))='active'
   `).bind(...(mode === "client_billing_date" ? [asOfDate] : []),period,period,period,period,
     ...(mode === "client_billing_date" ? [asOfDate] : []),period,period).first();
   return { period, defaultDueDate: lastDayOfPeriod(period), preview, settings, mode, canCreate: hasPermission(session, "billing.create_invoice") };
@@ -127,7 +127,7 @@ export default function BillingRunPage() {
         <div className="run-stat"><small>{t("Already billed this month")}</small><strong>{Number(preview.already_billed || 0).toLocaleString("en-BD")}</strong></div>
         <div className="run-stat"><small>{t("Active customers without monthly charge")}</small><strong>{Number(preview.no_monthly_charge || 0).toLocaleString("en-BD")}</strong></div>
       </div>
-      <div className="run-warning">{t("Only active, non-archived customers with a positive monthly bill are included. Customers already invoiced for this billing month are skipped, including cancelled invoices. Old invoices, due balances and payment records are not changed.")}</div>
+      <div className="run-warning">{t("Only non-archived customers with Active customer status, Active billing status and a positive monthly amount are included. Customers already invoiced for this billing month are skipped, including cancelled invoices. Old invoices, due balances and payment records are not changed.")}</div>
     </section>
     {data.canCreate&&<section className="run-card">
       <h2 style={{fontSize:17,marginTop:0}}>{t("Confirm invoice cycle")}</h2>

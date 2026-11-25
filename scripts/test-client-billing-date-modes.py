@@ -154,7 +154,7 @@ class ClientBillingDateTests(unittest.TestCase):
     def test_actual_client_mode_insert_filters_early_and_ineligible_customers(self):
         db = sqlite3.connect(":memory:")
         db.executescript("""
-          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT,billing_status TEXT DEFAULT NULL);
+          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT,billing_status TEXT DEFAULT 'active');
           CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,UNIQUE(customer_id,billing_period));
           INSERT INTO customers(id,package_id,monthly_bill,status,archived_at,billing_day,billing_start_month) VALUES
             (1,1,100,'active',NULL,5,'2026-11'),
@@ -179,7 +179,7 @@ class ClientBillingDateTests(unittest.TestCase):
     def test_fixed_mode_insert_preserves_legacy_all_active_behavior(self):
         db = sqlite3.connect(":memory:")
         db.executescript("""
-          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT,billing_status TEXT DEFAULT NULL);
+          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT,billing_status TEXT DEFAULT 'active');
           CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,UNIQUE(customer_id,billing_period));
           INSERT INTO customers(id,package_id,monthly_bill,status,archived_at,billing_day,billing_start_month) VALUES(1,1,100,'active',NULL,31,'2026-12'),(2,1,200,'inactive',NULL,5,'2026-11');
         """)
@@ -189,7 +189,7 @@ class ClientBillingDateTests(unittest.TestCase):
                          [(1,"2026-11-01","2026-11-30")])
         db.close()
 
-    def test_free_customers_with_positive_amount_are_excluded_in_both_modes(self):
+    def test_only_active_billing_status_is_eligible_in_both_modes(self):
         for mode in ("monthly_fixed_date", "client_billing_date"):
             with self.subTest(mode=mode), sqlite3.connect(":memory:") as db:
                 db.executescript("""
@@ -207,17 +207,19 @@ class ClientBillingDateTests(unittest.TestCase):
                     (9,1,0.004,'active',NULL,5,NULL,'active'),
                     (10,1,1200,'inactive',NULL,5,NULL,'active'),
                     (11,1,1400,'active','2026-11-01',5,NULL,'active'),
-                    (12,1,1600,'active',NULL,25,NULL,'active');
+                    (12,1,1600,'active',NULL,25,NULL,' AcTiVe '),
+                    (13,1,1800,'active',NULL,5,NULL,'inactive'),
+                    (14,1,1900,'active',NULL,5,NULL,'pending');
                   INSERT INTO invoices(invoice_number,customer_id,amount,issue_date,billing_period)
                     VALUES ('history',8,800,'2026-11-05','2026-11');
                 """)
                 period, as_of = "2026-11", "2026-11-14"
                 fixed = mode == "monthly_fixed_date"
-                expected_ids = [3,4,5,6,7] + ([12] if fixed else [])
-                expected_amount = 2500 + (1600 if fixed else 0)
+                expected_ids = [3] + ([12] if fixed else [])
+                expected_amount = 300 + (1600 if fixed else 0)
                 with self.subTest(check="preview"):
                     self.assertEqual(billing_preview(db, mode, period, as_of),
-                                     (len(expected_ids),1,4,expected_amount))
+                                     (len(expected_ids),1,10,expected_amount))
                 args = (period,"2026-11-10","2026-11-30","run",10,10) + (() if fixed else (as_of,))
                 db.execute(invoice_insert_sql(mode), args)
                 db.execute(invoice_insert_sql(mode), args)
@@ -252,7 +254,7 @@ class ClientBillingDateTests(unittest.TestCase):
             self.assertEqual(due >= issue_date, expected)
 
     def test_server_paths_enforce_due_dates_and_audit_mode_changes(self):
-        self.assertIn("AND lower(c.status) = 'active'", GENERATOR)
+        self.assertIn("AND lower(trim(c.status)) = 'active'", GENERATOR)
         self.assertIn("INSERT OR IGNORE INTO invoices", GENERATOR)
         self.assertIn("existing.billing_period = cycle.period", GENERATOR)
         self.assertIn("coalesce(c.billing_day, cycle.fixed_billing_day)", GENERATOR)
