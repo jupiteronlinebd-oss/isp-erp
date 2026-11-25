@@ -4,7 +4,16 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
   endpoint_url:string|null;health_status:string;latency_ms:number|null;last_checked_at:string|null;
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
 type SettingsResult={success:boolean;modes:Mode[];error?:string};
-const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
+const labels={direct_rest:"Direct REST",tunnel_rest:"Cloudflare Zero Trust / Tunnel REST",outbound_agent:"Outbound HTTPS Agent"};
+const priorityLabels=["Primary (1st)","Secondary (2nd)","Tertiary (3rd)"] as const;
+// Swap by stable mode key, not object identity or visual array index. The
+// server already requires exactly one of each rank; the UI keeps that invariant.
+export function reorderRouterModes<T extends {mode_key:string;priority:number}>(rows:readonly T[],key:string,priority:number):T[]{
+  const selected=rows.find(row=>row.mode_key===key);
+  if(!selected||![1,2,3].includes(priority)||selected.priority===priority)return [...rows];
+  const previous=selected.priority;
+  return rows.map(row=>row.mode_key===key?{...row,priority}:row.priority===priority?{...row,priority:previous}:row);
+}
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean}){
   const {t}=useUiLanguage();
@@ -48,19 +57,22 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
       setMessage(t(op==="save"?"Connection settings saved":"Health check complete"));
     }catch(e){setMessage(e instanceof Error?e.message:"Request failed");}finally{setBusy(false);}
   }
-  const active=live.find(m=>m.is_active_route);
+  const active=live.find(m=>m.enabled&&m.is_active_route);
+  const orderedModes=[...(draft??live)].sort((a,b)=>a.priority-b.priority);
   return <section className={"nm-failover-settings"+(compact?" nm-failover-compact":"")} data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
     <h3>{name} · {t("Router connections")}</h3>
-    {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+labels[active.mode_key]:t("No confirmed active path")}</strong>}
-    {(draft??live).map(m=>{
+    {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+t(labels[active.mode_key]):t("No confirmed active path")}</strong>}
+    <p style={{margin:0,fontSize:13}}>{t("Choose each connection as primary, secondary or tertiary. Changing a priority swaps the two ranks. Disabled paths are skipped. Saving priorities does not verify or establish a connection.")}</p>
+    {orderedModes.map(m=>{
       const state=live.find(r=>r.mode_key===m.mode_key)??m;
       const badge=!state.enabled?t("Disabled"):state.health_status==="connected"?"🟢 "+t("Connected"):state.health_status==="stale"?t("Last check expired"):state.health_status==="not_tested"?t("Not tested"):state.health_status==="unreachable"?"⚠️ "+t("Unreachable"):"🔴 "+t("Disconnected");
       return <fieldset data-mode={m.mode_key} key={m.mode_key} disabled={!canManage||busy} style={{display:"grid",gap:6}}>
-        <legend>{labels[m.mode_key]}</legend><strong>{badge}</strong>
+        <legend>{t(priorityLabels[m.priority-1]??"Priority")} · {t(labels[m.mode_key])}</legend><strong>{badge}</strong>
         <label className="nm-mode-switch"><input name={m.mode_key+"-enabled"} type="checkbox" role="switch" checked={!!m.enabled} onChange={e=>edit(m.mode_key,{enabled:Number(e.target.checked)})}/> {t("Enabled")}</label>
         <label>{t("Priority")} <select name={m.mode_key+"-priority"} value={m.priority} onChange={e=>{
-          const n=Number(e.target.value);setDraft((draft??live).map(row=>row===m?{...row,priority:n}:row.priority===n?{...row,priority:m.priority}:row));
-        }}>{[1,2,3].map(n=><option key={n}>{n}</option>)}</select></label>
+          const n=Number(e.target.value);setDraft(previous=>reorderRouterModes(previous??live,m.mode_key,n));
+        }}>{priorityLabels.map((label,index)=><option key={index+1} value={index+1}>{t(label)}</option>)}</select></label>
+        {m.mode_key==="tunnel_rest"&&<small>{t("Optional tunnel path. Configure and verify protected access before enabling. This setting does not create a Cloudflare Tunnel or Access policy.")}</small>}
         {m.mode_key!=="outbound_agent"&&<>
           <label>{t("HTTPS REST endpoint")} <input type="url" value={m.endpoint_url??""} placeholder="https://router.example/rest" onChange={e=>edit(m.mode_key,{endpoint_url:e.target.value})}/></label>
           {canManage&&<details><summary>{t("Set endpoint credentials")}</summary>
