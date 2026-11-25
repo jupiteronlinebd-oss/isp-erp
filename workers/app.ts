@@ -21,6 +21,7 @@ import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
 import { listTelemetryRegistrations, registerScopedHttpsRouter } from "../app/lib/mikrotik-telemetry-registrations.server";
+import { withOracleRouterTestStatuses } from "../app/lib/nms-snmp-secret.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
 import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
 import { normalizePingTargetAddress } from "../app/lib/network-ping-target-address";
@@ -1020,7 +1021,7 @@ async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{st
  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
 
-async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
+async function handleMikrotikRouters(request:Request,env:Env,session:StaffSession):Promise<Response>{
  const db=env.DB;
  if(request.method==="GET"){const isAdmin=networkIsAdmin(session);const rows=await db.prepare(
   "SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online "+
@@ -1033,7 +1034,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
     const visibility=await db.prepare("SELECT router_id FROM erp_mikrotik_router_visibility WHERE is_hidden=1").all<{router_id:number}>();
     hiddenIds=new Set((visibility.results||[]).map(v=>Number(v.router_id)));
   }catch{ /* Read-only fallback before additive migration is applied; do not hide any router. */ }
-  const data=(rows.results||[]).map((r:any)=>({...r,ui_hidden:hiddenIds.has(Number(r.id))?1:0}));
+  const data=await withOracleRouterTestStatuses(db,(rows.results||[]).map((r:any)=>({...r,ui_hidden:hiddenIds.has(Number(r.id))?1:0})),isAdmin&&hasPermission(session,"network.mikrotik.manage"));
   const standaloneTelemetry=await listTelemetryRegistrations(db,session.role,true).catch(()=>null);
   return Response.json({success:true,data,standaloneTelemetry,telemetry_online_window_seconds:120},{headers:{"Cache-Control":"no-store"}});
  }

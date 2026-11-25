@@ -273,6 +273,50 @@ function routerTestStatus(g:RouterGrant|null,reg:Registration|null,row:RouterLin
    ...(current?{revision:g.revision,host:g.host,port:g.port,transport:g.transport,reason:g.reason,verified_at:g.verified_at}:{}),
    collection_active:false,erp_ingest_verified:false};
 }
+
+export type OracleInventoryTestStatus={
+ state:"restricted"|"unavailable"|"not_linked"|"not_configured"|"stale_or_revoked"|"pending"|"passed"|"failed";
+ transport?:"api"|"api-ssl";host?:string;port?:number;reason?:RouterTestReason|null;verified_at?:string|null;
+ serial_verification?:"matched"|"not_checked"|"not_tested";
+};
+// Called only with the rows already returned by the authorized router inventory.
+// Reuse the current registration/binding validator; never return grant JSON,
+// credentials, tokens, generation or revision to the browser. One bounded
+// settings read per chunk, not a separate poll or login per router.
+export async function withOracleRouterTestStatuses<T extends {id:number;is_active:number;telemetry_router_id:number|null;branch_id:number|null;pop_id:number|null}>(
+ db:D1Database,rows:T[],allowed:boolean):Promise<Array<T&{oracle_test:OracleInventoryTestStatus}>>{
+ const out=rows.map(row=>({...row,oracle_test:{state:allowed?"not_linked":"restricted"} as OracleInventoryTestStatus}));
+ if(!allowed)return out;
+ const eligible=out.filter(row=>row.is_active===1&&Number.isSafeInteger(row.id)&&row.id>0&&Number.isSafeInteger(row.telemetry_router_id)&&Number(row.telemetry_router_id)>0);
+ const ids=[...new Set(eligible.map(row=>row.id))];
+ for(let offset=0;offset<ids.length;offset+=49){
+  const chunk=ids.slice(offset,offset+49),selected=new Set(chunk),keys=[oracleKey,...chunk.map(routerGrantKey)];
+  try{
+   const result=await db.prepare("SELECT key,value FROM settings WHERE key IN ("+keys.map(()=>"?").join(",")+")").bind(...keys).all<{key:string;value:string}>();
+   const settings=new Map((result.results||[]).map(row=>[row.key,row.value]));
+   const reg=registration(settings.get(oracleKey)??null);
+   for(const row of eligible){
+    if(!selected.has(row.id))continue;
+    const raw=settings.get(routerGrantKey(row.id))??null,g=routerGrant(raw);
+    const status=routerTestStatus(g,reg,{id:row.id,telemetry_router_id:row.telemetry_router_id!,branch_id:row.branch_id,pop_id:row.pop_id},raw);
+    if(!g||!reg||status.state==="stale_or_revoked"||status.state==="not_configured"){
+     row.oracle_test={state:raw===null?"not_configured":"stale_or_revoked"};continue;
+    }
+    // Malformed terminal evidence must not turn a row green.
+    if(g.last_result!=="pending"&&(typeof g.verified_at!=="string"||!Number.isFinite(Date.parse(g.verified_at))||
+      (g.last_result==="passed"?g.reason!=="verified":!g.reason||g.reason==="verified"))){
+     row.oracle_test={state:"unavailable"};continue;
+    }
+    row.oracle_test={state:g.last_result,transport:g.transport,host:g.host,port:g.port,reason:g.reason,verified_at:g.verified_at,
+      serial_verification:g.last_result==="passed"?(g.expected_routerboard_serial?"matched":"not_checked"):"not_tested"};
+   }
+  }catch{
+   for(const row of eligible)if(selected.has(row.id))row.oracle_test={state:"unavailable"};
+  }
+ }
+ return out;
+}
+
 // Caller must be an authenticated same-origin administrator with router manage
 // permission. Every staged endpoint needs explicit new read-only credentials.
 export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:any){
