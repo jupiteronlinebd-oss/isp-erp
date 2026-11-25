@@ -99,6 +99,7 @@ vm.runInNewContext(output, {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
+    if (specifier === '../lib/collector-display') return loadLocalTypescript('app/lib/collector-display.ts');
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
@@ -192,6 +193,7 @@ console.log('PASS actual network inventory SSR: 16 OLT/Switch, English/Bangla, e
 
 const oracleSetup = loadLocalTypescript('app/components/OracleSetupCard.tsx').default;
 const oracleSetupHtml = renderToStaticMarkup(React.createElement(oracleSetup));
+assert.doesNotMatch(oracleSetupHtml.replace(/<[^>]*>/g,''),/\bOracle\b|ওরাকল|অরাকল/,'No provider branding in the setup text');
 assert.match(oracleSetupHtml, /id="mikrotik-oracle-setup"/);
 assert.match(oracleSetupHtml, /name="oracle-setup-download"/);
 assert.match(oracleSetupHtml, /name="oracle-setup-status"/);
@@ -325,6 +327,12 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(initialHtml,/name="router-search"/);
   const inventoryRow=(html,id)=>html.match(new RegExp('<tr[^>]*data-router-id="'+id+'"[^>]*>[\\s\\S]*?<\\/tr>'))?.[0]??'';
   const linkedRow=inventoryRow(initialHtml,4);
+  assert.doesNotMatch(linkedRow.replace(/<[^>]*>/g,''),/\bOracle\b|ওরাকল|অরাকল/,'No provider branding in row text');
+  const display=loadLocalTypescript('app/lib/collector-display.ts').collectorDisplayText;
+  assert.equal(display('Oracle-only source restriction','router'),'collector-only source restriction');
+  assert.equal(display('Oracle collector unavailable'),'Network Collector unavailable');
+  assert.equal(display('Oracle receiver unavailable','receiver'),'Remote Receiver unavailable');
+  assert.equal(display('oracle_sync_status'),'oracle_sync_status','Internal operation identity is preserved');
   assert.match(linkedRow,/role="switch" aria-checked="true"[^>]*disabled=""/,'Linked server remains protected from archive');
   const originalRows=routeData.routers;
   routeData={...routeData,routers:[...originalRows,{...existingInventory,id:5,name:'Unused archived router',is_active:0,telemetry_router_id:null},{...existingInventory,id:6,name:'Unused active router',telemetry_router_id:null}]};
@@ -334,15 +342,15 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.doesNotMatch(inventoryRow(allHtml,6).match(/<button[^>]*role="switch"[^>]*>/)?.[0]??'',/disabled/);
   routeData={...routeData,routers:originalRows};
   assert.match(initialHtml,/data-oracle-test-state="passed"/);
-  assert.match(initialHtml,/data-oracle-transport="api"[^>]*>[\s\S]*?Oracle test passed[\s\S]*?192\.0\.2\.17:2207/);
-  assert.match(initialHtml,/data-oracle-transport="api-ssl"[^>]*>[\s\S]*?No current Oracle test/);
+  assert.match(initialHtml,/data-oracle-transport="api"[^>]*>[\s\S]*?API Bridge test passed[\s\S]*?192\.0\.2\.17:2207/);
+  assert.match(initialHtml,/data-oracle-transport="api-ssl"[^>]*>[\s\S]*?No current API Bridge test/);
   assert.ok(initialHtml.includes('Read-only test — not live API status')&&initialHtml.includes('Router serial not checked'));
-  assert.ok(initialHtml.includes('Oracle Full API Control')&&initialHtml.includes('Not enabled'));
+  assert.ok(initialHtml.includes('Full API Control')&&initialHtml.includes('Not enabled'));
   for(const state of ['pending','failed','stale_or_revoked','restricted','unavailable']){
     routeData={...routeData,routers:[{...existingInventory,oracle_test:{state,...(['pending','failed'].includes(state)?{transport:'api-ssl',host:'192.0.2.18',port:2208,reason:'tls_verification_failed'}:{})}}]};
     const html=renderToStaticMarkup(React.createElement(exported.default));
     assert.ok(html.includes('data-oracle-test-state="'+state+'"'));
-    assert.ok(!html.includes('Oracle test passed'),'Only verified receipt may show a successful test');
+    assert.ok(!html.includes('API Bridge test passed'),'Only verified receipt may show a successful test');
     if(state==='failed')assert.ok(html.includes('TLS certificate verification failed'));
     if(state==='restricted'||state==='stale_or_revoked')assert.ok(!html.includes('192.0.2.18'));
   }

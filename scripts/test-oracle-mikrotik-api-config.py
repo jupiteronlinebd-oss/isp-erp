@@ -103,7 +103,7 @@ assert 'public_plain_api_confirmed:confirmed&&!oraclePrivate&&oracleTransport===
 assert 'source_restriction_confirmed:confirmed&&!oraclePrivate' in page
 assert 'private_route_confirmed:confirmed&&oraclePrivate' in page
 assert 'read_only_confirmed:confirmed' in page
-assert 'one-time local Oracle policy opt-in' in page
+assert 'one-time local API Bridge policy opt-in' in page
 print("Oracle custom API port form preserves explicit user-entered and saved port values")
 
 print("Three transport choices preserve existing registration and keep legacy Oracle exports disabled")
@@ -129,8 +129,8 @@ setup_panel = Path("app/components/OracleSetupCard.tsx").read_text(encoding="utf
 assert 'id="mikrotik-oracle-setup"' in setup_panel and "<OracleSetupCard/>" in page
 assert 'operation: "oracle_sync_status"' in setup_panel and 'operation: "oracle_sync_installer"' in setup_panel
 assert "oracle_sync_replace_key" not in setup_panel and "device_id" not in setup_panel and "router_id" not in setup_panel
-assert "Run once on Oracle Ubuntu" in setup_panel and "Advanced setup" in oracle_form
-assert "await buildOracleHostInstaller" in setup_panel and "Oracle config sync connected" in setup_panel
+assert "Run once on the collector Ubuntu host" in setup_panel and "Advanced setup" in oracle_form
+assert "await buildOracleHostInstaller" in setup_panel and "Network Collector config sync connected" in setup_panel
 assert 'tls_server_name:oracleTransport==="api-ssl"?' in page
 print("Central Oracle setup, optional serial and advanced enrollment remain separate from direct API and live collection")
 

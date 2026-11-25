@@ -36,11 +36,11 @@ export default function OracleSetupCard() {
         last_seen_at: typeof payload.host.last_seen_at === "string" ? payload.host.last_seen_at : null,
         version: typeof payload.host.version === "string" ? payload.host.version : null,
       } });
-      setNotice(currentNotice => currentNotice === "Could not check the Oracle connection. Try again." ? "" : currentNotice);
+      setNotice(currentNotice => currentNotice === "Could not check the Network Collector connection. Try again." ? "" : currentNotice);
     } catch {
       if (!active.current || current !== sequence.current || controller.signal.aborted) return;
       setStatus(null);
-      setNotice("Could not check the Oracle connection. Try again.");
+      setNotice("Could not check the Network Collector connection. Try again.");
     }
   };
 
@@ -93,9 +93,9 @@ export default function OracleSetupCard() {
       window.setTimeout(() => URL.revokeObjectURL(completedUrl), 1000);
       downloadUrl = null;
       downloaded = true;
-      setNotice("Oracle setup script downloaded. Run it once on Oracle Ubuntu.");
+      setNotice("Collector setup script downloaded. Run it once on the collector Ubuntu host.");
     } catch {
-      if (active.current && current === sequence.current && !controller.signal.aborted) setNotice("Could not prepare Oracle setup. Please try again.");
+      if (active.current && current === sequence.current && !controller.signal.aborted) setNotice("Could not prepare Collector setup. Please try again.");
     } finally {
       if (payload?.installer && typeof payload.installer === "object") payload.installer.oracle_key = null;
       if (generated) generated.script = "";
@@ -114,22 +114,22 @@ export default function OracleSetupCard() {
   const button: React.CSSProperties = { padding: "9px 14px", border: 0, borderRadius: 8, background: "#1e415c", color: "#fff", fontWeight: 700, cursor: "pointer" };
 
   return <section id="mikrotik-oracle-setup" data-section-key="mikrotik-oracle-setup" style={{ display: "grid", gap: 9, padding: 14, border: "1px solid #cbd5e1", borderRadius: 10, scrollMarginTop: 20 }}>
-    <h2 style={{ margin: 0, fontSize: 17 }}>{t("Oracle setup (one time)")}</h2>
-    <p style={{ margin: 0, fontSize: 13 }}>{t("Run one setup script on Oracle Ubuntu for this ERP. Afterwards, saved router connections and IP or port changes sync automatically.")}</p>
-    <div role="status" style={{ fontSize: 13 }}><strong>{t(status === null ? notice ? "Oracle status unavailable" : "Checking Oracle connection…" : !status.registered ? "Oracle setup not started" : status.host.connected ? "Oracle config sync connected" : "Waiting for Oracle config sync")}</strong>{lastSeenLabel && <div>{t("Last Oracle config sync")}: {lastSeenLabel}</div>}</div>
-    <label style={{display:"grid",gap:5,fontSize:13}}>{t("Oracle local public plain API policy")}
+    <h2 style={{ margin: 0, fontSize: 17 }}>{t("Collector setup (one time)")}</h2>
+    <p style={{ margin: 0, fontSize: 13 }}>{t("Run one setup script on the collector Ubuntu host for this ERP. Afterwards, saved router connections and IP or port changes sync automatically.")}</p>
+    <div role="status" style={{ fontSize: 13 }}><strong>{t(status === null ? notice ? "Network Collector status unavailable" : "Checking Network Collector connection…" : !status.registered ? "Collector setup not started" : status.host.connected ? "Network Collector config sync connected" : "Waiting for Network Collector config sync")}</strong>{lastSeenLabel && <div>{t("Last Network Collector config sync")}: {lastSeenLabel}</div>}</div>
+    <label style={{display:"grid",gap:5,fontSize:13}}>{t("Network Collector local public plain API policy")}
       <select name="oracle-public-plain-api-policy" value={plainPolicy} disabled={busy} onChange={e=>setPlainPolicy(e.target.value as "keep"|"enable"|"disable")}>
         <option value="keep">{t("Keep current policy (disabled for a new host)")}</option>
         <option value="enable">{t("Allow source-restricted public plain API tests")}</option>
         <option value="disable">{t("Disable public plain API tests")}</option>
       </select>
-      <small>{t("Public plain API is unencrypted. An authorized Oracle administrator must run the private setup once to approve this policy; router-by-router installs are not needed. Existing keys are reused.")}</small>
+      <small>{t("Public plain API is unencrypted. An authorized collector administrator must run the private setup once to approve this policy; router-by-router installs are not needed. Existing keys are reused.")}</small>
     </label>
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-      <button name="oracle-setup-download" type="button" disabled={busy} style={button} onClick={() => void downloadInstaller()}>{t(busy ? "Preparing setup…" : "Download Oracle setup")}</button>
+      <button name="oracle-setup-download" type="button" disabled={busy} style={button} onClick={() => void downloadInstaller()}>{t(busy ? "Preparing setup…" : "Download Collector setup")}</button>
       <button name="oracle-setup-status" type="button" disabled={busy} onClick={() => void readStatus()}>{t("Refresh status")}</button>
     </div>
-    <small>{t("Run once on Oracle Ubuntu. No separate Oracle install is needed for each router.")}</small>
+    <small>{t("Run once on the collector Ubuntu host. No separate Network Collector install is needed for each router.")}</small>
     {notice && <p role="status" style={{ margin: 0, fontSize: 13 }}>{t(notice)}</p>}
   </section>;
 }
