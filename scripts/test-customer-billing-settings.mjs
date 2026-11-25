@@ -149,7 +149,10 @@ for(const protect of ['vip','grace','none']){
 }
 // Execute the actual command-delivery block with SQLite; unrelated telemetry is outside this fixture.
 const agentSource=readFileSync('workers/lib/mikrotik-agent.ts','utf8');
-const deliverySource=agentSource.slice(agentSource.indexOf('  const commands: any[] = [];'),agentSource.indexOf('  let accountingRows:'));
+const deliveryStart=agentSource.indexOf('  const commands: any[] = [];');
+const deliveryEnd=agentSource.indexOf('  if(controlOnly)return Response.json(',deliveryStart);
+assert.ok(deliveryStart>=0&&deliveryEnd>deliveryStart,'The real delivery loop must precede the split-agent response');
+const deliverySource=agentSource.slice(deliveryStart,deliveryEnd);
 assert.ok(deliverySource.includes('automaticOff')&&deliverySource.includes('controlValid'));
 const deliveryCode=ts.transpileModule('async function deliver(env,pending,identity){const supportsProfileWarning=true;'+deliverySource+'return commands;} exports.deliver=deliver;',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const delivery={};vm.runInNewContext(deliveryCode,{exports:delivery,console,Date,Number,customerGraceSql:grace.customerGraceSql,dhakaDateString:()=>day(0),decryptPppoeSecret:()=>{throw Error('Fixture must not read a secret');}});
