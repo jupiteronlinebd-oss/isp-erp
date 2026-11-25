@@ -165,6 +165,13 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   },[connectionDialogOpen,canManage,routerLoadError]);
   const [collectionTarget,setCollectionTarget]=useState<{kind:"inventory"|"telemetry";id:number}|null>(null);
   const [modeSettingsRouter,setModeSettingsRouter]=useState<RouterRow|null>(null);
+  const settingsScrollTarget=useRef<"failover"|"collection"|null>(null);
+  useEffect(()=>{
+    if(connectionDialogOpen||!settingsScrollTarget.current)return;
+    const target=settingsScrollTarget.current;
+    settingsScrollTarget.current=null;
+    document.querySelector(target==="collection"?"#router-collection-panel":'[data-section-key="mikrotik-connection-settings"]')?.scrollIntoView({block:"start"});
+  },[connectionDialogOpen,collectionTarget,modeSettingsRouter]);
   const [result, setResult] = useState<{ success?: boolean; message?: string; error?: string }>();
   const [agentTokenResult,setAgentTokenResult]=useState<{routerId:number;routerName:string;token:string}|null>(null);
   const [agentTokenBusy,setAgentTokenBusy]=useState<number|null>(null);
@@ -314,6 +321,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const settingsRouter=savedSettingsRouters.find(r=>String(r.id)===settingsRouterId);
   const openSavedSettings=(kind:"failover"|"collection")=>{
     if(!settingsRouter||!canManage||routerLoadError||pending)return;
+    settingsScrollTarget.current=kind;
     setRouterView(settingsRouter.ui_hidden===1?"hidden":"active");
     setEditRouterId(null);
     if(kind==="failover"){setCollectionTarget(null);setModeSettingsRouter(settingsRouter);}
