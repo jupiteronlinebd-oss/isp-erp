@@ -103,6 +103,7 @@ vm.runInNewContext(output, {
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
     if (specifier === '../lib/mikrotik-telemetry-registrations.server') return loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
+    if (specifier === '../lib/nms-snmp-secret.server') return {withOracleRouterTestStatuses:async(_db,rows)=>rows};
     if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
     if (specifier === '../components/MikrotikPppoeAgentSetup') return { default: () => null };
     if (specifier === '../lib/mikrotik-router-agent-installer') return { buildMikrotikRouterAgentInstaller: unexpected };
@@ -280,7 +281,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   routeData = await load('mikrotik');
   const existingInventory={id:4,name:'Existing physical router',host:'router.invalid',port:0,username:'router-agent',
     branch_id:1,pop_id:10,is_active:1,telemetry_router_id:2,telemetry_online:0};
-  routeData.routers=[existingInventory];
+  routeData.routers=[{...existingInventory,oracle_test:{state:'passed',transport:'api',host:'192.0.2.17',port:2207,reason:'verified',verified_at:'2026-11-25T19:52:25Z',serial_verification:'not_checked'}}];
   const initialHtml = renderToStaticMarkup(React.createElement(exported.default));
   const settingsDialog=initialHtml.match(/<dialog[^>]*class="nm-router-dialog"[\s\S]*?<\/dialog>/)?.[0];
   assert.ok(settingsDialog,'The real settings modal is rendered');
@@ -300,6 +301,20 @@ async function verifyNetworkInventoryLoaderFailures() {
 
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
   assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
+  assert.match(initialHtml,/data-oracle-test-state="passed"/);
+  assert.match(initialHtml,/data-oracle-transport="api"[^>]*>[\s\S]*?Oracle test passed[\s\S]*?192\.0\.2\.17:2207/);
+  assert.match(initialHtml,/data-oracle-transport="api-ssl"[^>]*>[\s\S]*?No current Oracle test/);
+  assert.ok(initialHtml.includes('Read-only test — not live API status')&&initialHtml.includes('Router serial not checked'));
+  assert.ok(initialHtml.includes('Oracle Full API Control')&&initialHtml.includes('Not enabled'));
+  for(const state of ['pending','failed','stale_or_revoked','restricted','unavailable']){
+    routeData={...routeData,routers:[{...existingInventory,oracle_test:{state,...(['pending','failed'].includes(state)?{transport:'api-ssl',host:'192.0.2.18',port:2208,reason:'tls_verification_failed'}:{})}}]};
+    const html=renderToStaticMarkup(React.createElement(exported.default));
+    assert.ok(html.includes('data-oracle-test-state="'+state+'"'));
+    assert.ok(!html.includes('Oracle test passed'),'Only verified receipt may show a successful test');
+    if(state==='failed')assert.ok(html.includes('TLS certificate verification failed'));
+    if(state==='restricted'||state==='stale_or_revoked')assert.ok(!html.includes('192.0.2.18'));
+  }
+  routeData={...routeData,routers:[existingInventory]};
   const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';
   assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit<\/button>/);
   assert.match(standaloneAction(initialHtml), /Collection settings/);
