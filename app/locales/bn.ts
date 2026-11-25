@@ -4532,4 +4532,10 @@ export const bn = {
   "Bill Amount": "বিলের পরিমাণ",
   "Billing Month": "বিলের মাস",
   "Retry": "আবার চেষ্টা করুন",
+  "Live Traffic & ONU Diagnostics": "লাইভ ট্রাফিক ও ONU ডায়াগনস্টিকস",
+  "Traffic & ONU Diagnostics": "ট্রাফিক ও ONU ডায়াগনস্টিকস",
+  "Optical & Hardware Health": "অপটিক্যাল ও হার্ডওয়্যার অবস্থা",
+  "Refresh measurements": "পরিমাপ রিফ্রেশ করুন",
+  "No verified optical measurements available.": "যাচাইকৃত অপটিক্যাল পরিমাপ পাওয়া যায়নি।",
+  "Temperature, voltage and physical switch port are not provided by this source.": "এই উৎসে তাপমাত্রা, ভোল্টেজ ও ফিজিক্যাল সুইচ পোর্টের তথ্য নেই।",
 } as const;
