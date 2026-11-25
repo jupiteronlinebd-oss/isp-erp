@@ -245,11 +245,17 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
  const host=body.host,port=body.port,transport=body.transport,serial=optionalRouterSerial(body.expected_routerboard_serial);
  const tlsName=optionalTlsServerName(body.tls_server_name);
  const access=typeof host==="string"?ipv4Mode(host):null;
- if(!access||!Number.isSafeInteger(port)||port<1||port>65535||!["api","api-ssl"].includes(transport)||
-   serial===undefined||tlsName===undefined||(transport==="api"&&tlsName!==null)||!routerCredential(body.username,128)||!routerCredential(body.password,256)||body.read_only_confirmed!==true||
-   (access==="dst_nat"&&(transport!=="api-ssl"||body.source_restriction_confirmed!==true))||
-   (access==="private"&&body.private_route_confirmed!==true))
-   return noStore({success:false,error:"Use a verified IPv4, custom port and dedicated read-only credentials. An optional serial must contain 3–64 letters, digits or hyphens. Public requires TLS and source restriction; private requires protected routing."},400);
+ const invalidRouterCandidate=(error:string)=>noStore({success:false,error},400);
+ if(!access)return invalidRouterCandidate("Enter a valid public IPv4 or protected private IPv4 address.");
+ if(!Number.isSafeInteger(port)||port<1||port>65535)return invalidRouterCandidate("Enter a custom API port between 1 and 65535.");
+ if(!["api","api-ssl"].includes(transport))return invalidRouterCandidate("Select RouterOS API or API-SSL.");
+ if(serial===undefined)return invalidRouterCandidate("An optional RouterBOARD serial must contain 3–64 letters, digits or hyphens.");
+ if(tlsName===undefined||(transport==="api"&&tlsName!==null))return invalidRouterCandidate("Enter a valid optional TLS certificate DNS name for API-SSL only.");
+ if(!routerCredential(body.username,128)||!routerCredential(body.password,256))return invalidRouterCandidate("Enter the dedicated read-only API username and password.");
+ if(body.read_only_confirmed!==true)return invalidRouterCandidate("Verify and confirm the dedicated read-only API credentials.");
+ if(access==="dst_nat"&&transport!=="api-ssl")return invalidRouterCandidate("Public IPv4 requires API-SSL. Plain RouterOS API requires a protected private route; the custom port is not restricted to 8728 or 8729.");
+ if(access==="dst_nat"&&body.source_restriction_confirmed!==true)return invalidRouterCandidate("Verify and confirm source-restricted access from the Oracle collector to the public API-SSL endpoint.");
+ if(access==="private"&&body.private_route_confirmed!==true)return invalidRouterCandidate("Verify and confirm the protected private route from the Oracle collector.");
  let ciphertext:string;
  try{ciphertext=await encryptNmsSnmpCredential({username:body.username,password:body.password},env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Encrypted Oracle configuration storage unavailable."},503)}
  if(!reg){
