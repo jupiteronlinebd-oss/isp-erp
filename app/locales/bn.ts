@@ -1,4 +1,12 @@
 export const bn = {
+  "Router inventory loaded; some discovery metadata is unavailable.": "রাউটার তালিকা পাওয়া গেছে; কিছু ডিসকভারি তথ্য অনুপলব্ধ।",
+  "Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens.": "বিদ্যমান রাউটার দেখা যাবে। ডিপ্লয় করা স্কিমা ও রিপোর্টের উৎস যাচাই করুন; রাউটার পুনরায় তৈরি বা সচল টোকেন পরিবর্তন করবেন না।",
+  "Agent version / heartbeat": "এজেন্ট ভার্সন / হার্টবিট",
+  "Agent heartbeat": "এজেন্ট হার্টবিট",
+  "Legacy OLT discovery": "আগের OLT ডিসকভারি",
+  "OLT / Switch discovery": "OLT / সুইচ ডিসকভারি",
+  "Discovery metadata unavailable; verify the existing schema and reporting source.": "ডিসকভারি তথ্য অনুপলব্ধ; বিদ্যমান স্কিমা ও রিপোর্টের উৎস যাচাই করুন।",
+  "No unmatched candidates yet. Verify the existing Router Agent discovery reports.": "এখনো নতুন অমিল ডিভাইস পাওয়া যায়নি। বিদ্যমান Router Agent-এর ডিসকভারি রিপোর্ট যাচাই করুন।",
   "Conflicting router ports": "রাউটার পোর্টের তথ্যে অমিল",
   "Switch port status": "সুইচ পোর্টের অবস্থা",
   "Router summary": "রাউটার সারাংশ",

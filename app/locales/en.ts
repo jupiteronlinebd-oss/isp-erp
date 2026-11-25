@@ -1,4 +1,12 @@
 export const en = {
+  "Router inventory loaded; some discovery metadata is unavailable.": "Router inventory loaded; some discovery metadata is unavailable.",
+  "Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens.": "Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens.",
+  "Agent version / heartbeat": "Agent version / heartbeat",
+  "Agent heartbeat": "Agent heartbeat",
+  "Legacy OLT discovery": "Legacy OLT discovery",
+  "OLT / Switch discovery": "OLT / Switch discovery",
+  "Discovery metadata unavailable; verify the existing schema and reporting source.": "Discovery metadata unavailable; verify the existing schema and reporting source.",
+  "No unmatched candidates yet. Verify the existing Router Agent discovery reports.": "No unmatched candidates yet. Verify the existing Router Agent discovery reports.",
   "Conflicting router ports": "Conflicting router ports",
   "Switch port status": "Switch port status",
   "Router summary": "Router summary",
