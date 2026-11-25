@@ -1,4 +1,13 @@
 export const en = {
+  "RouterOS API": "RouterOS API",
+  "RouterOS API-SSL · TLS": "RouterOS API-SSL · TLS",
+  "Primary & failover connections": "Primary & failover connections",
+  "Existing router for settings": "Existing router for settings",
+  "HTTPS REST / Tunnel / Agent failover": "HTTPS REST / Tunnel / Agent failover",
+  "Register a new router first, or choose an existing active router. Open its saved connection priorities without changing credentials or collection.": "Register a new router first, or choose an existing active router. Open its saved connection priorities without changing credentials or collection.",
+  "Discovery / monitoring settings": "Discovery / monitoring settings",
+  "Enable discovery, ping, traffic and monitoring in the existing collection panel. Live OLT, switch and ONU results require verified reports.": "Enable discovery, ping, traffic and monitoring in the existing collection panel. Live OLT, switch and ONU results require verified reports.",
+  "Client, Port & ONU Control Panel": "Client, Port & ONU Control Panel",
   "Router inventory loaded; some discovery metadata is unavailable.": "Router inventory loaded; some discovery metadata is unavailable.",
   "Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens.": "Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens.",
   "Agent version / heartbeat": "Agent version / heartbeat",
