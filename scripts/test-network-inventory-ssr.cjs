@@ -127,9 +127,13 @@ const oracleReceipt={...oracleSubmitted,registered:true,state:'pending',reason:n
 const oraclePassed={...oracleReceipt,state:'passed',reason:'verified',verified_at:'2026-11-25T19:52:25Z'};
 assert.equal(exported.oracleSaveFeedback(null,oraclePassed),null);
 assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).state,'pending');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).label,'API connection test in progress…');
+assert.doesNotMatch(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).detail,/Oracle/i);
 assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oraclePassed).state,'passed');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oraclePassed).label,'API connection successful');
 const oracleFailed={...oraclePassed,state:'failed',reason:'api_identity_or_resource_failed'};
 assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).state,'failed');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).label,'API connection failed');
 assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).detail,'API authentication / resource verification failed');
 for(const wrong of [null,{...oraclePassed,revision:'b'.repeat(64)},{...oraclePassed,router_id:3},{...oraclePassed,port:8728},{...oraclePassed,transport:'api-ssl'},{...oraclePassed,host:'192.0.2.18'},{...oraclePassed,verified_at:null},{...oraclePassed,reason:null}])
   assert.equal(exported.oracleSaveFeedback(oracleSubmitted,wrong).state,'unknown');

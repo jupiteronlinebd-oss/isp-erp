@@ -4578,4 +4578,11 @@ export const bn = {
   "Saved connection changed; reopen Edit to check the current result.": "সংরক্ষিত সংযোগ বদলেছে; বর্তমান ফল দেখতে Edit আবার খুলুন।",
   "Saved securely; waiting for Oracle to verify the connection.": "নিরাপদে সংরক্ষিত; Oracle-এর সংযোগ যাচাইয়ের অপেক্ষায়।",
   "Saved connection result could not be verified.": "সংরক্ষিত সংযোগের ফল যাচাই করা যায়নি।",
+  "API connection test in progress…": "API সংযোগ পরীক্ষা চলছে…",
+  "API connection successful": "API সংযোগ সফল",
+  "API connection failed": "API সংযোগ ব্যর্থ",
+  "API connection result unavailable": "API সংযোগ পরীক্ষার ফল পাওয়া যাচ্ছে না",
+  "Connection settings saved securely.": "সংযোগের তথ্য নিরাপদে সংরক্ষিত হয়েছে।",
+  "Test & Save": "পরীক্ষা ও সংরক্ষণ",
+  "API connection test request failed.": "API সংযোগ পরীক্ষার অনুরোধ ব্যর্থ।",
 } as const;

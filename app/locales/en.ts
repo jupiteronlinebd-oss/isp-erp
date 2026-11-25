@@ -4359,4 +4359,11 @@ export const en = {
   "Saved connection changed; reopen Edit to check the current result.": "Saved connection changed; reopen Edit to check the current result.",
   "Saved securely; waiting for Oracle to verify the connection.": "Saved securely; waiting for Oracle to verify the connection.",
   "Saved connection result could not be verified.": "Saved connection result could not be verified.",
+  "API connection test in progress…": "API connection test in progress…",
+  "API connection successful": "API connection successful",
+  "API connection failed": "API connection failed",
+  "API connection result unavailable": "API connection result unavailable",
+  "Connection settings saved securely.": "Connection settings saved securely.",
+  "Test & Save": "Test & Save",
+  "API connection test request failed.": "API connection test request failed.",
 } as const;

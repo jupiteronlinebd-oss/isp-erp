@@ -110,15 +110,15 @@ type OracleSaveSubmission={router_id:number;revision:string;host:string;port:num
 // can produce a successful result; stale replies and lost status remain unknown.
 function oracleSaveFeedback(submission:OracleSaveSubmission|null,status:OracleDialogStatus|null){
  if(!submission)return null;
- if(!status)return {state:"unknown",label:"Connection result unavailable",detail:"No verified result received yet."} as const;
+ if(!status)return {state:"unknown",label:"API connection result unavailable",detail:"No verified result received yet."} as const;
  if(status.router_id!==submission.router_id||status.revision!==submission.revision||
     status.host!==submission.host||status.port!==submission.port||status.transport!==submission.transport)
-  return {state:"unknown",label:"Connection result unavailable",detail:"Saved connection changed; reopen Edit to check the current result."} as const;
- if(status.state==="pending")return {state:"pending",label:"Testing…",detail:"Saved securely; waiting for Oracle to verify the connection."} as const;
+  return {state:"unknown",label:"API connection result unavailable",detail:"Saved connection changed; reopen Edit to check the current result."} as const;
+ if(status.state==="pending")return {state:"pending",label:"API connection test in progress…",detail:"Connection settings saved securely."} as const;
  const timed=typeof status.verified_at==="string"&&Number.isFinite(Date.parse(status.verified_at));
- if(status.state==="passed"&&timed&&status.reason==="verified")return {state:"passed",label:"Connection Successful",detail:"Read-only test — not live API status"} as const;
- if(status.state==="failed"&&timed&&status.reason&&status.reason!=="verified")return {state:"failed",label:"Connection Failed",detail:oracleTestReasons[status.reason]||"Cause not yet verified"} as const;
- return {state:"unknown",label:"Connection result unavailable",detail:"No verified result received yet."} as const;
+ if(status.state==="passed"&&timed&&status.reason==="verified")return {state:"passed",label:"API connection successful",detail:"Read-only test — not live API status"} as const;
+ if(status.state==="failed"&&timed&&status.reason&&status.reason!=="verified")return {state:"failed",label:"API connection failed",detail:oracleTestReasons[status.reason]||"Cause not yet verified"} as const;
+ return {state:"unknown",label:"API connection result unavailable",detail:"No verified result received yet."} as const;
 }
 
 function OracleRouterEvidence({status,t,format}:{status?:OracleInventoryTestStatus;t:(key:string)=>string;format:(stamp:string|null)=>string}){
@@ -477,14 +477,14 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_router_stage",router_id:selected.id,host,port,transport:oracleTransport,
           expected_routerboard_serial:oracleSerial,tls_server_name:oracleTransport==="api-ssl"?(String(form.get("tls_server_name")||"").trim()||null):null,username:String(form.get("username")||""),password:String(form.get("password")||""),
           read_only_confirmed:form.get("read_only_confirmed")==="on",source_restriction_confirmed:form.get("source_restriction_confirmed")==="on",private_route_confirmed:form.get("private_route_confirmed")==="on",public_plain_api_confirmed:form.get("public_plain_api_confirmed")==="on"})});
-        const payload=await response.json();if(!response.ok||!payload.success)throw Error(payload.error||"Oracle test request failed.");
+        const payload=await response.json();if(!response.ok||!payload.success)throw Error(payload.error||"API connection test request failed.");
         if(payload.router_id!==selected.id||payload.host!==host||payload.port!==port||payload.transport!==oracleTransport||
           payload.state!=="pending"||typeof payload.revision!=="string"||!/^[a-f0-9]{64}$/.test(payload.revision))
           throw Error(t("Saved connection result could not be verified."));
         setOracleSubmission({router_id:selected.id,revision:payload.revision,host,port,transport:oracleTransport});
         setOracleStatus(payload);
         const password=element.querySelector<HTMLInputElement>('input[name="password"]');if(password)password.value="";
-      }catch(e){setResult({error:e instanceof Error?e.message:"Oracle test request failed."})}finally{oracleMutationBusy.current=false;setPending(false)}
+      }catch(e){setResult({error:e instanceof Error?e.message:"API connection test request failed."})}finally{oracleMutationBusy.current=false;setPending(false)}
       return;
     }
     const octets=host.split(".");
@@ -587,7 +587,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
           <label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="source_restriction_confirmed"/> {t("Public forwarded endpoint restricted to the Oracle collector source IP (independently verified)")}</label>
           {oracleTransport==="api"&&<label style={{gridColumn:"1/-1",fontSize:13}}><input type="checkbox" name="public_plain_api_confirmed"/> {t("For public IP only: I authorize this read-only test and understand that plain API credentials and traffic are unencrypted, even with source restriction.")}</label>}
 
-          <button type="submit" value="queue" hidden tabIndex={-1} aria-hidden="true" disabled={pending}>{t("Test & Save via Oracle")}</button>
+          <button type="submit" value="queue" hidden tabIndex={-1} aria-hidden="true" disabled={pending}>{t("Test & Save")}</button>
           <details style={{gridColumn:"1/-1",fontSize:13}}><summary style={{cursor:"pointer"}}>{t("Advanced setup")}</summary><div style={{display:"grid",gap:8,paddingTop:10}}>
             <label style={label}>{t("RouterBOARD serial (optional)")}<input name="serial" style={input} maxLength={64}/></label>
             <label style={label}>{t("Bandwidth interface name")}<input name="interface" style={input} maxLength={128}/></label>
@@ -598,7 +598,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
             <button type="submit" value="revoke" formNoValidate disabled={pending}>{t("Revoke Oracle test")}</button>
           </div></div></details>
           {oracleSelected&&<div role="status" style={{gridColumn:"1/-1",fontSize:13,border:"1px solid #d8e0e8",borderRadius:8,padding:10}}>
-            {oracleStatus?.router_id===Number(oracleSelected)?<><strong>{t("Oracle test")}: {t(oracleStatus.state)}</strong>{oracleStatus.host?<> · {oracleStatus.host}:{oracleStatus.port}</>:null}{oracleStatus.reason?<> · {t(oracleStatus.reason)}</>:null}{oracleStatus.state==="passed"&&oracleStatus.serial_verification==="not_checked"&&<> · {t("Serial not checked")}</>}{oracleStatus.verified_at?<> · {formatBdTimestamp(oracleStatus.verified_at)}</>:null}<div>{t("No active monitoring or ingestion is enabled by this test.")}</div></>:t("Oracle test status unavailable / loading")}
+            {oracleStatus?.router_id===Number(oracleSelected)?<><strong>{t(oracleStatus.state==="pending"?"API connection test in progress…":oracleStatus.state==="passed"?"API connection successful":oracleStatus.state==="failed"?"API connection failed":"API connection result unavailable")}</strong>{oracleStatus.host?<> · {oracleStatus.host}:{oracleStatus.port}</>:null}{oracleStatus.state==="failed"&&oracleStatus.reason?<> · {t(oracleTestReasons[oracleStatus.reason]||"Cause not yet verified")}</>:null}{oracleStatus.state==="passed"&&oracleStatus.serial_verification==="not_checked"&&<> · {t("Serial not checked")}</>}{oracleStatus.verified_at?<> · {formatBdTimestamp(oracleStatus.verified_at)}</>:null}<div>{t("No active monitoring or ingestion is enabled by this test.")}</div></>:t("API connection result unavailable")}
           </div>}
         </form>:<p style={{fontSize:13}}>{t("Select or link an existing router in HTTPS setup before preparing Oracle configuration.")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing setup")}</a></p>}
       </div>}
@@ -626,12 +626,12 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         <a className="nm-dialog-close nm-script-link" href="#https-router-setup" aria-disabled={pending} onClick={event=>{if(pending)event.preventDefault();else setConnectionDialogOpen(false);}}>{t("Generate Router Script")}</a>
         <span role="status" aria-live="polite" className="nm-dialog-result" data-oracle-save-result={oracleFeedback?.state}
           style={{color:result?.error?"#b42318":oracleFeedback?.state==="passed"?"#087443":oracleFeedback?.state==="failed"?"#b42318":oracleFeedback?"#9a6700":result?.success?"#087443":"var(--nm-form-muted)"}}>
-          {result?.error||(oracleFeedback&&oracleSubmission?<><strong>{t(oracleFeedback.label)}</strong> · {oracleSubmission.host}:{oracleSubmission.port} · {t(oracleFeedback.detail)}{oracleFeedback.state==="passed"&&oracleStatus?.serial_verification==="not_checked"?" · "+t("Router serial not checked"):""}</>:oracleView&&oracleMutationBusy.current?t("Testing…"):result?.message||(registrationTransport==="api-ssl"&&sslRoute==="direct"?t("Saving runs a read-only /system/resource/print check first."):""))}
+          {result?.error||(oracleFeedback&&oracleSubmission?<><strong>{t(oracleFeedback.label)}</strong> · {oracleSubmission.host}:{oracleSubmission.port} · {t(oracleFeedback.detail)}{oracleFeedback.state==="passed"&&oracleStatus?.serial_verification==="not_checked"?" · "+t("Router serial not checked"):""}</>:oracleView&&oracleMutationBusy.current?t("API connection test in progress…"):result?.message||(registrationTransport==="api-ssl"&&sslRoute==="direct"?t("Saving runs a read-only /system/resource/print check first."):""))}
         </span>
         <div className="nm-dialog-footer-actions">
           <button type="button" className="nm-dialog-close" disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>{t("Close")}</button>
           {registrationTransport==="api-ssl"&&sslRoute==="direct"&&<button style={button} className="nm-dialog-save" type="submit" form="nm-direct-router-form" disabled={pending||dialogRouterMissing}>{pending?t("Testing…"):t(dialogRouter?"Test & Save Connection":"Test & Save Server")}</button>}
-          {oracleView&&canEditTelemetry&&!routerAccessDenied&&oracleEligible.length>0&&(!dialogEditId||oracleEligible.some(r=>r.id===dialogEditId))&&<button type="submit" className="nm-dialog-save" form="nm-oracle-router-form" value="queue" style={button} disabled={pending}>{pending?t("Testing…"):t("Test & Save via Oracle")}</button>}
+          {oracleView&&canEditTelemetry&&!routerAccessDenied&&oracleEligible.length>0&&(!dialogEditId||oracleEligible.some(r=>r.id===dialogEditId))&&<button type="submit" className="nm-dialog-save" form="nm-oracle-router-form" value="queue" style={button} disabled={pending}>{pending?t("API connection test in progress…"):t("Test & Save")}</button>}
           {registrationTransport==="https-agent"&&<a className="nm-dialog-save nm-dialog-close" href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)} aria-label={t("Open HTTPS / CGNAT Router Setup")}><span className="nm-footer-long">{t("Open HTTPS / CGNAT Router Setup")}</span><span className="nm-footer-short" aria-hidden="true">HTTPS / CGNAT</span></a>}
         </div>
       </footer></dialog>}
