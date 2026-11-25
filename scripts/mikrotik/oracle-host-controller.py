@@ -205,7 +205,7 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
                     continue
                 if (any(grant.get(key) != item.get(key) for key in
                         ("transport", "access_mode", "host", "port", "tls_server_name",
-                         "public_plain_api_confirmed", "source_restriction_confirmed"))
+                         "public_plain_api_confirmed", "source_restriction_confirmed", "private_route_confirmed"))
                         or probe.optional_test_serial(grant) != probe.optional_test_serial(item)):
                     raise ValueError("manifest superseded; retry next cycle")
                 local = local_for_grant(config, grant, probe)

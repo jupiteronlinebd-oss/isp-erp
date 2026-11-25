@@ -315,6 +315,15 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await ra("oracle_router_stage",stage)).status,200);
  const firstRouter=await (await rm()).json();
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");
+ assert.equal(firstRouter.source_restriction_confirmed,true);assert.equal(firstRouter.private_route_confirmed,undefined);assert.equal(firstRouter.public_plain_api_confirmed,undefined);
+ const storedTls=kv.get("nms.oracle.sync.router.v1.3");
+ const {source_restriction_confirmed:removedAttestation,...legacyTls}=JSON.parse(storedTls);
+ kv.set("nms.oracle.sync.router.v1.3",JSON.stringify(legacyTls));
+ const legacyTlsReply=await (await rm()).json();
+ assert.equal(legacyTlsReply.result,"pending");assert.equal(legacyTlsReply.source_restriction_confirmed,undefined);assert.equal(legacyTlsReply.collection_active,false);
+ kv.set("nms.oracle.sync.router.v1.3",JSON.stringify({...JSON.parse(storedTls),source_restriction_confirmed:false}));
+ assert.equal((await rm()).status,403);
+ kv.set("nms.oracle.sync.router.v1.3",storedTls);
  assert.equal((await rm(4)).status,403);assert.equal((await rm(3,null,"f".repeat(64))).status,401);
  const browser=await (await ra("oracle_router_status")).json();
  assert.equal(browser.state,"pending");assert.equal(browser.credential,undefined);assert.equal(browser.ciphertext,undefined);assert.equal(browser.serial_verification,"not_tested");
@@ -330,6 +339,8 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await rm(3,a)).status,409);
  routers.get(3).pop_id=2;assert.equal((await rm()).status,403);
  assert.equal((await ra("oracle_router_stage",{...stage,host:"10.1.0.2",transport:"api",private_route_confirmed:true})).status,200);
+ const privateCandidate=await (await rm()).json();
+ assert.equal(privateCandidate.private_route_confirmed,true);assert.equal(privateCandidate.source_restriction_confirmed,undefined);assert.equal(privateCandidate.collection_active,false);
  assert.equal((await ra("oracle_router_revoke")).status,200);assert.equal((await rm()).status,403);
  console.log("Oracle router candidate encrypted, dynamic IP/port, mapping, stale ACK and revocation checks passed");
  // Serial is optional for connection tests; omitted identity cannot be claimed matched.
@@ -486,8 +497,8 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const secondPage=await (await hostRequest("host_manifest=1&cursor="+firstPage.next_cursor+"&controller_version="+manifestVersion)).json();
  assert.equal(secondPage.next_cursor,null);
  const listed=[...firstPage.routers,...secondPage.routers];assert.deepEqual(listed.map(r=>r.router_id),[3,...Array.from({length:53},(_,i)=>i+10)]);
- assert.equal(listed[0].tls_server_name,"router2.example.net");assert.equal(listed[0].expected_routerboard_serial,null);
- for(const item of listed){assert.deepEqual(Object.keys(item).sort(),["router_id","telemetry_router_id","revision","result","host","port","transport","access_mode","expected_routerboard_serial","tls_server_name"].sort())}
+ assert.equal(listed[0].tls_server_name,"router2.example.net");assert.equal(listed[0].expected_routerboard_serial,null);assert.equal(listed[0].source_restriction_confirmed,true);
+ for(const item of listed){assert.deepEqual(Object.keys(item).sort(),["router_id","telemetry_router_id","revision","result","host","port","transport","access_mode","expected_routerboard_serial","tls_server_name","source_restriction_confirmed"].sort())}
  assert.equal(kv.get(registrationKey),beforeHeartbeat);
  const connected=(await (await globalStatus()).json()).host;assert.equal(connected.connected,true);assert.equal(connected.version,manifestVersion);assert.ok(Number.isFinite(Date.parse(connected.last_seen_at)));
  const heartbeatKey="nms.oracle.sync.host.v1",heartbeat=JSON.parse(kv.get(heartbeatKey));

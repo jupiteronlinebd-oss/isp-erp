@@ -125,6 +125,16 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(self.dials, [])
                 self.grant[field] = previous
 
+    def test_explicit_path_attestation_race_skips_without_dial_or_ack(self):
+        for field in ("private_route_confirmed", "source_restriction_confirmed"):
+            with self.subTest(field=field):
+                self.item[field] = True
+                self.calls.clear()
+                self.assertEqual(self.cycle()["unavailable"], 1)
+                self.assertEqual(self.calls, [None])
+                self.assertEqual(self.dials, [])
+                del self.item[field]
+
     def test_provided_pin_still_requires_identity(self):
         self.grant["expected_routerboard_serial"] = self.item["expected_routerboard_serial"] = "EXPECTED-PIN"
         self.assertEqual(self.cycle()["failed"], 1)
