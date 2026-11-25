@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { redirect, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 export async function loader({context,request}:LoaderFunctionArgs){
- const session=await getStaffSession(context.cloudflare.env as AuthEnv,request);
+ // A transient session-store failure is retryable, not a sign-out.
+ const session=await getStaffSession(context.cloudflare.env as AuthEnv,request,false,{throwOnError:true})
+  .catch(()=>{throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});});
  if(!session)throw redirect("/login");
  const allowed=(["mikrotik","olt","switch"] as const).filter(type=>hasPermission(session,"network."+type+".view"));
  if(!allowed.length)throw new Response("Graph category view permission required",{status:403});
