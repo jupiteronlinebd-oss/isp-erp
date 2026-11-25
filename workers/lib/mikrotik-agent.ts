@@ -209,6 +209,18 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
   let body: any;
   try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
+  // A new explicit purpose is opt-in only. Installed 1.21/1.22 agents omit it
+  // and keep their existing combined behavior until the monitor is migrated.
+  const controlOnly = body?.poll_purpose === "pppoe_control_v1";
+  if (body?.poll_purpose !== undefined && !controlOnly) {
+    return Response.json({ success: false, error: "Unsupported Router Agent poll purpose." }, { status: 400 });
+  }
+  // Reject mixed-purpose requests before any heartbeat, token or queue writes.
+  // Only PPPoE profile inventory is needed here for mapped command validation.
+  if (controlOnly && Object.keys(body).some(key =>
+    !["poll_purpose", "agent_version", "profiles"].includes(key))) {
+    return Response.json({ success: false, error: "PPPoE control poll accepts only version and PPPoE profiles." }, { status: 400 });
+  }
   const version = String(body?.agent_version || "").slice(0, 40) || "unknown";
   // RouterOS 1.17 can keep an existing PPPoE profile while applying
   // ON/OFF; unsupported old agents must still fail closed on a warning.
@@ -246,7 +258,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // behavior: absence of a new migration or invalid neighbor inventory never
   // prevents PPPoE reconciliation or command acknowledgements.
   const collection=parseCollection(identity.collectionRaw);
-  if(collection.discovery&&Array.isArray(body?.olt_neighbors)){
+  if(!controlOnly&&collection.discovery&&Array.isArray(body?.olt_neighbors)){
     try{await recordRouterOltNeighbors(env.DB,identity.routerId,body.olt_neighbors);}
     catch(error){console.warn("Optional OLT router discovery skipped",error instanceof Error?error.message:"Unavailable");}
   }
@@ -254,7 +266,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // A router-agent must report its active PPP table on each poll. Previously
   // statuses only changed when a client command was acknowledged, so clients
   // without a recent config change stayed unknown or stale in the ERP.
-  if (Array.isArray(body?.active_sessions) && body.active_sessions.length <= 10000) {
+  if (!controlOnly && Array.isArray(body?.active_sessions) && body.active_sessions.length <= 10000) {
     const active = new Map<string, string | null>();
     for (const row of body.active_sessions) {
       const username = String(typeof row === "string" ? row : row?.name || row?.username || "").trim().toLowerCase().slice(0, 128);
@@ -364,7 +376,9 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // and its current desired ON/OFF state before being sent to RouterOS.
   // D1 limits LIKE/GLOB patterns to 50 bytes. Match the same ASCII
   // case-insensitive prefixes literally instead; retain router/status scope.
-  if (supportsProfileWarning) {
+  // Legacy warning recovery remains unchanged; a control-only poll must not
+  // reopen historical failures as a side effect of negotiating its purpose.
+  if (supportsProfileWarning && !controlOnly) {
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
       WHERE router_id=? AND status='failed' AND
@@ -508,6 +522,15 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       }
     }
     commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: forcePassword, control_version: controlValid ? controlVersion : null });
+  }
+  // Do not query, pace, claim or advertise monitoring/accounting/IPAM work
+  // from a control-only poll. The explicit echo lets a future installer fail
+  // closed against a legacy server that has not negotiated this contract.
+  if (controlOnly) {
+    return Response.json({ success: true, poll_purpose: "pppoe_control_v1",
+      router_id: identity.routerId, server_date: dhakaDateString(),
+      server_timestamp: new Date().toISOString(), commands
+    }, { headers: { "Cache-Control": "no-store" } });
   }
   let accountingRows: { results?: any[] } = { results: [] };
   try {
