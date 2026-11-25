@@ -158,7 +158,14 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   useEffect(()=>{
     if(connectionDialogOpen&&(!canManage||routerLoadError)){setConnectionDialogOpen(false);return;}
     const dialog=connectionDialog.current;
-    if(connectionDialogOpen&&dialog&&!dialog.open)dialog.showModal();
+    if(connectionDialogOpen&&dialog&&!dialog.open){
+      dialog.showModal();
+      // A reopened native dialog must start at the identity fields, not the
+      // previous router's saved scroll position or a focused lower control.
+      const body=dialog.querySelector<HTMLElement>(".nm-dialog-body");
+      dialog.querySelector<HTMLElement>(".nm-dialog-header h2")?.focus({preventScroll:true});
+      if(body)body.scrollTop=0;
+    }
     if(!connectionDialogOpen&&dialog?.open){
       // The hidden native dialog retains SSR/form compatibility, but never
       // keep credentials typed during a previous interaction.
@@ -438,7 +445,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       </div>
       {canManage&&!routerLoadError&&<dialog className="nm-router-dialog" ref={connectionDialog} aria-labelledby="mikrotik-connection-dialog-title" data-section-key="mikrotik-connection-dialog" onCancel={event=>{event.preventDefault();if(!pending)setConnectionDialogOpen(false);}} onClose={()=>{if(!connectionDialog.current?.open)setConnectionDialogOpen(false);}} >
       <header className="nm-dialog-header">
-        <h2 id="mikrotik-connection-dialog-title">{t(dialogEditId!==null?"Router connection settings":"Add MikroTik Server")}</h2>
+        <h2 id="mikrotik-connection-dialog-title" tabIndex={-1}>{t(dialogEditId!==null?"Router connection settings":"Add MikroTik Server")}</h2>
         <button className="nm-dialog-x" type="button" aria-label={t("Close")} disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>×</button>
       </header><div className="nm-dialog-body">
       {dialogRouterMissing&&<p role="alert">{t("The selected router is no longer available. Close and refresh the router list.")}</p>}
@@ -473,11 +480,11 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         {registrationTransport==="api-ssl"&&<label style={label}>{t("API-SSL connection path")}<select style={input} value={sslRoute} disabled={pending} onChange={e=>{setSslRoute(e.target.value==="oracle"?"oracle":"direct");setResult(undefined);}}><option value="direct">{t("Direct ERP · trusted public endpoint")}</option><option value="oracle">{t("Oracle · public DST-NAT")}</option></select></label>}
         <label style={label}>{t("Public IP / DNS")}<input style={input} name="host" defaultValue={dialogRouter&&!dialogRouter.host.endsWith(".invalid")?dialogRouter.host:""} placeholder="router.example.com" required maxLength={253}/></label>
         <label style={label}>{t("API-SSL port")}<input style={input} name="port" type="number" defaultValue={dialogRouter&&dialogRouter.port>0?dialogRouter.port:8729} min={1} max={65535} required/></label>
-        </div></fieldset><fieldset className="nm-router-fieldset"><legend>{t("Authentication & Timeout")}</legend><div className="nm-router-fields">
+        </div><h3 className="nm-router-auth-title">{t("Authentication & Timeout")}</h3><div className="nm-router-fields nm-router-auth-fields">
         <label style={label}>{t("API username")}<input style={input} name="username" defaultValue={dialogRouter?.username||""} autoComplete="username" required maxLength={128}/></label>
         <label style={label}>{t("API password")}<input style={input} name="password" type="password" autoComplete="new-password" required={!dialogRouter} placeholder={dialogRouter?t("Leave blank to keep existing password at same endpoint"):undefined} maxLength={256}/></label>
         {!dialogRouter&&<label style={label}>{t("Timeout (seconds)")}<input style={input} name="timeoutSeconds" type="number" defaultValue={10} min={5} max={30} required/></label>}
-        </div></fieldset>{!dialogRouter&&<fieldset className="nm-router-fieldset"><legend>{t("Automation & Monitoring")}</legend><div className="nm-router-fields"><CollectionPresetField/><small className="nm-router-help">{t("Configure individual collection features and failover for a saved router below.")}</small></div></fieldset>}
+        </div></fieldset>
         <details className="nm-router-help"><summary>{t("Connection requirements")}</summary><p>{t("Direct ERP → RouterOS API over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save. If only Oracle has access to the forwarded port, select Oracle instead.")}</p><p>{t("Private IP / CGNAT MikroTik?")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open HTTPS / CGNAT Router Setup")}</a>. {t(". Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.")}</p></details>
       </form>}
       </>}
@@ -518,15 +525,16 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         <legend>{t("Primary & failover connections")}</legend>
         <div className="nm-router-fields">
           <label style={label}>{t("Existing router for settings")}<select style={input} value={settingsRouterId} onChange={e=>{setSettingsRouterId(e.target.value);setInlineSettings({failover:false,collection:false});}} disabled={pending||dialogEditId!==null||!savedSettingsRouters.length}><option value="">{t("Select router")}</option>{savedSettingsRouters.map(r=><option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}</select></label>
-          <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} onClick={()=>openSavedSettings("failover")}>{t("HTTPS REST / Tunnel / Agent failover")} {inlineSettings.failover?"▴":"▾"}</button>
+          <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} aria-expanded={inlineSettings.failover} onClick={()=>openSavedSettings("failover")}>{t("HTTPS REST / Tunnel / Agent failover")} {inlineSettings.failover?"▴":"▾"}</button>
           <small className="nm-router-help">{t("Register a new router first, or choose an existing active router. Open its saved connection priorities without changing credentials or collection.")}</small>
         </div>
-        {connectionDialogOpen&&settingsRouter&&inlineSettings.failover&&<RouterFailoverSettings key={"modal-mode-"+settingsRouter.id} id={settingsRouter.id} name={settingsRouter.name} canManage={canManage} autoProbe={false}/>}
+        {connectionDialogOpen&&settingsRouter&&inlineSettings.failover&&<RouterFailoverSettings key={"modal-mode-"+settingsRouter.id} id={settingsRouter.id} name={settingsRouter.name} canManage={canManage} autoProbe={false} compact/>}
       </fieldset>
       <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-discovery-settings">
         <legend>{t("Auto-discovery & connected devices")}</legend>
+        {!dialogRouter&&registrationTransport==="api-ssl"&&sslRoute==="direct"&&<div className="nm-new-router-collection"><CollectionPresetField form="nm-direct-router-form"/><small className="nm-router-help">{t("Configure individual collection features and failover for a saved router below.")}</small></div>}
         <div className="nm-router-fields">
-          <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} onClick={()=>openSavedSettings("collection")}>{t("Discovery / monitoring settings")} {inlineSettings.collection?"▴":"▾"}</button>
+          <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} aria-expanded={inlineSettings.collection} onClick={()=>openSavedSettings("collection")}>{t("Discovery / monitoring settings")} {inlineSettings.collection?"▴":"▾"}</button>
           <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing router script setup")} ↗</a>
           <small className="nm-router-help">{t("Enable discovery, ping, traffic and monitoring in the existing collection panel. Live OLT, switch and ONU results require verified reports.")}</small>
         </div>

@@ -6,7 +6,7 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
 type SettingsResult={success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
-export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean}){
+export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean}){
   const {t}=useUiLanguage();
   const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
@@ -49,7 +49,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
     }catch(e){setMessage(e instanceof Error?e.message:"Request failed");}finally{setBusy(false);}
   }
   const active=live.find(m=>m.is_active_route);
-  return <section className="nm-failover-settings" data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
+  return <section className={"nm-failover-settings"+(compact?" nm-failover-compact":"")} data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
     <h3>{name} · {t("Router connections")}</h3>
     {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+labels[active.mode_key]:t("No confirmed active path")}</strong>}
     {(draft??live).map(m=>{

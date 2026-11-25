@@ -597,8 +597,9 @@ async function main() {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
-    for(const width of [1536,390])for(const theme of ['light','dark']){
-      const page=await browser.newPage({viewport:{width,height:width>1000?900:844},deviceScaleFactor:1});
+    for(const width of [1536,390,980])for(const theme of ['light','dark']){
+      // 980px portrait touch viewport also covers a phone requesting desktop layout.
+      const page=await browser.newPage({viewport:{width,height:width===980?1440:width>1000?900:844},hasTouch:width!==1536,deviceScaleFactor:1});
       const label='network-reference-'+width+'-'+theme,errors=[],external=[];
       page.setDefaultTimeout(10000);
       page.on('pageerror',error=>errors.push(error.message));
@@ -613,6 +614,18 @@ async function main() {
       });
       try{
         await page.goto(origin+'/?page=router-settings&theme='+theme);
+        if(width===980){
+          const sidebar=page.locator('.j-sidebar');
+          const toggle=page.locator('.j-menu-toggle');
+          await sidebar.waitFor({state:'hidden'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'false','Closed tablet drawer must not cover page controls');
+          await toggle.click();
+          await sidebar.waitFor({state:'visible'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+          await page.locator('.j-sidebar-backdrop').click({position:{x:width-20,y:100}});
+          await sidebar.waitFor({state:'hidden'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+        }
         await page.locator('button[name="mikrotik-open-connection"]').click();
         const dialog=page.locator('dialog.nm-router-dialog');
         await dialog.waitFor({state:'visible'});
@@ -620,6 +633,23 @@ async function main() {
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729');
         const box=await dialog.boundingBox(),footer=await dialog.locator('.nm-dialog-footer').boundingBox();
         assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Modal and footer stay inside viewport');
+        if(width!==1536){
+          assert.ok(box.width>=width-2&&box.height>=page.viewportSize().height-2,'Phone settings use the full available screen');
+          const font=await dialog.locator('input[name="port"]').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+          assert.ok(font>=16,'Readable phone input text');
+        }
+        const preset=dialog.locator('select[name="collection_on"]');
+        assert.equal(await preset.inputValue(),'off');
+        await preset.selectOption('on');
+        assert.equal(await page.locator('#nm-direct-router-form').evaluate(el=>new FormData(el).get('collection_on')),'on','Discovery preset still submits with the original form');
+        await preset.selectOption('off');
+        await dialog.locator('.nm-dialog-body').evaluate(el=>el.scrollTop=el.scrollHeight);
+        await dialog.locator('.nm-dialog-x').click();
+        await dialog.waitFor({state:'hidden'});
+        await page.locator('button[name="mikrotik-open-connection"]').click();
+        await dialog.waitFor({state:'visible'});
+        await settleLayout(page);
+        assert.equal(await dialog.locator('.nm-dialog-body').evaluate(el=>el.scrollTop),0,'Reopened settings start at the first fields');
         await dialog.locator('input[name="port"]').fill('2207');
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'2207');
         await page.screenshot({path:path.join(output,label+'-add-router.png')});

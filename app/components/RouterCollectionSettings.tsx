@@ -10,10 +10,10 @@ const features = [
   ["monitoring", "Router monitoring", "Health, interface and device status"],
 ] as const;
 
-export function CollectionPresetField() {
+export function CollectionPresetField({form}: {form?:string} = {}) {
   const { t } = useUiLanguage();
   return <label className="router-collection-preset">{t("New router collection")}
-    <select name="collection_on" defaultValue="off">
+    <select name="collection_on" form={form} defaultValue="off">
       <option value="off">{t("All off")}</option><option value="on">{t("All on")}</option>
     </select>
   </label>;
