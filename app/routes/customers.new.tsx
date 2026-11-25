@@ -1,3 +1,6 @@
+import { FirstBillActivationReview } from "../components/FirstBillActivationReview";
+import { activationReviewSettings,checkActivationBill } from "../lib/activation-billing-review.server";
+import { billableCustomer } from "../lib/activation-invoice-plan";
 import {modesFor,routerFor,dispatchPppoe,queueCascade} from "../lib/mikrotik-cascade.server";
 import {entryValueTable} from "../lib/customer-entry-storage";
 import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
@@ -38,7 +41,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const canManageFields=canManageLocations || hasPermission(session,"customers.form.manage");
   const layout=await readEntryLayout(env.DB);
   const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
-  return { publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
+  return { firstBillSettings:await activationReviewSettings(env), publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -159,6 +162,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   let monthlyBillOverride:number|undefined;
   let packageListPrice:number|undefined;
+  let openingBill:Parameters<typeof createCustomer>[8];
   {
     const packages=await customerPackages(env.DB,session);
     const selectedPackage=packages.results.find(pkg=>pkg.id===Number(input.package_id));
@@ -172,6 +176,14 @@ export async function action({ context, request }: ActionFunctionArgs) {
       monthlyBillOverride=Number(raw);
       packageListPrice=selectedPackage.price;
     }
+    try {
+      const settings=await activationReviewSettings(env);
+      const bill=monthlyBillOverride??Number(selectedPackage.price);
+      if(settings&&billableCustomer("active",input.billing_status,bill)){
+        const day=input.billing_day?Number(input.billing_day):(input.expire_date?Number(String(input.expire_date).slice(8,10)):null);
+        openingBill={plan:checkActivationBill(form,settings,bill,day),dueDay:settings.dueDay,monthlyBill:bill};
+      }
+    }catch(e){return {error:e instanceof Error?e.message:"Could not verify the first bill."};}
     input.server_name=selectedPackage.server_name || "";
     input.mikrotik_profile=selectedPackage.profile_name || input.mikrotik_profile;
     if(needed("package_server") && !input.server_name) return {field:"package_id",error:"Choose a package linked to a server for PPPoE."};
@@ -297,7 +309,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       uploaded.push(onboardingSignatureKey);
     }
     customerCreateAttempted = true;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues));
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),openingBill);
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
@@ -604,7 +616,7 @@ function CustomerAgeField({required=false,label}:{required?:boolean;label:string
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
-  const { publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const { firstBillSettings,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
   const choices=(category:string,fallback:string[])=>{const names=(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name));return names.length?names:fallback;};
   const result = useActionData<typeof action>();
   const locationFetcher = useFetcher();
@@ -751,6 +763,8 @@ export default function NewCustomerPage() {
       {layout.sections.map(({id:section,label:title})=>
         <Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
       <PublishedFields sections={publishedSections}/>
+      {firstBillSettings&&<FirstBillActivationReview settings={firstBillSettings} wasBillable={false} isNew
+        initial={{status:"active",billingStatus:"pending",billingDay:"",bill:String(selectedPackage?.price??"")}}/>}
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>

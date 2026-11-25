@@ -1,3 +1,5 @@
+import { activationInvoiceStatements } from "./activation-invoice-writer.server";
+import type { firstBill } from "./activation-invoice-plan";
 import {ipType,ipv4,type IpObservation} from "./ipam";
 import {entryValueTable} from "./customer-entry-storage";
 import { CustomerFieldError } from "./customer-field-error";
@@ -177,7 +179,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = []) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], openingBill?:{plan:ReturnType<typeof firstBill>;dueDay:number;monthlyBill:number}) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -274,6 +276,14 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   if(customValues && Object.keys(customValues).length) {
     if(await entryValueTable(db)==="customers"){columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
     else extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT last_insert_rowid(),? WHERE changes()=1").bind(JSON.stringify(customValues)),...extensions];
+  }
+  if(openingBill){
+    if(Math.round(monthlyBill*100)!==Math.round(openingBill.monthlyBill*100))throw new CustomerFieldError("","The package rate changed. Review the first bill again.");
+    const requestId=crypto.randomUUID();
+    columns.push("first_bill_request_id");
+    values.push(requestId);
+    extensions=[...extensions,...activationInvoiceStatements(db,{id:null,package_id:packageId,monthly_bill:monthlyBill},
+      openingBill.plan,openingBill.dueDay,{sms:false,email:false},null,true,requestId)];
   }
   const placeholders = columns.map(() => "?").join(", ");
   const fromValues = layoutRevision === undefined

@@ -1,3 +1,5 @@
+import { activationInvoiceStatements,latestActivationCoverage,resumeActivationStatements } from "../lib/activation-invoice-writer.server";
+import { activationReviewSettings,checkActivationBill,reviewInactiveCustomer } from "../lib/activation-billing-review.server";
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
@@ -49,6 +51,36 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (action === "set-status") {
     const status = input.status;
     if (status !== "active" && status !== "inactive") return Response.json({ success: false, message: "Status must be active or inactive" }, { status: 400 });
+    const review=status==="active"?await activationReviewSettings(env):null;
+    if(input.activation_review===true&&!review)return Response.json({success:false,message:"Automatic billing review is not available."},{status:409});
+    if(review && input.activation_review===true){
+      if(ids.length!==1||!hasPermission(session,"billing.view"))return Response.json({success:false,message:"Review one client at a time with billing permission."},{status:403});
+      const id=ids[0],admin=session.role==="admin"||session.role==="super_admin";
+      const c=await reviewInactiveCustomer(db,id,admin?null:session.staffId,STAFF_CUSTOMER_SCOPE_SQL);
+      if(!c)return Response.json({success:false,message:"This client is not available for billable activation."},{status:404});
+      const tracked=await latestActivationCoverage(db,id);
+      if(tracked&&!tracked.stopped)return Response.json({success:false,message:"Review the existing schedule in ERP."},{status:409});
+      const form=new FormData();
+      for(const key of ["first_bill_choice","first_bill_end","first_bill_review"])if(typeof input[key]==="string")form.set(key,input[key]);
+      const covered=Boolean(tracked&&tracked.end_date>=review.today);
+      if(covered&&input.covered_through!==tracked?.end_date)return Response.json({success:false,message:"Reload and review the existing bill."},{status:409});
+      try {
+        const plan=covered?null:checkActivationBill(form,review,c.monthly_bill,c.billing_day);
+        const mutation=db.prepare(`UPDATE customers AS c SET status='active',updated_at=datetime('now') WHERE c.id=? AND c.archived_at IS NULL
+          AND c.status IS ? AND c.billing_status IS ? AND c.package_id IS ? AND c.monthly_bill IS ? AND c.billing_day IS ?${admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL}`)
+          .bind(id,c.status,c.billing_status,c.package_id,c.monthly_bill,c.billing_day,...(admin?[]:[session.staffId]));
+        await db.batch([mutation,...(tracked?resumeActivationStatements(db,id,tracked.invoice_id):[]),
+          ...(plan?activationInvoiceStatements(db,c,plan,review.dueDay,{sms:false,email:false},tracked?.invoice_id??null,true):[]),
+          db.prepare(`INSERT INTO customer_bulk_audit(actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count)
+            VALUES(?,?,?,?,?,?,1)`).bind(session.staffId,session.name,session.email,"set-status","Reviewed client activation",JSON.stringify([id]))]);
+        return Response.json({success:true,updated:1,created_bill:!covered},{headers:{"Cache-Control":"no-store"}});
+      }catch{return Response.json({success:false,message:"Activation could not be confirmed. Refresh the client before retrying."},{status:409});}
+    }
+    if(review){
+      // The bulk action has no per-customer price review. Do not issue unreviewed bills.
+      return Response.json({success:false,code:"ACTIVATION_REVIEW_REQUIRED",
+        message:"Open Edit Customer to review the first bill and activate each client."},{status:409});
+    }
     update = db.prepare("UPDATE customers SET status=?, updated_at=datetime('now') WHERE id IN (" + placeholders + ")").bind(status, ...ids);
     summary = "Customer status changed to " + status;
   } else if (action === "set-box") {
