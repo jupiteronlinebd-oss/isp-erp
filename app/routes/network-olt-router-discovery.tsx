@@ -100,7 +100,9 @@ export function filterDiscoveryDeviceViews(rows:ReturnType<typeof buildDiscovery
 
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
- const session=await getStaffSession(env,request);
+ // A temporary session-store failure is retryable, not a sign-out.
+ const session=await getStaffSession(env,request,false,{throwOnError:true})
+  .catch(()=>{throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});});
  if(!session)throw redirect("/login");
  const admin=session.role==="admin"||session.role==="super_admin";
  const canViewOlt=admin||hasPermission(session,"network.olt.view");
