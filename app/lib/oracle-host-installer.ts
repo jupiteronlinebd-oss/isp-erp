@@ -14,6 +14,7 @@ export type OracleHostInstallerOptions = {
   payload: OracleHostInstallerPayload;
   private_networks?: string[];
   allow_public_api_ssl?: boolean;
+  allow_public_plain_api?: boolean;
 };
 
 const approvedNetworks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"];
@@ -61,7 +62,7 @@ export async function buildOracleHostInstaller(options: OracleHostInstallerOptio
   }
   const networks = options.private_networks ?? approvedNetworks;
   const publicTls = options.allow_public_api_ssl ?? true;
-  if (!Array.isArray(networks) || networks.length < 1 || networks.length > 32 || typeof publicTls !== "boolean") {
+  if (!Array.isArray(networks) || networks.length < 1 || networks.length > 32 || typeof publicTls !== "boolean" || (options.allow_public_plain_api !== undefined && typeof options.allow_public_plain_api !== "boolean")) {
     throw new Error("The global Oracle network policy is invalid.");
   }
   const approved = approvedNetworks.map(cidr);
@@ -75,7 +76,8 @@ export async function buildOracleHostInstaller(options: OracleHostInstallerOptio
   const encoded = encode({
     origin, oracle_key: payload.oracle_key,
     key_from_existing_host_required: payload.key_from_existing_host_required,
-    policy: { private_networks: [...networks], allow_public_api_ssl: publicTls },
+    policy: { private_networks: [...networks], allow_public_api_ssl: publicTls,
+      ...(options.allow_public_plain_api !== undefined ? { allow_public_plain_api: options.allow_public_plain_api } : {}) },
     launcher: launcherSource, bundle,
   });
   // All variable data stays inside base64 JSON. It is never shell/Python syntax.

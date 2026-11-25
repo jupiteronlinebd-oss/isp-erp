@@ -188,7 +188,10 @@ def validate_input(value):
         raise InstallError("invalid_erp_origin")
     _ = url.port
     policy = value.get("policy")
-    if not isinstance(policy, dict) or set(policy) != {"private_networks", "allow_public_api_ssl"} or type(policy.get("allow_public_api_ssl")) is not bool:
+    if (not isinstance(policy, dict) or not {"private_networks", "allow_public_api_ssl"} <= set(policy)
+            or not set(policy) <= {"private_networks", "allow_public_api_ssl", "allow_public_plain_api"}
+            or type(policy.get("allow_public_api_ssl")) is not bool
+            or type(policy.get("allow_public_plain_api", False)) is not bool):
         raise InstallError("invalid_global_policy")
     networks = policy.get("private_networks")
     if not isinstance(networks, list) or not 1 <= len(networks) <= 32:
@@ -269,7 +272,6 @@ def install(value):
     base = "/opt/jupiterbd-oracle-host/bootstrap/" + launcher_hash
     launcher_path = base + "/oracle-host-launcher.py"
     bundle_path = base + "/" + version
-    new_config = (json.dumps(config, separators=(",", ":"), sort_keys=True) + "\n").encode()
     new_unit = unit_text(launcher_path, bundle_path)
     existing_receipt = read(disk(RECEIPT), private=True, optional=True, limit=4096)
     old_config = read(disk(CONFIG), private=True, optional=True, limit=16384)
@@ -283,6 +285,20 @@ def install(value):
                 or old_config is None or old_unit is None
                 or receipt.get("config_sha256") != sha(old_config) or receipt.get("unit_sha256") != sha(old_unit)):
             raise InstallError("existing_host_setup_changed_outside_installer")
+        previous = helpers["strict_json"](old_config)
+        if type(previous.get("allow_public_plain_api", False)) is not bool:
+            raise InstallError("invalid_existing_public_plain_api_policy")
+        if "allow_public_plain_api" in value["policy"]:
+            # A policy-only authorization must not widen existing private routes,
+            # enable public TLS, or silently change the enrolled ERP origin.
+            if previous.get("endpoint") != config["endpoint"]:
+                raise InstallError("existing_host_origin_differs")
+            config = {**previous, "allow_public_plain_api": value["policy"]["allow_public_plain_api"]}
+        elif "allow_public_plain_api" in previous:
+            config["allow_public_plain_api"] = previous["allow_public_plain_api"]
+    if old_config is None and "allow_public_plain_api" in value["policy"]:
+        config["allow_public_plain_api"] = value["policy"]["allow_public_plain_api"]
+    new_config = (json.dumps(config, separators=(",", ":"), sort_keys=True) + "\n").encode()
     _, fragment = systemctl("show", UNIT, "--property=FragmentPath", "--value", required=False)
     _, overrides = systemctl("show", UNIT, "--property=DropInPaths", "--value", required=False)
     if overrides or fragment and (fragment != UNIT_PATH or old_unit is None):

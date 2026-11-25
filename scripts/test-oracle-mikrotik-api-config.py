@@ -97,7 +97,10 @@ assert 'connectionDialogOpen&&canManage&&canEditTelemetry' in page
 assert 'if(connectionDialogOpen&&(!canManage||routerLoadError))' in page
 assert 'Custom API port (1–65535)' in page
 assert 'port,transport:oracleTransport' in page
-assert 'Plain API authentication requires a verified protected private route' in page
+assert 'Public IPv4 / protected private IPv4' in page
+assert 'name="public_plain_api_confirmed"' in page and 'public_plain_api_confirmed:form.get(' in page
+assert 'name="source_restriction_confirmed"' in page
+assert 'one-time local Oracle policy opt-in' in page
 print("Oracle custom API port form preserves explicit user-entered and saved port values")
 
 print("Three transport choices preserve existing registration and keep legacy Oracle exports disabled")

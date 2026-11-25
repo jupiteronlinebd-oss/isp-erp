@@ -292,13 +292,26 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const stage={host:"8.8.8.8",port:2208,transport:"api-ssl",expected_routerboard_serial:"TEST-SERIAL",username:"fixture-router-user",password:"fixture-router-pass",read_only_confirmed:true,source_restriction_confirmed:true};
  assert.equal((await rm()).status,403);
  const plainPublic=await ra("oracle_router_stage",{...stage,transport:"api"});
- assert.equal(plainPublic.status,400);assert.match((await plainPublic.json()).error,/Public IPv4 requires API-SSL/);
+ assert.equal(plainPublic.status,400);assert.match((await plainPublic.json()).error,/credentials unencrypted/);
  const unconfirmedPublic=await ra("oracle_router_stage",{...stage,source_restriction_confirmed:false});
  assert.equal(unconfirmedPublic.status,400);assert.match((await unconfirmedPublic.json()).error,/source-restricted access/);
  const invalidPort=await ra("oracle_router_stage",{...stage,port:65536});
  assert.equal(invalidPort.status,400);assert.match((await invalidPort.json()).error,/between 1 and 65535/);
  const unconfirmedPrivate=await ra("oracle_router_stage",{...stage,host:"10.1.0.2",transport:"api",private_route_confirmed:false});
  assert.equal(unconfirmedPrivate.status,400);assert.match((await unconfirmedPrivate.json()).error,/protected private route/);
+ // Public plain API is an explicit read-only candidate, not active monitoring.
+ const publicPlain={...stage,transport:"api",host:"1.1.1.1",port:4011,public_plain_api_confirmed:true};
+ assert.equal((await ra("oracle_router_stage",{...publicPlain,source_restriction_confirmed:false})).status,400);
+ assert.equal((await ra("oracle_router_stage",publicPlain)).status,200);
+ const publicCandidate=await (await rm()).json();
+ assert.equal(publicCandidate.host,"1.1.1.1");assert.equal(publicCandidate.port,4011);
+ assert.equal(publicCandidate.transport,"api");assert.equal(publicCandidate.access_mode,"dst_nat");
+ assert.equal(publicCandidate.public_plain_api_confirmed,true);assert.equal(publicCandidate.source_restriction_confirmed,true);
+ assert.equal(publicCandidate.collection_active,false);assert.equal(publicCandidate.erp_ingest_verified,false);
+ const storedPlain=kv.get("nms.oracle.sync.router.v1.3");
+ kv.set("nms.oracle.sync.router.v1.3",JSON.stringify({...JSON.parse(storedPlain),public_plain_api_confirmed:false}));
+ assert.equal((await rm()).status,403);
+ kv.set("nms.oracle.sync.router.v1.3",storedPlain);
  assert.equal((await ra("oracle_router_stage",stage)).status,200);
  const firstRouter=await (await rm()).json();
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");

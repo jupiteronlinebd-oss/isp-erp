@@ -183,11 +183,14 @@ def connection_plan(r, primary, *, test_only=False):
         if transport == "api" and r.get("private_route_confirmed") is not True:
             raise ValueError("operator-confirmed protected private route required")
     elif access == "dst_nat":
-        if (transport != "api-ssl" or addr.version != 4 or not addr.is_global
+        if (addr.version != 4 or not addr.is_global
                 or addr.is_multicast or addr.is_reserved or addr.is_loopback
                 or addr.is_link_local or r.get("source_restriction_confirmed") is not True
                 or r.get("alternate_management_hosts", []) != []):
-            raise ValueError("public DST-NAT requires TLS and explicit source restriction")
+            raise ValueError("public DST-NAT requires a valid public IPv4 and explicit source restriction")
+        if transport == "api" and (not test_only or r.get("allow_public_plain_api") is not True
+                                   or r.get("public_plain_api_confirmed") is not True):
+            raise ValueError("public plain API permitted only for explicitly authorized read-only connection tests")
         paths = [str(addr)]
     else:
         raise ValueError("unsupported access mode")
@@ -569,8 +572,10 @@ def enrollment(config):
         transport = local.get("allowed_transport")
         if transport not in ("api", "api-ssl") or type(local.get("allow_public_dst_nat")) is not bool:
             raise ValueError("explicit transport/public policy required")
-        if transport == "api" and local["allow_public_dst_nat"]:
-            raise ValueError("public plaintext API forbidden")
+        if type(local.get("allow_public_plain_api", False)) is not bool:
+            raise ValueError("invalid public plain API policy")
+        if transport == "api" and local["allow_public_dst_nat"] and local.get("allow_public_plain_api") is not True:
+            raise ValueError("public plaintext API requires explicit local opt-in")
         networks = local.get("private_networks")
         if not isinstance(networks, list) or len(networks) > 32:
             raise ValueError("bounded private CIDR policy required")
@@ -603,8 +608,15 @@ def candidate_for_local(local, grant):
             raise ValueError("outside locally verified private CIDRs")
     else:
         raise ValueError("invalid path")
+    public_plain = mode == "dst_nat" and grant["transport"] == "api"
+    if public_plain and (local.get("allow_public_plain_api") is not True
+                         or grant.get("public_plain_api_confirmed") is not True
+                         or grant.get("source_restriction_confirmed") is not True):
+        raise ValueError("missing public plain API authorization")
     r = {**local, "expected_routerboard_serial": serial, "transport": grant["transport"], "management_host": str(ip), "port": grant["port"], "access_mode": mode,
          "private_route_confirmed": mode == "private", "source_restriction_confirmed": mode == "dst_nat", "alternate_management_hosts": []}
+    if public_plain:
+        r["public_plain_api_confirmed"] = True
     connection_plan(r, str(ip), test_only=True)
     c = grant.get("credential")
     if not isinstance(c, dict) or any(not isinstance(c.get(k), str) or not 1 <= len(c[k]) <= limit or any(ord(ch)<32 or ord(ch)==127 for ch in c[k]) for k,limit in (("username",128),("password",256))):

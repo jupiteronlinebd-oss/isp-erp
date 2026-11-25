@@ -45,6 +45,11 @@ const payload = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
 assert.equal(payload.oracle_key, key);
 assert.equal(payload.origin, input.origin);
 assert.equal(payload.policy.allow_public_api_ssl, true);
+assert.equal(payload.policy.allow_public_plain_api, undefined, "Legacy/default setup does not enable plaintext");
+const authorized = await build({ ...input, allow_public_plain_api: true });
+const authorizedPayload = JSON.parse(Buffer.from(authorized.script.match(/^INSTALL_PAYLOAD = '([A-Za-z0-9+/=]+)'$/m)[1], "base64").toString("utf8"));
+assert.equal(authorizedPayload.policy.allow_public_plain_api, true);
+await assert.rejects(build({ ...input, allow_public_plain_api: "true" }));
 assert.deepEqual(payload.policy.private_networks, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]);
 assert.deepEqual(payload.bundle.capabilities, ["router-api-test"]);
 for (const file of payload.bundle.files) {
