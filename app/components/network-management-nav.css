@@ -73,3 +73,28 @@
 .nm-dialog-result{flex:1 1 150px;min-width:0;overflow-wrap:anywhere;font-size:11px}
 @media(max-width:800px){.nm-dialog-body .nm-router-primary-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.nm-router-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 20px)}.nm-dialog-header{padding:11px 12px}.nm-dialog-body{padding:10px;gap:9px}.nm-dialog-body .nm-router-identity .nm-router-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.nm-dialog-body .nm-router-identity .nm-router-fields>label:first-child{grid-column:1/-1}.nm-dialog-body .nm-router-fieldset{padding:8px}.nm-dialog-body .nm-router-fieldset legend{font-size:13px}.nm-dialog-footer{padding:10px;gap:7px}.nm-dialog-footer .nm-script-link{padding:8px}.nm-dialog-result{order:3;flex-basis:100%}.nm-dialog-footer-actions{gap:6px}.nm-dialog-footer .nm-dialog-save{padding:10px 12px}.nm-dialog-body .nm-router-fields :is(input:not([type=checkbox]),select),.nm-dialog-body .nm-router-oracle-form :is(input:not([type=checkbox]),select){font-size:16px!important}}
+
+/* The same reference card layout hosts the real saved-router controls. */
+.nm-router-dialog .nm-router-identity{border:0;background:transparent;padding:0 0 7px}
+.nm-router-dialog .nm-router-identity>button{margin-top:10px}
+.nm-router-dialog .nm-router-identity input[readonly]{background:var(--nm-form-soft)!important;color:var(--nm-form-muted)!important}
+.nm-router-dialog .nm-failover-settings,.nm-router-dialog .router-collection-panel{margin:12px 0 0!important;padding:12px!important;border:1px solid var(--nm-form-border)!important;border-radius:8px;background:var(--nm-form-paper)!important;color:var(--nm-form-ink)!important}
+.nm-router-dialog .nm-failover-settings h3,.nm-router-dialog .router-collection-panel h3{font-size:14px;margin:0}
+.nm-router-dialog .nm-failover-settings fieldset{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px!important;padding:10px;border:1px solid var(--nm-form-border);border-radius:7px;background:var(--nm-form-soft)}
+.nm-router-dialog .nm-failover-settings fieldset>legend{font-size:12px;font-weight:700;color:var(--nm-form-ink)}
+.nm-router-dialog .nm-failover-settings fieldset>strong,.nm-router-dialog .nm-failover-settings fieldset>details,.nm-router-dialog .nm-failover-settings fieldset>small{grid-column:1/-1}
+.nm-router-dialog .nm-failover-settings fieldset label{display:grid;gap:4px;min-width:0;font-size:12px}
+.nm-router-dialog .nm-failover-settings fieldset label:has(input[type=url]){grid-column:1/-1}
+.nm-router-dialog .nm-failover-settings fieldset input:not([type=checkbox]),.nm-router-dialog .nm-failover-settings fieldset select{width:100%;box-sizing:border-box;min-width:0;padding:8px;border:1px solid var(--nm-form-border);border-radius:6px;background:var(--nm-form-paper);color:var(--nm-form-ink)}
+.nm-router-dialog .nm-failover-settings .nm-mode-switch{display:flex;align-items:center;gap:8px}
+.nm-router-dialog input[role=switch]{appearance:none;width:36px;height:20px;flex:0 0 36px;border:0;border-radius:20px;background:#a3afbd;cursor:pointer;position:relative;margin:0}
+.nm-router-dialog input[role=switch]:before{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;background:#fff;border-radius:50%;transition:transform .15s}
+.nm-router-dialog input[role=switch]:checked{background:#0b9295}
+.nm-router-dialog input[role=switch]:checked:before{transform:translateX(16px)}
+.nm-router-dialog input[role=switch]:disabled{opacity:.6;cursor:not-allowed}
+.nm-router-dialog .router-collection-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.nm-router-dialog .router-collection-grid label{display:flex;align-items:flex-start;gap:8px;padding:9px;border:1px solid var(--nm-form-border);border-radius:6px;background:var(--nm-form-soft)}
+.nm-router-dialog .router-collection-grid small{display:block;font-size:11px;color:var(--nm-form-muted)}
+.nm-router-dialog .nm-failover-settings button,.nm-router-dialog .router-collection-panel button{border:1px solid var(--nm-form-border);border-radius:6px;background:var(--nm-form-paper);color:var(--nm-form-ink);font-weight:600;padding:8px 12px}
+.nm-router-dialog .nm-failover-settings button:disabled,.nm-router-dialog .router-collection-panel button:disabled{opacity:.55}
+@media(max-width:600px){.nm-router-dialog .router-collection-grid{grid-template-columns:minmax(0,1fr)}.nm-router-dialog .nm-failover-settings fieldset{grid-template-columns:minmax(0,1fr)}.nm-router-dialog .nm-failover-settings fieldset input:not([type=checkbox]),.nm-router-dialog .nm-failover-settings fieldset select{font-size:16px}}
