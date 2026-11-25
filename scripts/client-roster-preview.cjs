@@ -155,6 +155,14 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
       getCanonicalFileName: value => value, getCurrentDirectory: () => repo, getNewLine: () => '\n',
     }));
     const code = compiled.outputText.replace(/require\("([^"\n]+)"\)/g, (_all, specifier) => {
+      if(specifier.startsWith('.')&&specifier.endsWith('?raw')){
+        const raw=fs.realpathSync(resolveFile(specifier.slice(0,-4),file));
+        const relative=path.relative(fs.realpathSync(repo),raw);
+        if(!relative||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('Raw fixture dependency outside repo');
+        const target=relative.split(path.sep).join('/')+'?raw';
+        modules.set(target,'module.exports='+JSON.stringify(fs.readFileSync(raw,'utf8'))+';');
+        return `__r(${JSON.stringify(target)})`;
+      }
       if(specifier.startsWith('.')&&specifier.endsWith('?inline')){
         const css=resolveFile(specifier.slice(0,-7),file);
         const target=path.relative(repo,css).split(path.sep).join('/')+'?inline';
@@ -173,6 +181,7 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
   const dailyId = gather(path.join(repo, 'app/routes/daily-collection.tsx'));
   const monitoringId = gather(path.join(repo, 'app/routes/network-online-clients.tsx'));
   const schedulerId = gather(path.join(repo, 'app/routes/customer-scheduler.tsx'));
+  const routerSettingsId = gather(path.join(repo, 'app/routes/module-placeholder.tsx'));
   const logo = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(repo, 'public/jupiter-logo.svg')).toString('base64');
   const entry = `import * as React from 'react';
 import * as ReactDOM from 'react-dom';
@@ -188,7 +197,7 @@ function __r(id){if(id==='react')return React;if(id==='react-dom')return ReactDO
 const __savedRosterStates=${JSON.stringify(savedStates)};
 ${fixtureSource}
 const Root=__r(${JSON.stringify(rootId)});
-const Route=__r(page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
+const Route=__r(page==='router-settings'?${JSON.stringify(routerSettingsId)}:page==='scheduler'?${JSON.stringify(schedulerId)}:page==='billing'?${JSON.stringify(billingId)}:page==='monitoring'?${JSON.stringify(monitoringId)}:page==='daily'?${JSON.stringify(dailyId)}:page==='print'?${JSON.stringify(printId)}:${JSON.stringify(customerId)}).default;
 ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,React.createElement(DataContext.Provider,{value:rootData},React.createElement(Root.default))));
 `;
   const entryPath = path.join(outputDirectory, 'entry.jsx');
@@ -197,7 +206,7 @@ ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,
     target: 'chrome120', nodePaths: [path.join(repo, 'node_modules')], define: { 'process.env.NODE_ENV': '"development"' }, logLevel: 'error' });
   fs.writeFileSync(path.join(outputDirectory, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script src="./app.js"></script></body></html>');
   const inlineScript = fs.readFileSync(path.join(outputDirectory, 'app.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
-  for (const page of ['customers', 'billing', 'monitoring','scheduler']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
+  for (const page of ['customers', 'billing', 'monitoring','scheduler','router-settings','network-control']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JupiterBD ${page} — actual UI, fixture data</title></head><body><script>window.__previewPage=${JSON.stringify(page)};\n${inlineScript}</script></body></html>`);
   return { directory: outputDirectory, modules: modules.size, styles: styles.map(item => item.id) };
 }
