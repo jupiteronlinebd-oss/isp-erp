@@ -85,7 +85,7 @@ assert.match(source, /if\(readAccessDenied\)return <main role="alert"/,
   'Denied device access must hide edit/delete controls and show a notice');
 
 
-const output = ts.transpileModule(source, {
+const output = ts.transpileModule(source + '\nexport { oracleSaveFeedback };', {
   fileName: 'module-placeholder.tsx',
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
@@ -120,6 +120,27 @@ vm.runInNewContext(output, {
   fetch: unexpected,
 }, { filename: 'module-placeholder.ssr.cjs' });
 
+// The exact production footer result reducer must not promote a staged save
+// or an older test to a green connection result.
+const oracleSubmitted={router_id:2,revision:'a'.repeat(64),host:'192.0.2.17',port:2207,transport:'api'};
+const oracleReceipt={...oracleSubmitted,registered:true,state:'pending',reason:null,verified_at:null};
+const oraclePassed={...oracleReceipt,state:'passed',reason:'verified',verified_at:'2026-11-25T19:52:25Z'};
+assert.equal(exported.oracleSaveFeedback(null,oraclePassed),null);
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).state,'pending');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).label,'API connection test in progress…');
+assert.doesNotMatch(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).detail,/Oracle/i);
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oraclePassed).state,'passed');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oraclePassed).label,'API connection successful');
+const oracleFailed={...oraclePassed,state:'failed',reason:'api_identity_or_resource_failed'};
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).state,'failed');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).label,'API connection failed');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).detail,'API authentication / resource verification failed');
+for(const wrong of [null,{...oraclePassed,revision:'b'.repeat(64)},{...oraclePassed,router_id:3},{...oraclePassed,port:8728},{...oraclePassed,transport:'api-ssl'},{...oraclePassed,host:'192.0.2.18'},{...oraclePassed,verified_at:null},{...oraclePassed,reason:null}])
+  assert.equal(exported.oracleSaveFeedback(oracleSubmitted,wrong).state,'unknown');
+assert.match(source,/data-oracle-save-result=\{oracleFeedback\?\.state\}/);
+assert.match(source,/epoch===oracleStatusEpoch\.current/);
+assert.doesNotMatch(source,/setOracleStatus\(payload\);setResult\(\{success:true,message:payload\.message\}\)/);
+console.log('PASS Oracle save feedback: pending, exact verified success, failure reason, stale and unavailable results');
 const failures = [];
 let rendered = 0;
 for (const moduleName of ['olts', 'switches']) {
