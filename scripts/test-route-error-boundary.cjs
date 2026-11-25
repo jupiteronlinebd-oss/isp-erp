@@ -903,3 +903,65 @@ void (async () => {
   }
   console.log('PASS Traffic Graphs loader: retryable session outage, actual expiry, RBAC and category order.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// OLT discovery and SNMP monitoring preserve sessions during auth-store failures.
+// Exercise real loaders; ensure failed authorization cannot reach inventory queries.
+void (async () => {
+  for (const [path,allowed] of [
+    ['network-olt-router-discovery','network.switch.view'],
+    ['network-olt-snmp-monitoring','network.olt.view'],
+  ]) {
+    let state='store', reads=0;
+    const session={staffId:7,role:'staff',permissions:[]};
+    const route={};
+    const js=ts.transpileModule(fs.readFileSync('app/routes/'+path+'.tsx','utf8'),{
+      compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+    }).outputText;
+    vm.runInNewContext(js,{
+      exports:route,Response,URL,
+      require(name){
+        if(name==='react'||name==='react/jsx-runtime')return require(name);
+        if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
+        if(['../components/UiText','../components/RouterTopologyPanel','../lib/network-vendor','../lib/use-ui-language','../lib/ecom-olt-policy'].includes(name))return {};
+        if(name==='../lib/auth.server')return {
+          async getStaffSession(_env,_request,touch,options){
+            assert.equal(touch,false);
+            assert.equal(options?.throwOnError,true);
+            if(state==='store')throw Error('Private session-store failure');
+            return state==='expired'?null:session;
+          },
+          hasPermission:(s,p)=>s.permissions.includes(p),
+        };
+        throw Error('Unexpected import: '+name);
+      },
+    });
+    const stop=new Error('Authorized discovery inventory query reached');
+    const env={DB:{prepare(sql){
+      reads++;
+      assert.match(sql,/staff_branch_scopes/);
+      assert.match(sql,/pop_id IS NULL OR (s|sc)\.pop_id=d\.pop_id/);
+      if(path==='network-olt-router-discovery')throw stop;
+      return {bind(admin,id){
+        assert.equal(admin,0);assert.equal(id,7);
+        return {all:async()=>({results:[]})};
+      }};
+    }}};
+    const load=()=>route.loader({request:new Request('https://erp.jupiterbd.net/'+path),context:{cloudflare:{env}}});
+    let unavailable;
+    try {await load();} catch(error){unavailable=error;}
+    assert.ok(unavailable instanceof Response);
+    assert.equal(unavailable.status,503);
+    assert.equal(unavailable.headers.get('Cache-Control'),'private, no-store');
+    assert.equal(await unavailable.text(),'Session verification temporarily unavailable; retry shortly');
+    state='expired';
+    await assert.rejects(load(),error=>error instanceof Response&&error.status===302&&error.headers.get('Location')==='/login');
+    state='healthy';
+    await assert.rejects(load(),error=>error instanceof Response&&error.status===403);
+    assert.equal(reads,0);
+    session.permissions=[allowed];
+    if(path==='network-olt-router-discovery')await assert.rejects(load(),error=>error===stop);
+    else assert.equal((await load()).olts.length,0);
+    assert.equal(reads,1);
+  }
+  console.log('PASS OLT discovery and SNMP monitoring: retryable session outage, real expiry, RBAC and scoped inventory entry.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
