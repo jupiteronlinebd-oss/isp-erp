@@ -12,7 +12,7 @@ function compiled(source, globals = {}) {
   return exports;
 }
 const controls=compiled(read('app/lib/mikrotik-collection.server.ts'));
-const {registerScopedHttpsRouter, listTelemetryRegistrations, withRouterTelemetryMetadata} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
+const {registerScopedHttpsRouter, listTelemetryRegistrations, withRouterTelemetryMetadata, detectRouterLocation} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);
@@ -329,6 +329,29 @@ async function test() {
   assert.equal(enriched[2].reported_metadata,null);
   const absent=await withRouterTelemetryMetadata({prepare(){throw Error('fixture storage unavailable')}},[{is_active:1,telemetry_router_id:1}]);
   assert.equal(absent[0].reported_metadata,null);
+  // Auto location only uses the saved network inventory, with no external IP lookup.
+  // Fixtures deliberately reuse a public/documentation host on different forwarded ports.
+  const addLocationRouter=database.prepare("INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,branch_id,pop_id) VALUES(?,?,?,?,?,?,?)");
+  addLocationRouter.run('Location A','192.0.2.55',2207,'unique-router-user-a','',1,11);
+  addLocationRouter.run('Location B','192.0.2.55',2208,'unique-router-user-b','',2,21);
+  addLocationRouter.run('Location C','192.0.2.56',2207,'unique-router-user-c','',1,11);
+  addLocationRouter.run('Location D','192.0.2.57',2207,'shared-user','',1,12);
+  addLocationRouter.run('Location E','192.0.2.58',2207,'shared-user','',2,21);
+  addLocationRouter.run('Invalid POP','192.0.2.59',2207,'invalid-pop-user','',2,22);
+  const detect=input=>detectRouterLocation(db,admin,input);
+  assert.deepEqual(await detect({host:'192.0.2.55',port:2207}),{branch_id:1,pop_id:11,source:'endpoint'});
+  assert.deepEqual(await detect({host:'192.0.2.55',port:2208}),{branch_id:2,pop_id:21,source:'endpoint'});
+  assert.equal(await detect({host:'192.0.2.55',port:9999}),null);
+  assert.deepEqual(await detect({host:'192.0.2.56',port:9999}),{branch_id:1,pop_id:11,source:'host'});
+  assert.deepEqual(await detect({username:'unique-router-user-b'}),{branch_id:2,pop_id:21,source:'username'});
+  assert.equal(await detect({host:'192.0.2.56',port:9999,username:'unique-router-user-b'}),null);
+  assert.equal(await detect({username:'shared-user'}),null);
+  assert.equal(await detect({username:'invalid-pop-user'}),null);
+  assert.equal(await detect({host:'192.0.2.250',username:'unknown-user'}),null);
+  assert.equal(await detect({username:'router-agent'}),null);
+  assert.equal(await detectRouterLocation(db,staff(7),{host:'192.0.2.55',port:2208}),null);
+  assert.equal(await detectRouterLocation({prepare(){throw Error('offline inventory')}},admin,{host:'192.0.2.55'}),null);
+  console.log('PASS optional router location from exact endpoint or unique saved inventory evidence; conflicts and missing evidence stay unassigned');
   console.log('PASS scoped reported router metadata; missing snapshots do not hide inventory');
   console.log('PASS new-only identity registration: optional admin location, scope, duplicate denial and unchanged existing credentials');
   console.log('PASS discovery router inventory survives legacy/missing metadata; scoped and truthful diagnostics');

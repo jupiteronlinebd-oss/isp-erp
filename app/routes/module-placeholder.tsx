@@ -436,7 +436,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     if(name.length>80)throw Error(t("Enter a server name."));
     if(!newRouterRequestId.current)newRouterRequestId.current=crypto.randomUUID();
     const expectedName=name||"Pending router "+newRouterRequestId.current;
-    const response=await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"register_scoped",new_only:true,name,request_id:newRouterRequestId.current,branch_id,pop_id,collection_on:false})});
+    const response=await fetch("/api/network-ingest/routers",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"register_scoped",new_only:true,name,request_id:newRouterRequestId.current,branch_id,pop_id,collection_on:false,location_host:String(form.get("host")||""),location_port:Number(form.get("port"))||null,location_username:String(form.get("username")||"")})});
     const payload=await response.json();
     if(!response.ok||!payload.success)throw Error(payload.error||t("Router registration failed."));
     const id=Number(payload.router?.mikrotik_router_id),telemetry_router_id=Number(payload.router?.id);
@@ -572,7 +572,8 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       {dialogRouterMissing&&<p role="alert">{t("The selected router is no longer available. Close and refresh the router list.")}</p>}
       {dialogEditId===null&&<fieldset key={"new-router-identity-"+dialogRevision} className="nm-router-fieldset nm-router-identity"><legend>{t("Server & Location")}</legend><div className="nm-router-fields">
         <label style={label}>{t("Server name (optional)")}<input style={input} name="name" form={newRouterFormId} placeholder={t("Auto detect from router")} maxLength={80}/></label>
-        <NetworkLocationFields branches={branches} pops={pops} allowUnassigned={canEditTelemetry||branches.some(b=>b.can_unassign===1)} form={newRouterFormId}/>
+        <NetworkLocationFields branches={branches} pops={pops} allowUnassigned={canEditTelemetry||branches.some(b=>b.can_unassign===1)} initial={canEditTelemetry||branches.some(b=>b.can_unassign===1)?{branch_id:null,pop_id:null}:undefined} form={newRouterFormId}/>
+        <small className="nm-router-help" style={{gridColumn:"1/-1"}}>{t("Optional location. If left blank, a unique saved IP or API username mapping can fill Branch/POP. Otherwise it stays unassigned.")}</small>
       </div></fieldset>}
       {dialogRouter&&<form key={"metadata-"+dialogRouter.id+":"+dialogRevision} onSubmit={saveMetadata} className="nm-router-form">
         <input type="hidden" name="op" value="edit-metadata"/><input type="hidden" name="id" value={dialogRouter.id}/>

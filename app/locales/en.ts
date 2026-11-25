@@ -4404,4 +4404,5 @@ export const en = {
   "System Identity": "System Identity",
   "Last reported": "Last reported",
   "RouterOS Version": "RouterOS Version",
+  "Optional location. If left blank, a unique saved IP or API username mapping can fill Branch/POP. Otherwise it stays unassigned.": "Optional location. If left blank, a unique saved IP or API username mapping can fill Branch/POP. Otherwise it stays unassigned.",
 } as const;

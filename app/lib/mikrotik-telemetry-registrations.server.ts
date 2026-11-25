@@ -91,3 +91,41 @@ export async function withRouterTelemetryMetadata<T extends {telemetry_router_id
   }
   return rows.map(row=>({...row,reported_metadata:row.is_active===1&&row.telemetry_router_id!==null?reports.get(row.telemetry_router_id)||null:null}));
 }
+
+type RouterLocationCandidate={host:string;port:number;username:string;branch_id:number|null;pop_id:number|null;active_branch_id:number|null;active_pop_id:number|null};
+export type DetectedRouterLocation={branch_id:number;pop_id:number|null;source:"endpoint"|"host"|"username"};
+// This is an optional inventory-location hint, never authentication, a hardware
+// identity check, or a permission grant. Only admins may auto-assign a location.
+// Repeated/private IPs and shared API usernames must not guess a Branch/POP.
+export async function detectRouterLocation(db:D1Database,session:{role:string},input:{host?:unknown;port?:unknown;username?:unknown}):Promise<DetectedRouterLocation|null>{
+  if(session.role!=="admin"&&session.role!=="super_admin")return null;
+  const rawHost=typeof input.host==="string"?input.host.trim().toLowerCase():"";
+  const host=rawHost.length<=253&&/^[a-z0-9][a-z0-9.:-]*$/.test(rawHost)&&!rawHost.endsWith(".invalid")?rawHost:"";
+  const port=Number(input.port);
+  const rawUser=typeof input.username==="string"?input.username.trim():"";
+  const username=rawUser.length<=128&&!/[\u0000-\u001f\u007f]/.test(rawUser)&&!/^(admin|root|user|router-agent)$/i.test(rawUser)?rawUser:"";
+  if(!host&&!username)return null;
+  let rows:RouterLocationCandidate[];
+  try{
+    const result=await db.prepare("SELECT r.host,r.port,r.username,r.branch_id,r.pop_id,b.id AS active_branch_id,p.id AS active_pop_id FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id AND b.status='active' LEFT JOIN pops p ON p.id=r.pop_id AND p.branch_id=r.branch_id AND p.status='active' WHERE r.is_active=1 AND r.port BETWEEN 1 AND 65535 AND ((?<>'' AND lower(trim(r.host))=?) OR (?<>'' AND r.username=?)) LIMIT 101").bind(host,host,username,username).all<RouterLocationCandidate>();
+    rows=result.results||[];
+  }catch{return null;}
+  if(rows.length>100)return null; // An incomplete candidate set cannot establish uniqueness.
+  const unanimous=(candidates:RouterLocationCandidate[],source:DetectedRouterLocation["source"]):DetectedRouterLocation|null=>{
+    const first=candidates[0];
+    if(!first||!Number.isSafeInteger(first.branch_id)||Number(first.branch_id)<=0)return null;
+    if(candidates.some(r=>r.branch_id!==first.branch_id||r.pop_id!==first.pop_id||r.active_branch_id!==r.branch_id||(r.pop_id!==null&&r.active_pop_id!==r.pop_id)))return null;
+    return {branch_id:first.branch_id!,pop_id:first.pop_id,source};
+  };
+  const hostRows=host?rows.filter(r=>r.host.trim().toLowerCase()===host):[];
+  const exact=Number.isInteger(port)&&port>=1&&port<=65535?hostRows.filter(r=>r.port===port):[];
+  if(exact.length)return unanimous(exact,"endpoint");
+  const userRows=username?rows.filter(r=>r.username===username):[];
+  if(hostRows.length){
+    const match=unanimous(hostRows,"host");
+    // When a forwarded port is new, a conflicting user mapping prevents guessing.
+    if(!match||userRows.some(r=>r.branch_id!==match.branch_id||r.pop_id!==match.pop_id))return null;
+    return match;
+  }
+  return userRows.length===1?unanimous(userRows,"username"):null;
+}

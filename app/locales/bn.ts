@@ -4623,4 +4623,5 @@ export const bn = {
   "System Identity": "সিস্টেম পরিচয়",
   "Last reported": "শেষ রিপোর্ট",
   "RouterOS Version": "RouterOS ভার্সন",
+  "Optional location. If left blank, a unique saved IP or API username mapping can fill Branch/POP. Otherwise it stays unassigned.": "লোকেশন ঐচ্ছিক। খালি রাখলে সংরক্ষিত IP বা API ইউজারনেমের নির্ভরযোগ্য মিল থেকে Branch/POP বসবে। মিল না পেলে খালি থাকবে।",
 } as const;
