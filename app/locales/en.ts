@@ -4313,4 +4313,10 @@ export const en = {
   "Pagination": "Pagination",
   "Clients": "Clients",
   "Client Traffic": "Client Traffic",
+  "Live Traffic & ONU Diagnostics": "Live Traffic & ONU Diagnostics",
+  "Traffic & ONU Diagnostics": "Traffic & ONU Diagnostics",
+  "Optical & Hardware Health": "Optical & Hardware Health",
+  "Refresh measurements": "Refresh measurements",
+  "No verified optical measurements available.": "No verified optical measurements available.",
+  "Temperature, voltage and physical switch port are not provided by this source.": "Temperature, voltage and physical switch port are not provided by this source.",
 } as const;
