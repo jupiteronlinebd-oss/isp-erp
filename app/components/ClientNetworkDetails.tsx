@@ -84,7 +84,7 @@ export function ClientTrafficSparkline({history,compact=false}:{history:RatePoin
 }
 
 /** Subscriber-scoped read on explicit open only. No router command or background polling. */
-export function ClientNetworkDetails({customerId,allowed,label,mode="optical",modal=false,triggerProps}:{customerId:number;allowed:boolean;label?:ReactNode;mode?:"optical"|"traffic";modal?:boolean;triggerProps?:ComponentPropsWithoutRef<"button">&{"data-roster-action"?:string;"data-menu-key"?:string}}){
+export function ClientNetworkDetails({customerId,allowed,label,mode="optical",modal=false,customerName,pppoeUsername,triggerProps}:{customerId:number;allowed:boolean;label?:ReactNode;mode?:"optical"|"traffic"|"diagnostics";modal?:boolean;customerName?:string|null;pppoeUsername?:string|null;triggerProps?:ComponentPropsWithoutRef<"button">&{"data-roster-action"?:string;"data-menu-key"?:string}}){
  const {t}=useUiLanguage(),id=useId();
  const [openFor,setOpenFor]=useState<number|null>(null),[result,setData]=useState<NetworkSummary|null>(null),[error,setError]=useState(false),[attempt,setAttempt]=useState(0);
  const open=openFor===customerId,data=result?.customer_id===customerId?result:null;
@@ -108,14 +108,12 @@ export function ClientNetworkDetails({customerId,allowed,label,mode="optical",mo
  },[open]);
  useEffect(()=>{if(!open||!modal)return;const previous=trigger.current;dialog.current?.showModal();return()=>restoreDisclosureFocus(previous);},[open,modal]);
  if(!allowed)return null;
- const title=t(mode==="traffic"?"Live bandwidth":"OLT / ONU details");
+ const title=t(mode==="diagnostics"?"Live Traffic & ONU Diagnostics":mode==="traffic"?"Live bandwidth":"OLT / ONU details");
  const close=()=>{setOpen(false);if(!modal)trigger.current?.focus();};
  const value=(n:number|null|undefined,suffix:string)=>n===null||n===undefined||!Number.isFinite(n)?"—":n.toLocaleString("en-BD",{maximumFractionDigits:2})+suffix;
  const opticalState=data?.optical_state;
  const stateText=opticalState==="fresh"?"Fresh observation":opticalState==="stale"?"Stale observation":opticalState==="ambiguous"?"Multiple ONU mappings; verification required":opticalState==="unverified"?"ONU mapping needs verification":opticalState==="unmapped"?"No verified ONU mapping":opticalState==="unknown"?"Observation time unverified":"Optical data unavailable";
- const content=<>
-   <header><strong>{title}</strong><button type="button" aria-label={t("Close")} onClick={close}>×</button></header>
-   {!data&&!error?<p role="status">{t("Loading…")}</p>:error?<div role="alert"><p>{t("Network details unavailable. Try again.")}</p><button type="button" onClick={()=>setAttempt(n=>n+1)}>{t("Retry")}</button></div>:data&&mode==="optical"?<>
+ const opticalContent=data&&<>
     <p className="client-network-freshness" data-state={opticalState}>{t(stateText)}</p>
     {data.optical&&<dl>{([
      ["OLT",data.optical.olt_name],["PON",data.optical.pon_port_key],["ONU",data.optical.onu_key],
@@ -123,17 +121,26 @@ export function ClientNetworkDetails({customerId,allowed,label,mode="optical",mo
      ["Distance",value(data.optical.distance_m," m")],["RX Power",value(data.optical.rx_power_dbm," dBm")],
      ["TX Power",value(data.optical.tx_power_dbm," dBm")],["Observed status",data.optical.status],["Observed at",date(data.optical.last_seen_at)]
     ] as const).map(([name,content])=><div key={name}><dt>{t(name)}</dt><dd>{content}</dd></div>)}</dl>}
-   </>:data&&<>
+    {mode==="diagnostics"&&!data.optical&&<p>{t("No verified optical measurements available.")}</p>}
+ </>;
+ const trafficContent=data&&<>
     <div className="client-network-rates"><span>↓ {t("Download")} <b>{value(data.traffic.download_bps===null?null:data.traffic.download_bps/1_000_000," Mbps")}</b></span><span>↑ {t("Upload")} <b>{value(data.traffic.upload_bps===null?null:data.traffic.upload_bps/1_000_000," Mbps")}</b></span></div>
     <ClientTrafficSparkline history={data.traffic.history}/>
     <p className="client-network-freshness">{t("Last measured")}: {date(data.traffic.sampled_at)}</p>
     <small>{t("Measured intervals only. Missing samples remain gaps.")}</small>
-   </>}
+ </>;
+ const content=<>
+   <header>{mode==="diagnostics"?<div><strong>{title}</strong>{customerName&&<div className="client-diagnostic-identity">{customerName}{pppoeUsername?" · "+pppoeUsername:""}</div>}</div>:<strong>{title}</strong>}<button type="button" aria-label={t("Close")} onClick={close}>×</button></header>
+   {!data&&!error?<p role="status">{t("Loading…")}</p>:error?<div role="alert"><p>{t("Network details unavailable. Try again.")}</p><button type="button" onClick={()=>setAttempt(n=>n+1)}>{t("Retry")}</button></div>:data&&mode==="diagnostics"?<div className="client-diagnostic-panels">
+    <section className="client-diagnostic-card"><h3>{t("Measured subscriber bandwidth")}</h3>{trafficContent}</section>
+    <section className="client-diagnostic-card"><h3>{t("Optical & Hardware Health")}</h3>{opticalContent}<p className="client-network-freshness">{t("Temperature, voltage and physical switch port are not provided by this source.")}</p></section>
+    <footer className="client-diagnostic-footer"><button type="button" onClick={()=>setAttempt(n=>n+1)}>{t("Refresh measurements")}</button><button type="button" onClick={close}>{t("Close")}</button></footer>
+   </div>:mode==="optical"?opticalContent:trafficContent}
    {mode==="optical"&&data&&<button type="button" data-menu-key="refresh-laser" onClick={()=>setAttempt(value=>value+1)}>{t("Refresh Laser")}</button>}
  </>;
  return <div className={"client-network-details"+(modal?" roster-laser-action":"")} ref={root} onKeyDown={event=>{if(event.key==="Escape"&&open){event.stopPropagation();close();}}}>
-  <button type="button" className="client-network-trigger" data-menu-key={mode==="traffic"?"client-bandwidth-details":"client-optical-details"} {...triggerProps} aria-expanded={open} aria-controls={open?id:undefined} ref={trigger} onClick={()=>setOpen(value=>!value)}>{label||title}{!modal&&<span aria-hidden="true"> ↗</span>}</button>
-  {open&&(modal?createPortal(<dialog ref={dialog} data-roster-dialog="laser" className="roster-action-dialog client-laser-dialog" aria-label={t("OLT Laser Check")} id={id} onCancel={()=>setOpen(false)} onClose={()=>setOpen(false)}><div className="roster-action-body" ref={panel} tabIndex={-1}>{content}</div></dialog>,root.current?.closest(".j-shell")||document.body)
+  <button type="button" className="client-network-trigger" data-menu-key={mode==="diagnostics"?"client-network-diagnostics":mode==="traffic"?"client-bandwidth-details":"client-optical-details"} {...triggerProps} aria-expanded={open} aria-controls={open?id:undefined} ref={trigger} onClick={()=>setOpen(value=>!value)}>{label||title}{!modal&&<span aria-hidden="true"> ↗</span>}</button>
+  {open&&(modal?createPortal(<dialog ref={dialog} data-roster-dialog={mode==="diagnostics"?"network-diagnostics":"laser"} className={"roster-action-dialog client-laser-dialog"+(mode==="diagnostics"?" client-diagnostics-dialog":"")} aria-label={mode==="diagnostics"?title:t("OLT Laser Check")} id={id} onCancel={()=>setOpen(false)} onClose={()=>setOpen(false)}><div className="roster-action-body" ref={panel} tabIndex={-1}>{content}</div></dialog>,root.current?.closest(".j-shell")||document.body)
    :<div className="client-network-popover" role="dialog" aria-label={title} id={id} ref={panel} tabIndex={-1}>{content}</div>)}
  </div>;
 }
