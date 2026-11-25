@@ -106,7 +106,17 @@ print("Oracle custom API port form preserves explicit user-entered and saved por
 print("Three transport choices preserve existing registration and keep legacy Oracle exports disabled")
 
 assert 'operation:"oracle_router_stage"' in page and 'operation:"oracle_router_status"' in page
-assert 'Download legacy manual enrollment (disabled)' in page and 'Test & Save via Oracle' in page
+# Keep the same explicit submit contract; the operator-facing label is now
+# transport-neutral, while the underlying Oracle collector is unchanged.
+assert 'Download legacy manual enrollment (disabled)' in page
+assert 'form="nm-oracle-router-form" value="queue"' in page
+assert 'pending?t("API connection test in progress…"):t("Test & Save")' in page
+assert 'Test & Save via Oracle' not in page
+assert 'oracle_router_retest' not in page
+assert 'data-oracle-save-result={oracleFeedback?.state}' in page
+assert 'label:"API connection test in progress…"' in page
+assert 'label:"API connection successful"' in page
+assert 'label:"API connection failed"' in page
 assert 'allow_public_dst_nat:false,private_networks:[]' in page
 oracle_form = page.split('data-section-key="mikrotik-oracle-probe-draft"', 1)[1].split("</form>", 1)[0]
 serial_input = oracle_form.split('name="serial"', 1)[1].split("/>", 1)[0]
