@@ -247,3 +247,44 @@ assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"ok"),()=>false,sy
 await assert.rejects(ackOracleSnmpConfig(7,revision,"passed",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({success:true,device_id:8,revision,result:"passed",approved:true})}));
 """],check=True)
 print("Synthetic SNMP shared delivery retry and ACK checks passed")
+
+# Test the actual existing Switch receiver and storage helper with a fake D1.
+# No production access; failures must be retryable, malformed inputs must not.
+subprocess.run(["node", "--input-type=module", "-e", r"""
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {stripTypeScriptTypes} from 'node:module';
+import {deliverSnmpBatch} from './scripts/snmp-collector-delivery.mjs';
+const load = path => stripTypeScriptTypes(readFileSync(path,'utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
+const {ingestSwitchSnmpPayload,SwitchSnmpValidationError}=new Function(load('app/lib/switch-snmp.server.ts')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError};')();
+const action=new Function('safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')((a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError);
+const token='z'.repeat(32),endpoint='https://erp.example.test/api/switch/collector';
+const batch={device_id:7,snmp_version:'v2c',source_timestamp:new Date().toISOString(),ports:[{if_index:1,status:'up'}]};
+let failAt=null,batchCalls=0,registered=true;
+const db={prepare(sql){
+ if(failAt==='prepare')throw Error('private database detail');
+ return {bind(...args){return {first:async()=>{if(failAt==='read')throw Error('private database detail');return registered?{id:7}:null;},sql,args};}};
+},async batch(writes){batchCalls++;assert.equal(writes.length,2);if(failAt==='batch')throw Error('private database detail');}};
+const send=(payload,auth=token)=>action({request:new Request(endpoint,{method:'POST',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(payload)}),context:{cloudflare:{env:{DB:db,SWITCH_COLLECTOR_TOKEN:token}}}});
+for(const phase of ['prepare','read','batch']){
+ failAt=phase;const response=await send(batch);
+ assert.equal(response.status,503);
+ assert.deepEqual(await response.json(),{success:false,error:'Could not store switch observations'});
+}
+failAt=null;const before=batchCalls;
+for(const invalid of [{...batch,ports:[]},{...batch,ports:[{if_index:1,status:'bogus'}]},{...batch,source_timestamp:'invalid'}]) assert.equal((await send(invalid)).status,422);
+registered=false;assert.equal((await send(batch)).status,422);registered=true;
+assert.equal((await send(batch,'wrong')).status,401);
+assert.equal(batchCalls,before);
+const bodies=[],delays=[];
+const ack=await deliverSnmpBatch(endpoint,token,batch,{fetcher:async (_u,o)=>{
+ bodies.push(o.body);failAt=bodies.length===1?'batch':null;
+ return send(JSON.parse(o.body));
+},pause:async ms=>delays.push(ms)});
+assert.equal(ack.success,true);assert.equal(ack.accepted,1);assert.equal(ack.source_timestamp,batch.source_timestamp);
+assert.equal(bodies.length,2);assert.equal(bodies[0],bodies[1]);assert.deepEqual(delays,[1000]);
+let invalidCalls=0;
+await assert.rejects(deliverSnmpBatch(endpoint,token,{...batch,ports:[{if_index:1,status:'bogus'}]},{fetcher:async(_u,o)=>{invalidCalls++;return send(JSON.parse(o.body));},pause:async()=>assert.fail('permanent validation error retried')}),/HTTP 422/);
+assert.equal(invalidCalls,1);
+"""],check=True)
+print("Switch receiver storage failure/identical retry and validation status regression passed")
