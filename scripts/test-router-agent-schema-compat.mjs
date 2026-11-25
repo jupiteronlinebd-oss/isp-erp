@@ -226,5 +226,39 @@ function request(value = token,capability = {}) {
     }
   } finally { db.close(); }
 }
+{
+  // A control-only poll must not depend on optional network schemas or mutate
+  // monitoring/IPAM pacing, even if those schemas exist and collection is on.
+  for (const legacy of [false, true]) {
+    const { env, calls, writes } = environment({legacy});
+    const beforeBindings = bindingCalls.length;
+    const response = await exports.handleMikrotikAgentPoll(request(token,{
+      agent_version:"1.23",poll_purpose:"pppoe_control_v1"
+    }),env);
+    assert.equal(response.status,200);
+    const body=await response.json();
+    assert.equal(body.poll_purpose,"pppoe_control_v1");
+    assert.deepEqual(Object.keys(body).sort(),["commands","poll_purpose","router_id","server_date","server_timestamp","success"]);
+    assert.ok(Array.isArray(body.commands));
+    assert.ok(writes.some(sql=>sql.includes("last_seen_at=datetime('now')")));
+    assert.ok(calls.some(sql=>sql.includes("FROM mikrotik_agent_commands")));
+    assert.ok(!calls.some(sql=>/btrc_accounting_router_settings|network_ingest_routers|network_ping_targets|ping_last_requested_at|customer_connection_state|SET status='pending',claimed_at=NULL/.test(sql)));
+    assert.equal(bindingCalls.length,beforeBindings);
+  }
+  for (const capability of [
+    {poll_purpose:"monitor"},
+    {poll_purpose:"pppoe_control_v1",ipam_binding_version:1},
+    {poll_purpose:"pppoe_control_v1",active_sessions:[]},
+    {poll_purpose:"pppoe_control_v1",olt_neighbors:[]},
+  ]) {
+    const {env,writes}=environment();
+    assert.equal((await exports.handleMikrotikAgentPoll(request(token,capability),env)).status,400);
+    assert.equal(writes.length,0);
+  }
+  const {env,writes}=environment();
+  assert.equal((await exports.handleMikrotikAgentPoll(request("josmt_"+"b".repeat(64),{poll_purpose:"pppoe_control_v1"}),env)).status,401);
+  assert.equal(writes.length,0);
+}
+console.log("PASS Router Agent control-only poll contract: authenticated, legacy-compatible, no optional work");
 console.log("PASS Router Agent D1 pattern limit: current agent poll, exact retry scope, legacy and unrelated commands preserved");
 console.log("PASS Router Agent schema compatibility: missing uptime metadata, legacy, modern, rejected key, unexpected DB errors");
