@@ -347,7 +347,6 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // Missing profile lists mean this poll was compacted to stay below RouterOS
   // Fetch's 64 KiB request-data limit. Preserve the last known router profiles.
   const rawProfiles = !monitorOnly && Array.isArray(body?.profiles) && (!controlOnly||body.profiles.length>0) ? body.profiles : null;
-  let profilesRefreshed=false;
   const profileSyncTime = identity.profilesSyncedAt ? Date.parse(identity.profilesSyncedAt.replace(" ", "T") + "Z") : 0;
   if (rawProfiles && rawProfiles.length <= 500 && profileSyncTime < Date.now() - 5 * 60 * 1000) {
     const profiles = rawProfiles.map((row: any) => ({
@@ -362,7 +361,6 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       .bind(identity.routerId, profile.name, profile.rate || null, profile.local || null, profile.remote || null));
     for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
     await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId).run();
-    profilesRefreshed=true;
   }
 
   // Recover only commands previously rejected because the backend failed to
@@ -372,7 +370,9 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // and its current desired ON/OFF state before being sent to RouterOS.
   // D1 limits LIKE/GLOB patterns to 50 bytes. Match the same ASCII
   // case-insensitive prefixes literally instead; retain router/status scope.
-  if (!monitorOnly && supportsProfileWarning && (!controlOnly||profilesRefreshed)) {
+  // Preserve legacy recovery only. Split-role profile refresh must never
+  // reopen historical failed commands without operator-approved retry.
+  if (!monitorOnly && !controlOnly && supportsProfileWarning) {
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
       WHERE router_id=? AND status='failed' AND

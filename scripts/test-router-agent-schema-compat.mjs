@@ -241,6 +241,17 @@ function request(value = token,capability = {}) {
   assert.equal(bindingCalls.length,priorBindings);
 }
 {
+  // A successful split control profile refresh must not reopen old failures.
+  let recoveryAttempts=0;
+  const {env,writes}=environment({recoverCommands(){recoveryAttempts++;}});
+  const r=await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.23",agent_role:"pppoe",profiles:[{name:"fixture"}]}),env);
+  assert.equal(r.status,200);
+  assert.equal((await r.json()).agent_role,"pppoe");
+  assert.ok(writes.some(sql=>sql.includes("INSERT OR REPLACE INTO mikrotik_ppp_profiles")),"actual profile refresh must run");
+  assert.ok(writes.some(sql=>sql.includes("SET profiles_synced_at=datetime('now')")));
+  assert.equal(recoveryAttempts,0,"profile refresh must not replay historical failed commands");
+}
+{
   const priorBindings=bindingCalls.length;
   const {env,calls,writes}=environment();
   const r=await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.23",agent_role:"monitor",active_sessions:[],profiles:[{name:"fixture"}],ipam_binding_version:1}),env);
