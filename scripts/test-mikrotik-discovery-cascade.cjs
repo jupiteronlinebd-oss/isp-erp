@@ -141,6 +141,20 @@ async function main(){
   for(const [raw,expected] of [["0",0],["15",15],["45",45],["999",999],["2147483647",2147483647],["",undefined],["-1",undefined],["1.5",undefined],["1e5",undefined],["2147483648",undefined]]){
     assert.equal(parseInstallSeconds(raw),expected);
   }
+  const {getRouterAgentScriptNames}=require("../app/lib/mikrotik-router-agent-installer.ts");
+  assert.equal(getRouterAgentScriptNames("JupiterBD ERP").pppoe,"jupiterbd-erp-pppoe");
+  assert.equal(getRouterAgentScriptNames("Other ISP").monitor,"other-isp-monitor");
+  assert.equal(getRouterAgentScriptNames("Other ISP").installer,"other-isp-installer.rsc");
+  assert.match(getRouterAgentScriptNames('বাংলা ISP " ; $').pppoe,/^[a-z0-9-]+$/);
+  assert.match(getRouterAgentScriptNames("বাংলা").monitor,/^isp-[a-f0-9]{8}-monitor$/);
+  const branded=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"both",{brandName:"Other ISP",pppoeSeconds:15,monitorSeconds:45,updateExistingIntervals:true});
+  assert.ok(branded.includes(':local desiredName "other-isp-pppoe"')&&branded.includes(':local desiredName "other-isp-monitor"'));
+  assert.ok(branded.includes(':local legacyName "jos-erp-router-agent"')&&branded.includes(':local legacyName "jos-erp-telemetry-heartbeat"'));
+  assert.ok(branded.includes('erp-managed:https%3A%2F%2Ferp.example:22:pppoe')&&branded.includes('erp-managed:https%3A%2F%2Ferp.example:22:monitor'));
+  assert.ok(branded.includes("Ambiguous ERP scripts; no changes made")&&branded.includes("Another scheduler references this script; no changes made"));
+  assert.ok(branded.includes('script=[:jobname]')&&branded.includes('source=$newSource comment=$ownerMarker'));
+  assert.ok(!branded.includes("/system script remove")&&!branded.includes("/system scheduler remove"));
+  assert.throws(()=>buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,null,"pppoe",{brandName:"Other ISP"}),/linked router registration/);
   console.log("PASS migrations, scoped ONU correlation, conflicts, manual mapping, RX thresholds, heartbeat, priority, create, toggle, active path, locking and two-script installer");
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

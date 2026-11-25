@@ -94,7 +94,7 @@ vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
-    if (specifier === 'react-router') return { useParams: () => routeParams, useLoaderData: () => routeData };
+    if (specifier === 'react-router') return { useParams: () => routeParams, useLoaderData: () => routeData, useRouteLoaderData: () => ({brand:{companyName:"Fixture ISP"}}) };
     if (specifier === '../lib/use-ui-language') return {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
@@ -105,7 +105,7 @@ vm.runInNewContext(output, {
     if (specifier === '../lib/mikrotik-telemetry-registrations.server') return loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
     if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
     if (specifier === '../components/MikrotikPppoeAgentSetup') return { default: () => null };
-    if (specifier === '../lib/mikrotik-router-agent-installer') return { buildMikrotikRouterAgentInstaller: unexpected };
+    if (specifier === '../lib/mikrotik-router-agent-installer') return {...loadLocalTypescript('app/lib/mikrotik-router-agent-installer.ts'),buildMikrotikRouterAgentInstaller:unexpected};
     if (specifier === '../lib/auth.server') return {
       getStaffSession: async () => loaderSession,
       hasPermission: (session, permission) => session.permissions.includes('*') || session.permissions.includes(permission),
