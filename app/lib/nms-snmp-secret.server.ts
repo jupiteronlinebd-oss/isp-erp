@@ -85,14 +85,14 @@ const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.
 const deviceSnapshotSQL="EXISTS(SELECT 1 FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=? AND lower(coalesce(d.device_type,d.type,''))=? AND coalesce(d.management_host,d.ip_address) IS ? AND s.snmp_port IS ? AND s.snmp_version IS ? AND s.connection_mode IS ? AND s.snmp_credential_ciphertext IS ? AND d.branch_id IS ? AND d.pop_id IS ? AND d.status IS ? AND s.polling_enabled IS ?)";
 const registrationSnapshotSQL="EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)";
 const deviceSnapshotArgs=(r:DeviceRow)=>[r.id,r.kind,r.host,r.port,r.version,r.mode,r.ciphertext,r.branch_id,r.pop_id,r.status,r.polling_enabled];
-async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null,scopedDevice?:DeviceRow,revisionGuard?:{row:DeviceRow;registration:string}){
+async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null,scopedDevice?:DeviceRow,revisionGuard?:{row:DeviceRow;registration:string},routerGuard?:{row:RouterLink;registration:string;testRaw:string}){
  const value=JSON.stringify(next);
  // Recheck the same Branch/POP and device kind inside the conditional write,
  // rather than relying on an earlier browser or authorization snapshot.
  const scope="EXISTS(SELECT 1 FROM network_devices d JOIN staff_branch_scopes sc ON sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id) WHERE d.id=? AND d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type,''))=?)";
  const scopeArgs=scopedDevice?[staffId,scopedDevice.id,scopedDevice.branch_id,scopedDevice.pop_id,scopedDevice.kind]:[];
- const checks=[...(scopedDevice?[scope]:[]),...(revisionGuard?[registrationSnapshotSQL,deviceSnapshotSQL]:[])];
- const guardArgs=[...scopeArgs,...(revisionGuard?[oracleKey,revisionGuard.registration,...deviceSnapshotArgs(revisionGuard.row)]:[])];
+ const checks=[...(scopedDevice?[scope]:[]),...(revisionGuard?[registrationSnapshotSQL,deviceSnapshotSQL]:[]),...(routerGuard?[registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL]:[])];
+ const guardArgs=[...scopeArgs,...(revisionGuard?[oracleKey,revisionGuard.registration,...deviceSnapshotArgs(revisionGuard.row)]:[]),...(routerGuard?[oracleKey,routerGuard.registration,routerGrantKey(routerGuard.row.id),routerGuard.testRaw,...routerSnapshotArgs(routerGuard.row)]:[])];
  const write=previous===null?(checks.length?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE "+checks.join(" AND ")).bind(key,value,...guardArgs):
  db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value)):
  db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?"+(checks.length?" AND "+checks.join(" AND "):"")).bind(value,key,previous,...guardArgs);
@@ -317,6 +317,50 @@ export async function withOracleRouterTestStatuses<T extends {id:number;is_activ
  return out;
 }
 
+
+const routerManagementKey=(id:number)=>"nms.oracle.sync.router.management.v1."+id;
+const routerSnapshotSQL="EXISTS(SELECT 1 FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.id=(SELECT min(t2.id) FROM network_ingest_routers t2 WHERE t2.mikrotik_router_id=r.id AND t2.is_active=1) WHERE r.id=? AND t.id=? AND r.is_active=1 AND r.branch_id IS ? AND r.pop_id IS ?)";
+const routerSnapshotArgs=(row:RouterLink)=>[row.id,row.telemetry_router_id,row.branch_id,row.pop_id];
+type RouterManagementGrant={generation:string;binding:string;test_revision:string;revision:string;ciphertext:string;staged_at:string};
+function routerManagementGrant(raw:string|null):RouterManagementGrant|null{
+ const g=parse<RouterManagementGrant>(raw);
+ return g&&hashPattern.test(g.generation)&&hashPattern.test(g.test_revision)&&hashPattern.test(g.revision)&&typeof g.binding==="string"&&typeof g.ciphertext==="string"&&g.ciphertext.startsWith("nms1.")&&typeof g.staged_at==="string"&&Number.isFinite(Date.parse(g.staged_at))?g:null;
+}
+function protectedRouterTest(g:RouterGrant|null,reg:Registration|null,row:RouterLink){
+ return !!g&&!!reg&&g.generation===reg.generation&&g.binding===routerBinding(row)&&g.last_result==="passed"&&g.reason==="verified"&&routerSerial(g.expected_routerboard_serial)&&
+  (g.access_mode==="private"?g.private_route_confirmed===true:g.transport==="api-ssl"&&g.source_restriction_confirmed===true);
+}
+function managementStatus(row:RouterLink,reg:Registration|null,g:RouterGrant|null,raw:string|null){
+ const m=routerManagementGrant(raw);
+ const matches=!!m&&!!reg&&!!g&&m.generation===reg.generation&&m.binding===routerBinding(row)&&m.test_revision===g.revision&&protectedRouterTest(g,reg,row);
+ const eligible=protectedRouterTest(g,reg,row)&&fresh(g?.verified_at??null);
+ return {success:true,router_id:row.id,state:matches?"credential_staged":raw===null?"not_configured":"stale_or_revoked",
+  can_stage:eligible,requires_protected_identity_test:!eligible,...(matches?{revision:m!.revision,staged_at:m!.staged_at,transport:g!.transport,host:g!.host,port:g!.port}:{}),
+  credential_verified:false,management_enabled:false,queue_connected:false};
+}
+// This is intentionally only protected, exact-router credential enrollment.
+// Do not release this credential via the read-only manifest, grant GET or
+// ACK. Command claim/attempt ownership and the verified write path are separate
+// release gates. A passed read-only test is never proof of write permission.
+async function oracleRouterManagementAdmin(env:OracleSyncEnv,staffId:number,body:any,row:RouterLink,regRaw:string|null,reg:Registration|null,testRaw:string|null){
+ const op=body.operation,key=routerManagementKey(row.id),raw=await setting(env.DB,key),g=routerGrant(testRaw);
+ if(op==="oracle_router_management_status")return noStore(managementStatus(row,reg,g,raw));
+ if(op==="oracle_router_management_revoke"){
+  if(raw!==null&&!await saveControl(env.DB,key,raw,{revoked:true},staffId,op,row.id))return noStore({success:false,error:"Management authorization changed; refresh."},409);
+  return noStore({...managementStatus(row,reg,g,null),message:"Oracle management credential revoked; existing read-only test and active router unchanged."});
+ }
+ if(op!=="oracle_router_management_stage")return noStore({success:false,error:"Unknown Oracle management operation."},400);
+ if(!reg||regRaw===null||!g||testRaw===null||!protectedRouterTest(g,reg,row)||!fresh(g.verified_at))return noStore({success:false,error:"Run a fresh protected API/API-SSL test with the exact RouterBOARD serial before staging management credentials."},409);
+ if(body.test_revision!==g.revision)return noStore({success:false,error:"The connection test changed; refresh and verify the exact endpoint."},409);
+ if(body.management_confirmed!==true||!routerCredential(body.username,128)||!routerCredential(body.password,256))return noStore({success:false,error:"Explicit dedicated read/write API credentials and management confirmation required."},400);
+ let ciphertext:string;
+ try{ciphertext=await encryptNmsSnmpCredential({username:body.username,password:body.password},env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Encrypted Oracle management storage unavailable."},503)}
+ const next:RouterManagementGrant={generation:reg.generation,binding:routerBinding(row),test_revision:g.revision,
+  revision:await digestHex(JSON.stringify([reg.generation,routerBinding(row),g.revision,hexToken(),ciphertext])),ciphertext,staged_at:new Date().toISOString()};
+ if(!await saveControl(env.DB,key,raw,next,staffId,op,row.id,undefined,undefined,{row,registration:regRaw,testRaw}))return noStore({success:false,error:"Oracle registration, test or router mapping changed; refresh."},409);
+ return noStore({...managementStatus(row,reg,g,JSON.stringify(next)),message:"Management credentials staged encrypted. Write execution is not enabled."});
+}
+
 // Caller must be an authenticated same-origin administrator with router manage
 // permission. Every staged endpoint needs explicit new read-only credentials.
 export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:any){
@@ -326,6 +370,7 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
  if(!row)return noStore({success:false,error:"Active inventory and HTTPS telemetry link required."},404);
  let regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
  const key=routerGrantKey(id),raw=await setting(env.DB,key);
+ if(typeof op==="string"&&op.startsWith("oracle_router_management_"))return oracleRouterManagementAdmin(env,staffId,body,row,regRaw,reg,raw);
  if(op==="oracle_router_status")return noStore(routerTestStatus(routerGrant(raw),reg,row,raw));
  if(op==="oracle_router_revoke"){
    if(raw!==null&&!await saveControl(env.DB,key,raw,{revoked:true},staffId,op,id))return noStore({success:false,error:"Oracle test changed; refresh."},409);
