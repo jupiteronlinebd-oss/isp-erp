@@ -86,6 +86,7 @@ const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody",
 );
 let savedEvent;
 let failBatch = true;
+let loseCommitResponse = false;
 let batchCalls = 0;
 const DB = {
   prepare(sql) {
@@ -112,6 +113,7 @@ const DB = {
     assert.match(observation.sql, /^INSERT INTO nms_metric_samples/);
     if (failBatch) throw new Error("Simulated rolled back batch");
     savedEvent = { agent_id: receipt.params[1], payload_hash: receipt.params[4] };
+    if (loseCommitResponse) throw new Error("Simulated committed batch with lost response");
   },
 };
 const submit = (value = 5) => action({
@@ -125,13 +127,30 @@ const submit = (value = 5) => action({
     }),
   }),
 });
-assert.equal((await submit()).status, 503);
+const rejected = await submit();
+assert.equal(rejected.status,503);
+assert.equal((await rejected.json()).receipt,undefined);
 assert.equal(savedEvent, undefined);
 failBatch = false;
-assert.deepEqual(await (await submit()).json(), { success: true, accepted_metrics: 1 });
-assert.deepEqual(await (await submit()).json(), { success: true, duplicate: true });
-assert.equal((await submit(6)).status, 409);
+const expectedHash = createHash("sha256").update(JSON.stringify({
+  event_id:"test-event",event_type:"metric",device_id:1,timestamp:"2026-11-22T00:00:00Z",
+  metrics:[{entity_kind:"device",entity_key:"router",metric_key:"load",value:5}],
+})).digest("hex");
+const expectedReceipt={version:1,scope:"event_commit",event_id:"test-event",device_id:1,payload_hash:expectedHash};
+assert.deepEqual(await (await submit()).json(), { success: true, accepted_metrics: 1, receipt:expectedReceipt });
+assert.deepEqual(await (await submit()).json(), { success: true, duplicate: true, receipt:expectedReceipt });
+const conflict=await submit(6);
+assert.equal(conflict.status,409);
+assert.equal((await conflict.json()).receipt,undefined);
 assert.equal(batchCalls, 2);
+// If the batch committed but the storage response was lost, the same
+// authenticated event lookup must produce the same receipt, not a new write.
+savedEvent=undefined;
+loseCommitResponse=true;
+assert.deepEqual(await (await submit()).json(),{success:true,duplicate:true,receipt:expectedReceipt});
+assert.deepEqual(await (await submit()).json(),{success:true,duplicate:true,receipt:expectedReceipt});
+assert.equal(batchCalls,3);
+loseCommitResponse=false;
 console.log("PASS: NMS ingest retries failed storage and rejects conflicting event replays");
 
 
@@ -213,7 +232,11 @@ assert.equal(newest.iface.last_in_octets,400);
 assert.equal(JSON.parse(newest.previous.snapshot_json).learned_mac,macB);
 assert.deepEqual(newest.mapping,{customer_id:2,confidence:"manual"});
 assert.ok(Math.abs(sqlite.prepare("SELECT metric_value FROM nms_metric_samples WHERE metric_key='rx_bps' AND source_timestamp=?").get(t4).metric_value-100*8/60)<1e-6,"next rate uses latest baseline");
-assert.deepEqual(await (await snapshot("s4",t4,400,1,"online",macA)).json(),{success:true,duplicate:true});
+const replay=await (await snapshot("s4",t4,400,1,"online",macA)).json();
+assert.deepEqual(replay,{success:true,duplicate:true,receipt:{version:1,scope:"event_commit",event_id:"s4",device_id:1,payload_hash:sqlite.prepare("SELECT payload_hash FROM nms_ingest_events WHERE event_id='s4'").get().payload_hash}});
+const wrongAgent=await snapshot("s4",t4,400,1,"online",macA,tokenB);
+assert.equal(wrongAgent.status,409);
+assert.equal((await wrongAgent.json()).receipt,undefined);
 assert.deepEqual(state(),newest);
 sqlite.close();
 console.log("PASS: late/equal NMS snapshot ACK preserves latest state, previous snapshot, rate baseline, alert inputs and manual mapping");
