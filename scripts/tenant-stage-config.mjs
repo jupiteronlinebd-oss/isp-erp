@@ -23,7 +23,7 @@ export function makeTenantStageConfig({manifest,tenantId,hostname,databaseName,p
    kv_namespaces:[{binding:"CACHE",id:t.cacheNamespaceId}],
    r2_buckets:Object.entries(t.buckets).map(([binding,bucket_name])=>({binding,bucket_name}))
   },
-  identity:{database:{tenant_id:tenantId,origin},kv:{key:"saas:stage-identity:v1",value:JSON.stringify([tenantId,origin])},r2:{key:".saas-stage/identity-v1",customMetadata:{tenantId,origin}}},
+  identity:{database:{tenant_id:tenantId,origin},kv:{key:"saas:stage-identity:v1",value:JSON.stringify([tenantId,origin])},r2:{key:".saas-stage/identity-v1",value:JSON.stringify([tenantId,origin]),contentType:"application/json"}},
   requiredChecks:["verify actual resource ownership","verify independent secret scope","seed synthetic data only","verify exact domain and TLS","verify all binding identity markers","explicit staging approval"]
  };
 }

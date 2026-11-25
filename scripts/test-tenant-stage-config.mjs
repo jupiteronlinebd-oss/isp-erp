@@ -15,7 +15,11 @@ assert.equal(a.config.routes,undefined);assert.equal(a.config.account_id,undefin
 assert.notEqual(a.config.d1_databases[0].database_id,b.config.d1_databases[0].database_id);
 assert.notEqual(a.config.kv_namespaces[0].id,b.config.kv_namespaces[0].id);
 assert.notEqual(a.identity.kv.value,b.identity.kv.value);
-assert.equal(a.identity.r2.customMetadata.tenantId,"isp-a");
+assert.equal(a.identity.r2.key,".saas-stage/identity-v1");
+assert.equal(a.identity.r2.value,a.identity.kv.value);
+assert.equal(b.identity.r2.value,b.identity.kv.value);
+assert.notEqual(a.identity.r2.value,b.identity.r2.value);
+assert.equal(a.identity.r2.contentType,"application/json");
 const reject=edit=>{const f=fixture();edit(f);assert.throws(()=>makeTenantStageConfig(f))};
 reject(f=>f.tenantId="unknown");
 reject(f=>f.hostname="erp.b.example.test");

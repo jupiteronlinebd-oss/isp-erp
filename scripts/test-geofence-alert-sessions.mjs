@@ -353,9 +353,10 @@ test('isolated ISP staging requires exact origin and matching D1, KV and every R
    f.sqlite.exec("CREATE TABLE saas_stage_identity(singleton INTEGER PRIMARY KEY,tenant_id TEXT,origin TEXT)");
    f.sqlite.prepare("INSERT INTO saas_stage_identity VALUES(1,?,?)").run(id,host);
    f.cache.set("saas:stage-identity:v1",JSON.stringify([id,host]));
-   for(const key of ["CUSTOMER_DOCUMENTS","BRAND_ASSETS","BACKUPS","MOBILE_APP_DOWNLOADS"])f.env[key]={head:async name=>{
+   for(const key of ["CUSTOMER_DOCUMENTS","BRAND_ASSETS","BACKUPS","MOBILE_APP_DOWNLOADS"])f.env[key]={get:async name=>{
     assert.equal(name,".saas-stage/identity-v1");
-    return {customMetadata:{tenantId:id,origin:host}};
+    const value=JSON.stringify([id,host]);
+    return {size:Buffer.byteLength(value),text:async()=>value};
    }};
   };
   stage(a,"isp-a",origin);stage(b,"isp-b","https://erp-b.example.invalid");
@@ -372,6 +373,13 @@ test('isolated ISP staging requires exact origin and matching D1, KV and every R
   for(const key of ["CUSTOMER_DOCUMENTS","BRAND_ASSETS","BACKUPS","MOBILE_APP_DOWNLOADS"]){
    assert.equal((await fetchWith({...a.env,[key]:b.env[key]})).status,503);
    assert.equal((await fetchWith({...a.env,[key]:undefined})).status,503);
+   assert.equal((await fetchWith({...a.env,[key]:{get:async()=>null}})).status,503);
+   const value=JSON.stringify(["isp-a",origin]);
+   const wrong=value.replace("isp-a","isp-b");
+   assert.equal((await fetchWith({...a.env,[key]:{get:async()=>({size:wrong.length,text:async()=>wrong})}})).status,503);
+   let oversizedRead=false;
+   assert.equal((await fetchWith({...a.env,[key]:{get:async()=>({size:1000000,text:async()=>{oversizedRead=true;return value}})}})).status,503);
+   assert.equal(oversizedRead,false,"Oversized marker must not be read");
   }
   assert.equal((await fetchWith({...a.env,TENANT_STAGE_ORIGIN:undefined})).status,503);
   assert.equal((await fetchWith({...a.env,TENANT_STAGE_ORIGIN:"https://127.0.0.1"})).status,503);

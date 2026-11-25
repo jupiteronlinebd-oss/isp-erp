@@ -1397,14 +1397,26 @@ async function tenantStageGate(request:Request,env:Env):Promise<Response|null> {
     if(url.protocol!=="https:"||url.origin!==origin||url.port||!url.hostname.includes(".")||!/[a-z]/.test(url.hostname.split(".").at(-1)||"")||
        !url.hostname.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))return unavailable();
     if(new URL(request.url).origin!==origin)return Response.json({success:false,error:"ISP staging origin mismatch."},{status:421});
-    const buckets=[stage.CUSTOMER_DOCUMENTS,stage.BRAND_ASSETS,stage.BACKUPS,stage.MOBILE_APP_DOWNLOADS];
-    const [row,kv,objects]=await Promise.all([
-      stage.DB.prepare("SELECT tenant_id,origin FROM saas_stage_identity WHERE singleton=1").first<{tenant_id:string;origin:string}>(),
-      stage.CACHE.get("saas:stage-identity:v1"),
-      Promise.all(buckets.map(bucket=>bucket?.head(".saas-stage/identity-v1")))
-    ]);
     const marker=JSON.stringify([id,origin]);
-    if(row?.tenant_id!==id||row.origin!==origin||kv!==marker||objects.some(object=>object?.customMetadata?.tenantId!==id||object?.customMetadata?.origin!==origin))return unavailable();
+    const [row,kv]=await Promise.all([
+      stage.DB.prepare("SELECT tenant_id,origin FROM saas_stage_identity WHERE singleton=1").first<{tenant_id:string;origin:string}>(),
+      stage.CACHE.get("saas:stage-identity:v1")
+    ]);
+    if(row?.tenant_id!==id||row.origin!==origin||kv!==marker)return unavailable();
+    // The reserved object is a canonical, bounded ASCII JSON body. This permits
+    // provisioning through the account R2 REST API without exposing a setup endpoint.
+    // Reject missing, oversized, wrong-tenant or noncanonical bodies before dispatch.
+    const buckets=[stage.CUSTOMER_DOCUMENTS,stage.BRAND_ASSETS,stage.BACKUPS,stage.MOBILE_APP_DOWNLOADS];
+    const matched=await Promise.all(buckets.map(async bucket=>{
+      const object=await bucket?.get(".saas-stage/identity-v1");
+      if(!object)return false;
+      if(object.size!==marker.length){
+        await object.body?.cancel();
+        return false;
+      }
+      return await object.text()===marker;
+    }));
+    if(!matched.every(Boolean))return unavailable();
   }catch{return unavailable()}
   return null;
 }
