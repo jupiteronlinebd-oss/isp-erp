@@ -1,6 +1,11 @@
--- Candidate only. Confirm the next free migration number before release.
-ALTER TABLE customers ADD COLUMN first_bill_request_id TEXT;
-CREATE UNIQUE INDEX activation_first_bill_request ON customers(first_bill_request_id) WHERE first_bill_request_id IS NOT NULL;
+-- Additive auto-billing schema. Does not create invoices or modify existing business records.
+-- Keep the legacy customers table unchanged. D1 cannot add another column
+-- to that table. WITHOUT ROWID preserves last_insert_rowid for existing
+-- same-batch customer extensions.
+CREATE TABLE activation_invoice_request (
+  request_id TEXT PRIMARY KEY,
+  customer_id INTEGER NOT NULL UNIQUE REFERENCES customers(id) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE activation_invoice_coverage (
   invoice_id INTEGER PRIMARY KEY REFERENCES invoices(id) ON DELETE RESTRICT,
   customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,

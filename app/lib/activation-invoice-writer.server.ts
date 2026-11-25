@@ -27,7 +27,7 @@ export function activationInvoiceStatements(db:D1Database,customer:CustomerRate,
   const invoice=db.prepare(`
     INSERT INTO invoices(invoice_number,customer_id,package_id,amount,status,issue_date,due_date,notes,billing_period)
     SELECT ?,c.id,c.package_id,?,'unpaid',?,?,?,NULL FROM customers c
-    WHERE ${newClientRequestId!==null?"c.first_bill_request_id=?":"c.id=?"} AND c.package_id IS ? AND CAST(round(c.monthly_bill*100) AS INTEGER)=? AND ${eligible}
+    WHERE ${newClientRequestId!==null?"c.id=(SELECT customer_id FROM activation_invoice_request WHERE request_id=?)":"c.id=?"} AND c.package_id IS ? AND CAST(round(c.monthly_bill*100) AS INTEGER)=? AND ${eligible}
       AND NOT EXISTS (SELECT 1 FROM activation_invoice_review_stop stopped WHERE stopped.customer_id=c.id)
       AND (?=0 OR changes()=1)
       AND ((SELECT p.invoice_id FROM activation_invoice_coverage p

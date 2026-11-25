@@ -37,7 +37,7 @@ const db={
    sq.exec('BEGIN'); try{const results=[];for(const s of statements)results.push(await s.run());sq.exec('COMMIT');return results;}catch(e){sq.exec('ROLLBACK');throw e;}
  }
 };
-sq.exec(readFileSync(new URL('./fixtures/activation-invoice-coverage.sql',import.meta.url),'utf8'));
+sq.exec(readFileSync(new URL('../migrations/0165_activation_invoice_coverage.sql',import.meta.url),'utf8'));
 for(let i=1;i<=6;i++)sq.prepare("INSERT INTO customers(id,package_id,monthly_bill,status,billing_status) VALUES(?,7,1000,'active',?)").run(i,i===4?'free':i===6?'personal':'active');
 const rows=i=>sq.prepare("SELECT * FROM invoices WHERE customer_id=? ORDER BY id").all(i);
 sq.exec("INSERT INTO invoices(invoice_number,customer_id,amount,issue_date,status,billing_period) VALUES('legacy-paid',5,321,'2026-11-01','paid','2026-11')");
@@ -90,12 +90,13 @@ await check('Existing-client activation and first invoice commit together or rol
 await check('Same-batch new client selects exact request after unrelated extensions; no cross-client attachment',async()=>{
   const requestId='fixture-request-11';
   const plan=firstBill('2026-11-20',1,100000,'partial');
-  const insert=db.prepare("INSERT INTO customers(id,package_id,monthly_bill,status,billing_status,first_bill_request_id) VALUES(11,7,1000,'active','active',?)").bind(requestId);
+  const insert=db.prepare("INSERT INTO customers(id,package_id,monthly_bill,status,billing_status) VALUES(11,7,1000,'active','active')");
+  const marker=db.prepare("INSERT INTO activation_invoice_request(request_id,customer_id) SELECT ?,last_insert_rowid() WHERE changes()=1").bind(requestId);
   const ext=db.prepare("INSERT INTO customers(id,package_id,monthly_bill,status,billing_status) VALUES(12,7,1000,'active','active')");
   const make=key=>activationInvoiceStatements(db,{id:null,package_id:7,monthly_bill:1000},plan,10,{sms:false,email:false},null,true,key);
-  await assert.rejects(()=>db.batch([insert,ext,...make('wrong-request')]));
+  await assert.rejects(()=>db.batch([insert,marker,ext,...make('wrong-request')]));
   assert.equal(sq.prepare('SELECT count(*) AS n FROM customers WHERE id IN(11,12)').get().n,0);
-  await db.batch([insert,ext,...make(requestId)]);
+  await db.batch([insert,marker,ext,...make(requestId)]);
   assert.equal(rows(11)[0].amount,366.67);assert.equal(rows(12).length,0);
 });
 await check('Posted review cannot change price or retain a previous-day quote',async()=>{

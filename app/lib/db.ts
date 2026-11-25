@@ -280,9 +280,8 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   if(openingBill){
     if(Math.round(monthlyBill*100)!==Math.round(openingBill.monthlyBill*100))throw new CustomerFieldError("","The package rate changed. Review the first bill again.");
     const requestId=crypto.randomUUID();
-    columns.push("first_bill_request_id");
-    values.push(requestId);
-    extensions=[...extensions,...activationInvoiceStatements(db,{id:null,package_id:packageId,monthly_bill:monthlyBill},
+    const mark= db.prepare("INSERT INTO activation_invoice_request(request_id,customer_id) SELECT ?,last_insert_rowid() WHERE changes()=1").bind(requestId);
+    extensions=[mark,...extensions,...activationInvoiceStatements(db,{id:null,package_id:packageId,monthly_bill:monthlyBill},
       openingBill.plan,openingBill.dueDay,{sms:false,email:false},null,true,requestId)];
   }
   const placeholders = columns.map(() => "?").join(", ");
