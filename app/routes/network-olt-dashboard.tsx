@@ -35,7 +35,9 @@ const ageMinutes=(v:string|null|undefined)=>{
 
 export async function loader({context,request}:LoaderFunctionArgs){
   const env=context.cloudflare.env as AuthEnv;
-  const session=await getStaffSession(env,request);
+  // A transient session-store failure must not redirect an otherwise valid user.
+  const session=await getStaffSession(env,request,false,{throwOnError:true})
+    .catch(()=>{throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});});
   if(!session)throw redirect("/login");
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   if(!isAdmin&&!hasPermission(session,"network.olt.view"))throw new Response("OLT view permission required",{status:403});
