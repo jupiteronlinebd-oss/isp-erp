@@ -80,7 +80,7 @@ assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt
 # DST-NAT port 2207) and prefill saved inventory values, not silently reset to
 # the protocol default 8728/8729. This is UI-only, not public plain API approval.
 assert 'const [oraclePortDraft,setOraclePortDraft]=useState("")' in page
-assert 'setOraclePortDraft(selected&&selected.port>0?String(selected.port):"")' in page
+assert 'setOraclePortDraft(selected?.oracle_test?.port?String(selected.oracle_test.port):selected&&selected.port>0?String(selected.port):"")' in page
 assert 'value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}}' in page
 # A status refresh must restore the staged custom endpoint without overwriting
 # an unsaved edit or mixing different router IDs / protocols.
@@ -98,8 +98,11 @@ assert 'if(connectionDialogOpen&&(!canManage||routerLoadError))' in page
 assert 'Custom API port (1–65535)' in page
 assert 'port,transport:oracleTransport' in page
 assert 'Public IPv4 / protected private IPv4' in page
-assert 'name="public_plain_api_confirmed"' in page and 'public_plain_api_confirmed:form.get(' in page
-assert 'name="source_restriction_confirmed"' in page
+assert 'name="connection_safety_confirmed" required' in page
+assert 'public_plain_api_confirmed:confirmed&&!oraclePrivate&&oracleTransport==="api"' in page
+assert 'source_restriction_confirmed:confirmed&&!oraclePrivate' in page
+assert 'private_route_confirmed:confirmed&&oraclePrivate' in page
+assert 'read_only_confirmed:confirmed' in page
 assert 'one-time local Oracle policy opt-in' in page
 print("Oracle custom API port form preserves explicit user-entered and saved port values")
 
@@ -110,7 +113,7 @@ assert 'operation:"oracle_router_stage"' in page and 'operation:"oracle_router_s
 # transport-neutral, while the underlying Oracle collector is unchanged.
 assert 'Download legacy manual enrollment (disabled)' in page
 assert 'form="nm-oracle-router-form" value="queue"' in page
-assert 'pending?t("API connection test in progress…"):t("Test & Save")' in page
+assert 'pending?t("API connection test in progress…"):t(dialogEditId!==null?"Update":"Test & Save")' in page
 assert 'Test & Save via Oracle' not in page
 assert 'oracle_router_retest' not in page
 assert 'data-oracle-save-result={oracleFeedback?.state}' in page
@@ -131,3 +134,11 @@ assert "await buildOracleHostInstaller" in setup_panel and "Oracle config sync c
 assert 'tls_server_name:oracleTransport==="api-ssl"?' in page
 print("Central Oracle setup, optional serial and advanced enrollment remain separate from direct API and live collection")
 
+
+# Compact edit keeps advanced features and exact router identity without repeated credentials.
+assert 'data-section-key="mikrotik-advanced-router-settings"' in page
+assert 'setInlineSettings({failover:true,collection:true})' not in page
+assert 'required={!retainOracleCredential}' in oracle_form
+assert 'expected_revision:expectedRevision' in page
+assert 'dialogEditId!==null?<input type="hidden" name="router_id" value={dialogEditId}/>' in oracle_form
+assert 'Leave blank to keep current username' in oracle_form and 'Leave blank to keep current password' in oracle_form

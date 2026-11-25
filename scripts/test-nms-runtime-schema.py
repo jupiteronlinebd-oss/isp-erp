@@ -314,6 +314,30 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await rm()).status,403);
  kv.set("nms.oracle.sync.router.v1.3",storedPlain);
  assert.equal((await ra("oracle_router_stage",stage)).status,200);
+ // Existing exact revision can retain encrypted credentials; changed endpoints,
+ // changed identity pins, changed usernames and stale revisions require new credentials.
+ const savedBeforeEdit=await (await rm()).json();
+ const blank={...stage,username:"",password:"",expected_revision:savedBeforeEdit.revision};
+ assert.equal((await ra("oracle_router_stage",{...blank,host:"1.1.1.1"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,port:3329})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_routerboard_serial:"OTHER-SERIAL"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,username:"different-user"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:"f".repeat(64)})).status,409);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:undefined})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_routerboard_serial:null})).status,200);
+ const retained=await (await rm()).json();
+ assert.notEqual(retained.revision,savedBeforeEdit.revision);
+ assert.equal(retained.credential.username,"fixture-router-user");
+ assert.equal(retained.credential.password,"fixture-router-pass");
+ assert.equal(retained.expected_routerboard_serial,"TEST-SERIAL");
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:retained.revision,password:"fixture-new-pass"})).status,200);
+ const rotated=await (await rm()).json();
+ assert.equal(rotated.credential.username,"fixture-router-user");
+ assert.equal(rotated.credential.password,"fixture-new-pass");
+ const retainedBrowser=await (await ra("oracle_router_status")).json();
+ assert.equal(retainedBrowser.credential,undefined);
+ assert.ok(!JSON.stringify(retainedBrowser).includes("fixture-new-pass"));
+ assert.equal((await ra("oracle_router_stage",stage)).status,200);
  const firstRouter=await (await rm()).json();
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");
  assert.equal((await rm(4)).status,403);assert.equal((await rm(3,null,"f".repeat(64))).status,401);
