@@ -509,6 +509,169 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                     result[key] = len(rows)
     return result
 
+
+# Staged Oracle execution primitive. The deployed read-only controller cannot
+# reach this function. A future machine route MUST provide an exact,
+# device-scoped, attempt-specific durable claim and authorization callback.
+# Never use this as an arbitrary RouterOS API proxy or retry an uncertain write.
+def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
+                       dial=socket.create_connection, tls_context=ssl.create_default_context):
+    attempted = False
+    base = {}
+    try:
+        if type(command) is not dict or not callable(authorize):
+            raise ValueError("explicit command and claim authorization required")
+        command = dict(command)
+        expected_keys = {"id", "customer_id", "username", "password", "service",
+                         "profile", "profile_warning", "enabled", "force_password", "control_version"}
+        if set(command) != expected_keys:
+            raise ValueError("unsupported command shape")
+        for key in ("id", "customer_id"):
+            if type(command[key]) is not int or not 1 <= command[key] <= (1 << 53) - 1:
+                raise ValueError("invalid command identity")
+        version = command["control_version"]
+        if version is not None and (type(version) is not int or not 1 <= version <= (1 << 53) - 1):
+            raise ValueError("invalid control version")
+        base = {"id": command["id"], "control_version": version}
+        def field(value, limit, required=False):
+            if (not isinstance(value, str) or len(value) > limit or
+                    (required and (not value or value.strip() != value)) or
+                    any(ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+                raise ValueError("invalid command field")
+            return value
+        username = field(command["username"], 128, True)
+        profile = field(command["profile"], 128)
+        password = field(command["password"], 1024)
+        warning = field(command["profile_warning"], 240)
+        enabled, force = command["enabled"], command["force_password"]
+        if (command["service"] != "pppoe" or type(enabled) is not bool or
+                type(force) is not bool or (force and not password)):
+            raise ValueError("invalid PPPoE command")
+        if r.get("allow_pppoe_changes") is not True:
+            raise ValueError("local PPPoE management not enabled")
+        serial = expected_serial(r)
+        # Public plain API is test-only, even with a source-IP restriction.
+        transport, port, _ = connection_plan(
+            {**r, "alternate_management_hosts": []}, ip, test_only=False)
+        if r.get("access_mode", "private") == "private" and r.get("private_route_confirmed") is not True:
+            raise ValueError("protected private path required")
+        if not isinstance(credential, tuple) or len(credential) != 2:
+            raise ValueError("dedicated management credential required")
+        user = field(credential[0], 128, True)
+        secret = field(credential[1], 1024)
+        if not secret:
+            raise ValueError("management credential unavailable")
+        context = None
+        if transport == "api-ssl":
+            if not isinstance(ca, str) or not Path(ca).is_absolute():
+                raise ValueError("trusted CA required")
+            context = tls_context(cafile=ca)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+                raise ValueError("TLS certificate verification required")
+        elif ca is not None:
+            raise ValueError("unexpected TLS configuration")
+        def check_claim():
+            if authorize() is not True:
+                raise ValueError("command authorization changed")
+        check_claim()
+        with connect_tcp(ip, dial, port=port) as tcp:
+            channel = (context.wrap_socket(tcp, server_hostname=r.get("tls_server_name") or ip)
+                       if context is not None else nullcontext(tcp))
+            with channel as conn:
+                reader = Reader(conn)
+                conn.sendall(sentence(("/login", "=name=" + user, "=password=" + secret)))
+                reader.response(login=True)
+                def read(words):
+                    conn.sendall(sentence(words))
+                    return reader.response()
+                identity = read(IDENTITY)
+                if len(identity) != 1 or identity[0].get("serial-number") != serial:
+                    raise ValueError("management router identity mismatch")
+                def write(words):
+                    nonlocal attempted
+                    check_claim()
+                    attempted = True  # before I/O; lost responses are uncertain
+                    conn.sendall(sentence(words))
+                    if reader.response():
+                        raise ValueError("unexpected mutation response")
+                def valid_id(value):
+                    return isinstance(value, str) and re.fullmatch(r"\*[0-9A-Fa-f]+", value)
+                def lookup():
+                    rows = read(("/ppp/secret/print", "=.proplist=.id,name,service,disabled,profile",
+                                 "?name=" + username))
+                    if len(rows) > 1:
+                        raise ValueError("ambiguous PPP secret")
+                    if not rows:
+                        return None
+                    row = rows[0]
+                    if (row.get("name") != username or row.get("service") not in ("pppoe", "any") or
+                            not valid_id(row.get(".id")) or row.get("disabled") not in ("true", "false", "yes", "no") or
+                            not isinstance(row.get("profile"), str)):
+                        raise ValueError("invalid PPP secret readback")
+                    return row
+                def active():
+                    rows = read(("/ppp/active/print", "=.proplist=.id,name,service",
+                                 "?name=" + username))
+                    ids = []
+                    for row in rows:
+                        if row.get("name") != username or not valid_id(row.get(".id")):
+                            raise ValueError("unexpected session identity")
+                        if row.get("service") == "pppoe":
+                            ids.append(row[".id"])
+                    if len(ids) != len(set(ids)):
+                        raise ValueError("ambiguous active session")
+                    return ids
+                desired_disabled = "no" if enabled else "yes"
+                initial = lookup()
+                kick = not enabled
+                if initial is None:
+                    if not password or not profile:
+                        raise ValueError("missing provisioning data")
+                    write(("/ppp/secret/add", "=name=" + username, "=password=" + password,
+                           "=service=pppoe", "=profile=" + profile, "=disabled=" + desired_disabled))
+                else:
+                    updates = []
+                    if force:
+                        updates.append("=password=" + password)
+                    if profile and initial["profile"] != profile:
+                        updates.append("=profile=" + profile)
+                        kick = True
+                    if initial["service"] != "pppoe":
+                        updates.append("=service=pppoe")
+                        kick = True
+                    if (initial["disabled"] in ("false", "no")) != enabled:
+                        updates.append("=disabled=" + desired_disabled)
+                    if updates:
+                        write(("/ppp/secret/set", "=.id=" + initial[".id"], *updates))
+                final = lookup()
+                if (final is None or final["service"] != "pppoe" or
+                        (final["disabled"] in ("false", "no")) != enabled or
+                        (profile and final["profile"] != profile) or
+                        (initial is not None and initial[".id"] != final[".id"])):
+                    raise ValueError("PPP secret readback mismatch")
+                if kick:
+                    for session_id in active():
+                        # Recheck exact username/session immediately before removal.
+                        if session_id not in active():
+                            continue
+                        write(("/ppp/active/remove", "=.id=" + session_id))
+                sessions = active()
+                if not enabled and sessions:
+                    raise ValueError("disabled PPPoE still active")
+                check_claim()
+                return {**base, "success": True, "outcome": "verified",
+                        "username": username, "service": "pppoe", "profile": final["profile"],
+                        "profile_synced": not bool(warning), "profile_warning": warning,
+                        "enabled": enabled, "online": bool(sessions), "error": ""}
+    except (OSError, ValueError, EOFError, TypeError, KeyError, RuntimeError):
+        # No raw RouterOS text, credentials, or customer details in errors.
+        return {**base, "success": False,
+                "outcome": "write_outcome_unconfirmed" if attempted else "rejected_before_write",
+                "error": "Router write outcome unconfirmed; reconcile before retry" if attempted
+                         else "Oracle PPPoE command rejected before write"}
+
+
 def probe_paths(r, primary, ca, ping, measure=False, run=probe):
     transport, _, paths = connection_plan(r, primary)
     if len(paths) > 1:

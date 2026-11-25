@@ -44,6 +44,125 @@ def policy():
             "ca_certificate_path": "/etc/ssl/certs/ca-certificates.crt"}
 
 
+
+class PppoeExecutorTests(unittest.TestCase):
+    def setUp(self):
+        self.probe = load("oracle-api-ssl-probe")
+        self.router = {"allow_pppoe_changes": True, "transport": "api",
+                       "port": 2207, "access_mode": "private",
+                       "private_route_confirmed": True, "expected_routerboard_serial": "FIXTURE-123"}
+        self.command = {"id": 7, "customer_id": 9, "username": "fixture-user",
+                        "password": "fixture-password", "service": "pppoe", "profile": "HOME",
+                        "profile_warning": "", "enabled": True, "force_password": False,
+                        "control_version": 4}
+
+    def run_fixture(self, replies, command=None, router=None, authorize=lambda: True):
+        probe = self.probe
+        events = []
+        incoming = io.BytesIO(b"".join(probe.sentence(words) for words in replies))
+        class Socket:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def settimeout(self, seconds): pass
+            def recv(self, n): return incoming.read(n)
+            def sendall(self, data): events.append(data)
+        def dial(address, timeout):
+            events.append(address)
+            return Socket()
+        result = probe.execute_pppoe_sync(router or self.router, "10.2.3.4", None,
+                                          ("fixture-management", "fixture-secret"),
+                                          command or self.command, authorize, dial=dial)
+        self.assertNotIn("fixture-password", json.dumps(result))
+        self.assertNotIn("fixture-secret", json.dumps(result))
+        return result, events
+
+    def secret(self, disabled="false", profile="HOME"):
+        return ["!re", "=.id=*A", "=name=fixture-user", "=service=pppoe",
+                "=disabled=" + disabled, "=profile=" + profile]
+
+    def test_create_and_readback(self):
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      ["!done"], ["!done"], self.secret(), ["!done"], ["!done"]])
+        self.assertTrue(r["success"])
+        self.assertEqual(r["control_version"], 4)
+        self.assertEqual(r["outcome"], "verified")
+        self.assertEqual(sum(b"/ppp/secret/add" in e for e in events if isinstance(e, bytes)), 1)
+
+    def test_existing_enable_preserves_password(self):
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      self.secret("true"), ["!done"], ["!done"],
+                                      self.secret(), ["!done"], ["!done"]])
+        self.assertTrue(r["success"])
+        writes = [e for e in events if isinstance(e, bytes) and b"/ppp/secret/set" in e]
+        self.assertEqual(len(writes), 1)
+        self.assertNotIn(b"=password=", writes[0])
+
+    def test_disable_and_verified_session_removal(self):
+        active = ["!re", "=.id=*B", "=name=fixture-user", "=service=pppoe"]
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      self.secret(), ["!done"], ["!done"], self.secret("true"), ["!done"],
+                                      active, ["!done"], active, ["!done"], ["!done"], ["!done"]],
+                                     command={**self.command, "enabled": False})
+        self.assertTrue(r["success"])
+        self.assertFalse(r["online"])
+        self.assertFalse(r["enabled"])
+        self.assertEqual(sum(b"/ppp/active/remove" in e for e in events if isinstance(e, bytes)), 1)
+
+    def test_password_and_profile_change(self):
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      self.secret(profile="OLD"), ["!done"], ["!done"],
+                                      self.secret(), ["!done"], ["!done"], ["!done"]],
+                                     command={**self.command, "force_password": True})
+        self.assertTrue(r["success"])
+        writes = [e for e in events if isinstance(e, bytes) and b"/ppp/secret/set" in e]
+        self.assertEqual(len(writes), 1)
+        self.assertIn(b"=password=fixture-password", writes[0])
+        self.assertIn(b"=profile=HOME", writes[0])
+
+    def test_lost_response_is_uncertain_and_never_retried(self):
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      self.secret("true"), ["!done"]])
+        self.assertFalse(r["success"])
+        self.assertEqual(r["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(sum(b"/ppp/secret/set" in e for e in events if isinstance(e, bytes)), 1)
+        self.assertEqual(sum(isinstance(e, tuple) for e in events), 1)
+
+    def test_identity_and_claim_guard(self):
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=WRONG"], ["!done"]])
+        self.assertEqual(r["outcome"], "rejected_before_write")
+        self.assertFalse(any(b"/ppp/secret/" in e for e in events if isinstance(e, bytes)))
+        for router, authorize in (({**self.router, "allow_pppoe_changes": False}, lambda: True),
+                                  (self.router, lambda: False)):
+            r, events = self.run_fixture([], router=router, authorize=authorize)
+            self.assertFalse(r["success"])
+            self.assertEqual(events, [])
+        checks = iter([True, False])
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      self.secret("true"), ["!done"]], authorize=lambda: next(checks))
+        self.assertEqual(r["outcome"], "rejected_before_write")
+        self.assertFalse(any(b"/ppp/secret/set" in e for e in events if isinstance(e, bytes)))
+
+    def test_untrusted_command_and_duplicate_secret(self):
+        for command in ({**self.command, "service": "any"},
+                        {**self.command, "force_password": True, "password": ""},
+                        {**self.command, "extra": "/system/reboot"}):
+            r, events = self.run_fixture([], command=command)
+            self.assertFalse(r["success"])
+            self.assertEqual(events, [])
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      self.secret(), self.secret(), ["!done"]])
+        self.assertEqual(r["outcome"], "rejected_before_write")
+        self.assertFalse(any(b"/ppp/secret/set" in e for e in events if isinstance(e, bytes)))
+
+    def test_public_plain_is_never_management_transport(self):
+        result = self.probe.execute_pppoe_sync(
+            {**self.router, "access_mode": "dst_nat", "source_restriction_confirmed": True,
+             "allow_public_plain_api": True, "public_plain_api_confirmed": True},
+            "8.8.8.8", None, ("fixture-management", "fixture-secret"), self.command,
+            lambda: True, dial=lambda *args, **kwargs: self.fail("public plaintext dial"))
+        self.assertEqual(result["outcome"], "rejected_before_write")
+
+
 class ControllerTests(unittest.TestCase):
     def setUp(self):
         self.controller = load("oracle-host-controller")
