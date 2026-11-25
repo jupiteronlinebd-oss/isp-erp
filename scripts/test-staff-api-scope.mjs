@@ -50,7 +50,7 @@ function loaderDeclaration(original) {
   }
   throw new Error('Customer page loader must be a complete executable declaration',{cause:lastError});
 }
-async function load(filename) {
+function moduleFor(filename) {
   const absolute = path.resolve(root,filename);
   if (modules.has(absolute)) return modules.get(absolute);
   const mock = mocks[path.basename(absolute)];
@@ -68,11 +68,15 @@ async function load(filename) {
   const source = stripTypeScriptTypes(original,{mode:'strip'});
   const module = new vm.SourceTextModule(source,{context,identifier:absolute});
   modules.set(absolute,module);
-  await module.link(async(specifier,owner)=>{
+  return module;
+}
+async function load(filename) {
+  const module=moduleFor(filename);
+  if(module.status==='unlinked') await module.link((specifier,owner)=>{
     const base=path.resolve(path.dirname(owner.identifier),specifier);
     const target=[base,base+'.ts',base+'.tsx'].find(candidate=>fs.existsSync(candidate));
     if(!target)throw new Error('Unexpected import: '+specifier);
-    return load(target);
+    return moduleFor(target);
   });
   return module;
 }
