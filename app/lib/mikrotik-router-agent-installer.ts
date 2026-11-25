@@ -485,6 +485,72 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
   return lines;
 }
 
+
+const SPLIT_AGENT_VERSION="1.23";
+function splitAgentBlocks(token:string,api:string) {
+  const legacy=routerAgentSourceLines(token,api,false);
+  const commandStart=legacy.indexOf(':local results [:toarray ""]');
+  const bindingStart=legacy.findIndex(line=>line.startsWith(':local binding ($response->"ipam_binding")'));
+  const accountingStart=legacy.indexOf(':onerror accountingBlockError in={');
+  const activeStart=legacy.indexOf(':local activeRows [:toarray ""]');
+  const activeEnd=legacy.findIndex(line=>line.startsWith(':local activeJson '));
+  const pollStart=legacy.indexOf(':local pollResult');
+  const pollEnd=legacy.findIndex(line=>line.startsWith(':onerror decodeError in={'));
+  if(commandStart<0||bindingStart<=commandStart||accountingStart<=bindingStart||
+    activeStart<0||activeEnd<=activeStart||pollStart<0||pollEnd<=pollStart)
+    throw new Error("Existing Router Agent program boundaries were not found.");
+  return {headers:legacy.slice(0,4),commands:legacy.slice(commandStart,bindingStart),
+    active:legacy.slice(activeStart,activeEnd+1),poll:legacy.slice(pollStart,pollEnd+1),
+    accounting:legacy.slice(accountingStart)};
+}
+function roleBody(role:"pppoe"|"monitor") {
+  return JSON.stringify({agent_version:SPLIT_AGENT_VERSION,agent_role:role});
+}
+function splitPppoeSource(token:string,api:string,profileKey:string):string {
+  const b=splitAgentBlocks(token,api),body=roleBody("pppoe");
+  // Only PPPoE profiles are read periodically; no per-poll subscriber scan.
+  // Each ERP/router has its own non-secret pacing key.
+  return [...b.headers,
+    ':local pollBody '+JSON.stringify(body),
+    ':local profilePollKey '+JSON.stringify(profileKey),
+    ':global erpPppoeProfilePoll',
+    ':if ([:typeof $erpPppoeProfilePoll]!="array") do={ :set erpPppoeProfilePoll [:toarray ""] }',
+    ':local profileNow [/system resource get uptime]',
+    ':local profilePrevious ($erpPppoeProfilePoll->$profilePollKey)',
+    ':if (([:typeof $profilePrevious]!="time") || ($profileNow<$profilePrevious) || (($profileNow-$profilePrevious)>=5m)) do={',
+    '  :set ($erpPppoeProfilePoll->$profilePollKey) $profileNow',
+    '  :onerror profileReadError in={',
+    '    :local profileRows [/ppp profile print as-value proplist=name,rate-limit,local-address,remote-address]',
+    '    :if (([:len $profileRows]>0) && ([:len $profileRows]<=500)) do={',
+    '      :local profileJson [:serialize to=json value=$profileRows options=json.no-string-conversion]',
+    '      :local profilePollBody ('+JSON.stringify(body.slice(0,-1)+',"profiles":')+' . $profileJson . "}")',
+    '      :if ([:len $profilePollBody]<=60000) do={ :set pollBody $profilePollBody }',
+    '    }',
+    '  } do={ :log warning "ERP PPPoE profile refresh unavailable; command poll continues" }',
+    '}',
+    ...b.poll,
+    ':if ((($response->"success")!=true) || (($response->"agent_role")!="pppoe")) do={ :log error "ERP PPPoE-only protocol not confirmed"; :return }',
+    ...b.commands.map(line=>line==='    :if ([:len $service]=0) do={ :set service "pppoe" }'
+      ?'    :if ($service!="pppoe") do={ :error "Only PPPoE commands are permitted" }':line),
+  ].join("\n");
+}
+function splitMonitorPoll(token:string,api:string):string[] {
+  const b=splitAgentBlocks(token,api),body=roleBody("monitor");
+  return [
+    ':onerror monitorPollError in={',
+    ':local pollBody '+JSON.stringify(body),
+    ':if ($collectMonitoring) do={',
+    ...b.active,
+    '  :local activePollBody ('+JSON.stringify(body.slice(0,-1)+',"active_sessions":')+' . $activeJson . "}")',
+    '  :if ([:len $activePollBody]<=60000) do={ :set pollBody $activePollBody }',
+    '}',
+    ...b.poll,
+    ':if ((($response->"success")!=true) || (($response->"agent_role")!="monitor")) do={ :log warning "ERP monitoring protocol not confirmed"; :return }',
+    ...b.accounting,
+    '} do={ :log warning "ERP monitoring poll unavailable" }',
+  ];
+}
+
 function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, routerId: number, seconds: number, updateExisting: boolean, brandName?:string): string {
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
   if (!Number.isSafeInteger(routerId) || routerId < 1) throw new Error("A linked telemetry router is required for the two-script installer.");
@@ -497,7 +563,8 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
   }
   const endpoint = parsed.origin + "/api/network-ingest/" + routerId;
   const collector=[":local api "+JSON.stringify(parsed.origin+"/api/mikrotik/agent"),
-    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json")',':if ($collectDiscovery) do={',...discoveryLines(),'}'];
+    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)")',':if ($collectDiscovery) do={',...discoveryLines(),'}',
+    ...(brandName?.trim()?splitMonitorPoll(token,parsed.origin+"/api/mikrotik/agent"):[])];
   const names=getRouterAgentScriptNames(brandName);
   const marker=brandName?.trim()?ownedScriptMarker(origin,routerId,"monitor"):undefined;
   const monitorSource = useCurrentJobName(buildMikrotikTelemetrySource(endpoint, token, "7"),"jos-erp-telemetry-heartbeat",marker)+"\n"+collector.join("\n");
@@ -578,7 +645,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
   if(options.brandName?.trim()&&monitorRouterId===null)throw new Error("Brand-specific installers require a linked router registration.");
   const names=getRouterAgentScriptNames(options.brandName);
   const marker=options.brandName?.trim()&&monitorRouterId!==null?ownedScriptMarker(origin,monitorRouterId,"pppoe"):undefined;
-  const source = useCurrentJobName(routerAgentSourceLines(token, api, monitorRouterId === null).join("\n"),"jos-erp-router-agent",marker);
+  const source = useCurrentJobName(marker?splitPppoeSource(token,api,marker):routerAgentSourceLines(token, api, monitorRouterId === null).join("\n"),"jos-erp-router-agent",marker);
   const sourceBlock = installerSource(source);
   const agentInstaller = [
     "{",
@@ -601,7 +668,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '    :local scriptId [:pick $scriptIds 0];',
     '    :local oldSource [/system script get $scriptId source];',
     '    :if ([:typeof [:find $oldSource "'+(marker?api:"/api/mikrotik/agent")+'"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
-    '    :if (([:typeof [:find $oldSource "agent_version"]]="nil") || ([:typeof [:find $oldSource "active_sessions"]]="nil") || ([:typeof [:find $oldSource "/poll"]]="nil")) do={:error "Existing Router Agent does not match the supported 1.17+ source; no changes made"};',
+    '    :if (([:typeof [:find $oldSource "agent_version"]]="nil") || (([:typeof [:find $oldSource "active_sessions"]]="nil") && ([:typeof [:find $oldSource "agent_role"]]="nil")) || ([:typeof [:find $oldSource "/poll"]]="nil") || ([:typeof [:find $oldSource "/ack"]]="nil")) do={:error "Existing Router Agent does not match the supported 1.17+ source; no changes made"};',
     '    :local marker ":local token ";',
     '    :local markerPos [:find $oldSource $marker];',
     '    :if ([:typeof $markerPos]="nil") do={:error "Existing Router Agent token declaration was not found; no changes made"};',
@@ -620,12 +687,14 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '      :error ("Router Agent upgrade failed; previous script restored: " . $upgradeError);',
     '    };',
     '    :local installedSource [/system script get $scriptId source];',
-    '    :if (([:typeof [:find $installedSource "1.22"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={',
+    ...(marker?[
+      '    :if (([:typeof [:find $installedSource "'+SPLIT_AGENT_VERSION+'"]]="nil") || ([:typeof [:find $installedSource "agent_role"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]!="nil") || ([:typeof [:find $installedSource "ipam_binding"]]!="nil")) do={',
+    ]:['    :if (([:typeof [:find $installedSource "1.22"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={']),
     '      /system script set $scriptId source=$oldSource;',
     '      :error "Agent source verification failed; original script restored";',
     '    };',
     ...(marker?['    /system script set $scriptId comment=$ownerMarker;']:[]),
-    '    :put "Router Agent updated to 1.22. Other scripts unchanged; schedule handled below.";',
+    '    :put "Router Agent updated to '+(marker?SPLIT_AGENT_VERSION:"1.22")+'. Other scripts unchanged; schedule handled below.";',
     '  } else={',
     '    /system script add name=$scriptName policy=ftp,read,write,test,password source=$newSource'+(marker?' comment=$ownerMarker':'')+';',
     '    :put "Added the separate Router Agent script; existing scripts were not changed.";',

@@ -72,6 +72,7 @@ function environment({ collectionRaw=null, legacy = false, unexpected = false, m
         },
         async all() {
           if (sql.includes("FROM mikrotik_agent_commands")) return { results: [] };
+          if (sql.includes("SELECT c.id,c.username")) return {results:[]};
           if (sql.includes("JOIN btrc_accounting_router_settings")) {
             if (legacy) throw new Error("D1_ERROR: no such column: t.accounting_last_requested_at");
             return { results: [] };
@@ -226,5 +227,37 @@ function request(value = token,capability = {}) {
     }
   } finally { db.close(); }
 }
+{
+  const priorBindings=bindingCalls.length;
+  const {env,calls,writes}=environment();
+  const r=await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.23",agent_role:"pppoe",active_sessions:[],olt_neighbors:[],ipam_binding_version:1}),env);
+  assert.equal(r.status,200);
+  const body=await r.json();
+  assert.equal(body.agent_role,"pppoe");assert.deepEqual(body.commands,[]);
+  assert.equal(body.accounting_due,undefined);assert.equal(body.ping_due,undefined);assert.equal(body.ipam_binding,undefined);
+  assert.ok(calls.some(sql=>sql.includes("FROM mikrotik_agent_commands")));
+  assert.ok(writes.some(sql=>sql.includes("last_seen_at<=datetime('now','-30 seconds')")));
+  assert.ok(!calls.some(sql=>/btrc_accounting_router_settings|network_ping_targets|SELECT id FROM network_ingest_routers|SELECT c.id,c.username|SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL/.test(sql)));
+  assert.equal(bindingCalls.length,priorBindings);
+}
+{
+  const priorBindings=bindingCalls.length;
+  const {env,calls,writes}=environment();
+  const r=await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.23",agent_role:"monitor",active_sessions:[],profiles:[{name:"fixture"}],ipam_binding_version:1}),env);
+  assert.equal(r.status,200);
+  const body=await r.json();
+  assert.equal(body.agent_role,"monitor");assert.equal(body.commands,undefined);
+  assert.equal(body.accounting_due,"false");assert.equal(body.ipam_binding,undefined);
+  assert.ok(calls.some(sql=>sql.includes("JOIN btrc_accounting_router_settings")));
+  assert.ok(!calls.some(sql=>/FROM mikrotik_agent_commands|UPDATE mikrotik_agent_commands|mikrotik_ppp_profiles|SET token_hash=pending_token_hash|last_seen_at=datetime\('now'\)|SELECT ping_last_requested_at/.test(sql)));
+  assert.equal(bindingCalls.length,priorBindings);
+  assert.equal(writes.length,0);
+}
+{
+  const {env,writes}=environment();
+  const r=await exports.handleMikrotikAgentPoll(request(token,{agent_role:"unknown"}),env);
+  assert.equal(r.status,400);assert.equal(writes.length,0);
+}
+console.log("PASS split agent poll: PPPoE commands only, independent monitoring/accounting, legacy compatibility");
 console.log("PASS Router Agent D1 pattern limit: current agent poll, exact retry scope, legacy and unrelated commands preserved");
 console.log("PASS Router Agent schema compatibility: missing uptime metadata, legacy, modern, rejected key, unexpected DB errors");

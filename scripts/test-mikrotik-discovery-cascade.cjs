@@ -154,6 +154,18 @@ async function main(){
   assert.ok(branded.includes("Ambiguous ERP scripts; no changes made")&&branded.includes("Another scheduler references this script; no changes made"));
   assert.ok(branded.includes('script=[:jobname]')&&branded.includes('source=$newSource comment=$ownerMarker'));
   assert.ok(!branded.includes("/system script remove")&&!branded.includes("/system scheduler remove"));
+  const brandedPppoe=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"pppoe",{brandName:"Other ISP"});
+  const brandedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",{brandName:"Other ISP"});
+  const decodedSource=part=>part.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0]
+    .split(" . "+String.fromCharCode(92,10)+"    ").map(l=>JSON.parse(l.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
+  const controlSource=decodedSource(brandedPppoe),monitorSource=decodedSource(brandedMonitor);
+  assert.ok(controlSource.includes("1.23")&&controlSource.includes("agent_role")&&controlSource.includes("/ack"));
+  assert.ok(controlSource.includes("/ppp profile print")&&controlSource.includes(">=5m"));
+  assert.ok(controlSource.includes("/ppp secret set")&&controlSource.includes("Only PPPoE commands are permitted"));
+  for(const forbidden of ["active_sessions","accounting_due","accounting_endpoint","ipam_binding","/ip neighbor print","/interface print stats","/ping address","/discovery","/ip dhcp-server lease make-static"])assert.ok(!controlSource.includes(forbidden),"PPPoE-only source leaked "+forbidden);
+  assert.ok(monitorSource.includes("active_sessions")&&monitorSource.includes("accounting_due")&&monitorSource.includes("agent_role"));
+  for(const forbidden of ["/ppp secret set","/ppp secret add","/ppp active remove","/ip dhcp-server lease make-static","ipam_binding","/ack"])assert.ok(!monitorSource.includes(forbidden),"Monitor source can perform writes: "+forbidden);
+  assert.ok(brandedPppoe.includes("Existing Router Agent does not match the supported 1.17+ source"));
   assert.throws(()=>buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,null,"pppoe",{brandName:"Other ISP"}),/linked router registration/);
   console.log("PASS migrations, scoped ONU correlation, conflicts, manual mapping, RX thresholds, heartbeat, priority, create, toggle, active path, locking and two-script installer");
 }
