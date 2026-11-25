@@ -322,6 +322,17 @@ async function verifyNetworkInventoryLoaderFailures() {
 
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
   assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
+  assert.match(initialHtml,/name="router-search"/);
+  const inventoryRow=(html,id)=>html.match(new RegExp('<tr[^>]*data-router-id="'+id+'"[^>]*>[\\s\\S]*?<\\/tr>'))?.[0]??'';
+  const linkedRow=inventoryRow(initialHtml,4);
+  assert.match(linkedRow,/role="switch" aria-checked="true"[^>]*disabled=""/,'Linked server remains protected from archive');
+  const originalRows=routeData.routers;
+  routeData={...routeData,routers:[...originalRows,{...existingInventory,id:5,name:'Unused archived router',is_active:0,telemetry_router_id:null},{...existingInventory,id:6,name:'Unused active router',telemetry_router_id:null}]};
+  const allHtml=renderToStaticMarkup(React.createElement(exported.default));
+  assert.match(inventoryRow(allHtml,5),/role="switch" aria-checked="false"/,'Archived registration is visible and can be restored');
+  assert.match(inventoryRow(allHtml,6),/role="switch" aria-checked="true"/);
+  assert.doesNotMatch(inventoryRow(allHtml,6).match(/<button[^>]*role="switch"[^>]*>/)?.[0]??'',/disabled/);
+  routeData={...routeData,routers:originalRows};
   assert.match(initialHtml,/data-oracle-test-state="passed"/);
   assert.match(initialHtml,/data-oracle-transport="api"[^>]*>[\s\S]*?Oracle test passed[\s\S]*?192\.0\.2\.17:2207/);
   assert.match(initialHtml,/data-oracle-transport="api-ssl"[^>]*>[\s\S]*?No current Oracle test/);
