@@ -199,7 +199,7 @@ function request(value = token,capability = {}) {
     const before = read();
     let executions = 0;
     const {env} = environment({recoverCommands(sql,values) {
-      for (const match of sql.matchAll(/\\b(?:LIKE|GLOB)\\s+'([^']*)'/gi)) {
+      for (const match of sql.matchAll(/\b(?:LIKE|GLOB)\s+'([^']*)'/gi)) {
         assert.ok(Buffer.byteLength(match[1])<=50,"D1 pattern exceeds 50 bytes");
       }
       assert.deepEqual(values,[27],"Recovery remains scoped to the authenticated router");
