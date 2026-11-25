@@ -1,6 +1,7 @@
 import {advertisedVendor} from "../lib/network-vendor";
 import RouterTopologyPanel from "../components/RouterTopologyPanel";
 import { UiText } from "../components/UiText";
+import { useUiLanguage } from "../lib/use-ui-language";
 import type { LoaderFunctionArgs } from "react-router";
 import { useState } from "react";
 import { Link, redirect, useLoaderData, useRevalidator } from "react-router";
@@ -67,6 +68,36 @@ export async function loadDiscoveryRouterInventory(db:D1Database,admin:boolean,s
  return {routers,unavailable:unavailable.sort()};
 }
 
+// A presentation-only projection of already authorized inventory and observations.
+// A router assignment is not an observed physical link. Never infer a port.
+export function buildDiscoveryDeviceViews(devices:DeviceRow[],routers:Router[],links:DeviceLink[],assigned:Assigned[],observations:Observation[],now=Date.now()){
+ const visible=new Set(devices.map(d=>d.id)),routerNames=new Map(routers.map(r=>[r.id,r.name]));
+ const ids=new Map<number,Set<number>>(),ports=new Map<number,Map<number,Set<string>>>();
+ const add=(deviceId:number,routerId:number|null)=>{
+  if(routerId===null||!visible.has(deviceId)||!routerNames.has(routerId))return false;
+  if(!ids.has(deviceId))ids.set(deviceId,new Set());
+  ids.get(deviceId)!.add(routerId);
+  return true;
+ };
+ for(const link of links)add(link.device_id,link.router_id);
+ for(const link of assigned)add(link.device_id,link.mikrotik_router_id);
+ for(const o of observations){
+  const age=now-observationTimestamp(o.last_seen_at);
+  if(o.device_id===null||!Number.isFinite(age)||age<0||age>900000||!add(o.device_id,o.router_id))continue;
+  if(!ports.has(o.device_id))ports.set(o.device_id,new Map());
+  const byRouter=ports.get(o.device_id)!;
+  if(!byRouter.has(o.router_id))byRouter.set(o.router_id,new Set());
+  if(o.local_interface?.trim())byRouter.get(o.router_id)!.add(o.local_interface.trim());
+ }
+ return devices.map(device=>({device,routerIds:[...(ids.get(device.id)||[])],uplinks:[...(ports.get(device.id)||new Map<number,Set<string>>())].map(([routerId,observed])=>({
+  routerId,routerName:routerNames.get(routerId)!,port:observed.size===1?[...observed][0]:null,conflict:observed.size>1
+ }))}));
+}
+export function filterDiscoveryDeviceViews(rows:ReturnType<typeof buildDiscoveryDeviceViews>,filters:{query:string;kind:string;router:string}){
+ const q=filters.query.trim().toLowerCase();
+ return rows.filter(({device:d,routerIds,uplinks})=>(filters.kind==="all"||d.device_type===filters.kind)&&(!filters.router||routerIds.some(id=>String(id)===filters.router))&&(!q||[d.name,d.vendor,d.model,d.management_host,d.management_port,d.branch_name,d.pop_name,...uplinks.flatMap(u=>[u.routerName,u.port])].some(v=>String(v??"").toLowerCase().includes(q))));
+}
+
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;
  const session=await getStaffSession(env,request);
@@ -129,14 +160,14 @@ export async function loader({context,request}:LoaderFunctionArgs){
      "WHERE c.device_id IS NULL AND c.ignored_at IS NULL AND r.is_active=1 AND "+
      "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) "+
      "ORDER BY c.last_seen_at DESC LIMIT 300"
-   ).bind(admin?1:0,session.staffId).all<Candidate>().catch(()=>({results:[] as Candidate[]})),
+   ).bind(admin?1:0,session.staffId).all<Candidate>().catch(()=>({results:[] as Candidate[],unavailable:true as const})),
    db.prepare(
      "SELECT d.id,d.name,lower(coalesce(d.device_type,d.type)) AS device_type,d.vendor,d.model,d.management_host,d.management_port,d.branch_id,d.pop_id,b.name AS branch_name,p.name AS pop_name,d.status "+
      "FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id "+
      "WHERE lower(coalesce(d.device_type,d.type)) IN ('olt','switch') AND lower(coalesce(d.status,''))!='archived' AND "+
      "(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))) "+
      "ORDER BY d.device_type,d.name LIMIT 1000"
-   ).bind(admin?1:0,session.staffId).all<DeviceRow>().catch(()=>({results:[] as DeviceRow[]})),
+   ).bind(admin?1:0,session.staffId).all<DeviceRow>().catch(()=>({results:[] as DeviceRow[],unavailable:true as const})),
    db.prepare(
      "SELECT m.device_id,m.router_id,r.name AS router_name FROM network_device_router_links m "+
      "JOIN erp_mikrotik_routers r ON r.id=m.router_id JOIN network_devices d ON d.id=m.device_id AND d.branch_id IS r.branch_id AND d.pop_id IS r.pop_id WHERE m.removed_at IS NULL AND "+
@@ -174,13 +205,21 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const canManageOlt=admin||hasPermission(session,"network.olt.manage");
  const canManageSwitch=admin||hasPermission(session,"network.switch.manage");
  const canViewNms=admin||hasPermission(session,"network.nms.view");
- return {olts,routers,routerMetadataUnavailable:routerInventory.unavailable,observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms};
+ return {olts,routers,routerMetadataUnavailable:routerInventory.unavailable,observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms,deviceInventoryUnavailable:"unavailable" in registeredResult,candidateInventoryUnavailable:"unavailable" in candidateRowsResult};
 }
+const deviceManagerStyles=`
+.ndm-page{min-width:0}.ndm-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:12px}.ndm-summary>div{padding:16px;border:1px solid var(--jos-line,#dae4ed);border-radius:10px;background:var(--jos-paper,#fff);color:var(--jos-ink,#172033)}.ndm-summary small{font-size:14px;font-weight:650;color:var(--jos-muted,#475569)}.ndm-summary strong{display:block;margin-top:6px;font-size:29px;font-weight:800;line-height:1.2}.ndm-source-note{margin:0;color:var(--jos-muted,#475569);font-size:13px}.ndm-inventory{min-width:0}.ndm-heading,.ndm-filters{display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:12px}.ndm-heading h2{font-size:20px;margin:0 0 4px}.ndm-heading p{margin:0;color:var(--jos-muted,#475569)}.ndm-filters{margin:14px 0}.ndm-filters label{display:grid;gap:5px;flex:1 1 160px;min-width:0;font-size:14px;font-weight:650}.ndm-filters input,.ndm-filters select,.ndm-page .ndm-inventory button,.ndm-columns summary{font:inherit;min-height:38px;box-sizing:border-box;border:1px solid var(--jos-line,#cbd5e1);background:var(--jos-paper,#fff);color:var(--jos-ink,#172033);border-radius:7px;padding:8px 10px}.ndm-filters input,.ndm-filters select{width:100%}.ndm-columns{position:relative}.ndm-columns summary{cursor:pointer;font-weight:700}.ndm-columns>div{position:absolute;right:0;top:calc(100% + 5px);z-index:12;width:min(260px,calc(100vw - 40px));display:grid;gap:9px;padding:12px;border:1px solid var(--jos-line,#cbd5e1);border-radius:8px;background:var(--jos-paper,#fff);color:var(--jos-ink,#172033);box-shadow:0 5px 16px #0002}.ndm-columns label{display:flex;align-items:center;gap:8px}.ndm-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--jos-line,#dce5ef);border-radius:8px}.ndm-table{width:100%;min-width:900px;border-collapse:collapse;font-size:14px;text-align:left}.ndm-table th{padding:12px 10px;background:#163b65;color:#fff;font-weight:750;white-space:normal}.ndm-table td{padding:12px 10px;vertical-align:top;color:var(--jos-ink,#172033)}.ndm-table small{display:block;margin-top:4px;color:var(--jos-muted,#475569)}.ndm-recorded-status{font-weight:700}.ndm-actions{min-width:170px}.ndm-actions a,.ndm-actions button{display:inline-flex;align-items:center;margin:3px 5px 3px 0}.ndm-actions a{color:var(--jos-action,#1769c6);font-weight:700}.j-shell[data-theme=dark] .ndm-table th{background:#203b55;color:#f1f5f9}@media(max-width:760px){.ndm-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.ndm-summary>div{padding:11px}.ndm-summary strong{font-size:24px}.ndm-filters label{flex-basis:100%}.ndm-filters input,.ndm-filters select{font-size:16px;min-height:44px}.ndm-columns>div{left:0;right:auto}.ndm-page .ndm-inventory button,.ndm-columns summary{min-height:44px}}`;
 const card:React.CSSProperties={padding:16,background:"#fff",border:"1px solid #dae4ed",borderRadius:12};
 const small:React.CSSProperties={fontSize:12,color:"#5e7386"};
 const tag=(good:boolean):React.CSSProperties=>({fontSize:11,fontWeight:700,padding:"4px 8px",borderRadius:7,background:good?"#dcfce7":"#eef2f7",color:good?"#166534":"#526478"});
 export default function OltRouterDiscovery(){
- const {olts,routers,routerMetadataUnavailable=[],observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms}=useLoaderData<typeof loader>();
+ const {olts,routers,routerMetadataUnavailable=[],observations,topologyObservations,assigned,candidates,inferred,newCandidates,registered,deviceLinks,canManageOlt,canManageSwitch,canViewNms,deviceInventoryUnavailable=false,candidateInventoryUnavailable=false}=useLoaderData<typeof loader>();
+ const {language}=useUiLanguage();
+ const tr=(en:string,bn:string)=>language==="bn"?bn:en;
+ const [deviceQuery,setDeviceQuery]=useState(""),[deviceKind,setDeviceKind]=useState("all"),[deviceRouter,setDeviceRouter]=useState("");
+ const optionalColumns=[["type",tr("Type / Vendor","ধরন / ব্র্যান্ড")],["management",tr("Management endpoint","ম্যানেজমেন্ট ঠিকানা")],["uplink",tr("Observed router-side port","রাউটারে পর্যবেক্ষিত পোর্ট")],["location",tr("Branch / POP","ব্রাঞ্চ / পপ")],["status",tr("Recorded status","রেকর্ডকৃত অবস্থা")]] as const;
+ const [columns,setColumns]=useState<string[]>(["type","management","uplink","location","status"]);
+ const hasColumn=(key:string)=>columns.includes(key);
  const [selected,setSelected]=useState<Candidate|null>(null);
  const [editDevice,setEditDevice]=useState<DeviceRow|null>(null);
  const [pending,setPending]=useState(false);
@@ -243,7 +282,10 @@ export default function OltRouterDiscovery(){
  const noDirectNeighbors=routers.filter(r=>fresh(r.last_discovery_at)&&Number(r.last_neighbor_count)===0);
  const agentReadyWithoutDiscovery=routers.filter(r=>/^1\.(?:19|[2-9]\d)(?:\.|$)/.test(r.agent_version||"")&&!fresh(r.last_discovery_at));
  const noMapping=olts.filter(o=>!(clientEvidence.get(o.id)||[]).length && !mapped.has(o.id));
- return <main style={{maxWidth:1280,display:"grid",gap:14,color:"#18374e",margin:"0 auto"}}>
+ const deviceViews=buildDiscoveryDeviceViews(registered,routers,deviceLinks,assigned,topologyObservations);
+ const displayedDevices=filterDiscoveryDeviceViews(deviceViews,{query:deviceQuery,kind:deviceKind,router:deviceRouter});
+ return <main className="ndm-page" style={{maxWidth:1440,display:"grid",gap:14,color:"#18374e",margin:"0 auto"}}>
+  <style>{deviceManagerStyles}</style>
   <header style={{display:"flex",justifyContent:"space-between",flexWrap:"wrap",alignItems:"center",gap:12}}>
    <div><div style={{fontSize:11,fontWeight:800,letterSpacing:1.5,color:"#0a8079"}}><UiText value={"OLT MANAGER / ROUTER DISCOVERY"} /></div>
      <h1 style={{fontSize:25,margin:"7px 0 5px"}}><UiText value={"Router-wise OLT & Switch Auto Discovery"} /></h1>
@@ -255,6 +297,33 @@ export default function OltRouterDiscovery(){
     <Link to="/network/olt-dashboard" style={{...tag(false),padding:"10px 14px"}}><UiText value={"Dashboard"} /></Link>
    </div>
   </header>
+  <div className="ndm-summary">
+   {([[tr("Registered OLTs","নিবন্ধিত OLT"),deviceInventoryUnavailable?"—":registered.filter(d=>d.device_type==="olt").length],[tr("Managed switches","নিবন্ধিত সুইচ"),deviceInventoryUnavailable?"—":registered.filter(d=>d.device_type==="switch").length],[tr("Recent OLT matches","সাম্প্রতিক OLT ম্যাচ"),detected.length],[tr("Recent unmatched candidates","সাম্প্রতিক অমিল ডিভাইস"),candidateInventoryUnavailable?"—":newCandidates.filter(c=>fresh(c.last_seen_at)).length],[tr("Registered routers","নিবন্ধিত রাউটার"),routers.length],[tr("OLTs with client mapping","ক্লায়েন্ট ম্যাপিংসহ OLT"),clientEvidence.size]] as const).map(([label,value])=><div key={label}><small>{label}</small><strong>{value}</strong></div>)}
+  </div>
+  <p className="ndm-source-note">{tr("Counts reflect scoped inventory and received evidence, not an active network scan. PON/ONU, CPU and temperature are not supplied by this inventory view.","সংখ্যাগুলো অনুমোদিত ইনভেন্টরি ও প্রাপ্ত তথ্যের ভিত্তিতে; সরাসরি নেটওয়ার্ক স্ক্যান নয়। এই তালিকায় PON/ONU, CPU ও তাপমাত্রার তথ্য নেই।")}</p>
+  <section className="ndm-inventory" style={card}>
+   <div className="ndm-heading"><div><h2>{tr("Registered Devices · OLT & Switch","নিবন্ধিত OLT ও সুইচ")}</h2><p>{deviceInventoryUnavailable?tr("Inventory unavailable","ইনভেন্টরি পাওয়া যাচ্ছে না"):displayedDevices.length+" / "+registered.length+" "+tr("visible devices","দৃশ্যমান ডিভাইস")}</p></div><details className="ndm-columns"><summary>{tr("Customize Columns","কলাম কাস্টমাইজ")}</summary><div>{optionalColumns.map(([key,label])=><label key={key}><input type="checkbox" checked={hasColumn(key)} onChange={e=>setColumns(old=>e.target.checked?[...new Set([...old,key])]:old.filter(k=>k!==key))}/>{label}</label>)}<button type="button" onClick={()=>setColumns(optionalColumns.map(([key])=>key))}>{tr("Reset","রিসেট")}</button></div></details></div>
+   <div className="ndm-filters"><label>{tr("Search devices","ডিভাইস খুঁজুন")}<input type="search" value={deviceQuery} onChange={e=>setDeviceQuery(e.target.value)} placeholder={tr("Name, model, IP or port","নাম, মডেল, আইপি বা পোর্ট")}/></label><label>{tr("Device type","ডিভাইসের ধরন")}<select value={deviceKind} onChange={e=>setDeviceKind(e.target.value)}><option value="all">{tr("All devices","সব ডিভাইস")}</option><option value="olt">OLT</option><option value="switch">{tr("Switch","সুইচ")}</option></select></label><label>{tr("Router · assigned / observed","রাউটার · নির্ধারিত / পর্যবেক্ষিত")}<select value={deviceRouter} onChange={e=>setDeviceRouter(e.target.value)}><option value="">{tr("All routers","সব রাউটার")}</option>{routers.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label><button type="button" onClick={()=>{setDeviceQuery("");setDeviceKind("all");setDeviceRouter("");}}>{tr("Clear filters","ফিল্টার মুছুন")}</button></div>
+   <div className="ndm-scroll"><table className="ndm-table">
+    <thead><tr><th>{tr("Device","ডিভাইস")}</th>{hasColumn("type")&&<th>{optionalColumns[0][1]}</th>}{hasColumn("management")&&<th>{optionalColumns[1][1]}</th>}{hasColumn("uplink")&&<th>{optionalColumns[2][1]}</th>}<th>{tr("Router assignments","রাউটার অ্যাসাইনমেন্ট")}</th>{hasColumn("location")&&<th>{optionalColumns[3][1]}</th>}{hasColumn("status")&&<th>{optionalColumns[4][1]}</th>}<th>{tr("Actions","অ্যাকশন")}</th></tr></thead>
+    <tbody>{displayedDevices.map(({device:d,uplinks})=><tr key={d.id} style={{borderBottom:"1px solid #e3e8ee"}}>
+     <td style={{padding:10}}><strong>{d.name}</strong></td>
+     {hasColumn("type")&&<td style={{padding:10}}>{d.device_type.toUpperCase()}<div style={small}>{[d.vendor,d.model].filter(Boolean).join(" · ")||"—"}</div></td>}
+     {hasColumn("management")&&<td style={{padding:10}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td>}{hasColumn("uplink")&&<td>{uplinks.length?uplinks.map(u=><div key={u.routerId}><strong>{u.routerName}</strong><div>{u.conflict?tr("Conflicting ports","পোর্টের তথ্য পরস্পরবিরোধী"):u.port||tr("Port not reported","পোর্টের তথ্য নেই")}</div></div>):tr("No recent evidence","সাম্প্রতিক প্রমাণ নেই")}</td>}
+     <td style={{padding:10}}>{deviceLinks.filter(l=>l.device_id===d.id).map(l=><div key={l.router_id} style={{display:"flex",gap:6,alignItems:"center"}}>
+       {l.router_name}
+       {managed(d.device_type)&&<button type="button" disabled={pending} onClick={()=>{if(window.confirm("Remove "+d.name+" from router "+l.router_name+"? The registered device will be kept."))void action("unmap",{id:String(d.id),router_id:String(l.router_id)});}} style={{fontSize:11,border:"1px solid #d2d8df",borderRadius:6,background:"#fff"}}><UiText value={"Remove from Router"} /></button>}
+     </div>)}{!deviceLinks.some(l=>l.device_id===d.id)&&"—"}</td>
+     {hasColumn("location")&&<td style={{padding:10}}>{[d.branch_name,d.pop_name].filter(Boolean).join(" / ")||"—"}</td>}{hasColumn("status")&&<td><span className="ndm-recorded-status">{d.status||tr("Unknown","অজানা")}</span><small>{tr("Not verified live","লাইভ যাচাই নয়")}</small></td>}
+     <td className="ndm-actions" style={{padding:10}}>
+      {d.device_type==="olt"&&<Link to={"/network/olt-snmp-monitoring?q="+encodeURIComponent(d.name)}>{tr("Optical details","অপটিক্যাল তথ্য")}</Link>}{d.device_type==="switch"&&<Link to={"/network/switch/"+d.id} style={{display:"inline-block",marginRight:6}}><UiText value={"Port Matrix"} /></Link>}
+      {managed(d.device_type)&&<><button type="button" onClick={()=>openEdit(d)} disabled={pending} style={{marginRight:6}}><UiText value={"Edit"} /></button>
+      <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Archive "+d.name+"? This hides the device but keeps its records and audit history."))void action("archive",{id:String(d.id)});}}><UiText value={"Delete (Archive)"} /></button></>}
+     </td>
+    </tr>)}
+    {!displayedDevices.length&&<tr><td colSpan={3+columns.length} style={{padding:16}}>{deviceInventoryUnavailable?tr("Device inventory unavailable. Refresh to retry.","ডিভাইসের তথ্য পাওয়া যাচ্ছে না। আবার রিফ্রেশ করুন।"):tr("No matching registered devices in your permitted scope.","অনুমোদিত এলাকায় কোনো মিল পাওয়া যায়নি।")}</td></tr>}
+    </tbody></table></div>
+  </section>
   <section style={{padding:13,background:"#e9f6fb",border:"1px solid #b9dae8",borderRadius:10,fontSize:12,color:"#24556c"}}>
    <UiText value={"RouterOS Neighbor Discovery (LLDP/MNDP)-এর প্রমাণ দিয়ে OLT–Router relationship চিহ্নিত করা হয়। এটি একাধিক uplink বা L3 hop-এর সম্পূর্ণ physical topology প্রমাণ করে না। পুরোনো Router Agent-এ neighbor collection না থাকলে সেটি আগে আপডেট করতে হবে। শুধু Router-এর HTTP/HTTPS heartbeat দিয়ে OLT খুঁজে পাওয়া যায় না।"} leadingSpace trailingSpace /></section>
   {routerMetadataUnavailable.length>0&&<section role="status" style={{...card,borderLeft:"4px solid #c5791c",background:"#fffaf1",color:"#80510e"}}><strong><UiText value={"Router inventory loaded; some discovery metadata is unavailable."}/></strong><p style={{...small,margin:"6px 0 0"}}>{routerMetadataUnavailable.map((source,i)=><span key={source}>{i>0?" · ":""}<UiText value={source}/></span>)}</p><p style={{...small,margin:"6px 0 0"}}><UiText value={"Existing routers remain visible. Check the deployment schema and reporting source; do not recreate routers or rotate working tokens."}/></p></section>}
@@ -276,10 +345,6 @@ export default function OltRouterDiscovery(){
     <strong>{noIp.length} <UiText value={"OLT(s) have no Management Host set."} leadingSpace /></strong> <UiText value={"Router neighbor matching needs a distinct reachable management IP or independently reported device-local IP to verify a registered device."} leadingSpace trailingSpace /></p>}
    <p style={{...small,margin:"6px 0 0"}}><UiText value={"LLDP/MNDP only lists advertised neighbors. OLTs behind a switch or L3 hop may not appear even with an updated Agent. No router settings are modified on this page."} /></p>
   </section>}
-  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(185px,1fr))",gap:10}}>
-   {([["Registered OLT",olts.length],["Recent Router Matches",detected.length],["OLT with PPPoE client mapping",clientEvidence.size],["Unmatched Candidates",candidates.filter(x=>fresh(x.last_seen_at)).length],["Registered Routers",routers.length]] as const).map(([name,num])=>
-    <div key={name} style={card}><div style={small}>{name}</div><strong style={{fontSize:29}}>{num}</strong></div>)}
-  </div>
   <section style={card}>
    <h2 style={{margin:"0 0 10px",fontSize:17}}><UiText value={"MikroTik Router Discovery Status"} /></h2>
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:10}}>
@@ -353,28 +418,6 @@ export default function OltRouterDiscovery(){
      </td>
     </tr>)}
     {!newCandidates.length&&<tr><td colSpan={6} style={{padding:16,color:"#64748b"}}><UiText value={routerMetadataUnavailable.includes("OLT / Switch discovery")?"Discovery metadata unavailable; verify the existing schema and reporting source.":"No unmatched candidates yet. Verify the existing Router Agent discovery reports."} /></td></tr>}
-    </tbody></table></div>
-  </section>
-  <section style={card}>
-   <h2 style={{fontSize:18,margin:"0 0 9px"}}><UiText value={"Registered Devices (OLT & Switch) ·"} trailingSpace />{registered.length}</h2>
-   <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:850,fontSize:12,borderCollapse:"collapse"}}>
-    <thead><tr style={{background:"#24465f",color:"#fff"}}>{["Device","Type / Vendor","Management","Router assignments","Branch / POP","Actions"].map(t=><th key={t} style={{textAlign:"left",padding:10}}>{t}</th>)}</tr></thead>
-    <tbody>{registered.map(d=><tr key={d.id} style={{borderBottom:"1px solid #e3e8ee"}}>
-     <td style={{padding:10}}><strong>{d.name}</strong></td>
-     <td style={{padding:10}}>{d.device_type.toUpperCase()}<div style={small}>{[d.vendor,d.model].filter(Boolean).join(" · ")||"—"}</div></td>
-     <td style={{padding:10}}>{d.management_host||"—"}{d.management_port?":"+d.management_port:""}</td>
-     <td style={{padding:10}}>{deviceLinks.filter(l=>l.device_id===d.id).map(l=><div key={l.router_id} style={{display:"flex",gap:6,alignItems:"center"}}>
-       {l.router_name}
-       {managed(d.device_type)&&<button type="button" disabled={pending} onClick={()=>{if(window.confirm("Remove "+d.name+" from router "+l.router_name+"? The registered device will be kept."))void action("unmap",{id:String(d.id),router_id:String(l.router_id)});}} style={{fontSize:11,border:"1px solid #d2d8df",borderRadius:6,background:"#fff"}}><UiText value={"Remove from Router"} /></button>}
-     </div>)}{!deviceLinks.some(l=>l.device_id===d.id)&&"—"}</td>
-     <td style={{padding:10}}>{[d.branch_name,d.pop_name].filter(Boolean).join(" / ")||"—"}</td>
-     <td style={{padding:10,whiteSpace:"nowrap"}}>
-      {d.device_type==="switch"&&<Link to={"/network/switch/"+d.id} style={{display:"inline-block",marginRight:6}}><UiText value={"Port Matrix"} /></Link>}
-      {managed(d.device_type)&&<><button type="button" onClick={()=>openEdit(d)} disabled={pending} style={{marginRight:6}}><UiText value={"Edit"} /></button>
-      <button type="button" disabled={pending} onClick={()=>{if(window.confirm("Archive "+d.name+"? This hides the device but keeps its records and audit history."))void action("archive",{id:String(d.id)});}}><UiText value={"Delete (Archive)"} /></button></>}
-     </td>
-    </tr>)}
-    {!registered.length&&<tr><td colSpan={6} style={{padding:16}}><UiText value={"No registered devices in assigned Branch / POP scope."} /></td></tr>}
     </tbody></table></div>
   </section>
   {(selected||editDevice)&&<div role="dialog" aria-modal="true" aria-label={selected?"Approve and add device":"Edit device"} style={{position:"fixed",inset:0,background:"rgba(15,36,52,.64)",zIndex:9999,display:"grid",placeItems:"center",padding:18}}>

@@ -597,8 +597,9 @@ async function main() {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
-    for(const width of [1536,390])for(const theme of ['light','dark']){
-      const page=await browser.newPage({viewport:{width,height:width>1000?900:844},deviceScaleFactor:1});
+    for(const width of [1536,390,980])for(const theme of ['light','dark']){
+      // 980px portrait touch viewport also covers a phone requesting desktop layout.
+      const page=await browser.newPage({viewport:{width,height:width===980?1440:width>1000?900:844},hasTouch:width!==1536,deviceScaleFactor:1});
       const label='network-reference-'+width+'-'+theme,errors=[],external=[];
       page.setDefaultTimeout(10000);
       page.on('pageerror',error=>errors.push(error.message));
@@ -613,6 +614,39 @@ async function main() {
       });
       try{
         await page.goto(origin+'/?page=router-settings&theme='+theme);
+        if(width===980){
+          const sidebar=page.locator('.j-sidebar');
+          const toggle=page.locator('.j-menu-toggle');
+          await sidebar.waitFor({state:'hidden'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'false','Closed tablet drawer must not cover page controls');
+          await toggle.click();
+          await sidebar.waitFor({state:'visible'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+          await page.locator('.j-sidebar-backdrop').click({position:{x:width-20,y:100}});
+          await sidebar.waitFor({state:'hidden'});
+          assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+        }
+        const inventory=page.locator('.nm-router-inventory .nm-router-table');
+        await inventory.waitFor({state:'visible'});
+        await settleLayout(page);
+        const routerLayout=await inventory.evaluate(table=>{
+          const row=table.querySelector('tbody tr'),first=row.querySelector('td'),action=row.querySelector('td:last-child button');
+          const wrap=table.parentElement,cardMode=matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (orientation:portrait)').matches;
+          return {cardMode,display:getComputedStyle(row).display,font:parseFloat(getComputedStyle(first).fontSize),actionHeight:action?.getBoundingClientRect().height??0,tableWidth:table.getBoundingClientRect().width,wrapWidth:wrap.clientWidth,wrapScrollWidth:wrap.scrollWidth,labels:[...row.cells].map(cell=>cell.dataset.label),docWidth:document.documentElement.scrollWidth,viewport:innerWidth};
+        });
+        assert.equal(routerLayout.labels.length,7,'All original inventory columns retained');
+        assert.ok(routerLayout.labels.every(Boolean),'Every router card field has a label');
+        assert.ok(routerLayout.font>=14,'Inventory text stays readable');
+        if(routerLayout.cardMode){
+          assert.equal(routerLayout.display,'grid','Touch/phone inventory uses individual cards');
+          assert.ok(routerLayout.tableWidth<=routerLayout.wrapWidth+1,'Router cards fit their container');
+          assert.ok(routerLayout.actionHeight>=44,'Phone actions have touch-friendly height');
+        }else{
+          assert.equal(routerLayout.display,'table-row','Desktop keeps the inventory table');
+          assert.ok(routerLayout.wrapScrollWidth>=routerLayout.wrapWidth,'Wide table has a local scrolling container');
+        }
+        assert.ok(routerLayout.docWidth<=routerLayout.viewport+1,'Router inventory does not widen the page');
+        await page.screenshot({path:path.join(output,label+'-router-inventory.png')});
         await page.locator('button[name="mikrotik-open-connection"]').click();
         const dialog=page.locator('dialog.nm-router-dialog');
         await dialog.waitFor({state:'visible'});
@@ -620,6 +654,23 @@ async function main() {
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729');
         const box=await dialog.boundingBox(),footer=await dialog.locator('.nm-dialog-footer').boundingBox();
         assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Modal and footer stay inside viewport');
+        if(width!==1536){
+          assert.ok(box.width>=width-2&&box.height>=page.viewportSize().height-2,'Phone settings use the full available screen');
+          const font=await dialog.locator('input[name="port"]').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+          assert.ok(font>=16,'Readable phone input text');
+        }
+        const preset=dialog.locator('select[name="collection_on"]');
+        assert.equal(await preset.inputValue(),'off');
+        await preset.selectOption('on');
+        assert.equal(await page.locator('#nm-direct-router-form').evaluate(el=>new FormData(el).get('collection_on')),'on','Discovery preset still submits with the original form');
+        await preset.selectOption('off');
+        await dialog.locator('.nm-dialog-body').evaluate(el=>el.scrollTop=el.scrollHeight);
+        await dialog.locator('.nm-dialog-x').click();
+        await dialog.waitFor({state:'hidden'});
+        await page.locator('button[name="mikrotik-open-connection"]').click();
+        await dialog.waitFor({state:'visible'});
+        await settleLayout(page);
+        assert.equal(await dialog.locator('.nm-dialog-body').evaluate(el=>el.scrollTop),0,'Reopened settings start at the first fields');
         await dialog.locator('input[name="port"]').fill('2207');
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'2207');
         await page.screenshot({path:path.join(output,label+'-add-router.png')});
@@ -629,6 +680,25 @@ async function main() {
         await dialog.waitFor({state:'visible'});
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
         await dialog.locator('.router-collection-grid input[role="switch"]').first().waitFor({state:'attached'});
+        const settingsFonts=await dialog.evaluate(el=>{
+          const measure=selector=>{const node=el.querySelector(selector);return node?parseFloat(getComputedStyle(node).fontSize):0;};
+          const mobile=matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (orientation:portrait)').matches;
+          return {mobile,heading:measure('.nm-dialog-header h2'),mode:measure('.nm-failover-settings fieldset legend'),credentials:measure('.nm-failover-settings fieldset details summary'),collection:measure('.router-collection-grid label strong'),description:measure('.router-collection-grid label small'),save:measure('.router-collection-panel button')};
+        });
+        assert.ok(settingsFonts.heading>=23,'Connection settings heading is readable');
+        assert.ok(settingsFonts.mode>=(settingsFonts.mobile?18:16),'Mode section heading is readable');
+        assert.ok(settingsFonts.credentials>=14,'Credential disclosure has readable text');
+        assert.ok(settingsFonts.collection>=(settingsFonts.mobile?16:15),'Collection switches have readable labels');
+        assert.ok(settingsFonts.description>=(settingsFonts.mobile?14:13),'Collection descriptions have readable text');
+        assert.ok(settingsFonts.save>=(settingsFonts.mobile?15:14),'Settings action text is readable');
+        const settingsWeights=await dialog.evaluate(el=>{
+          const weight=selector=>{const node=el.querySelector(selector);return node?Number(getComputedStyle(node).fontWeight):0;};
+          return {heading:weight('.nm-dialog-header h2'),mode:weight('.nm-failover-settings fieldset legend'),collection:weight('.router-collection-grid label strong'),description:weight('.router-collection-grid label small'),button:weight('.router-collection-panel button')};
+        });
+        assert.ok(settingsWeights.heading>=800&&settingsWeights.mode>=800,'Strong heading hierarchy');
+        assert.ok(settingsWeights.collection>=700&&settingsWeights.description>=500&&settingsWeights.button>=700,'Clear bold monitoring labels and actions');
+
+
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'2207','Edit retains the saved custom port');
         await settleLayout(page);
         await page.screenshot({path:path.join(output,label+'-edit-router.png')});
