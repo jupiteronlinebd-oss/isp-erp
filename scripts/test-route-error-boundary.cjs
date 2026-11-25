@@ -965,3 +965,52 @@ void (async () => {
   }
   console.log('PASS OLT discovery and SNMP monitoring: retryable session outage, real expiry, RBAC and scoped inventory entry.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// Cloud IP Log report and exports share logContext. A storage outage must not
+// masquerade as expiry, and a read-only report must not refresh the idle TTL.
+void (async () => {
+  const route={},calls=[];
+  let state='store',parsed=0;
+  const session={staffId:7,role:'staff',permissions:[]};
+  const js=ts.transpileModule(fs.readFileSync('app/lib/cloud-ip-log.server.ts','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText;
+  vm.runInNewContext(js,{
+    exports:route,Response,URL,
+    require(name){
+      if(name==='./auth.server')return {
+        async getStaffSession(_env,_request,touch,options){
+          calls.push([touch,options?.throwOnError]);
+          if(state==='store'){
+            if(options?.throwOnError)throw Error('Private session-store failure');
+            return null;
+          }
+          return state==='expired'?null:session;
+        },
+        hasPermission:(s,p)=>s.permissions.includes(p),
+      };
+      if(name==='./cloud-ip-log-query')return {parseLogFilters(params){parsed++;return {source:params.get('source')};}};
+      throw Error('Unexpected import: '+name);
+    },
+  });
+  const env={DB:{prepare(){throw Error('Unexpected report query');}}};
+  const load=(exporting=false)=>route.logContext({request:new Request('https://erp.jupiterbd.net/cloud-ip-log-report?source=flows'),context:{cloudflare:{env}}},exporting);
+  for(const exporting of [false,true]){
+    state='store';
+    await assert.rejects(()=>load(exporting),asyncError=>asyncError instanceof Response&&asyncError.status===503&&asyncError.headers.get('Cache-Control')==='private, no-store');
+    state='expired';
+    await assert.rejects(()=>load(exporting),error=>error instanceof Response&&error.status===401);
+  }
+  state='healthy';
+  await assert.rejects(load(),error=>error instanceof Response&&error.status===403);
+  session.permissions=['btrc.accounting.view'];
+  await assert.rejects(()=>load(true),error=>error instanceof Response&&error.status===403);
+  assert.equal(parsed,0);
+  const view=await load();
+  assert.equal(view.admin,false);assert.equal(view.canExport,false);assert.equal(view.filters.source,'flows');
+  session.permissions.push('btrc.accounting.export');
+  assert.equal((await load(true)).canExport,true);
+  assert.equal(parsed,2);
+  for(const call of calls)assert.deepEqual(call,[false,true]);
+  console.log('PASS Cloud IP Log context: retryable outage, genuine expiry, view/export permissions and no idle TTL refresh.');
+})().catch(error=>{console.error(error);process.exitCode=1;});
