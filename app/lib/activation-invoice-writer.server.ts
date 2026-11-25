@@ -24,6 +24,9 @@ export function activationInvoiceStatements(db:D1Database,customer:CustomerRate,
   const number="JBD-"+plan.start.slice(0,7).replace("-","")+"-"+crypto.randomUUID().toUpperCase();
   // Reject unclassified old invoices rather than infer coverage from payment date.
   // If an unrelated legacy bill touches a service month, require reconciliation.
+  const initialLabel = plan.firstChoice === "partial" ? "First bill (Partial). " :
+    plan.firstChoice === "full" ? "First bill (Full). " :
+    plan.firstChoice === "custom" ? "First bill (Custom). " : "";
   const invoice=db.prepare(`
     INSERT INTO invoices(invoice_number,customer_id,package_id,amount,status,issue_date,due_date,notes,billing_period)
     SELECT ?,c.id,c.package_id,?,'unpaid',?,?,?,NULL FROM customers c
@@ -37,7 +40,7 @@ export function activationInvoiceStatements(db:D1Database,customer:CustomerRate,
           AND coalesce(legacy.billing_period,substr(legacy.issue_date,1,7)) BETWEEN ? AND ?
           AND NOT EXISTS (SELECT 1 FROM activation_invoice_coverage x WHERE x.invoice_id=legacy.id))`)
     .bind(number,plan.poisha/100,plan.start,dueDateFor(plan.start,dueDay),
-      "Service coverage "+plan.start+" through "+plan.end,newClientRequestId??customer.id,customer.package_id,Math.round(customer.monthly_bill*100),requireWrite && newClientRequestId===null?1:0,previousId,
+      initialLabel+"Service coverage "+plan.start+" through "+plan.end,newClientRequestId??customer.id,customer.package_id,Math.round(customer.monthly_bill*100),requireWrite && newClientRequestId===null?1:0,previousId,
       plan.start.slice(0,7),plan.end.slice(0,7));
   // For a client activation batch a declined invoice must also roll back the
   // customer mutation. The invariant trigger rejects invoice id 0.

@@ -1,6 +1,7 @@
 import { effectiveBillingDay } from "./invoice-generation-calendar";
 type Day = {year:number;month:number;day:number};
 type Choice = "partial" | "full" | "custom";
+type CoverageQuote = { start:string; end:string; days:number; recurringDay:number; poisha:number; firstChoice?:Choice };
 const DAY=86400000;
 const iso=(ms:number)=>new Date(ms).toISOString().slice(0,10);
 function parse(value:string):number {
@@ -34,7 +35,7 @@ function charge(start:number,until:number,day:number,monthlyPoisha:number) {
   if(!Number.isSafeInteger(rounded))throw new RangeError("Bill exceeds supported amount");
   return rounded;
 }
-export function firstBill(startDate:string,regularDay:number,monthlyPoisha:number,choice:Choice,endDate?:string) {
+export function firstBill(startDate:string,regularDay:number,monthlyPoisha:number,choice:Choice,endDate?:string):CoverageQuote {
   validateAmount(monthlyPoisha);
   const start=parse(startDate);
   const scheduled=boundary(start,regularDay,0);
@@ -43,7 +44,7 @@ export function firstBill(startDate:string,regularDay:number,monthlyPoisha:numbe
     :choice==="partial"?(scheduled>start?scheduled:boundary(start,regularDay,1))
     :choice==="custom"&&endDate?parse(endDate)+DAY:NaN;
   if(!Number.isFinite(exclusive)||exclusive<=start)throw new RangeError("End date must not precede activation");
-  return {start:startDate,end:iso(exclusive-DAY),days:(exclusive-start)/DAY,recurringDay,
+  return {start:startDate,end:iso(exclusive-DAY),days:(exclusive-start)/DAY,recurringDay,firstChoice:choice,
     poisha:choice==="full"?monthlyPoisha:charge(start,exclusive,regularDay,monthlyPoisha)};
 }
 export function followingBill(lastEnd:string,recurringDay:number,monthlyPoisha:number) {

@@ -72,7 +72,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 }
 
 export default function BillingRunPage() {
-  const { t } = useUiLanguage();
+  const { t, language } = useUiLanguage();
   const data = useLoaderData<typeof loader>();
   const mode = data.mode;
   const fetcher = useFetcher<{ success?: boolean; error?: string; message?: string; period?: string; created?: number; total_amount?: number }>();
@@ -128,6 +128,7 @@ export default function BillingRunPage() {
         <div><label htmlFor="billing-due-preview">{t("Due date preview")}</label><input id="billing-due-preview" type="date" value={data.defaultDueDate} readOnly /></div>
         <button className="run-button" type="submit">{t("Preview Month")}</button>
       </Form>
+      <a href={`/billing?period=${encodeURIComponent(data.period)}`}>{language==="bn"?"তৈরি হওয়া বিল দেখুন":"View generated invoices"}</a>
       <div className="run-stats">
         <div className="run-stat"><small>{t("Eligible invoices")}</small><strong>{Number(preview.eligible || 0).toLocaleString("en-BD")}</strong></div>
         <div className="run-stat"><small>{t("Preview total (BDT)")}</small><strong>{money(preview.total_amount)}</strong></div>

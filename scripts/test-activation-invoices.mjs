@@ -46,7 +46,7 @@ const tests=[];
 async function check(name,fn){await fn();tests.push(name);}
 await check('Partial, Full, custom inclusive and round once',()=>{
  assert.equal(firstBill('2026-11-20',1,100000,'partial').poisha,36667);
- assert.deepEqual(firstBill('2026-11-20',1,100000,'full'),{start:'2026-11-20',end:'2026-12-19',days:30,recurringDay:20,poisha:100000});
+ assert.deepEqual(firstBill('2026-11-20',1,100000,'full'),{start:'2026-11-20',end:'2026-12-19',days:30,recurringDay:20,firstChoice:'full',poisha:100000});
  assert.equal(firstBill('2026-11-20',1,100000,'custom','2026-12-10').poisha,68925);
  assert.equal(firstBill('2026-11-20',1,100000,'custom','2027-01-10').poisha,168925);
  assert.equal(firstBill('2028-02-29',1,100000,'partial').poisha,3448);
