@@ -1,3 +1,4 @@
+import { manualInvoiceCreationDisabled } from "../lib/activation-billing-review.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
 import { sendSms } from "../lib/sms";
@@ -18,7 +19,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session || !hasPermission(session, "billing.view")) return Response.json({ success: false, message: "Billing view permission required" }, { status: session ? 403 : 401 });
   const url = new URL(request.url);
   if (url.searchParams.get("view") === "profile") {
-    try { return Response.json(await profileInvoices(env.DB, session, url.searchParams.get("customer_id")), { headers: { "Cache-Control": "no-store" } }); }
+    try {
+      const profile=await profileInvoices(env.DB,session,url.searchParams.get("customer_id"));
+      return Response.json({...profile,canCreate:profile.canCreate&&!await manualInvoiceCreationDisabled(env)}, { headers: { "Cache-Control": "no-store" } }); }
     catch (error) { return invoiceEditorFailure(error); }
   }
   const data = await getInvoices(env.DB, session);
@@ -39,6 +42,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
   const permission = request.method === "PATCH" ? "billing.update_invoice" : "billing.create_invoice";
   if (!hasPermission(session, permission)) return Response.json({ success: false, message: request.method === "PATCH" ? "Invoice update permission required" : "Invoice creation permission required" }, { status: 403 });
+  if(request.method==="POST"&&await manualInvoiceCreationDisabled(env)){
+    return Response.json({success:false,message:"Bills are generated automatically."},{status:405});
+  }
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, message: "JSON request body required" }, { status: 415 });
   }

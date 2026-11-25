@@ -1,9 +1,10 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { useRevalidator } from "react-router";
+import { useNavigate, useRevalidator } from "react-router";
 
 export function CustomerStatusToggle({ id, status, allowed, face, title, style }: { id: number; status: string; allowed: boolean; face?:ReactNode; title?:string; style?:CSSProperties }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const navigate=useNavigate();
   const revalidator = useRevalidator();
   if (!allowed || !["active", "inactive"].includes(status)) return null;
   const active = status === "active";
@@ -20,7 +21,11 @@ export function CustomerStatusToggle({ id, status, allowed, face, title, style }
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "set-status", ids: [id], status: active ? "inactive" : "active" })
       });
-      const result = await response.json() as { success?: boolean; message?: string };
+      const result = await response.json() as { success?: boolean; message?: string; code?:string };
+      if(!active&&response.status===409&&result.code==="ACTIVATION_REVIEW_REQUIRED"){
+        navigate("/customers/"+id+"/edit");
+        return;
+      }
       if (!response.ok || !result.success) throw new Error(result.message || "Status update failed");
       revalidator.revalidate();
     } catch (error) {

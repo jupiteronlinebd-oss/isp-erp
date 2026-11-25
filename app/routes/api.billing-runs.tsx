@@ -1,3 +1,4 @@
+import { manualInvoiceCreationDisabled } from "../lib/activation-billing-review.server";
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { generateMonthlyInvoices } from "../lib/monthly-billing.server";
@@ -45,6 +46,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (!hasPermission(session, "billing.create_invoice")) return Response.json({ success: false, error: "Invoice generation permission required" }, { status: 403 });
 
   try {
+    if(await manualInvoiceCreationDisabled(env))return Response.json({success:false,error:"Bills are generated automatically."},{status:405});
     const legacySettings = await env.DB.prepare("SELECT billing_day,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1")
       .first<{billing_day:number;due_day:number;notify_sms:number;notify_email:number}>();
     let generationMode: "monthly_fixed_date" | "client_billing_date" = "monthly_fixed_date";

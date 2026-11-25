@@ -1,3 +1,6 @@
+import { latestActivationCoverage } from "../lib/activation-invoice-writer.server";
+import { activationReviewSettings, checkActivationBill,activateReviewOptions,reviewInactiveCustomer } from "../lib/activation-billing-review.server";
+import { billableCustomer } from "../lib/activation-invoice-plan";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer, getCustomersPaginated } from "../lib/db";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
@@ -16,6 +19,24 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
   if (!hasPermission(session, "customers.view")) return Response.json({ success: false, message: "Customer view permission required" }, { status: 403 });
   const url = new URL(request.url);
+  if(url.searchParams.get("view")==="activation-review"){
+    if(!hasPermission(session,"customers.update")||!hasPermission(session,"billing.view"))return Response.json({success:false},{status:403});
+    const id=Number(url.searchParams.get("customer_id"));
+    if(!Number.isSafeInteger(id)||id<=0)return Response.json({success:false},{status:400});
+    const settings=await activationReviewSettings(env);
+    if(!settings)return Response.json({success:false,message:"Automatic billing review is not enabled."},{status:409});
+    const admin=session.role==="admin"||session.role==="super_admin";
+    const customer=await reviewInactiveCustomer(env.DB,id,admin?null:session.staffId,STAFF_CUSTOMER_SCOPE_SQL);
+    if(!customer)return Response.json({success:false,message:"This client is not available for billable activation."},{status:404});
+    const tracked=await latestActivationCoverage(env.DB,id);
+    if(tracked&&!tracked.stopped)return Response.json({success:false,message:"An existing schedule needs review in ERP."},{status:409});
+    try {
+      const through=tracked&&tracked.end_date>=settings.today?tracked.end_date:null;
+      return Response.json({success:true,today:settings.today,coveredThrough:through,
+        options:through?null:activateReviewOptions(settings,customer.monthly_bill,customer.billing_day,url.searchParams.get("end")||undefined)},
+        {headers:{"Cache-Control":"no-store"}});
+    }catch{return Response.json({success:false,message:"Choose a valid billing end date."},{status:400});}
+  }
   if(url.searchParams.get("view")==="profile"){
     const rawId=url.searchParams.get("customer_id")||"",id=Number(rawId);
     if(!/^[1-9]\d*$/.test(rawId)||!Number.isSafeInteger(id))return Response.json({success:false,message:"Valid customer required"},{status:400});
@@ -54,7 +75,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     for(const row of result.data)delete (row as Record<string,unknown>).list_payment_status;
   }
   return Response.json(
-    { success: true, data: result.data, pagination: result.pagination },
+    { success: true, data: result.data, pagination: result.pagination,
+      activation_review_enabled:hasPermission(session,"customers.update")&&hasPermission(session,"billing.view")&&Boolean(await activationReviewSettings(env)) },
     { headers: { "Cache-Control": "no-store" } }
   );
 }
@@ -98,7 +120,21 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
   try {
     const keys = env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string };
-    const result = await createCustomer(env.DB, input, keys.PPPOE_ENCRYPTION_KEY, keys.NID_ENCRYPTION_KEY);
+    let openingBill:Parameters<typeof createCustomer>[8];
+    const settings=await activationReviewSettings(env);
+    if(settings&&String(input.billing_status??"").trim().toLowerCase()==="active"){
+      const pkg=await env.DB.prepare("SELECT price FROM packages WHERE id=? AND is_active=1").bind(Number(input.package_id)||0).first<{price:number}>();
+      const bill=Number(pkg?.price??0);
+      if(billableCustomer("active",input.billing_status,bill)){
+        const form=new FormData();
+        for(const key of ["first_bill_choice","first_bill_end","first_bill_review"] as const)if(typeof input[key]==="string")form.set(key,input[key]);
+        const day=input.billing_day?Number(input.billing_day):typeof input.expire_date==="string"&&input.expire_date?Number(input.expire_date.slice(8,10)):null;
+        try{openingBill={plan:checkActivationBill(form,settings,bill,day),dueDay:settings.dueDay,monthlyBill:bill};}
+        catch{return Response.json({success:false,code:"ACTIVATION_REVIEW_REQUIRED",message:"Review the first bill before saving. Use ERP Client Add if this app does not show a first-bill preview."},{status:409});}
+      }
+    }
+    const result = await createCustomer(env.DB,input,keys.PPPOE_ENCRYPTION_KEY,keys.NID_ENCRYPTION_KEY,
+      undefined,undefined,undefined,[],openingBill);
     return Response.json(
       { success: true, message: "Customer created", meta: result.meta },
       { status: 201, headers: { "Cache-Control": "no-store" } }
