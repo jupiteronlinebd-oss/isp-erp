@@ -384,6 +384,20 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const privateTest=await (await rm()).json();assert.equal(privateTest.expected_routerboard_serial,null);assert.equal(privateTest.transport,"api");
  assert.equal((await rm(3,{revision:privateTest.revision,result:"passed",reason:"verified"})).status,200);
  assert.equal((await (await ra("oracle_router_status")).json()).serial_verification,"not_checked");
+ // Phase-specific sanitized failures must remain terminal, exact and non-credential-bearing.
+ for(const reason of ["api_login_failed","api_identity_failed","api_resource_failed","api_identity_or_resource_failed"]){
+  assert.equal((await ra("oracle_router_stage",stage)).status,200);
+  const candidate=await (await rm()).json();
+  const failure={revision:candidate.revision,result:"failed",reason};
+  assert.equal((await rm(3,{...failure,result:"passed"})).status,409);
+  assert.equal((await rm(3,{...failure,reason:"PRIVATE-REMOTE-DETAIL"})).status,409);
+  assert.equal((await rm(3,failure)).status,200);
+  assert.equal((await rm(3,failure)).status,200);
+  const terminal=await (await rm()).json();
+  assert.equal(terminal.reason,reason);assert.equal(terminal.result,"failed");
+  assert.equal(terminal.credential,undefined);assert.equal(terminal.collection_active,false);
+  assert.equal((await (await ra("oracle_router_status")).json()).reason,reason);
+ }
  console.log("Oracle optional serial normalization, supplied-pin validation, honest status and stale ACK checks passed");
  // First ordinary save sets up the existing global registry, only after validation.
  const registrationKey="nms.oracle.sync.registration.v1";
