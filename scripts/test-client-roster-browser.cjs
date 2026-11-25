@@ -691,6 +691,13 @@ async function main() {
         assert.ok(settingsFonts.collection>=(settingsFonts.mobile?16:15),'Collection switches have readable labels');
         assert.ok(settingsFonts.description>=(settingsFonts.mobile?14:13),'Collection descriptions have readable text');
         assert.ok(settingsFonts.save>=(settingsFonts.mobile?15:14),'Settings action text is readable');
+        const settingsWeights=await dialog.evaluate(el=>{
+          const weight=selector=>{const node=el.querySelector(selector);return node?Number(getComputedStyle(node).fontWeight):0;};
+          return {heading:weight('.nm-dialog-header h2'),mode:weight('.nm-failover-settings fieldset legend'),collection:weight('.router-collection-grid label strong'),description:weight('.router-collection-grid label small'),button:weight('.router-collection-panel button')};
+        });
+        assert.ok(settingsWeights.heading>=800&&settingsWeights.mode>=800,'Strong heading hierarchy');
+        assert.ok(settingsWeights.collection>=700&&settingsWeights.description>=500&&settingsWeights.button>=700,'Clear bold monitoring labels and actions');
+
 
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'2207','Edit retains the saved custom port');
         await settleLayout(page);
