@@ -520,7 +520,41 @@ async function verifyGlobalNetworkNavigation() {
   console.log('PASS global Network navigation: original menu and identities, unchanged saved ordering and labels, hidden entries, graph permissions, immutable published config and actual published-menu SSR.');
 }
 
+async function verifySwitchDetailsSession() {
+  const switchExports={};let actor=null,outage=false,authCalls=[],queries=[];
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/routes/network-switch-details.tsx','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}
+  }).outputText,{
+    exports:switchExports,Response,Date,require(specifier){
+      if(specifier==='react/jsx-runtime'||specifier==='react-router'||specifier==='../components/UiText')return {};
+      if(specifier==='../lib/auth.server')return {getStaffSession:async(_env,_request,touch,options)=>{
+        authCalls.push([touch,options?.throwOnError]);
+        if(outage){if(options?.throwOnError)throw Error('private fixture failure');return null;}
+        return actor;
+      },hasPermission:(session,permission)=>session.permissions.includes(permission)};
+      throw Error('Unexpected switch detail import: '+specifier);
+    }
+  });
+  const DB={prepare(sql){queries.push(sql);return {bind(...args){return {first:async()=>{
+    assert.match(sql,/staff_branch_scopes/);assert.deepEqual(args,[77,actor.role==='admin'?1:0,actor.staffId]);return actor.staffId===19?{id:77}:null;
+  },all:async()=>{assert.match(sql,/switch_snmp_ports_latest/);assert.deepEqual(args,[77]);return {results:[]};}};}};}};
+  const request=new Request('https://erp.test/network/switch/77');
+  const load=(switchId='77')=>switchExports.loader({context:{cloudflare:{env:{DB}}},params:{switchId},request});
+  const status=n=>error=>error instanceof Response&&error.status===n;
+  outage=true;actor={role:'staff',staffId:19,permissions:['network.switch.view']};
+  await assert.rejects(load(),error=>status(503)(error)&&error.headers.get('Cache-Control')==='private, no-store'&&!error.headers.has('Location'));
+  assert.deepEqual(authCalls,[[false,true]]);assert.equal(queries.length,0);
+  outage=false;actor=null;await assert.rejects(load(),status(401));
+  actor={role:'staff',staffId:19,permissions:[]};await assert.rejects(load(),status(403));
+  actor.permissions=['network.switch.view'];await assert.rejects(load('invalid'),status(400));assert.equal(queries.length,0);
+  actor.staffId=20;await assert.rejects(load(),status(404));assert.equal(queries.length,1);
+  actor.staffId=19;const data=await load();assert.equal(data.device.id,77);assert.equal(data.ports.length,0);assert.equal(queries.length,3);
+  actor={role:'admin',staffId:19,permissions:[]};assert.equal((await load()).device.id,77);assert.equal(queries.length,5);
+  console.log('PASS switch detail session outage: retryable 503, real expiry 401, RBAC 403, invalid ID 400, out-of-scope 404, authorized reads.');
+}
+
 verifyNetworkInventoryLoaderFailures().then(async () => {
+  await verifySwitchDetailsSession();
   console.log('PASS OLT/Switch loader: normal, missing devices, synchronous prepare failure, Branch/POP failures, MikroTik read-only fallback, RBAC, 401 and unavailable SSR.');
   await verifyGlobalNetworkNavigation();
 }).catch(error => { console.error(error); process.exitCode = 1; });
