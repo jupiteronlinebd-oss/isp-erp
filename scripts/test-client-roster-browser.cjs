@@ -626,6 +626,27 @@ async function main() {
           await sidebar.waitFor({state:'hidden'});
           assert.equal(await toggle.getAttribute('aria-expanded'),'false');
         }
+        const inventory=page.locator('.nm-router-inventory .nm-router-table');
+        await inventory.waitFor({state:'visible'});
+        await settleLayout(page);
+        const routerLayout=await inventory.evaluate(table=>{
+          const row=table.querySelector('tbody tr'),first=row.querySelector('td'),action=row.querySelector('td:last-child button');
+          const wrap=table.parentElement,cardMode=matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (orientation:portrait)').matches;
+          return {cardMode,display:getComputedStyle(row).display,font:parseFloat(getComputedStyle(first).fontSize),actionHeight:action?.getBoundingClientRect().height??0,tableWidth:table.getBoundingClientRect().width,wrapWidth:wrap.clientWidth,wrapScrollWidth:wrap.scrollWidth,labels:[...row.cells].map(cell=>cell.dataset.label),docWidth:document.documentElement.scrollWidth,viewport:innerWidth};
+        });
+        assert.equal(routerLayout.labels.length,7,'All original inventory columns retained');
+        assert.ok(routerLayout.labels.every(Boolean),'Every router card field has a label');
+        assert.ok(routerLayout.font>=14,'Inventory text stays readable');
+        if(routerLayout.cardMode){
+          assert.equal(routerLayout.display,'grid','Touch/phone inventory uses individual cards');
+          assert.ok(routerLayout.tableWidth<=routerLayout.wrapWidth+1,'Router cards fit their container');
+          assert.ok(routerLayout.actionHeight>=44,'Phone actions have touch-friendly height');
+        }else{
+          assert.equal(routerLayout.display,'table-row','Desktop keeps the inventory table');
+          assert.ok(routerLayout.wrapScrollWidth>=routerLayout.wrapWidth,'Wide table has a local scrolling container');
+        }
+        assert.ok(routerLayout.docWidth<=routerLayout.viewport+1,'Router inventory does not widen the page');
+        await page.screenshot({path:path.join(output,label+'-router-inventory.png')});
         await page.locator('button[name="mikrotik-open-connection"]').click();
         const dialog=page.locator('dialog.nm-router-dialog');
         await dialog.waitFor({state:'visible'});
