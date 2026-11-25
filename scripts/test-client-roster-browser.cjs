@@ -725,8 +725,15 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'-failover.png')});
         await dialog.locator('[data-section-key="mikrotik-discovery-settings"]').scrollIntoViewIfNeeded();
         await page.screenshot({path:path.join(output,label+'-discovery.png')});
-        const writes=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='POST'&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
-        assert.deepEqual(writes,[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        // The central Oracle setup card polls an authenticated, read-only status
+        // operation using POST. Allow only that exact operation and body shape;
+        // never allow staging, installer creation, key changes, or router tests.
+        const requests=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='POST'&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
+        const isGlobalOracleStatus=r=>r.method==='POST'&&r.url==='/api/nms'&&r.body!==null&&typeof r.body==='object'&&!Array.isArray(r.body)&&Object.keys(r.body).length===1&&r.body.operation==='oracle_sync_status';
+        assert.ok(requests.some(isGlobalOracleStatus),'The central Oracle setup card requests read-only host status');
+        assert.deepEqual(requests.filter(r=>!isGlobalOracleStatus(r)),[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        for(const operation of ['oracle_sync_installer','oracle_sync_create_key','oracle_sync_replace_key','oracle_router_stage','oracle_router_status','update_device_inventory'])assert.equal(isGlobalOracleStatus({method:'POST',url:'/api/nms',body:{operation}}),false,'No implicit permission for '+operation);
+        assert.equal(isGlobalOracleStatus({method:'POST',url:'/api/nms',body:{operation:'oracle_sync_status',device_id:1}}),false,'Device-level status is not global status');
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);
