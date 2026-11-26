@@ -316,10 +316,11 @@ subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
+import {readNmsIngestBody} from './app/lib/nms-ingest-body.server.mjs';
 import {deliverSnmpBatch} from './scripts/snmp-collector-delivery.mjs';
 const load = path => stripTypeScriptTypes(readFileSync(path,'utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
 const {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict}=new Function(load('app/lib/switch-snmp.server.ts')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict};')();
-const action=new Function('safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError','SwitchSnmpReplayConflict',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')((a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict);
+const action=new Function('readNmsIngestBody','safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError','SwitchSnmpReplayConflict',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')(readNmsIngestBody,(a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict);
 const token='z'.repeat(32),endpoint='https://erp.example.test/api/switch/collector';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:new Date().toISOString(),ports:[{if_index:1,status:'up'}]};
 let failAt=null,batchCalls=0,registered=true;
@@ -357,10 +358,11 @@ subprocess.run(["node","--input-type=module","-e",r"""
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
+import {readNmsIngestBody} from './app/lib/nms-ingest-body.server.mjs';
 import {DatabaseSync} from 'node:sqlite';
 const load=path=>stripTypeScriptTypes(readFileSync(path,'utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
 const {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict}=new Function(load('app/lib/switch-snmp.server.ts')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict};')();
-const action=new Function('safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError','SwitchSnmpReplayConflict',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')((a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict);
+const action=new Function('readNmsIngestBody','safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError','SwitchSnmpReplayConflict',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')(readNmsIngestBody,(a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict);
 const sqlite=new DatabaseSync(':memory:');
 sqlite.exec("CREATE TABLE network_devices(id INTEGER PRIMARY KEY,device_type TEXT,type TEXT,status TEXT);"+
  "INSERT INTO network_devices VALUES(7,'switch',NULL,'active'),(8,'switch',NULL,'active');"+
@@ -398,9 +400,10 @@ subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
+import {readNmsIngestBody} from './app/lib/nms-ingest-body.server.mjs';
 import {deliverSnmpBatch} from './scripts/snmp-collector-delivery.mjs';
 const source=stripTypeScriptTypes(readFileSync('app/routes/api.olt-collector.tsx','utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
-const action=new Function('safeSecretEqual',source+'\nreturn action;')((a,b)=>a===b);
+const action=new Function('readNmsIngestBody','safeSecretEqual',source+'\nreturn action;')(readNmsIngestBody,(a,b)=>a===b);
 const token='x'.repeat(32),endpoint='https://erp.example.test/api/olt/collector';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:new Date().toISOString(),readings:[{type:'onu',key:'ONU-1',status:'online'}]};
 let failAt=null,registered=true,batchCalls=0;
@@ -441,9 +444,10 @@ subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
+import {readNmsIngestBody} from './app/lib/nms-ingest-body.server.mjs';
 import {DatabaseSync} from 'node:sqlite';
 const source=stripTypeScriptTypes(readFileSync('app/routes/api.olt-collector.tsx','utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
-const action=new Function('safeSecretEqual',source+'\nreturn action;')((a,b)=>a===b);
+const action=new Function('readNmsIngestBody','safeSecretEqual',source+'\nreturn action;')(readNmsIngestBody,(a,b)=>a===b);
 const sqlite=new DatabaseSync(':memory:');
 sqlite.exec("CREATE TABLE network_devices(id INTEGER PRIMARY KEY,vendor TEXT,brand TEXT,management_host TEXT,ip_address TEXT,device_type TEXT,type TEXT);"+
  "INSERT INTO network_devices VALUES(7,'fixture',NULL,'10.0.0.2',NULL,'olt',NULL),(8,'fixture',NULL,'10.0.0.3',NULL,'olt',NULL);"+
@@ -574,7 +578,7 @@ const auth={digestHex:async s=>crypto.createHash("sha256").update(s).digest("hex
 function load(path,resolve){const m={exports:{}};new Function("require","module","exports",ts.transpileModule(fs.readFileSync(path,"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(resolve,m,m.exports);return m.exports}
 const secret=load("app/lib/nms-snmp-secret.server.ts",n=>n==="./auth.server"?auth:n==="./oracle-host-bundle.server"?{getOracleHostBundle:async()=>assert.fail("unexpected bundle")}:assert.fail(n));
 const switchLib=load("app/lib/switch-snmp.server.ts",()=>assert.fail("unexpected runtime import"));
-const resolve=n=>n==="../lib/auth.server"?auth:n==="../lib/nms-snmp-secret.server"?secret:n==="../lib/switch-snmp.server"?switchLib:assert.fail(n);
+const resolve=n=>n==="../lib/auth.server"?auth:n==="../lib/nms-snmp-secret.server"?secret:n==="../lib/switch-snmp.server"?switchLib:n==="../lib/nms-ingest-body.server.mjs"?require("./app/lib/nms-ingest-body.server.mjs"):assert.fail(n);
 const oltAction=load("app/routes/api.olt-collector.tsx",resolve).action,switchAction=load("app/routes/api.switch-collector.tsx",resolve).action;
 const sqlite=new DatabaseSync(":memory:");
 sqlite.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);"+
@@ -606,6 +610,21 @@ const count=t=>sqlite.prepare("SELECT count(*) n FROM "+t).get().n;
   const payload={device_id:id,snmp_version:"v2c",source_timestamp:stamp,...(kind==="olt"?{readings:[{type:"onu",key:"onu1",status:"online"}]}:{ports:[{if_index:1,status:"up"}]})};
   const send=(bearer=token,rev=revision,body=payload)=>action({request:new Request("https://erp.example.test/api/"+kind+"/collector",{method:"POST",headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json",...(rev===null?{}:{"X-Oracle-Grant-Revision":rev})},body:JSON.stringify(body)}),context:{cloudflare:{env}}});
   const baseline=tables.map(count);
+  // Untrusted managed headers do not bypass bounded UTF-8 reads, including
+  // missing/understated length. No grant lookup or database write is needed.
+  const rawRequest=(bearer,rev,body,length)=>action({request:new Request("https://erp.example.test/api/"+kind+"/collector",{method:"POST",headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json",...(rev===null?{}:{"X-Oracle-Grant-Revision":rev}),...(length===undefined?{}:{"Content-Length":length})},body,duplex:"half"}),context:{cloudflare:{env:{...env,DB:{prepare(){assert.fail("invalid request reached database")}}}}}});
+  const limit=kind==="olt"?65536:160000;
+  for(const [bearer,rev] of [[token,revision],[legacy,null]]){
+   let cancelled=false;
+   const stream=new ReadableStream({start(c){c.enqueue(new Uint8Array(limit));c.enqueue(new Uint8Array([0]));},cancel(){cancelled=true}});
+   assert.equal((await rawRequest(bearer,rev,stream,"1")).status,413);
+   assert.equal(cancelled,true);
+   assert.equal((await rawRequest(bearer,rev,new Uint8Array([0x22,0xff,0x22]))).status,400);
+   assert.equal((await rawRequest(bearer,rev,'"'+ "অ".repeat(Math.ceil(limit/3)) +'"')).status,413);
+  }
+  assert.equal((await rawRequest("bad",revision,"{}")).status,401);
+  assert.equal((await rawRequest(token,"bad","{}")).status,409);
+  assert.deepEqual(tables.map(count),baseline);
   assert.equal((await send(key)).status,401);
   assert.equal((await send(legacy)).status,401);
   assert.equal((await send(token,null)).status,401);

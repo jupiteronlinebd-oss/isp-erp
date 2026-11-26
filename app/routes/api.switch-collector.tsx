@@ -1,3 +1,4 @@
+import {readNmsIngestBody} from "../lib/nms-ingest-body.server.mjs";
 import type {ActionFunctionArgs} from "react-router";
 import {safeSecretEqual} from "../lib/auth.server";
 import {authorizeOracleSnmpWrite,type OracleSnmpWriteGuard} from "../lib/nms-snmp-secret.server";
@@ -13,13 +14,14 @@ export async function action({request,context}:ActionFunctionArgs){
   if(managedRevision===null&&expected.length<32)return response({success:false,error:"Switch collector receiver not configured"},503);
   const auth=/^Bearer\s+(.+)$/i.exec(request.headers.get("Authorization")||"");
   if(!auth||(managedRevision===null?!safeSecretEqual(auth[1],expected):safeSecretEqual(auth[1],expected)))return response({success:false,error:"Unauthorized collector"},401);
+  if(managedRevision!==null&&!/^[a-f0-9]{64}$/.test(auth[1]))return response({success:false,error:"Unauthorized collector"},401);
+  if(managedRevision!==null&&!/^[a-f0-9]{64}$/.test(managedRevision))return response({success:false,error:"Oracle collection permission invalid or changed"},409);
   if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))
     return response({success:false,error:"JSON required"},415);
   if(Number(request.headers.get("Content-Length")||0)>160000)return response({success:false,error:"Payload too large"},413);
-  const raw=await request.text();
-  if(raw.length>160000)return response({success:false,error:"Payload too large"},413);
-  let data:unknown;
-  try{data=JSON.parse(raw);}catch{return response({success:false,error:"Invalid JSON"},400);}
+  const parsed=await readNmsIngestBody(request,160000);
+  if(parsed.ok===false)return response({success:false,error:parsed.reason==="too_large"?"Payload too large":"Invalid JSON"},parsed.reason==="too_large"?413:400);
+  const data:unknown=parsed.body;
   if(!data||typeof data!=="object"||Array.isArray(data))return response({success:false,error:"Invalid payload"},422);
   try{
     const payload=data as Parameters<typeof ingestSwitchSnmpPayload>[1];
