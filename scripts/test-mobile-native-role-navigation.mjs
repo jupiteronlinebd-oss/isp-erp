@@ -14,7 +14,7 @@ function loadTs(path, imports = {}) {
   vm.runInNewContext(js, { exports, require: id => {
     if (Object.hasOwn(imports, id)) return imports[id];
     throw new Error(`Unexpected runtime dependency: ${id}`);
-  }, Response, Request, URL, URLSearchParams, console, setTimeout, clearTimeout });
+  }, Response, Request, Headers, URL, URLSearchParams, console, setTimeout, clearTimeout });
   return exports;
 }
 const source = read('apps/mobile/src/app/index.tsx');
@@ -28,6 +28,30 @@ assert.doesNotMatch(openModule, /Linking|ERP_ORIGIN|window|openURL/);
 assert.match(source, /'BTRC Reports':'বিটিআরসি রিপোর্ট'/);
 assert.match(source, /'Open module →':'মডিউল খুলুন →'/);
 assert.match(source, /onPress=\{openPasswordRecovery\}/);
+assert.match(source, /recoveryOpen && <PasswordRecovery/);
+assert.match(source, /onAlternativeRecovery=\{openAlternativeRecovery\}/);
+const recovery = loadTs('apps/mobile/src/lib/staff-recovery.ts');
+const recoveryCalls = [];
+const mockRecovery = async (url, init) => { recoveryCalls.push({url,init}); return Response.json({ success: false, private: 'must-not-display' }, {status:503}); };
+const recoveryOrigin = 'https://erp.example';
+for (const email of ['', 'bad', 'no@domain', 'a'.repeat(250)+'@b.test']) {
+  assert.equal(await recovery.requestStaffRecovery(email,{origin:recoveryOrigin,isWeb:false,send:mockRecovery}),'invalid');
+}
+assert.equal(recoveryCalls.length,0);
+for(const isWeb of [false,true]){
+  assert.equal(await recovery.requestStaffRecovery(' user@example.com ',{origin:recoveryOrigin,isWeb,send:mockRecovery}),'instructions');
+  const {url,init}=recoveryCalls.at(-1);
+  assert.equal(url,recoveryOrigin+'/api/password-reset/request');
+  assert.equal(init.method,'POST');
+  assert.equal(init.credentials,'omit');
+  assert.equal(init.redirect,'error');
+  assert.equal(init.headers.has('Authorization'),false);
+  assert.equal(init.headers.has('Cookie'),false);
+  assert.equal(init.headers.get('Origin'),isWeb?null:recoveryOrigin);
+  assert.deepEqual(JSON.parse(init.body),{channel:'email',identity:'user@example.com'});
+}
+assert.equal(await recovery.requestStaffRecovery('user@example.com',{origin:recoveryOrigin,isWeb:false,send:async()=>{throw new Error('network');}}),'instructions');
+assert.equal(recoveryCalls.length,2);
 const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
 const sessionPolicy = loadTs('apps/mobile/src/auth/staff-session-policy.ts');
 for (const [status, body, expected] of [

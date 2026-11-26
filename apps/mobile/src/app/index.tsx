@@ -12,6 +12,7 @@ import { AppIcon, type AppIconName } from '@/components/app-icon';
 import { BrandLogo } from '@/components/brand';
 import { MobileShell } from '@/components/mobile-shell';
 import { InstallPwaButton } from '@/components/install-pwa';
+import { PasswordRecovery } from '@/components/password-recovery';
 
 const bn: Record<string,string> = {
   'Home':'হোম','Welcome back':'আবার স্বাগতম','Your ISP, in your hands.':'আপনার আইএসপি এখন হাতের মুঠোয়।','Sign in to your JupiterBD account':'আপনার JupiterBD অ্যাকাউন্টে লগ ইন করুন',
@@ -36,6 +37,7 @@ export default function HomeScreen() {
   const [busy, setBusy] = useState(false);
   const loginInFlight = useRef(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [message, setMessage] = useState('');
   const [search, setSearch] = useState('');
   const [dashboardResult, setDashboardResult] = useState<{owner:typeof identity;snapshot:ReturnType<typeof emptyDashboard>} | null>(null);
@@ -68,7 +70,8 @@ export default function HomeScreen() {
     if(key==='hrm'){router.push('/attendance');return;}
     router.push({pathname:'/operations',params:{module:key,language}});
   };
-  const openPasswordRecovery=()=>{const target=`${ERP_ORIGIN}/forgot-password`;if(Platform.OS==='web'&&typeof window!=='undefined')window.location.assign(target);else void Linking.openURL(target);};
+  const openPasswordRecovery=()=>{if(!loginInFlight.current&&!busy)setRecoveryOpen(true);};
+  const openAlternativeRecovery=()=>{const target=`${ERP_ORIGIN}/forgot-password`;if(Platform.OS==='web'&&typeof window!=='undefined')window.location.assign(target);else void Linking.openURL(target).catch(()=>setMessage(language==='bn'?'রিকভারি পেজ খোলা যায়নি।':'Unable to open the recovery page.'));setRecoveryOpen(false);};
   const submit=async()=>{
     if(loginInFlight.current || busy)return;
     setMessage('');
@@ -118,14 +121,14 @@ export default function HomeScreen() {
     <View style={styles.loginForm}><Text style={styles.loginTitle}>{t('Welcome back')}</Text><Text style={styles.loginSubtitle}>{t('Sign in to your JupiterBD account')}</Text>
       <Text style={styles.fieldLabel}>{language==='bn'?'ইউজার আইডি':'User ID'}</Text><TextInput value={identifier} onChangeText={setIdentifier} placeholder={language==='bn'?'ইউজার আইডি':'User ID'} placeholderTextColor="#8a96a5" autoCapitalize="none" autoCorrect={false} autoComplete="username" maxLength={254} accessibilityLabel={language==='bn'?'ইউজার আইডি':'User ID'} style={styles.input}/>
       <Text style={styles.fieldLabel}>{t('Password')}</Text><View style={styles.passwordRow}><TextInput value={password} onChangeText={setPassword} placeholder={t('Password')} placeholderTextColor="#8a96a5" secureTextEntry={!showPassword} autoCapitalize="none" autoComplete="current-password" maxLength={256} onSubmitEditing={()=>void submit()} accessibilityLabel={t('Password')} style={styles.passwordInput}/><Pressable accessibilityRole="button" accessibilityLabel={t(showPassword?'Hide password':'Show password')} onPress={()=>setShowPassword(!showPassword)} style={styles.eyeButton}><AppIcon name={showPassword?'eyeOff':'eye'} size={22}/></Pressable></View>
-      <Pressable onPress={openPasswordRecovery} accessibilityRole="link" style={styles.recoveryButton}><Text style={styles.linkText}>{t('Staff password recovery')}</Text></Pressable>
+      <Pressable onPress={openPasswordRecovery} disabled={busy} accessibilityRole="button" style={styles.recoveryButton}><Text style={styles.linkText}>{language==='bn'?'পাসওয়ার্ড ভুলে গেছেন?':'Forgot password?'}</Text></Pressable>
       {!!(message || authError) && <Text accessibilityRole="alert" style={styles.loginError}>{message||authError}</Text>}
       <Pressable onPress={()=>void submit()} disabled={busy} accessibilityRole="button" style={[styles.loginButton,busy&&{opacity:.7}]}>{busy?<ActivityIndicator color="#fff"/>:<AppIcon name="lock" size={21} color="#fff"/>}<Text style={styles.loginButtonText}>{t(busy?'Signing in…':'Log in')}</Text></Pressable>
       <Text style={styles.locationHint}>{t('Location permission is required to sign in.')}</Text><Text style={styles.customerHelp}>{t('Customers: contact your ISP support to reset your portal password.')}</Text>
     </View>
     <View style={styles.loginFeatures}>{(['customers','billing','network','support'] as const).map((icon,index)=><View key={icon} style={styles.loginFeature}><AppIcon name={icon} size={21}/><Text style={styles.featureLabel}>{t(['Clients','Billing','Network','Support'][index])}</Text></View>)}</View>
     <Text style={styles.secureText}>{t('One secure login for staff and customers')}</Text><InstallPwaButton/>
-  </ScrollView></KeyboardAvoidingView></SafeAreaView>;
+  </ScrollView></KeyboardAvoidingView>{recoveryOpen && <PasswordRecovery language={language} onClose={()=>setRecoveryOpen(false)} onAlternativeRecovery={openAlternativeRecovery}/>}</SafeAreaView>;
 }
 
 const styles=StyleSheet.create({
