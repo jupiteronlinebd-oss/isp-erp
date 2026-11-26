@@ -343,6 +343,7 @@ function CollectionView({data}:{data:any}){
  .collection .collection-report-print p{margin:0 0 10px}
  .collection .collection-report-print table{width:100%;min-width:0;table-layout:auto;border-collapse:collapse}
  .collection .collection-report-print thead{display:table-header-group}
+ .collection .collection-report-print tfoot{display:table-row-group}
  .collection .collection-report-print tr{break-inside:avoid}
  .collection .collection-report-print :is(th,td){padding:4px 5px;border:1px solid #beb8c4;color:#16121b!important;background:white;font-size:9px;white-space:normal;overflow-wrap:anywhere;text-align:start}
  .collection .collection-report-print th,.collection .collection-report-print tfoot td{font-weight:800;background:#eee9f1}
