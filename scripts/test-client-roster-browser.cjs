@@ -27,7 +27,8 @@ async function metrics(page) {
   return page.evaluate(() => {
     const visible = element => Boolean(element.offsetWidth || element.offsetHeight || element.getClientRects().length) && getComputedStyle(element).visibility !== 'hidden';
     const table = document.querySelector('table.client-roster-table');
-    const rows = [...table.querySelectorAll('tbody > tr')];
+    const phoneTable=innerWidth<=600&&Boolean(table.closest('.roster-phone-table'));
+  const rows = [...table.querySelectorAll('tbody > tr')];
     const tallestRow=rows.reduce((tallest,row)=>!tallest||row.getBoundingClientRect().height>tallest.getBoundingClientRect().height?row:tallest,null);
     const mobileGroups = [...table.querySelectorAll('tbody [data-roster-group]')].filter(visible);
     const controls = [...table.querySelectorAll('button[role="switch"],.billing-status-button')].filter(visible);
@@ -36,7 +37,7 @@ async function metrics(page) {
       return { kind: element.getAttribute('role') === 'switch' ? 'connection' : 'billing', label: element.textContent.trim(),
         left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width),
         cellLeft: Math.round(cell.left), cellRight: Math.round(cell.right),
-        overflow: box.left < cell.left - 1 || box.right > cell.right + 1 || box.left < -1 || box.right > innerWidth + 1 || element.scrollWidth > element.clientWidth + 1 };
+        overflow: box.left < cell.left - 1 || box.right > cell.right + 1 || (!phoneTable && (box.left < -1 || box.right > innerWidth + 1)) || element.scrollWidth > element.clientWidth + 1 };
     });
     const wrappedSwitchLabels = [...table.querySelectorAll('button[role="switch"] > span')].filter(visible).filter(element => {
       const range = document.createRange(); range.selectNodeContents(element);
@@ -57,7 +58,7 @@ async function metrics(page) {
       rowHeights: rows.map(row => Math.round(row.getBoundingClientRect().height)),
       tallestRowCells:tallestRow?[...tallestRow.children].map(cell=>({group:cell.dataset.rosterGroup||'select',width:Math.round(cell.getBoundingClientRect().width),contentHeight:Math.round(cell.firstElementChild?.getBoundingClientRect().height||0)})):[],
       rowWidths: rows.map(row => Math.round(row.getBoundingClientRect().width)),
-      groupOverflows: mobileGroups.filter(element => element.getBoundingClientRect().right > innerWidth + 1).map(element => element.dataset.rosterGroup),
+      groupOverflows: mobileGroups.filter(element => element.getBoundingClientRect().right > (phoneTable?table.getBoundingClientRect().right:innerWidth) + 1).map(element => element.dataset.rosterGroup),
       controlBounds, controlOverflows: controlBounds.filter(control => control.overflow), wrappedSwitchLabels,paymentInk,monitoringLinkProblems,
       billingStatusCount: table.querySelectorAll('.billing-status-button').length,
       rowActionIds: rows[0]?[...rows[0].querySelectorAll('[data-roster-action]')].map(element=>element.dataset.rosterAction):[],
@@ -133,6 +134,7 @@ async function checkMonitoringDetails(page) {
   // The desktop panel deliberately overlays a wider area than its summary.
   // Measure the displayed panel and its fields, not the summary's scroll area.
   const panel=details.locator(':scope>div');
+  if(page.viewportSize().width<=600)await panel.scrollIntoViewIfNeeded();
   const bounds=await panel.evaluate(element=>{const box=element.getBoundingClientRect();return{left:box.left,right:box.right,viewport:innerWidth,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,clippedFields:[...element.querySelectorAll('dt,dd,small,a')].filter(field=>{const rect=field.getBoundingClientRect();return rect.width<=0||rect.height<=0||rect.left<box.left-1||rect.right>box.right+1||field.scrollWidth>field.clientWidth+1;}).map(field=>field.textContent)};});
   assert.ok(bounds.left>=0&&bounds.right<=bounds.viewport+1&&bounds.scrollWidth<=bounds.clientWidth+1,'Monitoring details retain the diagnostic fields without horizontal clipping');
   assert.deepEqual(bounds.clippedFields,[],'All Monitoring diagnostic labels, values and links remain visibly inside the panel');
@@ -189,33 +191,41 @@ async function checkVisibility(page, name) {
   await columns.locator('summary').click();
   const server=columns.getByLabel('Server',{exact:true});
   await server.uncheck();await settleLayout(page);
-  const groups=page.locator('table.client-roster-table [data-roster-group="network"]');
-  assert.equal(await groups.count(),6,'The same permitted header and five field groups remain mounted');
-  assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Hiding the last visible field hides its entire group and heading');
+  const compactBilling=name==='billing'&&page.viewportSize().width<=600;
+  const network=compactBilling?'[data-phone-field="ref-optical"]':'[data-roster-group="network"]';
+  const groups=page.locator('table.client-roster-table '+network);
+  assert.equal(await groups.count(),6,'The same permitted header and five network fields remain mounted');
+  assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Hiding the last visible source hides the whole group');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),0,'Nested optical source markers honor Server visibility');
   assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
   assert.equal(await page.locator('.client-remote-fallback:visible').first().innerText(),'rafiq1081','The PPPoE username remains readable when its network source is hidden');
   await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
-  assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
+  assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
-  assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
-  assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
-  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
-  if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+  assert.equal(await page.locator('table.client-roster-table tbody '+network+':visible').count(),5,'Restoring a source field restores every group');
+  assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),compactBilling?0:5,'Compact Billing keeps optical details inline without a network read trigger');
+  await checkRemoteIpLinks(page);
+  if(page.viewportSize().width>1200)assert.equal(await page.locator('table.client-roster-table thead '+network+':visible').count(),1);
 }
 async function checkRemoteIpLinks(page) {
   const rows=page.locator('table.client-roster-table tbody>tr');
   for(const [index,text,href] of [[0,'rafiq1081','http://100.64.1.11/'],[2,'fatema3001','http://[2001:db8::13]/']]){
-    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible');
+    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible').filter({hasText:text});
+    assert.equal(await link.count(),1);
     assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
     assert.equal(await link.getAttribute('href'),href);
     assert.equal(await link.getAttribute('target'),'_blank');
     assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
   }
   for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
-  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  const addressLinks=rows.locator('.bl-router-addresses a[data-menu-key="client-remote-ip"]:visible');
+  assert.equal((await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count())-await addressLinks.count(),3);
+  for(const addr of await addressLinks.all()){
+    const observed=(await addr.innerText()).trim(), href=await addr.getAttribute('href');
+    assert.equal(href,observed.includes(':')?'http://['+observed+']/':'http://'+observed+'/');
+  }
   assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
 }
 async function checkDirectConnectionToggle(page,label){
@@ -228,7 +238,11 @@ async function checkDirectConnectionToggle(page,label){
   assert.equal(await page.locator('dialog[open]').count(),0,'A single Internet ON/OFF click never opens an application confirmation');
   assert.equal(requests.length,1,'One click submits one guarded router request');
   assert.deepEqual(requests[0].body,{customer_id:1,desired_state:'off',expected_version:7});
-  assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  if(await button.getAttribute('data-presence-in-switch')){
+    assert.equal(await button.locator('.bl-switch-thumb').innerText(),'OFF');
+    assert.equal(await button.locator('.bl-switch-thumb').evaluate(el=>getComputedStyle(el).borderTopStyle),'dashed','A queued OFF is not shown as acknowledged');
+    assert.equal(await button.locator('.bl-switch-presence').innerText(),'Online','The observed session does not change when the request is queued');
+  }else assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
   assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
   await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
 }
@@ -518,7 +532,7 @@ async function verifyClientFormParity(browser) {
       fileName:absolute,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}
     }).outputText;
     vm.runInNewContext(code,{exports,console,Date,URL,Response,crypto:globalThis.crypto,require(specifier){
-      if(specifier==='react'||specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='react'||specifier==='react/jsx-runtime'||specifier==='react-dom')return require(specifier);
       if(specifier==='react-router')return router;
       if(specifier.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
       // Server-only imports are unused in this render. A submit is impossible.
@@ -596,6 +610,29 @@ async function main() {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    // Exact-phone density/scroll test uses 13 synthetic clients and includes both localized long names.
+    for(const width of [360,390])for(const theme of ['light','dark'])for(const name of ['customers','billing','monitoring']){
+      const page=await browser.newPage({viewport:{width,height:844},hasTouch:true});
+      try{
+        await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=phone-density`);
+        await page.locator('.roster-phone-table tbody>tr').first().waitFor();await settleLayout(page);
+        const view=await page.locator('.roster-phone-table').evaluate(el=>{
+          const table=el.querySelector('table'),rows=[...table.querySelectorAll('tbody>tr')];
+          window.scrollBy(0,el.getBoundingClientRect().top-78);
+          const visible=rows.filter(row=>{const b=row.getBoundingClientRect();return b.top>=60&&b.bottom<=innerHeight;}).length;
+          return {rows:rows.length,visible,fit:document.documentElement.scrollWidth<=innerWidth+1,
+            table:getComputedStyle(table).display,scroll:el.scrollWidth>el.clientWidth,
+            switches:rows.map(row=>row.querySelectorAll('button[role="switch"]').length),
+            touches:rows.flatMap(row=>[...row.querySelectorAll('button[role="switch"],.billing-status-button,.list-row-actions>summary')].map(el=>el.getBoundingClientRect().height))};
+        });
+        assert.equal(view.rows,13);assert.ok(view.visible>=10,JSON.stringify(view));
+        assert.equal(view.table,'table');assert.ok(view.fit&&view.scroll);
+        assert.ok(view.switches.every(count=>count===1)&&view.touches.every(height=>height>=44));
+        await page.screenshot({path:path.join(output,`phone-grid-${name}-${width}-${theme}.png`)});
+        console.log('PASS phone table',name,width,theme);
+      }finally{await page.close();}
+    }
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
     for(const width of [1536,390,980])for(const theme of ['light','dark']){
@@ -834,7 +871,7 @@ async function main() {
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.equal(palette.reference,'true');assert.equal(palette.header,name==='billing'&&width<=600?'rgb(30, 41, 59)':'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
         }
@@ -922,6 +959,7 @@ async function main() {
         const composition=await first.evaluate(row=>{
           const box=element=>{const value=element.getBoundingClientRect();return {top:value.top,bottom:value.bottom,height:value.height};};
           const identity=row.querySelector('[data-roster-group="identity"]'),payment=row.querySelector('[data-roster-group="payment"]');
+          if(!identity)return {identityOrder:[...row.querySelectorAll('td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c0"], td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c1"], td[data-phone-field="ref-contact"] [data-list-col="c2"]')].map(x=>x.dataset.listCol),ppp:null,code:null,paymentHeight:null};
           return {identityOrder:[...identity.querySelectorAll(':scope>.roster-group-content>.roster-field')].map(field=>field.dataset.listCol),ppp:box(identity.querySelector('.roster-field[data-list-col="c1"]')),code:box(identity.querySelector('.roster-field[data-list-col="c0"]')),paymentHeight:payment?box(payment.querySelector(':scope>.roster-group-content')).height:null};
         });
         all.push({name:'billing',layout:'billing-stamped',...test,...measured,state,composition,errors});
@@ -934,7 +972,7 @@ async function main() {
         for(const id of ['kyc','monitor','devices','usage','invoices','billing','status','grace-date','changelog','statuslog'])assert.equal(state.raw.items.find(item=>item.id===id).enabled,true,'The raw payload includes the legacy '+id+' action');
         assert.equal(state.view.revision,7);assert.equal(state.view.billingRosterVersion,1);assert.equal(state.view.rosterOrder,'reference');assert.equal(state.view.rosterActionsVersion,1);
         assert.ok(state.queries.some(sql=>sql.includes('FROM settings WHERE key='))&&state.queries.some(sql=>sql.includes('erp_ui_publication'))&&state.queries.some(sql=>sql.includes('erp_ui_capabilities')),'The fixture uses the real saved-layout/publication/staff projection');
-        assert.equal(measured.rowCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);assert.deepEqual(composition.identityOrder,['c2','c1','c0']);
+        assert.equal(measured.rowCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);assert.deepEqual(composition.identityOrder,width<=600?['c0','c1','c2']:['c2','c1','c0']);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Stamped Billing settings do not overflow the page');
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         if(width<500)assert.deepEqual(measured.groupOverflows,[]);
@@ -944,8 +982,13 @@ async function main() {
           assert.ok(composition.paymentHeight<=72,'Payment and expiry use a compact composition rather than four stacked fields');
         }
         const groups=await table.locator('thead [data-roster-group]:not([data-roster-group="custom"])').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup));
-        assert.deepEqual(groups,denied?['identity','contact','package','payment','actions']:['identity','contact','package','payment','network','control','status','actions'],'Billing Contact precedes Package in the restored header');
-        assert.match(await first.locator('[data-roster-group="identity"]').innerText(),/PPP:.*demo1001[\s\S]*Code:.*DEMO-1001/);
+        if(width<=600){
+          assert.match(await first.locator('[data-phone-field="code-pppoe"] .roster-phone-id-ppp').innerText(),/demo1001/);
+          assert.match(await first.locator('[data-phone-field="code-pppoe"] .roster-phone-id-code').innerText(),/DEMO-1001/);
+        }else{
+          assert.deepEqual(groups,denied?['identity','contact','package','payment','actions']:['identity','contact','package','payment','network','control','status','actions'],'Billing Contact precedes Package in the restored header');
+          assert.match(await first.locator('[data-roster-group="identity"]').innerText(),/PPP:.*demo1001[\s\S]*Code:.*DEMO-1001/);
+        }
         const menu=first.locator('.list-row-actions');
         if(denied){
           assert.equal(state.network,false);assert.equal(state.finance,false);assert.equal(measured.controlCount,0);assert.equal(measured.billingStatusCount,0);
@@ -959,8 +1002,14 @@ async function main() {
         }else{
           assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.deepEqual(measured.rowActionIds,referenceActions);
           assert.equal(await table.locator('.billing-status-button.paid').count(),0);assert.equal(await table.locator('.billing-status-button.unpaid').count(),1);assert.equal(await table.locator('.billing-status-button.no-invoice').count(),12,'Missing monthly invoices remain truthful after layout repair');
-          assert.match(await first.locator('[data-roster-group="payment"]').innerText(),/No Invoice[\s\S]*Package:\s*৳300/);
-          assert.match(await first.locator('[data-roster-group="package"]').innerText(),/no fresh sample/);
+          if(width<=600){
+            assert.match(await first.locator('[data-phone-field="ref-billing"] [data-list-col="c14"]').innerText(),/No Invoice/);
+            assert.match(await first.locator('[data-list-col="phone_plan-fee"]').innerText(),/Monthly Bill:\s*৳300/);
+            assert.match(await first.locator('[data-phone-field="code-pppoe"] .bl-no-traffic').textContent(),/no fresh sample/);
+          }else{
+            assert.match(await first.locator('[data-roster-group="payment"]').innerText(),/No Invoice[\s\S]*Package:\s*৳300/);
+            assert.match(await first.locator('[data-roster-group="package"]').innerText(),/no fresh sample/);
+          }
           await checkMenus(page,'billing',label);
         }
         const forbidden=await page.evaluate(restricted=>window.__fixtureRequests.filter(request=>{
@@ -1004,7 +1053,8 @@ async function main() {
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         if(width<500)assert.deepEqual(measured.groupOverflows,[]);
         const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
-        assert.deepEqual(await table.locator('tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c2','c1','c0'],'A saved Code-first layout is rendered name-first');
+        const identityFields=width<=600?'td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c0"],td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c1"],td[data-phone-field="name"],td[data-phone-field="ref-contact"] [data-list-col="c2"]':'[data-roster-group="identity"] .roster-group-content > .roster-field';
+        assert.deepEqual(await table.locator('tbody>tr').first().locator(identityFields).evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),width<=600?['c0','c1','c2']:['c2','c1','c0'],'Code, PPPoE and name preserve their expected desktop/phone order');
         assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');
         assert.equal(await page.locator(`[data-menu-key="${list}-refresh"]:visible`).count(),0,'Legacy Refresh stays in the compact overflow menu');
         assert.equal(await page.locator(`[data-menu-key="${list}-export"]:visible`).count(),1,'Saved revisions retain the compact Export toolbar');
@@ -1021,7 +1071,7 @@ async function main() {
         }else{
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
-          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator(name==='billing'&&width<=600?'tbody [data-phone-field="ref-optical"]:visible':'tbody [data-roster-group="network"]:visible').count(),5);
           await checkRemoteIpLinks(page);
           if(layout==='legacy'){
             await checkMenus(page,name,label);
@@ -1086,6 +1136,9 @@ async function main() {
             const dialog=page.locator('dialog[open].quick-collect-dialog');
             await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==="102");
             assert.equal(await dialog.evaluate(node=>node.parentElement.matches('.j-shell')),true,'Native modal stays in the themed shell, outside all route and parent-table styles');
+            // The trigger position varies by list; compare the same idle visual state.
+            await page.mouse.move(0,0);await settleLayout(page);
+            assert.equal(await dialog.locator('button[type="submit"]').evaluate(button=>button.matches(':hover')),false);
             const measure=await dialog.evaluate(el=>{
               const v=el.ownerDocument.defaultView, style=n=>v.getComputedStyle(n);
               const props=(n,keys)=>Object.fromEntries(keys.map(p=>[p,style(n)[p]]));
@@ -1264,7 +1317,11 @@ async function main() {
         assert.ok(Math.max(...measured.rowHeights)<=95,'Bengali saved-layout rows remain compact with stale/missing observations');
         assert.equal(await table.locator('details[open]').count(),0,'Row diagnostics are closed initially, matching the video');
         assert.equal(await table.locator('tbody input[type="checkbox"]').count(),13,'All three list pages retain one selection control per customer');
-        assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight groups appear on all three pages');
+        if(width<=600){
+          for(const field of ['code-pppoe',name==='billing'?'ref-contact':'name'])assert.equal(await table.locator('thead [data-phone-field="'+field+'"]').count(),1);
+          const controls=table.locator('tbody>tr').first().locator('[role="switch"],.billing-status-button,.list-row-actions>summary');
+          assert.ok((await controls.evaluateAll(items=>items.map(e=>e.getBoundingClientRect().height))).every(height=>height>=44));
+        }else assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight desktop groups appear on all three pages');
         assert.equal(await table.locator('.billing-status-button.paid').count(),name==='billing'?0:4,'Billing selected-month status stays separate from older approved aggregate payments');
         assert.equal(await table.locator('.billing-status-button.unpaid').count(),1);
         assert.equal(await table.locator('.billing-status-button.no-invoice').count(),name==='billing'?12:8);
@@ -1310,7 +1367,8 @@ async function main() {
         assert.equal(await page.locator('.client-roster-table .ocm-status').count(),5,'Connection observations remain independent of payment access');
         assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
         assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
-        assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
+        assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'||width===390?0:5,'Desktop graph follows network permission; phone intentionally shows rates without the graph');
+        if(width===390)assert.equal(await page.locator('td [data-ocm-phone-col="bandwidth"] .ocm-rate').count(),permission==='read-only'?0:5,'Phone inline rates follow independent network permission');
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Permission changes do not overflow the layout');
         assert.deepEqual(measured.controlOverflows,[]);
         // The actual authenticated shell audits page views and renews its

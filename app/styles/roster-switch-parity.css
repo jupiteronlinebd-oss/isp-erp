@@ -1,0 +1,33 @@
+/* The phone control uses color for observed presence, and the white knob for
+   the separate router setting. Do not change desktop or the diagnostic view. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-switch-parity] .roster-phone-table .client-roster-table button[data-presence-in-switch]{
+  box-sizing:border-box;display:flex!important;align-items:center;justify-content:space-between;gap:3px;
+  width:95px;min-width:95px!important;height:44px!important;min-height:44px;padding:3px!important;
+  color:#fff!important;background:#475569!important;border:2px solid #344458!important;border-radius:999px!important;
+  box-shadow:none;opacity:1!important
+ }
+ .j-shell .j-content [data-roster-switch-parity] .roster-phone-table .client-roster-table button[data-presence-in-switch]:has([data-presence="online"]){
+  background:#13613b!important;border-color:#0c4e2d!important
+ }
+ .j-shell .j-content [data-roster-switch-parity] .roster-phone-table .client-roster-table button[data-presence-in-switch]:has([data-presence="offline"]){
+  background:#b42132!important;border-color:#921725!important
+ }
+ .j-shell .j-content [data-roster-switch-parity] .roster-phone-table .client-roster-table button[data-presence-in-switch][aria-checked="false"]{
+  flex-direction:row-reverse
+ }
+ .j-shell .j-content [data-roster-switch-parity] .roster-phone-table .client-roster-table button[data-presence-in-switch]>.bl-switch-presence{
+  flex:1;min-width:0;padding:0!important;font-size:11px!important;line-height:1.1;font-weight:850!important;color:#fff!important;
+  white-space:normal;overflow-wrap:normal;text-align:center;letter-spacing:0
+ }
+ .j-shell .j-content [data-roster-switch-parity] .roster-phone-table .client-roster-table button[data-presence-in-switch]>.bl-switch-thumb{
+  display:grid;place-items:center;flex:0 0 27px;width:27px;height:27px;box-sizing:border-box;padding:0!important;
+  background:#fff!important;color:#172338!important;border-radius:50%!important;font-size:12px!important;font-weight:900!important;letter-spacing:0
+ }
+ .j-shell .j-content [data-roster-switch-parity] button[data-presence-in-switch]:is([data-connection-state="pending"],[data-connection-state="failed"],[data-connection-state="disconnected"])>.bl-switch-thumb{
+  border:2px dashed #64748b
+ }
+ .j-shell .j-content [data-roster-switch-parity] button[data-presence-in-switch]:focus-visible{
+  outline:2px solid var(--jos-cyan,#0098d2);outline-offset:2px
+ }
+}

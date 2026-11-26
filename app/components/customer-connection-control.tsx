@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useUiLanguage } from "../lib/use-ui-language";
 
 type State = "on" | "off";
@@ -12,7 +13,7 @@ type AgentStatus = {router_name:string;connection_mode:string;agent_version:stri
 type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; agent?:AgentStatus|null; error?:string};
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
-export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false,details}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean;details?:ReactNode}){
+export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false,details,diagnosticsInBillingIdentity=false,presenceInSwitch=false}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean;details?:ReactNode;diagnosticsInBillingIdentity?:boolean;presenceInSwitch?:boolean}){
  const {t}=useUiLanguage();
  const [control,setControl]=useState<Control|null>(null);
  const [loaded,setLoaded]=useState(false);
@@ -25,6 +26,7 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
  const [syncComplete,setSyncComplete]=useState(false);
  const requestedNotice=useRef<{desired:State;version:number}|null>(null);
  const root=useRef<HTMLDivElement>(null);
+ const [diagnosticsSlot,setDiagnosticsSlot]=useState<HTMLElement|null>(null);
  const [visible,setVisible]=useState(!lazy);
  const readCurrent=useRef<(()=>Promise<Control|null>)|null>(null);
  const cancelRead=useRef<(()=>void)|null>(null);
@@ -36,15 +38,21 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
   return readCurrent.current();
  }
  useEffect(()=>{
+  const slot=diagnosticsInBillingIdentity?root.current?.closest("tr")?.querySelector<HTMLElement>("[data-billing-sync-slot]")??null:null;
+  setDiagnosticsSlot(slot);
   if(!lazy||typeof IntersectionObserver==="undefined"){setVisible(true);return;}
   let active=true;
   setVisible(false);
+  const intersecting=new Set<Element>();
   const observer=new IntersectionObserver(entries=>{
-   if(active)setVisible(entries.some(entry=>entry.isIntersecting));
+   for(const entry of entries)if(entry.isIntersecting)intersecting.add(entry.target);else intersecting.delete(entry.target);
+   if(active)setVisible(intersecting.size>0);
   },{rootMargin:"100px"});
   if(root.current)observer.observe(root.current);
+  // The same reader serves the switch and its details, even during horizontal scrolling.
+  if(slot)observer.observe(slot);
   return()=>{active=false;observer.disconnect();};
- },[customerId,lazy]);
+ },[customerId,lazy,diagnosticsInBillingIdentity]);
  useEffect(()=>{
   let active=true;
   let pending:{controller:AbortController;promise:Promise<Control|null>}|null=null;
@@ -203,24 +211,27 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
   {error&&<small role="alert" style={{color:"var(--connection-negative, #b91c1c)"}}>{error}</small>}
   {details}
  </>;
+ const compactDiagnostics=hasDiagnostics&&<details className="connection-sync-details" style={{maxWidth:"100%",fontSize:11}}>
+   <summary aria-label={diagnosticsSlot?customerIdentity+" · "+t("Sync Details")+" · "+detailsLabel:undefined} data-menu-key="internet-sync-details" style={{cursor:"pointer",color:detailsColor,fontSize:10,fontWeight:650}} title={stateDescription||blockedMessage||error||t("Internet connection ON/OFF")}><span aria-live="polite">{detailsLabel}</span></summary>
+   <div style={{display:"grid",gap:6,marginTop:6,padding:8,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:7,background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",overflowWrap:"anywhere"}}>{diagnostics}</div>
+  </details>;
  return <div ref={root} className={"connection-control"+(compact?" connection-control-compact":"")} aria-label="Internet connection ON/OFF" style={{display:"inline-flex",alignItems:"flex-start",flexDirection:"column",gap:compact?3:4,maxWidth:compact?144:235,lineHeight:1.25}}>
-  <button type="button" role="switch" data-menu-key="internet-onoff" data-connection-state={connectionState} aria-label={`${customerIdentity} · ${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
+  <button type="button" role="switch" data-menu-key="internet-onoff" data-connection-state={connectionState} data-presence-in-switch={presenceInSwitch||undefined} aria-label={`${customerIdentity} · ${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
    aria-checked={displayed===null?"mixed":displayed==="on"} disabled={!switchable}
    title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"} · ${t("Actual connection")}: ${t(actualStatus)}`}
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
    style={{display:"inline-flex",alignItems:"center",gap:2,minWidth:88,height:compact?30:32,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:18,padding:3,
     background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",fontSize:12,fontWeight:800,cursor:switchable?"pointer":"not-allowed",opacity:switchable?1:.72}}>
+   {presenceInSwitch?<><span className="bl-switch-presence" data-presence={actualStatus.toLowerCase()}>{t(actualStatus)}</span><span className="bl-switch-thumb" aria-hidden="true">{displayed==="on"?"ON":displayed==="off"?"OFF":"—"}</span></>:<>
    <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="on"?(confirmed?"#15803d":"#64748b"):"transparent",color:displayed==="on"?"white":"var(--jos-muted, #64748b)"}}>ON</span>
    <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="off"?(confirmed?"#dc2626":"#64748b"):"transparent",color:displayed==="off"?"white":"var(--jos-muted, #64748b)"}}>OFF</span>
+   </>}
   </button>
   {syncComplete&&<div className="connection-sync-toast" role="status" aria-live="polite"><span>{t("MikroTik Sync Completed!")}</span><button type="button" data-menu-key="dismiss-sync-notice" aria-label={t("Close")} onClick={()=>setSyncComplete(false)}>×</button></div>}
   {displayed===null&&<small className="connection-config-unknown" role="status" style={{fontSize:10,color:"var(--jos-muted, #64748b)"}}>{t("PPPoE desired state")}: {t("Unknown")}</small>}
-  <small className="connection-actual-status" role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>
+  {!presenceInSwitch&&<small className="connection-actual-status" role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>}
   {busy&&<small aria-live="polite" style={{fontSize:11,color:"var(--jos-due, #865025)"}}>{t("Saving…")}</small>}
-  {compact?hasDiagnostics&&<details className="connection-sync-details" style={{maxWidth:"100%",fontSize:11}}>
-   <summary data-menu-key="internet-sync-details" style={{cursor:"pointer",color:detailsColor,fontSize:10,fontWeight:650}} title={stateDescription||blockedMessage||error||t("Internet connection ON/OFF")}><span aria-live="polite">{detailsLabel}</span></summary>
-   <div style={{display:"grid",gap:6,marginTop:6,padding:8,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:7,background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",overflowWrap:"anywhere"}}>{diagnostics}</div>
-  </details>:<>
+  {compact?(diagnosticsSlot?createPortal(compactDiagnostics,diagnosticsSlot):compactDiagnostics):<>
    {!busy&&stateDescription&&<small aria-live="polite" style={{fontSize:11,color:control?.sync_state==="failed"?"var(--connection-negative, #b42318)":control?.sync_state==="synced"?"var(--connection-positive, #166534)":"var(--jos-muted, #64748b)"}}>{stateDescription}</small>}
    {diagnostics}
   </>}

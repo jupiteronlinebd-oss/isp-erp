@@ -19,6 +19,7 @@ export type BillingStatusActionProps = {
   period?: string;
   status: "paid" | "partial" | "unpaid" | "no-invoice";
   allowed: boolean;
+  compactAmount?: boolean;
   canViewPayments?: boolean;
   canEditPayment?: boolean;
   receiptPaymentId?: number | null;
@@ -66,7 +67,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
   useEffect(() => { setOpenFor(null); setReceiptOpenFor(null); }, [identity, props.allowed]);
   useEffect(() => { if (props.status === "paid") setOpenFor(null); }, [props.status]);
   const amount = typeof props.due === "number" && Number.isFinite(props.due) ? " " + money(Math.max(0, props.due)) : "";
-  const label = props.status === "paid" ? "✓ " + t("Paid") : props.status === "partial"
+  const label = props.status === "paid" ? (props.compactAmount?"":"✓ ") + t("Paid") : props.status === "partial"
     ? t("Partial") + amount : props.status === "no-invoice" ? (bn ? "ইনভয়েস নেই" : "No invoice") : t("Due") + amount;
   const ledgerUrl = "/billing/collections?period=custom&q=" + encodeURIComponent(props.customerCode);
   const hasReceipt = props.canViewPayments && Number.isSafeInteger(props.receiptPaymentId) && Number(props.receiptPaymentId) > 0;
@@ -79,7 +80,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
   return <div className="billing-status-action" data-menu-key="billing-status">
     {props.status === "paid" ? <ListActionDisclosure key={identity} className="billing-status-menu" panelClassName="billing-status-options"
       summaryProps={paidSummaryProps}
-      summary={<><span>{label}</span><span aria-hidden="true">⌄</span></>}
+      summary={props.compactAmount?<><span className="billing-paid-text">{t("Paid")}</span><svg className="billing-paid-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 5.4 8 11 13 5.4"/></svg></>:<><span>{label}</span><span aria-hidden="true">⌄</span></>}
       onToggle={isOpen => setReceiptOpenFor(isOpen ? identity : null)}>
         {props.allowed && <button type="button" data-menu-key="collect-payment-advance" onClick={() => setOpenFor(identity)}>{bn ? "বিল / অগ্রিম আদায়" : "Collect Payment / Advance"}</button>}
         {hasReceipt ? <a href={`/billing/payment-receipt?payment_id=${props.receiptPaymentId}`} target="_blank" rel="noopener noreferrer">{bn ? "রসিদ দেখুন / প্রিন্ট" : "View / Print Receipt"}</a>
@@ -93,7 +94,7 @@ export function BillingStatusAction(props: BillingStatusActionProps) {
       data-menu-key="receive-bill" disabled={!props.allowed}
       title={props.allowed ? actionLabel : (bn ? "বিল আদায়ের অনুমতি প্রয়োজন" : "Payment collection permission required")}
       aria-label={`${label}: ${props.customerName}${props.allowed ? "; " + actionLabel : ""}`}
-      onClick={() => setOpenFor(identity)}><span className="billing-status-label" aria-hidden="true"><span>{props.status === "no-invoice" ? "—" : "▣"}</span>{label}</span>
+      onClick={() => setOpenFor(identity)}><span className="billing-status-label" aria-hidden="true">{props.compactAmount&&props.status!=="no-invoice"?<span className="billing-status-compact-text"><strong>{t(props.status==="partial"?"Partial":"Due")}</strong>{amount&&<span className="billing-status-compact-amount">{amount.trim()}</span>}</span>:<><span>{props.status === "no-invoice" ? "—" : "▣"}</span>{label}</>}</span>
       {props.allowed && <span className="billing-status-hover" aria-hidden="true">{actionLabel}</span>}</button>}
     {submitted && <small className="billing-pending-note" role="status">{bn ? "আদায় জমা হয়েছে · অনুমোদনের অবস্থা দেখুন" : "Payment submitted · Check approval"}</small>}
     {open && <QuickCollectDialog key={identity} {...props}
