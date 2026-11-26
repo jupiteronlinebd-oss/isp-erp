@@ -470,7 +470,8 @@ assert.match(rosterCss,/\.client-roster-table tbody>tr\{[^}]*display:grid/,'One 
 assert.match(pageHtml,/@media\(max-width:600px\)[\s\S]*?\.ocm-stats\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
 assert.match(pageHtml,/<details class="ocm-advanced">/,'Advanced filters initially collapsed');
 assert.match(pageHtml,/<details class="ocm-source"[^>]*><summary>/,'Technical data notes initially collapsed');
-assert.ok(pageHtml.indexOf('name="q"')<pageHtml.indexOf('class="ocm-advanced"'),'Search comes before advanced filters');
+assert.ok(pageHtml.indexOf('class="roster-table-search"')>pageHtml.indexOf('class="ocm-advanced"'),'Search comes after advanced filters and above table');
+assert.equal((pageHtml.match(/type="search"/g)||[]).length,1,'One visible monitoring search field');
 assert.ok(pageHtml.indexOf('name="status"')<pageHtml.indexOf('class="ocm-advanced"'),'Status stays in the primary filter row');
 assert.ok(!pageHtml.includes('min-width:1450px'),'Old oversized roster table removed');
 assert.ok(!pageHtml.includes('portal.jupiterbd.net'),'No unrelated implementation details in the workflow');
