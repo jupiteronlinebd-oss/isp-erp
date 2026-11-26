@@ -166,6 +166,7 @@ db.exec(`INSERT INTO erp_audit_logs VALUES(3,'payment.completed','payments','pay
 data=await ledger('from=2026-11-14&to=2026-11-14&status=completed');
 assert.equal(data.payments[0].approval_reason,'Receipt verified');
 const timestamps=renderToStaticMarkup(React.createElement(exports.default));
+assert.doesNotMatch(timestamps,/Entry:.*02:09:34/);
 assert.match(timestamps,/dateTime="2026-11-14"><span>14 Nov 2026<\/span><\/time>/,'Payment date alone has no invented time');
 assert.match(timestamps,/2026-11-13T20:09:34.000Z[^>]*><strong>02:09:34/,'UTC entry timestamp shows exact Dhaka seconds across midnight');
 data=await ledger('from=2026-11-14&to=2026-11-14');

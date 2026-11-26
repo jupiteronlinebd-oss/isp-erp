@@ -69,23 +69,28 @@ sqlite.exec(`
  CREATE TABLE finance_accounts(id INTEGER PRIMARY KEY,account_name TEXT,status TEXT);
  CREATE TABLE invoices(id INTEGER PRIMARY KEY,status TEXT,amount REAL,paid_date TEXT);
  INSERT INTO finance_accounts VALUES(1,'cash','active');
- INSERT INTO invoices VALUES(11,'unpaid',100,NULL),(12,'unpaid',100,NULL),(13,'unpaid',100,NULL);
+ INSERT INTO invoices VALUES(11,'unpaid',100,NULL),(12,'unpaid',100,NULL),(13,'unpaid',100,NULL),(15,'unpaid',100,NULL);
  INSERT INTO payments(id,customer_id,entry_by,payment_status,invoice_id,received_by,amount,advance_amount,discount_amount,payment_method)
- VALUES(11,10,31,'pending',11,31,100,0,0,'cash'),(12,10,31,'pending',12,31,100,0,0,'cash'),(13,10,31,'pending',13,31,100,0,0,'cash');
+ VALUES(11,10,42,'pending',11,42,100,0,0,'cash'),(12,10,31,'pending',12,31,100,0,0,'cash'),(13,10,31,'pending',13,31,100,0,0,'cash'),(14,999,42,'pending',13,42,100,0,0,'cash'),(15,10,42,'pending',15,42,100,0,0,'cash');
 `);
-async function decide(id,decision,reason){
+async function decide(id,decision,reason,role="admin"){
  return runAction({context:{cloudflare:{env:{DB:d}}},request:new Request('https://erp.test/api/payments/approvals',{
-  method:'POST',headers:{role:'admin',origin:'https://erp.test','content-type':'application/json'},
+  method:'POST',headers:{role,origin:'https://erp.test','content-type':'application/json'},
   body:JSON.stringify({payment_ids:[id],decision,reason})})});
 }
 assert.equal((await decide(13,'reject','   ')).status,400);
+assert.equal((await decide(11,'approve',undefined,'viewer')).status,403);
+assert.equal((await decide(14,'approve',undefined,'staff')).status,403);
+assert.equal((await decide(15,'reject','Own entry')).status,403);
 assert.equal((await decide(11,'approve',' Receipt verified ')).status,200);
+assert.equal((await decide(15,'approve',undefined,'staff')).status,200);
+assert.equal((await d.prepare("SELECT json_extract(after_json,'$.self_approved') AS own FROM erp_audit_logs WHERE entity_id='11'").first()).own,1);
 assert.equal((await decide(12,'approve')).status,200);
 assert.equal((await decide(13,'reject',' Wrong receipt ')).status,200);
 for(const [id,expected] of [[11,'Receipt verified'],[12,null],[13,'Wrong receipt']]){
  const row=await d.prepare("SELECT json_extract(after_json,'$.reason') reason FROM erp_audit_logs WHERE entity_id=?").bind(String(id)).first();
  assert.equal(row?.reason,expected);
 }
-assert.deepEqual((await d.prepare("SELECT status FROM invoices ORDER BY id").all()).results.map(x=>x.status),['paid','paid','unpaid']);
+assert.deepEqual((await d.prepare("SELECT status FROM invoices ORDER BY id").all()).results.map(x=>x.status),['paid','paid','unpaid','paid']);
 console.log('PASS batch decision contract: approval accepts empty note, records provided reason, rejects blank rejection and preserves reason without settling.');
 sqlite.close();})().catch(e=>{console.error(e);process.exitCode=1});
