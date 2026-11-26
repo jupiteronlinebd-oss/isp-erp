@@ -1,7 +1,7 @@
 import { useRosterPhoneTable } from "../lib/use-roster-phone-table";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
-import { ListColumns, ListActions, GroupedListCells, type ListGroup } from "../components/ListColumns";
+import { ListColumns, ListActions, GroupedListCells, RosterSyncToolbar, useRosterStatusSync, type ListGroup } from "../components/ListColumns";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff, readListLayout } from "../lib/list-layout.server";
 const customerRemainingDays = (value: string | null | undefined): string => {
@@ -240,8 +240,11 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const [bulkOpen,setBulkOpen]=useState(false);
   const [bulkAction, setBulkAction] = useState("set-status");
   const [bulkValue, setBulkValue] = useState("inactive");
-  const [bulkBusy, setBulkBusy] = useState(false);
-  const [statusSyncBusy, setStatusSyncBusy] = useState(false);
+  const [bulkActionBusy, setBulkBusy] = useState(false);
+  const syncAllowed=canSync&&listView.items.some(item=>item.id==="sync");
+  const rosterSync=useRosterStatusSync(syncAllowed,()=>{void revalidator.revalidate();});
+  const statusSyncBusy=rosterSync.busy;
+  const bulkBusy=bulkActionBusy||statusSyncBusy;
   const [bulkMessage, setBulkMessage] = useState("");
   const [bulkDistrict, setBulkDistrict] = useState("");
   const [bulkUpazila, setBulkUpazila] = useState("");
@@ -378,19 +381,8 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     finally { setBulkBusy(false); }
   };
   const downloadInvoicesDisabled = !selected.length || !canBillingView;
-  const syncSelected = async (ids:number[]=selected) => {
-    if (!ids.length || !canSync || statusSyncBusy) return;
-    if (!window.confirm(t("Read and sync live PPPoE status for {count} selected customers from their assigned MikroTik routers? Router configuration will not change.").replace("{count}",String(ids.length)))) return;
-    setStatusSyncBusy(true);
-    try {
-      const response = await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids})});
-      const result = await response.json() as {success?:boolean;error?:string;message?:string;synced?:number;online?:number;offline?:number;unmapped?:number;failed_routers?:number};
-      if (!response.ok || !result.success) throw new Error(result.error||result.message||t("MikroTik status sync failed"));
-      window.alert(`${result.message||`${result.synced||0} ${t("client status(es) synced")}`}\n${t("Online")}: ${result.online||0} · ${t("Offline")}: ${result.offline||0} · ${t("Unmapped")}: ${result.unmapped||0}`);
-      setSelected([]); window.location.reload();
-    } catch (error) { window.alert(error instanceof Error?error.message:t("MikroTik status sync failed")); }
-    finally { setStatusSyncBusy(false); }
-  };
+  const syncSelected = async (ids:number[]=selected) => {if(!bulkBusy)await rosterSync.run(ids);};
+  const syncAll = async () => {if(!bulkBusy)await rosterSync.run();};
 
   return (
     <div className="customers-page" data-roster-switch-parity={phoneRoster?true:undefined}>
@@ -419,6 +411,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div>
       </div>
 
+      <RosterSyncToolbar allowed={syncAllowed} selected={selected.length} busy={statusSyncBusy} blocked={bulkActionBusy} notice={rosterSync.notice} onAll={()=>void syncAll()} onSelected={()=>void syncSelected()}/>
       <section className="roster-kpis" aria-label={t("Customer Summary")}>
         <Link className="roster-kpi" to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
         {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
