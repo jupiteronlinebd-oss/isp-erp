@@ -165,7 +165,7 @@ async function main(){
   const brandedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",{brandName:"Other ISP"});
   // A branded both-role installer rejects invalid PPPoE ownership BEFORE
   // touching monitoring. Standalone roles stay independent and unchanged.
-  assert.ok(branded.startsWith('{\\n  :local desiredName "other-isp-pppoe"'.replace('\\n','\n')),
+  assert.ok(branded.startsWith('{\n  :local desiredName "other-isp-pppoe"'),
     "PPPoE ownership preflight must precede the monitor installer");
   for(const text of [
     "Combined installer: ambiguous PPPoE scripts",
