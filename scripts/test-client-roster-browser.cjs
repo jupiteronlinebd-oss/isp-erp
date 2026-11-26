@@ -200,10 +200,32 @@ async function checkVisibility(page, name) {
   assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
-  assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
+  const mobileRows=page.locator('table.client-roster-table tbody>tr[data-mobile-expanded]');
+  const compactMobile=name==='customers'&&(await page.viewportSize()).width<=600;
+  const visibleNetwork=page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible');
+  if(compactMobile){
+    // A restored source column is permitted again but intentionally remains
+    // collapsed until the user opens the individual mobile Client card.
+    assert.equal(await mobileRows.count(),5);
+    assert.equal(await visibleNetwork.count(),0,'Restoring Server does not automatically expand compact cards');
+    for(const row of await mobileRows.all()){
+      const toggle=row.locator('.roster-mobile-expand');
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      await toggle.click();await settleLayout(page);
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      assert.equal(await row.locator('[data-roster-group="network"]:visible').count(),1,'Restored Server is visible in the expanded card');
+    }
+  }
+  assert.equal(await visibleNetwork.count(),5,'Restoring a source field restores every group when expanded');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
   if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+  if(compactMobile){
+    for(const row of await mobileRows.all())await row.locator('.roster-mobile-expand').click();
+    await settleLayout(page);
+    assert.equal(await visibleNetwork.count(),0,'Each restored network group collapses again');
+    assert.equal(await mobileRows.locator('.roster-mobile-expand[aria-expanded="false"]').count(),5);
+  }
 }
 async function checkRemoteIpLinks(page) {
   const rows=page.locator('table.client-roster-table tbody>tr');
