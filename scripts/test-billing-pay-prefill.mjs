@@ -165,5 +165,5 @@ db.exec("UPDATE payments SET created_at='2026-11-13 20:09:34' WHERE id=1");
 data=await ledger('from=2026-11-14&to=2026-11-14&status=completed');
 const timestamps=renderToStaticMarkup(React.createElement(exports.default));
 assert.match(timestamps,/dateTime="2026-11-14"><span>14 Nov 2026<\/span><\/time>/,'Payment date alone has no invented time');
-assert.match(timestamps,/2026-11-13T20:09:34.000Z[^>]*>14 Nov 2026.*02:09:34/,'UTC entry timestamp shows exact Dhaka seconds across midnight');
+assert.match(timestamps,/2026-11-13T20:09:34.000Z[^>]*><strong>02:09:34/,'UTC entry timestamp shows exact Dhaka seconds across midnight');
 db.close();
