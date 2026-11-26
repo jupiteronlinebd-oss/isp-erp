@@ -678,7 +678,16 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '  :if ([:len $scriptIds]=1) do={',
     '    :local scriptId [:pick $scriptIds 0];',
     '    :local oldSource [/system script get $scriptId source];',
-    '    :if ([:typeof [:find $oldSource "'+(marker?api:"/api/mikrotik/agent")+'"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+    ...(marker?[
+      '    :local expectedAgentEndpoint '+JSON.stringify(':local api "'+api+'"')+';',
+      '    :if ([:typeof [:find $oldSource $expectedAgentEndpoint]]="nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+      // A split source carries the router registration in its profile pacing key.
+      // A missing/cleared script comment must not permit cross-router replacement.
+      '    :local expectedProfileKey '+JSON.stringify(':local profilePollKey "'+marker+'"')+';',
+      '    :if (([:typeof [:find $oldSource "agent_role"]]!="nil") && ([:typeof [:find $oldSource $expectedProfileKey]]="nil")) do={:error "Existing split Router Agent belongs to a different or unknown registration; no changes made"};',
+    ]:[
+      '    :if ([:typeof [:find $oldSource "/api/mikrotik/agent"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+    ]),
     '    :if (([:typeof [:find $oldSource "agent_version"]]="nil") || (([:typeof [:find $oldSource "active_sessions"]]="nil") && ([:typeof [:find $oldSource "agent_role"]]="nil")) || ([:typeof [:find $oldSource "/poll"]]="nil") || ([:typeof [:find $oldSource "/ack"]]="nil")) do={:error "Existing Router Agent does not match the supported 1.17+ source; no changes made"};',
     '    :local marker ":local token ";',
     '    :local markerPos [:find $oldSource $marker];',

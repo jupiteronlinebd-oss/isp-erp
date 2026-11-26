@@ -178,6 +178,15 @@ async function main(){
   }
   assert.ok(!(':local endpoint "https://another.example/api/network-ingest/22"').includes(strictEndpoint));
   assert.ok(!(':local unrelated "https://erp.example/api/network-ingest/22"').includes(strictEndpoint));
+  const expectedAgentEndpoint=JSON.parse(brandedPppoe.match(/:local expectedAgentEndpoint (.+);/)[1]);
+  const expectedProfileKey=JSON.parse(brandedPppoe.match(/:local expectedProfileKey (.+);/)[1]);
+  assert.equal(expectedAgentEndpoint,':local api "https://erp.example/api/mikrotik/agent"');
+  assert.equal(expectedProfileKey,':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:22:pppoe"');
+  assert.ok(controlSource.includes(expectedAgentEndpoint)&&controlSource.includes(expectedProfileKey));
+  for(const wrong of [':local api "https://erp.example/api/mikrotik/agent-other"',':local unrelated "https://erp.example/api/mikrotik/agent"',':local api "https://another.example/api/mikrotik/agent"'])assert.ok(!wrong.includes(expectedAgentEndpoint));
+  for(const id of [2,220,221])assert.ok(!(':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:'+id+':pppoe"').includes(expectedProfileKey));
+  assert.ok(!(':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:22:monitor"').includes(expectedProfileKey));
+  assert.ok(brandedPppoe.indexOf("Existing split Router Agent belongs to a different or unknown registration")<brandedPppoe.indexOf("/system script set $scriptId source=$newSource"));
   assert.ok(controlSource.includes("1.23")&&controlSource.includes("agent_role")&&controlSource.includes("/ack"));
   assert.ok(controlSource.includes("/ppp profile print")&&controlSource.includes(">=5m"));
   assert.ok(controlSource.includes("/ppp secret set")&&controlSource.includes("Only PPPoE commands are permitted"));
