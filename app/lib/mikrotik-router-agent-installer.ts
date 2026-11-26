@@ -743,6 +743,8 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     const controlPreflight=[
       "{",
       ...scriptNames(names.pppoe,"jos-erp-router-agent",marker),
+      // Check both requested RouterOS time conversions before either role writes.
+      intervalPreflight(pppoeSeconds),
       '  :local preflightScripts [/system script find where name=$scriptName];',
       '  :local preflightSchedulers [/system scheduler find where name=$schedulerName];',
       '  :if ([:len $preflightScripts]>1) do={:error "Combined installer: ambiguous PPPoE scripts; monitoring not changed"};',
@@ -779,6 +781,7 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     const monitorPreflight=[
       "{",
       ...scriptNames(names.monitor,"jos-erp-telemetry-heartbeat",monitorMarker),
+      intervalPreflight(monitorSeconds),
       '  :local monitorScripts [/system script find where name=$scriptName];',
       '  :local monitorSchedulers [/system scheduler find where name=$schedulerName];',
       '  :if ([:len $monitorScripts]>1) do={:error "Combined installer: ambiguous monitor scripts; no changes made"};',
