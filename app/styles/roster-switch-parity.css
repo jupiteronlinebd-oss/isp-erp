@@ -1,6 +1,6 @@
 /* The phone control uses color for observed presence, and the white knob for
    the separate router setting. Do not change desktop or the diagnostic view. */
-@media screen and (max-width:600px){
+@media screen and (max-width:1200px){
  .j-shell .j-content [data-roster-switch-parity] .roster-phone-table .client-roster-table button[data-presence-in-switch]{
   box-sizing:border-box;display:flex!important;align-items:center;justify-content:space-between;gap:3px;
   width:95px;min-width:95px!important;height:44px!important;min-height:44px;padding:3px!important;
