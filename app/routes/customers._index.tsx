@@ -234,6 +234,9 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const sourceFieldVisible = (id: string) => listView.items.some(item => item.id === id && item.place === "column");
   const canShowNetworkDetails = canNetworkDetails && sourceFieldVisible("c18") && sourceFieldVisible("c19");
   const [selected, setSelected] = useState<number[]>([]);
+  // Only the mobile card's secondary groups collapse. Live speed, the real
+  // sparkline, payment status, connection switch and action menu remain mounted.
+  const [expandedMobileRows,setExpandedMobileRows]=useState<number[]>([]);
   const [bulkOpen,setBulkOpen]=useState(false);
   const [bulkAction, setBulkAction] = useState("set-status");
   const [bulkValue, setBulkValue] = useState("inactive");
@@ -542,12 +545,12 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <tbody>
               {data.length > 0 ? (
                 data.map((customer: any) => (
-                  <tr key={customer.id}>
+                  <tr key={customer.id} data-mobile-expanded={expandedMobileRows.includes(Number(customer.id))?"true":"false"}>
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     <GroupedListCells groups={clientGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
                     <td><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/></td>
-                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
+                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link><button type="button" className="roster-mobile-expand" aria-expanded={expandedMobileRows.includes(Number(customer.id))} aria-label={`${expandedMobileRows.includes(Number(customer.id))?t("Hide details"):t("Show details")}: ${customer.name||customer.username||customer.id}`} onClick={()=>setExpandedMobileRows(current=>current.includes(Number(customer.id))?current.filter(id=>id!==Number(customer.id)):[...current,Number(customer.id)])}>{expandedMobileRows.includes(Number(customer.id))?t("Less"):t("Details")}</button></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{whatsAppUrl(customer.mobile_number||customer.phone||"")&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)!} target="_blank" rel="noopener noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
                     <td>{customer.client_type||"—"}</td>
