@@ -37,12 +37,16 @@ vm.runInNewContext(ts.transpileModule(metadataSource,{compilerOptions:{module:ts
 let data;
 const exports={};
 const staff={role:"admin",staffId:1,name:"Cashier",permissions:["*"]};
+const approvalPermissions={};
+const fixtureAuth={getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes("*")||session.permissions.includes(permission)};
+vm.runInNewContext(ts.transpileModule(readFileSync("app/lib/daily-collection-permissions.server.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:approvalPermissions,require(name){if(name==="./auth.server")return fixtureAuth;throw Error("Unexpected permissions dependency "+name);}});
 vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Date,console,
  require(id){
    if(id.endsWith(".css"))return {};
    if(id==="react"||id==="react/jsx-runtime")return require(id);
    if(id==="react-router")return {Form:props=>React.createElement("form",props),Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useRevalidator:()=>({})};
-   if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes("*")||session.permissions.includes(permission)};
+   if(id.endsWith("daily-collection-permissions.server"))return approvalPermissions;
+   if(id.endsWith("auth.server"))return fixtureAuth;
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
    if(id.endsWith("invoice-presentation"))return {printedBrand:async()=>({companyName:"Fixture ISP",logo:"/jupiter-logo.svg",address:"Fixture business address",showLogo:true})};
    if(id.endsWith("ui-settings.server"))return {requirePrint:async()=>{}};
@@ -178,3 +182,4 @@ assert.match(totals,/<header class="collection-report-brand">[\s\S]*?<img[^>]*sr
 assert.match(totals,/<strong>Fixture ISP<\/strong><address>Fixture business address<\/address>/,'Printed report includes configured company name and address');
 assert.match(totals,/role="region" tabindex="0"[^>]*aria-describedby="collection-scroll-hint"/i,'The horizontally scrollable table has a keyboard target and visible swipe instructions');
 db.close();
+
