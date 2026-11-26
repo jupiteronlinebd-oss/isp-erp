@@ -1178,7 +1178,7 @@ export default function DashboardPage() {
     <nav className="jbd-bottom-nav" aria-label="Mobile navigation">
       <Link className="active" to="/" aria-current="page" title={roleDashboard}><span aria-hidden="true">⌂</span><span>{roleDashboard}</span></Link>
       {(menuAccess.customers) && <Link to="/customers"><span>♙</span><span>{tr("Customers")}</span></Link>}
-      {(isSuperUser || allowedCards.has("billing.view")) && <Link to="/billing"><span>▤</span><span>{tr("Billing")}</span></Link>}
+      {(isSuperUser || allowedCards.has("billing.view")) && <Link to="/billing/list"><span>▤</span><span>{tr("Billing")}</span></Link>}
       {(isSuperUser || allowedCards.has("network.view")) && <Link to="/network"><span>⌁</span><span>{tr("Network")}</span></Link>}
       {(menuAccess.reports) && <Link to="/modules/reports"><span>▥</span><span>{tr("Reports")}</span></Link>}
       {(canViewModule("settings")) && <Link to="/modules/settings"><span>•••</span><span>{tr("More")}</span></Link>}
