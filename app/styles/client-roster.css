@@ -701,7 +701,7 @@
 }
 
 /* 89219 reference. Keep the existing scoped actions; only the compact view changes. */
-@media screen and (max-width:1200px){
+@media screen and (max-width:600px){
  .j-shell[data-list-page][data-theme]:has([data-roster-reference="billing"]) .j-main>.j-topbar{
   background:#1e293b!important;border-bottom:1px solid #334155!important;
   min-height:44px;height:44px;padding:4px 8px!important;
@@ -726,6 +726,8 @@
  .j-shell .j-content [data-roster-reference="billing"] .bl-main-filters{grid-template-columns:repeat(3,minmax(0,1fr)) 31px!important}
  .j-shell .j-content [data-roster-reference="billing"] .bl-main-filters :is(input[type=search],select,.bl-search-submit){min-height:31px;height:31px;border-radius:6px}
  .j-shell .j-content [data-roster-reference="billing"] .bl-main-filters .bl-search-submit{width:31px}
+}
+@media screen and (max-width:1200px){
  .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table thead>tr>th{height:31px;border-bottom-color:#39485e!important}
  .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-contact"]{width:112px!important;min-width:112px!important}
  .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-server"]{width:108px!important;min-width:108px!important}
@@ -1127,3 +1129,17 @@
 .roster-presence-nav{margin:8px 0}.roster-presence-nav a[data-status="online"]{border-inline-start:3px solid #16a34a}.roster-presence-nav a[data-status="offline"]{border-inline-start:3px solid #dc2626}.roster-presence-nav a[data-status="unknown"]{border-inline-start:3px solid #d97706}.roster-presence-nav a[aria-current="page"]{outline:2px solid var(--jos-action,#174e90);outline-offset:1px}
 .roster-phone-row-sync{cursor:pointer}.roster-phone-row-sync:disabled{opacity:.55;cursor:not-allowed}
 @media print{.roster-sync-toolbar,.roster-presence-nav{display:none!important}}
+
+/* Tablet roster containment: the table scrolls independently; the header never pushes the document sideways. */
+@media screen and (min-width:601px) and (max-width:1200px){
+ .j-shell .j-content :is(.customers-page,.bl-page,.ocm-page){min-width:0;max-width:100%;width:100%}
+ .j-shell .j-content .client-roster-wrap.roster-phone-table{display:block;min-width:0;width:100%;max-width:100%;box-sizing:border-box;contain:inline-size;overflow-x:auto!important}
+ .j-shell .j-content .client-roster-wrap.roster-phone-table table.client-roster-table{width:max-content!important;min-width:100%!important;max-width:none!important;table-layout:auto}
+ .j-shell .j-content .bl-page :is(.bl-head,.bl-head-actions,.bl-period,.bl-filterbar,.bl-main-filters,.bl-quick-pills,.bl-phone-columns){min-width:0;max-width:100%}
+ .j-shell .j-content .bl-page .bl-head>div:first-child{min-width:0;max-width:100%}
+ .j-shell .j-content .bl-page .bl-filterbar{grid-template-columns:minmax(0,1fr) auto!important}
+ .j-shell .j-content .bl-page .bl-main-filters{grid-column:1/-1;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr)) 36px!important}
+ .j-shell .j-content .bl-page .bl-filterbar .bl-quick-pills{flex-wrap:wrap}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat strong{white-space:normal;overflow-wrap:anywhere}
+ .j-shell .j-content .roster-sync-buttons>*{max-width:100%}
+}
