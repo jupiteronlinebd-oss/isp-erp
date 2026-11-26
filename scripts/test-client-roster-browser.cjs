@@ -191,21 +191,23 @@ async function checkVisibility(page, name) {
   await columns.locator('summary').click();
   const server=columns.getByLabel('Server',{exact:true});
   await server.uncheck();await settleLayout(page);
-  const groups=page.locator('table.client-roster-table [data-roster-group="network"]');
-  assert.equal(await groups.count(),6,'The same permitted header and five field groups remain mounted');
-  assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Hiding the last visible field hides its entire group and heading');
+  const compactBilling=name==='billing'&&page.viewportSize().width<=600;
+  const network=compactBilling?'[data-phone-field="ref-optical"]':'[data-roster-group="network"]';
+  const groups=page.locator('table.client-roster-table '+network);
+  assert.equal(await groups.count(),6,'The same permitted header and five network fields remain mounted');
+  assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Hiding the last visible source hides the whole group');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),0,'Nested optical source markers honor Server visibility');
   assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
   assert.equal(await page.locator('.client-remote-fallback:visible').first().innerText(),'rafiq1081','The PPPoE username remains readable when its network source is hidden');
   await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
-  assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
+  assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
-  assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
-  assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
-  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
-  if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+  assert.equal(await page.locator('table.client-roster-table tbody '+network+':visible').count(),5,'Restoring a source field restores every group');
+  assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),compactBilling?0:5,'Compact Billing keeps optical details inline without a network read trigger');
+  await checkRemoteIpLinks(page);
+  if(page.viewportSize().width>1200)assert.equal(await page.locator('table.client-roster-table thead '+network+':visible').count(),1);
 }
 async function checkRemoteIpLinks(page) {
   const rows=page.locator('table.client-roster-table tbody>tr');

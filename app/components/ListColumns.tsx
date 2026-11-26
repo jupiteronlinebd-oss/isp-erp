@@ -67,7 +67,7 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       const attrs={"data-phone-field":bundle.id,"data-roster-list":list,"data-roster-fields":[...members.map(f=>f.id),...extras.map(x=>phoneColumnId(x.key))].join(" ")};
       const optical=bundle.id==="ref-optical"?phoneOptical:null;
       const bundleLabel=bundle.id==="ref-optical"&&!optical?"Server & IP":bundle.label;
-      const cellAttrs=optical?{"data-phone-field":bundle.id,"data-optical-combined":"true"}:bundle.id==="ref-status"&&phoneAction?{"data-phone-field":bundle.id}:attrs;
+      const cellAttrs=optical?{...attrs,"data-optical-combined":"true"}:bundle.id==="ref-status"&&phoneAction?{"data-phone-field":bundle.id}:attrs;
       if(!row){
         const links=members.flatMap(f=>{
          const cell=cells[Number(f.id.slice(1))],child=isValidElement(cell)?(cell.props as {children?:unknown}).children:null;
