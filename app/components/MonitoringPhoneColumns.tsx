@@ -20,7 +20,7 @@ export function MonitoringPhoneColumns({ columns }: { columns: Column[] }) {
   // Only the loader-permitted, literal column keys are interpolated.
   const rules = columns.filter(c => hidden.includes(c.key)).map(c => (
     '.ocm-page .roster-phone-table [data-ocm-phone-col="' + c.key + '"]{display:none!important}'
-  )).join("\n");
+  )).concat(hidden.includes("code")&&hidden.includes("pppoe")?[".ocm-page .roster-phone-table [data-ocm-phone-identity]{display:none!important}"]:[]).join("\n");
   return <details className="list-menu list-columns ocm-phone-columns">
     <summary>{t("Column Visibility")}</summary>
     <div className="list-column-options">{columns.map(c =>

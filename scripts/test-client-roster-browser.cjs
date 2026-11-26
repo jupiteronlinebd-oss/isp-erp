@@ -947,7 +947,7 @@ async function main() {
         const composition=await first.evaluate(row=>{
           const box=element=>{const value=element.getBoundingClientRect();return {top:value.top,bottom:value.bottom,height:value.height};};
           const identity=row.querySelector('[data-roster-group="identity"]'),payment=row.querySelector('[data-roster-group="payment"]');
-          if(!identity)return {identityOrder:[...row.querySelectorAll(':scope>td[data-phone-field="code"],:scope>td[data-phone-field="pppoe"],:scope>td[data-phone-field="name"]')].map(x=>x.dataset.listCol),ppp:null,code:null,paymentHeight:null};
+          if(!identity)return {identityOrder:[...row.querySelectorAll('td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c0"], td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c1"], td[data-phone-field="ref-contact"] [data-list-col="c2"]')].map(x=>x.dataset.listCol),ppp:null,code:null,paymentHeight:null};
           return {identityOrder:[...identity.querySelectorAll(':scope>.roster-group-content>.roster-field')].map(field=>field.dataset.listCol),ppp:box(identity.querySelector('.roster-field[data-list-col="c1"]')),code:box(identity.querySelector('.roster-field[data-list-col="c0"]')),paymentHeight:payment?box(payment.querySelector(':scope>.roster-group-content')).height:null};
         });
         all.push({name:'billing',layout:'billing-stamped',...test,...measured,state,composition,errors});
@@ -971,8 +971,8 @@ async function main() {
         }
         const groups=await table.locator('thead [data-roster-group]:not([data-roster-group="custom"])').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup));
         if(width<=600){
-          assert.match(await first.locator('[data-phone-field="pppoe"]').innerText(),/demo1001/);
-          assert.match(await first.locator('[data-phone-field="code"]').innerText(),/DEMO-1001/);
+          assert.match(await first.locator('[data-phone-field="code-pppoe"] .roster-phone-id-ppp').innerText(),/demo1001/);
+          assert.match(await first.locator('[data-phone-field="code-pppoe"] .roster-phone-id-code').innerText(),/DEMO-1001/);
         }else{
           assert.deepEqual(groups,denied?['identity','contact','package','payment','actions']:['identity','contact','package','payment','network','control','status','actions'],'Billing Contact precedes Package in the restored header');
           assert.match(await first.locator('[data-roster-group="identity"]').innerText(),/PPP:.*demo1001[\s\S]*Code:.*DEMO-1001/);
@@ -1035,7 +1035,7 @@ async function main() {
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         if(width<500)assert.deepEqual(measured.groupOverflows,[]);
         const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
-        const identityFields=width<=600?'td[data-phone-field="code"],td[data-phone-field="pppoe"],td[data-phone-field="name"]':'[data-roster-group="identity"] .roster-group-content > .roster-field';
+        const identityFields=width<=600?'td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c0"],td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c1"],td[data-phone-field="name"],td[data-phone-field="ref-contact"] [data-list-col="c2"]':'[data-roster-group="identity"] .roster-group-content > .roster-field';
         assert.deepEqual(await table.locator('tbody>tr').first().locator(identityFields).evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),width<=600?['c0','c1','c2']:['c2','c1','c0'],'Code, PPPoE and name preserve their expected desktop/phone order');
         assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');
         assert.equal(await page.locator(`[data-menu-key="${list}-refresh"]:visible`).count(),0,'Legacy Refresh stays in the compact overflow menu');
@@ -1053,7 +1053,7 @@ async function main() {
         }else{
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
-          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator(name==='billing'&&width<=600?'tbody [data-phone-field="ref-optical"]:visible':'tbody [data-roster-group="network"]:visible').count(),5);
           await checkRemoteIpLinks(page);
           if(layout==='legacy'){
             await checkMenus(page,name,label);
@@ -1297,7 +1297,7 @@ async function main() {
         assert.equal(await table.locator('details[open]').count(),0,'Row diagnostics are closed initially, matching the video');
         assert.equal(await table.locator('tbody input[type="checkbox"]').count(),13,'All three list pages retain one selection control per customer');
         if(width<=600){
-          for(const field of ['code','pppoe','name'])assert.equal(await table.locator('thead [data-phone-field="'+field+'"]').count(),1);
+          for(const field of ['code-pppoe',name==='billing'?'ref-contact':'name'])assert.equal(await table.locator('thead [data-phone-field="'+field+'"]').count(),1);
           const controls=table.locator('tbody>tr').first().locator('[role="switch"],.billing-status-button,.list-row-actions>summary');
           assert.ok((await controls.evaluateAll(items=>items.map(e=>e.getBoundingClientRect().height))).every(height=>height>=44));
         }else assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight desktop groups appear on all three pages');

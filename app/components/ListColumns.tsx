@@ -18,8 +18,8 @@ export type ListGroup={id:string;label:string;columns:number[];secondary?:number
 const paint=(i:ListItem):CSSProperties=>({color:i.text||undefined,background:i.background||undefined});
 
 const phoneRosterColumns:Record<ListName,Record<string,{label:string;group?:string;field?:string}>>={
-  clients:{c0:{label:"Code",field:"code"},c1:{label:"PPPoE / IP",field:"pppoe"},c2:{label:"Client",field:"name"},c3:{label:"Mobile"},c4:{label:"Zone / Area"},c8:{label:"Package / BW",group:"package"},c18:{label:"Server",group:"network"},c20:{label:"Live status",group:"presence"},c22:{label:"Billing",group:"status"},c23:{label:"ON / OFF",group:"control"},c24:{label:"Action",group:"actions"}},
-  billing:{c0:{label:"Code",field:"code"},c1:{label:"PPPoE / IP",field:"pppoe"},c2:{label:"Client",field:"name"},c3:{label:"Mobile"},c4:{label:"Zone / Area"},c8:{label:"Package / BW",group:"package"},c11:{label:"Invoice Amount"},c17:{label:"Server",group:"network"},c18:{label:"ON / OFF",group:"control"},c19:{label:"Billing / Live",group:"status"}},
+  clients:{c0:{label:"Code",field:"code"},c1:{label:"PPPoE / IP",field:"pppoe"},c2:{label:"Client",field:"name"},c3:{label:"Mobile"},c4:{label:"Zone / Area"},c8:{label:"Package",group:"package"},c18:{label:"Server",group:"network"},c20:{label:"Live status",group:"presence"},c22:{label:"Billing",group:"status"},c23:{label:"ON / OFF",group:"control"},c24:{label:"Action",group:"actions"}},
+  billing:{c0:{label:"Code",field:"code"},c1:{label:"PPPoE / IP",field:"pppoe"},c2:{label:"Client",field:"name"},c3:{label:"Mobile"},c4:{label:"Zone / Area"},c8:{label:"Package",group:"package"},c11:{label:"Invoice Amount"},c17:{label:"Server",group:"network"},c18:{label:"ON / OFF",group:"control"},c19:{label:"Billing / Live",group:"status"}},
 };
 type PhoneRosterColumn={key:string;label:string;after:string;value?:ReactNode};
 const phoneColumnId=(key:string)=>"phone_"+key;
@@ -27,7 +27,7 @@ const phoneExtraColumns:Record<ListName,PhoneRosterColumn[]>={
   clients:[{key:"speed",label:"Speed",after:"c8"},{key:"vip",label:"VIP",after:"c11"}],
   billing:[{key:"vip",label:"VIP",after:"c10"},{key:"plan-fee",label:"Monthly Bill",after:"c11"}],
 };
-export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns=[]}:{list:ListName;view:ListView;row?:any;children:ReactNode;phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[]}) {
+export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns=[],phoneOptical,phoneAction}:{list:ListName;view:ListView;row?:any;children:ReactNode;phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
   const allowed=view.items.filter(i=>i.place==="column");
   const controls=list==="clients"?["c23","c20","c22","c24"]:["c18","c19"];
@@ -35,7 +35,55 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
   const ordered=phoneRoster?[...starts.flatMap(id=>allowed.filter(item=>item.id===id)),
     ...allowed.filter(item=>!starts.includes(item.id)&&!controls.includes(item.id)),
     ...controls.flatMap(id=>allowed.filter(item=>item.id===id))]:allowed;
-  return <>{ordered.map(i=>{
+  const identityFields=phoneRoster?ordered.filter(i=>i.id==="c0"||i.id==="c1"):[];
+  const bundles=phoneRoster&&list==="billing"?[
+    {id:"ref-contact",label:"Client & Contact",fields:["c2","c3","c4","c5","c7"],labels:[]},
+    {id:"ref-package",label:"Package & Expiry",fields:["c8","c9","c6","c10"],labels:[]},
+    {id:"ref-billing",label:"Billing Details",fields:["c11","c12","c14","c13","c15","c16"],labels:["c12","c13","c15","c16"]},
+    {id:"ref-optical",label:"Server / IP & OLT / ONU",fields:["c17"],labels:[]},
+    {id:"ref-control",label:"ON / OFF",fields:["c18"],labels:[]},
+    {id:"ref-status",label:"Status & Action",fields:["c19"],labels:[]},
+  ]:[];
+  const displayOrder=bundles.length?[...identityFields,...bundles.flatMap(g=>g.fields.flatMap(id=>ordered.filter(f=>f.id===id))),...ordered.filter(f=>!identityFields.includes(f)&&!bundles.some(g=>g.fields.includes(f.id)))]:ordered;
+  const hasStatus=bundles.some(g=>g.id==="ref-status"&&ordered.some(f=>g.fields.includes(f.id)));
+  return <>{displayOrder.map(i=>{
+    if(identityFields.includes(i)){
+      if(i!==identityFields[0])return null;
+      const attrs={"data-phone-field":"code-pppoe","data-roster-list":list,"data-roster-fields":identityFields.map(f=>f.id).join(" ")};
+      return row?<td key="phone-code-pppoe" {...attrs}><div className="roster-phone-id-stack">
+       {list==="billing"&&<span className="bl-code-avatar" data-customer-number={row.id} aria-hidden="true">
+        <span>{Array.from(String(row.name||"?").trim())[0]||"?"}</span>
+        {Number(row.roster_has_photo)===1&&Number.isSafeInteger(Number(row.id))&&Number(row.id)>0&&<img src={`/api/customer-documents/${Number(row.id)}/photo`} loading="lazy" decoding="async" alt="" onError={event=>{event.currentTarget.hidden=true;}}/>}
+       </span>}
+       {identityFields.map(f=><div key={f.id} data-list-col={f.id} className={f.id==="c0"?"roster-phone-id-code":"roster-phone-id-ppp"}>{(cells[Number(f.id.slice(1))] as ReactElement<{children:ReactNode}> | undefined)?.props.children}</div>)}
+       {list==="billing"&&ordered.some(f=>f.id==="c18")&&<div data-billing-sync-slot="" data-list-col="c18"/>}
+      </div></td>:<th key="phone-code-pppoe" scope="col" {...attrs}>{t(i.id!=="c0"?"PPPoE / IP":identityFields.length===1?"Code":"Code & PPPoE")}</th>;
+    }
+    const bundle=bundles.find(g=>g.fields.includes(i.id));
+    if(bundle){
+      const members=bundle.fields.flatMap(id=>ordered.filter(field=>field.id===id));
+      if(i!==members[0])return null;
+      const extras=phoneColumns.filter(x=>members.some(f=>f.id===x.after));
+      const attrs={"data-phone-field":bundle.id,"data-roster-list":list,"data-roster-fields":[...members.map(f=>f.id),...extras.map(x=>phoneColumnId(x.key))].join(" ")};
+      const optical=bundle.id==="ref-optical"?phoneOptical:null;
+      const bundleLabel=bundle.id==="ref-optical"&&!optical?"Server & IP":bundle.label;
+      const cellAttrs=optical?{"data-phone-field":bundle.id,"data-optical-combined":"true"}:bundle.id==="ref-status"&&phoneAction?{"data-phone-field":bundle.id}:attrs;
+      if(!row){
+        const links=members.flatMap(f=>{
+         const cell=cells[Number(f.id.slice(1))],child=isValidElement(cell)?(cell.props as {children?:unknown}).children:null;
+         return isValidElement<any>(child)&&child.props?.to?[cloneElement(child,{key:f.id,"data-list-col":f.id},t(f.label))]:[];
+        });
+        return <Fragment key={bundle.id}><th {...cellAttrs} scope="col">{links.length?<details className="roster-sort"><summary>{t(bundleLabel)} ↕</summary><nav aria-label={t("Sort")}>{links}</nav></details>:t(bundleLabel)}</th></Fragment>;
+      }
+      const lines=members.flatMap(f=>{
+        const node=cells[Number(f.id.slice(1))];
+        if(!isValidElement(node))return [];
+        const label=f.id==="c11"?"Invoice":f.id==="c16"?"Last Paid":f.label;
+        return [<div key={f.id} data-list-col={f.id} className="roster-phone-ref-line">{bundle.labels.includes(f.id)&&<small>{t(label)}: </small>}{(node.props as {children:ReactNode}).children}</div>,
+          ...extras.filter(x=>x.after===f.id).map(x=><div key={x.key} data-list-col={phoneColumnId(x.key)} className="roster-phone-ref-line">{x.key!=="vip"&&<small>{t(x.label)}: </small>}<span className="roster-phone-extra-value">{x.value??"—"}</span></div>)];
+      });
+      return <Fragment key={bundle.id}><td {...cellAttrs}><div className="roster-phone-ref-content">{lines}{optical}{bundle.id==="ref-status"&&phoneAction}</div></td></Fragment>;
+    }
     const mobile=phoneRoster?phoneRosterColumns[list][i.id]:undefined;
     const tone={"--list-text":i.text||undefined,"--list-background":i.background||undefined} as CSSProperties;
     const attrs={"data-list-col":i.id,"data-list-ink":i.text||undefined,"data-list-paper":i.background||undefined,
@@ -56,15 +104,15 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
     return <Fragment key={i.id}>{main}{extras.map(column=>row
       ?<td key={column.key} data-list-col={phoneColumnId(column.key)} data-phone-field={column.key}>{column.value??"—"}</td>
       :<th key={column.key} data-list-col={phoneColumnId(column.key)} data-phone-field={column.key} scope="col">{t(column.label)}</th>)}</Fragment>;
-  })}</>;
+  })}{!hasStatus&&phoneAction&&(row?<td>{phoneAction}</td>:<th scope="col">{t("Action")}</th>)}</>;
 }
 
 // Reuse the original field IDs and the server-filtered layout. Grouping changes
 // presentation only: denied fields never enter a group, and user visibility,
 // custom fields, labels and appearance overrides keep their existing contract.
-export function GroupedListCells({list,view,row,children,groups,phoneRoster=false,phoneColumns}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[];phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[]}) {
+export function GroupedListCells({list,view,row,children,groups,phoneRoster=false,phoneColumns,phoneOptical,phoneAction}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[];phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
-  if(phoneRoster)return <ListCells list={list} view={view} row={row} phoneRoster phoneColumns={phoneColumns}>{children}</ListCells>;
+  if(phoneRoster)return <ListCells list={list} view={view} row={row} phoneRoster phoneColumns={phoneColumns} phoneOptical={phoneOptical} phoneAction={phoneAction}>{children}</ListCells>;
   const referenceOrder=view.rosterOrder==="reference"||(!view.rosterOrder&&view.revision===0);
   const fields=view.items.filter(i=>i.place==="column");
   const fieldLabel=(item:ListItem)=>language==="bn"&&item.labelBn||t(item.label);

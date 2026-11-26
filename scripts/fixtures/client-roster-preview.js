@@ -65,8 +65,9 @@ const rows=savedState?.rows||(phoneDensity
  ?[...createRosterRows(),...createVideoRosterRows().slice(5)].map((row,index)=>({...row,
    name:index===0?'মোহাম্মদ আব্দুর রহমান চৌধুরী দীর্ঘ পরীক্ষামূলক গ্রাহক নাম':index===1?'Alexandria Christopher Montgomery Long Fixture Subscriber':row.name,
    package_name:index<2?'Enterprise Business Extended Family Package 1000 Mbps':row.package_name,
-   ...(index===0?{is_vip:1,last_payment:'2026-11-22',period_last_payment:'2026-11-22'}:index===2?{
-     live_traffic:{...row.live_traffic,download_bps:720_000,upload_bps:240_000}
+   roster_has_photo:search.get('photos')==='demo'&&index<2?1:0,
+   ...(index===0?{is_vip:1,last_payment:'2026-11-22',period_last_payment:'2026-11-22',period_receipt_collector:'Rana Ahmed',live_traffic:{...row.live_traffic,live_pppoe_ipv6:'2001:db8::11',live_pppoe_mac:'02:00:00:12:34:56'}}:index===3?{period_last_payment:'2026-11-21',period_payment_method:'cash',period_receipt_collector:'Sadia Islam',live_traffic:{...row.live_traffic,live_pppoe_mac:'02:00:00:12:34:58',mac_lock_state:'unlocked'}}:index===2?{
+     live_traffic:{...row.live_traffic,download_bps:720_000,upload_bps:240_000,live_pppoe_mac:'02:00:00:12:34:57',mac_lock_state:'locked'}
    }:{})
  }))
  :createRosterRows());
@@ -238,6 +239,22 @@ const clients={listView:__savedRosterStates.defaultViews.clients,data:rows,filte
 const billing={listView:__savedRosterStates.defaultViews.billing,rows,summary:{},periodSummary:{total_clients:5,total_bills:5,billed_clients:5,paid_clients:3,unpaid_clients:1,partial_clients:1,due_clients:2,collected:2400,due:1000},currentPeriod:'2026-11',billingPeriod:'2026-11',f:{q:'',method:'',server:'',protocol:'',zone:'',sub:'',box:'',pkg:'',billing:'',payment:'',live:'',connection:'',client:'',status:'',from:'',to:''},total:5,pages:1,page:1,limit:10,showAll:false,sortKey:'default',sortDirection:'desc',servers:[],protocols:[],zones:[{id:1,name:'Sadhona'}],subs:[],boxes:[],packages:[],billings:[],connections:[],clients:[],staff:[],auditRows:[],canBulk:true,canPay:true,canSync:true,canNotify:true,canGenerate:true,canViewPayments:true,canEditPayment:true,canNetworkDetails:true,canSearchNetwork:true,networkSearchAvailable:true,canFilterMethod:true,canFilterPayment:true,smsConfigured:true,emailConfigured:false};
 Object.assign(clients,{canViewPayments:true,canEditPayment:true,canFilterServer:true,canFilterConnection:true});
 Object.assign(billing,{canFilterServer:true,canFilterConnection:true});
+const onuAllowed=(savedState?.canReadNetwork??true)&&search.get('onu')!=='denied';
+const onuAvailable=onuAllowed&&search.get('onu')!=='unavailable';
+Object.assign(billing,{canReadRosterOnus:onuAllowed,rosterOnusAvailable:onuAvailable});
+if(phoneDensity&&page==='billing'&&onuAvailable){
+ const now=Date.now();
+ const optics=[
+  {state:'online',rx_power_dbm:-18.7,tx_power_dbm:2.1,last_seen_at:new Date(now-40_000).toISOString()},
+  {state:'stale',rx_power_dbm:null,tx_power_dbm:null,last_seen_at:new Date(now-720_000).toISOString()},
+  {state:'los',rx_power_dbm:null,tx_power_dbm:null,last_seen_at:new Date(now-42_000).toISOString()},
+  null,
+ ];
+ for(const [index,sample] of optics.entries())if(sample)rows[index].roster_onu={
+  olt_name:'Demo OLT-01',pon_port_key:'PON 1/2',onu_key:'ONU '+(17+index),...sample
+ };
+}
+
 if(savedState){
  const target=page==='customers'?clients:billing;
  target.listView=savedState.view;

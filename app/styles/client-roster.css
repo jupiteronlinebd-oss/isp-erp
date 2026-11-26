@@ -453,3 +453,666 @@
   min-height:44px
  }
 }
+
+@media screen and (max-width:600px){
+ .j-shell .j-content .roster-phone-table .roster-phone-code-bw :is(.roster-traffic,.bl-live-rates,.ocm-rate){
+  display:flex;gap:3px;align-items:center;margin:0;font-size:10px!important;line-height:13px;
+  white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:600
+ }
+ .j-shell .j-content .roster-phone-table .roster-phone-code-bw :is(.roster-traffic,.bl-live-rates) small{display:none}
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="code-pppoe"]{
+  width:112px;min-width:112px;max-width:112px;padding:3px 5px!important;
+ }
+ .roster-phone-id-stack{position:relative;display:grid;align-content:center;min-height:44px;line-height:1.15}
+ .roster-phone-id-stack:has(.roster-phone-row-sync){padding-inline-end:30px}
+ .roster-phone-id-code{min-width:0;font-weight:700}
+ .roster-phone-id-ppp{min-width:0;font-size:11px;white-space:nowrap}
+ .j-shell .j-content .roster-phone-id-stack .roster-phone-copy-code{min-height:0;line-height:15px}
+ .j-shell .j-content .roster-phone-id-stack .roster-phone-row-sync{
+  position:absolute;inset-inline-end:-5px;top:50%;transform:translateY(-50%);width:32px;min-width:32px;height:44px
+ }
+ .j-shell .j-content .roster-phone-id-stack .roster-phone-code-bw :is(.roster-traffic,.bl-live-rates,.ocm-rate){
+  display:block;white-space:normal;overflow-wrap:normal;font-size:10px!important;line-height:12px
+ }
+ .roster-phone-id-stack .roster-phone-code-bw :is(.bl-live-rates>span,.ocm-rate>span){white-space:nowrap}
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content .roster-phone-table .client-roster-table :is(th,td)[data-phone-field^="ref-"]{width:124px;min-width:104px;max-width:142px;padding:3px 6px!important}
+ .roster-phone-ref-content{display:grid;gap:2px;line-height:1.2}
+ .roster-phone-ref-line{font-size:11px;line-height:1.2;min-width:0}
+ .roster-phone-ref-line small{font-size:10px}
+ .j-shell .j-content .roster-phone-table .roster-phone-ref-line .roster-name{font-size:12px;line-height:1.2;white-space:normal}
+ .j-shell .j-content .roster-phone-table .roster-phone-ref-line :is(.roster-avatar,.bl-avatar){display:none}
+ .j-shell .j-content .roster-phone-table .roster-phone-ref-line .customer-billing-settings-trigger.is-inline{min-height:26px}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="ref-billing"]{width:198px;min-width:198px;max-width:198px}
+ [data-phone-field="ref-billing"] .roster-phone-ref-content{grid-template-columns:1fr 1fr;align-items:center}
+ [data-phone-field="ref-billing"] .roster-phone-ref-line{white-space:normal}
+ [data-phone-field="ref-billing"] .bl-payment-meta{display:inline-flex;gap:2px;flex-wrap:wrap}
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="ref-status"]{width:238px;min-width:238px;max-width:238px}
+ [data-phone-field="ref-status"] .roster-phone-ref-content{display:flex;align-items:center;gap:4px}
+ [data-phone-field="ref-status"] .bl-observed-status{display:block;width:max-content}
+ [data-phone-field="ref-status"] .list-row-actions>summary{min-width:44px}
+ [data-phone-field="ref-contact"] .roster-phone-ref-line{white-space:normal}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="ref-billing"]{width:220px;min-width:220px;max-width:220px}
+ .j-shell .j-content .roster-phone-table .roster-phone-ref-line{line-height:13px;white-space:nowrap}
+ [data-phone-field="ref-billing"] .roster-phone-ref-line[data-list-col="c16"]{grid-column:1/-1;display:flex;align-items:center;gap:3px;white-space:nowrap}
+ [data-phone-field="ref-billing"] .bl-payment-meta{display:inline-flex;align-items:center;gap:3px;flex-wrap:nowrap}
+ .j-shell .j-content .roster-phone-table .roster-phone-ref-line :is(.roster-name,.roster-code,.roster-package){display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:15px}
+ .j-shell .j-content .roster-phone-table .roster-phone-ref-line .customer-billing-settings-trigger.is-inline{min-height:20px;line-height:14px}
+ .j-shell .j-content .roster-phone-table .roster-phone-ref-line .customer-billing-settings-trigger.is-inline button{min-height:22px;height:auto;padding:1px 3px}
+ .j-shell .j-content .roster-phone-table .roster-phone-ref-line .bl-observed-status{min-height:0;line-height:13px;padding-block:0}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="ref-package"]{width:168px;min-width:168px;max-width:168px}
+ [data-phone-field="ref-package"] .roster-phone-ref-content{grid-template-columns:106px minmax(0,1fr);align-items:center}
+ [data-phone-field="ref-package"] [data-list-col="c8"]{grid-column:1/-1;grid-row:1}
+ [data-phone-field="ref-package"] [data-list-col="c10"]{grid-column:1;grid-row:2/span 2}
+ [data-phone-field="ref-package"] [data-list-col="c9"]{grid-column:2;grid-row:2}
+ [data-phone-field="ref-package"] [data-list-col="phone_vip"]{grid-column:2;grid-row:3}
+ [data-phone-field="ref-package"] [data-list-col="c6"]{grid-column:1/-1;grid-row:4}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="code-pppoe"] .roster-phone-id-ppp{line-height:15px}
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="code-pppoe"] .roster-phone-id-ppp :is(.roster-copy,.bl-copy,.ocm-copy){min-height:0;height:16px;padding-block:0;line-height:14px;vertical-align:middle}
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="code-pppoe"] .roster-phone-copy-code{height:16px!important;min-height:16px!important;line-height:14px}
+ .j-shell .j-content .roster-phone-table .client-roster-table [data-phone-field="ref-package"] .roster-phone-ref-content{gap:1px}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table [data-phone-field="ref-billing"]{width:210px!important;min-width:210px!important;max-width:210px!important}
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table [data-phone-field="ref-package"]{width:170px!important;min-width:170px!important;max-width:170px!important}
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table [data-phone-field="ref-optical"]{width:100px!important;min-width:100px!important;max-width:100px!important}
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table [data-phone-field="ref-status"]{width:255px!important;min-width:255px!important;max-width:255px!important}
+ .j-shell .j-content .roster-phone-table .roster-phone-id-stack .roster-phone-copy-code{appearance:none;background:none;border:0;padding:0;color:inherit}
+ [data-phone-field="ref-package"] .roster-phone-ref-line{overflow:hidden;text-overflow:ellipsis}
+ [data-phone-field="ref-billing"] .roster-phone-ref-content{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+ [data-phone-field="ref-billing"] .roster-phone-ref-line{overflow:hidden;text-overflow:ellipsis}
+}
+
+@media screen and (max-width:600px){
+  .j-shell .j-content .roster-phone-table .payment-method-icon-only,
+  .j-shell .j-content .roster-phone-table .bl-collector-mark{
+   display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;
+   flex:none;box-sizing:border-box;width:20px;min-width:20px;height:20px;min-height:20px;
+   border-radius:5px;padding:2px;margin:0;font-size:9px;font-weight:700
+  }
+  .j-shell .j-content .roster-phone-table .payment-method-icon-only .brand-icon{width:14px;height:14px}
+  .j-shell .j-content .roster-phone-table .bl-collector-mark{border-radius:50%;color:#4b2965;background:#eee3f3}
+  .j-shell[data-theme="dark"] .j-content .roster-phone-table .bl-collector-mark{color:#f5e9f9;background:#4c3a5d}
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table [data-phone-field="ref-optical"]{width:142px!important;min-width:142px!important;max-width:142px!important}
+ .j-shell .j-content .bl-page .roster-phone-onu{display:grid;gap:1px;font-size:11px;line-height:13px}
+ .j-shell .j-content .bl-page .roster-phone-onu > *{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .j-shell .j-content .bl-page .roster-phone-onu [data-onu-state="los"]{color:var(--jos-danger,currentColor);font-weight:700}
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table [data-phone-field="ref-control"]{
+  width:109px!important;min-width:109px!important;max-width:109px!important;text-align:center;
+  border-inline-end:1px solid var(--phone-table-grid,#cbd4e1)!important
+ }
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table td[data-phone-field="ref-control"] .connection-control-compact{justify-content:center}
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table [data-phone-field="ref-status"]{width:154px!important;min-width:154px!important;max-width:154px!important}
+ .j-shell .j-content .bl-page nav.bl-stats{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(112px,1fr))!important;gap:7px!important;margin-block:10px!important}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat{
+   --stat-ink:#5f377a;--stat-tint:#f4edf8;
+   box-sizing:border-box;min-width:0;min-height:64px;padding:8px!important;display:flex!important;
+   align-items:center;gap:6px;border:1px solid color-mix(in srgb,var(--stat-ink) 24%,transparent)!important;
+   border-inline-start:3px solid var(--stat-ink)!important;border-radius:10px!important;
+   background:var(--stat-tint)!important;color:var(--stat-ink)!important;box-shadow:none!important
+ }
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat[data-status="paid"]{--stat-ink:#237354;--stat-tint:#edf8f1}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat[data-status="due"]{--stat-ink:#a43753;--stat-tint:#fff0f3}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat[data-status="partial"]{--stat-ink:#8c6014;--stat-tint:#fff6df}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat[data-status="collected"]{--stat-ink:#086782;--stat-tint:#e9f8fc}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat[data-status="balance"]{--stat-ink:#984125;--stat-tint:#fff1e8}
+ .j-shell[data-theme="dark"] .j-content .bl-page nav.bl-stats .bl-stat{
+   background:color-mix(in srgb,var(--stat-ink) 25%,#181824)!important;color:#f1eaf7!important
+ }
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat .bl-stat-icon{
+   display:inline-grid!important;place-items:center;flex:none;width:20px;height:20px;border-radius:5px;
+   font-size:12px;color:inherit;background:color-mix(in srgb,var(--stat-ink) 14%,transparent)
+ }
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat strong{font-size:16px!important;line-height:1.12;color:inherit;white-space:nowrap;font-variant-numeric:tabular-nums}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat small{font-size:10px!important;line-height:1.18;color:inherit}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table [data-phone-field="ref-control"]{width:122px!important;min-width:122px!important;max-width:122px!important}
+}
+
+/* Billing phone preview: reference navy, soft paper, semantic accents only. */
+@media screen and (max-width:600px){
+ .j-shell .j-content .bl-page{
+  --billing-roster-navy:#26384e;
+  --billing-roster-ink:#182637;
+  --billing-roster-muted:#526477;
+  --billing-roster-paper:#fff;
+  --billing-roster-line:#d9e2ec;
+  --billing-roster-stripe:#f6f8fb;
+ }
+ .j-shell[data-theme="dark"] .j-content .bl-page{
+  --billing-roster-navy:#253950;
+  --billing-roster-ink:#f0f4f8;
+  --billing-roster-muted:#bac8d6;
+  --billing-roster-paper:#202c3b;
+  --billing-roster-line:#3d4f63;
+  --billing-roster-stripe:#243344;
+ }
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat{
+  --stat-ink:#384f69;
+  background:var(--billing-roster-paper)!important;color:var(--billing-roster-ink)!important;
+  border-color:var(--billing-roster-line)!important;border-inline-start-color:var(--stat-ink)!important;
+  align-items:center!important;
+ }
+ .j-shell[data-theme="dark"] .j-content .bl-page nav.bl-stats .bl-stat{
+  background:var(--billing-roster-paper)!important;color:var(--billing-roster-ink)!important
+ }
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat .bl-stat-icon{color:var(--stat-ink);background:color-mix(in srgb,var(--stat-ink) 12%,transparent)}
+ .j-shell[data-theme="dark"] .j-content .bl-page nav.bl-stats .bl-stat .bl-stat-icon{color:var(--billing-roster-muted)}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat small{color:var(--billing-roster-muted);font-weight:550}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat strong{font-weight:750}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat[aria-current="page"]{
+  outline:2px solid var(--stat-ink);outline-offset:-2px
+ }
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table thead>tr>th{
+  background:var(--billing-roster-navy)!important;color:#f5f8fc!important;
+  border-bottom-color:#66829f!important;font-size:11px!important;font-weight:720
+ }
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table tbody>tr:nth-child(odd)>td{
+  background:var(--billing-roster-paper)!important;color:var(--billing-roster-ink)
+ }
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table tbody>tr:nth-child(even)>td{
+  background:var(--billing-roster-stripe)!important;color:var(--billing-roster-ink)
+ }
+ .j-shell .j-content .bl-page .roster-phone-id-code,
+ .j-shell .j-content .bl-page .roster-phone-ref-line .roster-name{font-weight:720;color:var(--billing-roster-ink)}
+ .j-shell .j-content .bl-page .roster-phone-table [data-phone-field="ref-billing"] .roster-phone-ref-line{
+  font-variant-numeric:tabular-nums;font-weight:600
+ }
+ .j-shell .j-content .bl-page .roster-phone-table [data-phone-field="ref-billing"] .roster-phone-ref-line>small{
+  color:var(--billing-roster-muted);font-weight:500
+ }
+}
+@media screen and (max-width:600px){
+ .j-shell[data-list-page][data-theme]:has(.bl-page) .j-main>.j-topbar{
+  background:#203248!important;border-bottom-color:#657f9a!important;color:#f5f8fc!important
+ }
+ .j-shell[data-list-page][data-theme]:has(.bl-page) .j-topbar :is(.j-menu-toggle,.j-top-icon,.j-preferences-trigger,.j-account-button){
+  color:#f5f8fc!important;background:#30465f!important;border-color:#4c6683!important
+ }
+}
+
+/* Follow a client across the horizontally scrolling Billing table. */
+@media screen and (max-width:600px){
+ .j-shell .j-content .bl-page{
+  --billing-row-slate:#f4f7fb;--billing-row-cyan:#eef8fa;
+  --billing-row-violet:#f7f3fa;--billing-row-sand:#fbf7ef;
+ }
+ .j-shell[data-theme="dark"] .j-content .bl-page{
+  --billing-row-slate:#223043;--billing-row-cyan:#19343a;
+  --billing-row-violet:#30273d;--billing-row-sand:#352d26;
+ }
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table tbody>tr:nth-child(4n+1){--billing-row-fill:var(--billing-row-slate)}
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table tbody>tr:nth-child(4n+2){--billing-row-fill:var(--billing-row-cyan)}
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table tbody>tr:nth-child(4n+3){--billing-row-fill:var(--billing-row-violet)}
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table tbody>tr:nth-child(4n+4){--billing-row-fill:var(--billing-row-sand)}
+ .j-shell .j-content .bl-page .roster-phone-table .client-roster-table tbody>tr:nth-child(n)>td{
+  background:var(--billing-row-fill,var(--billing-roster-paper))!important;
+ }
+}
+
+/* Compact navy Billing reference: two rows of cards, one search and one filter row. */
+@media screen and (max-width:600px){
+ .j-shell .j-content .bl-page .bl-head h1{font-size:18px;line-height:1.2}
+ .j-shell .j-content .bl-page :is(.bl-breadcrumb,.bl-period>span,.bl-v4){display:none}
+ .j-shell .j-content .bl-page nav.bl-stats{
+  grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:5px!important;margin-block:7px!important;
+ }
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat{
+  min-height:45px!important;padding:5px 6px!important;align-items:flex-start!important;
+  justify-content:center;text-align:start;flex-direction:column;overflow:hidden;border-radius:8px;
+ }
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat .bl-stat-icon{display:none!important}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat strong{font-size:15px!important;line-height:1.1;margin:0}
+ .j-shell .j-content .bl-page nav.bl-stats .bl-stat small{font-size:10px!important;line-height:1.18;margin-top:2px}
+ .j-shell .j-content .bl-page .bl-main-filters {
+  display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr)) 36px!important;gap:5px!important;
+ }
+ .j-shell .j-content .bl-page .bl-main-filters .bl-search-box{grid-column:1/4;grid-row:1}
+ .j-shell .j-content .bl-page .bl-main-filters .bl-search-submit{
+  grid-column:4;grid-row:1;display:grid!important;place-items:center;width:36px;min-width:0;padding:0;
+  background:var(--billing-roster-navy);border-color:var(--billing-roster-navy);color:white;
+ }
+ .j-shell .j-content .bl-page .bl-main-filters select{grid-row:2}
+ .j-shell .j-content .bl-page .bl-main-filters select:last-of-type{grid-column:3/5}
+ .j-shell .j-content .bl-page .bl-quick-pills a.is-active{background:var(--billing-roster-navy);color:white}
+ .j-shell .j-content .bl-page .bl-invoice-mark{display:inline-flex;gap:4px;align-items:center}
+ .j-shell .j-content .bl-page .bl-invoice-mark svg,.j-shell .j-content .bl-page .bl-collector-mark svg{width:14px;height:14px;flex:none}
+ .j-shell .j-content .bl-page .bl-invoice-mark svg{color:var(--billing-roster-muted)}
+}
+
+/* 89219 reference. Keep the existing scoped actions; only the compact view changes. */
+@media screen and (max-width:600px){
+ .j-shell[data-list-page][data-theme]:has([data-roster-reference="billing"]) .j-main>.j-topbar{
+  background:#1e293b!important;border-bottom:1px solid #334155!important;
+  min-height:44px;height:44px;padding:4px 8px!important;
+ }
+ .j-shell[data-list-page][data-theme]:has([data-roster-reference="billing"]) .j-topbar :is(.j-menu-toggle,.j-top-icon,.j-preferences-trigger,.j-account-button){
+  width:32px!important;min-width:32px;flex-basis:32px;height:34px!important;min-height:34px;
+  background:transparent!important;border-color:#425166!important;
+ }
+ .j-shell .j-content [data-roster-reference="billing"]{
+  --billing-roster-navy:#1e293b;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .bl-head{
+  min-height:32px;padding:0;align-items:center;gap:5px;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .bl-head h1{
+  position:absolute;clip-path:inset(50%);overflow:hidden;width:1px;height:1px;white-space:nowrap;padding:0;margin:0;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .bl-period{margin-top:0}
+ .j-shell .j-content [data-roster-reference="billing"] .bl-period nav{gap:7px}
+ .j-shell .j-content [data-roster-reference="billing"] .bl-period nav a{width:24px;height:24px}
+ .j-shell .j-content [data-roster-reference="billing"] nav.bl-stats .bl-stat{min-height:45px!important;border-radius:7px}
+ .j-shell .j-content [data-roster-reference="billing"] .bl-main-filters{grid-template-columns:repeat(3,minmax(0,1fr)) 31px!important}
+ .j-shell .j-content [data-roster-reference="billing"] .bl-main-filters :is(input[type=search],select,.bl-search-submit){min-height:31px;height:31px;border-radius:6px}
+ .j-shell .j-content [data-roster-reference="billing"] .bl-main-filters .bl-search-submit{width:31px}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table thead>tr>th{height:31px;border-bottom-color:#39485e!important}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-contact"]{width:112px!important;min-width:112px!important}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-server"]{width:108px!important;min-width:108px!important}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-package"]{width:148px!important;min-width:148px!important;max-width:148px!important}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-billing"]{width:184px!important;min-width:184px!important;max-width:184px!important}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-optical"]{width:115px!important;min-width:115px!important;max-width:115px!important}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"]{width:108px!important;min-width:108px!important;max-width:108px!important}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"]{width:144px!important;min-width:144px!important;max-width:144px!important}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table [data-phone-field="ref-package"] .roster-phone-ref-content{grid-template-columns:96px minmax(0,1fr)}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table [data-phone-field="ref-package"] .bl-expiry{
+  display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding-inline:3px
+ }
+ .bl-row-avatar-select{display:inline-grid;position:relative;place-items:center;width:39px;height:44px;cursor:pointer}
+ .bl-row-avatar-select input[type=checkbox]{position:absolute;inset:0;opacity:0;width:100%;height:100%}
+ .bl-row-avatar-select>span{display:grid;place-items:center;border-radius:50%;width:24px;height:24px;font-size:11px;font-weight:750;color:#233550;background:#dce6f5}
+ .bl-row-avatar-select input:checked+span{background:#173b69;color:white}
+ .bl-row-avatar-select input:focus-visible+span{outline:2px solid var(--jos-action,#1764ed);outline-offset:2px}
+ .bl-row-avatar-select input:checked+span::after{content:"✓";position:absolute;inset-inline-end:1px;bottom:5px;background:#1764ed;color:white;border-radius:50%;width:13px;height:13px;font-size:9px;line-height:13px}
+ .j-shell[data-theme="dark"] .bl-row-avatar-select>span{background:#3a506d;color:#e9f0fa}
+ .j-shell[data-theme="dark"] .bl-row-avatar-select input:checked+span{background:#2662b0}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[role="switch"]{
+  width:67px;min-width:67px!important;height:44px!important;min-height:44px;
+  border-radius:999px!important;padding:3px;font-size:10px;gap:1px;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[role="switch"]>span{border-radius:999px!important}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-billing"] [data-list-col="phone_plan-fee"]{font-size:10px}
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-billing"] [data-list-col="phone_plan-fee"] small{font-size:9px}
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-package"] .roster-phone-ref-content{grid-template-columns:91px minmax(0,1fr)}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-onu [data-onu-state]{
+  width:fit-content;max-width:100%;padding-inline:3px;border-radius:8px;font-size:10px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-onu [data-onu-state="online"]{background:#dcf3ea;color:#145538}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-onu [data-onu-state="los"]{background:#fde6e9;color:#9c2435}
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] .roster-phone-onu [data-onu-state="online"]{background:#184336;color:#bcf1d9}
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] .roster-phone-onu [data-onu-state="los"]{background:#542c3d;color:#ffc0cc}
+}
+
+/* Keep the approved compact geometry; improve the text hierarchy and contrast. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"]{
+  --billing-roster-ink:#0e1b2e;
+  --billing-roster-muted:#34465c;
+  --billing-roster-copy:#064b9b;
+ }
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"]{
+  --billing-roster-ink:#f7faff;
+  --billing-roster-muted:#ced9e8;
+  --billing-roster-copy:#a9d4ff;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table thead>tr>th{
+  color:#fff!important;font-weight:750;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table :is(.roster-name,.roster-phone-copy-code,.roster-package){
+  font-weight:750;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table :is(.roster-name,.roster-phone-copy-code,.roster-package,.bl-phone){
+  color:var(--billing-roster-ink);
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .roster-package{color:var(--roster-ink,var(--billing-roster-ink))}
+ .j-shell .j-content [data-roster-reference="billing"] :is(.bl-period,.bl-period-note,.roster-phone-table .bl-pppoe,.roster-phone-table .roster-code,.roster-phone-table .bl-package-charge){
+  color:var(--billing-roster-muted)
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table :is(.bl-pppoe a,.bl-copy,.roster-phone-row-sync){
+  color:var(--billing-roster-copy);
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table [data-phone-field="ref-billing"] .roster-phone-ref-line>small{
+  font-weight:600;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .bl-payment-meta{font-weight:700;font-variant-numeric:tabular-nums}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .bl-payment-line.is-due{color:#a11d36}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .bl-payment-line.is-partial{color:#764907}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .bl-payment-line.is-paid{color:#126044}
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] .roster-phone-table .bl-payment-line.is-due{color:#ffb2c4}
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] .roster-phone-table .bl-payment-line.is-partial{color:#ffdb93}
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] .roster-phone-table .bl-payment-line.is-paid{color:#a2efca}
+}
+
+/* Keep the information icon with the customer code, separate from the switch. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-id-stack:has([data-billing-sync-slot] summary){padding-inline-end:27px}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-id-stack:has([data-billing-sync-slot] summary) .roster-phone-row-sync{top:24%;height:24px}
+ .j-shell .j-content [data-roster-reference="billing"] [data-billing-sync-slot]:empty{display:none}
+ .j-shell .j-content [data-roster-reference="billing"] [data-billing-sync-slot] .connection-sync-details>summary{
+  display:grid;place-items:center;position:absolute;inset-inline-end:-3px;top:24px;
+  width:28px;height:26px;border-radius:6px;list-style:none
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-billing-sync-slot] .connection-sync-details>summary::-webkit-details-marker{display:none}
+ .j-shell .j-content [data-roster-reference="billing"] [data-billing-sync-slot] .connection-sync-details>summary::after{content:"ⓘ" / "";font-size:15px}
+ .j-shell .j-content [data-roster-reference="billing"] [data-billing-sync-slot] .connection-sync-details>summary>span{
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-billing-sync-slot] .connection-sync-details[open]>div{
+  width:calc(100% + 23px);box-sizing:border-box;white-space:normal;text-align:start;font-size:12px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[role="switch"]{
+  width:89px;min-width:89px!important;background:#f8fafc!important;border:1px solid #77869a!important;
+  padding:2px;font-size:12px!important;gap:2px;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[role="switch"]>span{
+  padding:7px 2px!important;font-weight:800
+ }
+ .j-shell .j-content [data-roster-reference="billing"] button[role="switch"][data-connection-state="on"]>span:first-child{background:#146438!important;color:#fff!important}
+ .j-shell .j-content [data-roster-reference="billing"] button[role="switch"][data-connection-state="off"]>span:nth-child(2){background:#ac2332!important;color:#fff!important}
+ .j-shell .j-content [data-roster-reference="billing"] button[role="switch"][aria-checked="true"]>span:nth-child(2),
+ .j-shell .j-content [data-roster-reference="billing"] button[role="switch"][aria-checked="false"]>span:first-child,
+ .j-shell .j-content [data-roster-reference="billing"] button[role="switch"][aria-checked="mixed"]>span{color:#344357!important}
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[role="switch"]{
+  background:#182536!important;border-color:#899eb8!important
+ }
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] button[role="switch"][aria-checked="true"]>span:nth-child(2),
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] button[role="switch"][aria-checked="false"]>span:first-child,
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] button[role="switch"][aria-checked="mixed"]>span{color:#d5e2f1!important}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-id-stack:has([data-billing-sync-slot] summary) .roster-phone-copy-code{
+  display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-id-stack:has([data-billing-sync-slot] summary) .bl-pppoe{
+  display:inline-block;max-width:calc(100% - 28px);overflow:hidden;text-overflow:ellipsis;vertical-align:middle
+ }
+}
+
+/* One VIP badge and one package amount; line up every billing action. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-package"] .cbs-vip-badge{display:none!important}
+ .j-shell .j-content [data-roster-reference="billing"] .bl-phone-vip-badge{
+  display:inline-block;padding:1px 4px;border:1px solid #c1933f;border-radius:4px;
+  color:#5f3a06;background:#fff2cf;font-size:9px;font-weight:800;line-height:11px
+ }
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] .bl-phone-vip-badge{
+  border-color:#855f2b;color:#ffe2a0;background:#392d19
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-billing"] .roster-phone-ref-content{
+  grid-template-columns:minmax(0,44fr) minmax(0,56fr)
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-billing"] [data-list-col="phone_plan-fee"]{
+  display:flex;gap:2px 4px;align-items:baseline;flex-wrap:wrap;overflow:visible;font-size:11px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-billing"] [data-list-col="phone_plan-fee"] .roster-phone-extra-value{
+  white-space:nowrap;font-weight:750;font-variant-numeric:tabular-nums
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"]{
+  width:156px!important;min-width:156px!important;max-width:156px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .roster-phone-ref-content{
+  display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:4px;align-items:center
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] :is(.billing-status-action,.billing-status-menu,.billing-status-button){
+  width:100%;max-width:100%;min-width:0
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .billing-status-button{
+  justify-content:center;min-height:36px;padding:4px 3px!important;white-space:normal;line-height:1.13
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] :is(.billing-status-label,.billing-status-hover){gap:3px}
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .list-row-tools{
+  justify-content:flex-end
+ }
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-billing"] .bl-payment-line.is-paid{display:none}
+}
+
+/* Router/IP and OLT/ONU share one cell, with the existing separate switch immediately after it. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-optical"][data-optical-combined]{
+  width:214px!important;min-width:214px!important;max-width:214px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-optical-combined] .roster-phone-ref-content{
+  grid-template-columns:minmax(0,42fr) minmax(0,58fr);align-items:center;gap:4px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-optical"] [data-list-col="c17"] .roster-phone-ref-line{
+  overflow:hidden;text-overflow:ellipsis
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-onu .roster-onu-power-label{
+  color:var(--billing-roster-muted);font-size:10px;font-weight:750
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-onu [data-onu-state]{max-width:100%;font-size:9px}
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .bl-sl-title{
+  display:block;white-space:nowrap;font-size:9px;line-height:1;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] th.roster-select input{width:12px;height:12px;margin-top:3px}
+ .bl-row-serial-select{display:inline-grid;position:relative;place-items:center;min-width:39px;height:44px;cursor:pointer}
+ .bl-row-serial-select input[type=checkbox]{position:absolute;inset:0;opacity:0;width:100%;height:100%}
+ .bl-row-serial-select .bl-row-number{padding:2px 4px;border-radius:5px;color:var(--billing-roster-ink);font-weight:750;font-variant-numeric:tabular-nums}
+ .bl-row-serial-select input:checked+.bl-row-number{background:#173b69;color:#fff}
+ .bl-row-serial-select input:focus-visible+.bl-row-number{outline:2px solid var(--jos-action,#1764ed);outline-offset:2px}
+ .j-shell[data-theme="dark"] .bl-row-serial-select input:checked+.bl-row-number{background:#2662b0}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="code-pppoe"]{
+  width:137px!important;min-width:137px!important;max-width:137px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-id-stack{padding-inline-start:25px}
+ .bl-code-avatar{
+  position:absolute;inset-inline-start:0;top:50%;transform:translateY(-50%);display:grid;place-items:center;
+  width:21px;height:21px;border-radius:50%;overflow:hidden;background:#dae6f5;color:#263752;font-weight:750;font-size:10px
+ }
+ .j-shell[data-theme="dark"] .bl-code-avatar{background:#3a506d;color:#e9f0fa}
+ .bl-code-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+ .bl-code-avatar img[hidden]{display:none!important}
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-optical"][data-optical-combined]{
+  width:255px!important;min-width:255px!important;max-width:255px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-optical-combined] .roster-phone-ref-content{
+  grid-template-columns:minmax(0,52fr) minmax(0,48fr)
+ }
+ .bl-router-addresses{font-size:10px;line-height:1.2}
+ .bl-router-addresses .bl-router-ip{white-space:normal;overflow-wrap:anywhere}
+ .bl-router-addresses .bl-router-mac{display:flex;align-items:center;gap:3px;white-space:normal;overflow-wrap:anywhere}
+ .bl-mac-lock-unavailable{display:inline-grid;place-items:center;color:var(--billing-roster-muted);flex:none}
+ .bl-mac-lock-unavailable svg{width:13px;height:13px}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]{
+  display:grid!important;grid-template-columns:1fr 1fr;grid-template-rows:24px 13px;
+  justify-items:stretch;align-content:center;column-gap:2px;row-gap:0;padding:2px 3px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] button[data-presence-in-switch]>span{padding:3px 2px!important}
+ .bl-switch-presence{grid-column:1/-1;font-size:10px;font-weight:800;line-height:12px;text-align:center;color:#344357}
+ .bl-switch-presence[data-presence="online"]{color:#10593a}
+ .bl-switch-presence[data-presence="offline"]{color:#9f2231}
+ .j-shell[data-theme="dark"] .bl-switch-presence{color:#d5e2f1}
+ .j-shell[data-theme="dark"] .bl-switch-presence[data-presence="online"]{color:#a2efca}
+ .j-shell[data-theme="dark"] .bl-switch-presence[data-presence="offline"]{color:#ffb2c4}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .billing-status-button.paid{
+  font-size:14px!important;font-weight:800;min-height:42px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .list-row-actions>summary{
+  background:var(--billing-roster-paper);color:var(--billing-roster-ink);border:1px solid #77869a;
+  box-shadow:none;border-radius:8px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .list-row-actions>summary:after{font-size:24px;font-weight:800}
+}
+
+@media screen and (max-width:600px){
+ .bl-mac-lock-unavailable{
+  width:16px;height:16px;border-radius:50%;background:#e3e9f0;color:#45576d
+ }
+ .bl-mac-lock-unavailable[data-mac-lock="locked"]{background:#ab2031;color:#fff}
+ .bl-mac-lock-unavailable[data-mac-lock="unlocked"]{background:#146438;color:#fff}
+ .j-shell[data-theme="dark"] .bl-mac-lock-unavailable[data-mac-lock="unknown"]{background:#40516a;color:#f4f8ff}
+}
+
+/* Clearer state symbols and button labels, without changing their actions. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .bl-mac-lock-unavailable{
+  width:23px;height:23px;outline:1px solid currentColor;outline-offset:1px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .bl-mac-lock-unavailable svg{width:19px;height:19px}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]{
+  border-width:2px!important;border-color:#64748b!important;font-size:13px!important;font-weight:850!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] button[data-presence-in-switch]>span{
+  font-weight:850!important;letter-spacing:.01em
+ }
+ .j-shell[data-theme="dark"] .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]{
+  border-color:#a5b7ce!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .billing-status-button.paid{
+  font-size:16px!important;font-weight:850;min-height:44px;letter-spacing:.01em
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .billing-status-button.paid>span:first-child{font-weight:850}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]{
+  height:49px!important;min-height:49px;grid-template-rows:24px 13px
+ }
+}
+
+/* Reference: one solid pill with the observed status and a white ON/OFF knob. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]{
+  display:flex!important;align-items:center;justify-content:space-between;gap:3px;
+  width:95px;min-width:95px!important;height:44px!important;min-height:44px;padding:3px!important;
+  color:#fff!important;background:#475569!important;border:2px solid #344458!important;
+  box-shadow:none;opacity:1
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]:has([data-presence="online"]){
+  background:#13613b!important;border-color:#0c4e2d!important;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]:has([data-presence="offline"]){
+  background:#b42132!important;border-color:#921725!important;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch][aria-checked="false"]{
+  flex-direction:row-reverse
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]>.bl-switch-presence{
+  flex:1;min-width:0;padding:0!important;font-size:11px!important;line-height:1.1;font-weight:850!important;color:#fff!important;
+  white-space:normal;overflow-wrap:normal;text-align:center;letter-spacing:0
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-control"] button[data-presence-in-switch]>.bl-switch-thumb{
+  display:grid;place-items:center;flex:0 0 27px;width:27px;height:27px;box-sizing:border-box;padding:0!important;
+  background:#fff!important;color:#172338!important;border-radius:50%!important;font-size:12px!important;font-weight:900!important;letter-spacing:0
+ }
+ .j-shell .j-content [data-roster-reference="billing"] button[data-presence-in-switch]:is([data-connection-state="pending"],[data-connection-state="failed"],[data-connection-state="disconnected"])>.bl-switch-thumb{
+  border:2px dashed #64748b
+ }
+ .j-shell .j-content [data-roster-reference="billing"] button[data-presence-in-switch]:focus-visible{outline:2px solid var(--jos-cyan,#0098d2);outline-offset:2px}
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .list-row-actions>summary::after{
+  content:"" / "";position:absolute;inset-block-start:50%;inset-inline-start:50%;
+  width:5px;height:5px;margin:0;border-radius:50%;background:currentColor;
+  transform:translate(-50%,-50%);box-shadow:0 -7px 0 currentColor,0 7px 0 currentColor;pointer-events:none
+ }
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"]{
+  width:144px!important;min-width:144px!important;max-width:144px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .roster-phone-ref-content{gap:2px}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .list-row-actions>summary{
+  width:44px;min-width:44px;min-height:44px;background:transparent;border-color:transparent;
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .list-row-actions>summary::before{
+  content:"";position:absolute;inset:4px 5px;pointer-events:none;border:1px solid #77869a;border-radius:8px;background:var(--billing-roster-paper)
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .list-row-actions>summary::after{
+  width:6px;height:6px;box-shadow:0 -8px 0 currentColor,0 8px 0 currentColor
+ }
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"]{
+  width:132px!important;min-width:132px!important;max-width:132px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .billing-status-button{
+  min-height:44px;padding-inline:2px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .billing-status-compact-text{
+  display:grid;justify-items:center;gap:1px;min-width:0;max-width:100%;text-align:center
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .billing-status-compact-text>strong{
+  font-size:15px;font-weight:900;line-height:1.05;color:inherit
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .billing-status-compact-amount{
+  font-size:11px;font-weight:800;line-height:1.12;overflow-wrap:anywhere;font-variant-numeric:tabular-nums
+ }
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .billing-status-button.paid>span:first-child{font-weight:900}
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .list-row-actions>summary::before{
+  inset:6px 8px;border-radius:7px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table [data-phone-field="ref-status"] .list-row-actions>summary::after{
+  width:7px;height:7px;box-shadow:0 -9px 0 currentColor,0 9px 0 currentColor
+ }
+}
+
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .billing-status-button.paid{gap:3px}
+ .j-shell .j-content [data-roster-reference="billing"] .billing-paid-chevron{width:14px;height:14px;flex:0 0 14px}
+ .j-shell .j-content [data-roster-reference="billing"] .billing-paid-text{font-weight:900}
+ .j-shell .j-content [data-roster-reference="billing"] .billing-status-menu[open] .billing-paid-chevron{transform:rotate(180deg)}
+}
+
+/* Full column width, original rounded switch, and the same height as Paid. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table td[data-phone-field="ref-control"] .roster-phone-ref-line,
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table td[data-phone-field="ref-control"] .connection-control-compact{
+  width:100%;min-width:0
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table td[data-phone-field="ref-control"] button[data-presence-in-switch]{
+  box-sizing:border-box;width:100%;min-width:0!important;
+  height:44px!important;min-height:44px;border-radius:999px!important;padding-inline:5px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] td[data-phone-field="ref-control"] .connection-control-compact > small[aria-live]{
+  position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden
+ }
+}
+
+/* Align the visible Paid and Action buttons while retaining a wider touch area. */
+@media screen and (max-width:600px){
+ .j-shell .j-content [data-roster-reference="billing"] [data-phone-field="ref-status"] .roster-phone-ref-content{
+  gap:3px;align-items:center
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table td[data-phone-field="ref-status"] .billing-status-button.paid{
+  height:44px;box-sizing:border-box;border-radius:8px!important
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table td[data-phone-field="ref-status"] .list-row-actions>summary{
+  height:44px;min-height:44px
+ }
+ .j-shell .j-content [data-roster-reference="billing"] .roster-phone-table .client-roster-table td[data-phone-field="ref-status"] .list-row-actions>summary::before{
+  inset:-1px 6px;border-radius:8px
+ }
+}
