@@ -27,7 +27,7 @@ assert 'data.readings.length > 150' in receiver
 assert 'source_timestamp: timestamp' in collector
 assert 'safeSecretEqual(auth[1], expected)' in receiver
 assert 'ON CONFLICT(device_id) DO UPDATE' in receiver
-assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString(), beforeAttempt)")
+assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString(), beforeAttempt, spool)")
 assert "await walkSnmpColumn(session,oid" in collector
 switch_collector = Path("scripts/switch-snmp-readonly-collector.mjs").read_text()
 assert "return walkSnmpColumn(session,oid" in switch_collector
@@ -386,3 +386,56 @@ assert.deepEqual(bodies,[JSON.stringify(batch),JSON.stringify(batch)]);
 assert.deepEqual(delays,[1000]);
 """],check=True)
 print("OLT receiver storage failure and identical retry regression passed")
+
+
+# Existing collectors: opt-in bounded durable queue, synthetic outage/restart.
+subprocess.run(["node", "--input-type=module", "-e", r"""
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,readdir,rm,stat} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createOracleSnmpSpool} from './scripts/snmp-collector-delivery.mjs';
+const dir=await mkdtemp(join(tmpdir(),'snmp-spool-test-'));
+const revision='a'.repeat(64),token='t'.repeat(32),start=Date.now();
+let clock=start,allowed=true,offline=true,calls=[],guardChecks=0;
+const guard=async()=>{guardChecks++;if(!allowed)throw Error('grant denied')};
+const fetcher=async(u,o)=>{
+ calls.push(o.body);
+ if(offline)throw Error('offline');
+ const b=JSON.parse(o.body);
+ return Response.json({success:true,device_id:b.device_id,accepted:b.ports.length,source_timestamp:b.source_timestamp});
+};
+const sync={allowCollect:true,approved:true,revision,device:{device_id:7,snmp_version:'v3'},collectorEndpoint:'https://erp.example.test/api/switch/collector'};
+const opt={fetcher,pause:async()=>{},now:()=>clock,beforeAttempt:guard};
+const batches=[1,2].map(if_index=>({device_id:7,snmp_version:'v3',source_timestamp:new Date(start).toISOString(),ports:[{if_index,status:'up'}]}));
+try{
+ const initial=await createOracleSnmpSpool(dir,sync,'switch',token,opt);
+ assert.equal(await initial.drain(),false);
+ await assert.rejects(initial.submit(batches),/transport failed/);
+ assert.equal(calls.length,3);assert.ok(calls.every(b=>b===JSON.stringify(batches[0])));
+ const names=await readdir(dir);assert.equal(names.length,1);
+ const path=join(dir,names[0]),saved=await readFile(path,'utf8');
+ assert.equal((await stat(path)).mode&0o777,0o600);
+ assert.deepEqual(JSON.parse(saved).batches,batches);
+ assert.ok(!saved.includes(token));
+ // No replacement by a newer poll before the pending one is acknowledged.
+ await assert.rejects(initial.submit(batches),e=>e.code==='EEXIST');
+ assert.equal(await readFile(path,'utf8'),saved);
+ const changed=await createOracleSnmpSpool(dir,{...sync,revision:'b'.repeat(64)},'switch',token,opt);
+ await assert.rejects(changed.drain(),/revision mismatch/);
+ const restarted=await createOracleSnmpSpool(dir,sync,'switch',token,opt);
+ allowed=false;calls=[];offline=false;
+ await assert.rejects(restarted.drain(),/grant denied/);assert.equal(calls.length,0);
+ allowed=true;clock=start+10*60_000;
+ await assert.rejects(restarted.drain(),/outside replay window/);assert.equal(calls.length,0);
+ assert.equal(await readFile(path,'utf8'),saved);
+ clock=start+60_000;
+ assert.equal(await restarted.drain(),true);
+ assert.deepEqual(calls,batches.map(b=>JSON.stringify(b)));
+ assert.deepEqual(await readdir(dir),[]);
+ assert.ok(guardChecks>=6);
+}finally{await rm(dir,{recursive:true,force:true})}
+"""],check=True)
+assert "await spool.drain()" in collector and "await spool.drain()" in switch_collector
+assert "await spool.submit(batches)" in collector and "await spool.submit(batches)" in switch_collector
+print("Oracle SNMP bounded durable spool and exact replay regression passed")
