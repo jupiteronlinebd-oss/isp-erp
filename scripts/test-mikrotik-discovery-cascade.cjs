@@ -189,6 +189,19 @@ async function main(){
   // an existing monitor with an unknown identity must not strand PPPoE changes.
   const monitorWrite=branded.indexOf(':local newSource (');
   assert.ok(monitorWrite>0,"Combined installer must contain a monitored source payload");
+  // RouterOS conversion can reject an application-valid interval. Both role
+  // conversions must be checked before either installer starts mutating state.
+  for(const [pppoeSeconds,monitorSeconds] of [[15,45],[0,120],[27,0],[2147483647,19]]){
+    const paired=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"both",
+      {brandName:"Other ISP",pppoeSeconds,monitorSeconds,updateExistingIntervals:true});
+    const firstSource=paired.indexOf(':local newSource (');
+    assert.ok(firstSource>0);
+    const beforeWrite=paired.slice(0,firstSource);
+    for(const seconds of [pppoeSeconds,monitorSeconds]){
+      assert.ok(beforeWrite.includes(`[:typeof [:totime "${seconds}s"]]!="time"`),
+        `Both RouterOS interval conversions must precede source mutation: ${seconds}`);
+    }
+  }
   for(const guard of [
     "Combined installer: ambiguous monitor scripts",
     "Combined installer: ambiguous monitor schedulers",
