@@ -361,21 +361,23 @@ async function test() {
 async function testScopedClientSync(){
   const local=new DatabaseSync(':memory:');
   local.exec(`
-    CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT);
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,protocol_type TEXT DEFAULT 'pppoe');
     CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER);
-    CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
+    CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER,connection_mode TEXT);
     CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
     CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,status_source TEXT,offline_since TEXT,last_online_at TEXT,last_checked_at TEXT,last_session_id TEXT,updated_at TEXT,online_since TEXT);
-    CREATE TABLE customer_bulk_audit(actor_staff_id INTEGER,actor_name TEXT,actor_email TEXT,action TEXT,summary TEXT,target_ids_json TEXT,affected_count INTEGER);
-    INSERT INTO erp_mikrotik_routers VALUES(1,'Scoped router',1,11,1),(2,'Other router',2,21,1),(3,'Unreachable router',1,11,1);
+    CREATE TABLE customer_bulk_audit(actor_staff_id INTEGER,actor_name TEXT,actor_email TEXT,action TEXT CHECK(action IN ('set-status','set-box','assign-employee','extend-expiry')),summary TEXT,target_ids_json TEXT,affected_count INTEGER);
+    CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,after_json TEXT);
+    CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY,is_active INTEGER,last_seen_at TEXT);
+    INSERT INTO erp_mikrotik_routers VALUES(1,'Scoped router',1,11,1,'api_ssl'),(2,'Other router',2,21,1,'api_ssl'),(3,'Unreachable router',1,11,1,'api_ssl'),(4,'Outbound router',1,11,1,'router_agent');
     INSERT INTO staff_branch_scopes VALUES(7,1,11);
     INSERT INTO packages VALUES(1,2),(2,1);
-    INSERT INTO customers VALUES(61,'foreign',1,2,NULL),(62,'unmapped',NULL,NULL,NULL),(63,'conflict',2,1,NULL),(64,'archived',2,1,'2026-11-01'),(65,'unreachable',NULL,3,NULL);
+    INSERT INTO customers(id,username,package_id,mikrotik_router_id,archived_at) VALUES(61,'foreign',1,2,NULL),(62,'unmapped',NULL,NULL,NULL),(63,'conflict',2,1,NULL),(64,'archived',2,1,'2026-11-01'),(65,'unreachable',NULL,3,NULL);
     INSERT INTO customer_network_devices VALUES(63,2,'active');
     INSERT INTO customer_connection_state(customer_id,connection_status,last_checked_at) VALUES(65,'online','2026-11-01 00:00:00');
   `);
-  for(let id=1;id<=60;id++)local.prepare('INSERT INTO customers VALUES(?,?,?,?,NULL)').run(id,'client'+id,id===1?1:2,id===1?1:null);
+  for(let id=1;id<=60;id++)local.prepare('INSERT INTO customers(id,username,package_id,mikrotik_router_id,archived_at) VALUES(?,?,?,?,NULL)').run(id,'client'+id,id===1?1:2,id===1?1:null);
   const calls=[];
   class LocalStatement{
     constructor(sql,args=[]){this.sql=sql;this.args=args;}
@@ -384,11 +386,13 @@ async function testScopedClientSync(){
     async all(){return {results:local.prepare(this.sql).all(...this.args)};}
   }
   const localDb={prepare:sql=>new LocalStatement(sql),batch:async statements=>{
-    for(const s of statements){
-      assert.match(s.sql,/^INSERT INTO (customer_connection_state|customer_bulk_audit)\b/);
-      local.prepare(s.sql).run(...s.args);
-    }
-    return [];
+    local.exec('BEGIN');try{
+      for(const s of statements){
+        assert.match(s.sql,/^INSERT INTO (customer_connection_state|erp_audit_logs)\b/);
+        local.prepare(s.sql).run(...s.args);
+      }
+      local.exec('COMMIT');return [];
+    }catch(error){local.exec('ROLLBACK');throw error;}
   }};
   const worker=read('workers/app.ts');
   const scope=compiled(read('app/lib/customer-branch-scope.server.ts')).STAFF_CUSTOMER_SCOPE_SQL;
@@ -426,6 +430,29 @@ async function testScopedClientSync(){
     assert.equal(selected.synced,2);assert.equal(selected.online,1);assert.equal(selected.offline,1);
     const adminResult=await invoke({mode:'selected',ids:[62,63]}, {...allowed,role:'admin'});
     assert.equal(adminResult.unmapped,2);assert.equal(adminResult.synced,0);
+    assert.equal(local.prepare("SELECT COUNT(*) n FROM customer_bulk_audit").get().n,0,'Do not use the legacy restricted audit action');
+    assert.ok(local.prepare("SELECT COUNT(*) n FROM erp_audit_logs WHERE action='mikrotik.status.sync'").get().n>0);
+    local.exec(`
+     INSERT INTO customers(id,username,mikrotik_router_id) VALUES(70,'agent-online',4),(71,'agent-offline',4),(72,'agent-stale',4),(73,'agent-unknown',4);
+     INSERT INTO mikrotik_router_agent_tokens VALUES(4,1,datetime('now','-30 seconds'));
+     INSERT INTO customer_connection_state(customer_id,connection_status,status_source,last_checked_at) VALUES
+       (70,'online','mikrotik',datetime('now','-45 seconds')),(71,'offline','mikrotik',datetime('now','-50 seconds')),(72,'online','mikrotik',datetime('now','-30 minutes'));
+    `);
+    const before=local.prepare('SELECT * FROM customer_connection_state WHERE customer_id>=70 ORDER BY customer_id').all();
+    const callCount=calls.length;
+    const agent=await invoke({mode:'selected',ids:[70,71,72,73]});
+    assert.equal(agent.status,200);assert.equal(agent.agent_verified,2);assert.equal(agent.live_updated,0);
+    assert.equal(agent.online,1);assert.equal(agent.offline,1);assert.equal(agent.failed_customers,2);
+    assert.equal(calls.length,callCount,'No direct inbound login for outbound agent');
+    assert.deepEqual(local.prepare('SELECT * FROM customer_connection_state WHERE customer_id>=70 ORDER BY customer_id').all(),before,'Agent observations retain original timestamps; missing observations are not fabricated');
+    local.exec("UPDATE mikrotik_router_agent_tokens SET last_seen_at=datetime('now','-30 minutes') WHERE router_id=4");
+    assert.equal((await invoke({mode:'selected',ids:[70]})).status,502);
+    assert.equal(calls.length,callCount);
+    // Exercise real constraint failure and verify JSON + atomic rollback.
+    local.exec("CREATE TRIGGER reject_sync_audit BEFORE INSERT ON erp_audit_logs BEGIN SELECT RAISE(ABORT,'fixture audit unavailable'); END");
+    const beforeFailure=local.prepare('SELECT * FROM customer_connection_state WHERE customer_id=1').get();
+    const failed=await invoke({ids:[1]});assert.equal(failed.status,500);assert.equal(failed.code,'CLIENT_STATUS_SYNC_ERROR');
+    assert.deepEqual(local.prepare('SELECT * FROM customer_connection_state WHERE customer_id=1').get(),beforeFailure);
     console.log('PASS scoped client sync: all-page cursor, selected IDs, explicit router precedence, unmapped/conflict handling, authorization and router-error preservation');
   }finally{local.close();}
 }
