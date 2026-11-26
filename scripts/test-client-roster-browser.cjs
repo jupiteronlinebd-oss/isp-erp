@@ -1046,8 +1046,30 @@ async function main() {
         }else{
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
-          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          assert.equal(measured.billingStatusCount,5);
+          const savedNetworkGroups=table.locator('tbody [data-roster-group="network"]:visible');
+          const compactSavedCards=name==='customers'&&width<=600;
+          const savedMobileRows=table.locator('tbody>tr[data-mobile-expanded]');
+          if(compactSavedCards){
+            assert.equal(await savedMobileRows.count(),5,'All permitted saved-layout cards are present');
+            assert.equal(await savedNetworkGroups.count(),0,'Saved Server visibility does not auto-expand mobile cards');
+            for(const row of await savedMobileRows.all()){
+              const toggle=row.locator('.roster-mobile-expand');
+              assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+              await toggle.click();
+              assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+              assert.equal(await row.locator('[data-roster-group="network"]:visible').count(),1,'Each expanded saved card restores its permitted network field');
+            }
+            await settleLayout(page);
+          }
+          assert.equal(await savedNetworkGroups.count(),5,'All permitted saved network groups are visible when expanded');
           await checkRemoteIpLinks(page);
+          if(compactSavedCards){
+            for(const row of await savedMobileRows.all())await row.locator('.roster-mobile-expand').click();
+            await settleLayout(page);
+            assert.equal(await savedNetworkGroups.count(),0,'Saved-layout cards collapse again before other workflows');
+            assert.equal(await savedMobileRows.locator('.roster-mobile-expand[aria-expanded="false"]').count(),5);
+          }
           if(layout==='legacy'){
             await checkMenus(page,name,label);
             const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();
