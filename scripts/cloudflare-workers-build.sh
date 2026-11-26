@@ -17,6 +17,54 @@ python3 --version
 node -e 'if(Number(process.versions.node.split(".")[0])!==22)throw Error("Node 22 required")'
 npm install --include=optional --no-audit --no-fund
 npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+# Record bounded advisory evidence for the installed dependency graph. This is
+# diagnostic only: an existing moderate warning must not be misrepresented as
+# a passed audit, nor trigger a breaking automatic upgrade. No secrets or raw
+# registry errors are logged. Keep the original mandatory test/build gates.
+audit_report="$(mktemp)"
+if timeout 25s npm audit --json --fetch-retries=0 --fetch-timeout=15000 >"$audit_report" 2>/dev/null; then
+  audit_exit=0
+else
+  audit_exit=$?
+fi
+node --input-type=commonjs - "$audit_report" "$audit_exit" <<'AUDIT_SUMMARY'
+const fs = require('node:fs');
+const path = require('node:path');
+const [file, exitCode] = process.argv.slice(2);
+try {
+  const report = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!report || report.error || !report.vulnerabilities || !report.metadata?.vulnerabilities) throw Error('unavailable');
+  const severities = ['info', 'low', 'moderate', 'high', 'critical', 'total'];
+  const counts = Object.fromEntries(severities.map(s => [s, Number(report.metadata.vulnerabilities[s]) || 0]));
+  const validName = s => typeof s === 'string' && /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(s) && s.length <= 214;
+  const cleanRange = s => typeof s === 'string' && /^[0-9A-Za-z.^~<>=|+* -]{1,150}$/.test(s) ? s : null;
+  const entries = Object.entries(report.vulnerabilities).filter(([name, v]) => validName(name) && v && typeof v === 'object');
+  const packages = entries.slice(0, 100).map(([name, v]) => ({
+    name, severity: severities.slice(0, -1).includes(v.severity) ? v.severity : 'unknown',
+    range: cleanRange(v.range), direct: v.isDirect === true,
+    installedVersions: [...new Set((Array.isArray(v.nodes) ? v.nodes : []).slice(0, 100).flatMap(node => {
+      if (typeof node !== 'string' || !/^(?:node_modules\/(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+\/)*node_modules\/(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(node) || node.split('/').some(s => s === '.' || s === '..')) return [];
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(node, 'package.json'), 'utf8'));
+        return pkg.name === name && typeof pkg.version === 'string' && /^[0-9A-Za-z.+-]{1,80}$/.test(pkg.version) ? [pkg.version] : [];
+      } catch { return []; }
+    }))],
+    advisories: (Array.isArray(v.via) ? v.via : []).slice(0, 20).flatMap(a => {
+      if (validName(a)) return [{ through: a }];
+      if (!a || typeof a !== 'object') return [];
+      const advisory = typeof a.url === 'string' ? a.url.match(/^https:\/\/github\.com\/advisories\/(GHSA-[a-z0-9-]{14})$/i)?.[1] : null;
+      return [{ id: Number.isSafeInteger(a.source) ? a.source : null, ghsa: advisory || null, range: cleanRange(a.range) }];
+    }),
+    fix: v.fixAvailable === true ? 'available' : v.fixAvailable && validName(v.fixAvailable.name) ? {
+      name: v.fixAvailable.name, version: cleanRange(v.fixAvailable.version), major: v.fixAvailable.isSemVerMajor === true
+    } : 'not_reported'
+  }));
+  console.log('Dependency audit evidence: ' + JSON.stringify({ status: 'reported', exitCode: Number(exitCode), counts, packages, truncated: entries.length > 100 }));
+} catch {
+  console.log('Dependency audit evidence: unavailable (no advisory details; exit ' + Number(exitCode) + ')');
+}
+AUDIT_SUMMARY
+rm -f -- "$audit_report"
 # Managed Workers Builds cannot sudo/su to install OS packages.
 # Download the pinned headless browser as the current user; keep the browser test mandatory.
 npx playwright install --only-shell chromium

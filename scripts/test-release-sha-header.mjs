@@ -51,3 +51,8 @@ for (const stage of stages) {
 assert.ok(build.includes("trap cleanup_mobile EXIT"), "Abandoned mobile build must be cleaned up");
 assert.ok(build.includes("rm -rf -- apps/mobile/dist\n  npm run build:web"), "Mobile export must be fresh, not a cached build result");
 console.log("PASS: parallel mobile build preserves mandatory ERP/browser/mobile gates and packages only after both complete");
+
+// Audit warnings must remain diagnosable without disabling any release checks.
+assert.ok(build.includes("timeout 25s npm audit --json --fetch-retries=0 --fetch-timeout=15000"), "Dependency audit request is bounded");
+assert.ok(build.includes("Dependency audit evidence: "), "Emit sanitized advisory evidence, not a false pass");
+assert.ok(!/^[^#\n]*npm audit fix/m.test(build), "Never automatically force dependency upgrades");
