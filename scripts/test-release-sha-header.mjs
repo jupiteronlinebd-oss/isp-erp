@@ -21,3 +21,33 @@ assert.ok(workflow.includes("https://erp.jupiterbd.net/api/dashboard"), "Release
 assert.ok(workflow.includes("x-jupiter-release-sha:"), "Release verifier must check the response header");
 assert.ok(workflow.includes("exit 1"), "Release verifier must fail closed on mismatches");
 console.log("PASS: immutable Worker release header is configured without database or token changes");
+
+// The production build may overlap independent gates, but every gate must
+// still pass for this exact checkout before the version upload step.
+const build = readFileSync("scripts/cloudflare-workers-build.sh", "utf8");
+const stages = [
+  'export VITE_JUPITERBD_RELEASE_SHA="$release_sha"',
+  "setsid bash -Eeuo pipefail -c",
+  "npm ci --prefix apps/mobile --include=optional --no-audit --no-fund",
+  "npm run lint --prefix apps/mobile",
+  "npm run typecheck --prefix apps/mobile",
+  "npm run build:web --prefix apps/mobile",
+  "npm run test:hrm-weekly-off",
+  "node scripts/test-client-roster-browser.cjs",
+  "npm run build\n",
+  "node scripts/test-worker-navigation.mjs",
+  'if wait "$mobile_pid"; then',
+  "exit \"$mobile_status\"",
+  "node scripts/package-mobile-app.mjs",
+  "test -s build/client/mobile-app/index.html",
+  "All configured release checks and ERP/mobile builds passed:"
+];
+let previous = -1;
+for (const stage of stages) {
+  const at = build.indexOf(stage, previous + 1);
+  assert.ok(at > previous, "Release build stage missing/out of order: " + stage);
+  previous = at;
+}
+assert.ok(build.includes("trap cleanup_mobile EXIT"), "Abandoned mobile build must be cleaned up");
+assert.ok(build.includes("rm -rf -- apps/mobile/dist\n  npm run build:web"), "Mobile export must be fresh, not a cached build result");
+console.log("PASS: parallel mobile build preserves mandatory ERP/browser/mobile gates and packages only after both complete");

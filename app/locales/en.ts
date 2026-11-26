@@ -3586,7 +3586,6 @@ export const en = {
   "Net Hours": "Net Hours",
   "Device ID": "Device ID",
   "Last Sync": "Last Sync",
-  "Month": "Month",
   "Present Days": "Present Days",
   "Mobile Days": "Mobile Days",
   "Device Days": "Device Days",

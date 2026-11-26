@@ -720,6 +720,12 @@
 .new-customer-page .client-form-key em { color:#ffd4dc }
 
 .new-customer-page .client-note {grid-column:1/-1;max-width:440px;width:100%}
+/* Fill the spare cells beside Registration Form No. only when Remarks is
+   its next visible field. Leave every other form field and hidden setting intact. */
+.new-customer-page .registration-grid>.client-form-field:has([name="registration_form_no"])+.client-note {grid-column:span 3;max-width:none}
+@container client-form (max-width:940px) {
+  .new-customer-page .registration-grid>.client-form-field:has([name="registration_form_no"])+.client-note {grid-column:span 1}
+}
 .new-customer-page .client-note textarea {height:36px;min-height:36px!important;max-width:100%;resize:vertical}
 .client-entry-header-actions,.entry-settings-actions,.entry-settings-dialog header,.entry-settings-dialog footer {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .entry-settings-button {padding:6px 10px;border:1px solid #ffffff7d;background:#ffffff19;color:white;border-radius:6px;cursor:pointer;font-weight:650}
