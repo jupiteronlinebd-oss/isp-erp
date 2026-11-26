@@ -304,6 +304,26 @@ async function verifyNetworkInventoryLoaderFailures() {
     branch_id:1,pop_id:10,is_active:1,telemetry_router_id:2,telemetry_online:0};
   routeData.routers=[{...existingInventory,oracle_test:{state:'passed',transport:'api',host:'192.0.2.17',port:2207,reason:'verified',verified_at:'2026-11-25T19:52:25Z',serial_verification:'not_checked'}}];
   const initialHtml = renderToStaticMarkup(React.createElement(exported.default));
+  // Reported identity is inventory metadata only; inactive/foreign rows must
+  // never be looked up or accidentally presented as verified API connectivity.
+  const {withRouterTelemetryMetadata}=loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
+  const seen=[];
+  const report={router_id:2,identity:'Fixture auto identity',board_name:'CCR',routeros_version:'7.24',uptime:'1d',cpu_load:10,free_memory:524288,total_memory:1048576,received_at:'2026-11-26T00:00:00Z'};
+  const metadataDb={prepare(sql){assert.match(sql,/FROM network_router_telemetry WHERE router_id IN/);return {bind(...ids){seen.push(...ids);return {all:async()=>({results:[report,{...report,router_id:999,identity:'Foreign fixture'}]})}}}}};
+  const enriched=await withRouterTelemetryMetadata(metadataDb,[existingInventory,{...existingInventory,id:5,is_active:0,telemetry_router_id:999},{...existingInventory,id:6,telemetry_router_id:null}]);
+  assert.deepEqual(seen,[2]);
+  assert.equal(enriched[0].reported_metadata.identity,'Fixture auto identity');
+  assert.equal(enriched[1].reported_metadata,null);
+  assert.equal(enriched[2].reported_metadata,null);
+  const fallback=await withRouterTelemetryMetadata({prepare(){throw Error('Optional telemetry unavailable')}},[existingInventory]);
+  assert.equal(fallback[0].reported_metadata,null);
+  const priorInventoryRows=routeData.routers;
+  routeData={...routeData,routers:[{...enriched[0],name:'Pending router 12345678-1234-4234-8234-123456789012'}]};
+  const reportedHtml=renderToStaticMarkup(React.createElement(exported.default));
+  assert.ok(reportedHtml.includes('Fixture auto identity')&&reportedHtml.includes('7.24')&&reportedHtml.includes('CCR'));
+  assert.doesNotMatch(reportedHtml,/Foreign fixture|API Bridge test passed|Oracle test passed/);
+  routeData={...routeData,routers:priorInventoryRows};
+
   const settingsDialog=initialHtml.match(/<dialog[^>]*class="nm-router-dialog"[\s\S]*?<\/dialog>/)?.[0];
   assert.ok(settingsDialog,'The real settings modal is rendered');
   assert.ok(settingsDialog.indexOf('Server &amp; Location')<settingsDialog.indexOf('Primary Connection &amp; Protocol'));
