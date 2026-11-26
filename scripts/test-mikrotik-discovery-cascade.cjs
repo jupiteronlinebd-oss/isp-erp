@@ -177,6 +177,9 @@ async function main(){
     "Combined installer: unsupported PPPoE source",
     "Combined installer: PPPoE token declaration missing",
     "Combined installer: ambiguous PPPoE token",
+    "Combined installer: PPPoE token is unquoted",
+    "Combined installer: PPPoE token closing quote missing",
+    "Combined installer: PPPoE token format mismatch",
   ]){
     assert.ok(branded.includes(text),"Missing combined-install preflight: "+text);
     assert.ok(branded.indexOf(text)<branded.indexOf(':local desiredName "other-isp-monitor"'),
