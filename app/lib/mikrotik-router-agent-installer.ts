@@ -772,7 +772,33 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
       '  }',
       "}",
     ].join("\n");
-    return controlPreflight + "\n\n" + telemetryInstaller + "\n\n" + agentInstaller;
+    // A non-mutating monitor preflight covers predictable ownership failures
+    // before either role is edited. This is not a transaction or runtime rollback.
+    const monitorMarker=ownedScriptMarker(origin,monitorRouterId,"monitor");
+    const monitorExpectedEndpoint=JSON.stringify(':local endpoint "'+new URL(origin).origin+'/api/network-ingest/'+monitorRouterId+'"');
+    const monitorPreflight=[
+      "{",
+      ...scriptNames(names.monitor,"jos-erp-telemetry-heartbeat",monitorMarker),
+      '  :local monitorScripts [/system script find where name=$scriptName];',
+      '  :local monitorSchedulers [/system scheduler find where name=$schedulerName];',
+      '  :if ([:len $monitorScripts]>1) do={:error "Combined installer: ambiguous monitor scripts; no changes made"};',
+      '  :if ([:len $monitorSchedulers]>1) do={:error "Combined installer: ambiguous monitor schedulers; no changes made"};',
+      '  :if (([:len $monitorScripts]=0) && ([:len $monitorSchedulers]>0)) do={:error "Combined installer: orphaned monitor scheduler; no changes made"};',
+      '  :if ([:len $monitorSchedulers]=1) do={',
+      '    :if ([/system scheduler get [:pick $monitorSchedulers 0] on-event]!=("/system script run " . $scriptName)) do={:error "Combined installer: monitor scheduler ownership mismatch; no changes made"};',
+      '  }',
+      '  :if ([:len $monitorScripts]=1) do={',
+      '    :local monitorSource [/system script get [:pick $monitorScripts 0] source];',
+      '    :local expectedMonitorEndpoint '+monitorExpectedEndpoint+';',
+      '    :if ([:typeof [:find $monitorSource $expectedMonitorEndpoint]]="nil") do={:error "Combined installer: monitor endpoint mismatch; no changes made"};',
+      '    :if (([:typeof [:find $monitorSource "router_snapshot"]]="nil") || ([:typeof [:find $monitorSource "ping_sample"]]="nil") || ([:typeof [:find $monitorSource ":local token "]]="nil")) do={:error "Combined installer: unsupported monitor source; no changes made"};',
+      '    :local monitorTokenDeclaration ":local token ";',
+      '    :local monitorTokenPos [:find $monitorSource $monitorTokenDeclaration];',
+      '    :if ([:typeof [:find $monitorSource $monitorTokenDeclaration ($monitorTokenPos+[:len $monitorTokenDeclaration])]]!="nil") do={:error "Combined installer: ambiguous monitor token; no changes made"};',
+      '  }',
+      "}",
+    ].join("\n");
+    return controlPreflight + "\n\n" + monitorPreflight + "\n\n" + telemetryInstaller + "\n\n" + agentInstaller;
   }
   // Legacy unbranded installers retain their already deployed behavior.
   return telemetryInstaller + "\n\n" + agentInstaller;
