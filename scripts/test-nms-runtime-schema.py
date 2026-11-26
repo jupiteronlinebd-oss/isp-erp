@@ -332,6 +332,9 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  kv.set("nms.oracle.sync.registration.v1",originalRegistration);
  assert.equal((await admin("oracle_sync_approve")).status,200);
  assert.equal((await (await machine(7)).json()).approved,true);
+ const managedConfig=await (await oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id=7&collection=1",{headers:{Authorization:"Bearer "+key}}),env)).json();
+ assert.match(managedConfig.ingest_token,/^[a-f0-9]{64}$/);assert.notEqual(managedConfig.ingest_token,key);
+ assert.equal((await (await machine(7)).json()).ingest_token,undefined);
  const approvedReceipt=await collectionReceipt(7,first.revision);
  assert.equal(approvedReceipt.status,200);
  assert.deepEqual(await approvedReceipt.json(),{success:true,device_id:7,kind:"switch",revision:first.revision,approved:true});

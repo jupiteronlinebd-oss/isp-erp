@@ -53,7 +53,7 @@ async function rowFor(db:D1Database,id:number,scopeStaffId?:number){
  const scope=scopeStaffId===undefined?"":" AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id))";
  return db.prepare("SELECT d.id,lower(coalesce(d.device_type,d.type,'')) AS kind,coalesce(d.management_host,d.ip_address) AS host,s.snmp_port AS port,s.snmp_version AS version,s.connection_mode AS mode,s.snmp_credential_ciphertext AS ciphertext,d.branch_id,d.pop_id,d.status,s.polling_enabled FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=?"+scope).bind(id,...(scopeStaffId===undefined?[]:[scopeStaffId])).first<DeviceRow>();
 }
-async function candidate(env:OracleSyncEnv,r:DeviceRow|null,name:string,oid:string,authorizationNonce:string){
+async function candidate(env:Pick<OracleSyncEnv,"NID_ENCRYPTION_KEY">,r:DeviceRow|null,name:string,oid:string,authorizationNonce:string){
  if(!r||!["olt","switch"].includes(r.kind)||String(r.status||"").toLowerCase()==="archived"||!r.ciphertext||!r.host||
     !Number.isSafeInteger(r.port)||Number(r.port)<1||Number(r.port)>65535||r.polling_enabled!==0||!validIdentity(name,oid))return null;
  const path=ipv4Mode(r.host);
@@ -74,7 +74,7 @@ async function candidate(env:OracleSyncEnv,r:DeviceRow|null,name:string,oid:stri
  const revision=await digestHex(JSON.stringify([r.id,r.kind,r.host,r.port,r.version,r.mode,r.branch_id,r.pop_id,r.ciphertext,name,oid,authorizationNonce]));
  return {device_id:r.id,kind:r.kind,host:r.host,port:r.port,version:r.version,path_mode:path,expected_sys_name:name,expected_sys_object_id:oid,revision,credential};
 }
-async function candidateOrNull(env:OracleSyncEnv,row:DeviceRow|null,name:string,oid:string,authorizationNonce:string){
+async function candidateOrNull(env:Pick<OracleSyncEnv,"NID_ENCRYPTION_KEY">,row:DeviceRow|null,name:string,oid:string,authorizationNonce:string){
  try{return await candidate(env,row,name,oid,authorizationNonce)}catch{return null}
 }
 const noStore=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
@@ -85,6 +85,27 @@ const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.
 const deviceSnapshotSQL="EXISTS(SELECT 1 FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=? AND lower(coalesce(d.device_type,d.type,''))=? AND coalesce(d.management_host,d.ip_address) IS ? AND s.snmp_port IS ? AND s.snmp_version IS ? AND s.connection_mode IS ? AND s.snmp_credential_ciphertext IS ? AND d.branch_id IS ? AND d.pop_id IS ? AND d.status IS ? AND s.polling_enabled IS ?)";
 const registrationSnapshotSQL="EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)";
 const deviceSnapshotArgs=(r:DeviceRow)=>[r.id,r.kind,r.host,r.port,r.version,r.mode,r.ciphertext,r.branch_id,r.pop_id,r.status,r.polling_enabled];
+// A managed collector receives a device/revision-bound bearer, not the global
+// host key or legacy collector bearer. No new persisted secret is necessary.
+async function oracleSnmpIngestToken(secret:string|undefined,g:Grant,id:number,kind:"olt"|"switch"){
+ const root=await crypto.subtle.importKey("raw",decodeKey(secret),"HKDF",false,["deriveKey"]);
+ const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode("jos-erp:nms:credential-salt:v1"),info:encoder.encode("jos-erp:nms:oracle-snmp-ingest:v1")},root,{name:"HMAC",hash:"SHA-256",length:256},false,["sign"]);
+ return hex(new Uint8Array(await crypto.subtle.sign("HMAC",key,encoder.encode(JSON.stringify([g.generation,id,kind,g.revision])))));
+}
+export type OracleSnmpWriteGuard={sql:string;args:(string|number|null)[];revision:string};
+export async function authorizeOracleSnmpWrite(env:Pick<OracleSyncEnv,"DB"|"NID_ENCRYPTION_KEY">,token:string,id:unknown,kind:"olt"|"switch",revision:string,version:unknown):Promise<{guard:OracleSnmpWriteGuard}|{status:401|403|409}>{
+ if(!hashPattern.test(token))return {status:401};
+ if(typeof id!=="number"||!Number.isSafeInteger(id)||id<1||!hashPattern.test(revision))return {status:409};
+ const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw),key=grantKey(id),raw=await setting(env.DB,key),g=grant(raw);
+ if(!reg||regRaw===null||!g||raw===null||g.generation!==reg.generation)return {status:403};
+ if(g.revision!==revision||!g.approved||g.last_result!=="passed")return {status:409};
+ if(!safeSecretEqual(token,await oracleSnmpIngestToken(env.NID_ENCRYPTION_KEY,g,id,kind)))return {status:401};
+ const row=await rowFor(env.DB,id),current=await candidateOrNull(env,row,g.expected_sys_name,g.expected_sys_object_id,g.authorization_nonce);
+ if(!row||!current||current.kind!==kind||current.version!==version||current.revision!==revision)return {status:409};
+ // These same snapshots are bound inside EVERY mutation of the receiver's
+ // transaction. A concurrent revoke, scope/setting edit or key rotation wins.
+ return {guard:{sql:"("+registrationSnapshotSQL+" AND "+registrationSnapshotSQL+" AND "+deviceSnapshotSQL+")",args:[oracleKey,regRaw,key,raw,...deviceSnapshotArgs(row)],revision}};
+}
 async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null,scopedDevice?:DeviceRow,revisionGuard?:{row:DeviceRow;registration:string},routerGuard?:{row:RouterLink;registration:string;testRaw:string}){
  const value=JSON.stringify(next);
  // Recheck the same Branch/POP and device kind inside the conditional write,
@@ -202,7 +223,11 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
        return noStore({success:false,error:"Current approved collection revision required"},409);
      return noStore({success:true,device_id:id,kind:c.kind,revision:g.revision,approved:true});
    }
-   return noStore({success:true,...c,approved:g.approved===true});
+   const collect=url.searchParams.get("collection")==="1"&&g.approved===true&&g.last_result==="passed";
+   const ingestToken=collect?await oracleSnmpIngestToken(env.NID_ENCRYPTION_KEY,g,id,c.kind as "olt"|"switch"):undefined;
+   // Receipt-only and test-only requests never expose an ingest bearer.
+   if(collect&&(await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,key)!==raw))return noStore({success:false,error:"Permission changed; retry configuration"},409);
+   return noStore({success:true,...c,approved:g.approved===true,...(ingestToken?{ingest_token:ingestToken}:{})});
  }
  if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);
  if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))return noStore({success:false,error:"JSON required"},415);

@@ -1,3 +1,4 @@
+import type {OracleSnmpWriteGuard} from "./nms-snmp-secret.server";
 /**
  * Standard IETF IF-MIB / IF-X-MIB read-only OIDs for Ethernet switch ports.
  * Only GET / GETNEXT / GETBULK / subtree operations; no SNMP SET or writes.
@@ -35,7 +36,7 @@ export type SwitchSnmpPayload={
  device_id:unknown;snmp_version:unknown;source_timestamp:unknown;ports:unknown;
 };
 /** Latest port snapshot + bounded CCTV-style FIFO traffic ring; never updates device or OLT rows. */
-export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPayload){
+export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPayload,writeGuard?:OracleSnmpWriteGuard){
   if(payload.snmp_version!=="v2c"&&payload.snmp_version!=="v3")throw new SwitchSnmpValidationError("Only read-only SNMP v2c/v3 collector payloads are accepted");
   if(!Number.isSafeInteger(payload.device_id)||Number(payload.device_id)<1)throw new SwitchSnmpValidationError("Invalid switch ID");
   const deviceId=Number(payload.device_id);
@@ -83,22 +84,27 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
     predicate("switch_snmp_traffic_samples",counters)+")";
   const incoming=JSON.stringify(rows);
   const guardArgs=[incoming,deviceId,timestamp,incoming,deviceId,timestamp];
+  const authorizationSQL=writeGuard?" AND "+writeGuard.sql:"",authorizationArgs=writeGuard?.args??[];
   const result=await db.batch([
-    db.prepare("SELECT "+conflict+" AS conflict").bind(...guardArgs),
+    db.prepare("SELECT "+conflict+" AS conflict"+(writeGuard?", "+writeGuard.sql+" AS authorized":"")).bind(...guardArgs,...authorizationArgs),
     db.prepare(
       "INSERT INTO switch_snmp_ports_latest(device_id,if_index,"+fields.join(",")+",source_timestamp) "+
-      "SELECT ?,"+extract("if_index")+","+fields.map(extract).join(",")+",? FROM json_each(?) r WHERE NOT "+conflict+
+      "SELECT ?,"+extract("if_index")+","+fields.map(extract).join(",")+",? FROM json_each(?) r WHERE NOT "+conflict+authorizationSQL+
       " ON CONFLICT(device_id,if_index) DO UPDATE SET "+
       [...fields,"source_timestamp"].map(c=>c+"=excluded."+c).join(",")+
       ",updated_at=datetime('now') WHERE excluded.source_timestamp>switch_snmp_ports_latest.source_timestamp"
-    ).bind(deviceId,timestamp,incoming,...guardArgs),
+    ).bind(deviceId,timestamp,incoming,...guardArgs,...authorizationArgs),
     db.prepare(
       "INSERT OR IGNORE INTO switch_snmp_traffic_samples(device_id,if_index,source_timestamp,"+counters.join(",")+") "+
       "SELECT ?,"+extract("if_index")+",?,"+counters.map(extract).join(",")+
-      " FROM json_each(?) r WHERE NOT "+conflict
-    ).bind(deviceId,timestamp,incoming,...guardArgs)
+      " FROM json_each(?) r WHERE NOT "+conflict+authorizationSQL
+    ).bind(deviceId,timestamp,incoming,...guardArgs,...authorizationArgs)
   ]);
-  const replayConflict=result[0]?.results?.[0] as {conflict?:number}|undefined;
+  const replayConflict=result[0]?.results?.[0] as {conflict?:number;authorized?:number}|undefined;
+  if(writeGuard){
+    if(replayConflict?.authorized===0)throw new SwitchSnmpReplayConflict("Oracle collection permission changed");
+    if(replayConflict?.authorized!==1)throw Error("Missing Switch authorization check");
+  }
   if(replayConflict?.conflict===1)throw new SwitchSnmpReplayConflict("Conflicting Switch observation at existing timestamp");
   if(replayConflict?.conflict!==0)throw new Error("Missing Switch replay check");
   // The existing FIFO trigger retains the newest 160k traffic samples.

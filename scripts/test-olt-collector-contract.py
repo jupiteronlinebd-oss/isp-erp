@@ -558,3 +558,66 @@ try{
 assert "await spool.drain()" in collector and "await spool.drain()" in switch_collector
 assert "await spool.submit(batches)" in collector and "await spool.submit(batches)" in switch_collector
 print("Oracle SNMP bounded durable spool and exact replay regression passed")
+
+# Managed receiver authorization is inside the SAME transaction as every
+# observation; real route handlers, grant cryptography and isolated SQLite.
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript"),{DatabaseSync}=require("node:sqlite"),crypto=require("node:crypto");
+const auth={digestHex:async s=>crypto.createHash("sha256").update(s).digest("hex"),safeSecretEqual:(a,b)=>a===b};
+function load(path,resolve){const m={exports:{}};new Function("require","module","exports",ts.transpileModule(fs.readFileSync(path,"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(resolve,m,m.exports);return m.exports}
+const secret=load("app/lib/nms-snmp-secret.server.ts",n=>n==="./auth.server"?auth:n==="./oracle-host-bundle.server"?{getOracleHostBundle:async()=>assert.fail("unexpected bundle")}:assert.fail(n));
+const switchLib=load("app/lib/switch-snmp.server.ts",()=>assert.fail("unexpected runtime import"));
+const resolve=n=>n==="../lib/auth.server"?auth:n==="../lib/nms-snmp-secret.server"?secret:n==="../lib/switch-snmp.server"?switchLib:assert.fail(n);
+const oltAction=load("app/routes/api.olt-collector.tsx",resolve).action,switchAction=load("app/routes/api.switch-collector.tsx",resolve).action;
+const sqlite=new DatabaseSync(":memory:");
+sqlite.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);"+
+ "CREATE TABLE network_devices(id INTEGER PRIMARY KEY,device_type TEXT,type TEXT,status TEXT,management_host TEXT,ip_address TEXT,branch_id INTEGER,pop_id INTEGER,vendor TEXT,brand TEXT);"+
+ "CREATE TABLE nms_device_settings(device_id INTEGER PRIMARY KEY,snmp_port INTEGER,snmp_version TEXT,connection_mode TEXT,snmp_credential_ciphertext TEXT,polling_enabled INTEGER);"+
+ "CREATE TABLE switch_snmp_ports_latest(device_id INTEGER,if_index INTEGER,if_name TEXT,if_alias TEXT,port_type TEXT,status TEXT,speed_bps INTEGER,rx_bytes INTEGER,tx_bytes INTEGER,rx_bps INTEGER,tx_bps INTEGER,source_timestamp TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(device_id,if_index));"+
+ "CREATE TABLE switch_snmp_traffic_samples(device_id INTEGER,if_index INTEGER,source_timestamp TEXT,rx_bytes INTEGER,tx_bytes INTEGER,rx_bps INTEGER,tx_bps INTEGER,PRIMARY KEY(device_id,if_index,source_timestamp));"+
+ "CREATE TABLE olt_connector_configs(device_id INTEGER UNIQUE,vendor_key TEXT,management_host TEXT,snmp_version TEXT,polling_enabled INTEGER,connection_status TEXT,last_attempt_at TEXT,last_success_at TEXT,last_error_code TEXT,updated_at TEXT);"+
+ "CREATE TABLE olt_connector_samples(device_id INTEGER,sample_type TEXT,item_key TEXT,status TEXT,rx_power_dbm REAL,tx_power_dbm REAL,source_timestamp TEXT,payload_json TEXT);");
+let race=null;
+const db={prepare(sql){return {bind(...args){return {sql,args,first:async()=>sqlite.prepare(sql).get(...args)}}}},async batch(statements){if(race){const f=race;race=null;f()}sqlite.exec("BEGIN");try{const out=statements.map(({sql,args})=>sql.startsWith("SELECT ")?{results:sqlite.prepare(sql).all(...args)}:sqlite.prepare(sql).run(...args));sqlite.exec("COMMIT");return out}catch(e){sqlite.exec("ROLLBACK");throw e}}};
+const key="a".repeat(64),generation="b".repeat(64),nonce="c".repeat(64),wrap="ab".repeat(32),legacy="z".repeat(32);
+const env={DB:db,NID_ENCRYPTION_KEY:wrap,SWITCH_COLLECTOR_TOKEN:legacy,OLT_COLLECTOR_TOKEN:legacy};
+const regKey="nms.oracle.sync.registration.v1",put=(k,v)=>sqlite.prepare("INSERT OR REPLACE INTO settings VALUES(?,?)").run(k,JSON.stringify(v));
+const count=t=>sqlite.prepare("SELECT count(*) n FROM "+t).get().n;
+(async()=>{
+ const reg={token_hash:await auth.digestHex(key),generation};put(regKey,reg);
+ const cipher=await secret.encryptNmsSnmpCredential({community:"fixture-read-only"},wrap);
+ const stamp=new Date().toISOString(),name="fixture",oid="1.3.6.1.4.1.99999";
+ for(const [id,kind,action,tables] of [[7,"switch",switchAction,["switch_snmp_ports_latest","switch_snmp_traffic_samples"]],[8,"olt",oltAction,["olt_connector_configs","olt_connector_samples"]]]){
+  const host="10.44.0."+id,grantKey="nms.oracle.sync.device.v1."+id;
+  sqlite.prepare("INSERT INTO network_devices VALUES(?,?,NULL,'active',?,NULL,1,2,'fixture',NULL)").run(id,kind,host);
+  sqlite.prepare("INSERT INTO nms_device_settings VALUES(?,161,'v2c','wireguard_snmp',?,0)").run(id,cipher);
+  const revision=await auth.digestHex(JSON.stringify([id,kind,host,161,"v2c","wireguard_snmp",1,2,cipher,name,oid,nonce]));
+  const grant={generation,authorization_nonce:nonce,revision,expected_sys_name:name,expected_sys_object_id:oid,last_result:"passed",verified_at:stamp,approved:true};
+  put(grantKey,grant);
+  const config=await secret.oracleSyncMachine(new Request("https://erp.example.test/api/nms/agent-config?collector=oracle&device_id="+id+"&collection=1",{headers:{Authorization:"Bearer "+key}}),env);
+  assert.equal(config.status,200);const token=(await config.json()).ingest_token;assert.match(token,/^[a-f0-9]{64}$/);assert.notEqual(token,key);
+  const payload={device_id:id,snmp_version:"v2c",source_timestamp:stamp,...(kind==="olt"?{readings:[{type:"onu",key:"onu1",status:"online"}]}:{ports:[{if_index:1,status:"up"}]})};
+  const send=(bearer=token,rev=revision,body=payload)=>action({request:new Request("https://erp.example.test/api/"+kind+"/collector",{method:"POST",headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json",...(rev===null?{}:{"X-Oracle-Grant-Revision":rev})},body:JSON.stringify(body)}),context:{cloudflare:{env}}});
+  const baseline=tables.map(count);
+  assert.equal((await send(key)).status,401);
+  assert.equal((await send(legacy)).status,401);
+  assert.equal((await send(token,null)).status,401);
+  assert.equal((await send(token,"d".repeat(64))).status,409);
+  assert.equal((await send(token,revision,{...payload,snmp_version:"v3"})).status,409);
+  assert.deepEqual(tables.map(count),baseline);
+  for(const [mutate,restore] of [
+   [()=>put(grantKey,{revoked:true}),()=>put(grantKey,grant)],
+   [()=>put(regKey,{...reg,generation:"e".repeat(64)}),()=>put(regKey,reg)],
+   [()=>sqlite.prepare("UPDATE network_devices SET pop_id=3 WHERE id=?").run(id),()=>sqlite.prepare("UPDATE network_devices SET pop_id=2 WHERE id=?").run(id)],
+   [()=>sqlite.prepare("UPDATE nms_device_settings SET snmp_port=1161 WHERE device_id=?").run(id),()=>sqlite.prepare("UPDATE nms_device_settings SET snmp_port=161 WHERE device_id=?").run(id)]
+  ]){race=mutate;assert.equal((await send()).status,409);assert.deepEqual(tables.map(count),baseline);restore()}
+  const ok=await send();assert.equal(ok.status,200);assert.equal((await ok.json()).oracle_revision,revision);
+  assert.deepEqual(tables.map(count),baseline.map(n=>n+1));
+  assert.equal((await send()).status,200);assert.deepEqual(tables.map(count),baseline.map(n=>n+1));
+  put(grantKey,{...grant,approved:false});assert.equal((await send()).status,409);
+  // The legacy collector protocol remains independent of managed grants.
+  assert.equal((await send(legacy,null)).status,200);
+ }
+ sqlite.close();console.log("Oracle managed OLT/Switch device bearer and atomic revocation races passed");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""],check=True)

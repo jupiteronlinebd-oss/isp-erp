@@ -1,8 +1,9 @@
 import type { ActionFunctionArgs } from "react-router";
 import { safeSecretEqual } from "../lib/auth.server";
+import {authorizeOracleSnmpWrite,type OracleSnmpWriteGuard} from "../lib/nms-snmp-secret.server";
 
 /** Outbound HTTPS delivery from a trusted LAN SNMP reader; Workers never poll UDP/161. */
-type IngestEnv = { DB: D1Database; OLT_COLLECTOR_TOKEN?: string };
+type IngestEnv = { DB: D1Database; OLT_COLLECTOR_TOKEN?: string; NID_ENCRYPTION_KEY?:string };
 type Reading = {
   type?: unknown; key?: unknown; status?: unknown; pon_key?: unknown;
   rx_power_dbm?: unknown; tx_power_dbm?: unknown;
@@ -21,9 +22,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (request.method !== "POST") return respond({ success: false, error: "POST required" }, 405);
   const env = context.cloudflare.env as IngestEnv;
   const expected = env.OLT_COLLECTOR_TOKEN || "";
-  if (expected.length < 32) return respond({ success: false, error: "OLT collector receiver not configured" }, 503);
+  const managedRevision=request.headers.get("X-Oracle-Grant-Revision");
+  if (managedRevision===null && expected.length < 32) return respond({ success: false, error: "OLT collector receiver not configured" }, 503);
   const auth = /^Bearer (.+)$/i.exec(request.headers.get("Authorization") || "");
-  if (!auth || !safeSecretEqual(auth[1], expected)) {
+  if (!auth || (managedRevision===null ? !safeSecretEqual(auth[1], expected) : safeSecretEqual(auth[1],expected))) {
     return respond({ success: false, error: "Collector authentication failed" }, 401);
   }
   if (!(request.headers.get("Content-Type") || "").toLowerCase().startsWith("application/json")) {
@@ -71,6 +73,12 @@ export async function action({ request, context }: ActionFunctionArgs) {
     verified.push({ type: type as string, key, status: r.status as string, pon, rx, tx });
   }
   try {
+    let writeGuard:OracleSnmpWriteGuard|undefined;
+    if(managedRevision!==null){
+      const authorization=await authorizeOracleSnmpWrite(env,auth[1],deviceId,"olt",managedRevision,data.snmp_version);
+      if("status" in authorization)return respond({success:false,error:"Oracle collection permission invalid or changed"},authorization.status);
+      writeGuard=authorization.guard;
+    }
     const device = await env.DB.prepare(
       "SELECT id,COALESCE(NULLIF(vendor,''),NULLIF(brand,''),'unknown') AS vendor," +
       "COALESCE(NULLIF(management_host,''),NULLIF(ip_address,'')) AS host " +
@@ -94,24 +102,30 @@ export async function action({ request, context }: ActionFunctionArgs) {
       "OR s.rx_power_dbm IS NOT json_extract(r.value,'$.rx') OR s.tx_power_dbm IS NOT json_extract(r.value,'$.tx') " +
       "OR s.payload_json IS NOT json_extract(r.value,'$.meta'))";
     const guardArgs = [incoming, deviceId, timestamp];
+    const authorizationSQL=writeGuard?" AND "+writeGuard.sql:"",authorizationArgs=writeGuard?.args??[];
     const result = await env.DB.batch([
-      env.DB.prepare("SELECT " + conflict + " AS conflict").bind(...guardArgs),
+      env.DB.prepare("SELECT " + conflict + " AS conflict"+(writeGuard?", "+writeGuard.sql+" AS authorized":"")).bind(...guardArgs,...authorizationArgs),
       env.DB.prepare(
         "INSERT INTO olt_connector_configs " +
         "(device_id,vendor_key,management_host,snmp_version,polling_enabled,connection_status,last_attempt_at,last_success_at) " +
-        "SELECT ?,?,?,?,0,'online',datetime('now'),datetime('now') WHERE NOT " + conflict + " " +
+        "SELECT ?,?,?,?,0,'online',datetime('now'),datetime('now') WHERE NOT " + conflict + authorizationSQL + " " +
         "ON CONFLICT(device_id) DO UPDATE SET connection_status='online'," +
         "last_attempt_at=datetime('now'),last_success_at=datetime('now'),last_error_code=NULL,updated_at=datetime('now')"
-      ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version, ...guardArgs),
+      ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version, ...guardArgs,...authorizationArgs),
       env.DB.prepare(
         "INSERT INTO olt_connector_samples(device_id,sample_type,item_key,status,rx_power_dbm,tx_power_dbm,source_timestamp,payload_json) " +
         "SELECT ?,json_extract(r.value,'$.type'),json_extract(r.value,'$.key'),json_extract(r.value,'$.status')," +
         "json_extract(r.value,'$.rx'),json_extract(r.value,'$.tx'),?,json_extract(r.value,'$.meta') " +
-        "FROM json_each(?) r WHERE NOT " + conflict + " AND NOT EXISTS (" +
+        "FROM json_each(?) r WHERE NOT " + conflict + authorizationSQL + " AND NOT EXISTS (" +
         "SELECT 1 FROM olt_connector_samples s WHERE s.device_id=? AND s.source_timestamp=? " +
         "AND s.sample_type=json_extract(r.value,'$.type') AND s.item_key=json_extract(r.value,'$.key'))"
-      ).bind(deviceId,timestamp,incoming,...guardArgs,deviceId,timestamp)
+      ).bind(deviceId,timestamp,incoming,...guardArgs,...authorizationArgs,deviceId,timestamp)
     ]);
+    if(writeGuard){
+      const authorized=result[0]?.results?.[0]?.authorized;
+      if(authorized===0)return respond({success:false,error:"Oracle collection permission changed"},409);
+      if(authorized!==1)throw Error("Missing OLT authorization check");
+    }
     const replayConflict = result[0]?.results?.[0]?.conflict;
     if (replayConflict === 1) return respond({ success: false, error: "Conflicting OLT observation at existing timestamp" }, 409);
     if (replayConflict !== 0) throw new Error("Missing OLT replay check");
@@ -121,5 +135,5 @@ export async function action({ request, context }: ActionFunctionArgs) {
     console.warn("OLT SNMP observation storage unavailable");
     return respond({ success: false, error: "Could not store OLT observations" }, 503);
   }
-  return respond({ success: true, device_id: deviceId, accepted: verified.length, timestamp });
+  return respond({ success: true, device_id: deviceId, accepted: verified.length, timestamp,...(managedRevision!==null?{oracle_revision:managedRevision}:{}) });
 }
