@@ -60,7 +60,13 @@ function createVideoRosterRows(){
  });
 }
 // End shared fixture row seed.
-const rows=savedState?.rows||createRosterRows();
+const phoneDensity=search.get('scenario')==='phone-density';
+const rows=savedState?.rows||(phoneDensity
+ ?createVideoRosterRows().map((row,index)=>({...row,
+   name:index===0?'মোহাম্মদ আব্দুর রহমান চৌধুরী দীর্ঘ পরীক্ষামূলক গ্রাহক নাম':index===1?'Alexandria Christopher Montgomery Long Fixture Subscriber':row.name,
+   package_name:index<2?'Enterprise Business Extended Family Package 1000 Mbps':row.package_name
+ }))
+ :createRosterRows());
 if(savedState){
  const list=page==='billing'?'billing':'clients',key=`jupiter-list-columns:${list}:${savedState.view.revision}`,seedKey=`fixture-legacy-seeded:${list}:${videoScenario?'video':search.get('layout')}:${search.get('permissions')||'authorized'}`;
  if(!localStorage.getItem(seedKey)){localStorage.setItem(key,JSON.stringify(savedState.legacyHidden));localStorage.setItem(seedKey,'1');}
@@ -236,7 +242,7 @@ if(savedState){
  if(savedState.canReadFinance)billing.periodSummary={total_clients:5,total_bills:4,billed_clients:4,paid_clients:2,unpaid_clients:1,partial_clients:1,due_clients:2,collected:1900,due:1000};
  else{billing.periodSummary={};billing.summary={};clients.stats={active:5,newThisMonth:1,presence:{available:false}};}
 }
-if(videoScenario){
+if(videoScenario||phoneDensity){
  Object.assign(clients,{total:13,pageSize:100,limit:'100',stats:{active:13,due:1,newThisMonth:1,presence:{available:true,total:13,online:3,offline:8,unknown:2}}});
  Object.assign(billing,{total:13,limit:100,periodSummary:{total_clients:13,total_bills:1,billed_clients:1,paid_clients:0,unpaid_clients:1,partial_clients:0,due_clients:1,collected:0,due:2500}});
 }
@@ -302,7 +308,7 @@ const printData={invoices:printRow?[{id:printInvoiceId,invoice_number:'JBD-2026-
  package_name:printRow.package_name,payments_json:printRow.period_received?JSON.stringify([{amount:printRow.period_received,discount:0,advance:0,method:'cash',payment_date:'2026-11-08'}]):'[]'}]:[],
  brand:{showLogo:true,logo:'/jupiter-logo.svg',companyName:'JupiterBD',address:'Synthetic print preview',currency:'BDT'},
  canEdit:false,exactInvoice:true};
-if(videoScenario)Object.assign(monitoring,{stats:{total:13,online:3,offline:8,unknown:2},matching:13});
+if(videoScenario||phoneDensity)Object.assign(monitoring,{stats:{total:13,online:3,offline:8,unknown:2},matching:13});
 const scheduleKind=search.get('kind')==='status'?'status':'package',scheduleFrom=search.get('from')||'clients';
 const scheduler={kind:scheduleKind,customerId:1,back:scheduleFrom==='billing'?'/billing/list':scheduleFrom==='monitoring'?'/network/online-clients':'/customers',from:scheduleFrom,ready:true,
  customer:{id:1,name:rows[0].name,username:rows[0].username,desired_state:'on',...(scheduleKind==='package'?{package_id:1,package_name:'Basic 20 Mbps',monthly_bill:500}:{})},

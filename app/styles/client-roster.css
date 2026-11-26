@@ -155,3 +155,50 @@
 .client-diagnostic-footer button:first-child{background:var(--jos-action,#1769c6);color:var(--jos-action-text,#fff);border-color:transparent}
 .ocm-reference-client .client-network-trigger[data-menu-key="client-network-diagnostics"]{font-size:13px;font-weight:700;white-space:normal;line-height:1.4}
 @media(max-width:600px){.j-shell .client-diagnostics-dialog[open]{width:calc(100vw - 16px);max-height:94dvh}.client-diagnostics-dialog .roster-action-body{padding:12px}.client-diagnostics-dialog header strong{font-size:20px}.client-diagnostic-card{padding:10px}.client-diagnostics-dialog .client-network-rates{font-size:14px}.client-diagnostic-footer button{min-height:44px}.client-diagnostics-dialog .client-diagnostic-card dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Independent phone compartments. The extra heading is never a desktop/print column. */
+.j-shell .j-content .client-roster-wrap .client-roster-table tbody td.roster-phone-summary{display:none}
+@media screen and (max-width:600px){
+ /* Keep the existing KPI links, with less unused space above the list. */
+ .j-shell .j-content .customers-page .roster-kpis{gap:6px;margin-block:8px}
+ .j-shell .j-content .customers-page .roster-kpi{padding:6px 7px;gap:3px}
+ .j-shell .j-content .bl-page>.bl-stats{gap:6px}
+ .j-shell .j-content .bl-page>.bl-stats .bl-stat{min-height:0;padding:6px;gap:2px}
+ .j-shell .j-content .bl-page>.bl-stats .bl-stat strong{font-size:16px;margin-bottom:1px}
+ .j-shell .j-content .ocm-page:not(.ocm-reference-panel) .ocm-stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-block:8px}
+ .j-shell .j-content .ocm-page:not(.ocm-reference-panel) .ocm-stat{padding:6px 4px;gap:2px;min-height:44px;overflow-wrap:anywhere}
+ .j-shell .j-content .client-roster-wrap .client-roster-table tbody{gap:6px}
+ .j-shell .j-content .client-roster-wrap .client-roster-table tbody>tr[data-roster-expanded]{
+  --roster-card-hue:#4c82cb;box-sizing:border-box;padding:6px 8px;
+  background:color-mix(in srgb,var(--roster-paper),var(--roster-card-hue) 5%);
+  border:1px solid color-mix(in srgb,var(--roster-edge),var(--roster-card-hue) 46%);
+  border-inline-start:3px solid var(--roster-card-hue);border-radius:9px
+ }
+ .j-shell .j-content .client-roster-wrap .client-roster-table tbody>tr[data-roster-expanded]:nth-child(even){--roster-card-hue:#269d91}
+ .j-shell .j-content .client-roster-wrap .client-roster-table tbody>tr[data-roster-expanded="false"]{gap:0}
+ .j-shell .j-content .client-roster-wrap .client-roster-table tbody>tr[data-roster-expanded="false"]>td:not(.roster-phone-summary):not(.roster-select){display:none!important}
+ .j-shell .j-content .client-roster-wrap .client-roster-table tbody td.roster-phone-summary{display:block;grid-column:1/-1}
+ .client-roster-table tr[data-roster-expanded]>.roster-select{inset-inline-start:8px;inset-inline-end:auto;top:18px}
+ .client-roster-table tr[data-roster-expanded]:has(>.roster-select) .roster-phone-toggle{padding-inline-start:28px}
+ .roster-phone-toggle{
+  display:grid;grid-template-columns:minmax(0,1fr) 24px;align-items:center;gap:6px;width:100%;min-height:44px;
+  padding:2px 0;border:0;border-radius:5px;background:transparent;color:var(--roster-ink);text-align:start;cursor:pointer
+ }
+ .roster-phone-toggle:focus-visible{outline:2px solid var(--roster-card-hue);outline-offset:2px}
+ .roster-phone-copy{display:grid;min-width:0;gap:2px}
+ .roster-phone-line{display:flex;gap:6px;align-items:baseline;min-width:0;font-size:11px;line-height:1.35}
+ .roster-phone-line:empty{display:none}
+ .roster-phone-line>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+ .roster-phone-name{font-size:13px;font-weight:760}
+ .roster-phone-code{color:var(--roster-muted);flex:0 0 auto;max-width:46%}
+ .roster-phone-plan{color:var(--roster-ink);flex:0 1 auto}
+ .roster-phone-presence,.roster-phone-payment{flex:0 0 auto;font-weight:700;color:var(--roster-ink)}
+ .roster-phone-payment{max-width:52%}
+ .roster-phone-presence[data-tone="online"]{color:color-mix(in srgb,var(--roster-ink),#138b60 60%)}
+ .roster-phone-payment[data-tone="due"]{color:color-mix(in srgb,var(--roster-ink),#d14346 60%)}
+ .roster-phone-chevron{display:grid;min-height:30px;place-items:center;color:var(--roster-ink);font-size:18px;line-height:1}
+ .roster-phone-toggle[aria-expanded="true"] .roster-phone-chevron{transform:rotate(180deg)}
+ .roster-phone-screen-reader{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+ .client-roster-table tr[data-roster-expanded="true"] .roster-phone-summary{border-bottom:1px solid var(--roster-edge)!important;padding-bottom:5px!important}
+}
+@media print{.j-shell .j-content .client-roster-wrap .client-roster-table tbody td.roster-phone-summary{display:none!important}}

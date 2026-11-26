@@ -1,3 +1,4 @@
+import { RosterMobileRow } from "../components/RosterMobileRow";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
 import { ListColumns, ListActions, GroupedListCells, type ListGroup } from "../components/ListColumns";
@@ -542,7 +543,13 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <tbody>
               {data.length > 0 ? (
                 data.map((customer: any) => (
-                  <tr key={customer.id}>
+                  <RosterMobileRow key={customer.id} clientId={customer.id}
+                    name={sourceFieldVisible("c2")?{text:customer.name||t("Customer"),column:"c2"}:undefined}
+                    code={sourceFieldVisible("c0")&&customer.client_code?{text:customer.client_code,column:"c0"}:undefined}
+                    plan={sourceFieldVisible("c8")?{text:customer.package_name||t("No package"),column:"c8"}:undefined}
+                    presence={sourceFieldVisible("c20")?{text:localizedKnownStatus(customer.connection_status||"unknown"),tone:customer.connection_status,column:"c20"}:undefined}
+                    payment={filterPayments&&sourceFieldVisible("c15")&&customer.due!=null?
+                      {text:t("Due")+" "+money(customer.due),tone:Number(customer.due)>0?"due":"clear",column:"c15"}:undefined}>
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
                     <GroupedListCells groups={clientGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
@@ -571,7 +578,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td><CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/></td>
                     <td><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
-                  </tr>
+                  </RosterMobileRow>
                 ))
               ) : (
                 <tr>
@@ -610,4 +617,3 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     </div>
   );
 }
-

@@ -23,6 +23,38 @@ async function serve() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return { server, origin: 'http://127.0.0.1:' + server.address().port };
 }
+async function revealPhoneRoster(page, checkCollapsed=false) {
+  if(page.viewportSize().width>600)return;
+  const buttons=page.locator('table.client-roster-table tbody > tr button.roster-phone-toggle');
+  await buttons.first().waitFor();
+  if(checkCollapsed){
+    const first=buttons.first(), second=buttons.nth(1);
+    const measurement=await buttons.evaluateAll(items=>{
+      const first=items[0].closest('tr'),header=document.querySelector('.j-topbar')?.getBoundingClientRect().bottom||0;
+      window.scrollBy(0,first.getBoundingClientRect().top-header-4);
+      return items.map(button=>{
+        const row=button.closest('tr'),rect=row.getBoundingClientRect(),style=getComputedStyle(row);
+        const copy=button.querySelector('.roster-phone-copy'),b=button.getBoundingClientRect();
+        return {top:rect.top,bottom:rect.bottom,bounds:innerHeight,header,
+          toggle:b.height,tone:style.borderInlineStartColor,width:style.borderInlineStartWidth,
+          expanded:button.getAttribute('aria-expanded'),fits:copy.scrollWidth<=copy.clientWidth+1};
+      });
+    });
+    assert.ok(measurement.filter(row=>row.top>=row.header-1&&row.bottom<=row.bounds+1).length>=5,
+      'Five individual client summaries fit in one phone viewport at the roster');
+    assert.ok(measurement.every(row=>row.expanded==='false'&&row.toggle>=44&&row.width==='3px'&&row.fits));
+    assert.notEqual(measurement[0].tone,measurement[1].tone);
+    await first.focus();await first.press('Enter');
+    assert.equal(await first.getAttribute('aria-expanded'),'true');
+    assert.equal(await second.getAttribute('aria-expanded'),'false','Opening one client leaves the next client collapsed');
+    await first.press('Space');
+    assert.equal(await first.getAttribute('aria-expanded'),'false');
+    await page.evaluate(()=>window.scrollTo(0,0));
+  }
+  // Existing workflow assertions exercise the expanded state, still through the
+  // production disclosure. Only the synthetic browser tests open all rows.
+  await buttons.evaluateAll(items=>items.filter(button=>button.getAttribute('aria-expanded')==='false').forEach(button=>button.click()));
+}
 async function metrics(page) {
   return page.evaluate(() => {
     const visible = element => Boolean(element.offsetWidth || element.offsetHeight || element.getClientRects().length) && getComputedStyle(element).visibility !== 'hidden';
@@ -307,6 +339,7 @@ async function checkSavedCollection(page,name,label){
   assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='POST'&&request.url==='/api/payments').length),0,'Opening Paid and No invoice workflows does not submit a payment');
   if(name==='billing'){
     const url=new URL(page.url());url.searchParams.set('entry','other-month');await page.goto(url.href);
+    await revealPhoneRoster(page);
     await page.locator('table.client-roster-table tbody>tr').nth(3).locator('.billing-status-button.no-invoice').click();
     dialog=page.locator('dialog.quick-collect-dialog');
     await dialog.getByText('No eligible invoice for the selected month. Choose another month.',{exact:true}).waitFor();
@@ -596,6 +629,32 @@ async function main() {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    for(const name of ['customers','billing','monitoring'])for(const width of [390,360])for(const theme of ['light','dark']){
+      const page=await browser.newPage({viewport:{width,height:844},hasTouch:true});
+      const label='roster-density-'+name+'-'+width+'-'+theme;
+      try{
+        await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=phone-density`);
+        const buttons=page.locator('table.client-roster-table tbody > tr button.roster-phone-toggle');
+        await buttons.first().waitFor();await settleLayout(page);
+        assert.equal(await buttons.count(),13,'Use thirteen synthetic customers, including long Bangla and English names');
+        const density=await buttons.evaluateAll(items=>{
+          const first=items[0].closest('tr'),header=document.querySelector('.j-topbar')?.getBoundingClientRect().bottom||0;
+          window.scrollBy(0,first.getBoundingClientRect().top-header-8);
+          const viewport=Math.max(header,0);
+          return {shown:items.filter(item=>{const rect=item.closest('tr').getBoundingClientRect();return rect.top>=viewport-1&&rect.bottom<=innerHeight+1;}).length,
+            width:document.documentElement.scrollWidth,
+            bounds:items.map(item=>({height:item.getBoundingClientRect().height,
+              copyFits:item.querySelector('.roster-phone-copy').scrollWidth<=item.querySelector('.roster-phone-copy').clientWidth+1,
+              importantFits:[...item.querySelectorAll('.roster-phone-code,.roster-phone-payment,.roster-phone-presence')].every(field=>field.scrollWidth<=field.clientWidth+1)}))};
+        });
+        assert.ok(density.shown>=10,label+' should show at least 10 client summaries in one viewport when the list is in view');
+        assert.ok(density.width<=width+1&&density.bounds.every(box=>box.height>=44&&box.copyFits&&box.importantFits));
+        await page.screenshot({path:path.join(output,label+'.png')});
+        console.log('PASS '+label+' '+JSON.stringify(density));
+      }catch(error){failures.push(label+': '+error.message);console.error('FAIL '+failures.at(-1));}
+      finally{await page.close();}
+    }
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
     for(const width of [1536,390,980])for(const theme of ['light','dark']){
@@ -807,6 +866,7 @@ async function main() {
         await page.locator('table.client-roster-table tbody > tr').first().waitFor();
         await page.locator('.j-shell[data-theme="' + theme + '"]').waitFor();
         await page.waitForTimeout(250);
+        await revealPhoneRoster(page,true);
         const measured = await metrics(page);
         all.push({ name, width, theme, ...measured, errors, externalRequests });
         await page.screenshot({ path: path.join(output, label + '.png'), fullPage: true });
@@ -914,7 +974,7 @@ async function main() {
       try{
         await page.goto(`${origin}/?page=billing&theme=${theme}&layout=billing-stamped${denied?'&permissions=fields-denied':''}`);
         const table=page.locator('table.client-roster-table'),first=table.locator('tbody>tr').first();
-        await first.waitFor();await settleLayout(page);
+        await first.waitFor();await settleLayout(page);await revealPhoneRoster(page);
         const measured=await metrics(page),state=await page.evaluate(()=>{
           const state=window.__fixtureSavedState;
           return {raw:state.raw,view:state.view,network:state.canReadNetwork,finance:state.canReadFinance,queries:state.queries.map(query=>query.sql),language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right};
@@ -984,7 +1044,7 @@ async function main() {
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${denied?'&permissions=fields-denied':''}`);
-        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);await revealPhoneRoster(page);
         const measured=await metrics(page),projected=await page.evaluate(()=>{
           const state=window.__fixtureSavedState,list=state.table.key;
           return {revision:state.view.revision,version:state.view.rosterVersion,order:state.view.rosterOrder,raw:state.raw,columns:state.view.items.filter(item=>item.place==='column'),queries:state.queries.map(query=>query.sql),oldHidden:JSON.parse(localStorage.getItem(state.legacyKey)),expectedOldHidden:state.legacyHidden,newHidden:localStorage.getItem(`jupiter-list-columns:v4:${list}:7`),network:state.canReadNetwork,finance:state.canReadFinance};
@@ -1078,6 +1138,7 @@ async function main() {
           try{
             await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
             await page.goto(origin+'/?page='+entry+'&theme='+theme+'&references=enabled&collection-parity=1');
+            if(entry!=='daily')await revealPhoneRoster(page);
             const trigger=entry==='daily'
               ? page.locator('.collection .tablewrap .bill-receive-button').first()
               : page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button');
@@ -1147,6 +1208,7 @@ async function main() {
       try {
         await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
         await page.goto(origin+'/?page=billing&theme='+theme+'&language=bn&references=enabled');
+        await revealPhoneRoster(page);
         await page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button').click();
         const dialog=page.locator('dialog[open].quick-collect-dialog');
         const method=dialog.locator('[data-collection-method]');
@@ -1251,7 +1313,7 @@ async function main() {
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video`);
-        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);await revealPhoneRoster(page);
         const measured=await metrics(page),table=page.locator('table.client-roster-table');
         const state=await page.evaluate(()=>({language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right,revision:window.__fixtureSavedState.view.revision,oldActions:window.__fixtureSavedState.raw.items.filter(item=>item.enabled&&['row','row-button'].includes(item.place)&&item.id!=='receive').map(item=>item.id)}));
         all.push({name,width,theme,scenario:'video',...measured,...state,errors});
@@ -1297,7 +1359,7 @@ async function main() {
       try{
         await page.goto(`${origin}/?page=monitoring&theme=light&permissions=${permission}`);
         await page.locator('table.client-roster-table tbody>tr').first().waitFor();
-        await settleLayout(page);
+        await settleLayout(page);await revealPhoneRoster(page);
         const measured=await metrics(page);
         const requests=await page.evaluate(()=>window.__fixtureRequests);
         all.push({name:'monitoring',width,theme:'light',permission,...measured,requests,errors});
@@ -1333,7 +1395,7 @@ async function main() {
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(`${origin}/?page=customers&theme=${theme}`);await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
-        await checkBillingSettingsWorkflow(page,label);await checkGeneratedBillsWorkflow(page,label);assert.deepEqual(errors,[]);
+        await revealPhoneRoster(page);await checkBillingSettingsWorkflow(page,label);await checkGeneratedBillsWorkflow(page,label);assert.deepEqual(errors,[]);
         all.push({name:'customer-workflows',width,theme,errors,updates:await page.evaluate(()=>window.__fixtureUpdates),revalidations:await page.evaluate(()=>window.__revalidations),requests:await page.evaluate(()=>window.__fixtureRequests)});
         console.log('PASS '+label);
       }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}
