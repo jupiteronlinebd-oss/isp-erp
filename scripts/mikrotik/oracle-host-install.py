@@ -189,9 +189,10 @@ def validate_input(value):
     _ = url.port
     policy = value.get("policy")
     if (not isinstance(policy, dict) or not {"private_networks", "allow_public_api_ssl"} <= set(policy)
-            or not set(policy) <= {"private_networks", "allow_public_api_ssl", "allow_public_plain_api"}
+            or not set(policy) <= {"private_networks", "allow_public_api_ssl", "allow_public_plain_api", "allow_router_collection"}
             or type(policy.get("allow_public_api_ssl")) is not bool
-            or type(policy.get("allow_public_plain_api", False)) is not bool):
+            or type(policy.get("allow_public_plain_api", False)) is not bool
+            or type(policy.get("allow_router_collection", False)) is not bool):
         raise InstallError("invalid_global_policy")
     networks = policy.get("private_networks")
     if not isinstance(networks, list) or not 1 <= len(networks) <= 32:
@@ -288,16 +289,26 @@ def install(value):
         previous = helpers["strict_json"](old_config)
         if type(previous.get("allow_public_plain_api", False)) is not bool:
             raise InstallError("invalid_existing_public_plain_api_policy")
-        if "allow_public_plain_api" in value["policy"]:
-            # A policy-only authorization must not widen existing private routes,
-            # enable public TLS, or silently change the enrolled ERP origin.
+        if type(previous.get("allow_router_collection", False)) is not bool:
+            raise InstallError("invalid_existing_router_collection_policy")
+        policy_keys = ("allow_public_plain_api", "allow_router_collection")
+        overrides = {key: value["policy"][key] for key in policy_keys if key in value["policy"]}
+        if overrides:
+            # Local policy-only authorization preserves the enrolled endpoint,
+            # key, transport restrictions, private routes and service identity.
             if previous.get("endpoint") != config["endpoint"]:
                 raise InstallError("existing_host_origin_differs")
-            config = {**previous, "allow_public_plain_api": value["policy"]["allow_public_plain_api"]}
-        elif "allow_public_plain_api" in previous:
-            config["allow_public_plain_api"] = previous["allow_public_plain_api"]
-    if old_config is None and "allow_public_plain_api" in value["policy"]:
-        config["allow_public_plain_api"] = value["policy"]["allow_public_plain_api"]
+            if previous.get("mode") != "read-only" or previous.get("allow_pppoe_changes") is not False:
+                raise InstallError("existing_host_read_only_policy_required")
+            config = {**previous, **overrides}
+        else:
+            for key in policy_keys:
+                if key in previous:
+                    config[key] = previous[key]
+    if old_config is None:
+        for key in ("allow_public_plain_api", "allow_router_collection"):
+            if key in value["policy"]:
+                config[key] = value["policy"][key]
     new_config = (json.dumps(config, separators=(",", ":"), sort_keys=True) + "\n").encode()
     _, fragment = systemctl("show", UNIT, "--property=FragmentPath", "--value", required=False)
     _, overrides = systemctl("show", UNIT, "--property=DropInPaths", "--value", required=False)
@@ -350,6 +361,7 @@ def install(value):
     return {"setup": "updated" if changed and old_unit else "installed" if old_unit is None else "unchanged",
             "unit": UNIT, "service": "active", "version": version,
             "capabilities": value["bundle"]["capabilities"], "connection_tests": "awaiting_erp_results",
+            "collection_policy_enabled": config.get("allow_router_collection") is True,
             "collection_active": False}
 
 

@@ -9,6 +9,7 @@ export default function OracleSetupCard() {
   const [status, setStatus] = useState<OracleHostStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [plainPolicy, setPlainPolicy] = useState<"keep"|"enable"|"disable">("keep");
+  const [collectionPolicy, setCollectionPolicy] = useState<"keep"|"enable"|"disable">("keep");
   const [notice, setNotice] = useState("");
   const active = useRef(false);
   const sequence = useRef(0);
@@ -79,7 +80,8 @@ export default function OracleSetupCard() {
       if (!active.current || current !== sequence.current) return;
       if (!response.ok || payload.success !== true || !payload.installer || typeof payload.installer !== "object") throw new Error("installer_unavailable");
       generated = await buildOracleHostInstaller({ origin: window.location.origin, payload: payload.installer,
-        ...(plainPolicy === "keep" ? {} : { allow_public_plain_api: plainPolicy === "enable" }) });
+        ...(plainPolicy === "keep" ? {} : { allow_public_plain_api: plainPolicy === "enable" }),
+        ...(collectionPolicy === "keep" ? {} : { allow_router_collection: collectionPolicy === "enable" }) });
       payload.installer.oracle_key = null;
       if (!active.current || current !== sequence.current) return;
       const file = new Blob([generated.script], { type: "text/x-shellscript;charset=utf-8" });
@@ -124,6 +126,14 @@ export default function OracleSetupCard() {
         <option value="disable">{t("Disable public plain API tests")}</option>
       </select>
       <small>{t("Public plain API is unencrypted. An authorized collector administrator must run the private setup once to approve this policy; router-by-router installs are not needed. Existing keys are reused.")}</small>
+    </label>
+    <label style={{display:"grid",gap:5,fontSize:13}}>{t("Network Collector protected monitoring policy")}
+      <select name="oracle-router-collection-policy" value={collectionPolicy} disabled={busy} onChange={e=>setCollectionPolicy(e.target.value as "keep"|"enable"|"disable")}>
+        <option value="keep">{t("Keep current policy (disabled for a new host)")}</option>
+        <option value="enable">{t("Allow authorized protected read-only monitoring")}</option>
+        <option value="disable">{t("Disable protected monitoring")}</option>
+      </select>
+      <small>{t("Apply once on the existing collector host. Only individually authorized routers with protected identity verification are collected. This does not grant write access, change router settings or enable public plain API.")}</small>
     </label>
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
       <button name="oracle-setup-download" type="button" disabled={busy} style={button} onClick={() => void downloadInstaller()}>{t(busy ? "Preparing setup…" : "Download Collector setup")}</button>

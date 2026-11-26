@@ -945,6 +945,41 @@ class InstallerTests(unittest.TestCase):
         self.installer.install(self.payload)
         self.assertEqual(json.loads(config_path.read_text()), {**before, "allow_public_plain_api": False})
 
+    def test_protected_collection_policy_update_preserves_existing_host_and_read_only(self):
+        self.installer.install(self.payload)
+        config_path = self.installer.disk(self.installer.CONFIG)
+        before = json.loads(config_path.read_text())
+        key_before = self.installer.disk(self.installer.ENV).read_bytes()
+        self.payload["policy"].update(allow_router_collection=True, private_networks=["192.168.0.0/16"], allow_public_api_ssl=False)
+        enabled = self.installer.install(self.payload)
+        self.assertEqual(json.loads(config_path.read_text()), {**before, "allow_router_collection": True})
+        self.assertTrue(enabled["collection_policy_enabled"])
+        self.assertFalse(enabled["collection_active"])
+        self.assertEqual(self.installer.disk(self.installer.ENV).read_bytes(), key_before)
+        self.payload["policy"].update(allow_router_collection=False)
+        disabled = self.installer.install(self.payload)
+        self.assertEqual(json.loads(config_path.read_text()), {**before, "allow_router_collection": False})
+        self.assertFalse(disabled["collection_policy_enabled"])
+        self.assertEqual(self.installer.disk(self.installer.ENV).read_bytes(), key_before)
+        self.payload["policy"].pop("allow_router_collection")
+        self.payload["policy"].update(private_networks=before["private_networks"],allow_public_api_ssl=before["allow_public_api_ssl"])
+        self.assertEqual(self.installer.install(self.payload)["setup"], "unchanged")
+        self.assertFalse(json.loads(config_path.read_text())["allow_router_collection"])
+        self.payload["policy"]["allow_router_collection"] = "true"
+        self.commands.clear()
+        self.assert_blocked("invalid_global_policy")
+
+    def test_fresh_collection_opt_in_does_not_enable_public_plain_or_writes(self):
+        self.payload["policy"]["allow_router_collection"] = True
+        result = self.installer.install(self.payload)
+        config = json.loads(self.installer.disk(self.installer.CONFIG).read_text())
+        self.assertTrue(result["collection_policy_enabled"])
+        self.assertFalse(result["collection_active"])
+        self.assertTrue(config["allow_router_collection"])
+        self.assertFalse(config["allow_pppoe_changes"])
+        self.assertFalse(config.get("allow_public_plain_api", False))
+        self.assertEqual(config["mode"], "read-only")
+
     def test_existing_different_key_is_never_overwritten(self):
         self.put(self.installer.ENV, ("JUPITER_ORACLE_CONFIG_TOKEN=" + "b" * 64 + "\n").encode())
         self.assert_blocked("existing_key_differs_no_rotation_performed")

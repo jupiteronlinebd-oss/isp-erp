@@ -50,6 +50,14 @@ const authorized = await build({ ...input, allow_public_plain_api: true });
 const authorizedPayload = JSON.parse(Buffer.from(authorized.script.match(/^INSTALL_PAYLOAD = '([A-Za-z0-9+/=]+)'$/m)[1], "base64").toString("utf8"));
 assert.equal(authorizedPayload.policy.allow_public_plain_api, true);
 await assert.rejects(build({ ...input, allow_public_plain_api: "true" }));
+assert.equal(payload.policy.allow_router_collection, undefined, "Default setup does not opt in to protected collection");
+for (const flag of [true,false]) {
+  const selected = await build({...input,allow_router_collection:flag});
+  const parsed = JSON.parse(Buffer.from(selected.script.match(/^INSTALL_PAYLOAD = '([A-Za-z0-9+/=]+)'$/m)[1],"base64").toString("utf8"));
+  assert.equal(parsed.policy.allow_router_collection,flag);
+  assert.equal(parsed.policy.allow_public_plain_api,undefined,"Collection cannot enable public plain API");
+}
+await assert.rejects(build({...input,allow_router_collection:"true"}));
 assert.deepEqual(payload.policy.private_networks, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]);
 assert.deepEqual(payload.bundle.capabilities, ["router-api-test"]);
 for (const file of payload.bundle.files) {
