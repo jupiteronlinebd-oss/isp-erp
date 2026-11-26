@@ -91,7 +91,7 @@ export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",
  const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null);
  const [open,setOpen]=useState(false),[unavailable,setUnavailable]=useState(false),[previewFailed,setPreviewFailed]=useState(false);
  const permitted=Boolean(hasPhoto&&Number.isSafeInteger(id)&&id>0),label=bn?"ক্লায়েন্টের ছবি":"Customer photo";
- const fallback=Array.from(String(name||"?").trim())[0]||"?";
+ const fallback=className.includes("roster-avatar")?(String(name||"?").trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join("").toUpperCase()||"?"):(Array.from(String(name||"?").trim())[0]||"?");
  useEffect(()=>{setUnavailable(false);setPreviewFailed(false);},[id,hasPhoto]);
  useEffect(()=>{if(open&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[open]);
  const close=()=>{dialog.current?.close();setOpen(false);trigger.current?.focus();};
@@ -144,7 +144,7 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       if(i!==identityFields[0])return null;
       const attrs={"data-phone-field":"code-pppoe","data-roster-list":list,"data-roster-fields":identityFields.map(f=>f.id).join(" ")};
       return row?<td key="phone-code-pppoe" {...attrs}><div className="roster-phone-id-stack">
-       {ordered.some(f=>f.id==="c2")&&<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>}
+       {ordered.some(f=>f.id==="c2")&&(list==="billing"||Number(row.roster_has_photo)===1)&&<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>}
        {identityFields.map(f=><div key={f.id} data-list-col={f.id} className={f.id==="c0"?"roster-phone-id-code":"roster-phone-id-ppp"}>{(cells[Number(f.id.slice(1))] as ReactElement<{children:ReactNode}> | undefined)?.props.children}</div>)}
        {list==="billing"&&ordered.some(f=>f.id==="c18")&&<div data-billing-sync-slot="" data-list-col="c18"/>}
       </div></td>:<th key="phone-code-pppoe" scope="col" {...attrs}>{t(i.id!=="c0"?"PPPoE / IP":identityFields.length===1?"Code":"Code & PPPoE")}</th>;
