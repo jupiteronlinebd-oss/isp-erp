@@ -1,7 +1,7 @@
 /** Shared, bounded delivery for the existing read-only SNMP collectors.
  * No polling, storage, scheduler or device control. The current receivers
  * deduplicate the same device/item/timestamp. Legacy delivery is in-process;
- * explicitly configured Oracle collection can persist one pending poll.
+ * Oracle-managed collection requires persistence of one pending poll.
  */
 
 import { isIP } from "node:net";
@@ -384,8 +384,28 @@ export async function verifyOracleSnmpConfig(sync,openSession,isVarbindError,tok
  return sync.allowCollect&&ack.approved;
 }
 
+// Keep the legacy bearer out of managed-only collector deployments. Invalid
+// Oracle modes still fail closed in the existing managed configuration path.
+export function legacySnmpTokenRequired(devices){
+  return devices.some(device=>device?.oracle_sync===undefined);
+}
+
+// The two existing polling loops share one delivery rule. Managed readings
+// must be persisted before any network send; a missing spool never falls
+// back to the global legacy bearer or a volatile direct delivery.
+export async function submitSnmpPoll(endpoint,legacyToken,device,batches,spool,options={}){
+  if(device?.oracle_sync!==undefined){
+    if(device.oracle_sync!=="collect"||typeof spool?.submit!=="function")
+      throw Error("Managed Oracle collection requires a durable spool");
+    return spool.submit(batches);
+  }
+  if(spool!==undefined)throw Error("Unexpected spool on legacy SNMP path");
+  for(const batch of batches)await deliverSnmpBatch(endpoint,legacyToken,batch,options);
+}
+
 // One local, private, persistent file per device and ERP receiver. This is
-// opt-in for an existing single-instance Oracle collector, not a new service.
+// required for explicitly approved Oracle collection on the existing
+// single-instance collector, not a new service.
 // Do not put credentials in a spool. The current receivers reject readings
 // older than ten minutes: keep blocked/expired records for explicit review;
 // never change a source timestamp or replay under another grant revision.

@@ -12,7 +12,7 @@
  * NO SET calls, NO RouterOS configuration changes, NO secrets in HTTPS body.
  */
 import {readFile} from "node:fs/promises";
-import {deliverSnmpBatch,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes,switchSnmpVersion,openSwitchSnmpSession,createOracleSnmpSpool} from "./snmp-collector-delivery.mjs";
+import {legacySnmpTokenRequired,submitSnmpPoll,collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes,switchSnmpVersion,openSwitchSnmpSession,createOracleSnmpSpool} from "./snmp-collector-delivery.mjs";
 const cfgPath=process.argv[2]||process.env.SWITCH_COLLECTOR_CONFIG;
 if(!cfgPath)throw Error("Supply a switch collector JSON config path");
 const config=JSON.parse(await readFile(cfgPath,"utf8"));
@@ -20,8 +20,8 @@ const endpoint=new URL(config.endpoint||"https://erp.jupiterbd.net/api/switch/co
 if(endpoint.protocol!=="https:"||endpoint.pathname!=="/api/switch/collector"||endpoint.username||endpoint.password||endpoint.search||endpoint.hash)
  throw Error("Endpoint must be HTTPS /api/switch/collector without embedded credentials");
 const token=process.env.SWITCH_COLLECTOR_TOKEN||"";
-if(token.length<32)throw Error("Set SWITCH_COLLECTOR_TOKEN secret (minimum 32 chars)");
 if(!Array.isArray(config.switches)||config.switches.length<1)throw Error("No switches in collector config");
+if(legacySnmpTokenRequired(config.switches)&&token.length<32)throw Error("Set SWITCH_COLLECTOR_TOKEN secret (minimum 32 chars) for legacy switches");
 const interval=Number(config.interval_seconds||60);
 if(!Number.isSafeInteger(interval)||interval<30||interval>3600)throw Error("interval_seconds must be 30–3600");
 const lib=await import("net-snmp");const snmp=lib.default||lib;
@@ -49,7 +49,7 @@ function walk(session,oid){
  });
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function poll(switchConfig,credential=null,revision="legacy",beforeAttempt,spool,oracleAuth){
+async function poll(switchConfig,credential=null,revision="legacy",spool){
  const deviceId=Number(switchConfig.device_id);
  const host=String(switchConfig.host||"");
  const port=Number(switchConfig.port||161);
@@ -110,8 +110,7 @@ async function poll(switchConfig,credential=null,revision="legacy",beforeAttempt
   for(let i=0;i<ports.length;i+=80){
     batches.push({device_id:deviceId,snmp_version:version,source_timestamp:stamp,ports:ports.slice(i,i+80)});
   }
-  if(spool)await spool.submit(batches);
-  else for(const batch of batches)await deliverSnmpBatch(endpoint,oracleAuth?oracleAuth.token:token,batch,{beforeAttempt,...(oracleAuth?{oracleRevision:oracleAuth.revision}:{})});
+  await submitSnmpPoll(endpoint,token,switchConfig,batches,spool);
   console.log("Switch "+deviceId+": "+ports.length+" physical port readings uploaded; path "+measured.mode+" "+measured.index);
 }
 let running=true;process.on("SIGINT",()=>{running=false;});process.on("SIGTERM",()=>{running=false;});
@@ -125,10 +124,10 @@ do{
       const ready=await verifyOracleSnmpConfig(sync,path=>openSwitchSnmpSession(snmp,sync.device,path,sync.credential),vb=>snmp.isVarbindError(vb),key);
       if(ready&&running){
         const guard=oracleCollectionGuard(sync,"switch",key);
-        const spool=config.oracle_spool_directory===undefined?null:await createOracleSnmpSpool(config.oracle_spool_directory,sync,"switch",sync.ingestToken,{beforeAttempt:guard});
-        if(spool)await spool.drain();
+        const spool=await createOracleSnmpSpool(config.oracle_spool_directory,sync,"switch",sync.ingestToken,{beforeAttempt:guard});
+        await spool.drain();
         await guard();
-        if(running)await poll(sync.device,sync.credential,sync.revision,guard,spool,{token:sync.ingestToken,revision:sync.revision});
+        if(running)await poll(sync.device,sync.credential,sync.revision,spool);
       }
     }else await poll(switchConfig);
   }catch(e){console.error("Switch "+switchConfig.device_id+": "+(switchConfig.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":switchConfig.snmp_version==="v3"?"Switch SNMPv3 configuration or collection unavailable":(e instanceof Error?e.message:String(e))));}

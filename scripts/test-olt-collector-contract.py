@@ -27,7 +27,7 @@ assert 'data.readings.length > 150' in receiver
 assert 'source_timestamp: timestamp' in collector
 assert 'safeSecretEqual(auth[1], expected)' in receiver
 assert 'ON CONFLICT(device_id) DO UPDATE' in receiver
-assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString(), beforeAttempt, spool,oracleAuth)")
+assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString(), spool)")
 assert "await walkSnmpColumn(session,oid" in collector
 switch_collector = Path("scripts/switch-snmp-readonly-collector.mjs").read_text()
 assert "return walkSnmpColumn(session,oid" in switch_collector
@@ -488,7 +488,35 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,readdir,rm,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createOracleSnmpSpool} from './scripts/snmp-collector-delivery.mjs';
+import {createOracleSnmpSpool,legacySnmpTokenRequired,submitSnmpPoll} from './scripts/snmp-collector-delivery.mjs';
+// Managed-only processes need no legacy bearer. Mixed processes still do.
+assert.equal(legacySnmpTokenRequired([{oracle_sync:'test'},{oracle_sync:'collect'}]),false);
+assert.equal(legacySnmpTokenRequired([{oracle_sync:'collect'},{}]),true);
+assert.equal(legacySnmpTokenRequired([{}]),true);
+// Both collectors must use this same path; no direct upload or legacy bearer
+// when the spool is absent, invalid, or the device is test-only.
+for(const kind of ['olt','switch']){
+ const endpoint='https://erp.example.test/api/'+kind+'/collector';
+ const ts=new Date().toISOString();
+ const rows=kind==='olt'?{readings:[{type:'onu',key:'onu1'}]}:{ports:[{if_index:1}]};
+ const sample={device_id:7,snmp_version:'v3',source_timestamp:ts,...rows};
+ const never={fetcher:async()=>assert.fail('managed direct delivery')};
+ for(const mode of ['test','collect','unknown']){
+   await assert.rejects(submitSnmpPoll(endpoint,'legacy'.repeat(8),{oracle_sync:mode},[sample],undefined,never),/durable spool/);
+ }
+ await assert.rejects(submitSnmpPoll(endpoint,'',{oracle_sync:'test'},[sample],{submit:async()=>assert.fail('test mode persisted data')},never),/durable spool/);
+ let staged=0;
+ await submitSnmpPoll(endpoint,'',{oracle_sync:'collect'},[sample],{submit:async b=>{staged++;assert.deepEqual(b,[sample])}},never);
+ assert.equal(staged,1);
+ let sent=0;const legacy='l'.repeat(32);
+ await submitSnmpPoll(endpoint,legacy,{},[sample],undefined,{fetcher:async(_url,req)=>{
+   sent++;assert.equal(req.headers.Authorization,'Bearer '+legacy);
+   assert.equal(req.headers['X-Oracle-Grant-Revision'],undefined);
+   assert.equal(req.body,JSON.stringify(sample));
+   return Response.json({success:true,device_id:7,accepted:1,[kind==='olt'?'timestamp':'source_timestamp']:ts});
+ }});
+ assert.equal(sent,1);
+}
 const dir=await mkdtemp(join(tmpdir(),'snmp-spool-test-'));
 const revision='a'.repeat(64),token='d'.repeat(64),start=Date.now();
 let clock=start,allowed=true,offline=true,calls=[],guardChecks=0;
@@ -567,7 +595,12 @@ try{
 }finally{await rm(oltDir,{recursive:true,force:true})}
 """],check=True)
 assert "await spool.drain()" in collector and "await spool.drain()" in switch_collector
-assert "await spool.submit(batches)" in collector and "await spool.submit(batches)" in switch_collector
+for source in (collector,switch_collector):
+    assert "await submitSnmpPoll(" in source and "legacySnmpTokenRequired(" in source
+    assert "const spool=await createOracleSnmpSpool(" in source
+    assert "oracle_spool_directory===undefined?null" not in source
+    assert "oracleAuth" not in source
+    assert "deliverSnmpBatch(" not in source
 print("Oracle SNMP bounded durable spool and exact replay regression passed")
 
 # Managed receiver authorization is inside the SAME transaction as every
