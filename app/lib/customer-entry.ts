@@ -162,16 +162,20 @@ export const initialFields: EntryField[] = Object.entries(catalog).flatMap(
       equals: pppoeDefaults.has(id) ? "pppoe" : "",
     })),
 );
-// Display only: move the whole existing KYC block immediately before Remarks.
-// Respect hidden fields and never mutate or persist the saved form layout.
+// Display only: retain the approved KYC block placement, then put Remarks
+// directly after Registration Form No. without changing any saved layout.
 export function visibleEntryFields(fields: readonly EntryField[], section: EntrySection): EntryField[] {
   const visible = fields.filter(f => f.section === section && !f.hidden);
-  const kyc = fields.find(f => f.id === "ekyc" && !f.hidden);
   const note = fields.find(f => f.id === "special_note" && !f.hidden);
-  if (!kyc || !note) return visible;
-  const ordered = visible.filter(f => f.id !== "ekyc");
-  if (note.section === section) ordered.splice(ordered.indexOf(note), 0, kyc);
-  return ordered;
+  if (!note) return visible;
+  const kyc = fields.find(f => f.id === "ekyc" && !f.hidden);
+  const ordered = kyc ? visible.filter(f => f.id !== "ekyc") : visible;
+  if (kyc && note.section === section) ordered.splice(ordered.indexOf(note), 0, kyc);
+  const registration = fields.find(f => f.id === "registration_form_no" && !f.hidden);
+  if (!registration) return ordered;
+  const paired = ordered.filter(f => f.id !== "special_note");
+  if (registration.section === section) paired.splice(paired.indexOf(registration) + 1, 0, note);
+  return paired;
 }
 
 export function entryRequired(

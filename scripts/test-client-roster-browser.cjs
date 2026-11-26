@@ -561,10 +561,16 @@ async function verifyClientFormParity(browser) {
   const shared={layout,used:[],canManageFields:true,canManageLocations:true,packages,zones,subZones,boxes,configOptions:[],publishedSections};
   loaderData={...shared,billingMonth:'2026-11',canEditMonthlyBill:true,staff:['Fixture employee']};
   const addHtml=renderToStaticMarkup(React.createElement(add));
+  const visibleLayout={...layout,fields:layout.fields.map(f=>f.id==='special_note'?{...f,hidden:false}:f)};
+  const addData=loaderData;
+  loaderData={...addData,layout:visibleLayout};
+  const visibleAddHtml=renderToStaticMarkup(React.createElement(add));
   loaderData={...shared,entryLayout:layout,publishedValues:{fixture_note:'Existing note'},publishedRevision:'fixture',
     customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
     selectedZoneId:10,selectedSubZoneId:20,staff:[{id:1,name:'Fixture employee'}],routerOptions:[],hasPppoeSecret:true,canViewSensitiveDocuments:false,canViewKyc:false,kycDocuments:[],onboardingConsents:[],nidBackAvailable:false,nidBackUnavailable:false,canToggle:false,canInternet:false};
   const editHtml=renderToStaticMarkup(React.createElement(edit));
+  loaderData={...loaderData,entryLayout:visibleLayout,customer:{...loaderData.customer,registration_form_no:'FIXTURE-REG',special_note:'Existing fixture remarks'}};
+  const visibleEditHtml=renderToStaticMarkup(React.createElement(edit));
   const css=['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')).join('\n');
   for(const width of [1440,390,360])for(const theme of ['light','dark']){
     const snapshots={};
@@ -605,6 +611,39 @@ async function verifyClientFormParity(browser) {
     assert.equal(snapshots.edit.custom,'Existing cabinet');
     assert.equal(snapshots.edit.published,'Existing note');
     console.log('PASS actual Add/Edit form parity '+width+' '+theme);
+  }
+  // Exercise the actual existing forms and stylesheet, not a hand-drawn preview.
+  for(const width of [1440,800,390])for(const theme of ['light','dark']){
+    const page=await browser.newPage({viewport:{width,height:900},deviceScaleFactor:1});
+    try{
+      await page.route('**/*',route=>route.abort());
+      for(const [mode,html] of [['add',visibleAddHtml],['edit',visibleEditHtml]]){
+        await page.setContent('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell" data-theme="'+theme+'">'+html+'</div></body></html>');
+        await settleLayout(page);
+        const metric=await page.evaluate(()=>{
+          const form=document.querySelector('main.new-customer-page form');
+          const reg=form.querySelector('[name="registration_form_no"]').closest('.client-form-field');
+          const note=form.querySelector('[name="special_note"]').closest('.client-note');
+          const kyc=form.querySelector('.client-identity-check'),uploads=form.querySelector('[data-tone="identity"] .client-upload-row');
+          const rect=el=>{const b=el.getBoundingClientRect();return {x:b.x,y:b.y,right:b.right,bottom:b.bottom,width:b.width}};
+          return {adjacent:reg.nextElementSibling===note,reg:rect(reg),note:rect(note),kyc:rect(kyc),uploads:rect(uploads),columns:getComputedStyle(reg.parentElement).gridTemplateColumns.split(' ').length,kycCount:form.querySelectorAll('.client-identity-check').length,notes:form.querySelectorAll('[name="special_note"]').length,value:note.querySelector('textarea').value,regValue:reg.querySelector('input').value,documentWidth:document.documentElement.scrollWidth};
+        });
+        const label=mode+' '+width+' '+theme;
+        assert.equal(metric.adjacent,true,label+' Remarks directly follows registration');
+        assert.equal(metric.kycCount,1);assert.equal(metric.notes,1);
+        assert.ok(metric.kyc.y>=metric.uploads.bottom-1,label+' intact KYC block stays after upload row');
+        assert.ok(metric.documentWidth<=width+1,label+' no page overflow');
+        if(metric.columns>1){
+          assert.ok(Math.abs(metric.note.y-metric.reg.y)<=1,label+' Remarks shares registration row');
+          assert.ok(metric.note.x>=metric.reg.right-1,label+' Remarks sits beside registration');
+          assert.ok(metric.note.width>=metric.reg.width-1,label+' fills available field width');
+        }else assert.ok(metric.note.y>=metric.reg.bottom-1,label+' narrow form stacks naturally');
+        assert.equal(metric.value,mode==='edit'?'Existing fixture remarks':'');
+        assert.equal(metric.regValue,mode==='edit'?'FIXTURE-REG':'');
+        await page.screenshot({path:path.join(output,'client-remarks-'+mode+'-'+width+'-'+theme+'.png'),fullPage:true});
+        console.log('PASS registration and Remarks placement '+label+' '+JSON.stringify(metric));
+      }
+    }finally{await page.close();}
   }
 }
 
