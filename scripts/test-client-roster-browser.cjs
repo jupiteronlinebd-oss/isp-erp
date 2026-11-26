@@ -268,6 +268,11 @@ async function assertReceiveBrand(dialog,label){
   for(const [fg,bg] of [[palette.heading,palette.headingBg],[palette.body,palette.background],[palette.ctaInk,palette.cta]])assert.ok(contrast(fg,bg)>=4.5,label+' text meets 4.5:1 contrast');
   assert.ok(contrast(palette.entryLine,palette.entryBg)>=3,label+' input outline meets 3:1 contrast');
 }
+async function openDailyReceive(page){
+  await page.locator('.collection .receive-cta').click();
+  await page.getByRole('dialog',{name:'Select customer for Receive Bill'}).getByRole('textbox').fill('Mamun');
+  await page.locator('[data-collection-customer-result]').first().click();
+}
 async function checkSavedCollection(page,name,label){
   const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
   await paid.locator('summary').click();await paid.locator('[data-menu-key="collect-payment-advance"]').click();
@@ -1127,31 +1132,34 @@ async function main() {
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(origin+'/?page=daily&theme=light');
-        const ledger=page.locator('.collection'),trigger=ledger.locator('[data-collection-row-receive]');
+        const ledger=page.locator('.collection'),trigger=ledger.locator('.receive-cta');
         await trigger.waitFor();
         assert.match(await ledger.innerText(),/To invoice:.*500.*Advance:.*100/);
+        assert.deepEqual(await ledger.locator('.collection-row-action button').allTextContents(),['Approve','Reject']);
+        assert.equal(await ledger.locator('.collection-row-action a').getAttribute('href'),'/billing/payment-receipt?payment_id=90');
+        assert.equal(await ledger.locator('.collection-row-action .bill-receive-button,[data-collection-row-receive]').count(),0);
         const current=page.url();
         await page.screenshot({path:path.join(output,label+'-ledger.png'),fullPage:false});
-        await trigger.click();
+        for(const [name,required] of [['Approve',false],['Reject',true]]){
+          await ledger.getByRole('button',{name:name+' payment 91'}).click();
+          const prompt=ledger.getByRole('dialog');
+          assert.equal(await prompt.locator('textarea').evaluate(el=>el.required),required);
+          await prompt.getByRole('button',{name:'Cancel',exact:true}).click();
+        }
+        await openDailyReceive(page);
         const modal=page.locator('dialog[open].quick-collect-dialog');
-        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='101');
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
         assert.equal(await modal.locator('select[data-collection-invoice]').count(),0);
         assert.equal(await modal.locator('[data-collection-method]').inputValue(),'cash');
         assert.equal(await modal.locator('.quick-collect-extra').isVisible(),true);
-        await modal.locator('[data-collection-amount]').fill('125');
-        assert.equal(await modal.locator('[data-allocation="advance"]').innerText(),'৳125');
         await page.screenshot({path:path.join(output,label+'-receive.png'),fullPage:false});
         await modal.locator('.quick-collect-close').click();
+        await page.waitForFunction(()=>document.querySelector('.collection .receive-cta')===document.activeElement);
         assert.equal(page.url(),current);
-        await ledger.locator('.receive-cta').click();
-        await ledger.locator('.customer-modal input').fill('Mamun');
-        await ledger.locator('[data-collection-customer-result]').first().click();
-        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
-        assert.equal(page.url(),current);
-        await modal.locator('.quick-collect-close').click();
-        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+        assert.deepEqual(fixtureErrors,[]);
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&['/api/payments','/api/payment-approvals','/api/pay','/billing/collections'].includes(new URL(r.url,location.origin).pathname))),false);
         all.push({name:'daily',width,theme:'light',errors:fixtureErrors,requests:await page.evaluate(()=>window.__fixtureRequests)});
-        console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
+        console.log('PASS '+label+' exact same-page shared receive modal from standalone picker; inline decisions and approved receipt remain separate');
       }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
     }
@@ -1164,10 +1172,10 @@ async function main() {
             await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
             await page.goto(origin+'/?page='+entry+'&theme='+theme+'&references=enabled&collection-parity=1');
             const trigger=entry==='daily'
-              ? page.locator('.collection .tablewrap .bill-receive-button').first()
+              ? page.locator('.collection .receive-cta')
               : page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button');
             const insideUrl=page.url();
-            await trigger.click();
+            if(entry==='daily')await openDailyReceive(page);else await trigger.click();
             const dialog=page.locator('dialog[open].quick-collect-dialog');
             await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==="102");
             assert.equal(await dialog.evaluate(node=>node.parentElement.matches('.j-shell')),true,'Native modal stays in the themed shell, outside all route and parent-table styles');
@@ -1193,7 +1201,7 @@ async function main() {
             assert.equal(measure.fits,true,'amount table cannot overrun the modal');
             assert.ok(measure.methodWidth>150);
             if(entry==='daily'){
-              assert.ok(await page.locator('.collection .tablewrap > table').first().evaluate(el=>el.scrollWidth>=1400),'ledger horizontal scroll stays intact');
+              assert.ok(await page.locator('.collection .collection-ledger .tablewrap').evaluate((el, width)=>el.clientWidth<=width&&(width>980||el.scrollWidth>el.clientWidth),width),'Adaptive ledger contains horizontal scrolling on phone and tablet');
             }
             pair[entry]=measure;
             await dialog.screenshot({path:path.join(output,label+'-'+entry+'.png')});
@@ -1215,8 +1223,9 @@ async function main() {
             if(width===390&&(entry==='daily'||entry==='billing'))await dialog.locator('.quick-collect-options').screenshot({path:path.join(output,label+'-'+entry+'-options.png')});
             await page.keyboard.press('Escape');
             await dialog.waitFor({state:'hidden'});
+            await page.waitForFunction(()=>document.activeElement?.matches('.receive-cta,.billing-status-button'));
             assert.equal(await trigger.evaluate(el=>el===document.activeElement),true,'Escape restores exact original trigger focus');
-            await trigger.click();
+            if(entry==='daily')await openDailyReceive(page);else await trigger.click();
             await options.first().waitFor();
             for(const item of await options.all())assert.equal(await item.isChecked(),false,'Preview selections do not persist across form opens');
             assert.equal(await date.count(),0);
