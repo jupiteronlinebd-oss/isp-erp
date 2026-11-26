@@ -217,6 +217,56 @@ async function main(){
   assert.ok(!branded.includes("/system script remove")&&!branded.includes("/system scheduler remove"));
   const brandedPppoe=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"pppoe",{brandName:"Other ISP"});
   const brandedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",{brandName:"Other ISP"});
+  // A branded both-role installer rejects invalid PPPoE ownership BEFORE
+  // touching monitoring. Standalone roles stay independent and unchanged.
+  assert.ok(branded.startsWith('{\n  :local desiredName "other-isp-pppoe"'),
+    "PPPoE ownership preflight must precede the monitor installer");
+  for(const text of [
+    "Combined installer: ambiguous PPPoE scripts",
+    "Combined installer: ambiguous PPPoE schedulers",
+    "Combined installer: orphaned PPPoE scheduler",
+    "Combined installer: PPPoE scheduler ownership mismatch",
+    "Combined installer: PPPoE endpoint mismatch",
+    "Combined installer: PPPoE registration mismatch",
+    "Combined installer: unsupported PPPoE source",
+    "Combined installer: PPPoE token declaration missing",
+    "Combined installer: ambiguous PPPoE token",
+    "Combined installer: PPPoE token is unquoted",
+    "Combined installer: PPPoE token closing quote missing",
+    "Combined installer: PPPoE token format mismatch",
+  ]){
+    assert.ok(branded.includes(text),"Missing combined-install preflight: "+text);
+    assert.ok(branded.indexOf(text)<branded.indexOf(':local desiredName "other-isp-monitor"'),
+      "PPPoE preflight must run before monitoring writes: "+text);
+  }
+  // Both roles must be read-only preflighted before any source replacement:
+  // an existing monitor with an unknown identity must not strand PPPoE changes.
+  const monitorWrite=branded.indexOf(':local newSource (');
+  assert.ok(monitorWrite>0,"Combined installer must contain a monitored source payload");
+  for(const guard of [
+    "Combined installer: ambiguous monitor scripts",
+    "Combined installer: ambiguous monitor schedulers",
+    "Combined installer: orphaned monitor scheduler",
+    "Combined installer: monitor scheduler ownership mismatch",
+    "Combined installer: monitor endpoint mismatch",
+    "Combined installer: unsupported monitor source",
+    "Combined installer: ambiguous monitor token",
+  ]){
+    const at=branded.indexOf(guard);
+    assert.ok(at>=0&&at<monitorWrite,"Missing read-only monitor preflight before writes: "+guard);
+  }
+  assert.ok(!monitor.includes("Combined installer:")&&!pppoe.includes("Combined installer:"),
+    "Standalone role installers must keep their independent guards");
+  const brandedPairedOptions={brandName:"Other ISP",pppoeSeconds:15,monitorSeconds:45,updateExistingIntervals:true};
+  const brandedPairedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",brandedPairedOptions);
+  const brandedPairedPppoe=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"pppoe",brandedPairedOptions);
+  assert.ok(branded.endsWith(brandedPairedMonitor+"\n\n"+brandedPairedPppoe),
+    "Successful both-role order remains monitor then PPPoE with identical interval options");
+  assert.ok(!brandedMonitor.includes("Combined installer:")&&!brandedPppoe.includes("Combined installer:"),
+    "Standalone roles must not inherit combined-only preflight");
+  // Preflight is not a transactional rollback: any runtime failure after
+  // monitor mutation still blocks real RouterOS rollout until recovery tests.
+
   const decodedSource=part=>part.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0]
     .split(" . "+String.fromCharCode(92,10)+"    ").map(l=>JSON.parse(l.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
   const controlSource=decodedSource(brandedPppoe),monitorSource=decodedSource(brandedMonitor);

@@ -734,5 +734,72 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
   if (part==="pppoe" || monitorRouterId === null) return agentInstaller;
   const telemetryInstaller = buildMikrotikTelemetryInstallerBlock(token, origin, monitorRouterId, monitorSeconds, updateExisting, options.brandName);
   if(part==="monitor")return telemetryInstaller;
+  // Preflight the PPPoE role BEFORE editing monitoring. Otherwise a rejected
+  // existing PPPoE script can strand a successfully upgraded monitor role.
+  // This is a fail-closed preflight, NOT an atomic rollback for runtime errors.
+  if (marker) {
+    const expectedApi=JSON.stringify(':local api "'+api+'"');
+    const expectedProfileKey=JSON.stringify(':local profilePollKey "'+marker+'"');
+    const controlPreflight=[
+      "{",
+      ...scriptNames(names.pppoe,"jos-erp-router-agent",marker),
+      '  :local preflightScripts [/system script find where name=$scriptName];',
+      '  :local preflightSchedulers [/system scheduler find where name=$schedulerName];',
+      '  :if ([:len $preflightScripts]>1) do={:error "Combined installer: ambiguous PPPoE scripts; monitoring not changed"};',
+      '  :if ([:len $preflightSchedulers]>1) do={:error "Combined installer: ambiguous PPPoE schedulers; monitoring not changed"};',
+      '  :if (([:len $preflightScripts]=0) && ([:len $preflightSchedulers]>0)) do={:error "Combined installer: orphaned PPPoE scheduler; monitoring not changed"};',
+      '  :if ([:len $preflightSchedulers]=1) do={',
+      '    :if ([/system scheduler get [:pick $preflightSchedulers 0] on-event]!=("/system script run " . $scriptName)) do={:error "Combined installer: PPPoE scheduler ownership mismatch; monitoring not changed"};',
+      '  }',
+      '  :if ([:len $preflightScripts]=1) do={',
+      '    :local preflightSource [/system script get [:pick $preflightScripts 0] source];',
+      '    :local expectedApi '+expectedApi+';',
+      '    :local expectedProfileKey '+expectedProfileKey+';',
+      '    :if ([:typeof [:find $preflightSource $expectedApi]]="nil") do={:error "Combined installer: PPPoE endpoint mismatch; monitoring not changed"};',
+      '    :if (([:typeof [:find $preflightSource "agent_role"]]!="nil") && ([:typeof [:find $preflightSource $expectedProfileKey]]="nil")) do={:error "Combined installer: PPPoE registration mismatch; monitoring not changed"};',
+      '    :if (([:typeof [:find $preflightSource "agent_version"]]="nil") || (([:typeof [:find $preflightSource "active_sessions"]]="nil") && ([:typeof [:find $preflightSource "agent_role"]]="nil")) || ([:typeof [:find $preflightSource "/poll"]]="nil") || ([:typeof [:find $preflightSource "/ack"]]="nil")) do={:error "Combined installer: unsupported PPPoE source; monitoring not changed"};',
+      '    :local preflightTokenDeclaration ":local token ";',
+      '    :local preflightPos [:find $preflightSource $preflightTokenDeclaration];',
+      '    :if ([:typeof $preflightPos]="nil") do={:error "Combined installer: PPPoE token declaration missing; monitoring not changed"};',
+      '    :if ([:typeof [:find $preflightSource $preflightTokenDeclaration ($preflightPos+[:len $preflightTokenDeclaration])]]!="nil") do={:error "Combined installer: ambiguous PPPoE token; monitoring not changed"};',
+      "    :local preflightQuoteStart ($preflightPos+[:len $preflightTokenDeclaration]);",
+      "    :if ([:pick $preflightSource $preflightQuoteStart ($preflightQuoteStart+1)] != \"\\\"\") do={:error \"Combined installer: PPPoE token is unquoted; monitoring not changed\"};",
+      "    :local preflightValueStart ($preflightQuoteStart+1);",
+      "    :local preflightQuoteEnd [:find $preflightSource \"\\\"\" $preflightValueStart];",
+      "    :if ([:typeof $preflightQuoteEnd]=\"nil\") do={:error \"Combined installer: PPPoE token closing quote missing; monitoring not changed\"};",
+      "    :local preflightOldToken [:pick $preflightSource $preflightValueStart $preflightQuoteEnd];",
+      "    :if (([:len $preflightOldToken]!=70) || ([:pick $preflightOldToken 0 6]!=\"josmt_\")) do={:error \"Combined installer: PPPoE token format mismatch; monitoring not changed\"};",
+      '  }',
+      "}",
+    ].join("\n");
+    // A non-mutating monitor preflight covers predictable ownership failures
+    // before either role is edited. This is not a transaction or runtime rollback.
+    const monitorMarker=ownedScriptMarker(origin,monitorRouterId,"monitor");
+    const monitorExpectedEndpoint=JSON.stringify(':local endpoint "'+new URL(origin).origin+'/api/network-ingest/'+monitorRouterId+'"');
+    const monitorPreflight=[
+      "{",
+      ...scriptNames(names.monitor,"jos-erp-telemetry-heartbeat",monitorMarker),
+      '  :local monitorScripts [/system script find where name=$scriptName];',
+      '  :local monitorSchedulers [/system scheduler find where name=$schedulerName];',
+      '  :if ([:len $monitorScripts]>1) do={:error "Combined installer: ambiguous monitor scripts; no changes made"};',
+      '  :if ([:len $monitorSchedulers]>1) do={:error "Combined installer: ambiguous monitor schedulers; no changes made"};',
+      '  :if (([:len $monitorScripts]=0) && ([:len $monitorSchedulers]>0)) do={:error "Combined installer: orphaned monitor scheduler; no changes made"};',
+      '  :if ([:len $monitorSchedulers]=1) do={',
+      '    :if ([/system scheduler get [:pick $monitorSchedulers 0] on-event]!=("/system script run " . $scriptName)) do={:error "Combined installer: monitor scheduler ownership mismatch; no changes made"};',
+      '  }',
+      '  :if ([:len $monitorScripts]=1) do={',
+      '    :local monitorSource [/system script get [:pick $monitorScripts 0] source];',
+      '    :local expectedMonitorEndpoint '+monitorExpectedEndpoint+';',
+      '    :if ([:typeof [:find $monitorSource $expectedMonitorEndpoint]]="nil") do={:error "Combined installer: monitor endpoint mismatch; no changes made"};',
+      '    :if (([:typeof [:find $monitorSource "router_snapshot"]]="nil") || ([:typeof [:find $monitorSource "ping_sample"]]="nil") || ([:typeof [:find $monitorSource ":local token "]]="nil")) do={:error "Combined installer: unsupported monitor source; no changes made"};',
+      '    :local monitorTokenDeclaration ":local token ";',
+      '    :local monitorTokenPos [:find $monitorSource $monitorTokenDeclaration];',
+      '    :if ([:typeof [:find $monitorSource $monitorTokenDeclaration ($monitorTokenPos+[:len $monitorTokenDeclaration])]]!="nil") do={:error "Combined installer: ambiguous monitor token; no changes made"};',
+      '  }',
+      "}",
+    ].join("\n");
+    return controlPreflight + "\n\n" + monitorPreflight + "\n\n" + telemetryInstaller + "\n\n" + agentInstaller;
+  }
+  // Legacy unbranded installers retain their already deployed behavior.
   return telemetryInstaller + "\n\n" + agentInstaller;
 }
