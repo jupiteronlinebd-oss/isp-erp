@@ -114,4 +114,18 @@ assert.ok(legacyRow.indexOf('clients-extend-date')<legacyRow.indexOf('clients-hi
 const legacyIdentity=render(legacyView);
 assert.ok(legacyIdentity.indexOf('Allowed name')<legacyIdentity.indexOf('CLIENT-01'),'saved layouts also use name-first identity');
 assert.match(legacyIdentity,/data-roster-order="default"/);
+// Mobile customer cards condense secondary details only: the original
+// permission-filtered row, live sparkline, ON/OFF and Action menu stay mounted.
+const clientRoute=fs.readFileSync('app/routes/customers._index.tsx','utf8');
+const rosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');
+assert.match(clientRoute,/data-mobile-expanded=\{expandedMobileRows\.includes\(/);
+assert.match(clientRoute,/className="roster-mobile-expand"/);
+assert.match(clientRoute,/aria-expanded=\{expandedMobileRows\.includes\(/);
+assert.match(clientRoute,/ClientTrafficSparkline history=\{customer\.live_traffic\.rate_history\|\|\[\]\} compact/);
+assert.match(clientRoute,/role="switch"|ConnectionControl/);
+assert.match(clientRoute,/ListActions/);
+assert.match(rosterCss,/@media\(max-width:600px\)\{/);
+assert.match(rosterCss,/data-mobile-expanded="false"[^\n]*data-roster-group="contact"/);
+assert.match(rosterCss,/data-roster-group="package"\] \.roster-bandwidth\{display:block\}/);
+assert.doesNotMatch(rosterCss,/data-mobile-expanded="false"[^\n]*(?:data-roster-group="package"|data-roster-group="control"|data-roster-group="actions")\]\{display:none/);
 console.log('PASS actual grouped roster: permission/visibility metadata, custom fields/order/colors, source-aware sorting, one control tree, compact saved toolbar, reference identity and single Action menu.');
