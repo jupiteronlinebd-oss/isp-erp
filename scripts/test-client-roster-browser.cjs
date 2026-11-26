@@ -506,6 +506,7 @@ async function verifyClientFormParity(browser) {
     useLoaderData:()=>loaderData,useActionData:()=>undefined,
     useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
     useRevalidator:()=>({state:'idle',revalidate(){throw Error('Unexpected revalidation');}}),
+    useNavigate:()=>()=>{throw Error('Unexpected navigation in read-only client form fixture');},
     Link:({to,children,...props})=>React.createElement('a',{href:to,...props},children),
     Form:({children,...props})=>React.createElement('form',props,children),
   };
@@ -652,6 +653,25 @@ async function main() {
         await dialog.waitFor({state:'visible'});
         await settleLayout(page);
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729');
+        const picker=dialog.locator('.nm-transport-picker');
+        assert.equal(await picker.count(),1,'Exactly one transport picker is present');
+        assert.equal(await picker.locator('button[data-connection-mode]').count(),3,'API, API-SSL and HTTPS Agent are all visible choices');
+        for(const mode of ['api','api-ssl','https-agent'])assert.equal(await picker.locator('[data-connection-mode="'+mode+'"]').isVisible(),true);
+        await dialog.locator('input[name="name"]').fill('New fixture router');
+        await picker.locator('[data-connection-mode="api"]').click();
+        assert.equal(await dialog.locator('[data-connection-mode="api"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await dialog.locator('#nm-direct-router-form').count(),0,'Plain API does not submit through direct TLS form');
+        assert.equal(await dialog.locator('input[name="name"]').inputValue(),'New fixture router');
+        assert.equal(await dialog.locator('input[name="name"]').getAttribute('form'),'nm-oracle-router-form');
+        assert.equal(await dialog.locator('#nm-oracle-router-form select[name="router_id"]').count(),0,'New API registration never selects a saved router');
+        await dialog.locator('[data-connection-mode="https-agent"]').click();
+        assert.equal(await dialog.locator('[data-connection-mode="https-agent"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await dialog.locator('input[name="name"]').inputValue(),'New fixture router');
+        assert.equal(await dialog.locator('input[name="name"]').getAttribute('form'),'nm-https-router-form');
+        await dialog.locator('[data-connection-mode="api-ssl"]').click();
+        assert.equal(await dialog.locator('[data-connection-mode="api-ssl"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729','Selecting API-SSL exposes its original custom-port input');
+
         const box=await dialog.boundingBox(),footer=await dialog.locator('.nm-dialog-footer').boundingBox();
         assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Modal and footer stay inside viewport');
         if(width!==1536){
@@ -659,6 +679,9 @@ async function main() {
           const font=await dialog.locator('input[name="port"]').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
           assert.ok(font>=16,'Readable phone input text');
         }
+        const advanced=dialog.locator('[data-section-key="mikrotik-advanced-router-settings"]');
+        assert.equal(await advanced.evaluate(el=>el.open),false,'Advanced options start collapsed');
+        await advanced.locator(':scope > summary').click();
         const preset=dialog.locator('select[name="collection_on"]');
         assert.equal(await preset.inputValue(),'off');
         await preset.selectOption('on');
@@ -678,19 +701,32 @@ async function main() {
         await dialog.waitFor({state:'hidden'});
         await page.locator('.nm-router-inventory tbody tr').first().getByRole('button',{name:'Edit',exact:true}).click();
         await dialog.waitFor({state:'visible'});
+        assert.equal(await advanced.evaluate(el=>el.open),false,'Edit opens the compact form without expanding advanced settings');
+        assert.equal(await dialog.locator('.nm-failover-settings').count(),0);
+        assert.equal(await dialog.locator('.router-collection-grid').count(),0);
+        await page.screenshot({path:path.join(output,label+'-edit-router-compact.png')});
+        await advanced.locator(':scope > summary').click();
+        await dialog.locator('[data-section-key="mikrotik-saved-router-settings"] button[aria-expanded]').click();
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
+        await dialog.locator('[data-section-key="mikrotik-discovery-settings"] button[aria-expanded]').click();
         await dialog.locator('.router-collection-grid input[role="switch"]').first().waitFor({state:'attached'});
         const settingsFonts=await dialog.evaluate(el=>{
           const measure=selector=>{const node=el.querySelector(selector);return node?parseFloat(getComputedStyle(node).fontSize):0;};
           const mobile=matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (orientation:portrait)').matches;
           return {mobile,heading:measure('.nm-dialog-header h2'),mode:measure('.nm-failover-settings fieldset legend'),credentials:measure('.nm-failover-settings fieldset details summary'),collection:measure('.router-collection-grid label strong'),description:measure('.router-collection-grid label small'),save:measure('.router-collection-panel button')};
         });
-        assert.ok(settingsFonts.heading>=23,'Connection settings heading is readable');
-        assert.ok(settingsFonts.mode>=(settingsFonts.mobile?18:16),'Mode section heading is readable');
-        assert.ok(settingsFonts.credentials>=14,'Credential disclosure has readable text');
-        assert.ok(settingsFonts.collection>=(settingsFonts.mobile?16:15),'Collection switches have readable labels');
-        assert.ok(settingsFonts.description>=(settingsFonts.mobile?14:13),'Collection descriptions have readable text');
-        assert.ok(settingsFonts.save>=(settingsFonts.mobile?15:14),'Settings action text is readable');
+        assert.ok(settingsFonts.heading>=(settingsFonts.mobile?17:23),'Connection settings heading is readable');
+        assert.ok(settingsFonts.mode>=(settingsFonts.mobile?14:16),'Mode section heading is readable');
+        assert.ok(settingsFonts.credentials>=(settingsFonts.mobile?12:14),'Credential disclosure has readable text');
+        assert.ok(settingsFonts.collection>=(settingsFonts.mobile?13:15),'Collection switches have readable labels');
+        assert.ok(settingsFonts.description>=(settingsFonts.mobile?12:13),'Collection descriptions have readable text');
+        assert.ok(settingsFonts.save>=(settingsFonts.mobile?12:14),'Settings action text is readable');
+        if(settingsFonts.mobile){
+          assert.ok(settingsFonts.heading<=20&&settingsFonts.mode<=16&&settingsFonts.collection<=14&&settingsFonts.description<=13&&settingsFonts.save<=14,'Compact phone fonts must not scale beyond the requested bounds');
+          const header=await dialog.locator('.nm-dialog-header').boundingBox(), close=await dialog.locator('.nm-dialog-x').boundingBox(), body=await dialog.locator('.nm-dialog-body').boundingBox(), actions=await dialog.locator('.nm-dialog-footer').boundingBox();
+          assert.ok(header&&close&&body&&actions&&header.height<=100&&close.x>=header.x+header.width/2,'Phone title and close button use a compact single header grid');
+          assert.ok(actions.height<=145&&body.height>=page.viewportSize().height*.55,'Phone keeps most of its screen available for form content');
+        }
         const settingsWeights=await dialog.evaluate(el=>{
           const weight=selector=>{const node=el.querySelector(selector);return node?Number(getComputedStyle(node).fontWeight):0;};
           return {heading:weight('.nm-dialog-header h2'),mode:weight('.nm-failover-settings fieldset legend'),collection:weight('.router-collection-grid label strong'),description:weight('.router-collection-grid label small'),button:weight('.router-collection-panel button')};
@@ -706,8 +742,15 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'-failover.png')});
         await dialog.locator('[data-section-key="mikrotik-discovery-settings"]').scrollIntoViewIfNeeded();
         await page.screenshot({path:path.join(output,label+'-discovery.png')});
-        const writes=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='POST'&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
-        assert.deepEqual(writes,[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        // The central Oracle setup card polls an authenticated, read-only status
+        // operation using POST. Allow only that exact operation and body shape;
+        // never allow staging, installer creation, key changes, or router tests.
+        const requests=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='POST'&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
+        const isGlobalOracleStatus=r=>r.method==='POST'&&r.url==='/api/nms'&&r.body!==null&&typeof r.body==='object'&&!Array.isArray(r.body)&&Object.keys(r.body).length===1&&r.body.operation==='oracle_sync_status';
+        assert.ok(requests.some(isGlobalOracleStatus),'The central Oracle setup card requests read-only host status');
+        assert.deepEqual(requests.filter(r=>!isGlobalOracleStatus(r)),[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        for(const operation of ['oracle_sync_installer','oracle_sync_create_key','oracle_sync_replace_key','oracle_router_stage','oracle_router_status','update_device_inventory'])assert.equal(isGlobalOracleStatus({method:'POST',url:'/api/nms',body:{operation}}),false,'No implicit permission for '+operation);
+        assert.equal(isGlobalOracleStatus({method:'POST',url:'/api/nms',body:{operation:'oracle_sync_status',device_id:1}}),false,'Device-level status is not global status');
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);

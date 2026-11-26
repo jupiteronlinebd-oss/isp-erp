@@ -68,6 +68,7 @@ assert 'required={!dialogRouter}' in page
 assert 'if(dialogEditId!==null&&selected?.id!==dialogEditId)' in page
 assert 'defaultValue={dialogRouter&&dialogRouter.port>0?dialogRouter.port:8729}' in page
 assert 'setSettingsRouterId(router?String(router.id):"")' in page
+assert 't("Automatic Failover")' in page and 't("Manage")' in page
 assert 'onSubmit={dialogRouter?saveMetadata:saveRouter}' in page and '<MikrotikPppoeAgentSetup routers={savedRouters}' in page
 assert 'className="nm-dialog-footer"' in page and 'form="nm-direct-router-form"' in page and 'form="nm-oracle-router-form"' in page
 assert 'data-section-key="mikrotik-primary-connection"' in page
@@ -80,7 +81,7 @@ assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt
 # DST-NAT port 2207) and prefill saved inventory values, not silently reset to
 # the protocol default 8728/8729. This is UI-only, not public plain API approval.
 assert 'const [oraclePortDraft,setOraclePortDraft]=useState("")' in page
-assert 'setOraclePortDraft(selected&&selected.port>0?String(selected.port):"")' in page
+assert 'setOraclePortDraft(selected?.oracle_test?.port?String(selected.oracle_test.port):selected&&selected.port>0?String(selected.port):"")' in page
 assert 'value={oraclePortDraft} onChange={e=>{oracleEndpointEdited.current=true;setOraclePortDraft(e.target.value);}}' in page
 # A status refresh must restore the staged custom endpoint without overwriting
 # an unsaved edit or mixing different router IDs / protocols.
@@ -97,13 +98,29 @@ assert 'connectionDialogOpen&&canManage&&canEditTelemetry' in page
 assert 'if(connectionDialogOpen&&(!canManage||routerLoadError))' in page
 assert 'Custom API port (1–65535)' in page
 assert 'port,transport:oracleTransport' in page
-assert 'Plain API authentication requires a verified protected private route' in page
+assert 'Public IPv4 / protected private IPv4' in page
+assert 'name="connection_safety_confirmed" required' in page
+assert 'public_plain_api_confirmed:confirmed&&!oraclePrivate&&oracleTransport==="api"' in page
+assert 'source_restriction_confirmed:confirmed&&!oraclePrivate' in page
+assert 'private_route_confirmed:confirmed&&oraclePrivate' in page
+assert 'read_only_confirmed:confirmed' in page
+assert 'one-time local API Bridge policy opt-in' in page
 print("Oracle custom API port form preserves explicit user-entered and saved port values")
 
 print("Three transport choices preserve existing registration and keep legacy Oracle exports disabled")
 
 assert 'operation:"oracle_router_stage"' in page and 'operation:"oracle_router_status"' in page
-assert 'Download legacy manual enrollment (disabled)' in page and 'Test & Save via Oracle' in page
+# Keep the same explicit submit contract; the operator-facing label is now
+# transport-neutral, while the underlying Oracle collector is unchanged.
+assert 'Download legacy manual enrollment (disabled)' in page
+assert 'form="nm-oracle-router-form" value="queue"' in page
+assert 'pending?t("API connection test in progress…"):t(dialogEditId!==null?"Update":"Test & Save")' in page
+assert 'Test & Save via Oracle' not in page
+assert 'oracle_router_retest' not in page
+assert 'data-oracle-save-result={oracleFeedback?.state}' in page
+assert 'label:"API connection test in progress…"' in page
+assert 'label:"API connection successful"' in page
+assert 'label:"API connection failed"' in page
 assert 'allow_public_dst_nat:false,private_networks:[]' in page
 oracle_form = page.split('data-section-key="mikrotik-oracle-probe-draft"', 1)[1].split("</form>", 1)[0]
 serial_input = oracle_form.split('name="serial"', 1)[1].split("/>", 1)[0]
@@ -113,8 +130,19 @@ setup_panel = Path("app/components/OracleSetupCard.tsx").read_text(encoding="utf
 assert 'id="mikrotik-oracle-setup"' in setup_panel and "<OracleSetupCard/>" in page
 assert 'operation: "oracle_sync_status"' in setup_panel and 'operation: "oracle_sync_installer"' in setup_panel
 assert "oracle_sync_replace_key" not in setup_panel and "device_id" not in setup_panel and "router_id" not in setup_panel
-assert "Run once on Oracle Ubuntu" in setup_panel and "Advanced setup" in oracle_form
-assert "await buildOracleHostInstaller" in setup_panel and "Oracle config sync connected" in setup_panel
+assert "Run once on the collector Ubuntu host" in setup_panel and "Advanced setup" in oracle_form
+assert "await buildOracleHostInstaller" in setup_panel and "Network Collector config sync connected" in setup_panel
 assert 'tls_server_name:oracleTransport==="api-ssl"?' in page
 print("Central Oracle setup, optional serial and advanced enrollment remain separate from direct API and live collection")
 
+
+# Compact edit keeps advanced features and exact router identity without repeated credentials.
+assert 'data-section-key="mikrotik-advanced-router-settings"' in page
+assert 'setInlineSettings({failover:true,collection:true})' not in page
+assert 'required={!retainOracleCredential}' in oracle_form
+assert 'expected_revision:expectedRevision' in page
+assert 'dialogEditId!==null?<input type="hidden" name="router_id" value={dialogEditId}/>' in oracle_form
+assert 'new_only:true' in page and 'if(creating)selected=await registerNewRouter(form)' in page
+assert 'name="name" form={newRouterFormId}' in page and 'form={newRouterFormId}' in page
+assert 'Existing linked router' not in oracle_form
+assert 'Leave blank to keep current username' in oracle_form and 'Leave blank to keep current password' in oracle_form

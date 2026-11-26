@@ -3,9 +3,10 @@
 ## Deployment decision
 Keep the existing **OLT read-only SNMP collector** and receiver on Oracle Ubuntu.
 The current central setup adds one independent ERP-controlled host service for
-authorized MikroTik API/API-SSL connection tests. Plain API requires an
-independently verified protected private route. Public API-SSL requires verified
-TLS and an Oracle-only source restriction. A running host service or passed
+authorized MikroTik API/API-SSL connection tests. Plain API defaults to an independently verified protected private route.
+An explicitly opted-in public plain API connection test is also supported with
+Oracle-only source restriction, a dedicated read-only account and risk acknowledgment.
+Public API-SSL requires verified TLS and an Oracle-only source restriction. A running host service or passed
 connection test does not establish monitoring or ERP telemetry ingestion.
 
 ## One setup for the whole ERP
@@ -57,7 +58,15 @@ The one-time global network policy defaults to `10.0.0.0/8`, `172.16.0.0/12`,
 `192.168.0.0/16` and `100.64.0.0/10`, plus source-restricted public **API-SSL**.
 Administrators must verify the protected routes and each public source ACL when
 authorizing candidates in ERP. The helper supports narrower private CIDRs and
-disabling public API-SSL at bootstrap. Public plain API is always rejected.
+disabling public API-SSL at bootstrap. Public plain API is disabled by default.
+To authorize only read-only public plain API connection tests, choose the explicit
+local policy option in the ERP Oracle setup card, download privately and run the
+managed setup on the Oracle host once. It reuses the existing key and preserves
+existing private CIDRs and public TLS policy. Every public plain API candidate
+also requires the source restriction and unencrypted-traffic acknowledgments.
+A source ACL limits reachability but does not encrypt traffic or protect against
+on-path interception; prefer a protected tunnel or API-SSL. No collection,
+periodic metrics or device write operations are enabled by this option.
 TLS uses Ubuntu's `/etc/ssl/certs/ca-certificates.crt`; routers need a trusted
 chain and matching IP SAN or the ERP-specified certificate DNS name. There is
 no certificate bypass and no downgrade to plain API.
@@ -213,7 +222,7 @@ The table describes the disabled manual probe export. The ERP-driven Test & Save
 
 | Transport | Address and port | Required safeguards |
 | --- | --- | --- |
-| API | Protected private literal IP, default TCP 8728 or verified custom port | Explicit `private_route_confirmed: true`, dedicated read-only account, verified RouterBOARD serial; no TLS certificate. Never send plain API over public DST-NAT. |
+| API | Protected private literal IP, default TCP 8728 or verified custom port | Explicit `private_route_confirmed: true`, dedicated read-only account, verified RouterBOARD serial; no TLS certificate. This legacy/manual monitoring configuration does not authorize public plain API; the separately opted-in ERP connection-test flow is described below. |
 | API-SSL | Private IP, or source-restricted public IPv4 DST-NAT, default TCP 8729 or verified custom port such as 2208 | `tls_verify: true`, approved CA file and IP SAN or independently verified optional `tls_server_name` matching a DNS SAN. Public path additionally requires `access_mode: "dst_nat"`, `source_restriction_confirmed: true` and an independently verified serial. |
 | HTTPS Agent | Existing outbound HTTPS registration | Keep the existing agent, scripts, scheduler and keys. |
 
@@ -223,7 +232,7 @@ and source restriction are verified. The public path is single-endpoint only;
 private alternate paths retain the existing identity-pinned failover gate.
 The default checked-in template remains disabled TLS and backward compatible.
 No certificate verification is bypassed, no automatic TLS-to-plain downgrade
-is allowed, and public plaintext API is rejected before credentials are read.
+is allowed, and public plaintext API outside the separately authorized test-only flow is rejected before credentials are read.
 
 On the authorized Oracle host, review the disabled JSON, set permissions 0600,
 provide credentials through the referenced protected environment variables
@@ -238,7 +247,7 @@ ACK, service approval and live tests remain separate prerequisites.
 
 ## ERP-driven Oracle Test & Save (staged, read-only)
 
-The MikroTik Oracle form now saves a separate encrypted test candidate against an **existing active linked inventory/telemetry router ID**. It does not overwrite the direct API endpoint, customer connections, agent token, or activate polling. Each stage requires a dedicated read-only username/password, IPv4 and any TCP port 1–65535. **RouterBOARD serial is optional for this connection test.** When supplied, it must be valid and match the router before the test can pass. When omitted, the probe verifies API login and read-only system resources without requesting RouterBOARD identity; the browser reports that the serial was not checked. This also supports routers without a RouterBOARD serial. Plain API is only for protected private routing. API-SSL can use a protected private address or source-restricted public DST-NAT. No certificate bypass: a local trusted CA and matching certificate name/IP are necessary. A changed host, port or optional serial creates a new revision and invalidates old ACKs.
+The MikroTik Oracle form now saves a separate encrypted test candidate against an **existing active linked inventory/telemetry router ID**. It does not overwrite the direct API endpoint, customer connections, agent token, or activate polling. Each stage requires a dedicated read-only username/password, IPv4 and any TCP port 1–65535. **RouterBOARD serial is optional for this connection test.** When supplied, it must be valid and match the router before the test can pass. When omitted, the probe verifies API login and read-only system resources without requesting RouterBOARD identity; the browser reports that the serial was not checked. This also supports routers without a RouterBOARD serial. Plain API can use a verified protected private route or, only with the explicit local policy opt-in and per-candidate source restriction and plaintext-risk acknowledgments, a public IPv4 connection test. API-SSL can use a protected private address or source-restricted public DST-NAT. No certificate bypass: a local trusted CA and matching certificate name/IP are necessary. A changed host, port or optional serial creates a new revision and invalidates old ACKs.
 
 Use the global setup above for routine ERP-driven tests. The central controller
 discovers a manifest, fetches the exact ID grant, verifies matching revision,

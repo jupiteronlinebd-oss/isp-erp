@@ -1,3 +1,4 @@
+import { manualInvoiceCreationDisabled } from "../lib/activation-billing-review.server";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
 import { ListColumns, ListActions, ListActionDisclosure, GroupedListCells } from "../components/ListColumns";
@@ -259,7 +260,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     for(const key of ["paid_clients","unpaid_clients"])if(summary)delete (summary as any)[key];
     for(const key of ["paid_clients","unpaid_clients","partial_clients","due_clients","no_invoice_clients"])if(periodSummary)delete (periodSummary as any)[key];
   }
-  return {listView,rows:rows.results,summary,periodSummary,currentPeriod,canNetworkDetails,canSearchNetwork,networkSearchAvailable,canFilterPayment,canFilterMethod:readable("Payment Date"),canFilterServer:readable("Server"),canFilterConnection:readable("M.Status / Last Seen"),canGenerate:adminScope&&hasPermission(session,"billing.create_invoice"),canDiscount:hasPermission(session,"payments.discount.apply"),canViewPayments:hasPermission(session,"payments.view"),canEditPayment:hasPermission(session,"payments.remarks.edit")||hasPermission(session,"payments.assign_receiver"),total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
+  return {manualDisabled:await manualInvoiceCreationDisabled(env),listView,rows:rows.results,summary,periodSummary,currentPeriod,canNetworkDetails,canSearchNetwork,networkSearchAvailable,canFilterPayment,canFilterMethod:readable("Payment Date"),canFilterServer:readable("Server"),canFilterConnection:readable("M.Status / Last Seen"),canGenerate:adminScope&&hasPermission(session,"billing.create_invoice"),canDiscount:hasPermission(session,"payments.discount.apply"),canViewPayments:hasPermission(session,"payments.view"),canEditPayment:hasPermission(session,"payments.remarks.edit")||hasPermission(session,"payments.assign_receiver"),total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
 const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";
@@ -388,7 +389,7 @@ export default function BillingListPage(){
     <div className="bl-head">
       <div><div className="bl-breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Billing List")}</strong></div><h1>{t("Billing List")} <span className="bl-v4">(V4)</span></h1><div className="bl-period"><nav aria-label={t("Billing month")}><Link to={periodUrl(-1)} aria-label={t("Previous month")}>‹</Link><strong>{periodLabel}</strong><Link to={periodUrl(1)} aria-label={t("Next month")}>›</Link></nav><span>{t("Total Bills")}: <b>{Number(ps.total_bills||0).toLocaleString("en-BD")}</b> · {t("Paid Clients")}: <b>{ps.paid_clients??"—"}</b> · {t("Due Clients")}: <b>{ps.unpaid_clients??"—"}</b> · {t("Partial")}: <b>{ps.partial_clients??"—"}</b></span></div></div>
       <div className="bl-head-actions bl-reference-actions">
-        {d.canGenerate&&<Link className="bl-btn bl-blue" data-menu-key="billing-generate-bill" to={"/billing/run?period="+d.billingPeriod}>＋ {t("Generate Bill")}</Link>}
+        {d.canGenerate&&!d.manualDisabled&&<Link className="bl-btn bl-blue" data-menu-key="billing-generate-bill" to={"/billing/run?period="+d.billingPeriod}>＋ {t("Generate Bill")}</Link>}
         {d.canGenerate&&<button className="bl-btn" type="button" data-menu-key="billing-import" disabled title={t("Invoice import is not available yet")}>↧ {t("Import")}</button>}
           {exportItems.length>0&&<ListActionDisclosure className="list-menu roster-page-export" summary={t("Export")} summaryProps={{"data-menu-key":"billing-export"} as ComponentPropsWithoutRef<"summary">}><ListActions list="billing" mode="page" view={exportView} commands={pageCommands}/></ListActionDisclosure>}
           {(moreView.items.some(item=>item.place==="toolbar")||d.listView.canManage||selected.length>0)&&<ListActionDisclosure className="list-menu roster-page-more" summary="⋯" summaryProps={{"data-menu-key":"billing-tools","aria-label":t("Tools"),title:t("Tools")} as ComponentPropsWithoutRef<"summary">}>
@@ -549,7 +550,7 @@ export default function BillingListPage(){
   {selected.length>0&&<div className="roster-bulk-bar" role="region" aria-label={t("Selected clients")}>
     <strong>{selected.length} {t("selected")}</strong>
     {d.canNotify&&d.listView.items.some(item=>item.id==="sms")&&<button type="button" disabled={!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}>{t("Send Bulk SMS")}</button>}
-    {d.canNotify&&<button type="button" disabled title={t("Selected-client generation unavailable; use the authorized billing run for a complete month")}>{t("Generate Invoice")}</button>}
+    {d.canNotify&&!d.manualDisabled&&<button type="button" disabled title={t("Selected-client generation unavailable; use the authorized billing run for a complete month")}>{t("Generate Invoice")}</button>}
     <CustomerConnectionBulkControl ids={selected} allowed={d.canBulk&&d.canSync&&d.listView.items.some(item=>item.id==="c18")} onUpdated={()=>revalidator.revalidate()}/>
     <button type="button" onClick={()=>{setSelected([]);setBulkMode("");}}>{t("Clear Selection")}</button>
   </div>}

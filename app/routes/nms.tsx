@@ -1,3 +1,4 @@
+import { collectorDisplayText } from "../lib/collector-display";
 import { UiText } from "../components/UiText";
 import { useEffect, useRef, useState } from "react";
 
@@ -47,7 +48,7 @@ function DeviceConnectionSettings({device,save}:{device:any;save:(body:any)=>Pro
     {level==="authPriv"&&<><label style={field}><UiText value="Privacy protocol"/><select name="privacy_protocol" style={control} defaultValue="AES"><option>AES</option><option>DES</option></select></label><label style={field}><UiText value="Privacy password"/><input name="privacy_password" type="password" autoComplete="new-password" style={control} minLength={8} maxLength={128} required/></label></>}
    </>)}
    {mode==="outbound_agent"&&<label style={{gridColumn:"1/-1"}}><input name="polling_enabled" type="checkbox" defaultChecked={Boolean(device.polling_enabled)}/> <UiText value="Enable existing assigned agent polling (only after verification)"/></label>}
-   <p style={{gridColumn:"1/-1",margin:0,fontSize:12,color:"#64748b"}}><UiText value="Changing host, protocol or credentials requires polling paused. Passwords are encrypted, never loaded into the form. Save does not verify a live SNMP connection or deploy an Oracle configuration. Never expose SNMP v2c publicly."/></p>
+   <p style={{gridColumn:"1/-1",margin:0,fontSize:12,color:"#64748b"}}><UiText value="Changing host, protocol or credentials requires polling paused. Passwords are encrypted, never loaded into the form. Save does not verify a live SNMP connection or deploy an Network Collector configuration. Never expose SNMP v2c publicly."/></p>
    <div style={{gridColumn:"1/-1"}}><button type="submit" disabled={busy} style={{border:0,borderRadius:8,padding:"10px 18px",color:"#fff",background:"#1e415c",fontWeight:700}}><UiText value={busy?"Saving…":"Save Connection Settings"}/></button></div>
   </fieldset>
  </form>
@@ -60,7 +61,7 @@ function OracleConfigPermission({device}:{device:any}){
  const [initialized,setInitialized]=useState(false);
  async function request(operation:string,extra:Record<string,unknown>={},signal?:AbortSignal){
   const r=await fetch("/api/nms",{method:"POST",cache:"no-store",signal,headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,device_id:Number(device.id),...extra})});
-  const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Oracle settings unavailable");return j;
+  const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Network Collector settings unavailable");return j;
  }
  useEffect(()=>{
    const controller=new AbortController();
@@ -76,12 +77,12 @@ function OracleConfigPermission({device}:{device:any}){
  const supported=["olt","switch"].includes(String(device.device_type||device.type).toLowerCase());
  if(!supported)return null;
  return <section data-section-key="oracle-config-permission" style={{marginTop:12,padding:14,border:"1px solid #cbd5e1",borderRadius:10,display:"grid",gap:10}}>
-  <h3 style={{margin:0}}><UiText value="Oracle Collector · Configuration Sync"/></h3>
-  <p style={{margin:0,fontSize:12}}><UiText value="Authorize the current saved connection only. The Oracle collector pulls configuration automatically and tests device identity; changed settings require reauthorization. No MikroTik tokens are changed."/></p>
+  <h3 style={{margin:0}}><UiText value="Network Collector · Configuration Sync"/></h3>
+  <p style={{margin:0,fontSize:12}}><UiText value="Authorize the current saved connection only. The network collector pulls configuration automatically and tests device identity; changed settings require reauthorization. No MikroTik tokens are changed."/></p>
   {status===null?<span role="status"><UiText value="Permission status unavailable / loading"/></span>:<>
-   <div role="status"><b><UiText value={status.authorized?(status.approved?"Revision approved":status.last_result==="passed"?"Identity test passed":status.last_result==="failed"?"Identity test failed":"Waiting for Oracle test"):status.needs_reauthorize?"Settings changed · reauthorize":"Not authorized"}/></b>{status.verified_at&&<small> · {status.verified_at}</small>}</div>
+   <div role="status"><b><UiText value={status.authorized?(status.approved?"Revision approved":status.last_result==="passed"?"Identity test passed":status.last_result==="failed"?"Identity test failed":"Waiting for Network Collector test"):status.needs_reauthorize?"Settings changed · reauthorize":"Not authorized"}/></b>{status.verified_at&&<small> · {status.verified_at}</small>}</div>
    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-    {!status.registered?<button type="button" disabled={busy} onClick={()=>void run("oracle_sync_create_key")}><UiText value="Generate Oracle configuration key"/></button>:<button type="button" disabled={busy} onClick={()=>{if(confirm("Replace only the Oracle configuration key? All existing Oracle device grants will require reauthorization."))void run("oracle_sync_replace_key",{confirm_replace:true})}}><UiText value="Replace Oracle key"/></button>}
+    {!status.registered?<button type="button" disabled={busy} onClick={()=>void run("oracle_sync_create_key")}><UiText value="Generate Network Collector configuration key"/></button>:<button type="button" disabled={busy} onClick={()=>{if(confirm("Replace only the Network Collector configuration key? All existing Network Collector device grants will require reauthorization."))void run("oracle_sync_replace_key",{confirm_replace:true})}}><UiText value="Replace Network Collector key"/></button>}
     {status.configured&&<button type="button" disabled={busy} onClick={()=>void run("oracle_sync_revoke")}><UiText value="Revoke device permission"/></button>}
    </div>
    <label style={{display:"grid",gap:5}}><UiText value="Verified device sysName"/><input value={name} onChange={e=>setName(e.target.value)} maxLength={255}/></label>
@@ -91,9 +92,9 @@ function OracleConfigPermission({device}:{device:any}){
     <button type="button" disabled={busy||!status.authorized||status.approved||status.last_result!=="passed"} onClick={()=>void run("oracle_sync_approve")}><UiText value="Approve tested configuration"/></button>
    </div>
   </>}
-  {key&&<div style={{display:"grid",gap:6}}><b><UiText value="One-time Oracle key · store only in protected Oracle environment"/></b><input type="password" readOnly value={key}/><div><button type="button" onClick={()=>void navigator.clipboard.writeText(key)}><UiText value="Copy key"/></button>{" "}<button type="button" onClick={()=>setKey("")}><UiText value="Hide key"/></button></div><small>JUPITER_ORACLE_CONFIG_TOKEN</small></div>}
-  {notice&&<p role="status" style={{margin:0}}>{notice}</p>}
-  <small><UiText value="A configuration test is not live collection. Oracle must be independently configured and enabled; OLT MIB profiles and device identity must be verified."/></small>
+  {key&&<div style={{display:"grid",gap:6}}><b><UiText value="One-time Network Collector key · store only in protected collector environment"/></b><input type="password" readOnly value={key}/><div><button type="button" onClick={()=>void navigator.clipboard.writeText(key)}><UiText value="Copy key"/></button>{" "}<button type="button" onClick={()=>setKey("")}><UiText value="Hide key"/></button></div><button type="button" onClick={()=>void navigator.clipboard.writeText("JUPITER_ORACLE_CONFIG_TOKEN")}><UiText value="Copy environment variable name"/></button></div>}
+  {notice&&<p role="status" style={{margin:0}}>{collectorDisplayText(notice)}</p>}
+  <small><UiText value="A configuration test is not live collection. Network Collector must be independently configured and enabled; OLT MIB profiles and device identity must be verified."/></small>
  </section>
 }
 
@@ -110,7 +111,7 @@ export default function NmsPage(){
  const geoSplitters=data.splitters.filter(s=>Number.isFinite(Number(s.latitude))&&Number.isFinite(Number(s.longitude))&&s.latitude!==null&&s.longitude!==null);
  return <main style={{padding:24,width:"100%",maxWidth:"none",boxSizing:"border-box",margin:"0 auto",color:"#17233b"}}>
   <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:16,flexWrap:"wrap",marginBottom:20}}><div><div style={{fontSize:12,color:"#66748c",fontWeight:800,letterSpacing:1}}><UiText value={"NETWORK OPERATIONS"} /></div><h1 style={{margin:"4px 0",fontSize:28}}><UiText value={"Enterprise NMS & FTTH"} /></h1><div style={{color:"#64748b"}}><UiText value={"Read-only telemetry · lifetime history · PON topology"} /></div></div><button onClick={()=>void load()} style={{padding:"10px 16px",borderRadius:9,border:"1px solid #ccd6e5",background:"white",fontWeight:700,cursor:"pointer"}}><UiText value={"Refresh"} /></button></header>
-  {notice&&<div role="status" style={{...card,marginBottom:16,color:"#34415a",whiteSpace:"pre-wrap"}}>{notice}{token&&<textarea readOnly value={token} style={{display:"block",width:"100%",height:150,marginTop:12,fontFamily:"monospace"}}/>}</div>}
+  {notice&&<div role="status" style={{...card,marginBottom:16,color:"#34415a",whiteSpace:"pre-wrap"}}>{collectorDisplayText(notice)}{token&&<textarea readOnly value={token} style={{display:"block",width:"100%",height:150,marginTop:12,fontFamily:"monospace"}}/>}</div>}
   {loading?<p><UiText value={"Loading monitoring inventory…"} /></p>:<>
   <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:12,marginBottom:16}}>{[["Managed devices",data.devices.length],["Agent registrations",data.agents.length],["Discovered ONUs",data.onus.length],["Active alerts",data.alerts.filter(a=>!a.resolved_at).length],["Fiber splitters",data.splitters.length]].map(([label,value])=><div key={String(label)} style={card}><small style={{color:"#64748b"}}><UiText value={label} /></small><div style={{fontSize:26,fontWeight:800,marginTop:6}}>{value}</div></div>)}</section>
   <section id="network-map" style={{...card,marginBottom:16,scrollMarginTop:20}}><h2 style={{marginTop:0}}><UiText value={"Network Topology Map"} /></h2><p style={{color:"#64748b"}}><UiText value={"Interactive network map with device locations, FTTH sites, and fiber routes. Base map tiles are provided by OpenStreetMap."} /></p><NmsGisMap splitters={data.splitters} devices={data.devices} onus={data.onus} alerts={data.alerts} fiberRoutes={data.fiberRoutes} canEdit={Boolean(data.permissions.manageTopology)} onSaveRoute={async route=>{await call({operation:"save_fiber_route",...route});}}/></section>  <section style={{...card,marginBottom:16}}><h2 style={{marginTop:0}}><UiText value={"Discovered interfaces"} /></h2><p style={{color:"#64748b"}}><UiText value={"Standard IF-MIB ports reported by assigned outbound agents. Rx/Tx rate history starts after the second sample."} /></p>{data.interfaces.length?<div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",textAlign:"left"}}><thead><tr>{["Device","Index","Interface","Status","Last sample"].map(x=><th key={x} style={{padding:9,borderBottom:"1px solid #dbe2ed"}}>{x}</th>)}</tr></thead><tbody>{data.interfaces.map((i:any)=><tr key={`${i.device_id}-${i.if_index}`}><td style={{padding:9}}>{i.device_name}</td><td>{i.if_index}</td><td>{i.if_name}</td><td style={{color:Number(i.oper_status)===1?"#15803d":"#a16207"}}>{Number(i.oper_status)===1?"Up":Number(i.oper_status)===2?"Down":"Unknown"}</td><td>{i.last_sample_at}</td></tr>)}</tbody></table></div>:<p style={{color:"#64748b"}}><UiText value={"No IF-MIB ports discovered yet. Save read-only SNMP credentials, assign the device to a JOS agent, and let the agent report a sample."} /></p>}</section>  <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(330px,1fr))",gap:16,marginBottom:16}}>
