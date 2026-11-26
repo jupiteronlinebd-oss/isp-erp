@@ -358,7 +358,8 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     if (controlOnly) {
       // A split-agent snapshot must be complete and unambiguous. Never clear
       // the last verified profile cache for malformed/duplicate names.
-      if (profiles.length === rawProfiles.length && new Set(profiles.map(p => p.name)).size === profiles.length) {
+      if (rawProfiles.every((row: any) => typeof row?.name === "string" && row.name.trim().length > 0 && row.name.trim().length <= 128) &&
+          profiles.length === rawProfiles.length && new Set(profiles.map(p => p.name)).size === profiles.length) {
         // D1 batch is atomic. Use one JSON-backed insert, rather than
         // deleting the cache and committing a series of 100-row batches.
         await env.DB.batch([

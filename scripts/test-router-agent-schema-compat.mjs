@@ -274,7 +274,7 @@ function request(value = token,capability = {}) {
     }});
     const poll=profiles=>exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.23",agent_role:"pppoe",profiles}),env);
     const read=()=>db.prepare("SELECT router_id,profile_name FROM mikrotik_ppp_profiles ORDER BY router_id,profile_name").all().map(r=>[r.router_id,r.profile_name]);
-    for(const profiles of [[],[{}],[{name:"dup"},{name:"dup"}],[{name:"valid"},{}]]){
+    for(const profiles of [[],[{}],[{name:"dup"},{name:"dup"}],[{name:"valid"},{}],[{name:42}],[{name:{}}],[{name:"x".repeat(129)}]]){
       assert.equal((await poll(profiles)).status,200);
       assert.equal(batches,0);
     }
