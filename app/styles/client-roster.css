@@ -1116,3 +1116,14 @@
   inset:-1px 6px;border-radius:8px
  }
 }
+
+/* Shared client sync and live presence summary. No popup or layout shift. */
+.roster-sync-toolbar{display:grid;gap:5px;margin:8px 0;padding:8px 10px;border:1px solid var(--roster-edge,#d6e0ec);border-radius:8px;background:var(--roster-paper,var(--jos-paper,#fff));color:var(--roster-ink,var(--jos-ink,#17243a));min-width:0}
+.roster-sync-buttons,.roster-presence-nav{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.roster-sync-buttons button,.roster-presence-nav a{display:inline-flex;align-items:center;gap:5px;min-height:34px;padding:5px 9px;border:1px solid var(--roster-edge,#d6e0ec);border-radius:6px;background:var(--roster-paper,var(--jos-paper,#fff));color:var(--roster-ink,var(--jos-ink,#17243a));font-size:12px;font-weight:650;text-decoration:none;cursor:pointer}
+.roster-sync-buttons .roster-sync-primary{background:var(--jos-action,#174e90);border-color:var(--jos-action,#174e90);color:var(--jos-action-text,#fff)}
+.roster-sync-buttons button:disabled{opacity:.55;cursor:not-allowed}
+.roster-sync-scope,.roster-sync-toolbar p{font-size:11px;color:var(--roster-muted,var(--jos-muted,#526477));margin:0;overflow-wrap:anywhere}
+.roster-presence-nav{margin:8px 0}.roster-presence-nav a[data-status="online"]{border-inline-start:3px solid #16a34a}.roster-presence-nav a[data-status="offline"]{border-inline-start:3px solid #dc2626}.roster-presence-nav a[data-status="unknown"]{border-inline-start:3px solid #d97706}.roster-presence-nav a[aria-current="page"]{outline:2px solid var(--jos-action,#174e90);outline-offset:1px}
+.roster-phone-row-sync{cursor:pointer}.roster-phone-row-sync:disabled{opacity:.55;cursor:not-allowed}
+@media print{.roster-sync-toolbar,.roster-presence-nav{display:none!important}}
