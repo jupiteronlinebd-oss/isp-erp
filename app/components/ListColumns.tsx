@@ -39,7 +39,8 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
     const mobile=phoneRoster?phoneRosterColumns[list][i.id]:undefined;
     const tone={"--list-text":i.text||undefined,"--list-background":i.background||undefined} as CSSProperties;
     const attrs={"data-list-col":i.id,"data-list-ink":i.text||undefined,"data-list-paper":i.background||undefined,
-      "data-roster-group":mobile?.group,"data-phone-field":mobile?.field,style:tone};
+      ...(mobile?.group?{"data-roster-group":mobile.group}:{}),
+      ...(mobile?.field?{"data-phone-field":mobile.field}:{}),style:tone};
     if(i.id.startsWith("custom_"))return row?<td {...attrs} key={i.id}>{row.listFields?.[i.id]||"—"}</td>:<th {...attrs} key={i.id}>{i.label}</th>;
     const index=Number(i.id.slice(1)),node=cells[index];
     if(!isValidElement(node))return null;

@@ -485,9 +485,10 @@ export default function BillingListPage(){
       </div></nav>
       <div className="bl-filter-tools">
         <button type="button" className="bl-btn bl-advanced-toggle" aria-label={t("Advanced Filters")} title={t("Advanced Filters")} aria-expanded={expanded} aria-controls="billing-advanced-filters" onClick={()=>setExpanded(v=>!v)}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--jos-paper,#fff)"/><circle cx="15" cy="17" r="2.5" fill="var(--jos-paper,#fff)"/></svg></button>
-        <div className="bl-columns-control" title={t("Column Visibility")}><ListColumns phoneRoster={phoneRoster} list="billing" view={d.listView}/></div>
+        {!phoneRoster&&<div className="bl-columns-control" title={t("Column Visibility")}><ListColumns list="billing" view={d.listView}/></div>}
       </div>
     </div>
+    {phoneRoster&&<div className="bl-phone-columns"><ListColumns phoneRoster list="billing" view={d.listView}/></div>}
     {expanded&&<Form id="billing-advanced-filters" className="bl-advanced-filters" method="get" action="/billing/list">
       <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/><input type="hidden" name="period" value={d.billingPeriod}/><input type="hidden" name="payment_method" value={d.f.method}/><input type="hidden" name="sort" value={d.sortKey}/><input type="hidden" name="dir" value={d.sortDirection}/>
       <div className="bl-fields">

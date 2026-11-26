@@ -439,3 +439,17 @@
  }
  .j-shell .j-content .ocm-phone-columns[open]{width:100%}
 }
+@media screen and (max-width:600px){
+ .j-shell .j-content .bl-page .bl-phone-columns{margin-top:5px}
+ .j-shell .j-content .bl-page .bl-phone-columns .list-columns{width:100%}
+ .j-shell .j-content .bl-page .bl-phone-columns .list-columns>summary{
+  min-height:44px;padding:0 10px;display:inline-flex;align-items:center;
+  border:1px solid var(--jos-line,#dce5f1);border-radius:8px;
+  background:var(--jos-paper,#fff);color:var(--jos-ink,#142440);font-weight:670
+ }
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content .roster-phone-table .client-roster-table .customer-billing-settings-trigger.is-inline{
+  min-height:44px
+ }
+}
