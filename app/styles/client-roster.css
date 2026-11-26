@@ -1157,3 +1157,15 @@
 .roster-photo-dialog header button{min-width:40px;height:40px;border:1px solid #728198;border-radius:8px;background:#26384e;color:#fff;font-size:24px;cursor:pointer}
 .roster-photo-dialog .roster-photo-full{display:block;width:100%;max-height:calc(100dvh - 115px);object-fit:contain;border-radius:6px;background:#0f172a}
 @media screen and (max-width:1200px){.j-shell .j-content .roster-phone-id-stack:has(.bl-code-avatar){padding-inline-start:25px}}
+
+/* A single search control, immediately above the table. Filter controls stay above it. */
+.j-shell .j-content .roster-table-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;width:100%;min-width:0;max-width:100%;box-sizing:border-box;margin:0 0 6px;padding:0}
+.j-shell .j-content .roster-table-search :is(.bl-search-box,.ocm-search-field){position:relative;display:block;min-width:0;width:100%;grid-column:auto;grid-row:auto;margin:0}
+.j-shell .j-content .roster-table-search input[type=search]{width:100%;min-width:0;box-sizing:border-box;height:36px;min-height:36px;font:inherit;font-size:12px;padding:6px 10px;border:1px solid var(--jos-line,#d7ddeb);border-radius:7px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a)}
+.j-shell .j-content .roster-table-search kbd{display:none}
+.j-shell .j-content .roster-table-search button[type=submit]{height:36px;min-height:36px;min-width:44px;grid-column:auto;grid-row:auto;align-self:center;border:1px solid var(--jos-action,#174e90);border-radius:7px;background:var(--jos-action,#174e90);color:var(--jos-action-text,#fff);font-size:12px;font-weight:700;padding:6px 12px;cursor:pointer}
+.j-shell .j-content .bl-page .bl-main-filters.roster-top-filters{grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px;width:100%}
+.j-shell .j-content .bl-page .bl-main-filters.roster-top-filters select{grid-column:auto!important;grid-row:auto!important;min-width:0;width:100%}
+.j-shell .j-content .ocm-filter-form.roster-top-filters .ocm-quick-filters{grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))!important;grid-column:1/-1}
+.j-shell .j-content .ocm-filter-form.roster-top-filters .ocm-quick-filters>.ocm-field{grid-column:auto!important;grid-row:auto!important;min-width:0}
+@media print{.roster-table-search{display:none!important}}
