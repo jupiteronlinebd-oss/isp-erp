@@ -134,4 +134,27 @@ await check('Resumption after uncovered gap starts today; covered resumption cre
   await db.batch([active,...resumeActivationStatements(db,3,covered.invoice_id)]);
   assert.deepEqual(rows(3).map(x=>x.issue_date),expected);
 });
+await check('Partial + Full uses one atomic invoice, disjoint periods and the subsequent normal renewal',async()=>{
+ const env={DB:db,ACTIVATION_BILLING_REVIEW:'1'};
+ const now=new Date('2026-11-26T02:00:00Z');
+ assert.equal((await activationReviewSettings(env,now)).allowCombined,false);
+ sq.exec("ALTER TABLE invoices ADD COLUMN archived_at TEXT");
+ sq.exec(readFileSync(new URL('../migrations/2026-11-26_activation_invoice_combined.sql',import.meta.url),'utf8'));
+ assert.equal((await activationReviewSettings(env,now)).allowCombined,true);
+ const plan=firstBill('2026-11-26',31,60000,'partial_full');
+ assert.deepEqual(plan.breakdown,{partial:{start:'2026-11-26',end:'2026-11-29',days:4,poisha:8000},
+   full:{start:'2026-11-30',end:'2026-12-30',days:31,poisha:60000}});
+ assert.equal(plan.poisha,68000);
+ assert.equal(followingBill(plan.end,plan.recurringDay,60000).start,'2026-12-31');
+ assert.throws(()=>firstBill('2026-11-30',31,60000,'partial_full'),/no partial period/);
+ sq.exec("INSERT INTO customers(id,package_id,monthly_bill,status,billing_status) VALUES (9001,7,600,'inactive','active')");
+ const make=()=>firstInvoiceWithActivation(db,db.prepare("UPDATE customers SET status='active' WHERE id=9001 AND status='inactive'"),
+   {id:9001,package_id:7,monthly_bill:600},plan,10,{sms:false,email:false});
+ await make();
+ await assert.rejects(make);
+ assert.equal(rows(9001).length,1);
+ assert.equal(rows(9001)[0].amount,680);
+ const stored=sq.prepare("SELECT partial_end,partial_poisha,full_poisha FROM activation_invoice_combined WHERE invoice_id=?").get(rows(9001)[0].id);
+ assert.deepEqual({...stored},{partial_end:'2026-11-29',partial_poisha:8000,full_poisha:60000});
+});
 console.log(tests.map(t=>'PASS '+t).join('\n'));

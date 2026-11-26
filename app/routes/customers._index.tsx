@@ -1,4 +1,4 @@
-import { RosterBandwidthLabel, RosterMobileRow } from "../components/RosterMobileRow";
+import { useRosterPhoneTable } from "../lib/use-roster-phone-table";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
 import { ListColumns, ListActions, GroupedListCells, type ListGroup } from "../components/ListColumns";
@@ -206,9 +206,9 @@ const clientGroups:ListGroup[]=[
  {id:"actions",label:"Action",columns:[24]},
 ];
 function whatsAppUrl(value:string){const digits=String(value).replace(/\D/g,"");const number=/^01\d{9}$/.test(digits)?"88"+digits:digits;return /^\d{8,15}$/.test(number)?"https://wa.me/"+number:null;}
-function CopyClientValue({label,value,remote}:{label:string;value?:string|null;remote?:{ip?:string|null;state?:string}}){
+function CopyClientValue({label,value,remote,showLabel=true}:{label:string;value?:string|null;showLabel?:boolean;remote?:{ip?:string|null;state?:string}}){
  const {t}=useUiLanguage();const [copied,setCopied]=useState(false);
- return <span className="roster-code">{label}: {remote?<ClientRemoteIpLink ip={remote.ip} state={remote.state} sourceColumns={["c18","c19"]}>{value||"—"}</ClientRemoteIpLink>:<span>{value||"—"}</span>} <button className="roster-copy" type="button" disabled={!value} title={t("Copy")+" "+label} aria-label={t("Copy")+" "+label} onClick={async()=>{try{await navigator.clipboard.writeText(value||"");setCopied(true);}catch{setCopied(false);}}}><span aria-hidden="true">{copied?"✓":"▣"}</span></button><span className="sr-only" role="status">{copied?t("Copied"):""}</span></span>;
+ return <span className="roster-code">{showLabel?label+": ":""}{remote?<ClientRemoteIpLink ip={remote.ip} state={remote.state} sourceColumns={["c18","c19"]}>{value||"—"}</ClientRemoteIpLink>:<span>{value||"—"}</span>} <button className="roster-copy" type="button" disabled={!value} title={t("Copy")+" "+label} aria-label={t("Copy")+" "+label} onClick={async()=>{try{await navigator.clipboard.writeText(value||"");setCopied(true);}catch{setCopied(false);}}}><span aria-hidden="true">{copied?"✓":"▣"}</span></button><span className="sr-only" role="status">{copied?t("Copied"):""}</span></span>;
 }
 
 export default function CustomersPage() {
@@ -219,6 +219,7 @@ export default function CustomersPage() {
     const labels: Record<string,string> = { active:"Active", inactive:"Inactive", left:"Left", blocked:"Blocked", online:"Online", offline:"Offline", unknown:"Unknown", pending:"Pending", paid:"Paid", unpaid:"Unpaid", overdue:"Overdue", partial:"Partially Paid", completed:"Completed", failed:"Failed", disabled:"Disabled", enabled:"Enabled", expired:"Expired", cancelled:"Cancelled" };
     return labels[key] ? t(labels[key]) : raw || t("Unknown");
   };
+  const phoneRoster=useRosterPhoneTable();
 const { listView, data, search, status, page, total, totalPages, stats, canBulk, canSync, canNotify, canPay, canBillingView, canViewPayments, canEditPayment, canNetworkDetails, canFilterServer, canFilterConnection, filterPayments, filterInternet, smsConfigured, emailConfigured, staff, boxes, pageSize, limit, sort, direction, filters, filterOptions } =
     useLoaderData<typeof loader>();
   const navigate=useNavigate();
@@ -376,12 +377,12 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     finally { setBulkBusy(false); }
   };
   const downloadInvoicesDisabled = !selected.length || !canBillingView;
-  const syncSelected = async () => {
-    if (!selected.length || !canSync || statusSyncBusy) return;
-    if (!window.confirm(t("Read and sync live PPPoE status for {count} selected customers from their assigned MikroTik routers? Router configuration will not change.").replace("{count}",String(selected.length)))) return;
+  const syncSelected = async (ids:number[]=selected) => {
+    if (!ids.length || !canSync || statusSyncBusy) return;
+    if (!window.confirm(t("Read and sync live PPPoE status for {count} selected customers from their assigned MikroTik routers? Router configuration will not change.").replace("{count}",String(ids.length)))) return;
     setStatusSyncBusy(true);
     try {
-      const response = await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:selected})});
+      const response = await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids})});
       const result = await response.json() as {success?:boolean;error?:string;message?:string;synced?:number;online?:number;offline?:number;unmapped?:number;failed_routers?:number};
       if (!response.ok || !result.success) throw new Error(result.error||result.message||t("MikroTik status sync failed"));
       window.alert(`${result.message||`${result.synced||0} ${t("client status(es) synced")}`}\n${t("Online")}: ${result.online||0} · ${t("Offline")}: ${result.offline||0} · ${t("Unmapped")}: ${result.unmapped||0}`);
@@ -435,7 +436,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
           {canFilterConnection&&<Link to={filterUrl({connection_status:"offline",payment_status:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>}
           {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}
         </div>
-        <ListColumns list="clients" view={listView}/>
+        <ListColumns phoneRoster={phoneRoster} list="clients" view={listView}/>
       </nav>
       <div className="customer-card">
         <Form id="client-list-filters" method="get" action="/customers" style={{display:"grid",gap:12}}>
@@ -506,12 +507,12 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div className="customer-card">
-        <div className="customer-table-wrap client-roster-wrap" role="region" aria-label={t("Customer List")}>
+        <div className="customer-table-wrap client-roster-wrap roster-phone-table" tabIndex={phoneRoster?0:undefined} role="region" aria-label={t("Customer List")}>
           <table id="customer-list-table" className="customer-table client-roster-table">
             <thead>
               <tr>
                 {canSelect && <th className="roster-select"><input type="checkbox" aria-label={t("Select up to 100 clients on this page")} title={t("Selection is limited to 100 clients at a time")} checked={allSelected} onChange={e=>togglePageSelection(e.target.checked)}/></th>}
-                <GroupedListCells groups={clientGroups} list="clients" view={listView}>
+                <GroupedListCells phoneRoster={phoneRoster} groups={clientGroups} list="clients" view={listView} phoneColumns={[{key:"speed",label:"Speed",after:"c8"},{key:"vip",label:"VIP",after:"c11"}]}>
                 <th><Link to={sortUrl("code")}>{t("Customer Code")} ↕</Link></th>
                 <th><Link to={sortUrl("username")}>{t("ID / PPPoE Username")} ↕</Link></th>
                 <th>{t("Customer Name")}</th>
@@ -543,24 +544,20 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             <tbody>
               {data.length > 0 ? (
                 data.map((customer: any) => (
-                  <RosterMobileRow key={customer.id} clientId={customer.id}
-                    name={sourceFieldVisible("c2")?{text:customer.name||t("Customer"),column:"c2"}:undefined}
-                    code={sourceFieldVisible("c0")&&customer.client_code?{text:customer.client_code,column:"c0"}:undefined}
-                    plan={sourceFieldVisible("c8")?{text:customer.package_name||t("No package"),column:"c8"}:undefined}
-                    presence={sourceFieldVisible("c20")?{text:localizedKnownStatus(customer.connection_status||"unknown"),tone:customer.connection_status,column:"c20"}:undefined}
-                    payment={filterPayments&&sourceFieldVisible("c15")&&customer.due!=null?
-                      {text:t("Due")+" "+money(customer.due),tone:Number(customer.due)>0?"due":"clear",column:"c15"}:undefined}>
+                  <tr key={customer.id}>
                     {canSelect && <td className="roster-select"><input type="checkbox" aria-label={`Select ${customer.name}`} checked={selected.includes(Number(customer.id))} disabled={!selected.includes(Number(customer.id))&&selected.length>=100} onChange={e=>toggleCustomerSelection(Number(customer.id),e.target.checked)}/></td>}
-                    <GroupedListCells groups={clientGroups} list="clients" view={listView} row={customer}>
-                    <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
-                    <td><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/></td>
-                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
+                    <GroupedListCells phoneRoster={phoneRoster} groups={clientGroups} list="clients" view={listView} row={customer} phoneColumns={[{key:"speed",label:"Speed",after:"c8",value:customer.speed_mbps?customer.speed_mbps+" Mbps":null},
+                      {key:"vip",label:"VIP",after:"c11",value:customer.is_vip==null?null:Number(customer.is_vip)===1?t("Yes"):t("No")}]} >
+                    <td><CopyClientValue label={t("Code")} value={customer.client_code} showLabel={!phoneRoster}/></td>
+                    <td><CopyClientValue label="PPP" value={customer.username} showLabel={!phoneRoster} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/>{phoneRoster&&sourceFieldVisible("c20")&&<span className="roster-phone-presence-dot" data-list-col="c20" data-tone={customer.connection_status} title={localizedKnownStatus(customer.connection_status||"unknown")}/>}
+                    {phoneRoster&&canSync&&listView.items.some(item=>item.id==="sync")&&<button type="button" className="roster-phone-row-sync" data-menu-key="client-sync-row" disabled={statusSyncBusy} title={t("Sync Clients & Servers")} aria-label={t("Sync Clients & Servers")+": "+(customer.client_code||customer.name||customer.id)} onClick={()=>void syncSelected([Number(customer.id)])}>⟳</button>}</td>
+                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{!phoneRoster&&canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{whatsAppUrl(customer.mobile_number||customer.phone||"")&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)!} target="_blank" rel="noopener noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
                     <td>{customer.client_type||"—"}</td>
                     <td>{customer.connection_type||"—"}</td>
                     <td>{customer.present_address||customer.address||"—"}</td>
-                    <td><span className="roster-package">{customer.package_name||t("No package")}{customer.speed_mbps&&!String(customer.package_name||"").toLowerCase().includes(String(customer.speed_mbps)+" mbps")?` · ${customer.speed_mbps} Mbps`:""}</span>{canShowNetworkDetails&&<div className="roster-bandwidth" data-list-col="c18"><div data-list-col="c19"><div className={"roster-traffic "+(customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"is-fresh":"")} title={customer.live_traffic?.sampled_at||t("Waiting for fresh samples from this active PPPoE session")}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{!(customer.connection_status==="online"&&customer.live_traffic?.is_fresh)&&<small> · {t("no fresh sample")}</small>}</div><div className="roster-bandwidth-preview">{customer.connection_status==="online"&&customer.live_traffic?.is_fresh&&<ClientTrafficSparkline history={customer.live_traffic.rate_history||[]} compact/>}<ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="traffic" label={<RosterBandwidthLabel>{t("Live graph")}</RosterBandwidthLabel>}/></div></div></div>}</td>
+                    <td><span className="roster-package">{customer.package_name||t("No package")}{customer.speed_mbps&&!String(customer.package_name||"").toLowerCase().includes(String(customer.speed_mbps)+" mbps")?` · ${customer.speed_mbps} Mbps`:""}</span>{canShowNetworkDetails&&<div className="roster-bandwidth" data-list-col="c18"><div data-list-col="c19"><div className={"roster-traffic "+(customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"is-fresh":"")} title={customer.live_traffic?.sampled_at||t("Waiting for fresh samples from this active PPPoE session")}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{!(customer.connection_status==="online"&&customer.live_traffic?.is_fresh)&&<small> · {t("no fresh sample")}</small>}</div>{customer.connection_status==="online"&&customer.live_traffic?.is_fresh&&<ClientTrafficSparkline history={customer.live_traffic.rate_history||[]} compact/>}<ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="traffic" label={t("Live graph")}/></div></div>}</td>
                     <td>{customer.mikrotik_profile||"—"}</td>
                     <td>{customer.device_serial||"—"}</td>
                     <td><CustomerBillingSettings customerId={Number(customer.id)} customerName={customer.name} expiry={customer.expire_date} isVip={customer.is_vip===undefined?undefined:Number(customer.is_vip)===1} allowed={listView.items.some(item=>["extend-date","grace-date","edit"].includes(item.id))} from="clients" variant="inline"><span className={"roster-expiry "+(customerRemainingDays(customer.expire_date).startsWith("Expired")?"expired":"")}>{t("Exp")}: {customer.expire_date?String(customer.expire_date).slice(0,10):"—"} {customer.expire_date&&`(${customerRemainingDays(customer.expire_date)})`}</span></CustomerBillingSettings></td>
@@ -570,7 +567,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td><span className={Number(customer.due)>0?"roster-due":"roster-paid"}>{money(customer.due)}</span></td>
                     <td>{money(customer.advance)}</td>
                     <td>{customer.last_payment||"—"}</td>
-                    <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span></td>
+                    <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span>{phoneRoster&&sourceFieldVisible("c2")&&canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
                     <td><span className={"roster-presence "+String(customer.connection_status||"unknown")}>{localizedKnownStatus(customer.connection_status||"unknown")}</span></td>
                     <td>{customerRemainingDays(customer.expire_date)}</td>
@@ -578,7 +575,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td><CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact/></td>
                     <td><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
-                  </RosterMobileRow>
+                  </tr>
                 ))
               ) : (
                 <tr>

@@ -62,9 +62,12 @@ function createVideoRosterRows(){
 // End shared fixture row seed.
 const phoneDensity=search.get('scenario')==='phone-density';
 const rows=savedState?.rows||(phoneDensity
- ?createVideoRosterRows().map((row,index)=>({...row,
+ ?[...createRosterRows(),...createVideoRosterRows().slice(5)].map((row,index)=>({...row,
    name:index===0?'মোহাম্মদ আব্দুর রহমান চৌধুরী দীর্ঘ পরীক্ষামূলক গ্রাহক নাম':index===1?'Alexandria Christopher Montgomery Long Fixture Subscriber':row.name,
-   package_name:index<2?'Enterprise Business Extended Family Package 1000 Mbps':row.package_name
+   package_name:index<2?'Enterprise Business Extended Family Package 1000 Mbps':row.package_name,
+   ...(index===0?{is_vip:1,last_payment:'2026-11-22',period_last_payment:'2026-11-22'}:index===2?{
+     live_traffic:{...row.live_traffic,download_bps:720_000,upload_bps:240_000}
+   }:{})
  }))
  :createRosterRows());
 if(savedState){
@@ -245,6 +248,14 @@ if(savedState){
 if(videoScenario||phoneDensity){
  Object.assign(clients,{total:13,pageSize:100,limit:'100',stats:{active:13,due:1,newThisMonth:1,presence:{available:true,total:13,online:3,offline:8,unknown:2}}});
  Object.assign(billing,{total:13,limit:100,periodSummary:{total_clients:13,total_bills:1,billed_clients:1,paid_clients:0,unpaid_clients:1,partial_clients:0,due_clients:1,collected:0,due:2500}});
+}
+if(phoneDensity){
+ Object.assign(billing,{canGenerate:false,manualDisabled:true});
+ Object.assign(clients,{manualDisabled:true});
+}
+if(search.get('permissions')==='phone-sync-denied'){
+ Object.assign(clients,{canSync:false});
+ Object.assign(billing,{canSync:false});
 }
 if(billingParityScenario){
  const permitted=permission=>savedState.actor.permissions.includes('*')||savedState.actor.permissions.includes(permission);

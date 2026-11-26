@@ -1,4 +1,4 @@
-import { latestActivationCoverage } from "../lib/activation-invoice-writer.server";
+import { latestActivationCoverage,combinedActivationCoverageKnown } from "../lib/activation-invoice-writer.server";
 import { activationReviewSettings, checkActivationBill,activateReviewOptions,reviewInactiveCustomer } from "../lib/activation-billing-review.server";
 import { billableCustomer } from "../lib/activation-invoice-plan";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -32,8 +32,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     if(tracked&&!tracked.stopped)return Response.json({success:false,message:"An existing schedule needs review in ERP."},{status:409});
     try {
       const through=tracked&&tracked.end_date>=settings.today?tracked.end_date:null;
+      const allowCombined=!through&&settings.allowCombined&&await combinedActivationCoverageKnown(env.DB,id);
       return Response.json({success:true,today:settings.today,coveredThrough:through,
-        options:through?null:activateReviewOptions(settings,customer.monthly_bill,customer.billing_day,url.searchParams.get("end")||undefined)},
+        options:through?null:activateReviewOptions({...settings,allowCombined},customer.monthly_bill,customer.billing_day,url.searchParams.get("end")||undefined)},
         {headers:{"Cache-Control":"no-store"}});
     }catch{return Response.json({success:false,message:"Choose a valid billing end date."},{status:400});}
   }
