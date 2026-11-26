@@ -210,14 +210,20 @@ async function checkVisibility(page, name) {
 async function checkRemoteIpLinks(page) {
   const rows=page.locator('table.client-roster-table tbody>tr');
   for(const [index,text,href] of [[0,'rafiq1081','http://100.64.1.11/'],[2,'fatema3001','http://[2001:db8::13]/']]){
-    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible');
+    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible').filter({hasText:text});
+    assert.equal(await link.count(),1);
     assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
     assert.equal(await link.getAttribute('href'),href);
     assert.equal(await link.getAttribute('target'),'_blank');
     assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
   }
   for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
-  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  const addressLinks=rows.locator('.bl-router-addresses a[data-menu-key="client-remote-ip"]:visible');
+  assert.equal((await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count())-await addressLinks.count(),3);
+  for(const addr of await addressLinks.all()){
+    const observed=(await addr.innerText()).trim(), href=await addr.getAttribute('href');
+    assert.equal(href,observed.includes(':')?'http://['+observed+']/':'http://'+observed+'/');
+  }
   assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
 }
 async function checkDirectConnectionToggle(page,label){
@@ -230,7 +236,11 @@ async function checkDirectConnectionToggle(page,label){
   assert.equal(await page.locator('dialog[open]').count(),0,'A single Internet ON/OFF click never opens an application confirmation');
   assert.equal(requests.length,1,'One click submits one guarded router request');
   assert.deepEqual(requests[0].body,{customer_id:1,desired_state:'off',expected_version:7});
-  assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  if(await button.getAttribute('data-presence-in-switch')){
+    assert.equal(await button.locator('.bl-switch-thumb').innerText(),'OFF');
+    assert.equal(await button.locator('.bl-switch-thumb').evaluate(el=>getComputedStyle(el).borderTopStyle),'dashed','A queued OFF is not shown as acknowledged');
+    assert.equal(await button.locator('.bl-switch-presence').innerText(),'Online','The observed session does not change when the request is queued');
+  }else assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
   assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
   await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
 }
@@ -859,7 +869,7 @@ async function main() {
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.equal(palette.reference,'true');assert.equal(palette.header,name==='billing'&&width<=600?'rgb(30, 41, 59)':'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
         }
@@ -990,8 +1000,14 @@ async function main() {
         }else{
           assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.deepEqual(measured.rowActionIds,referenceActions);
           assert.equal(await table.locator('.billing-status-button.paid').count(),0);assert.equal(await table.locator('.billing-status-button.unpaid').count(),1);assert.equal(await table.locator('.billing-status-button.no-invoice').count(),12,'Missing monthly invoices remain truthful after layout repair');
-          assert.match(await first.locator(width<=600?'td[data-list-col="c14"]':'[data-roster-group="payment"]').innerText(),/No Invoice[\s\S]*Package:\s*৳300/);
-          assert.match(await first.locator('[data-roster-group="package"]').innerText(),/no fresh sample/);
+          if(width<=600){
+            assert.match(await first.locator('[data-phone-field="ref-billing"] [data-list-col="c14"]').innerText(),/No Invoice/);
+            assert.match(await first.locator('[data-list-col="phone_plan-fee"]').innerText(),/Monthly Bill:\s*৳300/);
+            assert.match(await first.locator('[data-phone-field="code-pppoe"] .bl-no-traffic').textContent(),/no fresh sample/);
+          }else{
+            assert.match(await first.locator('[data-roster-group="payment"]').innerText(),/No Invoice[\s\S]*Package:\s*৳300/);
+            assert.match(await first.locator('[data-roster-group="package"]').innerText(),/no fresh sample/);
+          }
           await checkMenus(page,'billing',label);
         }
         const forbidden=await page.evaluate(restricted=>window.__fixtureRequests.filter(request=>{
