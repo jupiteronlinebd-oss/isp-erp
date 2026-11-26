@@ -252,7 +252,7 @@ def install(value):
     os.umask(0o077)
     host_preflight()
     helpers, version, files = validate_input(value)
-    key, existing_env = key_for_install(value["oracle_key"], value["key_from_existing_host_required"])
+    oracle_config_key, existing_env = key_for_install(value["oracle_key"], value["key_from_existing_host_required"])
     config = {"schema": 1, "mode": "read-only", "allow_pppoe_changes": False,
               "endpoint": value["origin"] + "/api/nms/agent-config", "poll_interval_seconds": 60,
               "private_networks": value["policy"]["private_networks"],
@@ -337,7 +337,7 @@ def install(value):
             atomic(disk(name), raw, 0o644)
     helpers["offline_checks"](disk(bundle_path))
     if existing_env is None:
-        atomic(disk(ENV), ("JUPITER_ORACLE_CONFIG_TOKEN=" + key + "\n").encode(), 0o600)
+        atomic(disk(ENV), ("JUPITER_ORACLE_CONFIG_TOKEN=" + oracle_config_key + "\n").encode(), 0o600)
     changed = old_config != new_config or old_unit != new_unit
     atomic(disk(CONFIG), new_config, 0o600)
     if old_unit != new_unit:
