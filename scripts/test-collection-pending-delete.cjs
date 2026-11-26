@@ -51,4 +51,41 @@ const concurrently=[await req([8]),await req([8])];
 assert.deepEqual(concurrently.map(r=>r.status).sort(),[200,409]);
 assert.equal((await d.prepare("SELECT count(*) n FROM erp_audit_logs WHERE entity_id='8'").first()).n,1);
 console.log('PASS actual approval API: role, CSRF, confirmation, scope, no approved/ledger/gateway deletion, exact all-or-nothing batch, rollback, audit, race, and no finance mutation');
+// Existing batch Approve/Reject preserve the optional/mandatory notes in the audit record.
+sqlite.exec(`
+ ALTER TABLE payments ADD COLUMN invoice_id INTEGER;
+ ALTER TABLE payments ADD COLUMN received_by INTEGER;
+ ALTER TABLE payments ADD COLUMN amount REAL;
+ ALTER TABLE payments ADD COLUMN advance_amount REAL;
+ ALTER TABLE payments ADD COLUMN discount_amount REAL;
+ ALTER TABLE payments ADD COLUMN payment_method TEXT;
+ ALTER TABLE finance_ledger_entries ADD COLUMN entry_type TEXT;
+ ALTER TABLE finance_ledger_entries ADD COLUMN account_id INTEGER;
+ ALTER TABLE finance_ledger_entries ADD COLUMN direction TEXT;
+ ALTER TABLE finance_ledger_entries ADD COLUMN amount REAL;
+ ALTER TABLE finance_ledger_entries ADD COLUMN currency TEXT;
+ ALTER TABLE finance_ledger_entries ADD COLUMN description TEXT;
+ ALTER TABLE finance_ledger_entries ADD COLUMN created_by INTEGER;
+ CREATE TABLE finance_accounts(id INTEGER PRIMARY KEY,account_name TEXT,status TEXT);
+ CREATE TABLE invoices(id INTEGER PRIMARY KEY,status TEXT,amount REAL,paid_date TEXT);
+ INSERT INTO finance_accounts VALUES(1,'cash','active');
+ INSERT INTO invoices VALUES(11,'unpaid',100,NULL),(12,'unpaid',100,NULL),(13,'unpaid',100,NULL);
+ INSERT INTO payments(id,customer_id,entry_by,payment_status,invoice_id,received_by,amount,advance_amount,discount_amount,payment_method)
+ VALUES(11,10,31,'pending',11,31,100,0,0,'cash'),(12,10,31,'pending',12,31,100,0,0,'cash'),(13,10,31,'pending',13,31,100,0,0,'cash');
+`);
+async function decide(id,decision,reason){
+ return runAction({context:{cloudflare:{env:{DB:d}}},request:new Request('https://erp.test/api/payments/approvals',{
+  method:'POST',headers:{role:'admin',origin:'https://erp.test','content-type':'application/json'},
+  body:JSON.stringify({payment_ids:[id],decision,reason})})});
+}
+assert.equal((await decide(13,'reject','   ')).status,400);
+assert.equal((await decide(11,'approve',' Receipt verified ')).status,200);
+assert.equal((await decide(12,'approve')).status,200);
+assert.equal((await decide(13,'reject',' Wrong receipt ')).status,200);
+for(const [id,expected] of [[11,'Receipt verified'],[12,null],[13,'Wrong receipt']]){
+ const row=await d.prepare("SELECT json_extract(after_json,'$.reason') reason FROM erp_audit_logs WHERE entity_id=?").bind(String(id)).first();
+ assert.equal(row?.reason,expected);
+}
+assert.deepEqual((await d.prepare("SELECT status FROM invoices ORDER BY id").all()).results.map(x=>x.status),['paid','paid','unpaid']);
+console.log('PASS batch decision contract: approval accepts empty note, records provided reason, rejects blank rejection and preserves reason without settling.');
 sqlite.close();})().catch(e=>{console.error(e);process.exitCode=1});

@@ -162,8 +162,14 @@ assert.deepEqual(Array.from(data.payments,p=>p.id).sort((a,b)=>a-b),[1,902]);
 console.log('PASS soft-deleted records excluded from ledger rows and totals, distinct from regular rejection with visible reason.');
 
 db.exec("UPDATE payments SET created_at='2026-11-13 20:09:34' WHERE id=1");
+db.exec(`INSERT INTO erp_audit_logs VALUES(3,'payment.completed','payments','payment','1','{"reason":"Receipt verified"}')`);
 data=await ledger('from=2026-11-14&to=2026-11-14&status=completed');
+assert.equal(data.payments[0].approval_reason,'Receipt verified');
 const timestamps=renderToStaticMarkup(React.createElement(exports.default));
 assert.match(timestamps,/dateTime="2026-11-14"><span>14 Nov 2026<\/span><\/time>/,'Payment date alone has no invented time');
 assert.match(timestamps,/2026-11-13T20:09:34.000Z[^>]*><strong>02:09:34/,'UTC entry timestamp shows exact Dhaka seconds across midnight');
+data=await ledger('from=2026-11-14&to=2026-11-14');
+const totals=renderToStaticMarkup(React.createElement(exports.default));
+assert.match(totals,/data-collection-total="received">৳40.00</);
+assert.match(totals,/data-collection-total="discount">৳5.00</);
 db.close();
