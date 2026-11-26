@@ -508,7 +508,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div className="customer-card">
-        <div className="customer-table-wrap client-roster-wrap roster-phone-table" tabIndex={phoneRoster?0:undefined} role="region" aria-label={t("Customer List")}>
+        <div className="customer-table-wrap client-roster-wrap roster-phone-table" data-roster-compact={phoneRoster?"true":undefined} tabIndex={phoneRoster?0:undefined} role="region" aria-label={t("Customer List")}>
           <table id="customer-list-table" className="customer-table client-roster-table">
             <thead>
               <tr>

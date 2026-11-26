@@ -191,7 +191,7 @@ async function checkVisibility(page, name) {
   await columns.locator('summary').click();
   const server=columns.getByLabel('Server',{exact:true});
   await server.uncheck();await settleLayout(page);
-  const compactBilling=name==='billing'&&page.viewportSize().width<=600;
+  const compactBilling=name==='billing'&&await page.locator('[data-roster-reference="billing"]').count()===1;
   const network=compactBilling?'[data-phone-field="ref-optical"]':'[data-roster-group="network"]';
   const groups=page.locator('table.client-roster-table '+network);
   assert.equal(await groups.count(),6,'The same permitted header and five network fields remain mounted');
@@ -840,7 +840,7 @@ async function main() {
       });
       const label = `${name}-${width}-${theme}`;
       try {
-        await page.goto(`${origin}/?page=${name}&theme=${theme}`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}${name==='billing'?'&billing_layout=detail':''}`);
         await page.locator('table.client-roster-table tbody > tr').first().waitFor();
         await page.locator('.j-shell[data-theme="' + theme + '"]').waitFor();
         await page.waitForTimeout(250);
@@ -935,6 +935,41 @@ async function main() {
         console.error('FAIL ' + failures.at(-1));
       } finally { await page.close(); }
     }
+
+    // Verify the OWNER'S reference is the actual default at all widths, not a
+    // phone-only synthetic layout. The old detailed-view tests still run above.
+    for(const width of [390,1120,1440,1920])for(const theme of ['light','dark']){
+      const label='billing-reference-default-'+width+'-'+theme;
+      const page=await browser.newPage({viewport:{width,height:900}}),errors=[];
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(origin+'/?page=billing&theme='+theme);
+        await page.locator('[data-roster-reference="billing"] table tbody>tr').first().waitFor();
+        await settleLayout(page);
+        const state=await page.evaluate(()=>{
+          const root=document.querySelector('[data-roster-reference="billing"]'),table=root.querySelector('table.client-roster-table'),wrap=table.parentElement;
+          const head=[...table.querySelectorAll('thead th')].filter(x=>x.getClientRects().length);
+          const filters=root.querySelector('.bl-main-filters'),search=filters.querySelector('input[type=search]').getBoundingClientRect(),zone=filters.querySelector('select').getBoundingClientRect();
+          return {fields:head.map(x=>x.dataset.phoneField||'serial'),header:getComputedStyle(head[0]).backgroundColor,cards:getComputedStyle(root.querySelector('.bl-stats')).gridTemplateColumns.split(' ').length,
+            filtersBelow:zone.top>=search.bottom-1,searchCount:root.querySelectorAll('input[type=search]').length,tables:root.querySelectorAll('table.client-roster-table').length,
+            controls:table.querySelectorAll('button[role="switch"]').length,statuses:table.querySelectorAll('.billing-status-button').length,menus:table.querySelectorAll('.list-row-actions').length,
+            wrap:wrap.clientWidth,tableWidth:table.scrollWidth,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,overflow:getComputedStyle(wrap).overflowX,rowHeights:[...table.tBodies[0].rows].map(row=>row.getBoundingClientRect().height)};
+        });
+        all.push({name:'billing-reference-default',width,theme,...state,errors});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(state.fields,['serial','code-pppoe','ref-contact','ref-package','ref-billing','ref-optical','ref-control','ref-status']);
+        assert.equal(state.header,'rgb(30, 41, 59)');assert.equal(state.cards,3);assert.equal(state.filtersBelow,true);
+        assert.equal(state.tables,1);assert.equal(state.searchCount,1);assert.equal(state.controls,5);assert.equal(state.statuses,5);assert.equal(state.menus,5);
+        assert.ok(state.documentWidth<=width+1,'Reference must not widen the whole page');
+        assert.equal(state.overflow,'auto');if(width===390)assert.ok(state.tableWidth>state.wrap,'Phone scrolls within one table');
+        assert.ok(Math.max(...state.rowHeights)<=95,'Compact reference rows');
+        assert.deepEqual(errors,[]);
+        if(width===1440){await checkRemoteIpLinks(page);await checkMenus(page,'billing',label);await checkVisibility(page,'billing');}
+        console.log('PASS '+label+' '+JSON.stringify(state));
+      }catch(e){failures.push(label+': '+e.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}finally{await page.close();}
+    }
+
     const savedCases=[];
     // Billing's second recording used an already-stamped V4/custom payload.
     // It must not pass only because the older, marker-free fixtures migrate.
@@ -949,7 +984,7 @@ async function main() {
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=billing&theme=${theme}&layout=billing-stamped${denied?'&permissions=fields-denied':''}`);
+        await page.goto(`${origin}/?page=billing&theme=${theme}&layout=billing-stamped&billing_layout=detail${denied?'&permissions=fields-denied':''}`);
         const table=page.locator('table.client-roster-table'),first=table.locator('tbody>tr').first();
         await first.waitFor();await settleLayout(page);
         const measured=await metrics(page),state=await page.evaluate(()=>{
@@ -1032,7 +1067,7 @@ async function main() {
       page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${denied?'&permissions=fields-denied':''}`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${name==='billing'?'&billing_layout=detail':''}${denied?'&permissions=fields-denied':''}`);
         await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
         const measured=await metrics(page),projected=await page.evaluate(()=>{
           const state=window.__fixtureSavedState,list=state.table.key;
@@ -1303,7 +1338,7 @@ async function main() {
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video${name==='billing'?'&billing_layout=detail':''}`);
         await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
         const measured=await metrics(page),table=page.locator('table.client-roster-table');
         const state=await page.evaluate(()=>({language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right,revision:window.__fixtureSavedState.view.revision,oldActions:window.__fixtureSavedState.raw.items.filter(item=>item.enabled&&['row','row-button'].includes(item.place)&&item.id!=='receive').map(item=>item.id)}));
