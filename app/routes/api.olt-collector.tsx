@@ -80,24 +80,41 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
     // Additive connector metadata only. Do not enable remote polling, alter SNMP secrets,
     // update manual PON/customer rows, or assign a MikroTik router.
-    const statements = [
+    // A lost ACK can replay the original batch, but a different observation
+    // at the same device/type/key/timestamp is not an exact replay. Guard
+    // every mutation using the same predicate in one transactional D1 batch.
+    // A mixed batch with even one conflicting row must write nothing.
+    const incoming = JSON.stringify(verified.map(r => ({
+      ...r, meta: JSON.stringify({ origin: "snmp-readonly", pon_key: r.pon })
+    })));
+    const conflict =
+      "EXISTS (SELECT 1 FROM json_each(?) AS r JOIN olt_connector_samples s " +
+      "ON s.device_id=? AND s.source_timestamp=? AND s.sample_type=json_extract(r.value,'$.type') " +
+      "AND s.item_key=json_extract(r.value,'$.key') WHERE s.status IS NOT json_extract(r.value,'$.status') " +
+      "OR s.rx_power_dbm IS NOT json_extract(r.value,'$.rx') OR s.tx_power_dbm IS NOT json_extract(r.value,'$.tx') " +
+      "OR s.payload_json IS NOT json_extract(r.value,'$.meta'))";
+    const guardArgs = [incoming, deviceId, timestamp];
+    const result = await env.DB.batch([
+      env.DB.prepare("SELECT " + conflict + " AS conflict").bind(...guardArgs),
       env.DB.prepare(
         "INSERT INTO olt_connector_configs " +
         "(device_id,vendor_key,management_host,snmp_version,polling_enabled,connection_status,last_attempt_at,last_success_at) " +
-        "VALUES(?,?,?,?,0,'online',datetime('now'),datetime('now')) " +
+        "SELECT ?,?,?,?,0,'online',datetime('now'),datetime('now') WHERE NOT " + conflict + " " +
         "ON CONFLICT(device_id) DO UPDATE SET connection_status='online'," +
         "last_attempt_at=datetime('now'),last_success_at=datetime('now'),last_error_code=NULL,updated_at=datetime('now')"
-      ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version)
-    ];
-    for (const r of verified) {
-      const meta = JSON.stringify({ origin: "snmp-readonly", pon_key: r.pon });
-      statements.push(env.DB.prepare(
+      ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version, ...guardArgs),
+      env.DB.prepare(
         "INSERT INTO olt_connector_samples(device_id,sample_type,item_key,status,rx_power_dbm,tx_power_dbm,source_timestamp,payload_json) " +
-        "SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (" +
-        "SELECT 1 FROM olt_connector_samples WHERE device_id=? AND sample_type=? AND item_key=? AND source_timestamp=?)"
-      ).bind(deviceId,r.type,r.key,r.status,r.rx,r.tx,timestamp,meta,deviceId,r.type,r.key,timestamp));
-    }
-    await env.DB.batch(statements);
+        "SELECT ?,json_extract(r.value,'$.type'),json_extract(r.value,'$.key'),json_extract(r.value,'$.status')," +
+        "json_extract(r.value,'$.rx'),json_extract(r.value,'$.tx'),?,json_extract(r.value,'$.meta') " +
+        "FROM json_each(?) r WHERE NOT " + conflict + " AND NOT EXISTS (" +
+        "SELECT 1 FROM olt_connector_samples s WHERE s.device_id=? AND s.source_timestamp=? " +
+        "AND s.sample_type=json_extract(r.value,'$.type') AND s.item_key=json_extract(r.value,'$.key'))"
+      ).bind(deviceId,timestamp,incoming,...guardArgs,deviceId,timestamp)
+    ]);
+    const replayConflict = result[0]?.results?.[0]?.conflict;
+    if (replayConflict === 1) return respond({ success: false, error: "Conflicting OLT observation at existing timestamp" }, 409);
+    if (replayConflict !== 0) throw new Error("Missing OLT replay check");
   } catch {
     // Storage errors are transient, not successful receipts. The existing
     // collector retries the identical sample within its bounded budget.

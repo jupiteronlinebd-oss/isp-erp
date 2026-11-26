@@ -320,7 +320,7 @@ let failAt=null,batchCalls=0,registered=true;
 const db={prepare(sql){
  if(failAt==='prepare')throw Error('private database detail');
  return {bind(...args){return {first:async()=>{if(failAt==='read')throw Error('private database detail');return registered?{id:7}:null;},sql,args};}};
-},async batch(writes){batchCalls++;assert.equal(writes.length,2);if(failAt==='batch')throw Error('private database detail');}};
+},async batch(writes){batchCalls++;assert.equal(writes.length,3);if(failAt==='batch')throw Error('private database detail');return [{results:[{conflict:0}]},{},{}];}};
 const send=(payload,auth=token)=>action({request:new Request(endpoint,{method:'POST',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(payload)}),context:{cloudflare:{env:{DB:db,SWITCH_COLLECTOR_TOKEN:token}}}});
 for(const phase of ['prepare','read','batch']){
  failAt=phase;const response=await send(batch);
@@ -386,6 +386,49 @@ assert.deepEqual(bodies,[JSON.stringify(batch),JSON.stringify(batch)]);
 assert.deepEqual(delays,[1000]);
 """],check=True)
 print("OLT receiver storage failure and identical retry regression passed")
+
+# Exercise the real route against a transaction-backed SQLite fixture.
+# Identical replay succeeds; a conflicting mixed batch neither inserts new
+# rows nor refreshes connector status. No production bindings or credentials.
+subprocess.run(["node", "--input-type=module", "-e", r"""
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {stripTypeScriptTypes} from 'node:module';
+import {DatabaseSync} from 'node:sqlite';
+const source=stripTypeScriptTypes(readFileSync('app/routes/api.olt-collector.tsx','utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
+const action=new Function('safeSecretEqual',source+'\nreturn action;')((a,b)=>a===b);
+const sqlite=new DatabaseSync(':memory:');
+sqlite.exec("CREATE TABLE network_devices(id INTEGER PRIMARY KEY,vendor TEXT,brand TEXT,management_host TEXT,ip_address TEXT,device_type TEXT,type TEXT);"+
+ "INSERT INTO network_devices VALUES(7,'fixture',NULL,'10.0.0.2',NULL,'olt',NULL),(8,'fixture',NULL,'10.0.0.3',NULL,'olt',NULL);"+
+ "CREATE TABLE olt_connector_configs(device_id INTEGER UNIQUE,vendor_key TEXT,management_host TEXT,snmp_version TEXT,polling_enabled INTEGER,connection_status TEXT,last_attempt_at TEXT,last_success_at TEXT,last_error_code TEXT,updated_at TEXT);"+
+ "CREATE TABLE olt_connector_samples(device_id INTEGER,sample_type TEXT,item_key TEXT,status TEXT,rx_power_dbm REAL,tx_power_dbm REAL,source_timestamp TEXT,payload_json TEXT);");
+const db={prepare(sql){return {bind(...args){return {sql,args,first:async()=>sqlite.prepare(sql).get(...args)}}}},async batch(statements){
+ sqlite.exec('BEGIN');
+ try{
+  const out=statements.map(({sql,args})=>sql.startsWith('SELECT ')?{results:sqlite.prepare(sql).all(...args)}:sqlite.prepare(sql).run(...args));
+  sqlite.exec('COMMIT');return out;
+ }catch(e){sqlite.exec('ROLLBACK');throw e}
+}};
+const token='x'.repeat(32),stamp=new Date().toISOString();
+const row=(key,rx=-20,pon=null)=>({type:'onu',key,status:'online',rx_power_dbm:rx,pon_key:pon});
+const send=(readings,id=7,source_timestamp=stamp)=>action({request:new Request('https://erp.example.test/api/olt/collector',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({device_id:id,snmp_version:'v3',source_timestamp,readings})}),context:{cloudflare:{env:{DB:db,OLT_COLLECTOR_TOKEN:token}}}});
+const count=()=>sqlite.prepare('SELECT count(*) AS n FROM olt_connector_samples').get().n;
+assert.equal((await send([row('a')])).status,200);
+assert.equal((await send([row('a')])).status,200);assert.equal(count(),1);
+sqlite.exec("UPDATE olt_connector_configs SET last_error_code='fixture',connection_status='offline' WHERE device_id=7");
+const rejected=await send([row('a',-21),row('b')]);
+assert.equal(rejected.status,409);assert.equal((await rejected.json()).success,false);
+assert.equal(count(),1);
+assert.equal(sqlite.prepare('SELECT connection_status FROM olt_connector_configs WHERE device_id=7').get().connection_status,'offline');
+assert.equal(sqlite.prepare('SELECT last_error_code FROM olt_connector_configs WHERE device_id=7').get().last_error_code,'fixture');
+assert.equal((await send([row('a',-20,'pon2')])).status,409);
+assert.equal((await send([row('a'),row('b')])).status,200);assert.equal(count(),2);
+assert.equal((await send([row('a',-21)],8)).status,200);assert.equal(count(),3);
+assert.equal((await send([row('a',-21)],7,new Date(Date.parse(stamp)-1000).toISOString())).status,200);assert.equal(count(),4);
+sqlite.close();
+"""],check=True)
+print("OLT receiver exact replay and atomic conflict regression passed")
+
 
 
 # Existing collectors: opt-in bounded durable queue, synthetic outage/restart.
