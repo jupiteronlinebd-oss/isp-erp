@@ -850,7 +850,7 @@ async function main() {
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);
-        assert.equal(await page.locator('.ocm-reference-panel input[name="q"]').count(),1);
+        assert.equal(await page.locator('.ocm-reference-panel input[type="search"][name="q"]').count(),1);
         await page.locator('.ocm-reference-panel .ocm-column-menu summary').click();
         const menu=page.locator('.ocm-reference-panel .ocm-column-menu');
         await menu.getByLabel('Switch Port',{exact:true}).uncheck();
@@ -909,6 +909,9 @@ async function main() {
         assert.deepEqual(errors, [], 'Actual application render must not throw');
         assert.equal(measured.theme, theme);
         assert.equal(measured.searches, 1, 'Exactly one visible directory search');
+        assert.equal(await page.locator('form.roster-table-search input[type="search"]').count(),1);
+        assert.equal(await page.locator('form.roster-table-search button[type="submit"]').count(),1);
+        assert.ok(await page.locator('form.roster-table-search').evaluate(el=>Boolean(el.nextElementSibling?.querySelector('table.client-roster-table'))),'Search sits immediately above its roster table');
         assert.equal(measured.tableCount, 1, 'One responsive roster');
         assert.equal(measured.rowCount, 5);
         assert.equal(measured.controlCount, 5, 'Exactly one connection control per customer');
