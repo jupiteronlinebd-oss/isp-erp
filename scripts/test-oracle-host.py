@@ -340,6 +340,194 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn("PRIVATE-PASSWORD", json.dumps(result))
 
 
+
+class MeasurementControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.controller = load("oracle-host-controller")
+        self.probe = load("oracle-api-ssl-probe")
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.state = Path(self.root.name)
+        self.now = self.controller.datetime(2026, 11, 26, 13, 40, tzinfo=self.controller.timezone.utc)
+        self.config = {**policy(), "allow_router_collection": True}
+        self.descriptor = {"revision": "e"*64, "device_id": 7, "bandwidth_interface": "ether1", "ping_enabled": True}
+        self.item = {"router_id": 5, "telemetry_router_id": 9, "revision": "a"*64,
+                     "result": "passed", "host": "10.2.3.4", "port": 2208,
+                     "transport": "api-ssl", "access_mode": "private", "private_route_confirmed": True,
+                     "tls_server_name": None, "expected_routerboard_serial": "FIXTURE-123",
+                     "collection": self.descriptor}
+        self.grant = {**{k:v for k,v in self.item.items() if k not in ("collection","revision","result")},
+                      **self.descriptor, "test_revision": self.item["revision"], "success": True,
+                      "collection_active": False, "erp_ingest_verified": False,
+                      "credential": {"username": "fixture-reader", "password": "PRIVATE-PASSWORD"},
+                      "ingest_token": "f"*64}
+        self.reads, self.sends = [], []
+        self.failure = None
+
+    def fetch(self, endpoint, token, query, probe):
+        self.assertEqual(token, "d"*64)
+        self.assertEqual(query, {"router_id": 5, "collection": 1, "revision": self.descriptor["revision"]})
+        return copy.deepcopy(self.grant)
+
+    def read(self, router, ip, ca, ping, **kwargs):
+        self.reads.append((router, ip, ping, kwargs))
+        self.assertEqual(ip, "10.2.3.4")
+        self.assertEqual(router["port"], 2208)
+        self.assertTrue(kwargs["measure"])
+        self.assertFalse(router["allow_pppoe_changes"])
+        return {"inventory_router_id": 5, "telemetry_router_id": 9,
+                "api_authenticated": True, "api_ssl_authenticated": True,
+                "measured": {"cpu_load_percent": 15, "memory_total_bytes": 8192,
+                             "memory_free_bytes": 4096, "active_pppoe_sessions": 10,
+                             "rx_bps": 2500, "tx_bps": 1000, "sample_seconds": 3.0},
+                "ping": {"target": "1.1.1.1", "sent": 3, "received": 2,
+                         "packet_loss_percent": 33.33, "min_rtt_us": 100,
+                         "avg_rtt_us": 150.0, "max_rtt_us": 200}}
+
+    def send(self, endpoint, inv, token, raw, probe):
+        self.assertEqual(token, "f"*64)
+        self.sends.append(raw)
+        if self.failure == "outage":
+            raise OSError("fixture outage")
+        body = probe.strict_json(raw)
+        ack = self.controller.measurement_ack(inv, self.descriptor, body, lambda: self.now)
+        if self.failure == "bad_ack":
+            ack["device_id"] = 8
+        return dict(reversed(list(ack.items())))
+
+    def collect(self):
+        return self.controller.collect_router(self.config, "d"*64, self.item, self.probe,
+                                              self.fetch, self.read, self.send, self.state, lambda: self.now)
+
+    def test_exact_ack_and_restart_retry_without_new_poll(self):
+        self.failure = "outage"
+        with self.assertRaises(OSError):
+            self.collect()
+        self.assertEqual(len(self.reads), 1)
+        files = list((self.state/"router-measurements").iterdir())
+        self.assertEqual(len(files), 1)
+        saved = files[0].read_bytes()
+        self.assertNotIn(b"PRIVATE-PASSWORD", saved)
+        self.assertNotIn(b"f"*64, saved)
+        self.assertEqual(stat.S_IMODE(files[0].stat().st_mode), 0o600)
+        self.failure = None
+        # Reopen the module like a new controller process.
+        self.controller = load("oracle-host-controller")
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(self.sends[0], self.sends[1])
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+        self.assertEqual(self.collect(), "collected")
+        self.assertEqual(len(self.reads), 2)
+
+    def test_crash_before_pending_publication_recovers_original_sample(self):
+        self.failure = "outage"
+        with self.assertRaises(OSError):
+            self.collect()
+        file = next((self.state/"router-measurements").iterdir())
+        raw = file.read_bytes()
+        file.rename(file.with_name(file.name + ".staging"))
+        self.failure = None
+        self.controller = load("oracle-host-controller")
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(self.sends[0], self.sends[1])
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+        self.assertNotIn(b"PRIVATE-PASSWORD", raw)
+
+    def test_incomplete_stage_is_preserved_without_repoll(self):
+        self.failure = "outage"
+        with self.assertRaises(OSError):
+            self.collect()
+        file = next((self.state/"router-measurements").iterdir())
+        stage = file.with_name(file.name + ".staging")
+        file.rename(stage)
+        stage.write_bytes(b"{")
+        self.failure = None
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.assertEqual(stage.read_bytes(), b"{")
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(len(self.sends), 1)
+
+    def test_missing_opt_in_and_changed_revision_never_poll(self):
+        self.config["allow_router_collection"] = False
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.config["allow_router_collection"] = True
+        self.grant["test_revision"] = "c"*64
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.assertEqual(self.reads, [])
+        self.assertEqual(self.sends, [])
+
+    def test_public_plain_and_unpinned_path_cannot_collect(self):
+        for bad in ({"expected_routerboard_serial": None},
+                    {"host": "8.8.8.8", "transport": "api", "access_mode": "dst_nat",
+                     "private_route_confirmed": None, "source_restriction_confirmed": True,
+                     "public_plain_api_confirmed": True}):
+            before_item, before_grant = dict(self.item), dict(self.grant)
+            self.item.update(bad); self.grant.update(bad)
+            with self.assertRaises(ValueError):
+                self.collect()
+            self.item, self.grant = before_item, before_grant
+        self.assertEqual(self.reads, [])
+        self.assertEqual(self.sends, [])
+
+    def test_terminal_receipt_mismatch_retains_and_blocks(self):
+        self.failure = "bad_ack"
+        with self.assertRaises(self.controller.MeasurementRejected):
+            self.collect()
+        self.failure = None
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(len(list((self.state/"router-measurements").iterdir())), 2)
+
+    def test_expired_and_revised_pending_data_are_not_rewritten(self):
+        self.failure = "outage"
+        with self.assertRaises(OSError):
+            self.collect()
+        file = next((self.state/"router-measurements").iterdir())
+        saved = file.read_bytes()
+        self.failure = None
+        self.descriptor["revision"] = "b"*64
+        self.grant["revision"] = "b"*64
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.descriptor["revision"] = "e"*64
+        self.grant["revision"] = "e"*64
+        self.now += self.controller.datetime.resolution * 600000000
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.assertEqual(file.read_bytes(), saved)
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(len(self.sends), 1)
+
+    def test_terminal_grant_in_existing_host_cycle_and_opt_in(self):
+        def manifest(endpoint, token, query, probe):
+            self.assertEqual(query.get("collections"), 1 if self.config["allow_router_collection"] else None)
+            return {"success": True, "version": "a"*64, "generation": "c"*64,
+                    "routers": [self.item], "next_cursor": None}
+        def receipt(endpoint, inv, token, body=None):
+            self.assertIsNone(body)
+            return {"router_id": inv, "telemetry_router_id": 9, "revision": self.item["revision"],
+                    "result": "passed", "collection_active": False, "erp_ingest_verified": False}
+        def cycle():
+            return self.controller.cycle(self.config, "d"*64, "a"*64, self.probe,
+                         manifest=manifest, request=receipt, run=self.read, measurement_fetch=self.fetch,
+                         measurement_send=self.send, state_root=self.state, clock=lambda: self.now)
+        self.config["allow_router_collection"] = False
+        self.assertEqual(cycle()["passed"], 1)
+        self.assertEqual(self.reads, [])
+        self.config["allow_router_collection"] = True
+        result = cycle()
+        self.assertEqual(result["measurements_committed"], 1)
+        self.assertEqual(result["measurements_unavailable"], 0)
+        self.assertEqual(len(self.reads), 1)
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.launcher = load("oracle-host-launcher")

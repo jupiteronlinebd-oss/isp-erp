@@ -603,10 +603,26 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
    if(!/^\d{1,16}$/.test(cursorText)||!Number.isSafeInteger(cursor)||cursor<0||(reportedVersion!==null&&!hashPattern.test(reportedVersion)))return noStore({success:false,error:"Invalid host manifest cursor or version"},400);
    const page=await env.DB.prepare("SELECT r.id,t.id AS telemetry_router_id,r.branch_id,r.pop_id,s.value AS grant_value FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.id=(SELECT min(t2.id) FROM network_ingest_routers t2 WHERE t2.mikrotik_router_id=r.id AND t2.is_active=1) JOIN settings s ON s.key=?||r.id WHERE r.is_active=1 AND r.id>? ORDER BY r.id LIMIT 51")
      .bind("nms.oracle.sync.router.v1.",cursor).all<RouterLink&{grant_value:string}>();
-   const scanned=(page.results||[]).slice(0,50),routers=scanned.flatMap(row=>{
+   const scanned=(page.results||[]).slice(0,50);
+   // Old controllers and launcher discovery never receive collection data.
+   // An opted-in controller discovers only the current exact approved grant.
+   const collections=new Map<number,{revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean}>();
+   if(url.searchParams.get("collections")==="1"){
+     const eligible=scanned.filter(row=>protectedRouterTest(routerGrant(row.grant_value),reg,row));
+     if(eligible.length){
+       const keys=eligible.map(row=>routerCollectionKey(row.id));
+       const found=await env.DB.prepare("SELECT key,value FROM settings WHERE key IN ("+keys.map(()=>"?").join(",")+")").bind(...keys).all<{key:string;value:string}>();
+       const grants=new Map((found.results||[]).map(row=>[row.key,row.value]));
+       for(const row of eligible){
+         const c=await currentRouterCollection(env,row,reg,routerGrant(row.grant_value),grants.get(routerCollectionKey(row.id))??null);
+         if(c)collections.set(row.id,{revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled});
+       }
+     }
+   }
+   const routers=scanned.flatMap(row=>{
      const g=routerGrant(row.grant_value);
      return g&&g.generation===reg.generation&&g.binding===routerBinding(row)?[{router_id:row.id,telemetry_router_id:row.telemetry_router_id,revision:g.revision,result:g.last_result,
-       host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...routerPathAttestations(g)}]:[];
+       host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...routerPathAttestations(g),...(collections.has(row.id)?{collection:collections.get(row.id)}:{})}]:[];
    });
    if(await setting(env.DB,oracleKey)!==regRaw)return noStore({success:false,error:"Oracle registration changed; retry the manifest"},409);
    if(cursor===0){

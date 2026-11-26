@@ -784,7 +784,7 @@ subprocess.run(["node","--input-type=commonjs","-e",r"""
 const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript"),crypto=require("node:crypto"),{DatabaseSync}=require("node:sqlite");
 const auth={digestHex:async v=>crypto.createHash("sha256").update(v).digest("hex"),safeSecretEqual:(a,b)=>a===b};
 const mod={exports:{}};
-new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/lib/nms-snmp-secret.server.ts","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>n==="./auth.server"?auth:n==="./oracle-host-bundle.server"?{getOracleHostBundle:async()=>assert.fail("unexpected bundle")}:assert.fail(n),mod,mod.exports);
+new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/lib/nms-snmp-secret.server.ts","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>n==="./auth.server"?auth:n==="./oracle-host-bundle.server"?{getOracleHostBundle:async()=>({schema:1,version:"a".repeat(64),capabilities:["router-api-test"],files:[]})}:assert.fail(n),mod,mod.exports);
 const {encryptNmsSnmpCredential,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
 const db=new DatabaseSync(":memory:");
 db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);"+
@@ -819,6 +819,11 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  const stored=db.prepare("SELECT value FROM settings WHERE key=?").get(collectKey).value;
  const configResponse=await machine("collection=1&revision="+c.revision);assert.equal(configResponse.status,200);const cfg=await configResponse.json();assert.equal(cfg.port,2208);assert.equal(cfg.device_id,7);assert.equal(cfg.credential.username,"fixture-reader");assert.notEqual(cfg.ingest_token,host);assert.equal(cfg.collection_active,false);
  const ordinary=await (await machine("unused=1")).json();assert.equal(ordinary.credential,undefined);assert.equal(ordinary.ingest_token,undefined);
+ const manifest=async(extra="")=>oracleRouterMachine(new Request("https://erp.example.test/api/nms/agent-config?collector=oracle-router&host_manifest=1"+extra,{headers:{Authorization:"Bearer "+host}}),env);
+ const plainManifest=await (await manifest()).json();assert.equal(plainManifest.routers[0].collection,undefined);
+ const optedManifest=await (await manifest("&collections=1")).json();assert.deepEqual(optedManifest.routers[0].collection,{revision:c.revision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true});
+ assert.equal(optedManifest.routers[0].credential,undefined);assert.equal(optedManifest.routers[0].ingest_token,undefined);
+ assert.equal((await machine("collection=1&revision="+"f".repeat(64))).status,409);
  const sample={revision:c.revision,event_id:"f".repeat(64),source_timestamp:new Date().toISOString(),measured:{cpu_load_percent:15,memory_total_bytes:8192,memory_free_bytes:4096,active_pppoe_sessions:10,rx_bps:2500,tx_bps:1000,sample_seconds:3},ping:{target:"1.1.1.1",sent:3,received:2,packet_loss_percent:33.33,min_rtt_us:100,avg_rtt_us:150,max_rtt_us:200}};
  const send=(body=sample,token=cfg.ingest_token)=>machine("measurements=1",token,body);
  assert.equal((await send(sample,host)).status,401);assert.equal(count(),0);

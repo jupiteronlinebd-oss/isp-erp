@@ -6,6 +6,11 @@ only in memory by the existing read-only probe; this does not enable monitoring.
 """
 import argparse
 import http.client
+import hashlib
+import math
+import secrets
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import importlib.util
 import ipaddress
 import json
@@ -21,6 +26,9 @@ from urllib.parse import urlencode
 CAPABILITIES = ["router-api-test"]
 MAX_ROUTERS = 1000
 ROOT_UID = 0
+STATE_ROOT = Path("/var/lib/jupiterbd-oracle-host")
+PRIVATE_STATE_ROOT = Path("/var/lib/private/jupiterbd-oracle-host")
+MEASUREMENT_LIMIT = 8192
 
 
 # systemd v255 LoadCredential may keep root ownership and grant the service
@@ -81,7 +89,8 @@ def policy(value, probe):
     if (not isinstance(value, dict) or value.get("schema") != 1
             or value.get("mode") != "read-only" or value.get("allow_pppoe_changes") is not False
             or type(value.get("allow_public_api_ssl")) is not bool
-            or type(value.get("allow_public_plain_api", False)) is not bool):
+            or type(value.get("allow_public_plain_api", False)) is not bool
+            or type(value.get("allow_router_collection", False)) is not bool):
         raise ValueError("invalid host policy")
     probe.sync_endpoint(value.get("endpoint"))
     networks = value.get("private_networks")
@@ -158,16 +167,337 @@ def local_for_grant(config, grant, probe):
     return local
 
 
-def cycle(config, token, version, probe, manifest=host_request, request=None, run=None):
+# The existing host service owns this private state root and already holds its
+# single-instance lock. No alternate collector, service, credential store or
+# customer/session state is created. A single pending observation per router
+# is retained until the ERP returns its exact commit receipt.
+class MeasurementRejected(ValueError):
+    pass
+
+
+def wire_bytes(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def measurement_ack(inv, descriptor, body, clock=None):
+    fields = ("cpu_load_percent", "memory_total_bytes", "memory_free_bytes",
+              "active_pppoe_sessions", "rx_bps", "tx_bps", "sample_seconds")
+    ping_fields = ("sent", "received", "packet_loss_percent",
+                   "min_rtt_us", "avg_rtt_us", "max_rtt_us")
+    keys = {"revision", "event_id", "source_timestamp", "measured"}
+    if descriptor["ping_enabled"]:
+        keys.add("ping")
+    if (not isinstance(body, dict) or set(body) != keys
+            or body["revision"] != descriptor["revision"]
+            or not isinstance(body["event_id"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", body["event_id"])
+            or not isinstance(body["source_timestamp"], str)):
+        raise ValueError("pending observation binding mismatch")
+    stamp = body["source_timestamp"]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", stamp):
+        raise ValueError("invalid observation timestamp")
+    measured_at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    now = clock() if clock else datetime.now(timezone.utc)
+    age = (now - measured_at).total_seconds()
+    if not -60 <= age <= 9 * 60:
+        raise ValueError("pending observation outside delivery window; retained")
+    m = body["measured"]
+    def number(v, lo, hi, integer=False):
+        return (type(v) in (int, float) and math.isfinite(v)
+                and lo <= v <= hi and (not integer or int(v) == v))
+    if not isinstance(m, dict) or set(m) != set(fields):
+        raise ValueError("invalid measured fields")
+    safe = 9007199254740991
+    if not (number(m["cpu_load_percent"], 0, 100, True)
+            and number(m["memory_total_bytes"], 1, safe, True)
+            and number(m["memory_free_bytes"], 0, m["memory_total_bytes"], True)
+            and number(m["active_pppoe_sessions"], 0, 25000, True)
+            and number(m["rx_bps"], 0, safe, True) and number(m["tx_bps"], 0, safe, True)
+            and number(m["sample_seconds"], 2, 8)):
+        raise ValueError("invalid measured values")
+    # ERP's exact hash is calculated from its ordered, validated numeric rows.
+    # Probe-produced floats have <=3 fractional digits; integral floats must
+    # serialize like JavaScript JSON numbers (3 rather than 3.0).
+    def canonical(v):
+        if v is None:
+            return None
+        if int(v) == v:
+            return int(v)
+        if round(v, 3) != v:
+            raise ValueError("unexpected metric precision")
+        return v
+    metrics = [{"key": k, "value": canonical(m[k])} for k in fields]
+    if descriptor["ping_enabled"]:
+        p = body["ping"]
+        if (not isinstance(p, dict) or set(p) != {"target", *ping_fields}
+                or p["target"] != "1.1.1.1" or type(p["sent"]) is not int or p["sent"] != 3
+                or type(p["received"]) is not int or not 0 <= p["received"] <= 3
+                or not number(p["packet_loss_percent"], 0, 100)
+                or p["packet_loss_percent"] != round((3-p["received"])*100/3, 2)):
+            raise ValueError("invalid measured ping")
+        if p["received"] == 0:
+            if any(p[k] is not None for k in ping_fields[3:]):
+                raise ValueError("contradictory ping result")
+        elif not (number(p["min_rtt_us"], 0, 10000000, True)
+                  and number(p["max_rtt_us"], p["min_rtt_us"], 10000000, True)
+                  and number(p["avg_rtt_us"], p["min_rtt_us"], p["max_rtt_us"])):
+            raise ValueError("invalid measured ping RTT")
+        metrics.extend({"key": "ping_1.1.1.1_"+k, "value": canonical(p[k])}
+                       for k in ping_fields)
+    digest = hashlib.sha256(wire_bytes([descriptor["revision"], inv,
+              descriptor["device_id"], body["event_id"], stamp, metrics])).hexdigest()
+    return {"success": True, "router_id": inv, "device_id": descriptor["device_id"],
+            "revision": descriptor["revision"], "event_id": body["event_id"],
+            "source_timestamp": stamp, "accepted_metrics": len(metrics), "payload_hash": digest}
+
+
+def measurement_post(endpoint, inv, token, payload, probe, connect=http.client.HTTPSConnection):
+    url = probe.sync_endpoint(endpoint)
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        raise ValueError("device-scoped measurement credential required")
+    conn = connect(url.hostname, port=url.port or 443, timeout=20)
+    try:
+        path = url.path + "?" + urlencode({"collector": "oracle-router", "router_id": inv, "measurements": 1})
+        conn.request("POST", path, body=payload,
+                     headers={"Authorization": "Bearer " + token, "Accept": "application/json",
+                              "Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status in (408, 429) or 500 <= response.status <= 599:
+            raise OSError("measurement receiver temporarily unavailable")
+        if response.status != 200:
+            raise MeasurementRejected("measurement delivery rejected")
+        raw = response.read(MEASUREMENT_LIMIT + 1)
+        if len(raw) > MEASUREMENT_LIMIT:
+            raise MeasurementRejected("invalid measurement receipt")
+        try:
+            return probe.strict_json(raw)
+        except (ValueError, UnicodeError):
+            raise MeasurementRejected("invalid measurement receipt") from None
+    finally:
+        conn.close()
+
+
+@contextmanager
+def measurement_directory(root):
+    # Allow only systemd's exact managed state link in production. Nested
+    # directories/files are opened relative to the verified directory fd.
+    info = root.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        target = Path(os.readlink(root))
+        if not target.is_absolute():
+            target = root.parent / target
+        if root != STATE_ROOT or target != PRIVATE_STATE_ROOT or info.st_uid != ROOT_UID:
+            raise ValueError("invalid host state link")
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        parent = os.fstat(root_fd)
+        if parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) & 0o077:
+            raise ValueError("private host state required")
+        try:
+            os.mkdir("router-measurements", 0o700, dir_fd=root_fd)
+            os.fsync(root_fd)
+        except FileExistsError:
+            pass
+        fd = os.open("router-measurements", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                     dir_fd=root_fd)
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+                raise ValueError("private measurement state required")
+            yield fd
+        finally:
+            os.close(fd)
+    finally:
+        os.close(root_fd)
+
+
+def read_pending(fd, name, probe):
+    try:
+        handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(handle)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) & 0o077
+                or not 0 < info.st_size <= MEASUREMENT_LIMIT):
+            raise ValueError("unsafe pending observation")
+        with os.fdopen(handle, "rb", closefd=False) as stream:
+            raw = stream.read(MEASUREMENT_LIMIT + 1)
+        if len(raw) > MEASUREMENT_LIMIT:
+            raise ValueError("pending observation limit")
+        return probe.strict_json(raw), (info.st_dev, info.st_ino)
+    finally:
+        os.close(handle)
+
+
+def persist_pending(fd, name, record):
+    raw = wire_bytes(record)
+    if len(raw) > MEASUREMENT_LIMIT:
+        raise ValueError("pending observation limit")
+    tmp = name + ".staging"
+    handle = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                     0o600, dir_fd=fd)
+    # Keep even an incomplete staging file on interruption. The next cycle
+    # recovers a complete stage or retains an invalid one for explicit review.
+    with os.fdopen(handle, "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+    os.fsync(fd)
+    os.unlink(tmp, dir_fd=fd)
+    os.fsync(fd)
+
+
+def recover_pending(fd, name, binding, descriptor, probe, clock):
+    stage_name = name + ".staging"
+    stage = read_pending(fd, stage_name, probe)
+    current = read_pending(fd, name, probe)
+    if stage is None:
+        return current
+    record, inode = stage
+    if set(record) != {"binding", "body"} or record["binding"] != binding:
+        raise ValueError("staged observation scope changed; retained")
+    measurement_ack(binding["router_id"], descriptor, record["body"], clock)
+    if current is not None:
+        if current[1] != inode:
+            raise ValueError("different staged and pending observations; retained")
+    else:
+        # A crash before publication can be recovered without repolling.
+        handle = os.open(stage_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            info = os.fstat(handle)
+            if (info.st_dev, info.st_ino) != inode:
+                raise ValueError("staged observation changed; retained")
+            os.fsync(handle)
+            os.link(stage_name, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            os.fsync(fd)
+        finally:
+            os.close(handle)
+    os.unlink(stage_name, dir_fd=fd)
+    os.fsync(fd)
+    return read_pending(fd, name, probe)
+
+
+def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock):
+    # A marker, including an interrupted marker publication, stops all replay.
+    for marker in (name + ".blocked", name + ".blocked.staging"):
+        try:
+            os.stat(marker, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        raise ValueError("terminal measurement rejection; pending data retained")
+    loaded = recover_pending(fd, name, binding, descriptor, probe, clock)
+    if loaded is None:
+        return False
+    record, inode = loaded
+    if set(record) != {"binding", "body"} or record["binding"] != binding:
+        raise ValueError("pending observation scope changed; retained")
+    body = record["body"]
+    expected = measurement_ack(binding["router_id"], descriptor, body, clock)
+    try:
+        ack = send(binding["endpoint"], binding["router_id"], token, wire_bytes(body), probe)
+        # Object key order is not part of the receipt contract. Types and
+        # every receipt value are exact (bool is not an integer here).
+        if (not isinstance(ack, dict) or set(ack) != set(expected)
+                or any(type(ack.get(k)) is not type(v) or ack[k] != v for k, v in expected.items())):
+            raise MeasurementRejected("measurement receipt mismatch")
+    except MeasurementRejected:
+        persist_pending(fd, name + ".blocked", {"terminal": True})
+        raise
+    current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if (current.st_dev, current.st_ino) != inode:
+        raise ValueError("pending observation changed during delivery")
+    os.unlink(name, dir_fd=fd)
+    os.fsync(fd)
+    return True
+
+
+def collect_router(config, token, item, probe, fetch, run, send=measurement_post,
+                   state_root=STATE_ROOT, clock=None):
+    descriptor = item.get("collection")
+    if (config.get("allow_router_collection") is not True
+            or item.get("result") != "passed"
+            or not isinstance(descriptor, dict)
+            or set(descriptor) != {"revision", "device_id", "bandwidth_interface", "ping_enabled"}
+            or not isinstance(descriptor["revision"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", descriptor["revision"])
+            or type(descriptor["device_id"]) is not int or not 1 <= descriptor["device_id"] <= 9007199254740991
+            or type(descriptor["ping_enabled"]) is not bool
+            or not isinstance(descriptor["bandwidth_interface"], str)):
+        raise ValueError("explicit protected router collection required")
+    inv, tid = item["router_id"], item["telemetry_router_id"]
+    grant = fetch(config["endpoint"], token, {"router_id": inv, "collection": 1,
+                                             "revision": descriptor["revision"]}, probe)
+    if (grant.get("success") is not True or grant.get("router_id") != inv
+            or grant.get("telemetry_router_id") != tid
+            or grant.get("test_revision") != item["revision"]
+            or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False
+            or any(grant.get(k) != v for k, v in descriptor.items())
+            or any(grant.get(k) != item.get(k) for k in ("host", "port", "transport", "access_mode",
+                "tls_server_name", "expected_routerboard_serial", "private_route_confirmed",
+                "source_restriction_confirmed", "public_plain_api_confirmed"))):
+        raise ValueError("collection grant superseded")
+    # No public plaintext periodic polling. Require an actual independently
+    # pinned RouterBOARD identity and the explicit path attestation.
+    probe.expected_serial(grant)
+    if not (grant.get("access_mode") == "private" and grant.get("private_route_confirmed") is True
+            or grant.get("access_mode") == "dst_nat" and grant.get("transport") == "api-ssl"
+            and grant.get("source_restriction_confirmed") is True):
+        raise ValueError("protected collection path required")
+    bearer = grant.get("ingest_token")
+    if not isinstance(bearer, str) or not re.fullmatch(r"[0-9a-f]{64}", bearer) or bearer == token:
+        raise ValueError("separate measurement credential required")
+    local = local_for_grant(config, grant, probe)
+    r, ip, ca, credential = probe.candidate_for_local(local, grant)
+    r.update(read_router_health=True, read_pppoe_active=True, read_interface_traffic=True,
+             bandwidth_interface=descriptor["bandwidth_interface"])
+    probe.measurement_config(r)
+    probe.connection_plan(r, ip)
+    binding = {"endpoint": config["endpoint"], "router_id": inv, "telemetry_router_id": tid,
+               "device_id": descriptor["device_id"], "revision": descriptor["revision"]}
+    name = hashlib.sha256(wire_bytes([config["endpoint"], inv])).hexdigest() + ".json"
+    with measurement_directory(state_root) as fd:
+        if deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock):
+            return "replayed"
+        result = run(r, ip, ca, descriptor["ping_enabled"], measure=True, credential=credential)
+        if (result.get("api_authenticated") is not True
+                or result.get("api_ssl_authenticated") is not (r["transport"] == "api-ssl")
+                or result.get("inventory_router_id") != inv or result.get("telemetry_router_id") != tid):
+            raise ValueError("unverified measurement source")
+        now = clock() if clock else datetime.now(timezone.utc)
+        body = {"revision": descriptor["revision"], "event_id": secrets.token_hex(32),
+                "source_timestamp": now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                "measured": result.get("measured")}
+        if descriptor["ping_enabled"]:
+            body["ping"] = result.get("ping")
+        measurement_ack(inv, descriptor, body, clock)
+        persist_pending(fd, name, {"binding": binding, "body": body})
+        if not deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock):
+            raise ValueError("pending observation missing")
+        return "collected"
+
+
+def cycle(config, token, version, probe, manifest=host_request, request=None, run=None,
+          measurement_fetch=None, measurement_send=None, state_root=STATE_ROOT, clock=None):
     policy(config, probe)
     request = request or probe.sync_request
     run = run or probe.probe
+    measurement_fetch = measurement_fetch or host_request
+    measurement_send = measurement_send or measurement_post
+    collection_enabled = config.get("allow_router_collection") is True
     seen, telemetry, cursor, generation = set(), set(), 0, None
     summary = {"state": "checked", "version": version, "routers": 0,
                "passed": 0, "failed": 0, "unavailable": 0, "collection_active": False}
+    if collection_enabled:
+        summary.update(measurements_committed=0, measurements_replayed=0, measurements_unavailable=0)
     for _ in range(21):
-        page = manifest(config["endpoint"], token,
-                        {"host_manifest": 1, "cursor": cursor, "controller_version": version}, probe)
+        query = {"host_manifest": 1, "cursor": cursor, "controller_version": version}
+        if collection_enabled:
+            query["collections"] = 1
+        page = manifest(config["endpoint"], token, query, probe)
         current_generation = page.get("generation")
         if generation is None:
             generation = current_generation
@@ -202,6 +532,13 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
                 # or endpoint fields. It needs no socket and no duplicate ACK.
                 if grant.get("result") in ("passed", "failed"):
                     summary[grant["result"]] += 1
+                    if collection_enabled and grant["result"] == "passed" and item.get("collection") is not None:
+                        try:
+                            outcome = collect_router(config, token, item, probe, measurement_fetch, run,
+                                                     measurement_send, state_root, clock)
+                            summary["measurements_replayed" if outcome == "replayed" else "measurements_committed"] += 1
+                        except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
+                            summary["measurements_unavailable"] += 1
                     continue
                 if (any(grant.get(key) != item.get(key) for key in
                         ("transport", "access_mode", "host", "port", "tls_server_name",
