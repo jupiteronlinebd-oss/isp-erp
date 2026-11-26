@@ -42,3 +42,13 @@ export function RosterMobileRow({ clientId, name, code, plan, presence, payment,
     {children}
   </tr>;
 }
+
+// Keep the same accessible text and original desktop label. Phone rosters
+// display only the short form while the graph itself keeps its existing title.
+export function RosterBandwidthLabel({ children }: { children: ReactNode }) {
+  const { language } = useUiLanguage();
+  return <>
+    <span className="roster-bandwidth-full">{children}</span>
+    <span className="roster-bandwidth-short" aria-hidden="true">{language === "bn" ? "গতি" : "BW"}</span>
+  </>;
+}

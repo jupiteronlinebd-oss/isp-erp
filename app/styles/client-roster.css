@@ -202,3 +202,71 @@
  .client-roster-table tr[data-roster-expanded="true"] .roster-phone-summary{border-bottom:1px solid var(--roster-edge)!important;padding-bottom:5px!important}
 }
 @media print{.j-shell .j-content .client-roster-wrap .client-roster-table tbody td.roster-phone-summary{display:none!important}}
+
+/* Compact open-card controls. Styles apply only inside the phone disclosure. */
+.roster-bandwidth-short{display:none}
+@media screen and (max-width:600px){
+ .j-shell .j-content .client-roster-wrap .client-roster-table tbody>tr[data-roster-expanded="true"]{
+  grid-template-columns:repeat(6,minmax(0,1fr));gap:5px 8px
+ }
+ .j-shell .j-content .client-roster-table tr[data-roster-expanded="true"]>td[data-roster-group]{grid-column:span 3}
+ .j-shell .j-content .client-roster-table tr[data-roster-expanded="true"]>td:is([data-roster-group="identity"],[data-roster-group="custom"]){grid-column:1/-1}
+ .j-shell .j-content .client-roster-wrap .client-roster-table tr[data-roster-expanded="true"]>td[data-roster-group]:not(.roster-phone-summary){
+  line-height:1.25
+ }
+ .client-roster-table tr[data-roster-expanded="true"]>td.roster-group:before{margin-bottom:2px}
+ .client-roster-table tr[data-roster-expanded="true"]>td[data-roster-group="package"]:before{content:"Plan · BW"}
+ :lang(bn) .client-roster-table tr[data-roster-expanded="true"]>td[data-roster-group="package"]:before{content:"প্যাকেজ · গতি"}
+ .client-roster-table tr[data-roster-expanded="true"] .roster-group-content{gap:2px 5px}
+ .client-roster-table tr[data-roster-expanded="true"] .roster-identity{gap:6px}
+ .client-roster-table tr[data-roster-expanded="true"] :is(.roster-avatar,.bl-avatar){width:26px;height:26px;flex-basis:26px}
+ .client-roster-table tr[data-roster-expanded="true"] .client-traffic-sparkline{height:15px;margin-top:0}
+ .j-shell .j-content .client-roster-wrap .client-roster-table tr[data-roster-expanded="true"]>td:is([data-roster-group="control"],[data-roster-group="status"],[data-roster-group="actions"]){
+  grid-column:span 2;min-height:0;padding-top:4px!important;border-top:1px solid var(--roster-edge)!important
+ }
+ .j-shell .j-content .client-roster-table tr[data-roster-expanded="true"] [data-roster-group="control"] .connection-control{
+  width:100%;gap:2px!important
+ }
+ .j-shell .j-content .client-roster-table tr[data-roster-expanded="true"] [data-roster-group="control"] button[role="switch"]{
+  width:100%;min-width:0!important;min-height:44px;height:44px!important;
+  padding:3px!important;border-radius:11px!important;
+  border-color:color-mix(in srgb,var(--roster-edge),var(--roster-card-hue) 45%)!important;
+  background:color-mix(in srgb,var(--roster-paper),var(--roster-card-hue) 8%)!important
+ }
+ .client-roster-table tr[data-roster-expanded="true"] [role="switch"]>span{
+  display:grid;place-items:center;min-height:34px;padding:0 4px!important;border-radius:8px!important
+ }
+ .j-shell .j-content .client-roster-table tr[data-roster-expanded="true"] .billing-status-button{min-height:44px}
+ .j-shell .j-content .client-roster-table tr[data-roster-expanded="true"] .list-row-tools{gap:4px}
+ .j-shell .j-content .client-roster-table tr[data-roster-expanded="true"] .list-row-tools>*{flex:1 1 100%}
+ .j-shell .j-content .client-roster-table tr[data-roster-expanded="true"] .list-row-actions>summary{
+  justify-content:space-between;gap:2px;min-height:44px;box-sizing:border-box;padding:5px 7px!important;
+  border:1px solid color-mix(in srgb,var(--roster-edge),var(--roster-card-hue) 48%);
+  border-radius:10px;background:color-mix(in srgb,var(--roster-paper),var(--roster-card-hue) 11%);
+  color:var(--roster-ink);font-weight:750
+ }
+ .client-roster-table tr[data-roster-expanded="true"] .list-row-actions>summary:before{content:"⋯";font-size:16px;line-height:1}
+ .client-roster-table tr[data-roster-expanded="true"] .list-row-actions[open]>summary:after{transform:rotate(180deg)}
+ .client-roster-table tr[data-roster-expanded="true"] :is([role="switch"],.list-row-actions>summary,.client-network-trigger):focus-visible{
+  outline:2px solid var(--roster-card-hue);outline-offset:2px
+ }
+ .client-roster-table tr[data-roster-expanded="true"] .client-network-trigger[data-menu-key="client-bandwidth-details"]{
+  display:inline-flex;align-items:center;gap:2px;min-width:44px;min-height:44px
+ }
+ .client-roster-table tr[data-roster-expanded="true"] .roster-bandwidth-full{
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap
+ }
+ .client-roster-table tr[data-roster-expanded="true"] .roster-bandwidth-short{display:inline;font-weight:700}
+}
+
+/* On a phone the tiny preview and its 44px link share one line. */
+.roster-bandwidth-preview{display:contents}
+@media screen and (max-width:600px){
+ .client-roster-table tr[data-roster-expanded="true"] .roster-bandwidth-preview{
+  display:flex;align-items:center;gap:5px;min-width:0
+ }
+ .client-roster-table tr[data-roster-expanded="true"] .roster-bandwidth-preview>.client-traffic-sparkline{
+  flex:1 1 0;width:0;min-width:0;max-width:90px
+ }
+ .client-roster-table tr[data-roster-expanded="true"] .roster-bandwidth-preview>.ocm-traffic-meta{margin-top:0}
+}

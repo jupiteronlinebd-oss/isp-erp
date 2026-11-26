@@ -47,6 +47,18 @@ async function revealPhoneRoster(page, checkCollapsed=false) {
     await first.focus();await first.press('Enter');
     assert.equal(await first.getAttribute('aria-expanded'),'true');
     assert.equal(await second.getAttribute('aria-expanded'),'false','Opening one client leaves the next client collapsed');
+    const openRow=first.locator('xpath=ancestor::tr');
+    const compactControls=openRow.locator('[role="switch"],.list-row-actions>summary,.billing-status-button,[data-menu-key="client-bandwidth-details"]');
+    const heights=await compactControls.evaluateAll(controls=>controls.map(control=>control.getBoundingClientRect().height));
+    assert.ok(heights.length>=4&&heights.every(height=>height>=44),'Opened phone controls keep 44px touch targets');
+    const bandwidth=openRow.locator('[data-menu-key="client-bandwidth-details"]');
+    assert.equal(await bandwidth.locator('.roster-bandwidth-short:visible').innerText(),'BW');
+    await bandwidth.focus();await bandwidth.press('Enter');
+    assert.equal(await bandwidth.getAttribute('aria-expanded'),'true');
+    await bandwidth.press('Escape');
+    assert.equal(await bandwidth.getAttribute('aria-expanded'),'false');
+    assert.equal(await bandwidth.evaluate(trigger=>trigger===document.activeElement),true);
+    await first.focus();
     await first.press('Space');
     assert.equal(await first.getAttribute('aria-expanded'),'false');
     await page.evaluate(()=>window.scrollTo(0,0));
