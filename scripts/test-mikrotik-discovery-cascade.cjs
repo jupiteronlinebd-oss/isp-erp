@@ -185,6 +185,24 @@ async function main(){
     assert.ok(branded.indexOf(text)<branded.indexOf(':local desiredName "other-isp-monitor"'),
       "PPPoE preflight must run before monitoring writes: "+text);
   }
+  // Both roles must be read-only preflighted before any source replacement:
+  // an existing monitor with an unknown identity must not strand PPPoE changes.
+  const monitorWrite=branded.indexOf(':local newSource (');
+  assert.ok(monitorWrite>0,"Combined installer must contain a monitored source payload");
+  for(const guard of [
+    "Combined installer: ambiguous monitor scripts",
+    "Combined installer: ambiguous monitor schedulers",
+    "Combined installer: orphaned monitor scheduler",
+    "Combined installer: monitor scheduler ownership mismatch",
+    "Combined installer: monitor endpoint mismatch",
+    "Combined installer: unsupported monitor source",
+    "Combined installer: ambiguous monitor token",
+  ]){
+    const at=branded.indexOf(guard);
+    assert.ok(at>=0&&at<monitorWrite,"Missing read-only monitor preflight before writes: "+guard);
+  }
+  assert.ok(!monitor.includes("Combined installer:")&&!pppoe.includes("Combined installer:"),
+    "Standalone role installers must keep their independent guards");
   const brandedPairedOptions={brandName:"Other ISP",pppoeSeconds:15,monitorSeconds:45,updateExistingIntervals:true};
   const brandedPairedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",brandedPairedOptions);
   const brandedPairedPppoe=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"pppoe",brandedPairedOptions);
