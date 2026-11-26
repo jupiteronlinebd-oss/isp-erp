@@ -1136,6 +1136,9 @@ async function main() {
             const dialog=page.locator('dialog[open].quick-collect-dialog');
             await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==="102");
             assert.equal(await dialog.evaluate(node=>node.parentElement.matches('.j-shell')),true,'Native modal stays in the themed shell, outside all route and parent-table styles');
+            // The trigger position varies by list; compare the same idle visual state.
+            await page.mouse.move(0,0);await settleLayout(page);
+            assert.equal(await dialog.locator('button[type="submit"]').evaluate(button=>button.matches(':hover')),false);
             const measure=await dialog.evaluate(el=>{
               const v=el.ownerDocument.defaultView, style=n=>v.getComputedStyle(n);
               const props=(n,keys)=>Object.fromEntries(keys.map(p=>[p,style(n)[p]]));
@@ -1364,7 +1367,8 @@ async function main() {
         assert.equal(await page.locator('.client-roster-table .ocm-status').count(),5,'Connection observations remain independent of payment access');
         assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
         assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
-        assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
+        assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'||width===390?0:5,'Desktop graph follows network permission; phone intentionally shows rates without the graph');
+        if(width===390)assert.equal(await page.locator('td [data-ocm-phone-col="bandwidth"] .ocm-rate').count(),permission==='read-only'?0:5,'Phone inline rates follow independent network permission');
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Permission changes do not overflow the layout');
         assert.deepEqual(measured.controlOverflows,[]);
         // The actual authenticated shell audits page views and renews its
