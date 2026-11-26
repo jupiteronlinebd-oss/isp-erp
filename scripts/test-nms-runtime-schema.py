@@ -817,6 +817,9 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await admin("oracle_router_collection_authorize",grant)).status,409);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
  const approved=await admin("oracle_router_collection_authorize",grant);assert.equal(approved.status,200);const c=await approved.json();assert.equal(c.collection_active,false);assert.equal(c.ingest_token,undefined);
  const stored=db.prepare("SELECT value FROM settings WHERE key=?").get(collectKey).value;
+ const readback=async()=>await (await admin("oracle_router_collection_status")).json();
+ let observed=await readback();assert.equal(observed.measurement_state,"no_sample");assert.equal(observed.erp_ingest_verified,false);
+ assert.equal(observed.last_measurement,undefined);assert.equal(observed.ingest_token,undefined);
  const configResponse=await machine("collection=1&revision="+c.revision);assert.equal(configResponse.status,200);const cfg=await configResponse.json();assert.equal(cfg.port,2208);assert.equal(cfg.device_id,7);assert.equal(cfg.credential.username,"fixture-reader");assert.notEqual(cfg.ingest_token,host);assert.equal(cfg.collection_active,false);
  const ordinary=await (await machine("unused=1")).json();assert.equal(ordinary.credential,undefined);assert.equal(ordinary.ingest_token,undefined);
  const manifest=async(extra="")=>oracleRouterMachine(new Request("https://erp.example.test/api/nms/agent-config?collector=oracle-router&host_manifest=1"+extra,{headers:{Authorization:"Bearer "+host}}),env);
@@ -836,7 +839,25 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  assert.deepEqual(await (await send()).json(),receipt);assert.equal(count(),13);
  assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:2501}})).status,409);assert.equal(count(),13);
  assert.equal(db.prepare("SELECT metric_value FROM nms_metric_samples WHERE entity_key='oracle-router:3' AND metric_key='rx_bps'").get().metric_value,2500);
+ observed=await readback();assert.equal(observed.measurement_state,"fresh");assert.equal(observed.erp_ingest_verified,true);assert.equal(observed.collection_active,false);
+ assert.equal(observed.last_measurement.source,"oracle-router");assert.equal(observed.last_measurement.source_timestamp,sample.source_timestamp);
+ assert.equal(observed.last_measurement.metrics.find(m=>m.key==="rx_bps").value,2500);
+ assert.equal(observed.ingest_token,undefined);assert.equal(observed.credential,undefined);
+ // A different source, a different revision, or a device scope change cannot
+ // be read as the current Oracle grant's measurement.
+ beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");
+ assert.equal((await admin("oracle_router_collection_status")).status,409);
+ db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
+ const existingMeta=db.prepare("SELECT metric_text FROM nms_metric_samples WHERE metric_key='rx_bps'").get().metric_text;
+ db.prepare("UPDATE nms_metric_samples SET metric_value=999 WHERE metric_key='rx_bps'").run();
+ observed=await readback();assert.equal(observed.measurement_state,"invalid");assert.equal(observed.last_measurement,undefined);
+ db.prepare("UPDATE nms_metric_samples SET metric_value=2500 WHERE metric_key='rx_bps'").run();
+ db.prepare("UPDATE nms_metric_samples SET metric_text=? WHERE metric_key='rx_bps'").run("foreign-source");
+ observed=await readback();assert.equal(observed.measurement_state,"invalid");assert.equal(observed.erp_ingest_verified,false);
+ db.prepare("UPDATE nms_metric_samples SET metric_text=? WHERE metric_key='rx_bps'").run(existingMeta);
+ const now=Date.now;try{Date.now=()=>now()+11*60000;observed=await readback();assert.equal(observed.measurement_state,"stale");assert.equal(observed.erp_ingest_verified,false)}finally{Date.now=now}
  assert.equal((await admin("oracle_router_collection_revoke")).status,200);assert.equal((await send()).status,403);assert.equal(count(),13);
+ observed=await readback();assert.equal(observed.measurement_state,"unavailable");assert.equal(observed.last_measurement,undefined);
  console.log("Protected Oracle read-only metric authorization, exact receipts, transactional revoke/scope races and replay passed");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """],check=True)

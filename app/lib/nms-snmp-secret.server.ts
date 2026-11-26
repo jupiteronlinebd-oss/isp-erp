@@ -406,6 +406,36 @@ async function currentRouterCollection(env:OracleSyncEnv,row:RouterLink,reg:Regi
  const c=routerCollectionGrant(raw);
  return c&&reg&&g&&c.generation===reg.generation&&c.binding===routerBinding(row)&&c.test_revision===g.revision&&protectedRouterTest(g,reg,row)&&await collectionDeviceMatches(env.DB,row,c.device_id)?c:null;
 }
+// Read back only the latest complete, exact event of the current grant. A
+// recent receipt is evidence of ERP ingest, not proof that the host is still
+// running. Do not mix with agent telemetry or another revision's history.
+async function readOracleRouterMeasurement(env:OracleSyncEnv,row:RouterLink,c:RouterCollectionGrant,regRaw:string,testRaw:string,raw:string){
+ const key=routerCollectionKey(row.id),entity="oracle-router:"+row.id,prefix="oracle:v1:"+c.revision+":";
+ const guard="("+[registrationSnapshotSQL,registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL,routerCollectionDeviceSQL].join(" AND ")+")";
+ const args=[oracleKey,regRaw,routerGrantKey(row.id),testRaw,key,raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)];
+ const result=await env.DB.batch([
+  env.DB.prepare("SELECT "+guard+" AS authorized").bind(...args),
+  env.DB.prepare("SELECT metric_key,metric_value,metric_text,source_timestamp FROM nms_metric_samples WHERE device_id=? AND entity_kind='device' AND entity_key=? AND agent_id IS NULL AND substr(metric_text,1,?)=? AND "+guard+" ORDER BY source_timestamp DESC,metric_key LIMIT 14").bind(c.device_id,entity,prefix.length,prefix,...args)
+ ]);
+ if((result[0]?.results?.[0] as {authorized?:number}|undefined)?.authorized!==1)return null;
+ const rows=(result[1]?.results||[]) as {metric_key:string;metric_value:number|null;metric_text:string;source_timestamp:string}[];
+ if(!rows.length)return {measurement_state:"no_sample",erp_ingest_verified:false};
+ const invalid={measurement_state:"invalid",erp_ingest_verified:false};
+ const {source_timestamp:stamp,metric_text:meta}=rows[0],time=Date.parse(stamp);
+ if(!Number.isFinite(time)||new Date(time).toISOString()!==stamp||time>Date.now()+60000||typeof meta!=="string"||!meta.startsWith(prefix))return invalid;
+ const parts=meta.slice(prefix.length).split(":");
+ if(parts.length!==2||!parts.every(part=>hashPattern.test(part)))return invalid;
+ const keys=["cpu_load_percent","memory_total_bytes","memory_free_bytes","active_pppoe_sessions","rx_bps","tx_bps","sample_seconds",
+  ...(c.ping_enabled?["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"].map(field=>"ping_1.1.1.1_"+field):[])];
+ const latest=rows.filter(r=>r.source_timestamp===stamp);
+ if(latest.length!==keys.length||latest.some(r=>r.metric_text!==meta||!keys.includes(r.metric_key)))return invalid;
+ const values=new Map(latest.map(r=>[r.metric_key,r.metric_value]));
+ if(values.size!==keys.length||keys.some(k=>!values.has(k)))return invalid;
+ const metrics=keys.map(k=>({key:k,value:values.get(k)!}));
+ if(await digestHex(JSON.stringify([c.revision,row.id,c.device_id,parts[0],stamp,metrics]))!==parts[1])return invalid;
+ const recent=fresh(stamp);
+ return {measurement_state:recent?"fresh":"stale",erp_ingest_verified:recent,last_measurement:{source_timestamp:stamp,source:"oracle-router",metrics}};
+}
 async function oracleRouterCollectionAdmin(env:OracleSyncEnv,staffId:number,body:any,row:RouterLink,regRaw:string|null,reg:Registration|null,testRaw:string|null){
  const op=body.operation,key=routerCollectionKey(row.id),raw=await setting(env.DB,key),g=routerGrant(testRaw);
  if(op==="oracle_router_collection_revoke"){
@@ -414,7 +444,12 @@ async function oracleRouterCollectionAdmin(env:OracleSyncEnv,staffId:number,body
  }
  if(op==="oracle_router_collection_status"){
   const c=await currentRouterCollection(env,row,reg,g,raw);
-  return noStore({success:true,state:c?"authorized":raw===null?"not_configured":"stale_or_revoked",...(c?{revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled}:{}),collection_active:false,erp_ingest_verified:false});
+  if(!c||regRaw===null||testRaw===null||raw===null)return noStore({success:true,state:raw===null?"not_configured":"stale_or_revoked",collection_active:false,erp_ingest_verified:false,measurement_state:"unavailable"});
+  try{
+   const readback=await readOracleRouterMeasurement(env,row,c,regRaw,testRaw,raw);
+   if(!readback)return noStore({success:false,error:"Collection authorization changed; refresh."},409);
+   return noStore({success:true,state:"authorized",revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,collection_active:false,...readback});
+  }catch{return noStore({success:false,error:"Measurement readback unavailable"},503)}
  }
  if(op!=="oracle_router_collection_authorize")return noStore({success:false,error:"Unknown Oracle collection operation."},400);
  if(!reg||regRaw===null||!g||testRaw===null||!protectedRouterTest(g,reg,row)||!fresh(g.verified_at)||body.test_revision!==g.revision)

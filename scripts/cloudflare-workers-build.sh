@@ -98,6 +98,7 @@ node scripts/test-command-center-v3.mjs
 node scripts/test-release-sha-header.mjs
 node scripts/test-customer-audit-legacy.mjs
 node scripts/test-billing-pay-prefill.mjs
+node scripts/test-collection-pending-delete.cjs
 node scripts/test-bill-advance.mjs
 node --experimental-vm-modules scripts/test-staff-list-layout.mjs
 node scripts/test-jupiter-reference-ui.mjs
