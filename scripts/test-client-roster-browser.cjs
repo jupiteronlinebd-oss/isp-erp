@@ -667,11 +667,19 @@ async function main() {
           const visible=rows.filter(row=>{const b=row.getBoundingClientRect();return b.top>=60&&b.bottom<=innerHeight;}).length;
           return {rows:rows.length,visible,fit:document.documentElement.scrollWidth<=innerWidth+1,
             table:getComputedStyle(table).display,scroll:el.scrollWidth>el.clientWidth,
+            documentWidth:document.documentElement.scrollWidth,bodyWidth:document.body.scrollWidth,viewport:innerWidth,
+            wrapperWidth:el.clientWidth,wrapperScrollWidth:el.scrollWidth,tableWidth:table.getBoundingClientRect().width,overflowX:getComputedStyle(el).overflowX,
+            offenders:[...document.querySelectorAll('.j-content > main > *, .j-topbar > *')].filter(node=>{const r=node.getBoundingClientRect();return r.right>innerWidth+1||r.left<-1}).slice(0,8).map(node=>({tag:node.tagName,cls:node.className,left:node.getBoundingClientRect().left,right:node.getBoundingClientRect().right})),
             switches:rows.map(row=>row.querySelectorAll('button[role="switch"]').length),
             touches:rows.flatMap(row=>[...row.querySelectorAll('button[role="switch"],.billing-status-button,.list-row-actions>summary')].map(el=>el.getBoundingClientRect().height))};
         });
         assert.equal(view.rows,13);assert.ok(view.visible>=10,JSON.stringify(view));
-        assert.equal(view.table,'table');assert.ok(view.fit&&view.scroll);
+        assert.equal(view.table,'table');
+        assert.ok(view.fit&&view.bodyWidth<=width+1,'No page-wide overflow: '+JSON.stringify(view));
+        assert.ok(['auto','scroll'].includes(view.overflowX),'Table overflow remains locally scrollable: '+JSON.stringify(view));
+        // Narrow phones must scroll. On wider viewports, a fully fitting table
+        // needs no horizontal scrollbar, but every column must remain reachable.
+        if(width<=600||view.tableWidth>view.wrapperWidth+1)assert.ok(view.scroll,'All table columns remain reachable: '+JSON.stringify(view));
         assert.ok(view.switches.every(count=>count===1)&&view.touches.every(height=>height>=44));
         const toolbar=page.locator('[data-roster-sync-toolbar]');
         if(await toolbar.count()){
