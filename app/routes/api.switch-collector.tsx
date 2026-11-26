@@ -1,6 +1,6 @@
 import type {ActionFunctionArgs} from "react-router";
 import {safeSecretEqual} from "../lib/auth.server";
-import {ingestSwitchSnmpPayload,SwitchSnmpValidationError} from "../lib/switch-snmp.server";
+import {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict} from "../lib/switch-snmp.server";
 
 /** Trust only a separately authenticated LAN collector. No device credentials cross HTTPS. */
 export async function action({request,context}:ActionFunctionArgs){
@@ -23,6 +23,8 @@ export async function action({request,context}:ActionFunctionArgs){
     const result=await ingestSwitchSnmpPayload(env.DB,data as Parameters<typeof ingestSwitchSnmpPayload>[1]);
     return response({success:true,...result});
   }catch(error){
+    if(error instanceof SwitchSnmpReplayConflict)
+      return response({success:false,error:error.message},409);
     if(error instanceof SwitchSnmpValidationError)
       return response({success:false,error:error.message},422);
     // The existing collector retries 503 with the identical sample. Do not

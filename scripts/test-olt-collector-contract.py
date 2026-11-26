@@ -312,15 +312,15 @@ import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {deliverSnmpBatch} from './scripts/snmp-collector-delivery.mjs';
 const load = path => stripTypeScriptTypes(readFileSync(path,'utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
-const {ingestSwitchSnmpPayload,SwitchSnmpValidationError}=new Function(load('app/lib/switch-snmp.server.ts')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError};')();
-const action=new Function('safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')((a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError);
+const {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict}=new Function(load('app/lib/switch-snmp.server.ts')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict};')();
+const action=new Function('safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError','SwitchSnmpReplayConflict',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')((a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict);
 const token='z'.repeat(32),endpoint='https://erp.example.test/api/switch/collector';
 const batch={device_id:7,snmp_version:'v2c',source_timestamp:new Date().toISOString(),ports:[{if_index:1,status:'up'}]};
 let failAt=null,batchCalls=0,registered=true;
 const db={prepare(sql){
  if(failAt==='prepare')throw Error('private database detail');
  return {bind(...args){return {first:async()=>{if(failAt==='read')throw Error('private database detail');return registered?{id:7}:null;},sql,args};}};
-},async batch(writes){batchCalls++;assert.equal(writes.length,2);if(failAt==='batch')throw Error('private database detail');}};
+},async batch(writes){batchCalls++;assert.equal(writes.length,3);if(failAt==='batch')throw Error('private database detail');return [{results:[{conflict:failAt==='conflict'?1:0}]},{},{}];}};
 const send=(payload,auth=token)=>action({request:new Request(endpoint,{method:'POST',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(payload)}),context:{cloudflare:{env:{DB:db,SWITCH_COLLECTOR_TOKEN:token}}}});
 for(const phase of ['prepare','read','batch']){
  failAt=phase;const response=await send(batch);
@@ -342,8 +342,49 @@ assert.equal(bodies.length,2);assert.equal(bodies[0],bodies[1]);assert.deepEqual
 let invalidCalls=0;
 await assert.rejects(deliverSnmpBatch(endpoint,token,{...batch,ports:[{if_index:1,status:'bogus'}]},{fetcher:async(_u,o)=>{invalidCalls++;return send(JSON.parse(o.body));},pause:async()=>assert.fail('permanent validation error retried')}),/HTTP 422/);
 assert.equal(invalidCalls,1);
+failAt='conflict';assert.equal((await send(batch)).status,409);
 """],check=True)
 print("Switch receiver storage failure/identical retry and validation status regression passed")
+
+# Real Switch route + transactional SQLite fixture.
+subprocess.run(["node","--input-type=module","-e",r"""
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {stripTypeScriptTypes} from 'node:module';
+import {DatabaseSync} from 'node:sqlite';
+const load=path=>stripTypeScriptTypes(readFileSync(path,'utf8')).replace(/^import .*$/gm,'').replace(/^export /gm,'');
+const {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict}=new Function(load('app/lib/switch-snmp.server.ts')+'\nreturn {ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict};')();
+const action=new Function('safeSecretEqual','ingestSwitchSnmpPayload','SwitchSnmpValidationError','SwitchSnmpReplayConflict',load('app/routes/api.switch-collector.tsx')+'\nreturn action;')((a,b)=>a===b,ingestSwitchSnmpPayload,SwitchSnmpValidationError,SwitchSnmpReplayConflict);
+const sqlite=new DatabaseSync(':memory:');
+sqlite.exec("CREATE TABLE network_devices(id INTEGER PRIMARY KEY,device_type TEXT,type TEXT,status TEXT);"+
+ "INSERT INTO network_devices VALUES(7,'switch',NULL,'active'),(8,'switch',NULL,'active');"+
+ "CREATE TABLE switch_snmp_ports_latest(device_id INTEGER,if_index INTEGER,if_name TEXT,if_alias TEXT,port_type TEXT,status TEXT,speed_bps INTEGER,rx_bytes INTEGER,tx_bytes INTEGER,rx_bps INTEGER,tx_bps INTEGER,source_timestamp TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(device_id,if_index));"+
+ "CREATE TABLE switch_snmp_traffic_samples(device_id INTEGER,if_index INTEGER,source_timestamp TEXT,rx_bytes INTEGER,tx_bytes INTEGER,rx_bps INTEGER,tx_bps INTEGER,PRIMARY KEY(device_id,if_index,source_timestamp));");
+const db={prepare(sql){return {bind(...args){return {sql,args,first:async()=>sqlite.prepare(sql).get(...args)}}}},async batch(statements){
+ sqlite.exec('BEGIN');try{
+ const out=statements.map(({sql,args})=>sql.startsWith('SELECT ')?{results:sqlite.prepare(sql).all(...args)}:sqlite.prepare(sql).run(...args));
+ sqlite.exec('COMMIT');return out;
+ }catch(e){sqlite.exec('ROLLBACK');throw e;}
+}};
+const stamp=new Date(Date.now()-2000).toISOString(),newer=new Date(Date.parse(stamp)+1000).toISOString(),token='z'.repeat(32);
+const row=(idx=1,rx=12,status='up')=>({if_index:idx,if_name:'ether'+idx,status,rx_bytes:rx,tx_bytes:15,speed_bps:1000});
+const send=(ports,source_timestamp=stamp,device_id=7)=>action({request:new Request('https://erp.example.test/api/switch/collector',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({device_id,source_timestamp,snmp_version:'v3',ports})}),context:{cloudflare:{env:{DB:db,SWITCH_COLLECTOR_TOKEN:token}}}});
+const count=table=>sqlite.prepare('SELECT count(*) AS n FROM '+table).get().n;
+assert.equal((await send([row()])).status,200);
+assert.equal((await send([row()])).status,200);
+assert.equal((await send([row(1,13),row(2)])).status,409);
+assert.equal(count('switch_snmp_ports_latest'),1);
+assert.equal(count('switch_snmp_traffic_samples'),1);
+assert.equal((await send([row(1,12,'down')])).status,409);
+assert.equal((await send([row(1,15)],newer)).status,200);
+assert.equal((await send([row()])).status,200);
+assert.equal((await send([row(1,99)])).status,409);
+assert.equal(sqlite.prepare('SELECT rx_bytes FROM switch_snmp_ports_latest WHERE device_id=7').get().rx_bytes,15);
+assert.equal((await send([row(1,99)],stamp,8)).status,200);
+assert.equal(count('switch_snmp_traffic_samples'),3);
+sqlite.close();
+"""],check=True)
+print("Switch receiver exact replay and atomic conflict regression passed")
 
 # Actual OLT receiver: transient storage failures must never emit a receipt.
 # The shared transport retries the original payload without repolling.

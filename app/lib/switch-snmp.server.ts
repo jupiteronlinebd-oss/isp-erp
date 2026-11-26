@@ -30,6 +30,7 @@ function classify(name:string,descr:string,speed:number|null){
 }
 // Only explicit input/device validation errors are permanent for delivery.
 export class SwitchSnmpValidationError extends Error {}
+export class SwitchSnmpReplayConflict extends Error {}
 export type SwitchSnmpPayload={
  device_id:unknown;snmp_version:unknown;source_timestamp:unknown;ports:unknown;
 };
@@ -48,7 +49,7 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
   const timestamp=new Date(tsMs).toISOString();
   if(!Array.isArray(payload.ports)||payload.ports.length===0||payload.ports.length>512)throw new SwitchSnmpValidationError("Supply 1–512 physical port samples");
   const seen=new Set<number>();
-  const writes:D1PreparedStatement[]=[];
+  const rows:Record<string,string|number|null>[]=[];
   for(const raw of payload.ports as PortInput[]){
     if(!raw||typeof raw!=="object"||Array.isArray(raw))throw new SwitchSnmpValidationError("Invalid port object");
     const idx=nint(raw.if_index,1_000_000);
@@ -58,7 +59,7 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
     const alias=clean(raw.if_alias,200);
     const descr=clean(raw.if_descr,120);
     const status=raw.status;
-    if(!["up","down","unknown"].includes(String(status)))throw new SwitchSnmpValidationError("Invalid port status");
+    if(typeof status!=="string"||!["up","down","unknown"].includes(status))throw new SwitchSnmpValidationError("Invalid port status");
     const speed=nint(raw.speed_bps,1_000_000_000_000);
     const rx=nint(raw.rx_bytes,Number.MAX_SAFE_INTEGER);
     const tx=nint(raw.tx_bytes,Number.MAX_SAFE_INTEGER);
@@ -67,19 +68,39 @@ export async function ingestSwitchSnmpPayload(db:D1Database,payload:SwitchSnmpPa
     if([raw.speed_bps,raw.rx_bytes,raw.tx_bytes,raw.rx_bps,raw.tx_bps].some((v,i)=>v!=null&&[speed,rx,tx,rxBps,txBps][i]===null))
       throw new SwitchSnmpValidationError("Invalid port counter or speed");
     const kind=classify(name,descr,speed);
-    writes.push(db.prepare(
-      "INSERT INTO switch_snmp_ports_latest(device_id,if_index,if_name,if_alias,port_type,status,speed_bps,rx_bytes,tx_bytes,rx_bps,tx_bps,source_timestamp) "+
-      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device_id,if_index) DO UPDATE SET "+
-      "if_name=excluded.if_name,if_alias=excluded.if_alias,port_type=excluded.port_type,status=excluded.status,speed_bps=excluded.speed_bps,"+
-      "rx_bytes=excluded.rx_bytes,tx_bytes=excluded.tx_bytes,rx_bps=excluded.rx_bps,tx_bps=excluded.tx_bps,source_timestamp=excluded.source_timestamp,updated_at=datetime('now') "+
-      "WHERE excluded.source_timestamp>=switch_snmp_ports_latest.source_timestamp"
-    ).bind(deviceId,idx,name,alias||null,kind,status,speed,rx,tx,rxBps,txBps,timestamp));
-    writes.push(db.prepare(
-      "INSERT OR IGNORE INTO switch_snmp_traffic_samples(device_id,if_index,source_timestamp,rx_bytes,tx_bytes,rx_bps,tx_bps) VALUES(?,?,?,?,?,?,?)"
-    ).bind(deviceId,idx,timestamp,rx,tx,rxBps,txBps));
+    rows.push({if_index:idx,if_name:name,if_alias:alias||null,port_type:kind,status,speed_bps:speed,rx_bytes:rx,tx_bytes:tx,rx_bps:rxBps,tx_bps:txBps});
   }
-  // The SQLite AFTER INSERT trigger keeps the newest 160k traffic samples.
-  // No age-based deletion. Device, customer, billing, and latest port data untouched.
-  await db.batch(writes);
+  // Latest metadata and retained historical counters can attest a replay.
+  // A conflicting mixed batch must not modify any existing or new rows.
+  const fields=["if_name","if_alias","port_type","status","speed_bps","rx_bytes","tx_bytes","rx_bps","tx_bps"];
+  const counters=fields.slice(-4);
+  const extract=(field:string)=>"json_extract(r.value,'$."+field+"')";
+  const predicate=(table:string,columns:string[])=>
+    "EXISTS (SELECT 1 FROM json_each(?) r JOIN "+table+
+    " s ON s.device_id=? AND s.source_timestamp=? AND s.if_index="+extract("if_index")+
+    " WHERE "+columns.map(c=>"s."+c+" IS NOT "+extract(c)).join(" OR ")+")";
+  const conflict="("+predicate("switch_snmp_ports_latest",fields)+" OR "+
+    predicate("switch_snmp_traffic_samples",counters)+")";
+  const incoming=JSON.stringify(rows);
+  const guardArgs=[incoming,deviceId,timestamp,incoming,deviceId,timestamp];
+  const result=await db.batch([
+    db.prepare("SELECT "+conflict+" AS conflict").bind(...guardArgs),
+    db.prepare(
+      "INSERT INTO switch_snmp_ports_latest(device_id,if_index,"+fields.join(",")+",source_timestamp) "+
+      "SELECT ?,"+extract("if_index")+","+fields.map(extract).join(",")+",? FROM json_each(?) r WHERE NOT "+conflict+
+      " ON CONFLICT(device_id,if_index) DO UPDATE SET "+
+      [...fields,"source_timestamp"].map(c=>c+"=excluded."+c).join(",")+
+      ",updated_at=datetime('now') WHERE excluded.source_timestamp>switch_snmp_ports_latest.source_timestamp"
+    ).bind(deviceId,timestamp,incoming,...guardArgs),
+    db.prepare(
+      "INSERT OR IGNORE INTO switch_snmp_traffic_samples(device_id,if_index,source_timestamp,"+counters.join(",")+") "+
+      "SELECT ?,"+extract("if_index")+",?,"+counters.map(extract).join(",")+
+      " FROM json_each(?) r WHERE NOT "+conflict
+    ).bind(deviceId,timestamp,incoming,...guardArgs)
+  ]);
+  const replayConflict=result[0]?.results?.[0] as {conflict?:number}|undefined;
+  if(replayConflict?.conflict===1)throw new SwitchSnmpReplayConflict("Conflicting Switch observation at existing timestamp");
+  if(replayConflict?.conflict!==0)throw new Error("Missing Switch replay check");
+  // The existing FIFO trigger retains the newest 160k traffic samples.
   return {device_id:deviceId,accepted:seen.size,source_timestamp:timestamp,retention_mode:"fifo"};
 }
