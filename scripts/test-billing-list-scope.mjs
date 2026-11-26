@@ -38,6 +38,9 @@ context.loadClientNetworkObservations=async(db,ids)=>{networkReads++;return {obs
 context.loadBillingRosterOnus=async(_db,ids,actor)=>{assert.ok(ids.every(Number.isSafeInteger));assert.ok(Number.isSafeInteger(actor.staffId));return null;};
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
 context.manualInvoiceCreationDisabled=async()=>false; // This isolated scope fixture uses the default rollout-off configuration.
+// Execute the production presence summary against the same isolated scoped DB.
+const presenceSource=fs.readFileSync('app/lib/customer-presence-summary.ts','utf8').replace(/^import .*;$/gm,'');
+vm.runInContext(stripTypeScriptTypes(presenceSource,{mode:'strip'}).replace('export async function','async function')+'\nglobalThis.getCustomerPresenceCounts=getCustomerPresenceCounts;',context);
 const source = fs.readFileSync('app/routes/billing-list.tsx', 'utf8');
 const loaderSource = source.slice(source.indexOf('const PAGE_SIZES'), source.indexOf('\nconst money='));
 vm.runInContext(stripTypeScriptTypes(loaderSource, { mode: 'strip' }).replace('export async function', 'async function') + '\nglobalThis.loader=loader;', context);
@@ -139,6 +142,7 @@ for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 1
   assert.deepEqual(sortedIds(data.rows), ids, 'Row scope includes package/device fallbacks and rejects archived, inactive, unassigned and conflicting mappings');
   assert.equal(data.rows.find(row=>row.id===3)?.advance ?? 0,ids.includes(3)?100:0);
   assert.equal(data.total, ids.length, 'Pagination/count follows exactly the row scope');
+  assert.deepEqual(plain(data.presence),{total:ids.length,online:ids.length,offline:0,unknown:0,available:true},'Billing presence uses exactly the authenticated customer scope');
   assert.deepEqual(plain(data.summary), expectedSummary(ids), 'Financial cards keep calculations within the same customer scope');
   assert.deepEqual(sortedIds(data.staff), staffIds, 'Assignment menu uses Branch/POP staff scope');
   assert.deepEqual(sortedIds(data.auditRows), auditIds, 'Audit summaries require every numeric target to remain in scope');

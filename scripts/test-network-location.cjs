@@ -360,4 +360,76 @@ async function test() {
   console.log('PASS discovery router inventory survives legacy/missing metadata; scoped and truthful diagnostics');
   console.log('PASS scoped registration, retry/rollback, legacy placement, isolated discovery and device write permissions');
 }
-test().catch(error=>{console.error(error);process.exitCode=1;});
+
+async function testScopedClientSync(){
+  const local=new DatabaseSync(':memory:');
+  local.exec(`
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT);
+    CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER);
+    CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
+    CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
+    CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+    CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,status_source TEXT,offline_since TEXT,last_online_at TEXT,last_checked_at TEXT,last_session_id TEXT,updated_at TEXT,online_since TEXT);
+    CREATE TABLE customer_bulk_audit(actor_staff_id INTEGER,actor_name TEXT,actor_email TEXT,action TEXT,summary TEXT,target_ids_json TEXT,affected_count INTEGER);
+    INSERT INTO erp_mikrotik_routers VALUES(1,'Scoped router',1,11,1),(2,'Other router',2,21,1),(3,'Unreachable router',1,11,1);
+    INSERT INTO staff_branch_scopes VALUES(7,1,11);
+    INSERT INTO packages VALUES(1,2),(2,1);
+    INSERT INTO customers VALUES(61,'foreign',1,2,NULL),(62,'unmapped',NULL,NULL,NULL),(63,'conflict',2,1,NULL),(64,'archived',2,1,'2026-11-01'),(65,'unreachable',NULL,3,NULL);
+    INSERT INTO customer_network_devices VALUES(63,2,'active');
+    INSERT INTO customer_connection_state(customer_id,connection_status,last_checked_at) VALUES(65,'online','2026-11-01 00:00:00');
+  `);
+  for(let id=1;id<=60;id++)local.prepare('INSERT INTO customers VALUES(?,?,?,?,NULL)').run(id,'client'+id,id===1?1:2,id===1?1:null);
+  const calls=[];
+  class LocalStatement{
+    constructor(sql,args=[]){this.sql=sql;this.args=args;}
+    bind(...args){assert.ok(args.length<=100);return new LocalStatement(this.sql,args);}
+    async first(){return local.prepare(this.sql).get(...this.args)??null;}
+    async all(){return {results:local.prepare(this.sql).all(...this.args)};}
+  }
+  const localDb={prepare:sql=>new LocalStatement(sql),batch:async statements=>{
+    for(const s of statements){
+      assert.match(s.sql,/^INSERT INTO (customer_connection_state|customer_bulk_audit)\b/);
+      local.prepare(s.sql).run(...s.args);
+    }
+    return [];
+  }};
+  const worker=read('workers/app.ts');
+  const scope=compiled(read('app/lib/customer-branch-scope.server.ts')).STAFF_CUSTOMER_SCOPE_SQL;
+  const handler=worker.slice(worker.indexOf('async function networkBranchPopAllowed('),worker.indexOf('async function handleMikrotikInterfaceStatus('));
+  const {handleMikrotikSelectedClientSync:sync}=compiled(handler+'\nexport {handleMikrotikSelectedClientSync};',{
+    STAFF_CUSTOMER_SCOPE_SQL:scope,isSameOrigin:req=>req.headers.get('Origin')==='https://erp.example.invalid',
+    hasPermission:(actor,key)=>actor.permissions.includes(key),
+    fetchRouterActivePppSessions:async(_env,routerId)=>{
+      calls.push(routerId);if(routerId===3)throw Error('Fixture router unavailable');
+      return [{name:routerId===1?'client1':'foreign','session-id':'fixture-active'}];
+    }
+  });
+  const allowed={role:'staff',staffId:7,name:'Scoped',email:'fixture@example.invalid',permissions:['network.mikrotik.manage']};
+  const invoke=async(body,actor=allowed,origin='https://erp.example.invalid')=>{
+    const response=await sync(new Request('https://erp.example.invalid/api/mikrotik/sync-selected-clients',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify(body)}),{DB:localDb},actor);
+    return {status:response.status,...await response.json()};
+  };
+  try{
+    assert.equal((await invoke({mode:'selected',ids:[1,61]})).status,404);
+    assert.equal((await invoke({mode:'selected',ids:[63]})).status,404);
+    assert.equal((await invoke({mode:'selected',ids:[1]}, {...allowed,permissions:[]})).status,403);
+    assert.equal((await invoke({mode:'all'},allowed,'https://foreign.example.invalid')).status,403);
+    assert.equal((await invoke({mode:'all',after_id:1})).status,400);
+    assert.deepEqual(calls,[],'Denied requests cannot contact a router');
+    const first=await invoke({mode:'all'});
+    assert.equal(first.status,200);assert.equal(first.processed,50);assert.equal(first.synced,50);
+    assert.equal(first.online,1);assert.equal(first.offline,49);assert.equal(first.done,false);
+    const last=await invoke({mode:'all',after_id:first.next_after_id,upper_id:first.upper_id});
+    assert.equal(last.processed,11);assert.equal(last.synced,10);assert.equal(last.failed_customers,1);assert.equal(last.done,true);
+    assert.deepEqual(calls,[1,1,3],'Each request queries only its permitted router groups');
+    assert.equal(local.prepare('SELECT connection_status FROM customer_connection_state WHERE customer_id=65').get().connection_status,'online','Router failure never marks customers offline');
+    assert.equal(local.prepare('SELECT last_checked_at FROM customer_connection_state WHERE customer_id=65').get().last_checked_at,'2026-11-01 00:00:00');
+    assert.equal(local.prepare('SELECT COUNT(*) n FROM customer_connection_state WHERE customer_id BETWEEN 61 AND 64').get().n,0,'Foreign, ambiguous and archived clients never receive status writes');
+    const selected=await invoke({ids:[1,2]});
+    assert.equal(selected.synced,2);assert.equal(selected.online,1);assert.equal(selected.offline,1);
+    const adminResult=await invoke({mode:'selected',ids:[62,63]}, {...allowed,role:'admin'});
+    assert.equal(adminResult.unmapped,2);assert.equal(adminResult.synced,0);
+    console.log('PASS scoped client sync: all-page cursor, selected IDs, explicit router precedence, unmapped/conflict handling, authorization and router-error preservation');
+  }finally{local.close();}
+}
+test().then(testScopedClientSync).catch(error=>{console.error(error);process.exitCode=1;});

@@ -19,6 +19,7 @@ import { runMonthEndCustomerInactivity } from "../app/lib/customer-month-end-ina
 import { sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../app/lib/customer-branch-scope.server";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
 import { listTelemetryRegistrations, registerScopedHttpsRouter, withRouterTelemetryMetadata, detectRouterLocation } from "../app/lib/mikrotik-telemetry-registrations.server";
 import { withOracleRouterTestStatuses } from "../app/lib/nms-snmp-secret.server";
@@ -935,13 +936,47 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON request body required."},{status:415});
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"MikroTik management permission required."},{status:403});
  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
- if(!Array.isArray(body?.ids)||body.ids.length<1||body.ids.length>100)return Response.json({success:false,error:"Select between 1 and 100 customers."},{status:400});
- const ids=body.ids.map(Number);
- if(new Set(ids).size!==ids.length||ids.some((id:number)=>!Number.isSafeInteger(id)||id<=0))return Response.json({success:false,error:"Customer IDs must be unique positive integers."},{status:400});
- const placeholders=ids.map(()=>"?").join(",");
- const rows=await env.DB.prepare("SELECT c.id,c.username,p.mikrotik_router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id IN ("+placeholders+") AND c.archived_at IS NULL").bind(...ids).all<any>();
- const customers=rows.results||[];
- if(customers.length!==ids.length)return Response.json({success:false,error:"One or more selected customers are unavailable."},{status:404});
+ const all=body?.mode==="all";
+ if(body?.mode!==undefined&&body.mode!=="selected"&&!all)return Response.json({success:false,error:"Invalid sync mode."},{status:400});
+ const scope=networkIsAdmin(session)?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
+ const scopeArgs=networkIsAdmin(session)?[]:[session.staffId];
+ const mapping="COALESCE(NULLIF(c.mikrotik_router_id,0),NULLIF(p.mikrotik_router_id,0),(SELECT d.router_id FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' LIMIT 1))";
+ const selectCustomers="SELECT c.id,c.username,CASE WHEN NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>"+mapping+") THEN "+mapping+" END AS mikrotik_router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.archived_at IS NULL";
+ let ids:number[]=[],customers:any[]=[],upperId=0,afterId=0,more=false;
+ if(all){
+  afterId=body.after_id??0;
+  if(!Number.isSafeInteger(afterId)||afterId<0)return Response.json({success:false,error:"Invalid sync cursor."},{status:400});
+  if(body.upper_id===undefined){
+   if(afterId!==0)return Response.json({success:false,error:"Missing sync boundary."},{status:400});
+   const upper=await env.DB.prepare("SELECT COALESCE(MAX(c.id),0) AS upper_id FROM customers c WHERE c.archived_at IS NULL"+scope).bind(...scopeArgs).first<{upper_id:number}>();
+   upperId=Number(upper?.upper_id||0);
+  }else upperId=body.upper_id;
+  if(!Number.isSafeInteger(upperId)||upperId<afterId)return Response.json({success:false,error:"Invalid sync boundary."},{status:400});
+  const page=await env.DB.prepare(selectCustomers+" AND c.id>? AND c.id<=?"+scope+" ORDER BY c.id LIMIT 51").bind(afterId,upperId,...scopeArgs).all<any>();
+  const found=page.results||[];
+  // Bound each request and its live-router fanout. A cursor walks ALL permitted
+  // clients, independent of the visible table page, with no router writes.
+  const routerIds=new Set<number>();
+  for(const row of found.slice(0,50)){
+   const id=Number(row.mikrotik_router_id||0);
+   if(id>0&&!routerIds.has(id)&&routerIds.size>=4)break;
+   if(id>0)routerIds.add(id);
+   customers.push(row);
+  }
+  ids=customers.map(row=>Number(row.id));more=found.length>customers.length;
+  if(!ids.length)return Response.json({success:true,processed:0,synced:0,online:0,offline:0,unmapped:0,failed_customers:0,failed_routers:0,next_after_id:afterId,upper_id:upperId,done:true},{headers:{"Cache-Control":"no-store"}});
+ }else{
+  if(!Array.isArray(body?.ids)||body.ids.length<1||body.ids.length>100)return Response.json({success:false,error:"Select between 1 and 100 customers."},{status:400});
+  ids=body.ids.map(Number);
+  if(new Set(ids).size!==ids.length||ids.some(id=>!Number.isSafeInteger(id)||id<=0))return Response.json({success:false,error:"Customer IDs must be unique positive integers."},{status:400});
+  // Keep D1 parameter counts below its limit, including the staff scope bind.
+  for(let offset=0;offset<ids.length;offset+=50){
+   const part=ids.slice(offset,offset+50);
+   const rows=await env.DB.prepare(selectCustomers+" AND c.id IN ("+part.map(()=>"?").join(",")+")"+scope).bind(...part,...scopeArgs).all<any>();
+   customers.push(...(rows.results||[]));
+  }
+  if(customers.length!==ids.length)return Response.json({success:false,error:"One or more selected customers are unavailable."},{status:404});
+ }
  const groups=new Map<number,any[]>();
  let unmapped=0;
  for(const customer of customers){
@@ -952,7 +987,8 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
  if(groups.size>8)return Response.json({success:false,error:"Selected customers map to more than 8 routers. Select customers from fewer routers and retry."},{status:400});
  const updates:Array<{id:number;status:"online"|"offline";sessionId:string|null}>=[];
  const errors:Array<{router:string;error:string}>=[];
- await Promise.all([...groups.entries()].map(async([routerId,clients])=>{
+ const routerGroups=[...groups.entries()];
+ for(let offset=0;offset<routerGroups.length;offset+=4)await Promise.all(routerGroups.slice(offset,offset+4).map(async([routerId,clients])=>{
   const router=await env.DB.prepare("SELECT id,name,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
   const routerName=String(router?.name||("Router "+routerId));
   if(!router){errors.push({router:routerName,error:"Active MikroTik router not found."});return;}
@@ -978,8 +1014,8 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
  const summary="MikroTik PPPoE status sync: "+updates.length+" updated ("+online+" online, "+offline+" offline), "+unmapped+" unmapped, "+errors.length+" router error(s).";
  statements.push(env.DB.prepare("INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES (?,?,?,?,?,?,?)").bind(session.staffId,session.name,session.email,"mikrotik-status-sync",summary,JSON.stringify(syncedIds.length?syncedIds:ids),updates.length));
  for(let i=0;i<statements.length;i+=100)await env.DB.batch(statements.slice(i,i+100));
- if(!updates.length&&errors.length)return Response.json({success:false,error:"No PPPoE statuses were synced. Check router access and branch/POP permissions.",synced:0,online:0,offline:0,unmapped,failed_routers:errors.length,errors},{status:502,headers:{"Cache-Control":"no-store"}});
- return Response.json({success:true,message:updates.length+" client status(es) synced from live MikroTik PPP sessions.",synced:updates.length,online,offline,unmapped,failed_routers:errors.length,errors},{headers:{"Cache-Control":"no-store"}});
+ if(!all&&!updates.length&&errors.length)return Response.json({success:false,error:"No PPPoE statuses were synced. Check router access and branch/POP permissions.",synced:0,online:0,offline:0,unmapped,failed_routers:errors.length,errors},{status:502,headers:{"Cache-Control":"no-store"}});
+ return Response.json({success:true,message:updates.length+" client status(es) synced from live MikroTik PPP sessions.",processed:ids.length,synced:updates.length,online,offline,unmapped,failed_customers:ids.length-updates.length-unmapped,failed_routers:errors.length,errors,...(all?{next_after_id:ids[ids.length-1],upper_id:upperId,done:!more}:{})},{headers:{"Cache-Control":"no-store"}});
 }
 async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
  if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});

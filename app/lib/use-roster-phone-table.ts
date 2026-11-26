@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-const viewport = "(max-width: 600px)";
+const viewport = "(max-width: 1200px)";
 const getPhone = () => window.matchMedia(viewport).matches;
 const getServer = () => false;
 function subscribe(change: () => void) {
