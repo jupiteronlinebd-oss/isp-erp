@@ -776,3 +776,63 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  console.log("Oracle global host discovery pagination, fixed bundle auth, heartbeat/ACK isolation, TLS binding and API permission checks passed");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """],check=True)
+
+
+# Protected Oracle router measurements: actual existing route functions and
+# transactional SQLite fixtures. No live router, host, schema or token changes.
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript"),crypto=require("node:crypto"),{DatabaseSync}=require("node:sqlite");
+const auth={digestHex:async v=>crypto.createHash("sha256").update(v).digest("hex"),safeSecretEqual:(a,b)=>a===b};
+const mod={exports:{}};
+new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/lib/nms-snmp-secret.server.ts","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>n==="./auth.server"?auth:n==="./oracle-host-bundle.server"?{getOracleHostBundle:async()=>assert.fail("unexpected bundle")}:assert.fail(n),mod,mod.exports);
+const {encryptNmsSnmpCredential,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
+const db=new DatabaseSync(":memory:");
+db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);"+
+ "CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);"+
+ "CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);"+
+ "CREATE TABLE network_devices(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,device_type TEXT,type TEXT,branch_id INTEGER,pop_id INTEGER,status TEXT);"+
+ "CREATE TABLE nms_audit_logs(actor_staff_id INTEGER,action TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);"+
+ "CREATE TABLE nms_metric_samples(id INTEGER PRIMARY KEY,device_id INTEGER,entity_kind TEXT,entity_key TEXT,metric_key TEXT,metric_value REAL,metric_text TEXT,source_timestamp TEXT,agent_id INTEGER,UNIQUE(device_id,entity_kind,entity_key,metric_key,source_timestamp));"+
+ "INSERT INTO erp_mikrotik_routers VALUES(3,1,1,2),(4,1,1,2);INSERT INTO network_ingest_routers VALUES(30,3,1),(40,4,1);"+
+ "INSERT INTO network_devices VALUES(7,3,'mikrotik',NULL,1,2,'online'),(8,4,'mikrotik',NULL,1,2,'online'),(9,3,'mikrotik',NULL,1,9,'online')");
+let beforeBatch=null;
+function statement(sql,args=[]){return {bind(...a){return statement(sql,a)},async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return sql.startsWith("SELECT ")?{results:db.prepare(sql).all(...args)}:{meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
+const env={NID_ENCRYPTION_KEY:"e".repeat(64),DB:{prepare:statement,async batch(stmts){
+ if(beforeBatch){const f=beforeBatch;beforeBatch=null;f()}
+ db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}
+}}};
+const host="b".repeat(64),testRevision="a".repeat(64),generation="c".repeat(64),regKey="nms.oracle.sync.registration.v1",testKey="nms.oracle.sync.router.v1.3",collectKey="nms.oracle.sync.router.collection.v1.3";
+const put=(key,value)=>db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,JSON.stringify(value));
+const count=()=>db.prepare("SELECT COUNT(*) AS n FROM nms_metric_samples").get().n;
+const admin=(operation,extra={})=>oracleRouterAdmin(env,1,{router_id:3,operation,...extra});
+const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://erp.example.test/api/nms/agent-config?collector=oracle-router&router_id=3&"+query,{method:body===undefined?"GET":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
+(async()=>{
+ const registration={generation,token_hash:await auth.digestHex(host)};
+ const test={generation,revision:testRevision,binding:JSON.stringify([3,30,1,2]),host:"10.44.0.2",port:2208,transport:"api-ssl",access_mode:"private",expected_routerboard_serial:"TEST-SERIAL",tls_server_name:null,private_route_confirmed:true,ciphertext:await encryptNmsSnmpCredential({username:"fixture-reader",password:"fixture-password"},env.NID_ENCRYPTION_KEY),last_result:"passed",reason:"verified",verified_at:new Date().toISOString()};
+ put(regKey,registration);put(testKey,test);
+ const grant={test_revision:testRevision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true,collection_confirmed:true};
+ assert.equal((await admin("oracle_router_collection_authorize",{...grant,collection_confirmed:false})).status,400);
+ for(const device_id of [8,9])assert.equal((await admin("oracle_router_collection_authorize",{...grant,device_id})).status,409);
+ put(testKey,{...test,expected_routerboard_serial:null});assert.equal((await admin("oracle_router_collection_authorize",grant)).status,409);put(testKey,test);
+ beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await admin("oracle_router_collection_authorize",grant)).status,409);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
+ const approved=await admin("oracle_router_collection_authorize",grant);assert.equal(approved.status,200);const c=await approved.json();assert.equal(c.collection_active,false);assert.equal(c.ingest_token,undefined);
+ const stored=db.prepare("SELECT value FROM settings WHERE key=?").get(collectKey).value;
+ const configResponse=await machine("collection=1&revision="+c.revision);assert.equal(configResponse.status,200);const cfg=await configResponse.json();assert.equal(cfg.port,2208);assert.equal(cfg.device_id,7);assert.equal(cfg.credential.username,"fixture-reader");assert.notEqual(cfg.ingest_token,host);assert.equal(cfg.collection_active,false);
+ const ordinary=await (await machine("unused=1")).json();assert.equal(ordinary.credential,undefined);assert.equal(ordinary.ingest_token,undefined);
+ const sample={revision:c.revision,event_id:"f".repeat(64),source_timestamp:new Date().toISOString(),measured:{cpu_load_percent:15,memory_total_bytes:8192,memory_free_bytes:4096,active_pppoe_sessions:10,rx_bps:2500,tx_bps:1000,sample_seconds:3},ping:{target:"1.1.1.1",sent:3,received:2,packet_loss_percent:33.33,min_rtt_us:100,avg_rtt_us:150,max_rtt_us:200}};
+ const send=(body=sample,token=cfg.ingest_token)=>machine("measurements=1",token,body);
+ assert.equal((await send(sample,host)).status,401);assert.equal(count(),0);
+ assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:"2500"}})).status,422);
+ assert.equal((await send({...sample,ping:{...sample.ping,packet_loss_percent:0}})).status,422);
+ assert.equal((await send({...sample,source_timestamp:new Date(Date.now()-11*60000).toISOString()})).status,422);
+ beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await send()).status,409);assert.equal(count(),0);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
+ beforeBatch=()=>put(collectKey,{revoked:true});assert.equal((await send()).status,409);assert.equal(count(),0);db.prepare("UPDATE settings SET value=? WHERE key=?").run(stored,collectKey);
+ const first=await send();assert.equal(first.status,200);const receipt=await first.json();assert.equal(receipt.accepted_metrics,13);assert.equal(receipt.event_id,sample.event_id);assert.equal(count(),13);
+ assert.deepEqual(await (await send()).json(),receipt);assert.equal(count(),13);
+ assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:2501}})).status,409);assert.equal(count(),13);
+ assert.equal(db.prepare("SELECT metric_value FROM nms_metric_samples WHERE entity_key='oracle-router:3' AND metric_key='rx_bps'").get().metric_value,2500);
+ assert.equal((await admin("oracle_router_collection_revoke")).status,200);assert.equal((await send()).status,403);assert.equal(count(),13);
+ console.log("Protected Oracle read-only metric authorization, exact receipts, transactional revoke/scope races and replay passed");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""],check=True)
+assert 'Reserved measurement source' in Path("app/routes/api.nms.ingest.tsx").read_text()

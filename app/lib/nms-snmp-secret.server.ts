@@ -106,14 +106,14 @@ export async function authorizeOracleSnmpWrite(env:Pick<OracleSyncEnv,"DB"|"NID_
  // transaction. A concurrent revoke, scope/setting edit or key rotation wins.
  return {guard:{sql:"("+registrationSnapshotSQL+" AND "+registrationSnapshotSQL+" AND "+deviceSnapshotSQL+")",args:[oracleKey,regRaw,key,raw,...deviceSnapshotArgs(row)],revision}};
 }
-async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null,scopedDevice?:DeviceRow,revisionGuard?:{row:DeviceRow;registration:string},routerGuard?:{row:RouterLink;registration:string;testRaw:string}){
+async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null,scopedDevice?:DeviceRow,revisionGuard?:{row:DeviceRow;registration:string},routerGuard?:{row:RouterLink;registration:string;testRaw:string;collectionDeviceId?:number}){
  const value=JSON.stringify(next);
  // Recheck the same Branch/POP and device kind inside the conditional write,
  // rather than relying on an earlier browser or authorization snapshot.
  const scope="EXISTS(SELECT 1 FROM network_devices d JOIN staff_branch_scopes sc ON sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id) WHERE d.id=? AND d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.device_type,d.type,''))=?)";
  const scopeArgs=scopedDevice?[staffId,scopedDevice.id,scopedDevice.branch_id,scopedDevice.pop_id,scopedDevice.kind]:[];
- const checks=[...(scopedDevice?[scope]:[]),...(revisionGuard?[registrationSnapshotSQL,deviceSnapshotSQL]:[]),...(routerGuard?[registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL]:[])];
- const guardArgs=[...scopeArgs,...(revisionGuard?[oracleKey,revisionGuard.registration,...deviceSnapshotArgs(revisionGuard.row)]:[]),...(routerGuard?[oracleKey,routerGuard.registration,routerGrantKey(routerGuard.row.id),routerGuard.testRaw,...routerSnapshotArgs(routerGuard.row)]:[])];
+ const checks=[...(scopedDevice?[scope]:[]),...(revisionGuard?[registrationSnapshotSQL,deviceSnapshotSQL]:[]),...(routerGuard?[registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL]:[]),...(routerGuard?.collectionDeviceId!==undefined?[routerCollectionDeviceSQL]:[])];
+ const guardArgs=[...scopeArgs,...(revisionGuard?[oracleKey,revisionGuard.registration,...deviceSnapshotArgs(revisionGuard.row)]:[]),...(routerGuard?[oracleKey,routerGuard.registration,routerGrantKey(routerGuard.row.id),routerGuard.testRaw,...routerSnapshotArgs(routerGuard.row)]:[]),...(routerGuard?.collectionDeviceId!==undefined?routerCollectionDeviceArgs(routerGuard.row,routerGuard.collectionDeviceId):[])];
  const write=previous===null?(checks.length?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE "+checks.join(" AND ")).bind(key,value,...guardArgs):
  db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value)):
  db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?"+(checks.length?" AND "+checks.join(" AND "):"")).bind(value,key,previous,...guardArgs);
@@ -386,6 +386,140 @@ async function oracleRouterManagementAdmin(env:OracleSyncEnv,staffId:number,body
  return noStore({...managementStatus(row,reg,g,JSON.stringify(next)),message:"Management credentials staged encrypted. Write execution is not enabled."});
 }
 
+// Oracle measured monitoring is a separate, explicit read-only authorization.
+// It never changes the working RouterOS agent, customer sessions or control queue.
+// Source-specific keys in existing NMS samples cannot replace live agent readings.
+const routerCollectionKey=(id:number)=>"nms.oracle.sync.router.collection.v1."+id;
+const routerCollectionDeviceSQL="EXISTS(SELECT 1 FROM network_devices d WHERE d.id=? AND d.mikrotik_router_id=? AND lower(coalesce(d.device_type,d.type,'')) IN ('mikrotik','router') AND d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.status,''))<>'archived')";
+const routerCollectionDeviceArgs=(row:RouterLink,deviceId:number)=>[deviceId,row.id,row.branch_id,row.pop_id];
+const validRouterInterface=(v:unknown):v is string=>typeof v==="string"&&v.length>=1&&v.length<=128&&v.trim()===v&&!/[\u0000-\u001f\u007f]/.test(v);
+type RouterCollectionGrant={generation:string;binding:string;test_revision:string;revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean};
+function routerCollectionGrant(raw:string|null):RouterCollectionGrant|null{
+ const g=parse<RouterCollectionGrant>(raw);
+ return g&&hashPattern.test(g.generation)&&hashPattern.test(g.test_revision)&&hashPattern.test(g.revision)&&typeof g.binding==="string"&&Number.isSafeInteger(g.device_id)&&g.device_id>0&&validRouterInterface(g.bandwidth_interface)&&typeof g.ping_enabled==="boolean"?g:null;
+}
+async function collectionDeviceMatches(db:D1Database,row:RouterLink,deviceId:number){
+ const found=await db.prepare("SELECT "+routerCollectionDeviceSQL+" AS allowed").bind(...routerCollectionDeviceArgs(row,deviceId)).first<{allowed:number}>();
+ return found?.allowed===1;
+}
+async function currentRouterCollection(env:OracleSyncEnv,row:RouterLink,reg:Registration|null,g:RouterGrant|null,raw:string|null){
+ const c=routerCollectionGrant(raw);
+ return c&&reg&&g&&c.generation===reg.generation&&c.binding===routerBinding(row)&&c.test_revision===g.revision&&protectedRouterTest(g,reg,row)&&await collectionDeviceMatches(env.DB,row,c.device_id)?c:null;
+}
+async function oracleRouterCollectionAdmin(env:OracleSyncEnv,staffId:number,body:any,row:RouterLink,regRaw:string|null,reg:Registration|null,testRaw:string|null){
+ const op=body.operation,key=routerCollectionKey(row.id),raw=await setting(env.DB,key),g=routerGrant(testRaw);
+ if(op==="oracle_router_collection_revoke"){
+  if(raw!==null&&!await saveControl(env.DB,key,raw,{revoked:true},staffId,op,row.id))return noStore({success:false,error:"Collection authorization changed; refresh."},409);
+  return noStore({success:true,state:"revoked",collection_active:false,erp_ingest_verified:false});
+ }
+ if(op==="oracle_router_collection_status"){
+  const c=await currentRouterCollection(env,row,reg,g,raw);
+  return noStore({success:true,state:c?"authorized":raw===null?"not_configured":"stale_or_revoked",...(c?{revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled}:{}),collection_active:false,erp_ingest_verified:false});
+ }
+ if(op!=="oracle_router_collection_authorize")return noStore({success:false,error:"Unknown Oracle collection operation."},400);
+ if(!reg||regRaw===null||!g||testRaw===null||!protectedRouterTest(g,reg,row)||!fresh(g.verified_at)||body.test_revision!==g.revision)
+  return noStore({success:false,error:"Fresh exact protected API test and independently verified RouterBOARD serial required."},409);
+ if(body.collection_confirmed!==true||!Number.isSafeInteger(body.device_id)||body.device_id<1||!validRouterInterface(body.bandwidth_interface)||typeof body.ping_enabled!=="boolean")
+  return noStore({success:false,error:"Explicit read-only collection confirmation, linked NMS device and verified interface required."},400);
+ if(!await collectionDeviceMatches(env.DB,row,body.device_id))return noStore({success:false,error:"NMS device must belong to this router and Branch/POP."},409);
+ const c:RouterCollectionGrant={generation:reg.generation,binding:routerBinding(row),test_revision:g.revision,device_id:body.device_id,bandwidth_interface:body.bandwidth_interface,ping_enabled:body.ping_enabled,
+  revision:await digestHex(JSON.stringify([reg.generation,routerBinding(row),g.revision,body.device_id,body.bandwidth_interface,body.ping_enabled,hexToken()]))};
+ if(!await saveControl(env.DB,key,raw,c,staffId,op,row.id,undefined,undefined,{row,registration:regRaw,testRaw,collectionDeviceId:c.device_id}))
+  return noStore({success:false,error:"Router, device or test changed during authorization."},409);
+ return noStore({success:true,state:"authorized",revision:c.revision,device_id:c.device_id,collection_active:false,erp_ingest_verified:false});
+}
+async function oracleRouterMeasurementToken(secret:string|undefined,c:RouterCollectionGrant,row:RouterLink){
+ const root=await crypto.subtle.importKey("raw",decodeKey(secret),"HKDF",false,["deriveKey"]);
+ const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode("jos-erp:nms:credential-salt:v1"),info:encoder.encode("jos-erp:nms:oracle-router-measurement:v1")},root,{name:"HMAC",hash:"SHA-256",length:256},false,["sign"]);
+ return hex(new Uint8Array(await crypto.subtle.sign("HMAC",key,encoder.encode(JSON.stringify([c.generation,row.id,c.device_id,c.test_revision,c.revision])))));
+}
+async function oracleRouterCollectionConfig(env:OracleSyncEnv,row:RouterLink,regRaw:string|null,reg:Registration|null,testRaw:string|null,g:RouterGrant,request:Request){
+ const key=routerCollectionKey(row.id),raw=await setting(env.DB,key),c=await currentRouterCollection(env,row,reg,g,raw);
+ if(!c||new URL(request.url).searchParams.get("revision")!==c.revision)return noStore({success:false,error:"Current exact collection authorization required."},409);
+ let credential:any,ingest_token:string;
+ try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY);ingest_token=await oracleRouterMeasurementToken(env.NID_ENCRYPTION_KEY,c,row)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
+ if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))return noStore({success:false,error:"Oracle credential unavailable"},503);
+ const current=await linkedOracleRouter(env.DB,row.id);
+ if(!current||routerBinding(current)!==routerBinding(row)||await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,routerGrantKey(row.id))!==testRaw||await setting(env.DB,key)!==raw||!await collectionDeviceMatches(env.DB,row,c.device_id))
+  return noStore({success:false,error:"Collection authorization changed."},409);
+ return noStore({success:true,router_id:row.id,telemetry_router_id:row.telemetry_router_id,device_id:c.device_id,revision:c.revision,test_revision:c.test_revision,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,
+  host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...routerPathAttestations(g),
+  credential:{username:credential.username,password:credential.password},ingest_token,collection_active:false,erp_ingest_verified:false});
+}
+async function readOracleRouterJson(request:Request,maxBytes=1024):Promise<{ok:true;body:any}|{ok:false;large:boolean}>{
+ const reader=request.body?.getReader();
+ if(!reader)return {ok:false,large:false};
+ try{
+  let size=0;const chunks:Uint8Array[]=[];
+  while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes){await reader.cancel().catch(()=>{});return {ok:false,large:true}}chunks.push(value)}
+  const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength}
+  return {ok:true,body:JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes))};
+ }catch{return {ok:false,large:false}}
+ finally{reader.releaseLock()}
+}
+function exactObjectKeys(v:any,keys:string[]){
+ return !!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join(",")===keys.slice().sort().join(",");
+}
+function boundedNumber(v:unknown,min:number,max:number,integer=false):v is number{
+ return typeof v==="number"&&Number.isFinite(v)&&v>=min&&v<=max&&(!integer||Number.isSafeInteger(v));
+}
+function normalizeOracleRouterMeasurement(b:any,c:RouterCollectionGrant){
+ const expected=["revision","event_id","source_timestamp","measured",...(c.ping_enabled?["ping"]:[])];
+ if(!exactObjectKeys(b,expected)||b.revision!==c.revision||typeof b.event_id!=="string"||!hashPattern.test(b.event_id)||typeof b.source_timestamp!=="string")return null;
+ const ms=Date.parse(b.source_timestamp),now=Date.now();
+ if(!Number.isFinite(ms)||new Date(ms).toISOString()!==b.source_timestamp||ms<now-10*60_000||ms>now+60_000)return null;
+ const m=b.measured,fields=["cpu_load_percent","memory_total_bytes","memory_free_bytes","active_pppoe_sessions","rx_bps","tx_bps","sample_seconds"];
+ if(!exactObjectKeys(m,fields)||!boundedNumber(m.cpu_load_percent,0,100,true)||!boundedNumber(m.memory_total_bytes,1,Number.MAX_SAFE_INTEGER,true)||!boundedNumber(m.memory_free_bytes,0,m.memory_total_bytes,true)||!boundedNumber(m.active_pppoe_sessions,0,25000,true)||!boundedNumber(m.rx_bps,0,Number.MAX_SAFE_INTEGER,true)||!boundedNumber(m.tx_bps,0,Number.MAX_SAFE_INTEGER,true)||!boundedNumber(m.sample_seconds,2,8))return null;
+ const metrics:{key:string;value:number|null}[]=fields.map(key=>({key,value:m[key]}));
+ if(c.ping_enabled){
+  const p=b.ping;
+  if(!exactObjectKeys(p,["target","sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])||p.target!=="1.1.1.1"||p.sent!==3||!boundedNumber(p.received,0,3,true)||!boundedNumber(p.packet_loss_percent,0,100)||p.packet_loss_percent!==Math.round((3-p.received)*10000/3)/100)return null;
+  if(p.received===0){if(p.min_rtt_us!==null||p.avg_rtt_us!==null||p.max_rtt_us!==null)return null}
+  else if(!boundedNumber(p.min_rtt_us,0,10000000,true)||!boundedNumber(p.max_rtt_us,p.min_rtt_us,10000000,true)||!boundedNumber(p.avg_rtt_us,p.min_rtt_us,p.max_rtt_us))return null;
+  for(const field of ["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])metrics.push({key:"ping_1.1.1.1_"+field,value:p[field]});
+ }
+ return {event_id:b.event_id,source_timestamp:b.source_timestamp,metrics};
+}
+// Existing NMS table, separate reserved source, atomic revision/device guard.
+// The batch receipt identifies exact retained metric rows, never live customer
+// sessions, alerts, another collector or an Oracle host service activation.
+async function ingestOracleRouterMeasurement(request:Request,env:OracleSyncEnv,url:URL){
+ if(request.method!=="POST")return noStore({success:false,error:"POST required"},405);
+ const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
+ if(!token)return noStore({success:false,error:"Invalid measurement credential"},401);
+ const id=Number(url.searchParams.get("router_id"));
+ if(!Number.isSafeInteger(id)||id<1||url.searchParams.has("host_manifest")||url.searchParams.has("host_bundle")||url.searchParams.has("collection"))return noStore({success:false,error:"Exact router required"},400);
+ try{
+  const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw),row=await linkedOracleRouter(env.DB,id),testKey=routerGrantKey(id),testRaw=await setting(env.DB,testKey),g=routerGrant(testRaw),key=routerCollectionKey(id),raw=await setting(env.DB,key);
+  const c=row?await currentRouterCollection(env,row,reg,g,raw):null;
+  if(!c||!row||regRaw===null||testRaw===null||raw===null)return noStore({success:false,error:"Measurement authorization unavailable"},403);
+  if(!safeSecretEqual(token,await oracleRouterMeasurementToken(env.NID_ENCRYPTION_KEY,c,row)))return noStore({success:false,error:"Invalid measurement credential"},401);
+  if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))return noStore({success:false,error:"JSON required"},415);
+  const parsed=await readOracleRouterJson(request,4096);
+  if(!parsed.ok)return noStore({success:false,error:parsed.large?"Measurement too large":"Invalid measurement JSON"},parsed.large?413:400);
+  const sample=normalizeOracleRouterMeasurement(parsed.body,c);
+  if(!sample)return noStore({success:false,error:"Invalid or stale measurement"},422);
+  const entity="oracle-router:"+id,stamp=sample.source_timestamp,metrics=JSON.stringify(sample.metrics);
+  const payloadHash=await digestHex(JSON.stringify([c.revision,row.id,c.device_id,sample.event_id,stamp,sample.metrics]));
+  const meta="oracle:v1:"+c.revision+":"+sample.event_id+":"+payloadHash;
+  const guard="("+[registrationSnapshotSQL,registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL,routerCollectionDeviceSQL].join(" AND ")+")";
+  const args=[oracleKey,regRaw,testKey,testRaw,key,raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)];
+  const conflict="EXISTS(SELECT 1 FROM nms_metric_samples s WHERE s.device_id=? AND s.entity_kind='device' AND s.entity_key=? AND s.source_timestamp=? AND (s.agent_id IS NOT NULL OR s.metric_text IS NOT ? OR NOT EXISTS(SELECT 1 FROM json_each(?) r WHERE json_extract(r.value,'$.key')=s.metric_key AND json_extract(r.value,'$.value') IS s.metric_value)))";
+  const conflictArgs=[c.device_id,entity,stamp,meta,metrics];
+  const result=await env.DB.batch([
+   env.DB.prepare("SELECT "+guard+" AS authorized,"+conflict+" AS conflict").bind(...args,...conflictArgs),
+   env.DB.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,agent_id) SELECT ?,'device',?,json_extract(r.value,'$.key'),json_extract(r.value,'$.value'),?,?,NULL FROM json_each(?) r WHERE "+guard+" AND NOT "+conflict+" ON CONFLICT(device_id,entity_kind,entity_key,metric_key,source_timestamp) DO NOTHING").bind(c.device_id,entity,meta,stamp,metrics,...args,...conflictArgs),
+   env.DB.prepare("SELECT COUNT(*) AS retained FROM nms_metric_samples s JOIN json_each(?) r ON s.metric_key=json_extract(r.value,'$.key') AND s.metric_value IS json_extract(r.value,'$.value') WHERE s.device_id=? AND s.entity_kind='device' AND s.entity_key=? AND s.source_timestamp=? AND s.metric_text=? AND s.agent_id IS NULL").bind(metrics,c.device_id,entity,stamp,meta)
+  ]);
+  const check=result[0]?.results?.[0] as {authorized?:number;conflict?:number}|undefined;
+  if(check?.authorized===0)return noStore({success:false,error:"Measurement authorization changed"},409);
+  if(check?.authorized!==1)throw Error("Missing authorization result");
+  if(check.conflict===1)return noStore({success:false,error:"Conflicting measurement at existing timestamp"},409);
+  if(check.conflict!==0||Number((result[2]?.results?.[0] as any)?.retained)!==sample.metrics.length)throw Error("Missing exact measurement commit");
+  return noStore({success:true,router_id:id,device_id:c.device_id,revision:c.revision,event_id:sample.event_id,source_timestamp:stamp,accepted_metrics:sample.metrics.length,payload_hash:payloadHash});
+ }catch{return noStore({success:false,error:"Measurement storage unavailable"},503)}
+}
+
 // Caller must be an authenticated same-origin administrator with router manage
 // permission. New or changed endpoints need explicit new read-only credentials;
 // unchanged endpoints may reuse the encrypted credential only at the exact revision.
@@ -397,6 +531,7 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
  let regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
  const key=routerGrantKey(id),raw=await setting(env.DB,key);
  if(typeof op==="string"&&op.startsWith("oracle_router_management_"))return oracleRouterManagementAdmin(env,staffId,body,row,regRaw,reg,raw);
+ if(typeof op==="string"&&op.startsWith("oracle_router_collection_"))return oracleRouterCollectionAdmin(env,staffId,body,row,regRaw,reg,raw);
  if(op==="oracle_router_status")return noStore(routerTestStatus(routerGrant(raw),reg,row,raw));
  if(op==="oracle_router_revoke"){
    if(raw!==null&&!await saveControl(env.DB,key,raw,{revoked:true},staffId,op,id))return noStore({success:false,error:"Oracle test changed; refresh."},409);
@@ -453,13 +588,15 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
 // still returned only for a pending exact-ID candidate. Terminal ACKs never expose
 // credentials or claim an ERP telemetry ingestion.
 export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
+ const url=new URL(request.url);
+ if(url.searchParams.get("measurements")==="1")return ingestOracleRouterMeasurement(request,env,url);
  const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
  const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
  if(!token||!reg||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
- const url=new URL(request.url),manifest=url.searchParams.get("host_manifest")==="1",bundleRequest=url.searchParams.get("host_bundle")==="1";
+ const manifest=url.searchParams.get("host_manifest")==="1",bundleRequest=url.searchParams.get("host_bundle")==="1";
  if(manifest||bundleRequest){
    if(request.method!=="GET")return noStore({success:false,error:"Method not allowed"},405);
-   if(manifest&&bundleRequest||url.searchParams.has("router_id"))return noStore({success:false,error:"Choose one Oracle host operation"},400);
+   if(manifest&&bundleRequest||url.searchParams.has("router_id")||url.searchParams.has("collection"))return noStore({success:false,error:"Choose one Oracle host operation"},400);
    const bundle=await getOracleHostBundle();
    if(bundleRequest)return noStore({success:true,bundle});
    const cursorText=url.searchParams.get("cursor")??"0",cursor=Number(cursorText),reportedVersion=url.searchParams.get("controller_version");
@@ -486,6 +623,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  if(!row||!g||g.generation!==reg.generation||g.binding!==routerBinding(row))return noStore({success:false,error:"Oracle router candidate unavailable; reauthorize in ERP."},403);
  const receipt={success:true,router_id:id,telemetry_router_id:row.telemetry_router_id,revision:g.revision,result:g.last_result,reason:g.reason,verified_at:g.verified_at,collection_active:false,erp_ingest_verified:false};
  if(request.method==="GET"){
+   if(url.searchParams.get("collection")==="1")return oracleRouterCollectionConfig(env,row,regRaw,reg,raw,g,request);
    if(g.last_result!=="pending")return noStore(receipt);
    let credential:any;
    try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
@@ -494,13 +632,9 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  }
  if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);
  if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))return noStore({success:false,error:"JSON required"},415);
- let b:any;
- try{
-   if(!request.body)throw Error("Missing ACK");
-   const reader=request.body.getReader(),chunks:Uint8Array[]=[];let size=0;
-   while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>1024){await reader.cancel();return noStore({success:false,error:"ACK too large"},413)}chunks.push(value)}
-   const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength}b=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
- }catch{return noStore({success:false,error:"Invalid ACK"},400)}
+ const parsed=await readOracleRouterJson(request);
+ if(!parsed.ok)return noStore({success:false,error:parsed.large?"ACK too large":"Invalid ACK"},parsed.large?413:400);
+ const b=parsed.body;
  if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).sort().join(",")!=="reason,result,revision"||
    b.revision!==g.revision||!["passed","failed"].includes(b.result)||!routerReasons.includes(b.reason)||(b.result==="passed")!==(b.reason==="verified"))
    return noStore({success:false,error:"ACK revision or result mismatch"},409);

@@ -36,6 +36,8 @@ export async function action({request,context}:ActionFunctionArgs){
      : json({success:false,error:"Event ID conflict"},409);
  if (existingEvent) return replayResponse(existingEvent);
  const metrics=Array.isArray(body.metrics)?body.metrics.slice(0,120):[];
+ // Reserved Oracle measurements use their own exact-revision authorization and source.
+ if(metrics.some((m:any)=>key(m?.entity_key,120)?.startsWith("oracle-router:")))return json({success:false,error:"Reserved measurement source"},422);
  const statements: D1PreparedStatement[] = [env.DB.prepare(
    "INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)"
  ).bind(eventId,agent.id,type,stamp,payloadHash)];
