@@ -433,7 +433,17 @@ try{
  assert.equal(await restarted.drain(),true);
  assert.deepEqual(calls,batches.map(b=>JSON.stringify(b)));
  assert.deepEqual(await readdir(dir),[]);
+
  assert.ok(guardChecks>=6);
+ // Loss of the grant/config transport after measurement still preserves bytes.
+ allowed=false;calls=[];
+ await assert.rejects(restarted.submit(batches),/grant denied/);
+ assert.equal(calls.length,0);assert.equal((await readdir(dir)).length,1);
+ allowed=true;await restarted.drain();
+ const terminal=await createOracleSnmpSpool(dir,sync,'switch',token,{...opt,fetcher:async()=>Response.json({success:false},{status:422})});
+ await assert.rejects(terminal.submit(batches),/HTTP 422/);
+ assert.equal((await readdir(dir)).length,2);
+ await assert.rejects(restarted.drain(),/terminal rejection/);
 }finally{await rm(dir,{recursive:true,force:true})}
 """],check=True)
 assert "await spool.drain()" in collector and "await spool.drain()" in switch_collector

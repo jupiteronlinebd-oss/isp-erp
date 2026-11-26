@@ -233,6 +233,9 @@ async function boundedResponseJson(response,limit){
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+class SnmpDeliveryFailure extends Error {
+  constructor(message,retryable){super(message);this.retryable=retryable;}
+}
 export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, pause=sleep, maxAttempts=3, beforeAttempt}={}) {
   const url = new URL(endpoint);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
@@ -261,7 +264,7 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
         body, signal:AbortSignal.timeout(20000)
       });
     } catch {
-      if (attempt === maxAttempts) throw new Error("Collector transport failed; batch not acknowledged");
+      if (attempt === maxAttempts) throw new SnmpDeliveryFailure("Collector transport failed; batch not acknowledged",true);
       await pause(1000 * 2**(attempt-1));
       continue;
     }
@@ -274,23 +277,24 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
         // The receiver may have committed before the response stream failed.
         // Retry the identical batch, not a fresh poll; still require exact ACK.
         if (error instanceof ResponseReadInterrupted) {
-          if (attempt === maxAttempts) throw new Error("Collector ACK transport failed; batch not acknowledged");
+          if (attempt === maxAttempts) throw new SnmpDeliveryFailure("Collector ACK transport failed; batch not acknowledged",true);
           await pause(1000 * 2**(attempt-1));
           continue;
         }
-        throw new Error("Collector ACK missing or invalid");
+        throw new SnmpDeliveryFailure("Collector ACK missing or invalid",false);
       }
       if (ack?.success !== true || ack.device_id !== batch.device_id ||
           ack.accepted !== count || (isOlt ? ack.timestamp : ack.source_timestamp) !== stamp)
-        throw new Error("Collector ACK does not match batch");
+        throw new SnmpDeliveryFailure("Collector ACK does not match batch",false);
       return ack;
     }
     // Drain/cancel without exposing response contents. Authentication and
     // validation failures are not retried. Keep the original poll timestamp.
     if (response.body) { try { await response.body.cancel(); } catch {} }
     const status=response.status;
-    if (!(status===408 || status===429 || (status>=500 && status<=599)) || attempt===maxAttempts)
-      throw new Error("Collector ingest HTTP "+status+"; batch not acknowledged");
+    const retryable=status===408 || status===429 || (status>=500 && status<=599);
+    if (!retryable || attempt===maxAttempts)
+      throw new SnmpDeliveryFailure("Collector ingest HTTP "+status+"; batch not acknowledged",retryable);
     await pause(1000 * 2**(attempt-1));
   }
 }
@@ -412,6 +416,8 @@ export async function createOracleSnmpSpool(directory,sync,kind,token,{fetcher=f
  };
  const syncDirectory=async()=>{const fd=await open(directory,fsConstants.O_RDONLY|fsConstants.O_DIRECTORY|fsConstants.O_NOFOLLOW);try{await fd.sync()}finally{await fd.close()}};
  const drain=async()=>{
+   // Preserve terminally rejected data without automatically trying it again.
+   try{await lstat(filename+".blocked");throw Error("Oracle spool terminal rejection; pending data retained")}catch(e){if(e?.code!=="ENOENT")throw e}
    let fd;
    try{fd=await open(filename,fsConstants.O_RDONLY|fsConstants.O_NOFOLLOW)}
    catch(e){if(e?.code==="ENOENT")return false;throw e}
@@ -426,9 +432,19 @@ export async function createOracleSnmpSpool(directory,sync,kind,token,{fetcher=f
    for(const batch of record.batches){
      // Recheck on every retry, including after a process restart. Leave the
      // exact file intact if authorization, ACK or transport is uncertain.
-     await deliverSnmpBatch(endpoint,token,batch,{fetcher,pause,beforeAttempt:async()=>{
-       validate(record);await beforeAttempt();
-     }});
+     try{
+       await deliverSnmpBatch(endpoint,token,batch,{fetcher,pause,beforeAttempt:async()=>{
+         validate(record);await beforeAttempt();
+       }});
+     }catch(e){
+       if(e instanceof SnmpDeliveryFailure&&!e.retryable){
+         // No credentials or raw HTTP bodies in the terminal marker.
+         const blocked=await open(filename+".blocked","wx",0o600);
+         try{await blocked.sync()}finally{await blocked.close()}
+         await syncDirectory();
+       }
+       throw e;
+     }
    }
    const current=await lstat(filename);
    if(current.dev!==original.dev||current.ino!==original.ino)throw Error("Oracle spool changed during delivery");
@@ -441,7 +457,8 @@ export async function createOracleSnmpSpool(directory,sync,kind,token,{fetcher=f
    validate(record);
    const content=JSON.stringify(record);
    if(Buffer.byteLength(content)>SPOOL_MAX)throw Error("Oracle spool poll exceeds size limit");
-   await beforeAttempt();
+   // Persist before the network recheck: an ERP outage after the measurement
+   // must not lose the local observation. Delivery still rechecks the grant.
    const tmp=join(directory,".snmp-"+randomUUID()+".tmp");
    const fd=await open(tmp,"wx",0o600);
    try{try{await fd.writeFile(content,"utf8");await fd.sync()}finally{await fd.close()}
