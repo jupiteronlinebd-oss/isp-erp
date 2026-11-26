@@ -10,6 +10,7 @@ const require=createRequire(import.meta.url);
 const ts=require('typescript'),React=require('react');
 const {renderToStaticMarkup}=require('react-dom/server');
 let principal=null,routeData,effects=[],refreshes=0,resolveRefresh;
+let authOutage=false,authCalls=[];
 const navigation={state:'idle'};
 const revalidator={state:'idle',revalidate:()=>{refreshes++;return new Promise(resolve=>{resolveRefresh=resolve;});}};
 let interval,cleared=0;
@@ -34,7 +35,11 @@ function load(file){
         redirect:location=>new Response(null,{status:302,headers:{Location:location}}),
         useLoaderData:()=>routeData,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
       };
-      if(specifier.endsWith('/auth.server'))return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
+      if(specifier.endsWith('/auth.server'))return {getStaffSession:async(_env,_request,touch,options)=>{
+        authCalls.push([touch,options?.throwOnError]);
+        if(authOutage){if(options?.throwOnError)throw Error('Private fixture session-store failure');return null;}
+        return principal;
+      },hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
       assert.ok(specifier.startsWith('.'),'No external service imports');
       if(specifier.endsWith('?raw')){
         const raw=fs.realpathSync(path.resolve(path.dirname(file),specifier.slice(0,-4)));
@@ -147,8 +152,13 @@ function sample(s,seconds,upload,download,options={}){
 }
 
 // Authentication, real Branch/POP SQL, counts and all customer-derived filters.
-queries=[];
-await assert.rejects(call(),error=>error instanceof Response&&error.status===302);
+queries=[];authCalls=[];
+authOutage=true;principal=actor(100);
+await assert.rejects(call(),error=>error instanceof Response&&error.status===503&&error.headers.get('Cache-Control')==='private, no-store'&&!error.headers.has('Location'));
+assert.deepEqual(authCalls,[[false,true]],'Read-only monitoring must propagate store failure without touching idle activity');
+assert.equal(queries.length,0,'Session outage must not reach customer queries');
+authOutage=false;principal=null;
+await assert.rejects(call(),error=>error instanceof Response&&error.status===302&&error.headers.get('Location')==='/login');
 principal=actor(100,'staff',[]);
 await assert.rejects(call(),error=>error instanceof Response&&error.status===403);
 assert.equal(queries.length,0,'Deny before any customer read');

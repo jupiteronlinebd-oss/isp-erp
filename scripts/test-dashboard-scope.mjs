@@ -411,5 +411,47 @@ assert.deepEqual(nextAppearance.hiddenHelp,appearanceInput.hiddenHelp);
 assert.equal(nextAppearance.light.menu.text,"#123456");
 assert.equal((await saveAppearance({...appearanceInput,revision:appearanceRevision})).status,409);
 assert.equal(JSON.parse(storedAppearance().value).revision,nextAppearance.revision);
+
+ // Support is linked directly from the Command Center. A second session
+ // lookup may fail after the Worker/root authorization has already succeeded.
+ // Keep genuine admin-only denial intact; a dependency outage is not a 403.
+ {
+  const supportSource=fs.readFileSync('app/routes/support.tsx','utf8');
+  const declaration=supportSource.slice(supportSource.indexOf('export async function loader'),supportSource.indexOf('export async function action'));
+  let supportPrincipal=null,supportOutage=true,supportReads=0,supportLookups=0;
+  const supportContext=vm.createContext({Response,console,getStaffSession:async(_env,_request,touch,options)=>{
+   supportLookups++;
+   assert.equal(touch,false);
+   assert.equal(options?.throwOnError,true);
+   if(supportOutage)throw Error('Private session dependency failure');
+   return supportPrincipal;
+  }});
+  const supportLoader=vm.runInContext(stripTypeScriptTypes(declaration,{mode:'strip'}).replace('export async function loader','async function loader')+'\nloader;',supportContext);
+  const supportArgs={request:new Request('https://erp.example.invalid/support'),context:{cloudflare:{env:{DB:{prepare(){
+   supportReads++;
+   return{all:async()=>({results:[{id:supportReads}]})};
+  }}}}}};
+  let failure;
+  try{await supportLoader(supportArgs);assert.fail('Expected a retryable authentication failure');}catch(error){failure=error;}
+  assert.equal(failure.status,503);
+  assert.equal(failure.headers.get('Cache-Control'),'private, no-store');
+  assert.doesNotMatch(await failure.text(),/Private session dependency failure/);
+  assert.equal(supportReads,0);
+  supportOutage=false;
+  for(const actor of [null,{role:'staff'},{role:'manager'}]){
+   supportPrincipal=actor;
+   await assert.rejects(supportLoader(supportArgs),error=>error.status===403);
+  }
+  assert.equal(supportReads,0);
+  for(const actor of [{role:'admin'},{role:'super_admin'}]){
+   supportPrincipal=actor;
+   const readsBefore=supportReads;
+   const loaded=await supportLoader(supportArgs);
+   assert.equal(supportReads-readsBefore,4);
+   for(const key of ['tickets','customers','staff','messages'])assert.equal(loaded[key].length,1);
+  }
+  assert.equal(supportLookups,6);
+ }
+
 sqlite.close();
 console.log('PASS dashboard loader: Branch/POP/customer/network/staff isolation, Cash/Digital/Other, Dhaka boundary, null/error and negative RBAC');
