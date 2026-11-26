@@ -8,6 +8,11 @@ const exports={};
 const require=id=>id.includes('auth.server')?{
  getStaffSession:async(env,r)=>r.headers.has('role')?{role:r.headers.get('role'),staffId:42}:null,
  hasPermission:(s,p)=>s.role!=='viewer',isSameOrigin:r=>r.headers.get('origin')==='https://erp.test'
+}:id.includes('daily-collection-permissions.server')?{
+ canDeleteCollection:s=>['admin','super_admin'].includes(s.role),
+ canReverseCollection:s=>['admin','super_admin'].includes(s.role),
+ isGlobalCollectionAdmin:s=>['admin','super_admin'].includes(s.role),
+ isScopedCollectionAdmin:()=>false
 }:{getPaymentSettlementScope:async(db,id)=>({allowed:id!==999})};
 ${source}
 export default{fetch(request,env){return exports.action({context:{cloudflare:{env}},request})}}
