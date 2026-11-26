@@ -12,6 +12,55 @@ import { CustomerBillingSettings } from "./CustomerBillingSettings";
 import { subscribeCustomerUpdates } from "../lib/customer-updates";
 import "../styles/client-roster.css";
 
+
+// Shared status-only sync for client, billing and monitoring lists. It never
+// changes desired Internet state or billing. All-client mode is server-scoped.
+type SyncResult={success?:boolean;error?:string;processed?:number;synced?:number;online?:number;offline?:number;unmapped?:number;failed_customers?:number;next_after_id?:number;upper_id?:number;done?:boolean};
+export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
+ const {language}=useUiLanguage();
+ const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const current=useRef<AbortController|null>(null);
+ useEffect(()=>()=>{current.current?.abort();},[]);
+ const bn=language==="bn";
+ const run=async(ids?:number[])=>{
+  if(!allowed||current.current||(ids!==undefined&&(!ids.length||ids.length>100)))return;
+  const controller=new AbortController();current.current=controller;
+  setBusy(true);setNotice(bn?"লাইভ স্ট্যাটাস যাচাই হচ্ছে…":"Checking live status…");
+  let processed=0,synced=0,online=0,offline=0,unmapped=0,failed=0,after=0,upper:number|undefined;
+  const summary=()=>bn?`যাচাই: ${processed} · সিঙ্ক: ${synced} · অনলাইন: ${online} · অফলাইন: ${offline} · ম্যাপিং নেই: ${unmapped} · ব্যর্থ: ${failed}`:`Checked: ${processed} · Synced: ${synced} · Online: ${online} · Offline: ${offline} · Unmapped: ${unmapped} · Failed: ${failed}`;
+  try{
+   for(;;){
+    if(controller.signal.aborted)break;
+    const response=await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(ids===undefined?{mode:"all",after_id:after,...(upper===undefined?{}:{upper_id:upper})}:{mode:"selected",ids}),signal:controller.signal});
+    const result=await response.json() as SyncResult;
+    if(!response.ok||!result.success)throw new Error(result.error||"Status sync failed.");
+    const count=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0?value:0;
+    processed+=count(result.processed);synced+=count(result.synced);online+=count(result.online);offline+=count(result.offline);unmapped+=count(result.unmapped);failed+=count(result.failed_customers);
+    if(controller.signal.aborted)break;
+    setNotice(summary());
+    if(ids!==undefined||result.done===true)break;
+    if(!Number.isSafeInteger(result.next_after_id)||!Number.isSafeInteger(result.upper_id)||Number(result.next_after_id)<=after||Number(result.next_after_id)>Number(result.upper_id)||(upper!==undefined&&upper!==result.upper_id))throw new Error("Invalid sync progress.");
+    after=Number(result.next_after_id);upper=Number(result.upper_id);
+   }
+  }catch(error){
+   if(!controller.signal.aborted)setNotice(summary()+" · "+(bn?"সিঙ্ক অসম্পূর্ণ: ":"Sync incomplete: ")+(error instanceof Error?error.message:"Request failed"));
+  }finally{
+   if(current.current===controller){current.current=null;if(!controller.signal.aborted){setBusy(false);onUpdated();}}
+  }
+ };
+ return {busy,notice,run};
+}
+export function RosterSyncToolbar({allowed,selected,busy,notice,onAll,onSelected,blocked=false}:{allowed:boolean;selected:number;busy:boolean;notice:string;onAll:()=>void;onSelected:()=>void;blocked?:boolean}){
+ const {language}=useUiLanguage();const bn=language==="bn";
+ if(!allowed)return null;
+ return <section className="roster-sync-toolbar" aria-label={bn?"ক্লায়েন্ট সিঙ্ক":"Client sync"} data-roster-sync-toolbar="">
+  <div className="roster-sync-buttons"><button type="button" className="roster-sync-primary" data-menu-key="sync-all-clients" disabled={busy||blocked} onClick={onAll}>⟳ {bn?"সব ক্লায়েন্ট সিঙ্ক":"Sync All Clients"}</button>
+  <button type="button" data-menu-key="sync-selected-clients" disabled={busy||blocked||selected===0} onClick={onSelected}>{bn?"নির্বাচিত ক্লায়েন্ট সিঙ্ক":"Sync Selected"} ({selected})</button>
+  <span className="roster-sync-scope">{bn?"শুধু সংযোগের স্ট্যাটাস":"Connection status only"}</span></div>
+  {notice&&<p role="status" aria-live="polite">{notice}</p>}
+ </section>;
+}
+
 export type ListView=ListLayout & {canManage:boolean};
 export type ListCommands=Record<string,ReactElement<any>|undefined|false>;
 export type ListGroup={id:string;label:string;columns:number[];secondary?:number[];labels?:number[]};
