@@ -320,7 +320,7 @@ let failAt=null,batchCalls=0,registered=true;
 const db={prepare(sql){
  if(failAt==='prepare')throw Error('private database detail');
  return {bind(...args){return {first:async()=>{if(failAt==='read')throw Error('private database detail');return registered?{id:7}:null;},sql,args};}};
-},async batch(writes){batchCalls++;assert.equal(writes.length,3);if(failAt==='batch')throw Error('private database detail');return [{results:[{conflict:0}]},{},{}];}};
+},async batch(writes){batchCalls++;assert.equal(writes.length,2);if(failAt==='batch')throw Error('private database detail');}};
 const send=(payload,auth=token)=>action({request:new Request(endpoint,{method:'POST',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(payload)}),context:{cloudflare:{env:{DB:db,SWITCH_COLLECTOR_TOKEN:token}}}});
 for(const phase of ['prepare','read','batch']){
  failAt=phase;const response=await send(batch);
@@ -363,7 +363,7 @@ const db={prepare(sql){
  if(failAt==='read')throw Error('private database detail');
  return registered?{id:7,vendor:'fixture',host:'10.0.0.2'}:null;
  }};}};
-},async batch(writes){batchCalls++;assert.equal(writes.length,2);if(failAt==='batch')throw Error('private database detail');}};
+},async batch(writes){batchCalls++;assert.equal(writes.length,3);if(failAt==='batch')throw Error('private database detail');return [{results:[{conflict:0}]},{},{}];}};
 const send=(payload,auth=token)=>action({request:new Request(endpoint,{method:'POST',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(payload)}),context:{cloudflare:{env:{DB:db,OLT_COLLECTOR_TOKEN:token}}}});
 for(const phase of ['prepare','read','batch']){
  failAt=phase;const result=await send(batch);
