@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 export async function loader({context,request}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
@@ -20,6 +20,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
 
 export async function action({context,request}:ActionFunctionArgs) {
   if(request.method!=="POST") return Response.json({success:false,error:"Method not allowed"},{status:405});
+  if(!isSameOrigin(request))return Response.json({success:false,error:"Same-origin request required"},{status:403});
   const env=context.cloudflare.env as AuthEnv;
   const session=await getStaffSession(env,request);
   if(!session || (session.role!=="admin" && session.role!=="super_admin")) {
@@ -41,6 +42,14 @@ export async function action({context,request}:ActionFunctionArgs) {
   if(target.role==="admin" || target.role==="super_admin") return Response.json({success:false,error:"Built-in administrator access cannot be downgraded here"},{status:409});
   const role=await env.DB.prepare("SELECT id,role_key FROM roles WHERE role_key=?").bind(roleKey).first<{id:number;role_key:string}>();
   if(!role) return Response.json({success:false,error:"Unknown role"},{status:404});
+  if(roleKey==="branch_admin"||roleKey==="pop_admin"){
+    const scope=await env.DB.prepare("SELECT 1 AS ok FROM staff_branch_scopes s "+
+      "JOIN branches b ON b.id=s.branch_id LEFT JOIN pops p ON p.id=s.pop_id AND p.branch_id=b.id "+
+      "WHERE s.staff_id=? AND "+(roleKey==="branch_admin"?"s.pop_id IS NULL":"p.id IS NOT NULL")+" LIMIT 1").bind(staffId).first();
+    if(!scope)return Response.json({success:false,error:roleKey==="branch_admin"
+      ?"Assign a full Branch scope under Branches before setting Branch Admin."
+      :"Assign an exact POP under Branches before setting POP Admin."},{status:409});
+  }
   try {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM staff_role_assignments WHERE staff_id=?").bind(staffId),
