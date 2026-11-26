@@ -191,7 +191,7 @@ async function checkVisibility(page, name) {
   await columns.locator('summary').click();
   const server=columns.getByLabel('Server',{exact:true});
   await server.uncheck();await settleLayout(page);
-  const compactBilling=name==='billing'&&page.viewportSize().width<=600;
+  const compactBilling=name==='billing'&&await page.locator('[data-roster-reference="billing"]').count()===1;
   const network=compactBilling?'[data-phone-field="ref-optical"]':'[data-roster-group="network"]';
   const groups=page.locator('table.client-roster-table '+network);
   assert.equal(await groups.count(),6,'The same permitted header and five network fields remain mounted');
@@ -267,6 +267,11 @@ async function assertReceiveBrand(dialog,label){
   const contrast=(a,b)=>{const levels=[lum(a),lum(b)].sort((x,y)=>y-x);return(levels[0]+.05)/(levels[1]+.05);};
   for(const [fg,bg] of [[palette.heading,palette.headingBg],[palette.body,palette.background],[palette.ctaInk,palette.cta]])assert.ok(contrast(fg,bg)>=4.5,label+' text meets 4.5:1 contrast');
   assert.ok(contrast(palette.entryLine,palette.entryBg)>=3,label+' input outline meets 3:1 contrast');
+}
+async function openDailyReceive(page){
+  await page.locator('.collection .receive-cta').click();
+  await page.getByRole('dialog',{name:'Select customer for Receive Bill'}).getByRole('textbox').fill('Mamun');
+  await page.locator('[data-collection-customer-result]').first().click();
 }
 async function checkSavedCollection(page,name,label){
   const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
@@ -840,7 +845,7 @@ async function main() {
       });
       const label = `${name}-${width}-${theme}`;
       try {
-        await page.goto(`${origin}/?page=${name}&theme=${theme}`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}${name==='billing'?'&billing_layout=detail':''}`);
         await page.locator('table.client-roster-table tbody > tr').first().waitFor();
         await page.locator('.j-shell[data-theme="' + theme + '"]').waitFor();
         await page.waitForTimeout(250);
@@ -935,6 +940,41 @@ async function main() {
         console.error('FAIL ' + failures.at(-1));
       } finally { await page.close(); }
     }
+
+    // Verify the OWNER'S reference is the actual default at all widths, not a
+    // phone-only synthetic layout. The old detailed-view tests still run above.
+    for(const width of [390,1120,1440,1920])for(const theme of ['light','dark']){
+      const label='billing-reference-default-'+width+'-'+theme;
+      const page=await browser.newPage({viewport:{width,height:900}}),errors=[];
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(origin+'/?page=billing&theme='+theme);
+        await page.locator('[data-roster-reference="billing"] table tbody>tr').first().waitFor();
+        await settleLayout(page);
+        const state=await page.evaluate(()=>{
+          const root=document.querySelector('[data-roster-reference="billing"]'),table=root.querySelector('table.client-roster-table'),wrap=table.parentElement;
+          const head=[...table.querySelectorAll('thead th')].filter(x=>x.getClientRects().length);
+          const filters=root.querySelector('.bl-main-filters'),search=filters.querySelector('input[type=search]').getBoundingClientRect(),zone=filters.querySelector('select').getBoundingClientRect();
+          return {fields:head.map(x=>x.dataset.phoneField||'serial'),header:getComputedStyle(head[0]).backgroundColor,cards:getComputedStyle(root.querySelector('.bl-stats')).gridTemplateColumns.split(' ').length,
+            filtersBelow:zone.top>=search.bottom-1,searchCount:root.querySelectorAll('input[type=search]').length,tables:root.querySelectorAll('table.client-roster-table').length,
+            controls:table.querySelectorAll('button[role="switch"]').length,statuses:table.querySelectorAll('.billing-status-button').length,menus:table.querySelectorAll('.list-row-actions').length,
+            wrap:wrap.clientWidth,tableWidth:table.scrollWidth,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,overflow:getComputedStyle(wrap).overflowX,rowHeights:[...table.tBodies[0].rows].map(row=>row.getBoundingClientRect().height)};
+        });
+        all.push({name:'billing-reference-default',width,theme,...state,errors});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(state.fields,['serial','code-pppoe','ref-contact','ref-package','ref-billing','ref-optical','ref-control','ref-status']);
+        assert.equal(state.header,'rgb(30, 41, 59)');assert.equal(state.cards,3);assert.equal(state.filtersBelow,true);
+        assert.equal(state.tables,1);assert.equal(state.searchCount,1);assert.equal(state.controls,5);assert.equal(state.statuses,5);assert.equal(state.menus,5);
+        assert.ok(state.documentWidth<=width+1,'Reference must not widen the whole page');
+        assert.equal(state.overflow,'auto');if(width===390)assert.ok(state.tableWidth>state.wrap,'Phone scrolls within one table');
+        assert.ok(Math.max(...state.rowHeights)<=95,'Compact reference rows');
+        assert.deepEqual(errors,[]);
+        if(width===1440){await checkRemoteIpLinks(page);await checkMenus(page,'billing',label);await checkVisibility(page,'billing');}
+        console.log('PASS '+label+' '+JSON.stringify(state));
+      }catch(e){failures.push(label+': '+e.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}finally{await page.close();}
+    }
+
     const savedCases=[];
     // Billing's second recording used an already-stamped V4/custom payload.
     // It must not pass only because the older, marker-free fixtures migrate.
@@ -949,7 +989,7 @@ async function main() {
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=billing&theme=${theme}&layout=billing-stamped${denied?'&permissions=fields-denied':''}`);
+        await page.goto(`${origin}/?page=billing&theme=${theme}&layout=billing-stamped&billing_layout=detail${denied?'&permissions=fields-denied':''}`);
         const table=page.locator('table.client-roster-table'),first=table.locator('tbody>tr').first();
         await first.waitFor();await settleLayout(page);
         const measured=await metrics(page),state=await page.evaluate(()=>{
@@ -1032,7 +1072,7 @@ async function main() {
       page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${denied?'&permissions=fields-denied':''}`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${name==='billing'?'&billing_layout=detail':''}${denied?'&permissions=fields-denied':''}`);
         await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
         const measured=await metrics(page),projected=await page.evaluate(()=>{
           const state=window.__fixtureSavedState,list=state.table.key;
@@ -1092,31 +1132,34 @@ async function main() {
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(origin+'/?page=daily&theme=light');
-        const ledger=page.locator('.collection'),trigger=ledger.locator('[data-collection-row-receive]');
+        const ledger=page.locator('.collection'),trigger=ledger.locator('.receive-cta');
         await trigger.waitFor();
         assert.match(await ledger.innerText(),/To invoice:.*500.*Advance:.*100/);
+        assert.deepEqual(await ledger.locator('.collection-row-action button').allTextContents(),['Approve','Reject']);
+        assert.equal(await ledger.locator('.collection-row-action a').getAttribute('href'),'/billing/payment-receipt?payment_id=90');
+        assert.equal(await ledger.locator('.collection-row-action .bill-receive-button,[data-collection-row-receive]').count(),0);
         const current=page.url();
         await page.screenshot({path:path.join(output,label+'-ledger.png'),fullPage:false});
-        await trigger.click();
+        for(const [name,required] of [['Approve',false],['Reject',true]]){
+          await ledger.getByRole('button',{name:name+' payment 91'}).click();
+          const prompt=ledger.getByRole('dialog');
+          assert.equal(await prompt.locator('textarea').evaluate(el=>el.required),required);
+          await prompt.getByRole('button',{name:'Cancel',exact:true}).click();
+        }
+        await openDailyReceive(page);
         const modal=page.locator('dialog[open].quick-collect-dialog');
-        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='101');
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
         assert.equal(await modal.locator('select[data-collection-invoice]').count(),0);
         assert.equal(await modal.locator('[data-collection-method]').inputValue(),'cash');
         assert.equal(await modal.locator('.quick-collect-extra').isVisible(),true);
-        await modal.locator('[data-collection-amount]').fill('125');
-        assert.equal(await modal.locator('[data-allocation="advance"]').innerText(),'৳125');
         await page.screenshot({path:path.join(output,label+'-receive.png'),fullPage:false});
         await modal.locator('.quick-collect-close').click();
+        await page.waitForFunction(()=>document.querySelector('.collection .receive-cta')===document.activeElement);
         assert.equal(page.url(),current);
-        await ledger.locator('.receive-cta').click();
-        await ledger.locator('.customer-modal input').fill('Mamun');
-        await ledger.locator('[data-collection-customer-result]').first().click();
-        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
-        assert.equal(page.url(),current);
-        await modal.locator('.quick-collect-close').click();
-        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+        assert.deepEqual(fixtureErrors,[]);
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&['/api/payments','/api/payment-approvals','/api/pay','/billing/collections'].includes(new URL(r.url,location.origin).pathname))),false);
         all.push({name:'daily',width,theme:'light',errors:fixtureErrors,requests:await page.evaluate(()=>window.__fixtureRequests)});
-        console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
+        console.log('PASS '+label+' exact same-page shared receive modal from standalone picker; inline decisions and approved receipt remain separate');
       }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
     }
@@ -1129,10 +1172,10 @@ async function main() {
             await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
             await page.goto(origin+'/?page='+entry+'&theme='+theme+'&references=enabled&collection-parity=1');
             const trigger=entry==='daily'
-              ? page.locator('.collection .tablewrap .bill-receive-button').first()
+              ? page.locator('.collection .receive-cta')
               : page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button');
             const insideUrl=page.url();
-            await trigger.click();
+            if(entry==='daily')await openDailyReceive(page);else await trigger.click();
             const dialog=page.locator('dialog[open].quick-collect-dialog');
             await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==="102");
             assert.equal(await dialog.evaluate(node=>node.parentElement.matches('.j-shell')),true,'Native modal stays in the themed shell, outside all route and parent-table styles');
@@ -1158,7 +1201,7 @@ async function main() {
             assert.equal(measure.fits,true,'amount table cannot overrun the modal');
             assert.ok(measure.methodWidth>150);
             if(entry==='daily'){
-              assert.ok(await page.locator('.collection .tablewrap > table').first().evaluate(el=>el.scrollWidth>=1400),'ledger horizontal scroll stays intact');
+              assert.ok(await page.locator('.collection .collection-ledger .tablewrap').evaluate((el, width)=>el.clientWidth<=width&&(width>980||el.scrollWidth>el.clientWidth),width),'Adaptive ledger contains horizontal scrolling on phone and tablet');
             }
             pair[entry]=measure;
             await dialog.screenshot({path:path.join(output,label+'-'+entry+'.png')});
@@ -1180,8 +1223,9 @@ async function main() {
             if(width===390&&(entry==='daily'||entry==='billing'))await dialog.locator('.quick-collect-options').screenshot({path:path.join(output,label+'-'+entry+'-options.png')});
             await page.keyboard.press('Escape');
             await dialog.waitFor({state:'hidden'});
+            await page.waitForFunction(()=>document.activeElement?.matches('.receive-cta,.billing-status-button'));
             assert.equal(await trigger.evaluate(el=>el===document.activeElement),true,'Escape restores exact original trigger focus');
-            await trigger.click();
+            if(entry==='daily')await openDailyReceive(page);else await trigger.click();
             await options.first().waitFor();
             for(const item of await options.all())assert.equal(await item.isChecked(),false,'Preview selections do not persist across form opens');
             assert.equal(await date.count(),0);
@@ -1303,7 +1347,7 @@ async function main() {
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video${name==='billing'?'&billing_layout=detail':''}`);
         await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
         const measured=await metrics(page),table=page.locator('table.client-roster-table');
         const state=await page.evaluate(()=>({language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right,revision:window.__fixtureSavedState.view.revision,oldActions:window.__fixtureSavedState.raw.items.filter(item=>item.enabled&&['row','row-button'].includes(item.place)&&item.id!=='receive').map(item=>item.id)}));

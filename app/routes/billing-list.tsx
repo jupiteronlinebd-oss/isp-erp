@@ -328,7 +328,12 @@ export default function BillingListPage(){
   const noInvoiceLabel=language==="bn"?`${periodLabel} মাসে ইনভয়েস নেই`:`No invoice for ${periodLabel}`;
   const packageChargeLabel=language==="bn"?"মাসিক প্যাকেজ মূল্য":"Monthly package charge";
   const periodUrl=(step:number)=>{const [year,month]=d.billingPeriod.split("-").map(Number);return filterUrl({period:new Date(Date.UTC(year,month-1+step,1)).toISOString().slice(0,7)});};
-  const phoneRoster=useRosterPhoneTable();
+  const narrowRoster=useRosterPhoneTable();
+  // The approved compact Billing composition is the default at every width.
+  // Explicit custom desktop layouts remain intact; the existing detailed
+  // composition is available without creating a second mounted control tree.
+  const phoneRoster=narrowRoster||params.get("billing_layout")==="reference"||
+    (params.get("billing_layout")!=="detail"&&d.listView.rosterOrder!=="custom");
   const rowView={...d.listView,items:d.listView.items.filter(item=>item.id!=="receive")};
   const [copyNotice,setCopyNotice]=useState("");
   const copyValue=async(value:string)=>{try{await navigator.clipboard.writeText(value);setCopyNotice(t("Copied"));}catch{setCopyNotice(t("Copy unavailable"));}};
@@ -424,6 +429,7 @@ export default function BillingListPage(){
           {exportItems.length>0&&<ListActionDisclosure className="list-menu roster-page-export" summary={t("Export")} summaryProps={{"data-menu-key":"billing-export"} as ComponentPropsWithoutRef<"summary">}><ListActions list="billing" mode="page" view={exportView} commands={pageCommands}/></ListActionDisclosure>}
           {(moreView.items.some(item=>item.place==="toolbar")||d.listView.canManage||selected.length>0)&&<ListActionDisclosure className="list-menu roster-page-more" summary="⋯" summaryProps={{"data-menu-key":"billing-tools","aria-label":t("Tools"),title:t("Tools")} as ComponentPropsWithoutRef<"summary">}>
             <ListActions list="billing" mode="page" view={moreView} selected={selected.length} commands={pageCommands}/>
+            {!narrowRoster&&<Link to={filterUrl({billing_layout:phoneRoster?"detail":"reference"})}>{t(phoneRoster?"Detailed table":"Compact table")}</Link>}
             {d.listView.canManage&&<><Link data-menu-key="billing-settings" to="/settings/list-layout/billing">{t("Customize list")}</Link><Link data-menu-key="billing-action-settings" to="/settings/list-layout/billing?tab=row-actions">{t("Customize actions")}</Link></>}
           </ListActionDisclosure>}
       </div>
@@ -543,7 +549,7 @@ export default function BillingListPage(){
   <section className="bl-card bl-roster-card">
 
 
-    <div className="bl-wrap client-roster-wrap roster-phone-table" tabIndex={phoneRoster?0:undefined} role={phoneRoster?"region":undefined} aria-label={phoneRoster?t("Billing List"):undefined}><table id="billing-list-table" className="bl-table client-roster-table">
+    <div className="bl-wrap client-roster-wrap roster-phone-table" data-roster-compact={phoneRoster?"true":undefined} tabIndex={phoneRoster?0:undefined} role={phoneRoster?"region":undefined} aria-label={phoneRoster?t("Billing List"):undefined}><table id="billing-list-table" className="bl-table client-roster-table">
       <thead><tr>
         <th className="roster-select" scope="col">{phoneRoster&&<span className="bl-sl-title">{t("SL No.")}</span>}<input aria-label={t("Select up to 100 customers on this page")} type="checkbox" checked={pageIds.length>0&&pageIds.slice(0,100).every(id=>selected.includes(id))} onChange={e=>toggleAll(e.currentTarget.checked)}/></th>
         <GroupedListCells phoneRoster={phoneRoster} list="billing" view={d.listView} groups={billingGroups} phoneOptical={phoneRoster&&d.canReadRosterOnus} phoneAction={phoneRoster} phoneColumns={[{key:"vip",label:"VIP",after:"c10"},{key:"plan-fee",label:"Monthly Bill",after:"c11"}]}>

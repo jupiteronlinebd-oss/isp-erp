@@ -213,7 +213,7 @@ const revalidate=()=>{
 const useFixtureRevalidator=()=>{const snapshot=React.useSyncExternalStore(React.useCallback(listener=>{revalidationListeners.add(listener);return()=>revalidationListeners.delete(listener)},[]),()=>revalidationSnapshot,()=>revalidationSnapshot);return React.useMemo(()=>({state:snapshot.state,revalidate}),[snapshot]);};
 const Router={
  Link:link,NavLink:navLink,Form:({children,navigate,reloadDocument,...props})=>React.createElement('form',{...props,onSubmit:event=>event.preventDefault()},children),
- useLoaderData:()=>React.useContext(DataContext),useParams:()=>page==='router-settings'?{module:'mikrotik'}:{},useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
+ useLoaderData:()=>React.useContext(DataContext),useParams:()=>page==='router-settings'?{module:'mikrotik'}:{},useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(search.has('billing_layout')?{billing_layout:search.get('billing_layout')}:{}),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
  Outlet:()=>React.createElement(DataContext.Provider,{value:routeData},React.createElement(Route)),
  Meta:()=>React.createElement('title',null,'JupiterBD — local UI fixture'),Links:()=>React.createElement('style',{'data-fixture-styles':true},styleText),Scripts:()=>null,ScrollRestoration:()=>null,
  useFetcher:()=>{
@@ -322,6 +322,10 @@ const daily={initialCustomer:null,canCreate:true,canApprove:false,canAssignRecei
     approved_at:'2026-11-20',received_by_name:'Fixture Cashier',billing_period:'2026-11'}],
   page:1,pages:1,limit:25,total:1,period:'monthly',periodValue:'2026-11',from:'2026-11-01',to:'2026-11-30',q:'fixture',zones:[],staff:[],
   summary:{received:600,discount:0,transactions:1},due:{due:0},methodTotals:[]};
+daily.canApprove=true;
+daily.payments.push({...daily.payments[0],id:91,customer_id:2,customer_name:rows[1].name,client_code:rows[1].client_code,customer_phone:rows[1].phone,
+  invoice_id:102,payment_status:'pending',approved_at:null,amount:0,applied_amount:0,advance_amount:0});
+daily.total=2;
 if(search.get('collection-parity')==='1'){
  const row=rows[1];
  daily.payments=[{...daily.payments[0],customer_id:row.id,customer_name:row.name,client_code:row.client_code,

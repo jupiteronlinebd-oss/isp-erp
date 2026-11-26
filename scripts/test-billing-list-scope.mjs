@@ -365,7 +365,7 @@ for (const role of ['admin', 'super_admin']) {
 // Render the real route with its real scoped loader data. Searching must submit
 // this list's GET form and retain active filters, without carrying an old page.
 principal=actor(100);
-const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
+const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3',billing_layout:'detail'});
 let pageData=await call('?'+params);
 const require=createRequire(import.meta.url),pageExports={};
 let renderActualGroups=false;
@@ -442,7 +442,7 @@ for(const [input] of searchForm.matchAll(/<input\b[^>]*>/g)) {
   const name=input.match(/\bname="([^"]*)"/)?.[1],value=input.match(/\bvalue="([^"]*)"/)?.[1]??'';
   if(name)submitted.append(name,value);
 }
-for(const key of ['q','limit','server','payment_status','sort','dir'])assert.equal(submitted.get(key),params.get(key),'Search preserves '+key);
+for(const key of ['q','limit','server','payment_status','sort','dir','billing_layout'])assert.equal(submitted.get(key),params.get(key),'Search preserves '+key);
 assert.equal(submitted.has('page'),false,'A new search starts from the first page');
 submitted.set('q','client1');
 const searched=await call('?'+submitted);
@@ -561,6 +561,28 @@ for(const row of groupedRows){
  assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row),'Duration is available inside the control disclosure, not another default row line');
  assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
 }
+// The detailed-layout assertions above are preserved. Render the compact
+// default through the same production loader and shared grouping code.
+params.delete('billing_layout');
+const compactHtml=renderToStaticMarkup(React.createElement(pageExports.default));
+assert.match(compactHtml,/<main[^>]*data-roster-reference="billing"/);
+const compactTable=compactHtml.match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
+const compactHead=compactTable.match(/<thead>[\s\S]*?<\/thead>/)[0];
+assert.equal((compactHead.match(/<th\b/g)||[]).length,8,'Default compact Billing retains the exact eight reference columns');
+assert.deepEqual([...compactHead.matchAll(/data-phone-field="([^"]+)"/g)].map(m=>m[1]),['code-pppoe','ref-contact','ref-package','ref-billing','ref-optical','ref-control','ref-status']);
+for(const row of compactTable.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[]){
+ assert.equal((row.match(/<td\b/g)||[]).length,8);
+ assert.equal((row.match(/data-observed-control=/g)||[]).length,1);
+ assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(m=>m[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
+}
+const realData=pageData;
+pageData={...noBills,listView:realData.listView,rows:noBills.rows.filter(row=>row.id===1)};
+let compactUnbilled=renderToStaticMarkup(React.createElement(pageExports.default));
+assert.match(compactUnbilled,/<span title="No invoice for Dec 2099" class="bl-payment-line is-unbilled">No Invoice<\/span>/);
+assert.match(compactUnbilled,/data-list-col="phone_plan-fee"[^>]*>[\s\S]*?Monthly Bill: <\/small><span[^>]*>৳1,001<\/span>/,'Compact Monthly Bill is separate from the selected month invoice');
+pageData={...pageData,listView:{...realData.listView,items:realData.listView.items.filter(item=>item.id!=='c11')}};
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(pageExports.default)),/data-list-col="phone_plan-fee"/,'Denied monthly charge is not emitted in compact mode');
+params.set('billing_layout','detail');
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
 console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
 
