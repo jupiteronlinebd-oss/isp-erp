@@ -1,3 +1,5 @@
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+import { activationReviewSettings } from "../lib/activation-billing-review.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -82,6 +84,15 @@ export async function action({context,request}:ActionFunctionArgs){
   const row=await db.prepare("SELECT customer_id FROM customer_left_history WHERE id=? AND recovery_status='nonrecovered'").bind(historyId).first<any>();
   if(!row)return Response.json({error:"This record is already recovered or unavailable."},{status:409});
   const customerId=Number(row.customer_id);
+  if(await activationReviewSettings({DB:db,ACTIVATION_BILLING_REVIEW:(context.cloudflare.env as {ACTIVATION_BILLING_REVIEW?:string}).ACTIVATION_BILLING_REVIEW})){
+    // The Edit loader enforces its existing customer scope. No status/history
+    // changes are made until that form is reviewed and saved.
+    if(session.role!=="admin"&&session.role!=="super_admin"&&!await db.prepare(
+      `SELECT c.id FROM customers c WHERE c.id=? AND ${STAFF_CUSTOMER_SCOPE_SQL}`).bind(customerId,session.staffId).first())
+      return Response.json({error:"Customer unavailable"},{status:404});
+    return new Response(null,{status:303,headers:{Location:"/customers/"+customerId+"/edit"}});
+  }
+
   await db.batch([
    db.prepare("UPDATE customer_left_history SET recovery_status='recovered',recovered_at=datetime('now'),recovered_by_staff_id=?,updated_at=datetime('now') WHERE id=? AND recovery_status='nonrecovered'").bind(session.staffId,historyId),
    db.prepare("UPDATE customers SET status='active',updated_at=datetime('now') WHERE id=? AND status='left'").bind(customerId),

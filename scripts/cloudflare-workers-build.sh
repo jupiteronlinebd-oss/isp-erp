@@ -52,6 +52,7 @@ node scripts/test-daily-billing-preflight.mjs
 node scripts/test-btrc-ha-kit.mjs
 node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
+node --experimental-sqlite --experimental-strip-types scripts/test-activation-invoices.mjs
 python3 scripts/test-nms-onu-pppoe-mapping.py
 node --experimental-vm-modules scripts/test-staff-api-scope.mjs
 node --experimental-vm-modules scripts/test-dashboard-scope.mjs

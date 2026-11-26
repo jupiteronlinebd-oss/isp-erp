@@ -1,3 +1,4 @@
+import { collectorDisplayText } from "../lib/collector-display";
 import { UiText } from "../components/UiText";
 import { collectorDisplayText } from "../lib/collector-display";
 import { useEffect, useRef, useState } from "react";

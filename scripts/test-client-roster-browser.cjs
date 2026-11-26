@@ -506,6 +506,7 @@ async function verifyClientFormParity(browser) {
     useLoaderData:()=>loaderData,useActionData:()=>undefined,
     useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
     useRevalidator:()=>({state:'idle',revalidate(){throw Error('Unexpected revalidation');}}),
+    useNavigate:()=>()=>{throw Error('Unexpected navigation in read-only client form fixture');},
     Link:({to,children,...props})=>React.createElement('a',{href:to,...props},children),
     Form:({children,...props})=>React.createElement('form',props,children),
   };
@@ -656,11 +657,17 @@ async function main() {
         assert.equal(await picker.count(),1,'Exactly one transport picker is present');
         assert.equal(await picker.locator('button[data-connection-mode]').count(),3,'API, API-SSL and HTTPS Agent are all visible choices');
         for(const mode of ['api','api-ssl','https-agent'])assert.equal(await picker.locator('[data-connection-mode="'+mode+'"]').isVisible(),true);
+        await dialog.locator('input[name="name"]').fill('New fixture router');
         await picker.locator('[data-connection-mode="api"]').click();
         assert.equal(await dialog.locator('[data-connection-mode="api"]').getAttribute('aria-pressed'),'true');
         assert.equal(await dialog.locator('#nm-direct-router-form').count(),0,'Plain API does not submit through direct TLS form');
+        assert.equal(await dialog.locator('input[name="name"]').inputValue(),'New fixture router');
+        assert.equal(await dialog.locator('input[name="name"]').getAttribute('form'),'nm-oracle-router-form');
+        assert.equal(await dialog.locator('#nm-oracle-router-form select[name="router_id"]').count(),0,'New API registration never selects a saved router');
         await dialog.locator('[data-connection-mode="https-agent"]').click();
         assert.equal(await dialog.locator('[data-connection-mode="https-agent"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await dialog.locator('input[name="name"]').inputValue(),'New fixture router');
+        assert.equal(await dialog.locator('input[name="name"]').getAttribute('form'),'nm-https-router-form');
         await dialog.locator('[data-connection-mode="api-ssl"]').click();
         assert.equal(await dialog.locator('[data-connection-mode="api-ssl"]').getAttribute('aria-pressed'),'true');
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729','Selecting API-SSL exposes its original custom-port input');
@@ -672,6 +679,9 @@ async function main() {
           const font=await dialog.locator('input[name="port"]').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
           assert.ok(font>=16,'Readable phone input text');
         }
+        const advanced=dialog.locator('[data-section-key="mikrotik-advanced-router-settings"]');
+        assert.equal(await advanced.evaluate(el=>el.open),false,'Advanced options start collapsed');
+        await advanced.locator(':scope > summary').click();
         const preset=dialog.locator('select[name="collection_on"]');
         assert.equal(await preset.inputValue(),'off');
         await preset.selectOption('on');
@@ -691,7 +701,14 @@ async function main() {
         await dialog.waitFor({state:'hidden'});
         await page.locator('.nm-router-inventory tbody tr').first().getByRole('button',{name:'Edit',exact:true}).click();
         await dialog.waitFor({state:'visible'});
+        assert.equal(await advanced.evaluate(el=>el.open),false,'Edit opens the compact form without expanding advanced settings');
+        assert.equal(await dialog.locator('.nm-failover-settings').count(),0);
+        assert.equal(await dialog.locator('.router-collection-grid').count(),0);
+        await page.screenshot({path:path.join(output,label+'-edit-router-compact.png')});
+        await advanced.locator(':scope > summary').click();
+        await dialog.locator('[data-section-key="mikrotik-saved-router-settings"] button[aria-expanded]').click();
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
+        await dialog.locator('[data-section-key="mikrotik-discovery-settings"] button[aria-expanded]').click();
         await dialog.locator('.router-collection-grid input[role="switch"]').first().waitFor({state:'attached'});
         const settingsFonts=await dialog.evaluate(el=>{
           const measure=selector=>{const node=el.querySelector(selector);return node?parseFloat(getComputedStyle(node).fontSize):0;};
