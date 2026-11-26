@@ -445,6 +445,31 @@ try{
  assert.equal((await readdir(dir)).length,2);
  await assert.rejects(restarted.drain(),/terminal rejection/);
 }finally{await rm(dir,{recursive:true,force:true})}
+// OLT uses a different receipt timestamp field. If a later chunk loses its
+// ACK, restart must resend the exact original observation, not a new poll.
+const oltDir=await mkdtemp(join(tmpdir(),'olt-spool-test-'));
+const oltSync={...sync,collectorEndpoint:'https://erp.example.test/api/olt/collector'};
+const oltStamp=new Date().toISOString();
+const observations=[1,2].map(i=>({device_id:7,snmp_version:'v3',source_timestamp:oltStamp,readings:[{type:'onu',key:'onu'+i,status:'online',rx_power_dbm:-20}]}));
+let sent=[],failSecond=true;
+const oltOpts={pause:async()=>{},beforeAttempt:async()=>{},fetcher:async(_url,req)=>{
+ const b=JSON.parse(req.body);sent.push(req.body);
+ if(failSecond&&b.readings[0].key==='onu2')throw Error('offline');
+ return Response.json({success:true,device_id:7,accepted:b.readings.length,timestamp:b.source_timestamp});
+}};
+try{
+ const initial=await createOracleSnmpSpool(oltDir,oltSync,'olt',token,oltOpts);
+ await assert.rejects(initial.submit(observations),/transport failed/);
+ assert.equal(sent.length,4);assert.equal((await readdir(oltDir)).length,1);
+ failSecond=false;sent=[];
+ const restart=await createOracleSnmpSpool(oltDir,oltSync,'olt',token,oltOpts);
+ assert.equal(await restart.drain(),true);
+ assert.deepEqual(sent,observations.map(x=>JSON.stringify(x)));
+ const wrong=await createOracleSnmpSpool(oltDir,oltSync,'olt',token,{...oltOpts,fetcher:async()=>Response.json({success:true,device_id:8,accepted:1,timestamp:oltStamp})});
+ await assert.rejects(wrong.submit(observations),/ACK does not match/);
+ assert.equal((await readdir(oltDir)).length,2);
+ await assert.rejects(restart.drain(),/terminal rejection/);
+}finally{await rm(oltDir,{recursive:true,force:true})}
 """],check=True)
 assert "await spool.drain()" in collector and "await spool.drain()" in switch_collector
 assert "await spool.submit(batches)" in collector and "await spool.submit(batches)" in switch_collector
