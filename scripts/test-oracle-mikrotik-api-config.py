@@ -126,7 +126,26 @@ oracle_form = page.split('data-section-key="mikrotik-oracle-probe-draft"', 1)[1]
 serial_input = oracle_form.split('name="serial"', 1)[1].split("/>", 1)[0]
 assert " required" not in serial_input and "RouterBOARD serial (optional)" in oracle_form
 assert 'oracleStatus.state==="passed"&&oracleStatus.serial_verification==="not_checked"' in oracle_form and "Serial not checked" in oracle_form
-setup_panel = Path("app/components/OracleSetupCard.tsx").read_text(encoding="utf-8")
+setup_source = Path("app/components/OracleSetupCard.tsx").read_text(encoding="utf-8")
+# The same module now also exports separate, router-scoped collection and
+# management panels. Keep the original global-only check on the actual
+# default installer component, not on unrelated exports in the same file.
+global_start = setup_source.index("export default function OracleSetupCard()")
+collection_start = setup_source.index("type OracleCollectionOptions=", global_start)
+setup_panel = setup_source[global_start:collection_start]
+assert setup_panel.rstrip().endswith("}")
+assert "oracle_router_" not in setup_panel
+assert "oracle_sync_replace_key" not in setup_source
+collection_panel = setup_source[setup_source.index("export function OracleRouterCollectionPanel"):setup_source.index("type ManagementEnrollmentStatus=")]
+management_panel = setup_source[setup_source.index("export function OracleRouterManagementPanel"):]
+for scoped_panel in (collection_panel, management_panel):
+    assert "router_id:routerId" in scoped_panel and "oracle_sync_installer" not in scoped_panel
+    assert "oracle_sync_create_key" not in scoped_panel and "oracle_sync_replace_key" not in scoped_panel
+assert "oracle_router_collection_authorize" in collection_panel
+assert "oracle_router_management_stage" in management_panel
+assert "oracle_router_management_revoke" in management_panel
+assert "management_enabled:false" in management_panel
+assert "<OracleRouterCollectionPanel" in page and "<OracleRouterManagementPanel" in page
 assert 'id="mikrotik-oracle-setup"' in setup_panel and "<OracleSetupCard/>" in page
 assert 'operation: "oracle_sync_status"' in setup_panel and 'operation: "oracle_sync_installer"' in setup_panel
 assert "oracle_sync_replace_key" not in setup_panel and "device_id" not in setup_panel and "router_id" not in setup_panel
