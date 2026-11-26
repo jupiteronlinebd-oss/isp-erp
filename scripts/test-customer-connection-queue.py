@@ -210,7 +210,7 @@ def verify_single_onoff_control():
     assert "const displayed:State|null=optimistic??desired;" in component, "Do not infer configured PPPoE state from observed connectivity"
     assert 'aria-checked={displayed===null?"mixed":displayed==="on"}' in component, "Unknown configured state must be accessible and indeterminate"
     pages = {
-        "customers._index.tsx": "observedStatus={customer.connection_status}",
+        "customers._index.tsx": 'observedStatus={phoneRoster&&!sourceFieldVisible("c20")?null:customer.connection_status}',
         "billing-list.tsx": "observedStatus={observedPresence(r)}",
         "customers.$customerId.tsx": "observedStatus={c.connection_status}",
         "customers.$customerId.edit.tsx": "observedStatus={c.connection_status}",
@@ -225,3 +225,4 @@ def verify_single_onoff_control():
 
 if __name__ == "__main__":
     main()
+

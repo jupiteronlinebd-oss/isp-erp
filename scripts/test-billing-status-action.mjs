@@ -566,6 +566,7 @@ for(const column of ["received_by","entry_by","approved_by","advance_amount","pa
 sqlite.exec(`
  ALTER TABLE config_options ADD COLUMN category;
  ALTER TABLE config_options ADD COLUMN status;
+ CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY, action TEXT, module TEXT, entity_type TEXT, entity_id TEXT, after_json TEXT);
  CREATE TABLE payment_change_history(id INTEGER PRIMARY KEY,payment_id,field_name,old_value,new_value,created_at,changed_by);
  UPDATE payments SET referenced_months_json='["2026-10","2026-12"]' WHERE id=716;
  UPDATE payments SET referenced_months_json='["2026-09"]' WHERE id=715;

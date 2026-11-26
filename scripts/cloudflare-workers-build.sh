@@ -21,6 +21,32 @@ npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
 # Download the pinned headless browser as the current user; keep the browser test mandatory.
 npx playwright install --only-shell chromium
 
+# Start the independent mobile pipeline while the mandatory ERP/Chromium
+# suite runs. Expo writes only apps/mobile/dist; packaging into build/client
+# must wait for BOTH the ERP build and a successful mobile export.
+# A failed/cancelled gate cannot proceed to Workers version upload.
+mobile_pid=""
+cleanup_mobile() {
+  if [[ -n "$mobile_pid" ]]; then
+    # The dedicated session owns only the mobile build subprocess tree.
+    kill -TERM -- "-$mobile_pid" 2>/dev/null || true
+    wait "$mobile_pid" 2>/dev/null || true
+  fi
+}
+trap cleanup_mobile EXIT
+command -v setsid >/dev/null
+echo "Starting independent mobile dependency, lint, typecheck and web export: $release_sha"
+setsid bash -Eeuo pipefail -c '
+  npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
+  npm run lint --prefix apps/mobile
+  npm run typecheck --prefix apps/mobile
+  # Never package a cached/stale Expo export after a failed build.
+  rm -rf -- apps/mobile/dist
+  npm run build:web --prefix apps/mobile
+  test -s apps/mobile/dist/index.html
+' &
+mobile_pid=$!
+
 npm run test:hrm-weekly-off
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
@@ -52,6 +78,7 @@ node scripts/test-daily-billing-preflight.mjs
 node scripts/test-btrc-ha-kit.mjs
 node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
+node --experimental-sqlite --experimental-strip-types scripts/test-activation-invoices.mjs
 python3 scripts/test-nms-onu-pppoe-mapping.py
 node --experimental-vm-modules scripts/test-staff-api-scope.mjs
 node --experimental-vm-modules scripts/test-dashboard-scope.mjs
@@ -96,6 +123,7 @@ node scripts/test-command-center-v3.mjs
 node scripts/test-release-sha-header.mjs
 node scripts/test-customer-audit-legacy.mjs
 node scripts/test-billing-pay-prefill.mjs
+node scripts/test-collection-pending-delete.cjs
 node scripts/test-bill-advance.mjs
 node --experimental-vm-modules scripts/test-staff-list-layout.mjs
 node scripts/test-jupiter-reference-ui.mjs
@@ -186,8 +214,19 @@ FONTCONFIG_EOF
 )
 npm run build
 node scripts/test-worker-navigation.mjs
-npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
-npm run build:mobile
+echo "Waiting for successful exact-release mobile lint/typecheck/export: $release_sha"
+if wait "$mobile_pid"; then
+  mobile_pid=""
+else
+  mobile_status=$?
+  mobile_pid=""
+  echo "Mobile pipeline failed (exit $mobile_status); refusing version upload." >&2
+  exit "$mobile_status"
+fi
+# Only copy the freshly built mobile web export after Vite finished writing
+# build/client. Keep all original build:mobile gates and packaging order.
+node scripts/package-mobile-app.mjs
+test -s build/client/mobile-app/index.html
 echo "All configured release checks and ERP/mobile builds passed: $release_sha"
 # Workers Builds performs a separate version upload. Do not add wrangler deploy,
 # D1 migrations, secret rotation or device/collector operations here.
