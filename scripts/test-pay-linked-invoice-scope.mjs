@@ -46,7 +46,8 @@ const staff={role:"admin",staffId:1,name:"Cashier", permissions:["payments.view"
 const scopeSource=readFileSync("app/lib/customer-branch-scope.server.ts","utf8").replace("export const ","const ");
 const routeSlice=s.match(/^const PAGE_SIZES = [^]*?(?=^const ledgerDayFormat=)/m)?.[0];
 assert.ok(routeSlice,"Extract the actual Daily Collection loader without its TSX view");
-const code=stripTypeScriptTypes(scopeSource+"\n"+routeSlice.replace("export async function loader","async function loader"));
+const permissionSource=readFileSync("app/lib/daily-collection-permissions.server.ts","utf8").replace(/^import .*;\s*$/gm,"").replaceAll("export ","");
+const code=stripTypeScriptTypes(scopeSource+"\n"+permissionSource+"\n"+routeSlice.replace("export async function loader","async function loader"));
 const loader=vm.runInNewContext(code+"\nloader;",{Request,Response,URL,Intl,Date,console,
   printedBrand:async()=>({companyName:"Fixture ISP",logo:"/jupiter-logo.svg",address:"Fixture business address",showLogo:true}),
   getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes(permission)});
@@ -91,3 +92,4 @@ staff.permissions=[];
 await assert.rejects(ledger('customer_id=2&billing_period=2025-10'),error=>error.status===403,'Payment view permission enforced before scoped lookup');
 db.close();
 console.log("PASS exact historical/monthless invoice scope on fixture SQLite for admin and staff, denies wrong POP and missing permission");
+

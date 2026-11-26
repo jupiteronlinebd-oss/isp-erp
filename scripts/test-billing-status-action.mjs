@@ -528,11 +528,15 @@ let principal={staffId:19,role:"cashier",name:"Cashier",permissions:["payments.v
 const scopeExports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/customer-branch-scope.server.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:scopeExports});
 const metadataExports={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/payment-referenced-months.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:metadataExports});
+const approvalPermissions={};
+const fixtureAuth={getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor?.permissions.includes("*")||actor?.permissions.includes(key)};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/daily-collection-permissions.server.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:approvalPermissions,require(name){if(name==="./auth.server")return fixtureAuth;throw new Error("Unexpected permissions import "+name);}});
 const routeExports={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/routes/daily-collection.tsx","utf8"),{fileName:"daily-collection.tsx",compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
  exports:routeExports,URL,Response,Intl,Date,console,
  require(name){
-   if(name==="../lib/auth.server")return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor?.permissions.includes("*")||actor?.permissions.includes(key)};
+   if(name==="../lib/auth.server")return fixtureAuth;
+   if(name==="../lib/daily-collection-permissions.server")return approvalPermissions;
    if(name==="../lib/customer-branch-scope.server")return scopeExports;
    if(name==="../lib/payment-referenced-months")return metadataExports;
    if(name==="../lib/invoice-presentation")return {printedBrand:async()=>({companyName:"Fixture ISP",logo:"/jupiter-logo.svg",address:"Fixture business address",showLogo:true})};
@@ -603,3 +607,4 @@ assert.match(legacyButtonSource,/<QuickCollectDialog key=/);
 assert.match(legacyButtonSource,/phone=\{phone\} period=\{period\}.*allowed=\{allowed\}/);
 assert.match(billingListSource,/receivePeriod=\{d\.billingPeriod\}/);
 await import("./test-bill-receive-invoice-print.mjs");
+
