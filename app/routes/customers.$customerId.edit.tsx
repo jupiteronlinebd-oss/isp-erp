@@ -4,7 +4,7 @@ import { activationReviewSettings,checkActivationBill } from "../lib/activation-
 import { activationInvoiceStatements,latestActivationCoverage,resumeActivationStatements,combinedActivationCoverageKnown } from "../lib/activation-invoice-writer.server";
 import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
-import {customValueError,entryRequired,conditionSources,type EntryField,type EntrySection} from "../lib/customer-entry";
+import {customValueError,entryRequired,conditionSources,visibleEntryFields,type EntryField,type EntrySection} from "../lib/customer-entry";
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
@@ -845,7 +845,7 @@ export default function EditCustomerPage() {
   };
   function renderFields(section:EntrySection){
     const nodes:React.ReactNode[]=[];
-    const visible=layout.fields.filter(f=>f.section===section&&!f.hidden);
+    const visible=visibleEntryFields(layout.fields,section);
     const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Input name={f.id} label={f.label} value={extraValues[f.id]} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++){

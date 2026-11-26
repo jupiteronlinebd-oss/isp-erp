@@ -4,7 +4,7 @@ import { billableCustomer } from "../lib/activation-invoice-plan";
 import {modesFor,routerFor,dispatchPppoe,queueCascade} from "../lib/mikrotik-cascade.server";
 import {entryValueTable} from "../lib/customer-entry-storage";
 import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
-import {entryRequired,customValueError,conditionSources,displayOnly,type EntryField,type EntrySection} from "../lib/customer-entry";
+import {entryRequired,customValueError,conditionSources,displayOnly,visibleEntryFields,type EntryField,type EntrySection} from "../lib/customer-entry";
 import {readEntryLayout,saveEntryLayout} from "../lib/customer-entry.server";
 import {PublishedFields} from "../components/PublishedFields";
 import {captureFields,fieldInput,fieldWrites,formSections} from "../lib/ui-fields.server";
@@ -734,7 +734,7 @@ export default function NewCustomerPage() {
   };
   function renderFields(section:EntrySection) {
     const nodes:React.ReactNode[]=[];
-    const visible=layout.fields.filter(f=>f.section===section && !f.hidden);
+    const visible=visibleEntryFields(layout.fields,section);
     const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Field name={f.id} label={f.label} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++) {

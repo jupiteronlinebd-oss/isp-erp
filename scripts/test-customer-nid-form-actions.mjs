@@ -287,6 +287,52 @@ principal=actor();
   state.sqlite.close();
 }
 
+// KYC remains intact after the uploads. Remarks fills the gap after the
+// registration number without mutating persisted form settings.
+{
+  const definition=await load('app/lib/customer-entry.ts',{real:true});
+  if(definition.status!=='evaluated')await definition.evaluate();
+  const {initialFields,initialSections,visibleEntryFields}=definition.namespace;
+  const ids=(fields,section)=>Array.from(visibleEntryFields(fields,section),f=>f.id);
+  const fields=Array.from(initialFields,f=>Object.freeze({...f}));
+  Object.freeze(fields);
+  const before=JSON.stringify(fields);
+  const originalIdentity=fields.filter(f=>f.section==='identity').map(f=>f.id);
+  const expected=originalIdentity.filter(id=>id!=='special_note');
+  expected.splice(expected.indexOf('registration_form_no')+1,0,'special_note');
+  expected.push('ekyc');
+  assert.deepEqual(ids(fields,'identity'),expected);
+  assert.deepEqual(ids(fields,'contact'),fields.filter(f=>f.section==='contact'&&f.id!=='ekyc').map(f=>f.id));
+  for(const section of ['network','service'])assert.deepEqual(ids(fields,section),fields.filter(f=>f.section===section).map(f=>f.id));
+  const visibleAll=initialSections.flatMap(({id})=>ids(fields,id));
+  assert.equal(visibleAll.filter(id=>id==='ekyc').length,1);
+  assert.equal(visibleAll.filter(id=>id==='special_note').length,1);
+  assert.equal(JSON.stringify(fields),before,'Saved layout remains byte-for-byte unchanged');
+  // Hidden controls stay hidden. If either registration or Remarks is
+  // unavailable, keep the preceding approved KYC layout.
+  const hiddenNote=fields.map(f=>f.id==='special_note'?{...f,hidden:true}:f);
+  for(const {id} of initialSections)assert.deepEqual(ids(hiddenNote,id),hiddenNote.filter(f=>f.section===id&&!f.hidden).map(f=>f.id));
+  const hiddenKyc=fields.map(f=>f.id==='ekyc'?{...f,hidden:true}:f);
+  assert.deepEqual(ids(hiddenKyc,'identity'),expected.filter(id=>id!=='ekyc'));
+  const hiddenRegistration=fields.map(f=>f.id==='registration_form_no'?{...f,hidden:true}:f);
+  const fallback=originalIdentity.filter(id=>id!=='registration_form_no');
+  fallback.splice(fallback.indexOf('special_note'),0,'ekyc');
+  assert.deepEqual(ids(hiddenRegistration,'identity'),fallback);
+  const customSection='section_11111111-1111-4111-8111-111111111111';
+  const customized=fields.map(f=>f.id==='special_note'?{...f,section:customSection,label:'Custom remarks'}:f);
+  const snapshot=JSON.stringify(customized);
+  assert.deepEqual(ids(customized,customSection),['ekyc']);
+  assert.deepEqual(ids(customized,'identity'),expected.filter(id=>id!=='ekyc'));
+  assert.ok(!ids(customized,'contact').includes('ekyc'));
+  assert.equal(JSON.stringify(customized),snapshot);
+  for(const route of ['customers.new.tsx','customers.$customerId.edit.tsx']){
+    const source=fs.readFileSync(path.join(root,'app/routes',route),'utf8');
+    assert.ok(source.includes('const visible=visibleEntryFields(layout.fields,section);'));
+    assert.equal((source.match(/ekyc:<div className="client-identity-check">/g)||[]).length,1);
+  }
+  console.log('PASS Registration/Remarks and Smart KYC placement: shared display order, hidden settings, custom sections and no mutation');
+}
+
 // A form manager can change onboarding rules. In-use definitions are protected in SQLite.
 {
   const state=fixture(), db=state.env.DB;
