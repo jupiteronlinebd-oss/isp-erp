@@ -33,6 +33,40 @@ export async function action({context,request}:ActionFunctionArgs) {
   if(!body || typeof body!=="object" || Array.isArray(body)) return Response.json({success:false,error:"Invalid request body"},{status:400});
   const input=body as Record<string,unknown>;
   const rawIds=Array.isArray(input.payment_ids)?input.payment_ids:null;
+  if(input.decision==="delete"){
+    // Soft-delete only unapproved staff collection entries. Reuse the nonfinancial
+    // rejected status; a distinct immutable audit action hides these from the ledger.
+    if(session.role!=="admin"&&session.role!=="super_admin")
+      return Response.json({success:false,error:"Administrator permission required"},{status:403});
+    const ids=rawIds||[];
+    const reason=typeof input.reason==="string"?input.reason.trim():"";
+    if(input.confirmed!==true||!reason||reason.length>500||ids.length<1||ids.length>30||
+       ids.some(id=>typeof id!=="number"||!Number.isSafeInteger(id)||id<=0)||new Set(ids).size!==ids.length)
+      return Response.json({success:false,error:"Confirm and provide a reason for 1–30 unique pending payments"},{status:400});
+    const marks=ids.map(()=>"?").join(",");
+    const eligible="payment_status='pending' AND entry_by IS NOT NULL AND approved_at IS NULL AND approved_by IS NULL AND NOT EXISTS(SELECT 1 FROM finance_ledger_entries l WHERE l.reference_type='payment' AND l.reference_id=CAST(payments.id AS TEXT))";
+    const conflict=()=>Response.json({success:false,error:"Select only pending, unapproved staff collections with no ledger entry. Refresh and try again."},{status:409});
+    try {
+      const {results}=await env.DB.prepare("SELECT id,customer_id FROM payments WHERE id IN ("+marks+") AND "+eligible).bind(...ids).all<{id:number;customer_id:number}>();
+      if(results.length!==ids.length)return conflict();
+      for(const payment of results){
+        if(!(await getPaymentSettlementScope(env.DB,payment.customer_id,session)).allowed)
+          return Response.json({success:false,error:"Payment outside assigned Branch / POP"},{status:403});
+      }
+      const batch=await env.DB.batch([
+        env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) "+
+          "SELECT ?,'payment.deleted','payments','payment',CAST(id AS TEXT),? FROM payments WHERE id IN ("+marks+") "+
+          "AND "+eligible+" AND (SELECT COUNT(*) FROM payments WHERE id IN ("+marks+") AND "+eligible+")=?")
+          .bind(session.staffId,JSON.stringify({decision:"delete",previous_status:"pending",reason}),...ids,...ids,ids.length),
+        env.DB.prepare("UPDATE payments SET payment_status='rejected' WHERE id IN ("+marks+") AND "+eligible+" AND changes()=?")
+          .bind(...ids,ids.length),
+      ]);
+      if(Number(batch[0]?.meta?.changes||0)!==ids.length||Number(batch[1]?.meta?.changes||0)!==ids.length)return conflict();
+      return Response.json({success:true,message:ids.length+" selected payment(s) removed; audit history retained"},{headers:{"Cache-Control":"no-store"}});
+    }catch{
+      return Response.json({success:false,error:"Payment deletion could not be recorded"},{status:500});
+    }
+  }
   if(rawIds){
     const ids=rawIds.map(Number);
     if(ids.length<1||ids.length>100||ids.some((id)=>!Number.isSafeInteger(id)||id<=0)||new Set(ids).size!==ids.length)
