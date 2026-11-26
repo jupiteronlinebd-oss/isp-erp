@@ -604,7 +604,7 @@
   --billing-roster-stripe:#f6f8fb;
  }
  .j-shell[data-theme="dark"] .j-content .bl-page:where([data-roster-reference="billing"]){
-  --billing-roster-navy:#253950;
+  --billing-roster-navy:#1e293b;
   --billing-roster-ink:#f0f4f8;
   --billing-roster-muted:#bac8d6;
   --billing-roster-paper:#202c3b;
