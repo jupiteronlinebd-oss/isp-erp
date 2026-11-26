@@ -276,7 +276,6 @@ export default function OnlineClientMonitoring(){
  const [selected,setSelected]=useState<number[]>([]),[copyNotice,setCopyNotice]=useState("");
  const syncAllowed=actionView.items.some(item=>item.id==="sync");
  const canSelect=canInternet||syncAllowed;
- const rosterSync=useRosterStatusSync(syncAllowed,()=>{void revalidator.revalidate();});
  const defaultCompactColumns=["router","olt","switch","optical","traffic"];
  const [compactColumns,setCompactColumns]=useState<string[]>(defaultCompactColumns);
  useEffect(()=>{
@@ -291,6 +290,7 @@ export default function OnlineClientMonitoring(){
    document.addEventListener("visibilitychange",refresh);
    return()=>{stopped=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
  },[revalidator,navigation.state]);
+ const rosterSync=useRosterStatusSync(syncAllowed,()=>{void revalidator.revalidate();});
  useEffect(()=>{const focus=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="k"){event.preventDefault();searchInput.current?.focus();}};document.addEventListener("keydown",focus);return()=>document.removeEventListener("keydown",focus);},[]);
  useEffect(()=>{setSelected(previous=>canSelect?previous.filter(id=>clients.some(client=>client.id===id)):[]);},[clients,canSelect]);
  const copy=async(value:string)=>{try{await navigator.clipboard.writeText(value);setCopyNotice(tr("Copied"));}catch{setCopyNotice(tr("Copy unavailable"));}};
