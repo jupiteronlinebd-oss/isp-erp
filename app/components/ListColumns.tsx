@@ -15,7 +15,7 @@ import "../styles/client-roster.css";
 
 // Shared status-only sync for client, billing and monitoring lists. It never
 // changes desired Internet state or billing. All-client mode is server-scoped.
-type SyncResult={success?:boolean;error?:string;processed?:number;synced?:number;online?:number;offline?:number;unmapped?:number;failed_customers?:number;next_after_id?:number;upper_id?:number;done?:boolean};
+type SyncResult={success?:boolean;error?:string;processed?:number;synced?:number;online?:number;offline?:number;unmapped?:number;failed_customers?:number;live_updated?:number;agent_verified?:number;errors?:Array<{router?:string;error?:string}>;next_after_id?:number;upper_id?:number;done?:boolean};
 export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
  const {language}=useUiLanguage();
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
@@ -26,16 +26,19 @@ export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
   if(!allowed||current.current||(ids!==undefined&&(!ids.length||ids.length>100)))return;
   const controller=new AbortController();current.current=controller;
   setBusy(true);setNotice(bn?"লাইভ স্ট্যাটাস যাচাই হচ্ছে…":"Checking live status…");
-  let processed=0,synced=0,online=0,offline=0,unmapped=0,failed=0,after=0,upper:number|undefined;
-  const summary=()=>bn?`যাচাই: ${processed} · সিঙ্ক: ${synced} · অনলাইন: ${online} · অফলাইন: ${offline} · ম্যাপিং নেই: ${unmapped} · ব্যর্থ: ${failed}`:`Checked: ${processed} · Synced: ${synced} · Online: ${online} · Offline: ${offline} · Unmapped: ${unmapped} · Failed: ${failed}`;
+  let processed=0,synced=0,online=0,offline=0,unmapped=0,failed=0,agentVerified=0,liveUpdated=0,after=0,upper:number|undefined;
+  const warnings=new Set<string>();
+  const summary=()=> (bn?`যাচাই: ${processed} · নিশ্চিত: ${synced} · অনলাইন: ${online} · অফলাইন: ${offline} · ম্যাপিং নেই: ${unmapped} · যাচাই হয়নি: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`:`Checked: ${processed} · Verified: ${synced} · Online: ${online} · Offline: ${offline} · Unmapped: ${unmapped} · Unverified: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`)+([...warnings].length?" · "+[...warnings].slice(0,4).join(" · "):"");
   try{
    for(;;){
     if(controller.signal.aborted)break;
-    const response=await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(ids===undefined?{mode:"all",after_id:after,...(upper===undefined?{}:{upper_id:upper})}:{mode:"selected",ids}),signal:controller.signal});
-    const result=await response.json() as SyncResult;
-    if(!response.ok||!result.success)throw new Error(result.error||"Status sync failed.");
+    const response=await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify(ids===undefined?{mode:"all",after_id:after,...(upper===undefined?{}:{upper_id:upper})}:{mode:"selected",ids}),signal:controller.signal});
+    if(response.redirected||!(response.headers.get("content-type")||"").includes("application/json"))throw new Error(response.redirected||response.status===401?(bn?"সেশন যাচাই করুন, তারপর আবার সিঙ্ক করুন।":"Check your session and retry sync."):(bn?"সিঙ্ক সার্ভার প্রত্যাশিত ফলাফল দেয়নি।":"Sync server returned an unexpected response.")+" (HTTP "+response.status+")");
+    let result:SyncResult;try{result=await response.json() as SyncResult;}catch{throw new Error(bn?"সিঙ্ক ফলাফল পড়া যায়নি।":"Could not read the sync response.");}
     const count=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0?value:0;
-    processed+=count(result.processed);synced+=count(result.synced);online+=count(result.online);offline+=count(result.offline);unmapped+=count(result.unmapped);failed+=count(result.failed_customers);
+    processed+=count(result.processed);synced+=count(result.synced);online+=count(result.online);offline+=count(result.offline);unmapped+=count(result.unmapped);failed+=count(result.failed_customers);agentVerified+=count(result.agent_verified);liveUpdated+=count(result.live_updated);
+    if(Array.isArray(result.errors))for(const item of result.errors)if(item?.error)warnings.add((item.router?item.router+": ":"")+item.error);
+    if(!response.ok||!result.success)throw new Error(result.error||"Status sync failed.");
     if(controller.signal.aborted)break;
     setNotice(summary());
     if(ids!==undefined||result.done===true)break;
@@ -59,6 +62,27 @@ export function RosterSyncToolbar({allowed,selected,busy,notice,onAll,onSelected
   <span className="roster-sync-scope">{bn?"শুধু সংযোগের স্ট্যাটাস":"Connection status only"}</span></div>
   {notice&&<p role="status" aria-live="polite">{notice}</p>}
  </section>;
+}
+
+// Selection belongs to the visible result set, not a previous filter or page.
+export function useScopedRosterSelection(scopeKey:string,visibleIds:number[]){
+ const [state,setState]=useState<{scope:string;ids:number[]}>({scope:scopeKey,ids:[]});
+ const visible=new Set(visibleIds);
+ const selected=state.scope===scopeKey?state.ids.filter(id=>visible.has(id)):[];
+ const visibleKey=visibleIds.join(",");
+ useEffect(()=>{
+  setState(previous=>{
+   if(previous.scope!==scopeKey)return {scope:scopeKey,ids:[]};
+   const ids=previous.ids.filter(id=>visible.has(id));
+   return ids.length===previous.ids.length?previous:{scope:scopeKey,ids};
+  });
+ },[scopeKey,visibleKey]);
+ const setSelected=(value:number[]|((previous:number[])=>number[]))=>setState(previous=>{
+  const before=previous.scope===scopeKey?previous.ids.filter(id=>visible.has(id)):[];
+  const ids=typeof value==="function"?value(before):value;
+  return {scope:scopeKey,ids:[...new Set(ids.filter(id=>visible.has(id)))].slice(0,100)};
+ });
+ return [selected,setSelected] as const;
 }
 
 export type ListView=ListLayout & {canManage:boolean};
