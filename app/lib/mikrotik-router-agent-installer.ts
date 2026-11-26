@@ -581,7 +581,8 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     ...scriptNames(names.monitor,"jos-erp-telemetry-heartbeat",marker),
     intervalPreflight(seconds),
     '  :local replacementToken "' + token + '";',
-    '  :local expectedEndpoint "' + (marker?endpoint:"/api/network-ingest/"+routerId) + '";',
+    // Match a complete generated endpoint, not an ID prefix (22 must not match 220).
+    '  :local expectedEndpoint ' + JSON.stringify(marker?':local endpoint "'+endpoint+'"':"/api/network-ingest/"+routerId+'"') + ';',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid Router Agent key; no telemetry changes made"};',
     '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent key; no telemetry changes made"};',
     sourceBlock,

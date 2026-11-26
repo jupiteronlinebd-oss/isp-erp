@@ -166,6 +166,18 @@ async function main(){
   const decodedSource=part=>part.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0]
     .split(" . "+String.fromCharCode(92,10)+"    ").map(l=>JSON.parse(l.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
   const controlSource=decodedSource(brandedPppoe),monitorSource=decodedSource(brandedMonitor);
+  // The actual generated guard must distinguish linked router IDs that share a prefix.
+  const expectedEndpoint=part=>JSON.parse(part.match(/:local expectedEndpoint (.+);/)[1]);
+  const strictEndpoint=expectedEndpoint(brandedMonitor), legacyEndpoint=expectedEndpoint(monitor);
+  assert.equal(strictEndpoint,':local endpoint "https://erp.example/api/network-ingest/22"');
+  assert.equal(legacyEndpoint,'/api/network-ingest/22"');
+  assert.ok(monitorSource.includes(strictEndpoint));
+  for(const needle of [strictEndpoint,legacyEndpoint]){
+    assert.ok((':local endpoint "https://erp.example/api/network-ingest/22"').includes(needle));
+    for(const id of [2,220,221,2222])assert.ok(!(':local endpoint "https://erp.example/api/network-ingest/'+id+'"').includes(needle));
+  }
+  assert.ok(!(':local endpoint "https://another.example/api/network-ingest/22"').includes(strictEndpoint));
+  assert.ok(!(':local unrelated "https://erp.example/api/network-ingest/22"').includes(strictEndpoint));
   assert.ok(controlSource.includes("1.23")&&controlSource.includes("agent_role")&&controlSource.includes("/ack"));
   assert.ok(controlSource.includes("/ppp profile print")&&controlSource.includes(">=5m"));
   assert.ok(controlSource.includes("/ppp secret set")&&controlSource.includes("Only PPPoE commands are permitted"));
