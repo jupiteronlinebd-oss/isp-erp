@@ -1432,8 +1432,51 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
   }
 }
 
+// Opt-in isolated staging only. Legacy JupiterBD has neither variable and keeps
+// its existing behavior. No request-controlled tenant ID or database selection.
+type TenantStageEnv = Env & { TENANT_STAGE_ID?: string; TENANT_STAGE_ORIGIN?: string; BRAND_ASSETS?: R2Bucket; BACKUPS?: R2Bucket };
+function tenantStageConfigured(env:Env):boolean {
+  const stage=env as TenantStageEnv;
+  return stage.TENANT_STAGE_ID!==undefined || stage.TENANT_STAGE_ORIGIN!==undefined;
+}
+async function tenantStageGate(request:Request,env:Env):Promise<Response|null> {
+  if(!tenantStageConfigured(env))return null;
+  const stage=env as TenantStageEnv,id=stage.TENANT_STAGE_ID,origin=stage.TENANT_STAGE_ORIGIN;
+  const unavailable=()=>Response.json({success:false,error:"Isolated ISP staging bindings are not verified."},{status:503});
+  if(typeof id!=="string"||!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id)||typeof origin!=="string")return unavailable();
+  try{
+    const url=new URL(origin);
+    if(url.protocol!=="https:"||url.origin!==origin||url.port||!url.hostname.includes(".")||!/[a-z]/.test(url.hostname.split(".").at(-1)||"")||
+       !url.hostname.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))return unavailable();
+    if(new URL(request.url).origin!==origin)return Response.json({success:false,error:"ISP staging origin mismatch."},{status:421});
+    const marker=JSON.stringify([id,origin]);
+    const [row,kv]=await Promise.all([
+      stage.DB.prepare("SELECT tenant_id,origin FROM saas_stage_identity WHERE singleton=1").first<{tenant_id:string;origin:string}>(),
+      stage.CACHE.get("saas:stage-identity:v1")
+    ]);
+    if(row?.tenant_id!==id||row.origin!==origin||kv!==marker)return unavailable();
+    // The reserved object is a canonical, bounded ASCII JSON body. This permits
+    // provisioning through the account R2 REST API without exposing a setup endpoint.
+    // Reject missing, oversized, wrong-tenant or noncanonical bodies before dispatch.
+    const buckets=[stage.CUSTOMER_DOCUMENTS,stage.BRAND_ASSETS,stage.BACKUPS,stage.MOBILE_APP_DOWNLOADS];
+    const matched=await Promise.all(buckets.map(async bucket=>{
+      const object=await bucket?.get(".saas-stage/identity-v1");
+      if(!object)return false;
+      if(object.size!==marker.length){
+        await object.body?.cancel();
+        return false;
+      }
+      return await object.text()===marker;
+    }));
+    if(!matched.every(Boolean))return unavailable();
+  }catch{return unavailable()}
+  return null;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const stageFailure=await tenantStageGate(request,env);
+    if(stageFailure)return securityHeaders(stageFailure);
     const url = new URL(request.url);
     const path = url.pathname;
     const page = documentPath(path);
@@ -1572,6 +1615,8 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // Staging never executes production jobs, even if a cron was misconfigured.
+    if(tenantStageConfigured(env))return;
     // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
     // Keep the existing 5-minute invoice queue, operator PPPoE controls, and
     // the original HRM / BTRC schedule and all storage retention untouched.

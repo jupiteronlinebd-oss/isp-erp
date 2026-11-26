@@ -154,6 +154,8 @@ node scripts/test-nms-ingest-body.mjs
 python3 scripts/test-nms-runtime-schema.py
 python3 scripts/test-mobile-unified-login.py
 node scripts/test-tenant-business-boundaries.mjs
+node scripts/test-tenant-installation-preflight.mjs
+node scripts/test-tenant-stage-config.mjs
 node scripts/test-mobile-client-optional-data.mjs
 node scripts/test-mobile-native-role-navigation.mjs
 python3 scripts/test-mikrotik-service-state-schema.py
