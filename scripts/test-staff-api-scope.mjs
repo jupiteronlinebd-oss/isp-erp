@@ -88,7 +88,6 @@ sqlite.exec(`
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL DEFAULT 1000,speed_mbps INTEGER DEFAULT 20,duration_days INTEGER DEFAULT 30,mikrotik_router_id INTEGER,is_active INTEGER DEFAULT 1);
   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER DEFAULT 1);
   CREATE TABLE staff_branch_scopes(id INTEGER PRIMARY KEY,staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
-  CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id INTEGER,router_id INTEGER,status TEXT);
   CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
   CREATE TABLE customer_connection_state(customer_id INTEGER,connection_status TEXT,last_checked_at TEXT,last_online_at TEXT,offline_since TEXT,online_since TEXT);
   CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,role TEXT,is_active INTEGER DEFAULT 1);
@@ -113,7 +112,8 @@ for(const [id,pkg,router,archived] of [[1,1,1,null],[2,2,2,null],[3,3,3,null],[4
   sqlite.prepare("INSERT INTO tickets(id,ticket_number,customer_id,subject,description,priority,status,created_at) VALUES(?,?,?,'Test','Fixture','medium','open',?)").run(id,'TKT-'+id,id,today);
   sqlite.prepare("INSERT INTO package_changes(id,customer_id,created_at) VALUES(?,?,?)").run(id,id,today);
 }
-sqlite.exec("INSERT INTO customer_network_devices VALUES(1,5,2,'active'),(2,9,1,'active')");
+sqlite.exec(fs.readFileSync('migrations/0034_customer_network_devices.sql','utf8'));
+sqlite.exec("INSERT INTO customer_network_devices(id,customer_id,router_id,status,device_type) VALUES(1,5,2,'online','router'),(2,9,1,'online','router')");
 sqlite.exec(`
   INSERT INTO config_options(id,name,parent_id,category,status) VALUES
     (10,'North zone',NULL,'zone','active'),(20,'South zone',NULL,'zone','active'),
@@ -332,4 +332,43 @@ const writesBeforeNotice=writes;
 assert.equal((await notificationsApi.action(args('/api/billing-notifications','POST',{ids:[3],channel:'sms'}))).status,404);
 assert.equal(writes,writesBeforeNotice,'Out-of-scope notification must not queue or audit another client');
 assert.equal(notificationCalls,callsBefore+2);
+// Device inventory reuses the same authenticated Branch/POP scope.
+const deviceApi=await route('api.customer-network-devices.tsx');
+const deviceUrl='/api/customer-network-devices';
+const deviceActor=(id=100,role='manager',grants=['network.view','network.manage'])=>actor(id,role,grants);
+const addDevice=(overrides={})=>({customer_id:1,router_id:1,device_type:'router',mac_address:'02:00:00:00:00:11',...overrides});
+principal=null;
+assert.equal((await deviceApi.loader(args(deviceUrl+'?customer_id=1'))).status,401);
+principal=deviceActor(100,'manager',[]);
+assert.equal((await deviceApi.loader(args(deviceUrl+'?customer_id=1'))).status,403);
+assert.equal((await deviceApi.action(args(deviceUrl,'POST',addDevice()))).status,403);
+principal=deviceActor();
+const initialDeviceCount=sqlite.prepare('SELECT COUNT(*) n FROM customer_network_devices').get().n;
+for (const customer_id of [2,3,4,5,6,8,999]) {
+  assert.equal((await deviceApi.loader(args(deviceUrl+'?customer_id='+customer_id))).status,404);
+  assert.equal((await deviceApi.action(args(deviceUrl,'POST',addDevice({customer_id,router_id:null})))).status,404);
+}
+for (const router_id of [2,3,4,999]) {
+  assert.equal((await deviceApi.action(args(deviceUrl,'POST',addDevice({router_id})))).status,404);
+}
+assert.equal((await deviceApi.action(args(deviceUrl+'?id=1','DELETE'))).status,404);
+assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM customer_network_devices').get().n,initialDeviceCount);
+assert.equal(sqlite.prepare('SELECT status FROM customer_network_devices WHERE id=1').get().status,'online');
+assert.equal((await deviceApi.action(args(deviceUrl,'POST',addDevice(),'https://foreign.example.invalid'))).status,403);
+const inserted=await deviceApi.action(args(deviceUrl,'POST',addDevice()));
+assert.equal(inserted.status,201);
+const deviceId=(await inserted.json()).id;
+assert.equal((await deviceApi.action(args(deviceUrl,'POST',addDevice()))).status,409);
+const visibleDevices=await (await deviceApi.loader(args(deviceUrl+'?customer_id=1'))).json();
+assert.deepEqual(ids(visibleDevices.data),[deviceId]);
+principal=deviceActor(200,'manager',['*']);
+assert.equal((await deviceApi.loader(args(deviceUrl+'?customer_id=1'))).status,404);
+assert.equal((await deviceApi.action(args(deviceUrl+'?id='+deviceId,'DELETE'))).status,404);
+principal=deviceActor();
+assert.equal((await deviceApi.action(args(deviceUrl+'?id='+deviceId,'DELETE'))).status,200);
+assert.equal(sqlite.prepare('SELECT status FROM customer_network_devices WHERE id=?').get(deviceId).status,'retired');
+principal=deviceActor(1,'super_admin',['*']);
+assert.equal((await deviceApi.loader(args(deviceUrl+'?customer_id=5'))).status,200);
+assert.equal((await deviceApi.loader(args(deviceUrl+'?customer_id=6'))).status,200);
+console.log('PASS: device identity inventory shares existing Branch/POP scope; authorized add and archive, duplicate prevention, unauthorized router binding and cross-scope access verified');
 sqlite.close();
