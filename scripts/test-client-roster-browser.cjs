@@ -532,7 +532,7 @@ async function verifyClientFormParity(browser) {
       fileName:absolute,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}
     }).outputText;
     vm.runInNewContext(code,{exports,console,Date,URL,Response,crypto:globalThis.crypto,require(specifier){
-      if(specifier==='react'||specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='react'||specifier==='react/jsx-runtime'||specifier==='react-dom')return require(specifier);
       if(specifier==='react-router')return router;
       if(specifier.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
       // Server-only imports are unused in this render. A submit is impossible.
