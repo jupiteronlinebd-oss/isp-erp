@@ -73,6 +73,11 @@ sqlite.exec(`
  INSERT INTO payments(id,customer_id,entry_by,payment_status,invoice_id,received_by,amount,advance_amount,discount_amount,payment_method)
  VALUES(11,10,42,'pending',11,42,100,0,0,'cash'),(12,10,31,'pending',12,31,100,0,0,'cash'),(13,10,31,'pending',13,31,100,0,0,'cash'),(14,999,42,'pending',13,42,100,0,0,'cash'),(15,10,42,'pending',15,42,100,0,0,'cash');
 `);
+sqlite.exec(`CREATE TRIGGER trg_payment_no_self_approval
+ BEFORE UPDATE OF payment_status,approved_by ON payments
+ WHEN NEW.payment_status IN ('completed','rejected') AND NEW.approved_by IS NOT NULL AND NEW.approved_by=NEW.received_by
+ BEGIN SELECT RAISE(ABORT,'Payment receiver cannot approve or reject their own payment'); END;`);
+sqlite.exec(fs.readFileSync('migrations/2026-11-27_daily_collection_self_approval.sql','utf8'));
 async function decide(id,decision,reason,role="admin"){
  return runAction({context:{cloudflare:{env:{DB:d}}},request:new Request('https://erp.test/api/payments/approvals',{
   method:'POST',headers:{role,origin:'https://erp.test','content-type':'application/json'},
