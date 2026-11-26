@@ -18,7 +18,9 @@ assert '["up", "down", "degraded", "unknown"]' in collector
 assert '["up", "down", "degraded", "unknown"]' in receiver
 assert '["online", "offline", "los", "unknown"]' in collector
 assert '["online", "offline", "los", "unknown"]' in receiver
-assert 'reading >= -80 && reading <= 25' in collector
+assert 'parseOltOpticalDbm(value, column.scale)' in collector
+assert 'reading !== null' in collector
+assert 'column.encoding === "hex" ? null' in collector
 assert 'value >= -80 && value <= 25' in receiver
 assert 'validKey(row.key)' in collector
 assert 'itemKey(r.key)' in receiver
@@ -47,7 +49,7 @@ print("OLT collector/receiver compatibility checks passed")
 import subprocess
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,assertUniqueSnmpItemKeys,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes,switchSnmpVersion,openSwitchSnmpSession} from './scripts/snmp-collector-delivery.mjs';
+import {deliverSnmpBatch,resolveSnmpPaths,collectSnmpPaths,pullOracleSnmpConfig,ackOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,assertUniqueSnmpItemKeys,parseOltOpticalDbm,parseSnmpUint32,parseSnmpCounter64,calculateSnmpRateBps,boundedSwitchIndexes,switchSnmpVersion,openSwitchSnmpSession} from './scripts/snmp-collector-delivery.mjs';
 // Poll more than the former 450-port cutoff without truncating, and reject
 // oversized combined columns before the collector starts sending chunks.
 const names=new Map(Array.from({length:600},(_,i)=>[600-i,'port']));
@@ -57,6 +59,19 @@ assert.equal(complete.length,602);
 assert.deepEqual(complete.slice(-3),[600,601,1000]);
 assert.equal(boundedSwitchIndexes(new Map(Array.from({length:1000},(_,i)=>[i+1,'p'])),new Map()).length,1000);
 assert.throws(()=>boundedSwitchIndexes(new Map(Array.from({length:1000},(_,i)=>[i+1,'p'])),new Map([[1001,'extra']])),/sample limit/);
+// Reject coercion of invalid optical readings/scales to a false 0 dBm.
+for(const invalid of [null,undefined,false,true,[],{},'', ' ', '0x10','0b10','NaN','Infinity','-Infinity','-20 dBm','1e-2',NaN,Infinity])
+ assert.equal(parseOltOpticalDbm(invalid,0.01),null);
+for(const invalid of [null,false,true,[],{},'', ' ', '0x10',0,-0,'0','-0','1e-999',NaN,Infinity])
+ assert.equal(parseOltOpticalDbm('-2000',invalid),null);
+assert.equal(parseOltOpticalDbm('-2000',0.01),-20);
+assert.equal(parseOltOpticalDbm(' 2000 ','-1e-2'),-20);
+assert.equal(parseOltOpticalDbm('0',0.01),0);
+assert.equal(parseOltOpticalDbm(-20.1236),-20.124);
+assert.equal(parseOltOpticalDbm('-80'),-80);
+assert.equal(parseOltOpticalDbm('25'),25);
+assert.equal(parseOltOpticalDbm('-80.01'),null);
+assert.equal(parseOltOpticalDbm('25.01'),null);
 // Unknown SNMP fields and imprecise counters must not become zero traffic.
 for(const bad of [undefined,null,'',' ','-1','1.5','1e3',false,4294967296,NaN])
  assert.equal(parseSnmpUint32(bad),null);

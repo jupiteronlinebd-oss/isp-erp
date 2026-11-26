@@ -148,6 +148,24 @@ export function assertUniqueSnmpItemKeys(rows){
 // unsafe JS integers and values outside the wire type must stay unknown.
 const UINT32_MAX=4294967295;
 const UINT64_MAX=(1n<<64n)-1n;
+// Accept actual numeric SNMP observations and a verified nonzero scale only.
+// Null/boolean/hex/coercible objects and an invalid scale must never become
+// a plausible 0 dBm reading. Vendor-specific sentinels still require MIB review.
+export function parseOltOpticalDbm(value,scale=1){
+  const decimal=(v,exponent=false)=>{
+    if(typeof v==="number")return Number.isFinite(v)?v:null;
+    if(typeof v!=="string"||v.length>64)return null;
+    const pattern=exponent?/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/:/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+    if(!pattern.test(v.trim()))return null;
+    const n=Number(v.trim());
+    return Number.isFinite(n)?n:null;
+  };
+  const raw=decimal(value),multiplier=decimal(scale,true);
+  if(raw===null||multiplier===null||multiplier===0)return null;
+  const reading=raw*multiplier;
+  return Number.isFinite(reading)&&reading >= -80 && reading <= 25?Math.round(reading*1000)/1000:null;
+}
+
 export function parseSnmpUint32(value){
   if(Buffer.isBuffer(value))value=value.toString("ascii").trim();
   if(typeof value==="string"){

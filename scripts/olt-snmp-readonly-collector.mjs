@@ -6,7 +6,7 @@
  * Only subtree/GET-BULK operations are used. There are NO SNMP SET calls.
  */
 import { readFile } from "node:fs/promises";
-import { legacySnmpTokenRequired,submitSnmpPoll, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,assertUniqueSnmpItemKeys,createOracleSnmpSpool } from "./snmp-collector-delivery.mjs";
+import { legacySnmpTokenRequired,submitSnmpPoll,parseOltOpticalDbm, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,assertUniqueSnmpItemKeys,createOracleSnmpSpool } from "./snmp-collector-delivery.mjs";
 
 const configPath = process.argv[2] || process.env.OLT_COLLECTOR_CONFIG;
 if (!configPath) throw new Error("Usage: node olt-snmp-readonly-collector.mjs ./collector.json");
@@ -90,10 +90,9 @@ async function sampleTable(session, type, fields) {
         if (!allowed.includes(mapped)) throw new Error("Invalid verified " + type + " status mapping: " + mapped);
         row.status = mapped;
       } else if (column.field === "rx_power_dbm" || column.field === "tx_power_dbm") {
-        const multiplier = column.scale === undefined ? 1 : Number(column.scale);
-        const reading = Number(value) * multiplier;
-        if (value && Number.isFinite(reading) && reading >= -80 && reading <= 25) {
-          row[column.field] = Math.round(reading * 1000) / 1000;
+        const reading = column.encoding === "hex" ? null : parseOltOpticalDbm(value, column.scale);
+        if (reading !== null) {
+          row[column.field] = reading;
         } else if (value) {
           // Ignore invalid vendor sentinel/scale values instead of rejecting an entire batch.
           console.warn("OLT optical value outside accepted dBm range; omitting", type, column.field, entry.suffix);
