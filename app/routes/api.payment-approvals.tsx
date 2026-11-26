@@ -97,22 +97,33 @@ export async function action({context,request}:ActionFunctionArgs) {
       }
       const invoiceIds=[...new Set(rows.results.map(p=>p.invoice_id))];
       const statements:any[]=[];
-      // Daily Collection may approve the actor's own pending entry, but only after
-      // the same approval permission and customer scope checks above.
-      const reviewGuard=decision==="rejected"?" AND (entry_by IS NULL OR entry_by<>?)":"";
-      const reviewArgs=decision==="rejected"?[session.staffId]:[];
-      statements.push(env.DB.prepare("UPDATE payments SET payment_status=?,approved_by=?,approved_at=datetime('now') WHERE id IN ("+placeholders+") AND payment_status='pending'"+reviewGuard+" AND (SELECT COUNT(*) FROM payments WHERE id IN ("+placeholders+") AND payment_status='pending'"+reviewGuard+")=?")
-        .bind(decision,session.staffId,...ids,...reviewArgs,...ids,...reviewArgs,ids.length));
-      if(decision==="completed") for(const invoiceId of invoiceIds) statements.push(env.DB.prepare("UPDATE invoices SET status=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END,paid_date=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN datetime('now') ELSE NULL END WHERE id=? AND EXISTS(SELECT 1 FROM payments WHERE invoice_id=? AND id IN ("+placeholders+") AND payment_status='completed' AND approved_by=?)").bind(invoiceId,invoiceId,invoiceId,invoiceId,invoiceId,...ids,session.staffId));
+      // Only the Daily Collection bulk approval route may request this narrow
+      // exception. Both a row approval and a bulk approval use payment_ids.
+      const ownReceivedEntry=decision==="completed"&&rows.results.some(
+        p=>p.entry_by===session.staffId&&p.received_by===session.staffId
+      );
+      const selection=JSON.stringify(ids);
+      if(ownReceivedEntry){
+        statements.push(env.DB.prepare("INSERT INTO daily_collection_approve_pending(reviewer_id,payment_ids) VALUES(?,?)")
+          .bind(session.staffId,selection));
+      }else{
+        const reviewGuard=decision==="rejected"?" AND (entry_by IS NULL OR entry_by<>?)":"";
+        const reviewArgs=decision==="rejected"?[session.staffId]:[];
+        statements.push(env.DB.prepare("UPDATE payments SET payment_status=?,approved_by=?,approved_at=datetime('now') WHERE id IN (SELECT value FROM json_each(?)) AND payment_status='pending'"+reviewGuard+" AND (SELECT COUNT(*) FROM payments WHERE id IN (SELECT value FROM json_each(?)) AND payment_status='pending'"+reviewGuard+")=?")
+          .bind(decision,session.staffId,selection,...reviewArgs,selection,...reviewArgs,ids.length));
+      }
+      if(decision==="completed") for(const invoiceId of invoiceIds) statements.push(env.DB.prepare("UPDATE invoices SET status=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN 'paid' WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>0 THEN 'partial' ELSE 'unpaid' END,paid_date=CASE WHEN (SELECT COALESCE(SUM(amount+discount_amount),0) FROM payments WHERE invoice_id=? AND payment_status='completed')>=amount THEN datetime('now') ELSE NULL END WHERE id=? AND EXISTS(SELECT 1 FROM payments WHERE invoice_id=? AND id IN (SELECT value FROM json_each(?)) AND payment_status='completed' AND approved_by=?)").bind(invoiceId,invoiceId,invoiceId,invoiceId,invoiceId,selection,session.staffId));
       for(const p of rows.results){
         if(decision==="completed") statements.push(env.DB.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by=?) AND NOT EXISTS(SELECT 1 FROM finance_ledger_entries WHERE reference_type='payment' AND reference_id=? AND entry_type='customer_payment')").bind(accountIds.get(p.payment_method.toLowerCase()),p.amount,String(p.id),"Approved customer payment via "+p.payment_method,session.staffId,p.id,session.staffId,String(p.id)));
         statements.push(env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,?,?,?, ?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status=? AND approved_by=?) AND NOT EXISTS(SELECT 1 FROM erp_audit_logs WHERE actor_staff_id=? AND action=? AND module='payments' AND entity_type='payment' AND entity_id=?)").bind(session.staffId,"payment."+decision,"payments","payment",String(p.id),JSON.stringify({decision,batch:true,selected_count:ids.length,reason:reason||null,self_approved:decision==="completed"&&p.entry_by!==null&&Number(p.entry_by)===session.staffId}),p.id,decision,session.staffId,session.staffId,"payment."+decision,String(p.id)));
       }
       const results=await env.DB.batch(statements);
-      if(Number(results[0]?.meta?.changes||0)!==ids.length)
+      if(!ownReceivedEntry&&Number(results[0]?.meta?.changes||0)!==ids.length)
         return Response.json({success:false,error:"Selected payments changed before approval; no batch changes were committed. Refresh and retry."},{status:409});
       return Response.json({success:true,message:ids.length+" selected payment(s) "+(decision==="completed"?"approved":"rejected")},{headers:{"Cache-Control":"no-store"}});
-    } catch {
+    } catch (error) {
+      if(error instanceof Error&&error.message.includes("Daily Collection payment selection is no longer pending"))
+        return Response.json({success:false,error:"Selected payments changed before approval; no batch changes were committed. Refresh and retry."},{status:409});
       return Response.json({success:false,error:"Bulk payment decision could not be fully recorded. Contact an administrator before retrying."},{status:500});
     }
   }
