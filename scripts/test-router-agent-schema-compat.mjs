@@ -311,6 +311,37 @@ function request(value = token,capability = {}) {
   const r=await exports.handleMikrotikAgentPoll(request(token,{agent_role:"unknown"}),env);
   assert.equal(r.status,400);assert.equal(writes.length,0);
 }
+{
+  // Use the real authenticated ACK handler. Explicit monitor or control-IPAM
+  // payloads must be rejected before command lookup, queue writes or IPAM work.
+  const ack=(body,value=token)=>new Request("https://erp.jupiterbd.net/api/mikrotik/agent/ack",{
+    method:"POST",headers:{Authorization:"Bearer "+value,"Content-Type":"application/json"},body:JSON.stringify(body),
+  });
+  for(const [body,status] of [
+    [{agent_role:"monitor",results:[{id:77,success:true}]},403],
+    [{agent_role:"monitor",ipam_binding:{id:77}},403],
+    [{agent_role:"pppoe",ipam_binding:{id:77},results:[]},403],
+    [{agent_role:"pppoe",ipam_binding:null},403],
+    [{agent_role:"unknown",results:[]},400],
+  ]){
+    const {env,calls,writes}=environment();
+    assert.equal((await exports.handleMikrotikAgentAck(ack(body),env)).status,status);
+    assert.equal(writes.length,0);
+    assert.ok(!calls.some(sql=>sql.includes("mikrotik_agent_commands")||sql.includes("ipam_managed_addresses")));
+  }
+  for(const body of [{agent_role:"pppoe",agent_version:"1.23",results:[]},{results:[]},[]]){
+    const {env,writes}=environment();
+    const response=await exports.handleMikrotikAgentAck(ack(body),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{success:true,accepted:0,failed:0});
+    assert.equal(writes.length,0);
+  }
+  const {env,writes}=environment();
+  assert.equal((await exports.handleMikrotikAgentAck(ack({ipam_binding:{id:77}}),env)).status,409,"Legacy IPAM ACK remains routed to its existing handler");
+  assert.equal((await exports.handleMikrotikAgentAck(ack({agent_role:"pppoe",results:[]},"josmt_"+"b".repeat(64)),env)).status,401);
+  assert.equal(writes.length,0);
+}
+console.log("PASS explicit split ACK role: monitor and control-IPAM denied; legacy envelopes preserved");
 console.log("PASS split agent poll: PPPoE commands only, independent monitoring/accounting, legacy compatibility");
 console.log("PASS Router Agent D1 pattern limit: current agent poll, exact retry scope, legacy and unrelated commands preserved");
 console.log("PASS Router Agent schema compatibility: missing uptime metadata, legacy, modern, rejected key, unexpected DB errors");
