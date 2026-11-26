@@ -93,6 +93,13 @@ async function main(){
   assert.equal(await dispatchPppoe(env,router,rows,subject,queue),"applied");assert.equal(queued,1);
   await withCustomerDispatch(db,11,async()=>{assert.equal((await withCustomerDispatch(db,11,async()=>assert.fail())).status,409);return new Response();});
   const installer=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22);
+  // Explicit monitor-only selection must fail closed when the telemetry link is absent.
+  const scopeKey="josmt_"+"a".repeat(64),scopeOrigin="https://erp.example";
+  for(const missing of [undefined,null]){
+    assert.throws(()=>buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"monitor"),/linked telemetry router/);
+    assert.equal(buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"both"),buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"pppoe"),"Keep the legacy unlinked control-only default");
+  }
+  assert.throws(()=>buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,22,"invalid"),/Invalid Router Agent installer role/);
   const agent=installer.slice(installer.indexOf(':local scriptName "jos-erp-router-agent"'));
   assert.ok(installer.includes("jbdBridgeOffset") && !agent.includes("jbdBridgeOffset"));
   const monitor=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor");

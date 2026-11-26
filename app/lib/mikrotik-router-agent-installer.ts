@@ -634,6 +634,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
 }
 
 export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both", options: RouterAgentInstallOptions = {}): string {
+  if (part !== "both" && part !== "monitor" && part !== "pppoe") throw new Error("Invalid Router Agent installer role.");
   const pppoeSeconds = selectedInterval(options.pppoeSeconds, DEFAULT_PPPOE_INSTALL_SECONDS);
   const monitorSeconds = selectedInterval(options.monitorSeconds, DEFAULT_MONITOR_INSTALL_SECONDS);
   const updateExisting = options.updateExistingIntervals === true;
@@ -649,6 +650,8 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
 
   const monitorRouterId = telemetryRouterId == null ? null : Number(telemetryRouterId);
   if (monitorRouterId !== null && (!Number.isSafeInteger(monitorRouterId) || monitorRouterId < 1)) throw new Error("A valid linked telemetry router is required.");
+  // Explicit read-only monitor selection must never fall back to a write-capable legacy PPPoE installer.
+  if (part === "monitor" && monitorRouterId === null) throw new Error("The monitor installer requires a linked telemetry router.");
   if(options.brandName?.trim()&&monitorRouterId===null)throw new Error("Brand-specific installers require a linked router registration.");
   const names=getRouterAgentScriptNames(options.brandName);
   const marker=options.brandName?.trim()&&monitorRouterId!==null?ownedScriptMarker(origin,monitorRouterId,"pppoe"):undefined;
