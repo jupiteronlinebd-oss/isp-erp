@@ -1,7 +1,9 @@
 import { effectiveBillingDay } from "./invoice-generation-calendar";
 type Day = {year:number;month:number;day:number};
-type Choice = "partial" | "full" | "custom";
-type CoverageQuote = { start:string; end:string; days:number; recurringDay:number; poisha:number; firstChoice?:Choice };
+export type ActivationBillChoice = "partial" | "full" | "partial_full" | "custom";
+type Choice = ActivationBillChoice;
+type ServiceLine = { start:string; end:string; days:number; poisha:number };
+type CoverageQuote = ServiceLine & { recurringDay:number; firstChoice?:Choice; breakdown?:{partial:ServiceLine;full:ServiceLine} };
 const DAY=86400000;
 const iso=(ms:number)=>new Date(ms).toISOString().slice(0,10);
 function parse(value:string):number {
@@ -39,6 +41,16 @@ export function firstBill(startDate:string,regularDay:number,monthlyPoisha:numbe
   validateAmount(monthlyPoisha);
   const start=parse(startDate);
   const scheduled=boundary(start,regularDay,0);
+  if(choice==="partial_full"){
+    if(scheduled===start)throw new RangeError("There is no partial period on the normal billing date.");
+    const {start:partialStart,end:partialEnd,days:partialDays,poisha:partialPoisha}=firstBill(startDate,regularDay,monthlyPoisha,"partial");
+    if(partialPoisha<=0)throw new RangeError("The partial period must have a positive charge.");
+    const {start:fullStart,end:fullEnd,days:fullDays,poisha:fullPoisha}=followingBill(partialEnd,regularDay,monthlyPoisha);
+    return {start:startDate,end:fullEnd,days:partialDays+fullDays,recurringDay:regularDay,
+      poisha:partialPoisha+fullPoisha,firstChoice:choice,
+      breakdown:{partial:{start:partialStart,end:partialEnd,days:partialDays,poisha:partialPoisha},
+        full:{start:fullStart,end:fullEnd,days:fullDays,poisha:fullPoisha}}};
+  }
   const recurringDay=choice==="full"?parts(start).day:regularDay;
   const exclusive=choice==="full"?boundary(start,recurringDay,1)
     :choice==="partial"?(scheduled>start?scheduled:boundary(start,regularDay,1))
@@ -57,7 +69,9 @@ export function followingBill(lastEnd:string,recurringDay:number,monthlyPoisha:n
 // Not an authorization token. An exact echo proves the form displayed the
 // same dates and amount the server recalculates from its trusted inputs.
 export function billQuoteKey(plan:ReturnType<typeof firstBill>,dueDay:number) {
-  return [plan.start,plan.end,plan.recurringDay,plan.poisha,dueDay].join("|");
+  const core=[plan.start,plan.end,plan.recurringDay,plan.poisha,dueDay];
+  const b=plan.breakdown;
+  return (b?[...core,"partial_full",b.partial.end,b.partial.poisha,b.full.start,b.full.poisha]:core).join("|");
 }
 const normalize=(s:unknown)=>String(s??"").trim().toLowerCase();
 export function billableCustomer(status:unknown,billingStatus:unknown,rate:unknown) {
