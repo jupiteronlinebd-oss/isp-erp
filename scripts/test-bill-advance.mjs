@@ -33,10 +33,13 @@ const metadataSource=readFileSync("app/lib/payment-referenced-months.ts","utf8")
 const normalizeReferencedMonths=vm.runInNewContext(stripTypeScriptTypes(metadataSource)+"\nnormalizeReferencedMonths");
 const scopeSource=readFileSync("app/lib/customer-branch-scope.server.ts","utf8").replace("export const ","const ");
 const STAFF_CUSTOMER_SCOPE_SQL=vm.runInNewContext(stripTypeScriptTypes(scopeSource)+"\nSTAFF_CUSTOMER_SCOPE_SQL");
+const fixturePermission=(_actor,permission)=>permission!==deniedPermission;
+const permissionSource=readFileSync("app/lib/daily-collection-permissions.server.ts","utf8").replace(/^import .*;\s*$/gm,"").replaceAll("export ","");
+const approvalPermissions=vm.runInNewContext(stripTypeScriptTypes(permissionSource)+"\n({isScopedCollectionAdmin,isGlobalCollectionAdmin,canDeleteCollection,canReverseCollection})",{hasPermission:fixturePermission});
 function route(path){
   const source=readFileSync(path,"utf8").replace(/^import .*;\s*$/gm,"").replaceAll("export async function","async function");
   const context=vm.createContext({Response,Request,crypto,Intl,Date,console,
-    normalizeReferencedMonths,STAFF_CUSTOMER_SCOPE_SQL,getStaffSession:()=>({role:actorRole,staffId}),isSameOrigin:()=>true,hasPermission:(_actor,permission)=>permission!==deniedPermission,getPaymentSettlementScope:()=>({allowed:true})});
+    ...approvalPermissions,normalizeReferencedMonths,STAFF_CUSTOMER_SCOPE_SQL,getStaffSession:()=>({role:actorRole,staffId}),isSameOrigin:()=>true,hasPermission:fixturePermission,getPaymentSettlementScope:()=>({allowed:true})});
   return vm.runInContext(stripTypeScriptTypes(source)+"\naction",context);
 }
 const receive=route("app/routes/api.payments.tsx"),approve=route("app/routes/api.payment-approvals.tsx");
