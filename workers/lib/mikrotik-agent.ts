@@ -362,12 +362,23 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // router failures, overwrite current desired states, or touch credentials.
   // Each restored command is still validated against current customer mapping
   // and its current desired ON/OFF state before being sent to RouterOS.
+  // D1 limits LIKE/GLOB patterns to 50 bytes. Match the same ASCII
+  // case-insensitive prefixes literally instead; retain router/status scope.
+  // Only the latest command for a customer can recover, and only when no
+  // command is already open. This preserves the partial unique queue index
+  // and avoids reopening stale work superseded by a newer command.
   if (supportsProfileWarning) {
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
       WHERE router_id=? AND status='failed' AND
-        (last_error LIKE 'Selected PPPoE profile is not in the latest profile sync%'
-         OR last_error LIKE 'No MikroTik PPPoE profile is mapped to this client%')`)
+        (instr(lower(last_error),'selected pppoe profile is not in the latest profile sync')=1
+         OR instr(lower(last_error),'no mikrotik pppoe profile is mapped to this client')=1)
+        AND NOT EXISTS (
+          SELECT 1 FROM mikrotik_agent_commands AS other
+          WHERE other.router_id=mikrotik_agent_commands.router_id
+            AND other.customer_id=mikrotik_agent_commands.customer_id
+            AND (other.status IN ('pending','claimed') OR other.id>mikrotik_agent_commands.id)
+        )`)
       .bind(identity.routerId).run();
   }
 

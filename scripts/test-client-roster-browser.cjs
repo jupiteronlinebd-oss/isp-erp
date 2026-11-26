@@ -27,7 +27,8 @@ async function metrics(page) {
   return page.evaluate(() => {
     const visible = element => Boolean(element.offsetWidth || element.offsetHeight || element.getClientRects().length) && getComputedStyle(element).visibility !== 'hidden';
     const table = document.querySelector('table.client-roster-table');
-    const rows = [...table.querySelectorAll('tbody > tr')];
+    const phoneTable=innerWidth<=600&&Boolean(table.closest('.roster-phone-table'));
+  const rows = [...table.querySelectorAll('tbody > tr')];
     const tallestRow=rows.reduce((tallest,row)=>!tallest||row.getBoundingClientRect().height>tallest.getBoundingClientRect().height?row:tallest,null);
     const mobileGroups = [...table.querySelectorAll('tbody [data-roster-group]')].filter(visible);
     const controls = [...table.querySelectorAll('button[role="switch"],.billing-status-button')].filter(visible);
@@ -36,7 +37,7 @@ async function metrics(page) {
       return { kind: element.getAttribute('role') === 'switch' ? 'connection' : 'billing', label: element.textContent.trim(),
         left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width),
         cellLeft: Math.round(cell.left), cellRight: Math.round(cell.right),
-        overflow: box.left < cell.left - 1 || box.right > cell.right + 1 || box.left < -1 || box.right > innerWidth + 1 || element.scrollWidth > element.clientWidth + 1 };
+        overflow: box.left < cell.left - 1 || box.right > cell.right + 1 || (!phoneTable && (box.left < -1 || box.right > innerWidth + 1)) || element.scrollWidth > element.clientWidth + 1 };
     });
     const wrappedSwitchLabels = [...table.querySelectorAll('button[role="switch"] > span')].filter(visible).filter(element => {
       const range = document.createRange(); range.selectNodeContents(element);
@@ -57,7 +58,7 @@ async function metrics(page) {
       rowHeights: rows.map(row => Math.round(row.getBoundingClientRect().height)),
       tallestRowCells:tallestRow?[...tallestRow.children].map(cell=>({group:cell.dataset.rosterGroup||'select',width:Math.round(cell.getBoundingClientRect().width),contentHeight:Math.round(cell.firstElementChild?.getBoundingClientRect().height||0)})):[],
       rowWidths: rows.map(row => Math.round(row.getBoundingClientRect().width)),
-      groupOverflows: mobileGroups.filter(element => element.getBoundingClientRect().right > innerWidth + 1).map(element => element.dataset.rosterGroup),
+      groupOverflows: mobileGroups.filter(element => element.getBoundingClientRect().right > (phoneTable?table.getBoundingClientRect().right:innerWidth) + 1).map(element => element.dataset.rosterGroup),
       controlBounds, controlOverflows: controlBounds.filter(control => control.overflow), wrappedSwitchLabels,paymentInk,monitoringLinkProblems,
       billingStatusCount: table.querySelectorAll('.billing-status-button').length,
       rowActionIds: rows[0]?[...rows[0].querySelectorAll('[data-roster-action]')].map(element=>element.dataset.rosterAction):[],
@@ -133,6 +134,7 @@ async function checkMonitoringDetails(page) {
   // The desktop panel deliberately overlays a wider area than its summary.
   // Measure the displayed panel and its fields, not the summary's scroll area.
   const panel=details.locator(':scope>div');
+  if(page.viewportSize().width<=600)await panel.scrollIntoViewIfNeeded();
   const bounds=await panel.evaluate(element=>{const box=element.getBoundingClientRect();return{left:box.left,right:box.right,viewport:innerWidth,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,clippedFields:[...element.querySelectorAll('dt,dd,small,a')].filter(field=>{const rect=field.getBoundingClientRect();return rect.width<=0||rect.height<=0||rect.left<box.left-1||rect.right>box.right+1||field.scrollWidth>field.clientWidth+1;}).map(field=>field.textContent)};});
   assert.ok(bounds.left>=0&&bounds.right<=bounds.viewport+1&&bounds.scrollWidth<=bounds.clientWidth+1,'Monitoring details retain the diagnostic fields without horizontal clipping');
   assert.deepEqual(bounds.clippedFields,[],'All Monitoring diagnostic labels, values and links remain visibly inside the panel');
@@ -189,33 +191,41 @@ async function checkVisibility(page, name) {
   await columns.locator('summary').click();
   const server=columns.getByLabel('Server',{exact:true});
   await server.uncheck();await settleLayout(page);
-  const groups=page.locator('table.client-roster-table [data-roster-group="network"]');
-  assert.equal(await groups.count(),6,'The same permitted header and five field groups remain mounted');
-  assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Hiding the last visible field hides its entire group and heading');
+  const compactBilling=name==='billing'&&await page.locator('[data-roster-reference="billing"]').count()===1;
+  const network=compactBilling?'[data-phone-field="ref-optical"]':'[data-roster-group="network"]';
+  const groups=page.locator('table.client-roster-table '+network);
+  assert.equal(await groups.count(),6,'The same permitted header and five network fields remain mounted');
+  assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Hiding the last visible source hides the whole group');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),0,'Nested optical source markers honor Server visibility');
   assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
   assert.equal(await page.locator('.client-remote-fallback:visible').first().innerText(),'rafiq1081','The PPPoE username remains readable when its network source is hidden');
   await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
-  assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
+  assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
-  assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
-  assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
-  assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
-  if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+  assert.equal(await page.locator('table.client-roster-table tbody '+network+':visible').count(),5,'Restoring a source field restores every group');
+  assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),compactBilling?0:5,'Compact Billing keeps optical details inline without a network read trigger');
+  await checkRemoteIpLinks(page);
+  if(page.viewportSize().width>1200)assert.equal(await page.locator('table.client-roster-table thead '+network+':visible').count(),1);
 }
 async function checkRemoteIpLinks(page) {
   const rows=page.locator('table.client-roster-table tbody>tr');
   for(const [index,text,href] of [[0,'rafiq1081','http://100.64.1.11/'],[2,'fatema3001','http://[2001:db8::13]/']]){
-    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible');
+    const link=rows.nth(index).locator('a[data-menu-key="client-remote-ip"]:visible').filter({hasText:text});
+    assert.equal(await link.count(),1);
     assert.equal(await link.innerText(),text,'The username itself is the live-IP link');
     assert.equal(await link.getAttribute('href'),href);
     assert.equal(await link.getAttribute('target'),'_blank');
     assert.equal(await link.getAttribute('rel'),'noopener noreferrer');
   }
   for(const index of [1,4])assert.equal(await rows.nth(index).locator('a[data-menu-key="client-remote-ip"]').count(),0,'Offline or stale observations never create a remote link');
-  assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3);
+  const addressLinks=rows.locator('.bl-router-addresses a[data-menu-key="client-remote-ip"]:visible');
+  assert.equal((await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count())-await addressLinks.count(),3);
+  for(const addr of await addressLinks.all()){
+    const observed=(await addr.innerText()).trim(), href=await addr.getAttribute('href');
+    assert.equal(href,observed.includes(':')?'http://['+observed+']/':'http://'+observed+'/');
+  }
   assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
 }
 async function checkDirectConnectionToggle(page,label){
@@ -228,7 +238,11 @@ async function checkDirectConnectionToggle(page,label){
   assert.equal(await page.locator('dialog[open]').count(),0,'A single Internet ON/OFF click never opens an application confirmation');
   assert.equal(requests.length,1,'One click submits one guarded router request');
   assert.deepEqual(requests[0].body,{customer_id:1,desired_state:'off',expected_version:7});
-  assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  if(await button.getAttribute('data-presence-in-switch')){
+    assert.equal(await button.locator('.bl-switch-thumb').innerText(),'OFF');
+    assert.equal(await button.locator('.bl-switch-thumb').evaluate(el=>getComputedStyle(el).borderTopStyle),'dashed','A queued OFF is not shown as acknowledged');
+    assert.equal(await button.locator('.bl-switch-presence').innerText(),'Online','The observed session does not change when the request is queued');
+  }else assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
   assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
   await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
 }
@@ -253,6 +267,11 @@ async function assertReceiveBrand(dialog,label){
   const contrast=(a,b)=>{const levels=[lum(a),lum(b)].sort((x,y)=>y-x);return(levels[0]+.05)/(levels[1]+.05);};
   for(const [fg,bg] of [[palette.heading,palette.headingBg],[palette.body,palette.background],[palette.ctaInk,palette.cta]])assert.ok(contrast(fg,bg)>=4.5,label+' text meets 4.5:1 contrast');
   assert.ok(contrast(palette.entryLine,palette.entryBg)>=3,label+' input outline meets 3:1 contrast');
+}
+async function openDailyReceive(page){
+  await page.locator('.collection .receive-cta').click();
+  await page.getByRole('dialog',{name:'Select customer for Receive Bill'}).getByRole('textbox').fill('Mamun');
+  await page.locator('[data-collection-customer-result]').first().click();
 }
 async function checkSavedCollection(page,name,label){
   const rows=page.locator('table.client-roster-table tbody>tr'),paid=rows.first().locator('.billing-status-menu');
@@ -506,6 +525,7 @@ async function verifyClientFormParity(browser) {
     useLoaderData:()=>loaderData,useActionData:()=>undefined,
     useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
     useRevalidator:()=>({state:'idle',revalidate(){throw Error('Unexpected revalidation');}}),
+    useNavigate:()=>()=>{throw Error('Unexpected navigation in read-only client form fixture');},
     Link:({to,children,...props})=>React.createElement('a',{href:to,...props},children),
     Form:({children,...props})=>React.createElement('form',props,children),
   };
@@ -517,7 +537,7 @@ async function verifyClientFormParity(browser) {
       fileName:absolute,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}
     }).outputText;
     vm.runInNewContext(code,{exports,console,Date,URL,Response,crypto:globalThis.crypto,require(specifier){
-      if(specifier==='react'||specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='react'||specifier==='react/jsx-runtime'||specifier==='react-dom')return require(specifier);
       if(specifier==='react-router')return router;
       if(specifier.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
       // Server-only imports are unused in this render. A submit is impossible.
@@ -595,6 +615,29 @@ async function main() {
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    // Exact-phone density/scroll test uses 13 synthetic clients and includes both localized long names.
+    for(const width of [360,390])for(const theme of ['light','dark'])for(const name of ['customers','billing','monitoring']){
+      const page=await browser.newPage({viewport:{width,height:844},hasTouch:true});
+      try{
+        await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=phone-density`);
+        await page.locator('.roster-phone-table tbody>tr').first().waitFor();await settleLayout(page);
+        const view=await page.locator('.roster-phone-table').evaluate(el=>{
+          const table=el.querySelector('table'),rows=[...table.querySelectorAll('tbody>tr')];
+          window.scrollBy(0,el.getBoundingClientRect().top-78);
+          const visible=rows.filter(row=>{const b=row.getBoundingClientRect();return b.top>=60&&b.bottom<=innerHeight;}).length;
+          return {rows:rows.length,visible,fit:document.documentElement.scrollWidth<=innerWidth+1,
+            table:getComputedStyle(table).display,scroll:el.scrollWidth>el.clientWidth,
+            switches:rows.map(row=>row.querySelectorAll('button[role="switch"]').length),
+            touches:rows.flatMap(row=>[...row.querySelectorAll('button[role="switch"],.billing-status-button,.list-row-actions>summary')].map(el=>el.getBoundingClientRect().height))};
+        });
+        assert.equal(view.rows,13);assert.ok(view.visible>=10,JSON.stringify(view));
+        assert.equal(view.table,'table');assert.ok(view.fit&&view.scroll);
+        assert.ok(view.switches.every(count=>count===1)&&view.touches.every(height=>height>=44));
+        await page.screenshot({path:path.join(output,`phone-grid-${name}-${width}-${theme}.png`)});
+        console.log('PASS phone table',name,width,theme);
+      }finally{await page.close();}
+    }
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
     for(const width of [1536,390,980])for(const theme of ['light','dark']){
@@ -652,6 +695,25 @@ async function main() {
         await dialog.waitFor({state:'visible'});
         await settleLayout(page);
         assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729');
+        const picker=dialog.locator('.nm-transport-picker');
+        assert.equal(await picker.count(),1,'Exactly one transport picker is present');
+        assert.equal(await picker.locator('button[data-connection-mode]').count(),3,'API, API-SSL and HTTPS Agent are all visible choices');
+        for(const mode of ['api','api-ssl','https-agent'])assert.equal(await picker.locator('[data-connection-mode="'+mode+'"]').isVisible(),true);
+        await dialog.locator('input[name="name"]').fill('New fixture router');
+        await picker.locator('[data-connection-mode="api"]').click();
+        assert.equal(await dialog.locator('[data-connection-mode="api"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await dialog.locator('#nm-direct-router-form').count(),0,'Plain API does not submit through direct TLS form');
+        assert.equal(await dialog.locator('input[name="name"]').inputValue(),'New fixture router');
+        assert.equal(await dialog.locator('input[name="name"]').getAttribute('form'),'nm-oracle-router-form');
+        assert.equal(await dialog.locator('#nm-oracle-router-form select[name="router_id"]').count(),0,'New API registration never selects a saved router');
+        await dialog.locator('[data-connection-mode="https-agent"]').click();
+        assert.equal(await dialog.locator('[data-connection-mode="https-agent"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await dialog.locator('input[name="name"]').inputValue(),'New fixture router');
+        assert.equal(await dialog.locator('input[name="name"]').getAttribute('form'),'nm-https-router-form');
+        await dialog.locator('[data-connection-mode="api-ssl"]').click();
+        assert.equal(await dialog.locator('[data-connection-mode="api-ssl"]').getAttribute('aria-pressed'),'true');
+        assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729','Selecting API-SSL exposes its original custom-port input');
+
         const box=await dialog.boundingBox(),footer=await dialog.locator('.nm-dialog-footer').boundingBox();
         assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Modal and footer stay inside viewport');
         if(width!==1536){
@@ -659,6 +721,9 @@ async function main() {
           const font=await dialog.locator('input[name="port"]').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
           assert.ok(font>=16,'Readable phone input text');
         }
+        const advanced=dialog.locator('[data-section-key="mikrotik-advanced-router-settings"]');
+        assert.equal(await advanced.evaluate(el=>el.open),false,'Advanced options start collapsed');
+        await advanced.locator(':scope > summary').click();
         const preset=dialog.locator('select[name="collection_on"]');
         assert.equal(await preset.inputValue(),'off');
         await preset.selectOption('on');
@@ -678,19 +743,32 @@ async function main() {
         await dialog.waitFor({state:'hidden'});
         await page.locator('.nm-router-inventory tbody tr').first().getByRole('button',{name:'Edit',exact:true}).click();
         await dialog.waitFor({state:'visible'});
+        assert.equal(await advanced.evaluate(el=>el.open),false,'Edit opens the compact form without expanding advanced settings');
+        assert.equal(await dialog.locator('.nm-failover-settings').count(),0);
+        assert.equal(await dialog.locator('.router-collection-grid').count(),0);
+        await page.screenshot({path:path.join(output,label+'-edit-router-compact.png')});
+        await advanced.locator(':scope > summary').click();
+        await dialog.locator('[data-section-key="mikrotik-saved-router-settings"] button[aria-expanded]').click();
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
+        await dialog.locator('[data-section-key="mikrotik-discovery-settings"] button[aria-expanded]').click();
         await dialog.locator('.router-collection-grid input[role="switch"]').first().waitFor({state:'attached'});
         const settingsFonts=await dialog.evaluate(el=>{
           const measure=selector=>{const node=el.querySelector(selector);return node?parseFloat(getComputedStyle(node).fontSize):0;};
           const mobile=matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (orientation:portrait)').matches;
           return {mobile,heading:measure('.nm-dialog-header h2'),mode:measure('.nm-failover-settings fieldset legend'),credentials:measure('.nm-failover-settings fieldset details summary'),collection:measure('.router-collection-grid label strong'),description:measure('.router-collection-grid label small'),save:measure('.router-collection-panel button')};
         });
-        assert.ok(settingsFonts.heading>=23,'Connection settings heading is readable');
-        assert.ok(settingsFonts.mode>=(settingsFonts.mobile?18:16),'Mode section heading is readable');
-        assert.ok(settingsFonts.credentials>=14,'Credential disclosure has readable text');
-        assert.ok(settingsFonts.collection>=(settingsFonts.mobile?16:15),'Collection switches have readable labels');
-        assert.ok(settingsFonts.description>=(settingsFonts.mobile?14:13),'Collection descriptions have readable text');
-        assert.ok(settingsFonts.save>=(settingsFonts.mobile?15:14),'Settings action text is readable');
+        assert.ok(settingsFonts.heading>=(settingsFonts.mobile?17:23),'Connection settings heading is readable');
+        assert.ok(settingsFonts.mode>=(settingsFonts.mobile?14:16),'Mode section heading is readable');
+        assert.ok(settingsFonts.credentials>=(settingsFonts.mobile?12:14),'Credential disclosure has readable text');
+        assert.ok(settingsFonts.collection>=(settingsFonts.mobile?13:15),'Collection switches have readable labels');
+        assert.ok(settingsFonts.description>=(settingsFonts.mobile?12:13),'Collection descriptions have readable text');
+        assert.ok(settingsFonts.save>=(settingsFonts.mobile?12:14),'Settings action text is readable');
+        if(settingsFonts.mobile){
+          assert.ok(settingsFonts.heading<=20&&settingsFonts.mode<=16&&settingsFonts.collection<=14&&settingsFonts.description<=13&&settingsFonts.save<=14,'Compact phone fonts must not scale beyond the requested bounds');
+          const header=await dialog.locator('.nm-dialog-header').boundingBox(), close=await dialog.locator('.nm-dialog-x').boundingBox(), body=await dialog.locator('.nm-dialog-body').boundingBox(), actions=await dialog.locator('.nm-dialog-footer').boundingBox();
+          assert.ok(header&&close&&body&&actions&&header.height<=100&&close.x>=header.x+header.width/2,'Phone title and close button use a compact single header grid');
+          assert.ok(actions.height<=145&&body.height>=page.viewportSize().height*.55,'Phone keeps most of its screen available for form content');
+        }
         const settingsWeights=await dialog.evaluate(el=>{
           const weight=selector=>{const node=el.querySelector(selector);return node?Number(getComputedStyle(node).fontWeight):0;};
           return {heading:weight('.nm-dialog-header h2'),mode:weight('.nm-failover-settings fieldset legend'),collection:weight('.router-collection-grid label strong'),description:weight('.router-collection-grid label small'),button:weight('.router-collection-panel button')};
@@ -706,8 +784,15 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'-failover.png')});
         await dialog.locator('[data-section-key="mikrotik-discovery-settings"]').scrollIntoViewIfNeeded();
         await page.screenshot({path:path.join(output,label+'-discovery.png')});
-        const writes=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='POST'&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
-        assert.deepEqual(writes,[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        // The central Oracle setup card polls an authenticated, read-only status
+        // operation using POST. Allow only that exact operation and body shape;
+        // never allow staging, installer creation, key changes, or router tests.
+        const requests=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='POST'&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
+        const isGlobalOracleStatus=r=>r.method==='POST'&&r.url==='/api/nms'&&r.body!==null&&typeof r.body==='object'&&!Array.isArray(r.body)&&Object.keys(r.body).length===1&&r.body.operation==='oracle_sync_status';
+        assert.ok(requests.some(isGlobalOracleStatus),'The central Oracle setup card requests read-only host status');
+        assert.deepEqual(requests.filter(r=>!isGlobalOracleStatus(r)),[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        for(const operation of ['oracle_sync_installer','oracle_sync_create_key','oracle_sync_replace_key','oracle_router_stage','oracle_router_status','update_device_inventory'])assert.equal(isGlobalOracleStatus({method:'POST',url:'/api/nms',body:{operation}}),false,'No implicit permission for '+operation);
+        assert.equal(isGlobalOracleStatus({method:'POST',url:'/api/nms',body:{operation:'oracle_sync_status',device_id:1}}),false,'Device-level status is not global status');
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);
@@ -760,7 +845,7 @@ async function main() {
       });
       const label = `${name}-${width}-${theme}`;
       try {
-        await page.goto(`${origin}/?page=${name}&theme=${theme}`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}${name==='billing'?'&billing_layout=detail':''}`);
         await page.locator('table.client-roster-table tbody > tr').first().waitFor();
         await page.locator('.j-shell[data-theme="' + theme + '"]').waitFor();
         await page.waitForTimeout(250);
@@ -791,7 +876,7 @@ async function main() {
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.equal(palette.reference,'true');assert.equal(palette.header,name==='billing'&&width<=600?'rgb(30, 41, 59)':'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
         }
@@ -855,6 +940,41 @@ async function main() {
         console.error('FAIL ' + failures.at(-1));
       } finally { await page.close(); }
     }
+
+    // Verify the OWNER'S reference is the actual default at all widths, not a
+    // phone-only synthetic layout. The old detailed-view tests still run above.
+    for(const width of [390,1120,1440,1920])for(const theme of ['light','dark']){
+      const label='billing-reference-default-'+width+'-'+theme;
+      const page=await browser.newPage({viewport:{width,height:900}}),errors=[];
+      page.on('pageerror',e=>errors.push(e.message));
+      await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      try{
+        await page.goto(origin+'/?page=billing&theme='+theme);
+        await page.locator('[data-roster-reference="billing"] table tbody>tr').first().waitFor();
+        await settleLayout(page);
+        const state=await page.evaluate(()=>{
+          const root=document.querySelector('[data-roster-reference="billing"]'),table=root.querySelector('table.client-roster-table'),wrap=table.parentElement;
+          const head=[...table.querySelectorAll('thead th')].filter(x=>x.getClientRects().length);
+          const filters=root.querySelector('.bl-main-filters'),search=filters.querySelector('input[type=search]').getBoundingClientRect(),zone=filters.querySelector('select').getBoundingClientRect();
+          return {fields:head.map(x=>x.dataset.phoneField||'serial'),header:getComputedStyle(head[0]).backgroundColor,cards:getComputedStyle(root.querySelector('.bl-stats')).gridTemplateColumns.split(' ').length,
+            filtersBelow:zone.top>=search.bottom-1,searchCount:root.querySelectorAll('input[type=search]').length,tables:root.querySelectorAll('table.client-roster-table').length,
+            controls:table.querySelectorAll('button[role="switch"]').length,statuses:table.querySelectorAll('.billing-status-button').length,menus:table.querySelectorAll('.list-row-actions').length,
+            wrap:wrap.clientWidth,tableWidth:table.scrollWidth,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,overflow:getComputedStyle(wrap).overflowX,rowHeights:[...table.tBodies[0].rows].map(row=>row.getBoundingClientRect().height)};
+        });
+        all.push({name:'billing-reference-default',width,theme,...state,errors});
+        await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+        assert.deepEqual(state.fields,['serial','code-pppoe','ref-contact','ref-package','ref-billing','ref-optical','ref-control','ref-status']);
+        assert.equal(state.header,'rgb(30, 41, 59)');assert.equal(state.cards,3);assert.equal(state.filtersBelow,true);
+        assert.equal(state.tables,1);assert.equal(state.searchCount,1);assert.equal(state.controls,5);assert.equal(state.statuses,5);assert.equal(state.menus,5);
+        assert.ok(state.documentWidth<=width+1,'Reference must not widen the whole page');
+        assert.equal(state.overflow,'auto');if(width===390)assert.ok(state.tableWidth>state.wrap,'Phone scrolls within one table');
+        assert.ok(Math.max(...state.rowHeights)<=95,'Compact reference rows');
+        assert.deepEqual(errors,[]);
+        if(width===1440){await checkRemoteIpLinks(page);await checkMenus(page,'billing',label);await checkVisibility(page,'billing');}
+        console.log('PASS '+label+' '+JSON.stringify(state));
+      }catch(e){failures.push(label+': '+e.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});console.error('FAIL '+failures.at(-1));}finally{await page.close();}
+    }
+
     const savedCases=[];
     // Billing's second recording used an already-stamped V4/custom payload.
     // It must not pass only because the older, marker-free fixtures migrate.
@@ -869,7 +989,7 @@ async function main() {
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=billing&theme=${theme}&layout=billing-stamped${denied?'&permissions=fields-denied':''}`);
+        await page.goto(`${origin}/?page=billing&theme=${theme}&layout=billing-stamped&billing_layout=detail${denied?'&permissions=fields-denied':''}`);
         const table=page.locator('table.client-roster-table'),first=table.locator('tbody>tr').first();
         await first.waitFor();await settleLayout(page);
         const measured=await metrics(page),state=await page.evaluate(()=>{
@@ -879,6 +999,7 @@ async function main() {
         const composition=await first.evaluate(row=>{
           const box=element=>{const value=element.getBoundingClientRect();return {top:value.top,bottom:value.bottom,height:value.height};};
           const identity=row.querySelector('[data-roster-group="identity"]'),payment=row.querySelector('[data-roster-group="payment"]');
+          if(!identity)return {identityOrder:[...row.querySelectorAll('td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c0"], td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c1"], td[data-phone-field="ref-contact"] [data-list-col="c2"]')].map(x=>x.dataset.listCol),ppp:null,code:null,paymentHeight:null};
           return {identityOrder:[...identity.querySelectorAll(':scope>.roster-group-content>.roster-field')].map(field=>field.dataset.listCol),ppp:box(identity.querySelector('.roster-field[data-list-col="c1"]')),code:box(identity.querySelector('.roster-field[data-list-col="c0"]')),paymentHeight:payment?box(payment.querySelector(':scope>.roster-group-content')).height:null};
         });
         all.push({name:'billing',layout:'billing-stamped',...test,...measured,state,composition,errors});
@@ -891,7 +1012,7 @@ async function main() {
         for(const id of ['kyc','monitor','devices','usage','invoices','billing','status','grace-date','changelog','statuslog'])assert.equal(state.raw.items.find(item=>item.id===id).enabled,true,'The raw payload includes the legacy '+id+' action');
         assert.equal(state.view.revision,7);assert.equal(state.view.billingRosterVersion,1);assert.equal(state.view.rosterOrder,'reference');assert.equal(state.view.rosterActionsVersion,1);
         assert.ok(state.queries.some(sql=>sql.includes('FROM settings WHERE key='))&&state.queries.some(sql=>sql.includes('erp_ui_publication'))&&state.queries.some(sql=>sql.includes('erp_ui_capabilities')),'The fixture uses the real saved-layout/publication/staff projection');
-        assert.equal(measured.rowCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);assert.deepEqual(composition.identityOrder,['c2','c1','c0']);
+        assert.equal(measured.rowCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);assert.deepEqual(composition.identityOrder,width<=600?['c0','c1','c2']:['c2','c1','c0']);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Stamped Billing settings do not overflow the page');
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         if(width<500)assert.deepEqual(measured.groupOverflows,[]);
@@ -901,8 +1022,13 @@ async function main() {
           assert.ok(composition.paymentHeight<=72,'Payment and expiry use a compact composition rather than four stacked fields');
         }
         const groups=await table.locator('thead [data-roster-group]:not([data-roster-group="custom"])').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup));
-        assert.deepEqual(groups,denied?['identity','contact','package','payment','actions']:['identity','contact','package','payment','network','control','status','actions'],'Billing Contact precedes Package in the restored header');
-        assert.match(await first.locator('[data-roster-group="identity"]').innerText(),/PPP:.*demo1001[\s\S]*Code:.*DEMO-1001/);
+        if(width<=600){
+          assert.match(await first.locator('[data-phone-field="code-pppoe"] .roster-phone-id-ppp').innerText(),/demo1001/);
+          assert.match(await first.locator('[data-phone-field="code-pppoe"] .roster-phone-id-code').innerText(),/DEMO-1001/);
+        }else{
+          assert.deepEqual(groups,denied?['identity','contact','package','payment','actions']:['identity','contact','package','payment','network','control','status','actions'],'Billing Contact precedes Package in the restored header');
+          assert.match(await first.locator('[data-roster-group="identity"]').innerText(),/PPP:.*demo1001[\s\S]*Code:.*DEMO-1001/);
+        }
         const menu=first.locator('.list-row-actions');
         if(denied){
           assert.equal(state.network,false);assert.equal(state.finance,false);assert.equal(measured.controlCount,0);assert.equal(measured.billingStatusCount,0);
@@ -916,8 +1042,14 @@ async function main() {
         }else{
           assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.deepEqual(measured.rowActionIds,referenceActions);
           assert.equal(await table.locator('.billing-status-button.paid').count(),0);assert.equal(await table.locator('.billing-status-button.unpaid').count(),1);assert.equal(await table.locator('.billing-status-button.no-invoice').count(),12,'Missing monthly invoices remain truthful after layout repair');
-          assert.match(await first.locator('[data-roster-group="payment"]').innerText(),/No Invoice[\s\S]*Package:\s*৳300/);
-          assert.match(await first.locator('[data-roster-group="package"]').innerText(),/no fresh sample/);
+          if(width<=600){
+            assert.match(await first.locator('[data-phone-field="ref-billing"] [data-list-col="c14"]').innerText(),/No Invoice/);
+            assert.match(await first.locator('[data-list-col="phone_plan-fee"]').innerText(),/Monthly Bill:\s*৳300/);
+            assert.match(await first.locator('[data-phone-field="code-pppoe"] .bl-no-traffic').textContent(),/no fresh sample/);
+          }else{
+            assert.match(await first.locator('[data-roster-group="payment"]').innerText(),/No Invoice[\s\S]*Package:\s*৳300/);
+            assert.match(await first.locator('[data-roster-group="package"]').innerText(),/no fresh sample/);
+          }
           await checkMenus(page,'billing',label);
         }
         const forbidden=await page.evaluate(restricted=>window.__fixtureRequests.filter(request=>{
@@ -940,7 +1072,7 @@ async function main() {
       page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${denied?'&permissions=fields-denied':''}`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&layout=${layout}${name==='billing'?'&billing_layout=detail':''}${denied?'&permissions=fields-denied':''}`);
         await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
         const measured=await metrics(page),projected=await page.evaluate(()=>{
           const state=window.__fixtureSavedState,list=state.table.key;
@@ -961,7 +1093,8 @@ async function main() {
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         if(width<500)assert.deepEqual(measured.groupOverflows,[]);
         const table=page.locator('table.client-roster-table'),list=name==='customers'?'clients':'billing';
-        assert.deepEqual(await table.locator('tbody>tr').first().locator('[data-roster-group="identity"] .roster-group-content > .roster-field').evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),['c2','c1','c0'],'A saved Code-first layout is rendered name-first');
+        const identityFields=width<=600?'td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c0"],td[data-phone-field="code-pppoe"] .roster-phone-id-stack > [data-list-col="c1"],td[data-phone-field="name"],td[data-phone-field="ref-contact"] [data-list-col="c2"]':'[data-roster-group="identity"] .roster-group-content > .roster-field';
+        assert.deepEqual(await table.locator('tbody>tr').first().locator(identityFields).evaluateAll(fields=>fields.map(field=>field.dataset.listCol)),width<=600?['c0','c1','c2']:['c2','c1','c0'],'Code, PPPoE and name preserve their expected desktop/phone order');
         assert.equal(await page.locator(`[data-menu-key="${list}-profile"]:visible`).count(),0,'Legacy standalone profile buttons are consolidated in Action');
         assert.equal(await page.locator(`[data-menu-key="${list}-refresh"]:visible`).count(),0,'Legacy Refresh stays in the compact overflow menu');
         assert.equal(await page.locator(`[data-menu-key="${list}-export"]:visible`).count(),1,'Saved revisions retain the compact Export toolbar');
@@ -978,7 +1111,7 @@ async function main() {
         }else{
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
-          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator(name==='billing'&&width<=600?'tbody [data-phone-field="ref-optical"]:visible':'tbody [data-roster-group="network"]:visible').count(),5);
           await checkRemoteIpLinks(page);
           if(layout==='legacy'){
             await checkMenus(page,name,label);
@@ -999,31 +1132,34 @@ async function main() {
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(origin+'/?page=daily&theme=light');
-        const ledger=page.locator('.collection'),trigger=ledger.locator('[data-collection-row-receive]');
+        const ledger=page.locator('.collection'),trigger=ledger.locator('.receive-cta');
         await trigger.waitFor();
         assert.match(await ledger.innerText(),/To invoice:.*500.*Advance:.*100/);
+        assert.deepEqual(await ledger.locator('.collection-row-action button').allTextContents(),['Approve','Reject']);
+        assert.equal(await ledger.locator('.collection-row-action a').getAttribute('href'),'/billing/payment-receipt?payment_id=90');
+        assert.equal(await ledger.locator('.collection-row-action .bill-receive-button,[data-collection-row-receive]').count(),0);
         const current=page.url();
         await page.screenshot({path:path.join(output,label+'-ledger.png'),fullPage:false});
-        await trigger.click();
+        for(const [name,required] of [['Approve',false],['Reject',true]]){
+          await ledger.getByRole('button',{name:name+' payment 91'}).click();
+          const prompt=ledger.getByRole('dialog');
+          assert.equal(await prompt.locator('textarea').evaluate(el=>el.required),required);
+          await prompt.getByRole('button',{name:'Cancel',exact:true}).click();
+        }
+        await openDailyReceive(page);
         const modal=page.locator('dialog[open].quick-collect-dialog');
-        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='101');
+        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
         assert.equal(await modal.locator('select[data-collection-invoice]').count(),0);
         assert.equal(await modal.locator('[data-collection-method]').inputValue(),'cash');
         assert.equal(await modal.locator('.quick-collect-extra').isVisible(),true);
-        await modal.locator('[data-collection-amount]').fill('125');
-        assert.equal(await modal.locator('[data-allocation="advance"]').innerText(),'৳125');
         await page.screenshot({path:path.join(output,label+'-receive.png'),fullPage:false});
         await modal.locator('.quick-collect-close').click();
+        await page.waitForFunction(()=>document.querySelector('.collection .receive-cta')===document.activeElement);
         assert.equal(page.url(),current);
-        await ledger.locator('.receive-cta').click();
-        await ledger.locator('.customer-modal input').fill('Mamun');
-        await ledger.locator('[data-collection-customer-result]').first().click();
-        await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==='102');
-        assert.equal(page.url(),current);
-        await modal.locator('.quick-collect-close').click();
-        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&r.url==='/api/payments')),false);
+        assert.deepEqual(fixtureErrors,[]);
+        assert.equal(await page.evaluate(()=>window.__fixtureRequests.some(r=>r.method==='POST'&&['/api/payments','/api/payment-approvals','/api/pay','/billing/collections'].includes(new URL(r.url,location.origin).pathname))),false);
         all.push({name:'daily',width,theme:'light',errors:fixtureErrors,requests:await page.evaluate(()=>window.__fixtureRequests)});
-        console.log('PASS '+label+' exact same-page shared receive modal from ledger row and standalone picker');
+        console.log('PASS '+label+' exact same-page shared receive modal from standalone picker; inline decisions and approved receipt remain separate');
       }catch(error){failures.push(label+': '+error.message+' '+fixtureErrors.join('; '));console.error('FAIL '+failures.at(-1));await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:false}).catch(()=>{});}
       finally{await page.close();}
     }
@@ -1036,13 +1172,16 @@ async function main() {
             await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
             await page.goto(origin+'/?page='+entry+'&theme='+theme+'&references=enabled&collection-parity=1');
             const trigger=entry==='daily'
-              ? page.locator('.collection .tablewrap .bill-receive-button').first()
+              ? page.locator('.collection .receive-cta')
               : page.locator('table.client-roster-table tbody>tr').nth(1).locator('.billing-status-button');
             const insideUrl=page.url();
-            await trigger.click();
+            if(entry==='daily')await openDailyReceive(page);else await trigger.click();
             const dialog=page.locator('dialog[open].quick-collect-dialog');
             await page.waitForFunction(()=>document.querySelector('dialog[open] [data-collection-invoice]')?.value==="102");
             assert.equal(await dialog.evaluate(node=>node.parentElement.matches('.j-shell')),true,'Native modal stays in the themed shell, outside all route and parent-table styles');
+            // The trigger position varies by list; compare the same idle visual state.
+            await page.mouse.move(0,0);await settleLayout(page);
+            assert.equal(await dialog.locator('button[type="submit"]').evaluate(button=>button.matches(':hover')),false);
             const measure=await dialog.evaluate(el=>{
               const v=el.ownerDocument.defaultView, style=n=>v.getComputedStyle(n);
               const props=(n,keys)=>Object.fromEntries(keys.map(p=>[p,style(n)[p]]));
@@ -1062,7 +1201,7 @@ async function main() {
             assert.equal(measure.fits,true,'amount table cannot overrun the modal');
             assert.ok(measure.methodWidth>150);
             if(entry==='daily'){
-              assert.ok(await page.locator('.collection .tablewrap > table').first().evaluate(el=>el.scrollWidth>=1400),'ledger horizontal scroll stays intact');
+              assert.ok(await page.locator('.collection .collection-ledger .tablewrap').evaluate((el, width)=>el.clientWidth<=width&&(width>980||el.scrollWidth>el.clientWidth),width),'Adaptive ledger contains horizontal scrolling on phone and tablet');
             }
             pair[entry]=measure;
             await dialog.screenshot({path:path.join(output,label+'-'+entry+'.png')});
@@ -1084,8 +1223,9 @@ async function main() {
             if(width===390&&(entry==='daily'||entry==='billing'))await dialog.locator('.quick-collect-options').screenshot({path:path.join(output,label+'-'+entry+'-options.png')});
             await page.keyboard.press('Escape');
             await dialog.waitFor({state:'hidden'});
+            await page.waitForFunction(()=>document.activeElement?.matches('.receive-cta,.billing-status-button'));
             assert.equal(await trigger.evaluate(el=>el===document.activeElement),true,'Escape restores exact original trigger focus');
-            await trigger.click();
+            if(entry==='daily')await openDailyReceive(page);else await trigger.click();
             await options.first().waitFor();
             for(const item of await options.all())assert.equal(await item.isChecked(),false,'Preview selections do not persist across form opens');
             assert.equal(await date.count(),0);
@@ -1207,7 +1347,7 @@ async function main() {
       page.setDefaultTimeout(10_000);page.on('pageerror',error=>errors.push(error.message));
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
-        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video`);
+        await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video${name==='billing'?'&billing_layout=detail':''}`);
         await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
         const measured=await metrics(page),table=page.locator('table.client-roster-table');
         const state=await page.evaluate(()=>({language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right,revision:window.__fixtureSavedState.view.revision,oldActions:window.__fixtureSavedState.raw.items.filter(item=>item.enabled&&['row','row-button'].includes(item.place)&&item.id!=='receive').map(item=>item.id)}));
@@ -1221,7 +1361,11 @@ async function main() {
         assert.ok(Math.max(...measured.rowHeights)<=95,'Bengali saved-layout rows remain compact with stale/missing observations');
         assert.equal(await table.locator('details[open]').count(),0,'Row diagnostics are closed initially, matching the video');
         assert.equal(await table.locator('tbody input[type="checkbox"]').count(),13,'All three list pages retain one selection control per customer');
-        assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight groups appear on all three pages');
+        if(width<=600){
+          for(const field of ['code-pppoe',name==='billing'?'ref-contact':'name'])assert.equal(await table.locator('thead [data-phone-field="'+field+'"]').count(),1);
+          const controls=table.locator('tbody>tr').first().locator('[role="switch"],.billing-status-button,.list-row-actions>summary');
+          assert.ok((await controls.evaluateAll(items=>items.map(e=>e.getBoundingClientRect().height))).every(height=>height>=44));
+        }else assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight desktop groups appear on all three pages');
         assert.equal(await table.locator('.billing-status-button.paid').count(),name==='billing'?0:4,'Billing selected-month status stays separate from older approved aggregate payments');
         assert.equal(await table.locator('.billing-status-button.unpaid').count(),1);
         assert.equal(await table.locator('.billing-status-button.no-invoice').count(),name==='billing'?12:8);
@@ -1267,7 +1411,8 @@ async function main() {
         assert.equal(await page.locator('.client-roster-table .ocm-status').count(),5,'Connection observations remain independent of payment access');
         assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
         assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
-        assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
+        assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'||width===390?0:5,'Desktop graph follows network permission; phone intentionally shows rates without the graph');
+        if(width===390)assert.equal(await page.locator('td [data-ocm-phone-col="bandwidth"] .ocm-rate').count(),permission==='read-only'?0:5,'Phone inline rates follow independent network permission');
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Permission changes do not overflow the layout');
         assert.deepEqual(measured.controlOverflows,[]);
         // The actual authenticated shell audits page views and renews its

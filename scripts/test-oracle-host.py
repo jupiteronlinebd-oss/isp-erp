@@ -145,6 +145,26 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.dials[-1][2], "/etc/ssl/certs/ca-certificates.crt")
         self.assertEqual(self.cycle({**policy(), "allow_public_api_ssl": False})["unavailable"], 1)
 
+    def test_public_plain_requires_both_local_opt_in_and_exact_attestations(self):
+        self.grant.update(access_mode="dst_nat", host="8.8.8.8", port=4011)
+        self.grant.update(public_plain_api_confirmed=True, source_restriction_confirmed=True)
+        self.item = {k: v for k, v in self.grant.items() if k != "credential"}
+        self.assertEqual(self.cycle()["unavailable"], 1)
+        self.assertEqual(self.dials, [])
+        enabled = {**policy(), "allow_public_plain_api": True}
+        for field in ("public_plain_api_confirmed", "source_restriction_confirmed"):
+            self.grant[field] = self.item[field] = False
+            self.assertEqual(self.cycle(enabled)["unavailable"], 1)
+            self.assertEqual(self.dials, [])
+            self.grant[field] = self.item[field] = True
+        self.assertEqual(self.cycle(enabled)["passed"], 1)
+        router, ip, ca, ping, kwargs = self.dials[-1]
+        self.assertEqual((ip, router["port"], ca, ping), ("8.8.8.8", 4011, None, False))
+        self.assertTrue(kwargs["test_only"])
+        with self.assertRaises(ValueError):
+            self.probe.connection_plan(router, ip, test_only=False)
+        self.assertEqual(self.calls[-1]["revision"], self.grant["revision"])
+
     def test_no_public_plaintext_and_no_password_in_summary(self):
         self.grant["access_mode"] = self.item["access_mode"] = "dst_nat"
         self.grant["host"] = self.item["host"] = "8.8.8.8"
@@ -532,6 +552,19 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(any(c[0] in ("start", "restart", "enable", "daemon-reload") for c in self.commands))
         self.assertEqual(self.snapshot(), before)
         for name, content in sentinels.items(): self.assertEqual(self.installer.disk(name).read_bytes(), content)
+
+    def test_public_plain_policy_update_preserves_existing_key_and_network_policy(self):
+        self.installer.install(self.payload)
+        config_path = self.installer.disk(self.installer.CONFIG)
+        before = json.loads(config_path.read_text())
+        key_before = self.installer.disk(self.installer.ENV).read_bytes()
+        self.payload["policy"].update(allow_public_plain_api=True, private_networks=["192.168.0.0/16"], allow_public_api_ssl=False)
+        self.installer.install(self.payload)
+        self.assertEqual(json.loads(config_path.read_text()), {**before, "allow_public_plain_api": True})
+        self.assertEqual(self.installer.disk(self.installer.ENV).read_bytes(), key_before)
+        self.payload["policy"]["allow_public_plain_api"] = False
+        self.installer.install(self.payload)
+        self.assertEqual(json.loads(config_path.read_text()), {**before, "allow_public_plain_api": False})
 
     def test_existing_different_key_is_never_overwritten(self):
         self.put(self.installer.ENV, ("JUPITER_ORACLE_CONFIG_TOKEN=" + "b" * 64 + "\n").encode())

@@ -53,6 +53,7 @@ function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,
   ...(intersection?{IntersectionObserver:Observer}:{}),
   require:name=>{
    if(name==="react")return react;
+   if(name==="react-dom")return{createPortal:(children,target)=>({type:"portal",props:{children,target}})};
    if(name==="react/jsx-runtime")return{jsx,jsxs:jsx};
    if(name==="../lib/use-ui-language")return{useUiLanguage:()=>({t:x=>x})};
    throw Error("Unexpected import "+name);

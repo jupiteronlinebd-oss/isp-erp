@@ -8,6 +8,8 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATION = (ROOT / "migrations/0142_client_billing_date_modes.sql").read_text(encoding="utf-8")
 GENERATOR = (ROOT / "app/lib/monthly-billing.server.ts").read_text(encoding="utf-8")
+BILLING_STATUS = (ROOT / "app/lib/billing-status.ts").read_text(encoding="utf-8")
+RECURRING_MONTHLY_CHARGE_SQL = re.search(r'const RECURRING_MONTHLY_CHARGE_SQL = "([^"]+)"', BILLING_STATUS).group(1)
 SETTINGS_API = (ROOT / "app/routes/api.monthly-billing-settings.tsx").read_text(encoding="utf-8")
 MANUAL_API = (ROOT / "app/routes/api.billing-runs.tsx").read_text(encoding="utf-8")
 BILLING_UI = (ROOT / "app/routes/billing-run.tsx").read_text(encoding="utf-8")
@@ -36,7 +38,7 @@ def invoice_insert_sql(mode):
         "${clientDueFilter}",
         f"AND (c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period) AND {issue_expr} <= ?"
         if mode == "client_billing_date" else "",
-    )
+    ).replace("${RECURRING_MONTHLY_CHARGE_SQL}", RECURRING_MONTHLY_CHARGE_SQL).replace("${trackedFilter}", "")
 
 
 def invoice_dates(period, billing_day, fallback_day, due_day):
@@ -133,9 +135,9 @@ class ClientBillingDateTests(unittest.TestCase):
     def test_actual_client_mode_insert_filters_early_and_ineligible_customers(self):
         db = sqlite3.connect(":memory:")
         db.executescript("""
-          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT);
+          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT,billing_status TEXT DEFAULT 'active');
           CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,UNIQUE(customer_id,billing_period));
-          INSERT INTO customers VALUES
+          INSERT INTO customers(id,package_id,monthly_bill,status,archived_at,billing_day,billing_start_month) VALUES
             (1,1,100,'active',NULL,5,'2026-11'),
             (2,1,200,'active',NULL,15,'2026-11'),
             (3,1,300,'active',NULL,25,'2026-11'),
@@ -158,9 +160,9 @@ class ClientBillingDateTests(unittest.TestCase):
     def test_fixed_mode_insert_preserves_legacy_all_active_behavior(self):
         db = sqlite3.connect(":memory:")
         db.executescript("""
-          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT);
+          CREATE TABLE customers(id INTEGER PRIMARY KEY,package_id INTEGER,monthly_bill REAL,status TEXT,archived_at TEXT,billing_day INTEGER,billing_start_month TEXT,billing_status TEXT DEFAULT 'active');
           CREATE TABLE invoices(invoice_number TEXT UNIQUE,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,billing_run_id TEXT,UNIQUE(customer_id,billing_period));
-          INSERT INTO customers VALUES(1,1,100,'active',NULL,31,'2026-12'),(2,1,200,'inactive',NULL,5,'2026-11');
+          INSERT INTO customers(id,package_id,monthly_bill,status,archived_at,billing_day,billing_start_month) VALUES(1,1,100,'active',NULL,31,'2026-12'),(2,1,200,'inactive',NULL,5,'2026-11');
         """)
         db.execute(invoice_insert_sql("monthly_fixed_date"),
                    ("2026-11","2026-11-01","2026-11-30","fixed-1",10,1))
@@ -194,7 +196,7 @@ class ClientBillingDateTests(unittest.TestCase):
             self.assertEqual(due >= issue_date, expected)
 
     def test_server_paths_enforce_due_dates_and_audit_mode_changes(self):
-        self.assertIn("AND lower(c.status) = 'active'", GENERATOR)
+        self.assertIn("AND lower(trim(c.status)) = 'active'", GENERATOR)
         self.assertIn("INSERT OR IGNORE INTO invoices", GENERATOR)
         self.assertIn("existing.billing_period = cycle.period", GENERATOR)
         self.assertIn("coalesce(c.billing_day, cycle.fixed_billing_day)", GENERATOR)

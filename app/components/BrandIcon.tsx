@@ -111,14 +111,14 @@ const methodNames: Record<string, string> = {
 };
 
 /** Actual recorded/selected method; unknown methods keep their text without an invented logo. */
-export function PaymentMethodBadge({ method, className = "" }: { method?: string | null; className?: string }) {
+export function PaymentMethodBadge({ method, className = "", iconOnly = false }: { method?: string | null; className?: string; iconOnly?: boolean }) {
   const { t } = useUiLanguage();
   const value = String(method || "").trim();
   const key = value.toLowerCase();
   const brand: BrandName | undefined = key === "bkash" || key === "nagad" || key === "cash" ? key : undefined;
   const label = methodNames[key] || value || "Not recorded";
-  return <span className={`payment-method-badge ${className}`.trim()} data-payment-method={key || "unknown"}>
+  return <span className={`payment-method-badge ${iconOnly?"payment-method-icon-only":""} ${className}`.trim()} data-payment-method={key || "unknown"} title={iconOnly?t(label):undefined} role={iconOnly?"img":undefined} aria-label={iconOnly?t(label):undefined}>
     {brand && <BrandIcon brand={brand} />}
-    <span>{t(label)}</span>
+    {iconOnly?(brand?null:<span aria-hidden="true">◈</span>):<span>{t(label)}</span>}
   </span>;
 }

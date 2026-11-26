@@ -199,7 +199,7 @@ const routerGrantKey=(id:number)=>"nms.oracle.sync.router.v1."+id;
 type RouterLink={id:number;telemetry_router_id:number;branch_id:number|null;pop_id:number|null};
 const routerReasons=["verified","tcp_unreachable","tls_verification_failed","local_policy_rejected","api_identity_or_resource_failed"] as const;
 type RouterTestReason=typeof routerReasons[number];
-type RouterGrant={generation:string;revision:string;binding:string;host:string;port:number;transport:"api"|"api-ssl";access_mode:"private"|"dst_nat";expected_routerboard_serial:string|null;tls_server_name:string|null;ciphertext:string;last_result:"pending"|"passed"|"failed";reason:RouterTestReason|null;verified_at:string|null};
+type RouterGrant={generation:string;revision:string;binding:string;host:string;port:number;transport:"api"|"api-ssl";access_mode:"private"|"dst_nat";expected_routerboard_serial:string|null;tls_server_name:string|null;public_plain_api_confirmed?:true;source_restriction_confirmed?:true;ciphertext:string;last_result:"pending"|"passed"|"failed";reason:RouterTestReason|null;verified_at:string|null};
 const routerSerial=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9-]{3,64}$/.test(v);
 const optionalRouterSerial=(v:unknown):string|null|undefined=>v==null||(typeof v==="string"&&!v.trim())?null:routerSerial(v)?v:undefined;
 const optionalTlsServerName=(v:unknown):string|null|undefined=>v==null||(typeof v==="string"&&!v.trim())?null:
@@ -215,20 +215,65 @@ function routerGrant(raw:string|null):RouterGrant|null{
  const tlsName=g?optionalTlsServerName(g.tls_server_name):undefined;
  return g&&hashPattern.test(g.generation)&&hashPattern.test(g.revision)&&typeof g.binding==="string"&&
   typeof g.host==="string"&&ipv4Mode(g.host)===g.access_mode&&Number.isSafeInteger(g.port)&&g.port>=1&&g.port<=65535&&
-  ["api","api-ssl"].includes(g.transport)&&(g.transport==="api-ssl"||g.access_mode==="private")&&serial!==undefined&&tlsName!==undefined&&(g.transport==="api-ssl"||tlsName===null)&&
+  ["api","api-ssl"].includes(g.transport)&&(g.transport==="api-ssl"||g.access_mode==="private"||(g.access_mode==="dst_nat"&&g.public_plain_api_confirmed===true&&g.source_restriction_confirmed===true))&&serial!==undefined&&tlsName!==undefined&&(g.transport==="api-ssl"||tlsName===null)&&
   typeof g.ciphertext==="string"&&g.ciphertext.startsWith("nms1.")&&["pending","passed","failed"].includes(g.last_result)&&
   (g.reason===null||routerReasons.includes(g.reason))?{...g,expected_routerboard_serial:serial,tls_server_name:tlsName}:null;
 }
 function routerTestStatus(g:RouterGrant|null,reg:Registration|null,row:RouterLink,raw:string|null){
  const current=g&&reg&&g.generation===reg.generation&&g.binding===routerBinding(row);
- return {success:true,registered:!!reg,router_id:row.id,telemetry_router_id:row.telemetry_router_id,
+ return {success:true,registered:!!reg,router_id:row.id,telemetry_router_id:row.telemetry_router_id,credentials_saved:!!current,
    state:current?g.last_result:raw===null?"not_configured":"stale_or_revoked",
    serial_verification:current&&g.last_result==="passed"?(g.expected_routerboard_serial===null?"not_checked":"matched"):"not_tested",
    ...(current?{revision:g.revision,host:g.host,port:g.port,transport:g.transport,reason:g.reason,verified_at:g.verified_at}:{}),
    collection_active:false,erp_ingest_verified:false};
 }
+
+export type OracleInventoryTestStatus={
+ state:"restricted"|"unavailable"|"not_linked"|"not_configured"|"stale_or_revoked"|"pending"|"passed"|"failed";
+ transport?:"api"|"api-ssl";host?:string;port?:number;reason?:RouterTestReason|null;verified_at?:string|null;
+ serial_verification?:"matched"|"not_checked"|"not_tested";
+};
+// Called only with the rows already returned by the authorized router inventory.
+// Reuse the current registration/binding validator; never return grant JSON,
+// credentials, tokens, generation or revision to the browser. One bounded
+// settings read per chunk, not a separate poll or login per router.
+export async function withOracleRouterTestStatuses<T extends {id:number;is_active:number;telemetry_router_id:number|null;branch_id:number|null;pop_id:number|null}>(
+ db:D1Database,rows:T[],allowed:boolean):Promise<Array<T&{oracle_test:OracleInventoryTestStatus}>>{
+ const out=rows.map(row=>({...row,oracle_test:{state:allowed?"not_linked":"restricted"} as OracleInventoryTestStatus}));
+ if(!allowed)return out;
+ const eligible=out.filter(row=>row.is_active===1&&Number.isSafeInteger(row.id)&&row.id>0&&Number.isSafeInteger(row.telemetry_router_id)&&Number(row.telemetry_router_id)>0);
+ const ids=[...new Set(eligible.map(row=>row.id))];
+ for(let offset=0;offset<ids.length;offset+=49){
+  const chunk=ids.slice(offset,offset+49),selected=new Set(chunk),keys=[oracleKey,...chunk.map(routerGrantKey)];
+  try{
+   const result=await db.prepare("SELECT key,value FROM settings WHERE key IN ("+keys.map(()=>"?").join(",")+")").bind(...keys).all<{key:string;value:string}>();
+   const settings=new Map((result.results||[]).map(row=>[row.key,row.value]));
+   const reg=registration(settings.get(oracleKey)??null);
+   for(const row of eligible){
+    if(!selected.has(row.id))continue;
+    const raw=settings.get(routerGrantKey(row.id))??null,g=routerGrant(raw);
+    const status=routerTestStatus(g,reg,{id:row.id,telemetry_router_id:row.telemetry_router_id!,branch_id:row.branch_id,pop_id:row.pop_id},raw);
+    if(!g||!reg||status.state==="stale_or_revoked"||status.state==="not_configured"){
+     row.oracle_test={state:raw===null?"not_configured":"stale_or_revoked"};continue;
+    }
+    // Malformed terminal evidence must not turn a row green.
+    if(g.last_result!=="pending"&&(typeof g.verified_at!=="string"||!Number.isFinite(Date.parse(g.verified_at))||
+      (g.last_result==="passed"?g.reason!=="verified":!g.reason||g.reason==="verified"))){
+     row.oracle_test={state:"unavailable"};continue;
+    }
+    row.oracle_test={state:g.last_result,transport:g.transport,host:g.host,port:g.port,reason:g.reason,verified_at:g.verified_at,
+      serial_verification:g.last_result==="passed"?(g.expected_routerboard_serial?"matched":"not_checked"):"not_tested"};
+   }
+  }catch{
+   for(const row of eligible)if(selected.has(row.id))row.oracle_test={state:"unavailable"};
+  }
+ }
+ return out;
+}
+
 // Caller must be an authenticated same-origin administrator with router manage
-// permission. Every staged endpoint needs explicit new read-only credentials.
+// permission. A changed endpoint needs explicit new read-only credentials.
+// Blank fields can retain credentials only for the exact current saved revision.
 export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:any){
  const id=body.router_id,op=body.operation;
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Select an existing linked router."},400);
@@ -242,24 +287,49 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
    return noStore({success:true,message:"Oracle router test revoked; active router unchanged."});
  }
  if(op!=="oracle_router_stage")return noStore({success:false,error:"Unknown Oracle router operation."},400);
- const host=body.host,port=body.port,transport=body.transport,serial=optionalRouterSerial(body.expected_routerboard_serial);
- const tlsName=optionalTlsServerName(body.tls_server_name);
+ const host=body.host,port=body.port,transport=body.transport;
+ let serial=optionalRouterSerial(body.expected_routerboard_serial),tlsName=optionalTlsServerName(body.tls_server_name);
  const access=typeof host==="string"?ipv4Mode(host):null;
- if(!access||!Number.isSafeInteger(port)||port<1||port>65535||!["api","api-ssl"].includes(transport)||
-   serial===undefined||tlsName===undefined||(transport==="api"&&tlsName!==null)||!routerCredential(body.username,128)||!routerCredential(body.password,256)||body.read_only_confirmed!==true||
-   (access==="dst_nat"&&(transport!=="api-ssl"||body.source_restriction_confirmed!==true))||
-   (access==="private"&&body.private_route_confirmed!==true))
-   return noStore({success:false,error:"Use a verified IPv4, custom port and dedicated read-only credentials. An optional serial must contain 3–64 letters, digits or hyphens. Public requires TLS and source restriction; private requires protected routing."},400);
+ const invalidRouterCandidate=(error:string)=>noStore({success:false,error},400);
+ if(!access)return invalidRouterCandidate("Enter a valid public IPv4 or protected private IPv4 address.");
+ if(!Number.isSafeInteger(port)||port<1||port>65535)return invalidRouterCandidate("Enter a custom API port between 1 and 65535.");
+ if(!["api","api-ssl"].includes(transport))return invalidRouterCandidate("Select RouterOS API or API-SSL.");
+ if(serial===undefined)return invalidRouterCandidate("An optional RouterBOARD serial must contain 3–64 letters, digits or hyphens.");
+ if(tlsName===undefined||(transport==="api"&&tlsName!==null))return invalidRouterCandidate("Enter a valid optional TLS certificate DNS name for API-SSL only.");
+ const previous=routerGrant(raw);
+ const current=!!previous&&!!reg&&previous.generation===reg.generation&&previous.binding===routerBinding(row);
+ const sameEndpoint=current&&previous!.host===host&&previous!.port===port&&previous!.transport===transport;
+ if(body.expected_revision!==undefined&&(!current||body.expected_revision!==previous!.revision))return noStore({success:false,error:"Saved connection changed; reopen Edit and retry."},409);
+ const reuseRevision=sameEndpoint&&body.expected_revision===previous!.revision;
+ // When a compact edit leaves advanced pins empty, preserve the existing pins.
+ // Older explicit clients without expected_revision keep their prior contract.
+ if(reuseRevision){if(serial===null)serial=previous!.expected_routerboard_serial;if(tlsName===null)tlsName=previous!.tls_server_name;}
+ let username=body.username,password=body.password;
+ const reuseCredential=username===""||password==="";
+ if(reuseCredential){
+  if(!reuseRevision||serial!==previous!.expected_routerboard_serial||tlsName!==previous!.tls_server_name)return invalidRouterCandidate("Enter both credentials for a new or changed endpoint or identity.");
+  let saved:any;
+  try{saved=await decryptNmsSnmpCredential(previous!.ciphertext,env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Saved credentials unavailable; enter new credentials."},503)}
+  if(!routerCredential(saved?.username,128)||!routerCredential(saved?.password,256))return invalidRouterCandidate("Saved credentials unavailable; enter new credentials.");
+  if(username==="")username=saved.username;
+  if(password===""){if(username!==saved.username)return invalidRouterCandidate("Enter a new password when changing username.");password=saved.password;}
+ }
+ if(!routerCredential(username,128)||!routerCredential(password,256))return invalidRouterCandidate("Enter the dedicated read-only API username and password.");
+ if(body.read_only_confirmed!==true)return invalidRouterCandidate("Verify and confirm the dedicated read-only API credentials.");
+ const publicPlain=access==="dst_nat"&&transport==="api";
+ if(access==="dst_nat"&&body.source_restriction_confirmed!==true)return invalidRouterCandidate("Verify and confirm source-restricted access from the Oracle collector to the public API endpoint.");
+ if(publicPlain&&body.public_plain_api_confirmed!==true)return invalidRouterCandidate("Public plain API sends credentials unencrypted. Explicitly acknowledge the risk and authorize this read-only connection test.");
+ if(access==="private"&&body.private_route_confirmed!==true)return invalidRouterCandidate("Verify and confirm the protected private route from the Oracle collector.");
  let ciphertext:string;
- try{ciphertext=await encryptNmsSnmpCredential({username:body.username,password:body.password},env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Encrypted Oracle configuration storage unavailable."},503)}
+ try{ciphertext=await encryptNmsSnmpCredential({username,password},env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Encrypted Oracle configuration storage unavailable."},503)}
  if(!reg){
    const current=await setupRegistration(env,staffId,regRaw,reg);
    if(current instanceof Response)return current;
    reg=current.reg;regRaw=current.raw;
  }
  const binding=routerBinding(row);
- const g:RouterGrant={generation:reg.generation,revision:await digestHex(JSON.stringify([binding,reg.generation,hexToken(),host,port,transport,serial,tlsName,ciphertext])),
-  binding,host,port,transport,access_mode:access,expected_routerboard_serial:serial,tls_server_name:tlsName,ciphertext,last_result:"pending",reason:null,verified_at:null};
+ const g:RouterGrant={generation:reg.generation,revision:await digestHex(JSON.stringify([binding,reg.generation,hexToken(),host,port,transport,serial,tlsName,ciphertext,publicPlain])),
+  binding,host,port,transport,access_mode:access,expected_routerboard_serial:serial,tls_server_name:tlsName,...(publicPlain?{public_plain_api_confirmed:true as const,source_restriction_confirmed:true as const}:{}),ciphertext,last_result:"pending",reason:null,verified_at:null};
  if(!await saveControl(env.DB,key,raw,g,staffId,op,id))return noStore({success:false,error:"Oracle test changed; refresh."},409);
  return noStore({...routerTestStatus(g,reg,row,JSON.stringify(g)),message:"Candidate saved encrypted; waiting for the enrolled Oracle host to test. Active router unchanged."});
 }
@@ -283,7 +353,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
    const scanned=(page.results||[]).slice(0,50),routers=scanned.flatMap(row=>{
      const g=routerGrant(row.grant_value);
      return g&&g.generation===reg.generation&&g.binding===routerBinding(row)?[{router_id:row.id,telemetry_router_id:row.telemetry_router_id,revision:g.revision,result:g.last_result,
-       host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name}]:[];
+       host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...(g.transport==="api"&&g.access_mode==="dst_nat"?{public_plain_api_confirmed:true,source_restriction_confirmed:true}:{})}]:[];
    });
    if(await setting(env.DB,oracleKey)!==regRaw)return noStore({success:false,error:"Oracle registration changed; retry the manifest"},409);
    if(cursor===0){
@@ -304,7 +374,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
    let credential:any;
    try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
    if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))return noStore({success:false,error:"Oracle credential unavailable"},503);
-   return noStore({...receipt,host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,credential:{username:credential.username,password:credential.password}});
+   return noStore({...receipt,host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...(g.transport==="api"&&g.access_mode==="dst_nat"?{public_plain_api_confirmed:true,source_restriction_confirmed:true}:{}),credential:{username:credential.username,password:credential.password}});
  }
  if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);
  if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))return noStore({success:false,error:"JSON required"},415);
