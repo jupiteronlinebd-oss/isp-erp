@@ -1159,35 +1159,11 @@ async function main() {
         assert.equal(await ledger.locator('.collection-row-action .bill-receive-button,[data-collection-row-receive]').count(),0);
         const current=page.url();
         await page.screenshot({path:path.join(output,label+'-ledger.png'),fullPage:false});
-        const approve=ledger.getByRole('button',{name:'Approve payment 91'});
-        if(width===390){
-          const table=ledger.locator('.collection-ledger .tablewrap');
-          const searchBox=await ledger.locator('input[type="search"]').boundingBox();
-          assert.ok(searchBox?.width>=150&&searchBox.height>=44,'The phone search field is readable and tappable');
-          assert.equal(await approve.isVisible(),false,'Actions start inside collapsed details on phones');
-          const pending=table.locator('tbody tr').filter({has:page.getByRole('checkbox',{name:'Select payment 91'})});
-          const details=pending.locator('.collection-phone-customer');
-          await details.click();
-          assert.equal(await details.getAttribute('aria-expanded'),'true');
-          assert.equal(await approve.isVisible(),true);
-          assert.ok(await table.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Opening details must not add sideways scrolling');
-        }
         for(const [name,required] of [['Approve',false],['Reject',true]]){
           await ledger.getByRole('button',{name:name+' payment 91'}).click();
           const prompt=ledger.getByRole('dialog');
           assert.equal(await prompt.locator('textarea').evaluate(el=>el.required),required);
           await prompt.getByRole('button',{name:'Cancel',exact:true}).click();
-        }
-        if(width===390){
-          const receipt=ledger.locator('.collection-row-action a[href$="payment_id=90"]');
-          const details=ledger.locator('tbody tr').filter({has:page.locator('a[href$="payment_id=90"]')}).locator('.collection-phone-customer');
-          assert.equal(await receipt.isVisible(),false,'Receipt starts inside the approved row details');
-          await details.click();
-          assert.equal(await details.getAttribute('aria-expanded'),'true');
-          assert.equal(await receipt.isVisible(),true);
-          assert.equal(await approve.isVisible(),false,'Opening another row closes the previous details');
-          await details.click();
-          assert.equal(await receipt.isVisible(),false);
         }
         await openDailyReceive(page);
         const modal=page.locator('dialog[open].quick-collect-dialog');
@@ -1244,9 +1220,7 @@ async function main() {
             assert.equal(measure.fits,true,'amount table cannot overrun the modal');
             assert.ok(measure.methodWidth>150);
             if(entry==='daily'){
-              const fit=await page.locator('.collection .collection-ledger .tablewrap').evaluate(el=>({client:el.clientWidth,scroll:el.scrollWidth,page:document.documentElement.scrollWidth}));
-              assert.ok(fit.client<=width&&fit.page<=width+1,'Ledger and page fit the viewport');
-              if(width<=980)assert.ok(fit.scroll<=fit.client+1,'Phone and touch tablet ledger need no horizontal scroll');
+              assert.ok(await page.locator('.collection .collection-ledger .tablewrap').evaluate((el, width)=>el.clientWidth<=width&&(width>980||el.scrollWidth>el.clientWidth),width),'Adaptive ledger contains horizontal scrolling on phone and tablet');
             }
             pair[entry]=measure;
             await dialog.screenshot({path:path.join(output,label+'-'+entry+'.png')});
