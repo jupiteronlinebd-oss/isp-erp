@@ -486,7 +486,21 @@ assert.ok(filtered.includes('class="ocm-active-filters"'));
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;zone=1&amp;status=offline&amp;page=1"'));
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;status=online&amp;zone=1"'),'Remove server filter preserves query and status');
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;status=online"'),'Remove zone filter preserves other filters');
-for(const key of ['q','status','server','zone','protocol','sub_zone','box','connection_type','olt'])assert.equal((filtered.match(new RegExp('name="'+key+'"','g'))||[]).length,1,'One retained form value for '+key);
+// The independent native GET forms each retain the current filter state.
+// The same parameter may legitimately appear once in each form, but must
+// never appear twice in a single submission.
+const monitoringForms=Array.from(filtered.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g),m=>m[0]);
+const searchForm=monitoringForms.find(form=>form.includes('class="roster-table-search"'));
+const filterForm=monitoringForms.find(form=>form.includes('roster-top-filters'));
+assert.ok(searchForm&&filterForm,'Independent search and filter forms exist');
+for(const key of ['q','status','server','zone','protocol','sub_zone','box','connection_type','olt']){
+ const pattern=new RegExp('name="'+key+'"','g');
+ assert.equal((filterForm.match(pattern)||[]).length,1,'One retained filter-form value for '+key);
+ assert.equal((searchForm.match(pattern)||[]).length,['q','status','server','zone'].includes(key)?1:0,'Search retains active filters exactly once: '+key);
+}
+assert.match(searchForm,/name="q"[^>]*value="shared"/);
+assert.match(searchForm,/name="server" value="North server"/);
+assert.match(searchForm,/name="status" value="online"/);
 
 // No saved allocations/OLT metadata are reintroduced through either layout when
 // permission is absent, including data passed by a stale browser loader cache.
