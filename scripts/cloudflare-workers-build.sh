@@ -158,6 +158,11 @@ node scripts/test-tenant-installation-preflight.mjs
 node scripts/test-tenant-stage-config.mjs
 node scripts/test-mobile-client-optional-data.mjs
 node scripts/test-mobile-native-role-navigation.mjs
+node scripts/test-mobile-apk-artifact.mjs
+node apps/control-plane/test-entitlements.mjs
+python3 apps/control-plane/test_registry.py
+node apps/control-plane/test-worker.mjs
+node apps/control-plane/test-white-label-android-plan.mjs
 python3 scripts/test-mikrotik-service-state-schema.py
 node --experimental-strip-types scripts/test-cloud-ip-log-report.mjs
 node --experimental-strip-types scripts/test-cloud-ip-log-export.mjs
