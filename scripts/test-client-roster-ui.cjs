@@ -114,4 +114,40 @@ assert.ok(legacyRow.indexOf('clients-extend-date')<legacyRow.indexOf('clients-hi
 const legacyIdentity=render(legacyView);
 assert.ok(legacyIdentity.indexOf('Allowed name')<legacyIdentity.indexOf('CLIENT-01'),'saved layouts also use name-first identity');
 assert.match(legacyIdentity,/data-roster-order="default"/);
+// Mobile customer cards condense secondary details only: the original
+// permission-filtered row, live sparkline, ON/OFF and Action menu stay mounted.
+const clientRoute=fs.readFileSync('app/routes/customers._index.tsx','utf8');
+const rosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');
+assert.match(clientRoute,/data-mobile-expanded=\{expandedMobileRows\.includes\(/);
+assert.match(clientRoute,/className="roster-mobile-expand"/);
+assert.match(clientRoute,/aria-expanded=\{expandedMobileRows\.includes\(/);
+assert.match(clientRoute,/ClientTrafficSparkline history=\{customer\.live_traffic\.rate_history\|\|\[\]\} compact/);
+assert.match(clientRoute,/role="switch"|ConnectionControl/);
+assert.match(clientRoute,/ListActions/);
+assert.match(rosterCss,/@media\(max-width:600px\)\{/);
+assert.match(rosterCss,/data-mobile-expanded="false"[^\n]*data-roster-group="contact"/);
+assert.match(rosterCss,/data-roster-group="package"\] \.roster-bandwidth\{display:block\}/);
+assert.doesNotMatch(rosterCss,/data-mobile-expanded="false"[^\n]*(?:data-roster-group="package"|data-roster-group="control"|data-roster-group="actions")\]\{display:none/);
+// The same shared List shell and roster styles back Client, Billing, and
+// Online Monitoring. The logo default is plum/cyan, never hard-coded blue;
+// published tenant themes have their own priority, even with a stock preset.
+const listShellCss=fs.readFileSync('app/styles/client-list-shell.css','utf8');
+const commonRosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');
+assert.match(listShellCss,/data-list-reference="true"\]:not\(\[data-customized="yes"\]\)/,
+  'Logo defaults apply only without an explicitly published theme');
+assert.match(listShellCss,/--jos-plum:#8c258e/);
+assert.match(listShellCss,/--jos-cyan:#0098d2/);
+assert.match(listShellCss,/--jos-chrome-header:#402345/);
+assert.match(listShellCss,/data-list-page\]\[data-customized="yes"\]/,
+  'Published theme is respected even when its named preset matches the shipped preset');
+assert.doesNotMatch(listShellCss,/--erp-primary:\s*#1266ed\s*!important/i,
+  'No forced reference blue that breaks the Jupiter logo/published palette');
+assert.match(commonRosterCss,/accent-color:var\(--jos-action,#006785\)/);
+assert.match(commonRosterCss,/\.roster-kpi\[aria-current="true"\]\{border-color:var\(--jos-action/);
+assert.match(listShellCss,/\.client-traffic-sparkline\{/,
+  'Existing per-client real live graph is still displayed');
+assert.match(commonRosterCss,/\.roster-presence-dot\.online\{background:#15934a\}/,
+  'Semantic Online green remains distinct from branding');
+assert.match(commonRosterCss,/\.roster-presence-dot\.offline\{background:#e84c5c\}/,
+  'Semantic Offline red remains distinct from branding');
 console.log('PASS actual grouped roster: permission/visibility metadata, custom fields/order/colors, source-aware sorting, one control tree, compact saved toolbar, reference identity and single Action menu.');

@@ -200,10 +200,32 @@ async function checkVisibility(page, name) {
   assert.equal(await page.locator('table.client-roster-table [data-roster-group="network"]:visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
-  assert.equal(await page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible').count(),5,'Restoring a source field restores every group');
+  const mobileRows=page.locator('table.client-roster-table tbody>tr[data-mobile-expanded]');
+  const compactMobile=name==='customers'&&(await page.viewportSize()).width<=600;
+  const visibleNetwork=page.locator('table.client-roster-table tbody [data-roster-group="network"]:visible');
+  if(compactMobile){
+    // A restored source column is permitted again but intentionally remains
+    // collapsed until the user opens the individual mobile Client card.
+    assert.equal(await mobileRows.count(),5);
+    assert.equal(await visibleNetwork.count(),0,'Restoring Server does not automatically expand compact cards');
+    for(const row of await mobileRows.all()){
+      const toggle=row.locator('.roster-mobile-expand');
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      await toggle.click();await settleLayout(page);
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      assert.equal(await row.locator('[data-roster-group="network"]:visible').count(),1,'Restored Server is visible in the expanded card');
+    }
+  }
+  assert.equal(await visibleNetwork.count(),5,'Restoring a source field restores every group when expanded');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),5);
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3,'Only three fresh session IPs regain username links');
   if((await page.viewportSize()).width>1200)assert.equal(await page.locator('table.client-roster-table thead [data-roster-group="network"]:visible').count(),1);
+  if(compactMobile){
+    for(const row of await mobileRows.all())await row.locator('.roster-mobile-expand').click();
+    await settleLayout(page);
+    assert.equal(await visibleNetwork.count(),0,'Each restored network group collapses again');
+    assert.equal(await mobileRows.locator('.roster-mobile-expand[aria-expanded="false"]').count(),5);
+  }
 }
 async function checkRemoteIpLinks(page) {
   const rows=page.locator('table.client-roster-table tbody>tr');
@@ -834,9 +856,12 @@ async function main() {
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.equal(palette.reference,'true');
+          assert.equal(palette.header,'rgb(64, 35, 69)','Stock directory header follows the Jupiter logo');
+          assert.equal(palette.canvas,'rgb(247, 245, 248)','Default list canvas matches logo palette');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
-          assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
+          assert.equal(palette.active.color,'rgb(255, 255, 255)');
+          assert.match(palette.active.background,/140, 37, 142/,'Selected navigation uses the Jupiter plum accent');
         }
         if(width===1440||width===390){
           await checkRemoteIpLinks(page);
@@ -1021,8 +1046,30 @@ async function main() {
         }else{
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
-          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator('tbody [data-roster-group="network"]:visible').count(),5);
+          assert.equal(measured.billingStatusCount,5);
+          const savedNetworkGroups=table.locator('tbody [data-roster-group="network"]:visible');
+          const compactSavedCards=name==='customers'&&width<=600;
+          const savedMobileRows=table.locator('tbody>tr[data-mobile-expanded]');
+          if(compactSavedCards){
+            assert.equal(await savedMobileRows.count(),5,'All permitted saved-layout cards are present');
+            assert.equal(await savedNetworkGroups.count(),0,'Saved Server visibility does not auto-expand mobile cards');
+            for(const row of await savedMobileRows.all()){
+              const toggle=row.locator('.roster-mobile-expand');
+              assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+              await toggle.click();
+              assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+              assert.equal(await row.locator('[data-roster-group="network"]:visible').count(),1,'Each expanded saved card restores its permitted network field');
+            }
+            await settleLayout(page);
+          }
+          assert.equal(await savedNetworkGroups.count(),5,'All permitted saved network groups are visible when expanded');
           await checkRemoteIpLinks(page);
+          if(compactSavedCards){
+            for(const row of await savedMobileRows.all())await row.locator('.roster-mobile-expand').click();
+            await settleLayout(page);
+            assert.equal(await savedNetworkGroups.count(),0,'Saved-layout cards collapse again before other workflows');
+            assert.equal(await savedMobileRows.locator('.roster-mobile-expand[aria-expanded="false"]').count(),5);
+          }
           if(layout==='legacy'){
             await checkMenus(page,name,label);
             const first=table.locator('tbody>tr').first().locator('.list-row-actions');await first.locator('summary').click();
@@ -1285,7 +1332,7 @@ async function main() {
         const palette=await paletteMetrics(page);all.push({name:'customers',width:1440,theme:'light',published,palette,errors});
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         assert.deepEqual(errors,[]);
-        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');assert.match(palette.active.background,/18, 102, 237/);}
+        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(65, 36, 66)');assert.equal(palette.canvas,'rgb(243, 245, 250)');assert.match(palette.active.background,/25, 93, 122/);assert.equal(palette.action,'#195D7A');}
         else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
       }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
       finally{await page.close();}

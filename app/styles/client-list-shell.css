@@ -1,62 +1,64 @@
-/* The shell marks an untouched shipped palette, including a published default
-   snapshot. Real custom palettes and per-item appearance rules retain priority. */
-.j-shell[data-list-page][data-list-reference="true"] {
-  --jos-chrome-header: #0b46a0;
-  --jos-chrome-header-text: #fff;
-  --jos-chrome-selected: linear-gradient(105deg,#1266ed,#0b46a0);
-  --jos-chrome-selected-text: #fff;
-  --jos-chrome-accent: #1266ed;
-  --jos-sidebar-header: var(--jos-chrome-header);
-  --jos-sidebar-title: #fff;
-  --jos-sidebar-selected: var(--jos-chrome-selected);
-  --jos-sidebar-selected-text: #fff;
-  --jos-sidebar-focus: #1266ed;
+/* The default directory palette follows Jupiter's existing plum/cyan logo,
+   rather than hard-coding a blue reference palette. A published user palette,
+   including one based on the stock preset, retains all its own theme values. */
+.j-shell[data-list-page][data-list-reference="true"]:not([data-customized="yes"]):not([data-theme="dark"]) {
+  --erp-primary:#8c258e;
+  --erp-secondary:#006785;
+  --erp-background:#f7f5f8;
+  --erp-header:#402345;
+  --erp-headerText:#fff;
+  --erp-sidebar:#fbf8fb;
+  --erp-sidebarText:#493c50;
+  --erp-button:#006785;
+  --erp-buttonText:#fff;
+  --jos-plum:#8c258e;
+  --jos-cyan:#0098d2;
+  --jos-mast:#402345;
+  --jos-ink:#292334;
+  --jos-muted:#605a67;
+  --jos-paper:#fff;
+  --jos-canvas:#f7f5f8;
+  --jos-line:#ded7e1;
+  --jos-action:#006785;
+  --jos-action-text:#fff;
+  --jos-wash:#e7f5f8;
+  --jos-nav:#fbf8fb;
+  --jos-nav-text:#493c50;
+  --jos-nav-current:#632567;
+  --jos-nav-active:#f0e2ef;
+  --jos-chrome-header:#402345;
+  --jos-chrome-header-text:#fff;
+  --jos-chrome-selected:linear-gradient(105deg,#8c258e,#006785);
+  --jos-chrome-selected-text:#fff;
+  --jos-chrome-accent:#8c258e;
+  --jos-chrome-hover:#e7f5f8;
+  --jos-chrome-hover-text:#164566;
+  --jos-sidebar-header:#402345;
+  --jos-sidebar-title:#fff;
+  --jos-sidebar-selected:linear-gradient(105deg,#8c258e,#006785);
+  --jos-sidebar-selected-text:#fff;
+  --jos-sidebar-focus:#0098d2;
 }
-.j-shell[data-list-page][data-list-reference="true"]:not([data-theme="dark"]) {
-  --erp-primary: #1266ed!important;
-  --erp-secondary: #0b46a0!important;
-  --erp-background: #f4f7fe!important;
-  --erp-header: #0b46a0!important;
-  --erp-headerText: #fff!important;
-  --erp-sidebar: #f6f9ff!important;
-  --erp-sidebarText: #142440!important;
-  --erp-buttonText: #fff!important;
-  --jos-mast: #0b46a0;
-  --jos-plum: #0b46a0;
-  --jos-cyan: #1266ed;
-  --jos-ink: #142440;
-  --jos-muted: #64748b;
-  --jos-paper: #fff;
-  --jos-canvas: #f4f7fe;
-  --jos-line: #dce5f1;
-  --jos-action: #1266ed;
-  --jos-action-text: #fff;
-  --jos-wash: #edf4ff;
-  --jos-nav: #f6f9ff;
-  --jos-nav-text: #142440;
-  --jos-nav-current: #0b46a0;
-  --jos-nav-active: #e7effe;
-  --jos-chrome-hover: #e7effe;
-  --jos-chrome-hover-text: #0b46a0;
+.j-shell[data-list-page][data-list-reference="true"]:not([data-customized="yes"]):not([data-theme="dark"])>.j-sidebar {
+  --jos-nav:#fbf8fb;
+  --jos-nav-text:#493c50;
+  --jos-sidebar-header:#402345;
+  --jos-sidebar-title:#fff;
+  --jos-sidebar-hover:#e7f5f8;
+  --jos-sidebar-hover-text:#164566;
+  --jos-sidebar-selected:linear-gradient(105deg,#8c258e,#006785);
+  --jos-sidebar-selected-text:#fff;
+  --jos-sidebar-guide:#ded7e1;
+  --jos-sidebar-footer:#f7f5f8;
 }
-.j-shell[data-list-page][data-list-reference="true"]:not([data-theme="dark"])>.j-sidebar {
-  --jos-nav: #f6f9ff;
-  --jos-nav-text: #142440;
-  --jos-sidebar-header: #0b46a0;
-  --jos-sidebar-title: #fff;
-  --jos-sidebar-hover: #e7effe;
-  --jos-sidebar-hover-text: #0b46a0;
-  --jos-sidebar-selected: linear-gradient(105deg,#1266ed,#0b46a0);
-  --jos-sidebar-selected-text: #fff;
-  --jos-sidebar-guide: #dce5f1;
-  --jos-sidebar-footer: #f4f7fe;
-}
-.j-shell[data-list-page][data-list-reference="true"] .j-sidebar .j-nav a.active {
+.j-shell[data-list-page][data-list-reference="true"]:not([data-customized="yes"]) .j-sidebar .j-nav a.active {
   background:var(--jos-sidebar-selected)!important;
   color:var(--jos-sidebar-selected-text)!important;
-  box-shadow:inset 3px 0 #69b6ff!important;
+  box-shadow:inset 3px 0 var(--jos-sidebar-focus)!important;
 }
-.j-shell[data-list-page][data-customized="yes"]:not([data-list-reference="true"]) {
+/* Theme colors must not be overwritten merely because a saved published
+   palette happens to use the same named preset as the shipped defaults. */
+.j-shell[data-list-page][data-customized="yes"] {
   --jos-action:var(--erp-primary);
   --jos-action-text:var(--erp-buttonText);
   --jos-ink:var(--erp-text);

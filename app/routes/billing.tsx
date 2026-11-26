@@ -1,4 +1,4 @@
-import { activationInvoiceSchemaReady } from "../lib/activation-invoice-writer.server";
+import { activationInvoiceSchemaReady, combinedActivationSchemaReady } from "../lib/activation-invoice-writer.server";
 import { manualInvoiceCreationDisabled } from "../lib/activation-billing-review.server";
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
 import {PublishedFields} from "../components/PublishedFields";
@@ -59,21 +59,25 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const pages = Math.max(1,Math.ceil(total/limit));
   const current = Math.min(page,pages);
   const withCoverage = await activationInvoiceSchemaReady(db);
+  const withCombined = withCoverage && await combinedActivationSchemaReady(db);
   const coverageFields = withCoverage ? `
     , coverage.start_date AS service_from, coverage.end_date AS service_through,
     CAST(julianday(coverage.end_date)-julianday(coverage.start_date)+1 AS INTEGER) AS service_days,
     CASE WHEN coverage.invoice_id IS NULL THEN NULL
+      ${withCombined?"WHEN combined.invoice_id IS NOT NULL THEN 'partial_full'":""}
       WHEN i.notes LIKE 'First bill (Partial). Service coverage %' THEN 'partial'
       WHEN i.notes LIKE 'First bill (Full). Service coverage %' THEN 'full'
       WHEN i.notes LIKE 'First bill (Custom). Service coverage %' THEN 'custom' END AS opening_bill
+    ${withCombined?", combined.partial_end, date(combined.partial_end,'+1 day') AS full_start, combined.partial_poisha, combined.full_poisha":""}
   ` : "";
   const coverageJoin = withCoverage ? "LEFT JOIN activation_invoice_coverage coverage ON coverage.invoice_id=i.id AND coverage.customer_id=i.customer_id" : "";
+  const combinedJoin=withCombined?"LEFT JOIN activation_invoice_combined combined ON combined.invoice_id=coverage.invoice_id":"";
   const {results: invoices} = await db.prepare(`
     SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,i.issue_date,i.due_date,i.paid_date,
       i.payment_method,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
       (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='sms' ORDER BY n.id DESC LIMIT 1) AS sms_status,
       (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='email' ORDER BY n.id DESC LIMIT 1) AS email_status ${coverageFields}
-    FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${coverageJoin} ${where}
+    FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${coverageJoin} ${combinedJoin} ${where}
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
   `).bind(...args,limit,(current-1)*limit).all();
   const {results: customers} = await db.prepare("SELECT id,name,phone,client_code,username,monthly_bill,package_id FROM customers c WHERE lower(trim(c.status)) = 'active' AND c.archived_at IS NULL"+scope+" ORDER BY name,id LIMIT 500").bind(...scopeArgs).all();
@@ -88,7 +92,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
 export default function BillingPage(){
    const { t, language } = useUiLanguage();
- const billLabels=language==="bn"?{partial:"আংশিক বিল",full:"পূর্ণ বিল",custom:"নিজের দেওয়া তারিখের বিল",period:"সেবার সময়কাল",days:"দিন",amount:"বিলের অঙ্ক"}:{partial:"Opening bill: Partial",full:"Opening bill: Full",custom:"Opening bill: Custom",period:"Service period",days:"days",amount:"Invoice amount"};
+ const billLabels=language==="bn"?{partial:"আংশিক বিল",full:"পূর্ণ বিল",combined:"খুচরা + পূর্ণ বিল",custom:"নিজের দেওয়া তারিখের বিল",period:"সেবার সময়কাল",days:"দিন",amount:"বিলের অঙ্ক"}:{partial:"Opening bill: Partial",full:"Opening bill: Full",combined:"Opening bill: Partial + Full",custom:"Opening bill: Custom",period:"Service period",days:"days",amount:"Invoice amount"};
 const data=useLoaderData<typeof loader>();
  const fetcher=useFetcher<any>();
  const revalidator=useRevalidator();
@@ -116,7 +120,7 @@ const data=useLoaderData<typeof loader>();
  {notice&&<div className="bill-notice" role="status">{notice}</div>}
  <p className="bill-muted">{t("SMS/Email delivery depends on provider configuration. Invoice link supports print / save as PDF.")}</p></section>}
  <section className="bill-card"><h2>{t("Invoice Records")}</h2><Form method="get" action="/billing" className="bill-filter">{data.period&&<input type="hidden" name="period" value={data.period}/>}<input name="q" defaultValue={data.q} placeholder={t("Search invoice, Customer Code, name, mobile, PPPoE, package, transaction ID...")}/><select name="status" defaultValue={data.status}><option value="">{t("All statuses")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">{t("Partially Paid")}</option><option value="overdue">{t("Overdue")}</option><option value="paid">{t("Paid")}</option><option value="cancelled">{t("Cancelled")}</option></select>{data.customerId&&<input type="hidden" name="customer" value={data.customerId}/>}<label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,margin:0,whiteSpace:"nowrap"}}>{t("Show entries")}<select name="limit" defaultValue={data.showAll?"all":String(data.limit)} onChange={e=>e.currentTarget.form?.requestSubmit()} style={{width:82,padding:"7px 8px"}}>{PAGE_SIZES.map(size=><option key={size} value={size}>{size.toLocaleString("en-BD")}</option>)}<option value="all">{t("All")}</option></select></label><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>{t("Filter")}</button></Form>
- <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>{t("Invoice")}</th><th>{t("Customer")}</th><th>{t("Amount")}</th><th>{t("Due")}</th><th>{t("Status")}</th><th>{t("SMS")}</th><th>{t("Email")}</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div>{i.service_from&&<details className="bill-muted"><summary>{i.opening_bill==="partial"?billLabels.partial:i.opening_bill==="full"?billLabels.full:i.opening_bill==="custom"?billLabels.custom:billLabels.period}</summary><div>{i.service_from} – {i.service_through} ({i.service_days} {billLabels.days})</div><div>{billLabels.amount}: {money(i.amount)}</div></details>}</td><td>{i.customer_name||"—"}<div className="bill-muted">{i.client_code ? `Code: ${i.client_code}` : ""}{i.customer_phone ? ` · ${i.customer_phone}` : ""}{i.username ? ` · PPPoE: ${i.username}` : ""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td><td>{i.sms_status||"—"}</td><td>{i.email_status||"—"}</td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">{t("No invoice records found.")}</div>}</div>
+ <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>{t("Invoice")}</th><th>{t("Customer")}</th><th>{t("Amount")}</th><th>{t("Due")}</th><th>{t("Status")}</th><th>{t("SMS")}</th><th>{t("Email")}</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div>{i.service_from&&<details className="bill-muted"><summary>{i.opening_bill==="partial"?billLabels.partial:i.opening_bill==="full"?billLabels.full:i.opening_bill==="custom"?billLabels.custom:i.opening_bill==="partial_full"?billLabels.combined:billLabels.period}</summary><div>{i.service_from} – {i.service_through} ({i.service_days} {billLabels.days})</div>{i.opening_bill==="partial_full"&&<><div>{t("Partial")}: {i.service_from} – {i.partial_end} · {money(i.partial_poisha/100)}</div><div>{t("Full")}: {i.full_start} – {i.service_through} · {money(i.full_poisha/100)}</div></>}<div>{billLabels.amount}: {money(i.amount)}</div></details>}</td><td>{i.customer_name||"—"}<div className="bill-muted">{i.client_code ? `Code: ${i.client_code}` : ""}{i.customer_phone ? ` · ${i.customer_phone}` : ""}{i.username ? ` · PPPoE: ${i.username}` : ""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td><td>{i.sms_status||"—"}</td><td>{i.email_status||"—"}</td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">{t("No invoice records found.")}</div>}</div>
  <div className="bill-pages"><span>Page {data.page} of {data.pages} · {data.total} records</span><span><a href={pageUrl(Math.max(1,data.page-1))}>{t("Previous")}</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>{t("Next")}</a></span></div>
  </section></div></div>;
 }
