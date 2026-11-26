@@ -12,7 +12,10 @@ function compiled(source, globals = {}) {
   return exports;
 }
 const controls=compiled(read('app/lib/mikrotik-collection.server.ts'));
-const {registerScopedHttpsRouter, listTelemetryRegistrations, withRouterTelemetryMetadata, detectRouterLocation} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
+const registrationSource=read('app/lib/mikrotik-telemetry-registrations.server.ts');
+assert.equal((registrationSource.match(/export async function withRouterTelemetryMetadata</g)||[]).length,1,'Keep one router metadata implementation');
+assert.equal((registrationSource.match(/export type RouterReportedMetadata\s*=/g)||[]).length,1,'Keep one router metadata type');
+const {registerScopedHttpsRouter, listTelemetryRegistrations, withRouterTelemetryMetadata, detectRouterLocation} = compiled(registrationSource,{require:()=>controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);

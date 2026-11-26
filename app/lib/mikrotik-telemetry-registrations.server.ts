@@ -129,24 +129,3 @@ export async function detectRouterLocation(db:D1Database,session:{role:string},i
   }
   return userRows.length===1?unanimous(userRows,"username"):null;
 }
-
-export type RouterReportedMetadata = {
-  identity:string|null;board_name:string|null;routeros_version:string|null;uptime:string|null;
-  cpu_load:number|null;free_memory:number|null;total_memory:number|null;received_at:string;
-};
-// Read only already-authorized, active inventory rows through their exact
-// telemetry registration IDs. Optional metadata failure must not hide inventory.
-// Snapshot names describe the reporting device; they are NOT hardware proof.
-export async function withRouterTelemetryMetadata<T extends {telemetry_router_id:number|null;is_active:number}>(
-  db:D1Database,rows:T[]):Promise<Array<T&{reported_metadata:RouterReportedMetadata|null}>> {
-  const ids=[...new Set(rows.filter(r=>r.is_active===1&&Number.isSafeInteger(r.telemetry_router_id)&&Number(r.telemetry_router_id)>0).map(r=>r.telemetry_router_id!))];
-  const reports=new Map<number,RouterReportedMetadata>();
-  for(let offset=0;offset<ids.length;offset+=40){
-    const chunk=ids.slice(offset,offset+40);
-    try{
-      const {results}=await db.prepare("SELECT router_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,received_at FROM network_router_telemetry WHERE router_id IN ("+chunk.map(()=>"?").join(",")+")").bind(...chunk).all<RouterReportedMetadata&{router_id:number}>();
-      for(const {router_id,...metadata} of results||[])if(chunk.includes(router_id))reports.set(router_id,metadata);
-    }catch{ /* Older installs or unavailable snapshots: show no metadata. */ }
-  }
-  return rows.map(row=>({...row,reported_metadata:row.is_active===1&&row.telemetry_router_id!==null?reports.get(row.telemetry_router_id)||null:null}));
-}
