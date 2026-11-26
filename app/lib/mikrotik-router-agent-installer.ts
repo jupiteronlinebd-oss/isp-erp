@@ -530,8 +530,15 @@ function splitPppoeSource(token:string,api:string,profileKey:string):string {
     '}',
     ...b.poll,
     ':if ((($response->"success")!=true) || (($response->"agent_role")!="pppoe")) do={ :log error "ERP PPPoE-only protocol not confirmed"; :return }',
-    ...b.commands.map(line=>line==='    :if ([:len $service]=0) do={ :set service "pppoe" }'
-      ?'    :if ($service!="pppoe") do={ :error "Only PPPoE commands are permitted" }':line),
+    ...b.commands.flatMap(line=>{
+      if(line==='    :if ([:len $service]=0) do={ :set service "pppoe" }')
+        return ['    :if ($service!="pppoe") do={ :error "Only PPPoE commands are permitted" }'];
+      // A username collision with another PPP service (including service=any)
+      // must never change that secret's password, profile, service or state.
+      if(line==='      :local oldService [/ppp secret get $secretId service]')
+        return [line,'      :if ($oldService!="pppoe") do={ :error "Existing secret is not explicitly PPPoE; no changes made" }'];
+      return [line];
+    }),
   ].join("\n");
 }
 function splitMonitorPoll(token:string,api:string):string[] {

@@ -43,4 +43,14 @@ assert.ok(source.includes('([:typeof $download]="num") && ([:typeof $upload]="nu
   "Null or malformed RouterOS counters must not enter an accounting payload");
 assert.ok(source.includes('} else={ :set skippedStats ($skippedStats+1) }') && source.includes(':if ($skippedStats=0) do={'),
   "Missing counters must keep a snapshot incomplete so unmeasured sessions are not closed");
+// The split program must reject collisions with non-PPPoE and ambiguous
+// service=any secrets before any existing secret is mutated. Legacy is unchanged.
+const split = between("function splitPppoeSource(", "function splitMonitorPoll(");
+assert.ok(split.includes('...b.commands.flatMap'));
+assert.ok(split.includes("if(line==='      :local oldService [/ppp secret get $secretId service]')"));
+assert.ok(split.includes('return [line,\'      :if ($oldService!="pppoe") do={ :error "Existing secret is not explicitly PPPoE; no changes made" }\'];'));
+const legacyRead = source.indexOf("'      :local oldService [/ppp secret get $secretId service]'");
+const firstExistingWrite = source.indexOf("/ppp secret set $secretId password=$password", legacyRead);
+assert.ok(legacyRead >= 0 && firstExistingWrite > legacyRead);
+assert.equal(source.split('Existing secret is not explicitly PPPoE; no changes made').length, 2, "Guard must be limited to the split program");
 console.log("Router Agent existing-script upgrade regression guards passed");
