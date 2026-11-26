@@ -1,6 +1,6 @@
 import { dhakaCalendarParts } from "./invoice-generation-calendar";
-import { firstBill, billQuoteKey, billableCustomer } from "./activation-invoice-plan";
-import { activationInvoiceSchemaReady } from "./activation-invoice-writer.server";
+import { firstBill, billQuoteKey, billableCustomer, type ActivationBillChoice } from "./activation-invoice-plan";
+import { activationInvoiceSchemaReady, combinedActivationSchemaReady } from "./activation-invoice-writer.server";
 
 type ReviewEnv={DB:D1Database; ACTIVATION_BILLING_REVIEW?:string};
 export async function activationReviewSettings(env:ReviewEnv,now=new Date()){
@@ -12,12 +12,14 @@ export async function activationReviewSettings(env:ReviewEnv,now=new Date()){
   if(!settings?.enabled)return null;
   const {year,month,day}=dhakaCalendarParts(now);
   return {today:`${year}-${String(month).padStart(2,"0")}-${String(day).padStart(2,"0")}`,
-    useClientDay:settings.generation_mode==="client_billing_date",fixedDay:settings.fixedDay,dueDay:settings.dueDay};
+    useClientDay:settings.generation_mode==="client_billing_date",fixedDay:settings.fixedDay,dueDay:settings.dueDay,
+    allowCombined:await combinedActivationSchemaReady(env.DB)};
 }
 export function checkActivationBill(form:FormData,settings:NonNullable<Awaited<ReturnType<typeof activationReviewSettings>>>,
     amount:number,billingDay:number|null){
   const choice=form.get("first_bill_choice");
-  if(choice!=="partial"&&choice!=="full"&&choice!=="custom")throw Error("Choose Partial, Full or Custom for this client's first bill.");
+  if(choice!=="partial"&&choice!=="full"&&choice!=="custom"&&choice!=="partial_full")throw Error("Choose a first bill option.");
+  if(choice==="partial_full"&&!settings.allowCombined)throw Error("Partial + Full is not available for this activation.");
   const end=form.get("first_bill_end");
   const day=(settings.useClientDay?billingDay:null)??settings.fixedDay;
   const plan=firstBill(settings.today,day,Math.round(amount*100),choice,typeof end==="string"?end:undefined);
@@ -36,11 +38,13 @@ export async function reviewInactiveCustomer(db:D1Database,id:number,staffId:num
 export function activateReviewOptions(settings:NonNullable<Awaited<ReturnType<typeof activationReviewSettings>>>,
     bill:number,billingDay:number|null,customEnd?:string){
   const day=(settings.useClientDay?billingDay:null)??settings.fixedDay;
-  const quote=(choice:"partial"|"full"|"custom",end?:string)=>{
+  const quote=(choice:ActivationBillChoice,end?:string)=>{
     const plan=firstBill(settings.today,day,Math.round(bill*100),choice,end);
     return {...plan,choice,review:billQuoteKey(plan,settings.dueDay)};
   };
-  return {partial:quote("partial"),full:quote("full"),custom:customEnd?quote("custom",customEnd):null};
+  let combined:ReturnType<typeof quote>|null=null;
+  if(settings.allowCombined)try{combined=quote("partial_full");}catch{/* No billable partial days on a cycle boundary. */}
+  return {partial:quote("partial"),full:quote("full"),partial_full:combined,custom:customEnd?quote("custom",customEnd):null};
 }
 
 // Distinct promotion gate: the review feature alone never removes the

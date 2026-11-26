@@ -1,7 +1,7 @@
 import { FirstBillActivationReview } from "../components/FirstBillActivationReview";
 import { billableCustomer } from "../lib/activation-invoice-plan";
 import { activationReviewSettings,checkActivationBill } from "../lib/activation-billing-review.server";
-import { activationInvoiceStatements,latestActivationCoverage,resumeActivationStatements } from "../lib/activation-invoice-writer.server";
+import { activationInvoiceStatements,latestActivationCoverage,resumeActivationStatements,combinedActivationCoverageKnown } from "../lib/activation-invoice-writer.server";
 import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
 import {customValueError,entryRequired,conditionSources,type EntryField,type EntrySection} from "../lib/customer-entry";
@@ -90,7 +90,9 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const canManageFields=hasPermission(session,"customers.create")&&(canManageLocations||hasPermission(session,"customers.form.manage"));
   const used=canManageFields?(await db.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(db)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key):[];
   const published=await readCustomerEditFields(db,id);
-  const firstBillSettings=await activationReviewSettings(context.cloudflare.env as Env);
+  const settings=await activationReviewSettings(context.cloudflare.env as Env);
+  const firstBillSettings=settings?{...settings,allowCombined:settings.allowCombined&&
+    !billableCustomer(customer.status,customer.billing_status,customer.monthly_bill)&&await combinedActivationCoverageKnown(db,id)}:null;
   const tracked=firstBillSettings?await latestActivationCoverage(db,id):null;
   return { firstBillSettings, coveredThrough:tracked?.stopped?tracked.end_date:null, publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
@@ -304,6 +306,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       reactivation=await latestActivationCoverage(db,id);
       if(reactivation&&!reactivation.stopped) throw Error("The client still has an existing billing schedule. Reload before changing it.");
       if(!reactivation||reactivation.end_date<activationSettings.today){
+        if(form.get("first_bill_choice")==="partial_full"&&!await combinedActivationCoverageKnown(db,id))
+          throw Error("Partial + Full is unavailable until the earlier invoice coverage is verified.");
         activationDraft=checkActivationBill(form,activationSettings,monthlyBill,input.billing_day?Number(input.billing_day):null);
       }
     }
