@@ -155,3 +155,45 @@
 .client-diagnostic-footer button:first-child{background:var(--jos-action,#1769c6);color:var(--jos-action-text,#fff);border-color:transparent}
 .ocm-reference-client .client-network-trigger[data-menu-key="client-network-diagnostics"]{font-size:13px;font-weight:700;white-space:normal;line-height:1.4}
 @media(max-width:600px){.j-shell .client-diagnostics-dialog[open]{width:calc(100vw - 16px);max-height:94dvh}.client-diagnostics-dialog .roster-action-body{padding:12px}.client-diagnostics-dialog header strong{font-size:20px}.client-diagnostic-card{padding:10px}.client-diagnostics-dialog .client-network-rates{font-size:14px}.client-diagnostic-footer button{min-height:44px}.client-diagnostics-dialog .client-diagnostic-card dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+
+/* Mobile Client List: compact by default, expandable without duplicate rows,
+   network controls or telemetry subscriptions. Keep real bandwidth/graph
+   rendered on the summary card even when secondary information is collapsed. */
+.roster-mobile-expand{display:none}
+@media(max-width:600px){
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded]{
+   grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+   gap:6px 9px;padding:9px 10px;
+   border-left:3px solid var(--roster-edge);
+   border-radius:10px;
+ }
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded]:has(.roster-presence-dot.online){border-left-color:#15934a}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded]:has(.roster-presence-dot.offline){border-left-color:#e84c5c}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"]>td:is([data-roster-group="contact"],[data-roster-group="network"]){display:none!important}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded]>td[data-roster-group="identity"]{padding-right:22px!important}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded] .roster-group-content{gap:2px}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded] .roster-field-label{font-size:9px}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded] :is(.roster-package,.roster-traffic,.roster-expiry,.roster-code){font-size:10px}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded] .roster-avatar{width:28px;height:28px;flex-basis:28px}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded] .roster-name{font-size:13px}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded] .roster-mobile-expand{
+   display:inline-flex;align-items:center;justify-content:center;min-height:28px;
+   margin-inline-start:auto;padding:4px 7px;border:1px solid var(--roster-edge);
+   border-radius:7px;color:var(--jos-action,#1266ed);background:var(--roster-paper);
+   font-size:10px;font-weight:700;cursor:pointer;
+ }
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"]>td[data-roster-group="control"]{
+   min-height:0;padding-top:4px!important;border-top:1px solid var(--roster-edge)!important;
+ }
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"]>td[data-roster-group="actions"]{
+   padding-top:4px!important;border-top:1px solid var(--roster-edge)!important;
+ }
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"]>td[data-roster-group="actions"]:before{display:none}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"] .list-row-tools{gap:3px}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"] .list-row-tools :is(a,button,summary){min-height:30px!important;padding:4px 7px!important}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"] .roster-extra>summary{min-height:20px}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"] .billing-status-button{min-height:34px}
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"] [data-roster-group="package"] .client-traffic-chart,
+ .j-shell .j-content .client-roster-table tbody>tr[data-mobile-expanded="false"] [data-roster-group="package"] .roster-bandwidth{display:block}
+}
