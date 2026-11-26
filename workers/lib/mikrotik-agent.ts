@@ -878,6 +878,14 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     console.warn("MikroTik agent ack rejected: invalid JSON", { routerId: identity.routerId, bytes: rawBody.length });
     return Response.json({ success: false, error }, { status: 400 });
   }
+  // Split roles use an explicit protocol envelope. This rejects accidental
+  // monitor/IPAM acknowledgements; the shared legacy token is not a new
+  // credential-level permission boundary. Role-less legacy ACKs stay valid.
+  const ackRole = body?.agent_role;
+  if (ackRole !== undefined && ackRole !== "pppoe" && ackRole !== "monitor")
+    return Response.json({ success:false,error:"Invalid agent role" },{status:400});
+  if (ackRole === "monitor" || (ackRole === "pppoe" && Object.prototype.hasOwnProperty.call(body,"ipam_binding")))
+    return Response.json({ success:false,error:"This agent role cannot acknowledge that operation" },{status:403});
   const rawResults = Array.isArray(body) ? body : body?.results ?? body?.result ?? body?.command_results;
   if(body?.ipam_binding){
     const accepted=await acknowledgeAddressBinding(env.DB,identity.routerId,body.ipam_binding);

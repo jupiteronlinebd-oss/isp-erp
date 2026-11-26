@@ -531,6 +531,9 @@ function splitPppoeSource(token:string,api:string,profileKey:string):string {
     ...b.poll,
     ':if ((($response->"success")!=true) || (($response->"agent_role")!="pppoe")) do={ :log error "ERP PPPoE-only protocol not confirmed"; :return }',
     ...b.commands.flatMap(line=>{
+      // Explicit ACK role applies only to the split control program.
+      if(line.startsWith('  :local ackBody '))
+        return ['  :local ackBody ('+JSON.stringify(body.slice(0,-1)+',"results":')+' . $resultsJson . "}")'];
       if(line==='    :if ([:len $service]=0) do={ :set service "pppoe" }')
         return ['    :if ($service!="pppoe") do={ :error "Only PPPoE commands are permitted" }'];
       // A username collision with another PPP service (including service=any)

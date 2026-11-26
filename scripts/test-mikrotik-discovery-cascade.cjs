@@ -305,6 +305,11 @@ async function main(){
   assert.ok(!(':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:22:monitor"').includes(expectedProfileKey));
   assert.ok(brandedPppoe.indexOf("Existing split Router Agent belongs to a different or unknown registration")<brandedPppoe.indexOf("/system script set $scriptId source=$newSource"));
   assert.ok(controlSource.includes("1.23")&&controlSource.includes("agent_role")&&controlSource.includes("/ack"));
+  const ackLine=program=>program.split("\n").find(line=>line.startsWith("  :local ackBody "));
+  const roleAckPrefix=JSON.stringify(JSON.stringify({agent_version:"1.23",agent_role:"pppoe"}).slice(0,-1)+',"results":');
+  assert.equal(ackLine(controlSource),'  :local ackBody ('+roleAckPrefix+' . $resultsJson . "}")');
+  assert.equal(ackLine(decodedSource(pppoe)).includes("agent_role"),false,"Legacy ACK envelope must remain unchanged");
+
   assert.ok(controlSource.includes("/ppp profile print")&&controlSource.includes(">=5m"));
   assert.ok(controlSource.includes("/ppp secret set")&&controlSource.includes("Only PPPoE commands are permitted"));
   for(const forbidden of ["active_sessions","accounting_due","accounting_endpoint","ipam_binding","/ip neighbor print","/interface print stats","/ping address","/discovery","/ip dhcp-server lease make-static"])assert.ok(!controlSource.includes(forbidden),"PPPoE-only source leaked "+forbidden);
