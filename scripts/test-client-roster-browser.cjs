@@ -655,7 +655,7 @@ async function main() {
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     // Exact-phone density/scroll test uses 13 synthetic clients and includes both localized long names.
-    for(const width of [360,390])for(const theme of ['light','dark'])for(const name of ['customers','billing','monitoring']){
+    for(const width of [360,390,853,980])for(const theme of ['light','dark'])for(const name of ['customers','billing','monitoring']){
       const page=await browser.newPage({viewport:{width,height:844},hasTouch:true});
       try{
         await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -673,6 +673,13 @@ async function main() {
         assert.equal(view.rows,13);assert.ok(view.visible>=10,JSON.stringify(view));
         assert.equal(view.table,'table');assert.ok(view.fit&&view.scroll);
         assert.ok(view.switches.every(count=>count===1)&&view.touches.every(height=>height>=44));
+        const toolbar=page.locator('[data-roster-sync-toolbar]');
+        if(await toolbar.count()){
+          assert.equal(await toolbar.locator('[data-menu-key="sync-all-clients"]').count(),1);
+          assert.equal(await toolbar.locator('[data-menu-key="sync-selected-clients"]').count(),1);
+          assert.equal(await toolbar.locator('[data-menu-key="sync-selected-clients"]').isDisabled(),true,'Selection sync starts disabled without selected clients');
+          assert.ok(await toolbar.locator('[data-menu-key="sync-all-clients"]').isVisible(),'Sync All is not hidden in the action menu');
+        }
         await page.screenshot({path:path.join(output,`phone-grid-${name}-${width}-${theme}.png`)});
         console.log('PASS phone table',name,width,theme);
       }finally{await page.close();}
