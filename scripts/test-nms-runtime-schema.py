@@ -207,7 +207,7 @@ const mod={exports:{}};
 const auth={digestHex:async v=>crypto.createHash("sha256").update(v).digest("hex"),safeSecretEqual:(a,b)=>a===b};
 const fixtureBundle={schema:1,version:"c".repeat(64),capabilities:["router-api-test"],files:[{name:"oracle-api-ssl-probe.py",sha256:"a".repeat(64),content:"# fixture probe"},{name:"oracle-host-controller.py",sha256:"b".repeat(64),content:"# fixture controller"}]};
 new Function("require","module","exports",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{if(n==="./auth.server")return auth;assert.equal(n,"./oracle-host-bundle.server");return {getOracleHostBundle:async()=>fixtureBundle}},mod,mod.exports);
-const {encryptNmsSnmpCredential,decryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
+const {encryptNmsSnmpCredential,decryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine,withOracleRouterTestStatuses}=mod.exports;
 const kv=new Map(),rows=new Map(),routers=new Map(),audits=[];
 let lastChanges=0,batchQueue=Promise.resolve();
 function statement(sql,args=[]){
@@ -217,6 +217,7 @@ function statement(sql,args=[]){
   if(sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t"))return routers.get(args[0])||null;
   assert.fail(sql);
  },async all(){
+  if(sql.startsWith("SELECT key,value FROM settings WHERE key IN ("))return {results:args.filter(k=>kv.has(k)).map(key=>({key,value:kv.get(key)}))};
   assert.ok(sql.includes("s.value AS grant_value")&&sql.includes("LIMIT 51"));
   return {results:[...routers.values()].filter(r=>r.id>args[1]&&kv.has(args[0]+r.id)).sort((a,b)=>a.id-b.id).slice(0,51).map(r=>({...r,grant_value:kv.get(args[0]+r.id)}))};
  },async run(){
@@ -313,11 +314,35 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await rm()).status,403);
  kv.set("nms.oracle.sync.router.v1.3",storedPlain);
  assert.equal((await ra("oracle_router_stage",stage)).status,200);
+ // Existing exact revision can retain encrypted credentials; changed endpoints,
+ // changed identity pins, changed usernames and stale revisions require new credentials.
+ const savedBeforeEdit=await (await rm()).json();
+ const blank={...stage,username:"",password:"",expected_revision:savedBeforeEdit.revision};
+ assert.equal((await ra("oracle_router_stage",{...blank,host:"1.1.1.1"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,port:3329})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_routerboard_serial:"OTHER-SERIAL"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,username:"different-user"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:"f".repeat(64)})).status,409);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:undefined})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_routerboard_serial:null})).status,200);
+ const retained=await (await rm()).json();
+ assert.notEqual(retained.revision,savedBeforeEdit.revision);
+ assert.equal(retained.credential.username,"fixture-router-user");
+ assert.equal(retained.credential.password,"fixture-router-pass");
+ assert.equal(retained.expected_routerboard_serial,"TEST-SERIAL");
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:retained.revision,password:"fixture-new-pass"})).status,200);
+ const rotated=await (await rm()).json();
+ assert.equal(rotated.credential.username,"fixture-router-user");
+ assert.equal(rotated.credential.password,"fixture-new-pass");
+ const retainedBrowser=await (await ra("oracle_router_status")).json();
+ assert.equal(retainedBrowser.credential,undefined);
+ assert.ok(!JSON.stringify(retainedBrowser).includes("fixture-new-pass"));
+ assert.equal((await ra("oracle_router_stage",stage)).status,200);
  const firstRouter=await (await rm()).json();
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");
  assert.equal((await rm(4)).status,403);assert.equal((await rm(3,null,"f".repeat(64))).status,401);
  const browser=await (await ra("oracle_router_status")).json();
- assert.equal(browser.state,"pending");assert.equal(browser.credential,undefined);assert.equal(browser.ciphertext,undefined);assert.equal(browser.serial_verification,"not_tested");
+ assert.equal(browser.state,"pending");assert.equal(browser.credentials_saved,true);assert.equal(browser.credential,undefined);assert.equal(browser.ciphertext,undefined);assert.equal(browser.serial_verification,"not_tested");
  assert.ok(!JSON.stringify([...kv]).includes("fixture-router-pass"));
  const a={revision:firstRouter.revision,result:"passed",reason:"verified"};
  assert.equal((await rm(3,a)).status,200);
@@ -325,7 +350,24 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await rm(3,{...a,result:"failed",reason:"tcp_unreachable"})).status,409);
  const passed=await (await rm()).json();assert.equal(passed.result,"passed");assert.equal(passed.credential,undefined);assert.equal(passed.erp_ingest_verified,false);
  assert.equal((await (await ra("oracle_router_status")).json()).serial_verification,"matched");
+ const inventory=[{...routers.get(3),is_active:1},{id:8,telemetry_router_id:80,branch_id:2,pop_id:2,is_active:1}];
+ let statusRows=await withOracleRouterTestStatuses(db,inventory,true);
+ assert.equal(statusRows[0].oracle_test.state,"passed");
+ assert.equal(statusRows[0].oracle_test.port,2208);
+ assert.equal(statusRows[0].oracle_test.transport,"api-ssl");
+ assert.equal(statusRows[1].oracle_test.state,"not_configured");
+ for(const field of ["ciphertext","credential","revision","generation","binding","token_hash"])assert.equal(statusRows[0].oracle_test[field],undefined);
+ assert.ok(!JSON.stringify(statusRows).includes("fixture-router-pass"));
+ statusRows=await withOracleRouterTestStatuses({prepare(){assert.fail("Restricted view must not read grants")}},inventory,false);
+ assert.ok(statusRows.every(row=>row.oracle_test.state==="restricted"));
+ statusRows=await withOracleRouterTestStatuses(db,[{...inventory[0],pop_id:999}],true);
+ assert.deepEqual(statusRows[0].oracle_test,{state:"stale_or_revoked"});
+ statusRows=await withOracleRouterTestStatuses({prepare(){throw Error("D1 unavailable")}},inventory,true);
+ assert.ok(statusRows.every(row=>row.oracle_test.state==="unavailable"));
  assert.equal((await ra("oracle_router_stage",{...stage,host:"1.1.1.1",port:3329})).status,200);
+ statusRows=await withOracleRouterTestStatuses(db,inventory,true);
+ assert.equal(statusRows[0].oracle_test.state,"pending");
+ assert.equal(statusRows[0].oracle_test.port,3329);
  const moved=await (await rm()).json();assert.equal(moved.port,3329);assert.notEqual(moved.revision,firstRouter.revision);
  assert.equal((await rm(3,a)).status,409);
  routers.get(3).pop_id=2;assert.equal((await rm()).status,403);

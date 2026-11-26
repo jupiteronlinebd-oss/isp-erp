@@ -1,6 +1,11 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "isp-erp",
+  "vars": {
+    "ACTIVATION_BILLING_REVIEW": "1",
+    "AUTOMATIC_BILLING_ONLY": "1",
+    "AUTOMATIC_BILLING_LEGACY_START_PERIOD": "2026-12"
+  },
   "main": "./workers/app.ts",
   "compatibility_date": "2026-10-23",
   "compatibility_flags": ["nodejs_compat"],

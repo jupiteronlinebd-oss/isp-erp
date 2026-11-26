@@ -1,3 +1,4 @@
+import AutomaticBillingQuickSettings from "../components/AutomaticBillingQuickSettings";
 import workspaceStyles from "../styles/operations-workspace.css?inline";
 import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerSearch } from "../components/CustomerSearch";
@@ -238,6 +239,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   `).bind(todayDhaka,...scopeArgs).first<{total:number;cash:number;digital:number;other:number}>().catch(()=>null):null;
   const canPunchAttendance=scopeAdmin || hasPermission(session,"hrm.attendance.self");
   return {
+    canManageBillingPeriod:hasPermission(session,"billing.create_invoice"),
     expiringClients,
     todayCollection,
     optical, popExpenses, readPopExpenses,
@@ -410,6 +412,7 @@ function DashboardIcon({name}:{name:keyof typeof dashboardIcons}){
 export default function DashboardPage() {
   const {language:lang}=useUiLanguage();
   const dashboardData = useLoaderData<typeof loader>();
+  const [billingQuickOpen,setBillingQuickOpen]=useState(false);
   const [liveTelemetry, setLiveTelemetry] = useState<any>(null);
   const [telemetryError, setTelemetryError] = useState("");
   useEffect(() => {
@@ -945,7 +948,7 @@ export default function DashboardPage() {
         .jbd-dashboard .jbd-mini-card { padding-left:15px }
         .jbd-dashboard .jbd-reference-chart { min-height:0 }
       }
-      .jbd-card-settings { box-sizing:border-box; width:min(900px,94vw); max-height:82vh; overflow:auto; padding:16px; border:1px solid #b8cbdf; border-radius:12px; background:Canvas; color:CanvasText; box-shadow:0 12px 40px #17345540 }
+      .jbd-card-settings { box-sizing:border-box; position:fixed; inset:12px 12px 12px auto; margin:0; width:min(700px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:16px; border:1px solid #b8cbdf; border-radius:12px; background:Canvas; color:CanvasText; box-shadow:0 12px 40px #17345540 }
       .jbd-card-settings::backdrop { background:#16283f59 }
       .jbd-manage-cards { margin-top:auto; padding:4px 8px; border:0; border-radius:8px; background:#e9f2fd; color:#174d86; cursor:pointer }
       .jbd-reference-chart:only-child { grid-column:1/-1 }
@@ -1110,6 +1113,7 @@ export default function DashboardPage() {
     </DashboardCardRows>
     <div id="dashboard-card-settings" className="jbd-card-settings" popover="auto" role="dialog" aria-label="Dashboard card settings">
       <div className="jbd-panel-head"><h2>{tr("Dashboard settings")}</h2><button type="button" popoverTarget="dashboard-card-settings" popoverTargetAction="hide" aria-label="Close dashboard card settings">×</button></div>
+    {dashboardData.canManageBillingPeriod&&<details className="jbd-appearance-details" onToggle={e=>setBillingQuickOpen(e.currentTarget.open)}><summary>{tr("Automatic monthly schedule")}</summary>{billingQuickOpen&&<AutomaticBillingQuickSettings/>}</details>}
     <CardChoices cards={[...dashboardChoices,...extraChoices]} layout={cardLayout} tr={tr} tab={settingsTab} onTab={setSettingsTab} canSetOrder={canSetOrder}/>
     {settingsTab==="menu" && canSetOrder && <DashboardTopMenuEditor saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}
     {settingsTab==="team" && canSetOrder && <DashboardLayoutEditor cards={[...dashboardChoices,...extraChoices]} saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}

@@ -60,7 +60,17 @@ function createVideoRosterRows(){
  });
 }
 // End shared fixture row seed.
-const rows=savedState?.rows||createRosterRows();
+const phoneDensity=search.get('scenario')==='phone-density';
+const rows=savedState?.rows||(phoneDensity
+ ?[...createRosterRows(),...createVideoRosterRows().slice(5)].map((row,index)=>({...row,
+   name:index===0?'মোহাম্মদ আব্দুর রহমান চৌধুরী দীর্ঘ পরীক্ষামূলক গ্রাহক নাম':index===1?'Alexandria Christopher Montgomery Long Fixture Subscriber':row.name,
+   package_name:index<2?'Enterprise Business Extended Family Package 1000 Mbps':row.package_name,
+   roster_has_photo:search.get('photos')==='demo'&&index<2?1:0,
+   ...(index===0?{is_vip:1,last_payment:'2026-11-22',period_last_payment:'2026-11-22',period_receipt_collector:'Rana Ahmed',live_traffic:{...row.live_traffic,live_pppoe_ipv6:'2001:db8::11',live_pppoe_mac:'02:00:00:12:34:56'}}:index===3?{period_last_payment:'2026-11-21',period_payment_method:'cash',period_receipt_collector:'Sadia Islam',live_traffic:{...row.live_traffic,live_pppoe_mac:'02:00:00:12:34:58',mac_lock_state:'unlocked'}}:index===2?{
+     live_traffic:{...row.live_traffic,download_bps:720_000,upload_bps:240_000,live_pppoe_mac:'02:00:00:12:34:57',mac_lock_state:'locked'}
+   }:{})
+ }))
+ :createRosterRows());
 if(savedState){
  const list=page==='billing'?'billing':'clients',key=`jupiter-list-columns:${list}:${savedState.view.revision}`,seedKey=`fixture-legacy-seeded:${list}:${videoScenario?'video':search.get('layout')}:${search.get('permissions')||'authorized'}`;
  if(!localStorage.getItem(seedKey)){localStorage.setItem(key,JSON.stringify(savedState.legacyHidden));localStorage.setItem(seedKey,'1');}
@@ -229,6 +239,22 @@ const clients={listView:__savedRosterStates.defaultViews.clients,data:rows,filte
 const billing={listView:__savedRosterStates.defaultViews.billing,rows,summary:{},periodSummary:{total_clients:5,total_bills:5,billed_clients:5,paid_clients:3,unpaid_clients:1,partial_clients:1,due_clients:2,collected:2400,due:1000},currentPeriod:'2026-11',billingPeriod:'2026-11',f:{q:'',method:'',server:'',protocol:'',zone:'',sub:'',box:'',pkg:'',billing:'',payment:'',live:'',connection:'',client:'',status:'',from:'',to:''},total:5,pages:1,page:1,limit:10,showAll:false,sortKey:'default',sortDirection:'desc',servers:[],protocols:[],zones:[{id:1,name:'Sadhona'}],subs:[],boxes:[],packages:[],billings:[],connections:[],clients:[],staff:[],auditRows:[],canBulk:true,canPay:true,canSync:true,canNotify:true,canGenerate:true,canViewPayments:true,canEditPayment:true,canNetworkDetails:true,canSearchNetwork:true,networkSearchAvailable:true,canFilterMethod:true,canFilterPayment:true,smsConfigured:true,emailConfigured:false};
 Object.assign(clients,{canViewPayments:true,canEditPayment:true,canFilterServer:true,canFilterConnection:true});
 Object.assign(billing,{canFilterServer:true,canFilterConnection:true});
+const onuAllowed=(savedState?.canReadNetwork??true)&&search.get('onu')!=='denied';
+const onuAvailable=onuAllowed&&search.get('onu')!=='unavailable';
+Object.assign(billing,{canReadRosterOnus:onuAllowed,rosterOnusAvailable:onuAvailable});
+if(phoneDensity&&page==='billing'&&onuAvailable){
+ const now=Date.now();
+ const optics=[
+  {state:'online',rx_power_dbm:-18.7,tx_power_dbm:2.1,last_seen_at:new Date(now-40_000).toISOString()},
+  {state:'stale',rx_power_dbm:null,tx_power_dbm:null,last_seen_at:new Date(now-720_000).toISOString()},
+  {state:'los',rx_power_dbm:null,tx_power_dbm:null,last_seen_at:new Date(now-42_000).toISOString()},
+  null,
+ ];
+ for(const [index,sample] of optics.entries())if(sample)rows[index].roster_onu={
+  olt_name:'Demo OLT-01',pon_port_key:'PON 1/2',onu_key:'ONU '+(17+index),...sample
+ };
+}
+
 if(savedState){
  const target=page==='customers'?clients:billing;
  target.listView=savedState.view;
@@ -236,9 +262,17 @@ if(savedState){
  if(savedState.canReadFinance)billing.periodSummary={total_clients:5,total_bills:4,billed_clients:4,paid_clients:2,unpaid_clients:1,partial_clients:1,due_clients:2,collected:1900,due:1000};
  else{billing.periodSummary={};billing.summary={};clients.stats={active:5,newThisMonth:1,presence:{available:false}};}
 }
-if(videoScenario){
+if(videoScenario||phoneDensity){
  Object.assign(clients,{total:13,pageSize:100,limit:'100',stats:{active:13,due:1,newThisMonth:1,presence:{available:true,total:13,online:3,offline:8,unknown:2}}});
  Object.assign(billing,{total:13,limit:100,periodSummary:{total_clients:13,total_bills:1,billed_clients:1,paid_clients:0,unpaid_clients:1,partial_clients:0,due_clients:1,collected:0,due:2500}});
+}
+if(phoneDensity){
+ Object.assign(billing,{canGenerate:false,manualDisabled:true});
+ Object.assign(clients,{manualDisabled:true});
+}
+if(search.get('permissions')==='phone-sync-denied'){
+ Object.assign(clients,{canSync:false});
+ Object.assign(billing,{canSync:false});
 }
 if(billingParityScenario){
  const permitted=permission=>savedState.actor.permissions.includes('*')||savedState.actor.permissions.includes(permission);
@@ -288,6 +322,10 @@ const daily={initialCustomer:null,canCreate:true,canApprove:false,canAssignRecei
     approved_at:'2026-11-20',received_by_name:'Fixture Cashier',billing_period:'2026-11'}],
   page:1,pages:1,limit:25,total:1,period:'monthly',periodValue:'2026-11',from:'2026-11-01',to:'2026-11-30',q:'fixture',zones:[],staff:[],
   summary:{received:600,discount:0,transactions:1},due:{due:0},methodTotals:[]};
+daily.canApprove=true;
+daily.payments.push({...daily.payments[0],id:91,customer_id:2,customer_name:rows[1].name,client_code:rows[1].client_code,customer_phone:rows[1].phone,
+  invoice_id:102,payment_status:'pending',approved_at:null,amount:0,applied_amount:0,advance_amount:0});
+daily.total=2;
 if(search.get('collection-parity')==='1'){
  const row=rows[1];
  daily.payments=[{...daily.payments[0],customer_id:row.id,customer_name:row.name,client_code:row.client_code,
@@ -302,7 +340,7 @@ const printData={invoices:printRow?[{id:printInvoiceId,invoice_number:'JBD-2026-
  package_name:printRow.package_name,payments_json:printRow.period_received?JSON.stringify([{amount:printRow.period_received,discount:0,advance:0,method:'cash',payment_date:'2026-11-08'}]):'[]'}]:[],
  brand:{showLogo:true,logo:'/jupiter-logo.svg',companyName:'JupiterBD',address:'Synthetic print preview',currency:'BDT'},
  canEdit:false,exactInvoice:true};
-if(videoScenario)Object.assign(monitoring,{stats:{total:13,online:3,offline:8,unknown:2},matching:13});
+if(videoScenario||phoneDensity)Object.assign(monitoring,{stats:{total:13,online:3,offline:8,unknown:2},matching:13});
 const scheduleKind=search.get('kind')==='status'?'status':'package',scheduleFrom=search.get('from')||'clients';
 const scheduler={kind:scheduleKind,customerId:1,back:scheduleFrom==='billing'?'/billing/list':scheduleFrom==='monitoring'?'/network/online-clients':'/customers',from:scheduleFrom,ready:true,
  customer:{id:1,name:rows[0].name,username:rows[0].username,desired_state:'on',...(scheduleKind==='package'?{package_id:1,package_name:'Basic 20 Mbps',monthly_bill:500}:{})},

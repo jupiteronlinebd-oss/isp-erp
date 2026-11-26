@@ -85,7 +85,7 @@ assert.match(source, /if\(readAccessDenied\)return <main role="alert"/,
   'Denied device access must hide edit/delete controls and show a notice');
 
 
-const output = ts.transpileModule(source, {
+const output = ts.transpileModule(source + '\nexport { oracleSaveFeedback };', {
   fileName: 'module-placeholder.tsx',
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
@@ -99,10 +99,12 @@ vm.runInNewContext(output, {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
+    if (specifier === '../lib/collector-display') return loadLocalTypescript('app/lib/collector-display.ts');
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
     if (specifier === '../lib/mikrotik-telemetry-registrations.server') return loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
+    if (specifier === '../lib/nms-snmp-secret.server') return {withOracleRouterTestStatuses:async(_db,rows)=>rows};
     if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
     if (specifier === '../components/MikrotikPppoeAgentSetup') return { default: () => null };
     if (specifier === '../lib/mikrotik-router-agent-installer') return { buildMikrotikRouterAgentInstaller: unexpected };
@@ -119,6 +121,27 @@ vm.runInNewContext(output, {
   fetch: unexpected,
 }, { filename: 'module-placeholder.ssr.cjs' });
 
+// The exact production footer result reducer must not promote a staged save
+// or an older test to a green connection result.
+const oracleSubmitted={router_id:2,revision:'a'.repeat(64),host:'192.0.2.17',port:2207,transport:'api'};
+const oracleReceipt={...oracleSubmitted,registered:true,state:'pending',reason:null,verified_at:null};
+const oraclePassed={...oracleReceipt,state:'passed',reason:'verified',verified_at:'2026-11-25T19:52:25Z'};
+assert.equal(exported.oracleSaveFeedback(null,oraclePassed),null);
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).state,'pending');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).label,'API connection test in progress…');
+assert.doesNotMatch(exported.oracleSaveFeedback(oracleSubmitted,oracleReceipt).detail,/Oracle/i);
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oraclePassed).state,'passed');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oraclePassed).label,'API connection successful');
+const oracleFailed={...oraclePassed,state:'failed',reason:'api_identity_or_resource_failed'};
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).state,'failed');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).label,'API connection failed');
+assert.equal(exported.oracleSaveFeedback(oracleSubmitted,oracleFailed).detail,'API authentication / resource verification failed');
+for(const wrong of [null,{...oraclePassed,revision:'b'.repeat(64)},{...oraclePassed,router_id:3},{...oraclePassed,port:8728},{...oraclePassed,transport:'api-ssl'},{...oraclePassed,host:'192.0.2.18'},{...oraclePassed,verified_at:null},{...oraclePassed,reason:null}])
+  assert.equal(exported.oracleSaveFeedback(oracleSubmitted,wrong).state,'unknown');
+assert.match(source,/data-oracle-save-result=\{oracleFeedback\?\.state\}/);
+assert.match(source,/epoch===oracleStatusEpoch\.current/);
+assert.doesNotMatch(source,/setOracleStatus\(payload\);setResult\(\{success:true,message:payload\.message\}\)/);
+console.log('PASS Oracle save feedback: pending, exact verified success, failure reason, stale and unavailable results');
 const failures = [];
 let rendered = 0;
 for (const moduleName of ['olts', 'switches']) {
@@ -170,6 +193,7 @@ console.log('PASS actual network inventory SSR: 16 OLT/Switch, English/Bangla, e
 
 const oracleSetup = loadLocalTypescript('app/components/OracleSetupCard.tsx').default;
 const oracleSetupHtml = renderToStaticMarkup(React.createElement(oracleSetup));
+assert.doesNotMatch(oracleSetupHtml.replace(/<[^>]*>/g,''),/\bOracle\b|ওরাকল|অরাকল/,'No provider branding in the setup text');
 assert.match(oracleSetupHtml, /id="mikrotik-oracle-setup"/);
 assert.match(oracleSetupHtml, /name="oracle-setup-download"/);
 assert.match(oracleSetupHtml, /name="oracle-setup-status"/);
@@ -280,7 +304,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   routeData = await load('mikrotik');
   const existingInventory={id:4,name:'Existing physical router',host:'router.invalid',port:0,username:'router-agent',
     branch_id:1,pop_id:10,is_active:1,telemetry_router_id:2,telemetry_online:0};
-  routeData.routers=[existingInventory];
+  routeData.routers=[{...existingInventory,oracle_test:{state:'passed',transport:'api',host:'192.0.2.17',port:2207,reason:'verified',verified_at:'2026-11-25T19:52:25Z',serial_verification:'not_checked'}}];
   const initialHtml = renderToStaticMarkup(React.createElement(exported.default));
   const settingsDialog=initialHtml.match(/<dialog[^>]*class="nm-router-dialog"[\s\S]*?<\/dialog>/)?.[0];
   assert.ok(settingsDialog,'The real settings modal is rendered');
@@ -295,11 +319,70 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(portInput,/\bvalue="8729"/);
   assert.match(settingsDialog,/class="nm-dialog-footer"/);
   assert.match(settingsDialog,/form="nm-direct-router-form"/);
-  assert.match(settingsDialog,/Generate Router Script/);
+  assert.doesNotMatch(settingsDialog,/Generate Router Script/,'Direct API-SSL must not display script generation');
+  // React can reorder attributes. Verify both attributes on the same input,
+  // regardless of their serialization order; do not relax form ownership.
+  const nameInput=settingsDialog.match(/<input\b(?=[^>]*\bname="name")[^>]*>/)?.[0];
+  assert.ok(nameInput,'The optional server name input exists');
+  assert.match(nameInput,/\bform="nm-direct-router-form"/);
+  assert.doesNotMatch(nameInput,/\brequired\b/);
+  assert.match(settingsDialog,/Auto detect from router/);
+  const branchInput=settingsDialog.match(/<select\b(?=[^>]*\bname="branch_id")[^>]*>/)?.[0];
+  assert.ok(branchInput,'Branch selector exists');
+  assert.match(branchInput,/\bform="nm-direct-router-form"/);
+  assert.match(settingsDialog,/Automatic Failover/);
+  const reorder=loadLocalTypescript('app/components/RouterFailoverSettings.tsx').reorderRouterModes;
+  const modes=[{mode_key:'direct_rest',priority:1,enabled:1},{mode_key:'tunnel_rest',priority:2,enabled:0},{mode_key:'outbound_agent',priority:3,enabled:1}];
+  for(const mode of modes)for(const rank of [1,2,3]){
+    const updated=reorder(modes,mode.mode_key,rank);
+    assert.equal(updated.find(r=>r.mode_key===mode.mode_key).priority,rank);
+    assert.equal(new Set(updated.map(r=>r.priority)).size,3);
+    assert.ok(updated.every(r=>r.enabled===modes.find(m=>m.mode_key===r.mode_key).enabled));
+  }
   assert.doesNotMatch(settingsDialog,/OLT detected: [0-9]+|ONU count: [0-9]+/,'No synthetic device counts');
 
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
   assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
+  assert.match(initialHtml,/name="router-search"/);
+  const inventoryRow=(html,id)=>html.match(new RegExp('<tr[^>]*data-router-id="'+id+'"[^>]*>[\\s\\S]*?<\\/tr>'))?.[0]??'';
+  const linkedRow=inventoryRow(initialHtml,4);
+  assert.doesNotMatch(linkedRow.replace(/<[^>]*>/g,''),/\bOracle\b|ওরাকল|অরাকল/,'No provider branding in row text');
+  const display=loadLocalTypescript('app/lib/collector-display.ts').collectorDisplayText;
+  assert.equal(display('Oracle-only source restriction','router'),'collector-only source restriction');
+  assert.equal(display('Oracle collector unavailable'),'Network Collector unavailable');
+  assert.equal(display('Oracle receiver unavailable','receiver'),'Remote Receiver unavailable');
+  assert.equal(display('oracle_sync_status'),'oracle_sync_status','Internal operation identity is preserved');
+  assert.ok(linkedRow.includes('192.0.2.17:2207'),'Configured bridge endpoint shown instead of placeholder');
+  assert.doesNotMatch(linkedRow,/HTTPS-only inventory record|User: router-agent|Test \/ Edit Connection/);
+  assert.match(linkedRow,/Direct API-SSL not configured/);
+  assert.match(linkedRow,/Previous test metadata is not evidence of API-SSL connectivity/);
+  assert.match(linkedRow,/Heartbeat-based/);
+  assert.match(linkedRow,/role="switch" aria-checked="true"[^>]*disabled=""/,'Linked server remains protected from archive');
+  const originalRows=routeData.routers;
+  routeData={...routeData,routers:[{...existingInventory,name:'Pending router 12345678-1234-4234-8234-123456789012',reported_metadata:{identity:'Fixture auto identity',board_name:'CCR',routeros_version:'7.24',uptime:'1d',cpu_load:10,total_memory:1048576,received_at:'2026-11-26T00:00:00Z'}}]};
+  const reported=inventoryRow(renderToStaticMarkup(React.createElement(exported.default)),4);
+  assert.ok(reported.includes('Fixture auto identity')&&reported.includes('7.24')&&reported.includes('CCR'));
+  routeData={...routeData,routers:originalRows};
+  routeData={...routeData,routers:[...originalRows,{...existingInventory,id:5,name:'Unused archived router',is_active:0,telemetry_router_id:null},{...existingInventory,id:6,name:'Unused active router',telemetry_router_id:null}]};
+  const allHtml=renderToStaticMarkup(React.createElement(exported.default));
+  assert.match(inventoryRow(allHtml,5),/role="switch" aria-checked="false"/,'Archived registration is visible and can be restored');
+  assert.match(inventoryRow(allHtml,6),/role="switch" aria-checked="true"/);
+  assert.doesNotMatch(inventoryRow(allHtml,6).match(/<button[^>]*role="switch"[^>]*>/)?.[0]??'',/disabled/);
+  routeData={...routeData,routers:originalRows};
+  assert.match(initialHtml,/data-oracle-test-state="passed"/);
+  assert.match(initialHtml,/data-oracle-transport="api"[^>]*>[\s\S]*?API Bridge test passed[\s\S]*?192\.0\.2\.17:2207/);
+  assert.match(initialHtml,/data-oracle-transport="api-ssl"[^>]*>[\s\S]*?No current API Bridge test/);
+  assert.ok(initialHtml.includes('Read-only test — not live API status')&&initialHtml.includes('Router serial not checked'));
+  assert.ok(initialHtml.includes('Full API Control')&&initialHtml.includes('Not enabled'));
+  for(const state of ['pending','failed','stale_or_revoked','restricted','unavailable']){
+    routeData={...routeData,routers:[{...existingInventory,oracle_test:{state,...(['pending','failed'].includes(state)?{transport:'api-ssl',host:'192.0.2.18',port:2208,reason:'tls_verification_failed'}:{})}}]};
+    const html=renderToStaticMarkup(React.createElement(exported.default));
+    assert.ok(html.includes('data-oracle-test-state="'+state+'"'));
+    assert.ok(!html.includes('API Bridge test passed'),'Only verified receipt may show a successful test');
+    if(state==='failed')assert.ok(html.includes('TLS certificate verification failed'));
+    if(state==='restricted'||state==='stale_or_revoked')assert.ok(!html.includes('192.0.2.18'));
+  }
+  routeData={...routeData,routers:[existingInventory]};
   const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';
   assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit<\/button>/);
   assert.match(standaloneAction(initialHtml), /Collection settings/);

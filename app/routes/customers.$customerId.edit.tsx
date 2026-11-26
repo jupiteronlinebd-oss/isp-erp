@@ -1,6 +1,10 @@
+import { FirstBillActivationReview } from "../components/FirstBillActivationReview";
+import { billableCustomer } from "../lib/activation-invoice-plan";
+import { activationReviewSettings,checkActivationBill } from "../lib/activation-billing-review.server";
+import { activationInvoiceStatements,latestActivationCoverage,resumeActivationStatements,combinedActivationCoverageKnown } from "../lib/activation-invoice-writer.server";
 import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
-import {customValueError,entryRequired,conditionSources,type EntryField,type EntrySection} from "../lib/customer-entry";
+import {customValueError,entryRequired,conditionSources,visibleEntryFields,type EntryField,type EntrySection} from "../lib/customer-entry";
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
@@ -86,7 +90,11 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const canManageFields=hasPermission(session,"customers.create")&&(canManageLocations||hasPermission(session,"customers.form.manage"));
   const used=canManageFields?(await db.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(db)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key):[];
   const published=await readCustomerEditFields(db,id);
-  return { publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  const settings=await activationReviewSettings(context.cloudflare.env as Env);
+  const firstBillSettings=settings?{...settings,allowCombined:settings.allowCombined&&
+    !billableCustomer(customer.status,customer.billing_status,customer.monthly_bill)&&await combinedActivationCoverageKnown(db,id)}:null;
+  const tracked=firstBillSettings?await latestActivationCoverage(db,id):null;
+  return { firstBillSettings, coveredThrough:tracked?.stopped?tracked.end_date:null, publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -287,6 +295,25 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     monthlyBill = manualMonthlyBill;
   }
 
+  let activationDraft: ReturnType<typeof checkActivationBill>|null=null;
+  let reactivation: Awaited<ReturnType<typeof latestActivationCoverage>>=null;
+  let activationSettings: Awaited<ReturnType<typeof activationReviewSettings>>=null;
+  try {
+    activationSettings=await activationReviewSettings(env);
+    if (activationSettings && !current.archived_at &&
+      !billableCustomer(current.status,current.billing_status,current.monthly_bill) &&
+      billableCustomer(input.status,input.billing_status,monthlyBill)) {
+      reactivation=await latestActivationCoverage(db,id);
+      if(reactivation&&!reactivation.stopped) throw Error("The client still has an existing billing schedule. Reload before changing it.");
+      if(!reactivation||reactivation.end_date<activationSettings.today){
+        if(form.get("first_bill_choice")==="partial_full"&&!await combinedActivationCoverageKnown(db,id))
+          throw Error("Partial + Full is unavailable until the earlier invoice coverage is verified.");
+        activationDraft=checkActivationBill(form,activationSettings,monthlyBill,input.billing_day?Number(input.billing_day):null);
+      }
+    }
+  } catch (e) {
+    return {error:e instanceof Error?e.message:"Could not verify the first bill."};
+  }
   const boxId = input.box_id ? Number(input.box_id) : null;
   if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) return { error: "Invalid Box." };
   if (boxId !== null) {
@@ -437,10 +464,16 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const profileColumns = editable.filter((key) => !["package_id","box_id"].includes(key));
   const profileValues = profileColumns.map((key) => key === "billing_day" ? (input[key] ? Number(input[key]) : null) : (input[key] || null));
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
+  const billingTransition=Boolean(activationDraft||reactivation);
+  const recheckScope=billingTransition && editorSession.role!=="admin" && editorSession.role!=="super_admin";
+  const activationGuard=billingTransition ? `AND c.archived_at IS NULL AND c.status IS ? AND c.billing_status IS ? AND c.monthly_bill IS ? ${recheckScope?`AND ${STAFF_CUSTOMER_SCOPE_SQL}`:""}`:"";
+  const activationGuardArgs=billingTransition?[current.status,current.billing_status,current.monthly_bill,...(recheckScope?[editorSession.staffId]:[])]:[];
   try {
     await db.batch([
-    db.prepare(`UPDATE customers SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
+    db.prepare(`UPDATE customers AS c SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE c.id=? ${activationGuard}`)
+      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id,...activationGuardArgs),
+    ...(reactivation ? resumeActivationStatements(db,id,reactivation.invoice_id):[]),
+    ...(activationDraft && activationSettings ? activationInvoiceStatements(db,{id,package_id:packageId,monthly_bill:monthlyBill},activationDraft,activationSettings.dueDay,{sms:false,email:false},reactivation?.invoice_id??null,true):[]),
     ...(customTable==="customer_entry_values"?[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(?,json_patch('{}',?)) ON CONFLICT(id) DO UPDATE SET custom_form_data=json_patch(COALESCE(customer_entry_values.custom_form_data,'{}'),?)").bind(id,JSON.stringify(customPatch),JSON.stringify(customPatch))]:customTable==="customers"?[db.prepare("UPDATE customers SET custom_form_data=json_patch(COALESCE(custom_form_data,'{}'),?) WHERE id=?").bind(JSON.stringify(customPatch),id)]:[]),
     ...fieldWrites(db,"customer",editorSession.staffId,publishedChanges,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
@@ -695,7 +728,7 @@ function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{init
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();
-  const {publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {firstBillSettings,coveredThrough,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const locationFetcher=useFetcher<{saved?:boolean;error?:string}>();
   const [quickTarget,setQuickTarget]=useState("");
@@ -812,7 +845,7 @@ export default function EditCustomerPage() {
   };
   function renderFields(section:EntrySection){
     const nodes:React.ReactNode[]=[];
-    const visible=layout.fields.filter(f=>f.section===section&&!f.hidden);
+    const visible=visibleEntryFields(layout.fields,section);
     const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Input name={f.id} label={f.label} value={extraValues[f.id]} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++){
@@ -848,6 +881,8 @@ export default function EditCustomerPage() {
           <small style={{color:"#64748b"}}>{t("Choose JOS-R5 only for clients actually connected to that router. Other client records are not modified.")}</small>
         </label>}
       </Section></details>
+      {firstBillSettings&&<FirstBillActivationReview settings={firstBillSettings} coveredThrough={coveredThrough} wasBillable={billableCustomer(c.status,c.billing_status,c.monthly_bill)}
+        initial={{status:String(c.status??""),billingStatus:String(c.billing_status??""),billingDay:String(c.billing_day??""),bill:String(c.monthly_bill??"")}}/>}
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
         <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>

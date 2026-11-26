@@ -3,6 +3,7 @@ import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 export type ClientRatePoint = { sampled_at:string; download_bps:number|null; upload_bps:number|null };
 export type ClientNetworkObservation = {
   live_pppoe_ip: string | null;
+  live_pppoe_ipv6?: string | null;
   live_pppoe_mac?: string | null;
   ip_state: "waiting" | "live" | "stale" | "offline" | "ambiguous" | "unavailable";
   ip_checked_at: string | null;
@@ -13,6 +14,7 @@ export type ClientNetworkObservation = {
   rate_history?: ClientRatePoint[];
 };
 type SessionRow = {
+  ipv6_address?: string | null;
   id: number; customer_id: number; remote_ip: string | null; caller_id: string | null; session_id: string;
   status: string; ended_at: string | null; started_at: string; last_seen_at: string;
   fresh_count: number; connection_status: string | null; last_checked_at: string | null;
@@ -35,9 +37,10 @@ function timestamp(value: string | null) {
 // Keep search and the roster on exactly the same scoped session identity and
 // latest-session selection. Only trusted, internally constructed SQL fragments
 // are passed here; all search values and staff IDs use D1 bindings.
-function matchedSessionsSql(customerCondition: string, scope: string) {
+function matchedSessionsSql(customerCondition: string, scope: string, includeIpv6 = false) {
   return `WITH matched AS (
         SELECT s.id,s.customer_id,s.remote_ip,s.caller_id,s.session_id,s.status,s.ended_at,s.started_at,s.last_seen_at,
+          ${includeIpv6?"s.ipv6_address,":""}
           ccs.connection_status,ccs.last_checked_at,ccs.last_session_id,
           ROW_NUMBER() OVER(PARTITION BY c.id ORDER BY julianday(s.last_seen_at) DESC,s.id DESC) AS session_rank,
           SUM(CASE WHEN s.status='active' AND s.ended_at IS NULL
@@ -123,20 +126,23 @@ export async function findVerifiedSessionCustomers(
  */
 export async function loadClientNetworkObservations(
   db: D1Database, customerIds: number[], actor: { staffId: number; allBranches: boolean },
-  canViewAllocatedIp: boolean, now = Date.now(), includeHistory = false, includeCallerMac = false,
+  canViewAllocatedIp: boolean, now = Date.now(), includeHistory = false, includeCallerMac = false, includeIpv6 = false,
 ) {
   const ids = [...new Set(customerIds)].filter(id => Number.isSafeInteger(id) && id > 0);
   const observations = new Map(ids.map(id => [id, emptyObservation()]));
   const availability = { sessions: true, usage: true, allocations: true };
   const scope = actor.allBranches ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL;
   const scopeArgs = actor.allBranches ? [] : [actor.staffId];
+  // Older databases may not have the IPv6 accounting column. Preserve IPv4 and MAC.
+  const hasIpv6 = includeIpv6 && ids.length>0 && await db.prepare("PRAGMA table_info(network_pppoe_sessions)").all<{name:string}>()
+    .then(result=>(result.results||[]).some(column=>column.name==="ipv6_address")).catch(()=>false);
   // Leave room for the scope bind under D1's 100-parameter limit.
   for (let offset = 0; offset < ids.length; offset += 90) {
     const batch = ids.slice(offset, offset + 90);
     const marks = batch.map(() => "?").join(",");
     const liveSessions: SessionRow[] = [];
     try {
-      const result = await db.prepare(matchedSessionsSql(`c.id IN (${marks})`, scope)).bind(...batch, ...scopeArgs).all<SessionRow>();
+      const result = await db.prepare(matchedSessionsSql(`c.id IN (${marks})`, scope, hasIpv6)).bind(...batch, ...scopeArgs).all<SessionRow>();
       for (const row of result.results || []) {
         const item = observations.get(Number(row.customer_id));
         if (!item) continue;
@@ -145,6 +151,13 @@ export async function loadClientNetworkObservations(
         if (item.ip_state === "live" || item.ip_state === "waiting") {
           // Subscriber address only; never substitute a saved allocation.
           item.live_pppoe_ip = row.remote_ip?.trim() || null;
+          const ipv6=row.ipv6_address?.trim()||"";
+          if (hasIpv6 && ipv6.includes(":") && /^[0-9a-f:.]+$/i.test(ipv6)) {
+            try {
+              const canonical = new URL("http://["+ipv6+"]/").hostname.slice(1,-1);
+              if (canonical !== item.live_pppoe_ip?.toLowerCase()) item.live_pppoe_ipv6=canonical;
+            } catch { /* Ignore malformed addresses. */ }
+          }
           if (includeCallerMac) {
             const mac = normalizedMac(row.caller_id || "");
             if (/^[0-9A-F]{12}$/.test(mac)) item.live_pppoe_mac = mac.match(/../g)!.join(":");

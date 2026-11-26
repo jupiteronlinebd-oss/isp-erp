@@ -61,7 +61,7 @@ assert.ok(!/BACKUP_ENCRYPTION_KEY|AWS_SECRET_ACCESS_KEY|CF_API_TOKEN|WIREGUARD_P
 assert.ok(existingBtrcPage.includes('HaBackupConfiguration'));
 assert.ok(existingBtrcPage.includes('Save BTRC HA Draft'));
 assert.ok(existingBtrcPage.includes('Local receiver · WireGuard IPv4'));
-assert.ok(existingBtrcPage.includes('Oracle receiver · WireGuard IPv4'));
+assert.ok(existingBtrcPage.includes('Remote Receiver · WireGuard IPv4'));
 assert.ok(existingBtrcPage.includes('Private R2 BTRC bucket name'));
 assert.ok(/\{haAdmin\s*&&\s*<(?:HaBackupConfiguration\s*\/|>\s*<DNSBCollectorDraft\s*\/\s*>\s*<HaBackupConfiguration\s*\/)/.test(existingBtrcPage),"Restricted to admin UI");
 assert.ok(receiverExample.includes('REPLACE_LOCALLY')&&receiverExample.includes('NEVER commit'));
