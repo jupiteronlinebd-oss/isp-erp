@@ -163,6 +163,10 @@ assert 'manageOracleHost:admin(session)' in nms_api
 assert 'manageOracleGrant:oracleGrantManage(session)' in nms_api
 assert 'approveOracleCollection:oracleGrantApprove(session)' in nms_api
 assert 'canManageHost&&key&&' in nms_ui
+assert 'Network Collector · Configuration Sync' in nms_ui
+assert 'collectorDisplayText(notice)' in nms_ui
+assert 'clipboard.writeText("JUPITER_ORACLE_CONFIG_TOKEN")' in nms_ui
+assert 'canManageHost&&(!status.registered?' in nms_ui
 assert 'canManageGrant&&status.configured&&' in nms_ui
 assert 'canApprove&&<button' in nms_ui
 # New permissions must be selectable but no existing role receives them by default.
