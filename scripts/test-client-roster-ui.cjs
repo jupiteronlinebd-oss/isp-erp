@@ -144,7 +144,7 @@ assert.doesNotMatch(listShellCss,/--erp-primary:\s*#1266ed\s*!important/i,
   'No forced reference blue that breaks the Jupiter logo/published palette');
 assert.match(commonRosterCss,/accent-color:var\(--jos-action,#006785\)/);
 assert.match(commonRosterCss,/\.roster-kpi\[aria-current="true"\]\{border-color:var\(--jos-action/);
-assert.match(commonRosterCss,/\.client-traffic-sparkline\{/,
+assert.match(listShellCss,/\.client-traffic-sparkline\{/,
   'Existing per-client real live graph is still displayed');
 assert.match(commonRosterCss,/\.roster-presence-dot\.online\{background:#15934a\}/,
   'Semantic Online green remains distinct from branding');
