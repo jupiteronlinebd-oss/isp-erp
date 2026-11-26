@@ -236,7 +236,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 class SnmpDeliveryFailure extends Error {
   constructor(message,retryable){super(message);this.retryable=retryable;}
 }
-export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, pause=sleep, maxAttempts=3, beforeAttempt}={}) {
+export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, pause=sleep, maxAttempts=3, beforeAttempt,oracleRevision}={}) {
   const url = new URL(endpoint);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
       !["/api/olt/collector", "/api/switch/collector"].includes(url.pathname))
@@ -251,6 +251,8 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
       !Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 3)
     throw new Error("Invalid collector batch or retry configuration");
   if(beforeAttempt!==undefined&&typeof beforeAttempt!=="function")throw new Error("Invalid collection authorization guard");
+  if(oracleRevision!==undefined&&(typeof oracleRevision!=="string"||!/^[a-f0-9]{64}$/.test(oracleRevision)||!/^[a-f0-9]{64}$/.test(token)||typeof beforeAttempt!=="function"))
+    throw new Error("Exact Oracle ingest revision, device token and authorization guard required");
   const body = JSON.stringify(batch); // identical observation and timestamp on retry
   for (let attempt=1; attempt<=maxAttempts; attempt++) {
     // A revoked or changed ERP grant stops delivery, including retry after an
@@ -260,7 +262,7 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
     try {
       response = await fetcher(url, {
         method:"POST", redirect:"error",
-        headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json"},
+        headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json",...(oracleRevision!==undefined?{"X-Oracle-Grant-Revision":oracleRevision}:{})},
         body, signal:AbortSignal.timeout(20000)
       });
     } catch {
@@ -284,7 +286,7 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
         throw new SnmpDeliveryFailure("Collector ACK missing or invalid",false);
       }
       if (ack?.success !== true || ack.device_id !== batch.device_id ||
-          ack.accepted !== count || (isOlt ? ack.timestamp : ack.source_timestamp) !== stamp)
+          ack.accepted !== count || (isOlt ? ack.timestamp : ack.source_timestamp) !== stamp || (oracleRevision!==undefined&&ack.oracle_revision!==oracleRevision))
         throw new SnmpDeliveryFailure("Collector ACK does not match batch",false);
       return ack;
     }
@@ -329,6 +331,7 @@ export async function pullOracleSnmpConfig(local,kind,token,{fetcher=fetch,colle
  if(!["test","collect"].includes(local.oracle_sync)||!["olt","switch"].includes(kind)||typeof local.expected_sys_name!=="string"||typeof local.expected_sys_object_id!=="string")throw Error("Explicit local Oracle opt-in and identity pin required");
  const pinnedEndpoint=oracleCollectorEndpoint(collectorEndpoint,kind);
  const url=oracleUrl(local.device_id,pinnedEndpoint),headers=oracleHeaders(token);
+ if(local.oracle_sync==="collect")url.searchParams.set("collection","1");
  const c=await oracleJson(await fetcher(url,{headers,redirect:"error",signal:AbortSignal.timeout(15000)}));
  if(c?.success!==true||c.device_id!==local.device_id||c.kind!==kind||c.expected_sys_name!==local.expected_sys_name||c.expected_sys_object_id!==local.expected_sys_object_id||!(/^[a-f0-9]{64}$/.test(c.revision||""))||typeof c.approved!=="boolean"||!["v2c","v3"].includes(c.version)||(kind==="switch"&&(local.snmp_version??"v2c")!==c.version))throw Error("Oracle configuration identity or version mismatch");
  const secret=c.credential;
@@ -343,11 +346,14 @@ export async function pullOracleSnmpConfig(local,kind,token,{fetcher=fetch,colle
  if(c.path_mode==="dst_nat"&&(local.source_restriction_confirmed!==true||
     local.host!==c.host||Number(local.port??161)!==c.port))
    throw Error("Public Oracle SNMP endpoint requires locally verified source restriction");
- return {device,credential:secret,revision:c.revision,approved:c.approved,allowCollect:c.approved&&local.oracle_sync==="collect",collectorEndpoint:pinnedEndpoint};
+ const allowCollect=c.approved&&local.oracle_sync==="collect";
+ if(allowCollect&&(typeof c.ingest_token!=="string"||!/^[a-f0-9]{64}$/.test(c.ingest_token)||c.ingest_token===token))
+   throw Error("Device-bound Oracle ingest credential required");
+ return {device,credential:secret,revision:c.revision,approved:c.approved,allowCollect,collectorEndpoint:pinnedEndpoint,...(allowCollect?{ingestToken:c.ingest_token}:{})};
 }
 // Recheck the exact previously approved grant immediately before each upload.
- // The old receiver still uses its existing collector token; this client-side
- // guard reduces stale-grant delivery but is not an atomic receiver-side gate.
+ // Managed receivers also require the device/revision bearer and recheck
+ // the approved grant and device snapshot inside their write transaction.
 export function oracleCollectionGuard(sync,kind,token,{fetcher=fetch}={}){
  if(!sync||sync.allowCollect!==true||sync.approved!==true||!(/^[a-f0-9]{64}$/.test(sync.revision||""))||!["olt","switch"].includes(kind))
    throw Error("Approved Oracle collection grant required");
@@ -387,6 +393,7 @@ const SPOOL_MAX=8*1024*1024, SPOOL_MAX_BATCHES=300;
 export async function createOracleSnmpSpool(directory,sync,kind,token,{fetcher=fetch,pause=sleep,now=Date.now,beforeAttempt}={}){
  if(typeof directory!=="string"||!isAbsolute(directory)||typeof beforeAttempt!=="function"||
     !sync||sync.allowCollect!==true||sync.approved!==true||!(/^[a-f0-9]{64}$/.test(sync.revision||""))||
+    typeof token!=="string"||!/^[a-f0-9]{64}$/.test(token)||token!==sync.ingestToken||
     !["olt","switch"].includes(kind)||!Number.isSafeInteger(sync.device?.device_id)||sync.device.device_id<1)
    throw Error("Explicit approved Oracle spool configuration required");
  const dir=await lstat(directory);
@@ -433,7 +440,7 @@ export async function createOracleSnmpSpool(directory,sync,kind,token,{fetcher=f
      // Recheck on every retry, including after a process restart. Leave the
      // exact file intact if authorization, ACK or transport is uncertain.
      try{
-       await deliverSnmpBatch(endpoint,token,batch,{fetcher,pause,beforeAttempt:async()=>{
+       await deliverSnmpBatch(endpoint,token,batch,{fetcher,pause,oracleRevision:revision,beforeAttempt:async()=>{
          validate(record);await beforeAttempt();
        }});
      }catch(e){

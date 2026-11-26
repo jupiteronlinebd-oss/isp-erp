@@ -49,7 +49,7 @@ function walk(session,oid){
  });
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function poll(switchConfig,credential=null,revision="legacy",beforeAttempt,spool){
+async function poll(switchConfig,credential=null,revision="legacy",beforeAttempt,spool,oracleAuth){
  const deviceId=Number(switchConfig.device_id);
  const host=String(switchConfig.host||"");
  const port=Number(switchConfig.port||161);
@@ -111,7 +111,7 @@ async function poll(switchConfig,credential=null,revision="legacy",beforeAttempt
     batches.push({device_id:deviceId,snmp_version:version,source_timestamp:stamp,ports:ports.slice(i,i+80)});
   }
   if(spool)await spool.submit(batches);
-  else for(const batch of batches)await deliverSnmpBatch(endpoint,token,batch,{beforeAttempt});
+  else for(const batch of batches)await deliverSnmpBatch(endpoint,oracleAuth?oracleAuth.token:token,batch,{beforeAttempt,...(oracleAuth?{oracleRevision:oracleAuth.revision}:{})});
   console.log("Switch "+deviceId+": "+ports.length+" physical port readings uploaded; path "+measured.mode+" "+measured.index);
 }
 let running=true;process.on("SIGINT",()=>{running=false;});process.on("SIGTERM",()=>{running=false;});
@@ -125,10 +125,10 @@ do{
       const ready=await verifyOracleSnmpConfig(sync,path=>openSwitchSnmpSession(snmp,sync.device,path,sync.credential),vb=>snmp.isVarbindError(vb),key);
       if(ready&&running){
         const guard=oracleCollectionGuard(sync,"switch",key);
-        const spool=config.oracle_spool_directory===undefined?null:await createOracleSnmpSpool(config.oracle_spool_directory,sync,"switch",token,{beforeAttempt:guard});
+        const spool=config.oracle_spool_directory===undefined?null:await createOracleSnmpSpool(config.oracle_spool_directory,sync,"switch",sync.ingestToken,{beforeAttempt:guard});
         if(spool)await spool.drain();
         await guard();
-        if(running)await poll(sync.device,sync.credential,sync.revision,guard,spool);
+        if(running)await poll(sync.device,sync.credential,sync.revision,guard,spool,{token:sync.ingestToken,revision:sync.revision});
       }
     }else await poll(switchConfig);
   }catch(e){console.error("Switch "+switchConfig.device_id+": "+(switchConfig.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":switchConfig.snmp_version==="v3"?"Switch SNMPv3 configuration or collection unavailable":(e instanceof Error?e.message:String(e))));}

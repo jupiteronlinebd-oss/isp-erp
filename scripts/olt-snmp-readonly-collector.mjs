@@ -112,7 +112,7 @@ async function sampleTable(session, type, fields) {
     return ok;
   });
 }
-async function submit(olt, rows, timestamp, beforeAttempt, spool) {
+async function submit(olt, rows, timestamp, beforeAttempt, spool,oracleAuth) {
   // Bounded D1 requests; all chunks of one poll share a timestamp for idempotency.
   const batches=[];
   for (let i = 0; i < rows.length; i += 100) {
@@ -122,9 +122,9 @@ async function submit(olt, rows, timestamp, beforeAttempt, spool) {
     });
   }
   if(spool)await spool.submit(batches);
-  else for(const batch of batches)await deliverSnmpBatch(endpoint,token,batch,{beforeAttempt});
+  else for(const batch of batches)await deliverSnmpBatch(endpoint,oracleAuth?oracleAuth.token:token,batch,{beforeAttempt,...(oracleAuth?{oracleRevision:oracleAuth.revision}:{})});
 }
-async function poll(olt,credential=null,beforeAttempt,spool) {
+async function poll(olt,credential=null,beforeAttempt,spool,oracleAuth) {
   if (!Number.isSafeInteger(olt.device_id) || olt.device_id < 1 ||
       typeof olt.host !== "string" || !olt.host.trim() ||
       /[\\s/:@]/.test(olt.host)) {
@@ -146,7 +146,7 @@ async function poll(olt,credential=null,beforeAttempt,spool) {
     }
     // Reject colliding normalized keys across the entire poll, before splitting.
     assertUniqueSnmpItemKeys(rows);
-    await submit(olt, rows, new Date().toISOString(), beforeAttempt, spool);
+    await submit(olt, rows, new Date().toISOString(), beforeAttempt, spool,oracleAuth);
     console.log(new Date().toISOString(), "OLT", olt.device_id, "PON", pon.length, "ONU", onu.length,
       "path", measured.mode, measured.index);
 }
@@ -161,10 +161,10 @@ do {
         const ready=await verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key);
         if(ready&&running){
           const guard=oracleCollectionGuard(sync,"olt",key);
-          const spool=config.oracle_spool_directory===undefined?null:await createOracleSnmpSpool(config.oracle_spool_directory,sync,"olt",token,{beforeAttempt:guard});
+          const spool=config.oracle_spool_directory===undefined?null:await createOracleSnmpSpool(config.oracle_spool_directory,sync,"olt",sync.ingestToken,{beforeAttempt:guard});
           if(spool)await spool.drain();
           await guard();
-          if(running)await poll(sync.device,sync.credential,guard,spool);
+          if(running)await poll(sync.device,sync.credential,guard,spool,{token:sync.ingestToken,revision:sync.revision});
         }
       }else await poll(olt);
     }

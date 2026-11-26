@@ -27,7 +27,7 @@ assert 'data.readings.length > 150' in receiver
 assert 'source_timestamp: timestamp' in collector
 assert 'safeSecretEqual(auth[1], expected)' in receiver
 assert 'ON CONFLICT(device_id) DO UPDATE' in receiver
-assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString(), beforeAttempt, spool)")
+assert collector.index("assertUniqueSnmpItemKeys(rows)") < collector.index("await submit(olt, rows, new Date().toISOString(), beforeAttempt, spool,oracleAuth)")
 assert "await walkSnmpColumn(session,oid" in collector
 switch_collector = Path("scripts/switch-snmp-readonly-collector.mjs").read_text()
 assert "return walkSnmpColumn(session,oid" in switch_collector
@@ -229,9 +229,9 @@ const onus=Array.from({length:101},(_,i)=>({type:'onu',key:'ONU-'+i}));
 assertUniqueSnmpItemKeys([...onus,{type:'pon',key:'ONU-0'}]);
 assert.throws(()=>assertUniqueSnmpItemKeys([...onus,{type:'onu',key:'ONU-0'}]),/Ambiguous SNMP item key/);
 
-const syncKey="a".repeat(64),revision="b".repeat(64);
+const syncKey="a".repeat(64),revision="b".repeat(64),deviceIngest="d".repeat(64);
 const local={device_id:7,oracle_sync:"test",expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999",host:"10.1.0.2",port:161};
-const candidate={success:true,device_id:7,kind:"switch",host:"10.44.0.2",port:161,version:"v2c",path_mode:"private",revision,approved:true,expected_sys_name:local.expected_sys_name,expected_sys_object_id:local.expected_sys_object_id,credential:{community:"fixture-read-only"}};
+const candidate={success:true,device_id:7,kind:"switch",host:"10.44.0.2",port:161,version:"v2c",path_mode:"private",revision,approved:true,ingest_token:deviceIngest,expected_sys_name:local.expected_sys_name,expected_sys_object_id:local.expected_sys_object_id,credential:{community:"fixture-read-only"}};
 const syncEndpoint="https://erp.example.net:8443/api/switch/collector";
 const pulled=await pullOracleSnmpConfig(local,"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async(u,o)=>{
  assert.equal(u.origin,"https://erp.example.net:8443");assert.equal(u.pathname,"/api/nms/agent-config");assert.equal(u.searchParams.get("device_id"),"7");assert.equal(o.redirect,"error");assert.equal(o.headers.Authorization,"Bearer "+syncKey);return response(candidate);
@@ -274,7 +274,13 @@ assert.equal(oltPrivate.device.host,candidate.host);assert.equal(oltPrivate.devi
 const privateGrant=await pullOracleSnmpConfig({...local,snmp_version:'v3'},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({...publicCandidate,host:privatePath.host,port:privatePath.port,path_mode:'private'})});
 assert.equal(privateGrant.device.snmp_version,'v3');
 const active=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response(candidate)});
-assert.equal(active.allowCollect,true);
+assert.equal(active.allowCollect,true);assert.equal(active.ingestToken,deviceIngest);
+await assert.rejects(pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({...candidate,ingest_token:undefined})}),/Device-bound/);
+await assert.rejects(pullOracleSnmpConfig({...local,oracle_sync:"collect"},"switch",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({...candidate,ingest_token:syncKey})}),/Device-bound/);
+await assert.rejects(deliverSnmpBatch(switchUrl,deviceIngest,sw,{oracleRevision:revision,beforeAttempt:async()=>{},fetcher:async(_u,o)=>{
+ assert.equal(o.headers["X-Oracle-Grant-Revision"],revision);assert.equal(o.headers.Authorization,"Bearer "+deviceIngest);
+ return response({success:true,device_id:sw.device_id,accepted:sw.ports.length,source_timestamp:sw.source_timestamp});
+}}),/ACK does not match/);
 // An existing configured collector must stop before upload/retry if the ERP
 // revokes or changes its grant. The receipt contains no device credentials.
 const collectionReceipt={success:true,device_id:7,kind:"switch",revision,approved:true};
@@ -480,16 +486,17 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createOracleSnmpSpool} from './scripts/snmp-collector-delivery.mjs';
 const dir=await mkdtemp(join(tmpdir(),'snmp-spool-test-'));
-const revision='a'.repeat(64),token='t'.repeat(32),start=Date.now();
+const revision='a'.repeat(64),token='d'.repeat(64),start=Date.now();
 let clock=start,allowed=true,offline=true,calls=[],guardChecks=0;
 const guard=async()=>{guardChecks++;if(!allowed)throw Error('grant denied')};
 const fetcher=async(u,o)=>{
+ assert.equal(o.headers.Authorization,"Bearer "+token);assert.equal(o.headers["X-Oracle-Grant-Revision"],revision);
  calls.push(o.body);
  if(offline)throw Error('offline');
  const b=JSON.parse(o.body);
- return Response.json({success:true,device_id:b.device_id,accepted:b.ports.length,source_timestamp:b.source_timestamp});
+ return Response.json({success:true,device_id:b.device_id,accepted:b.ports.length,source_timestamp:b.source_timestamp,oracle_revision:revision});
 };
-const sync={allowCollect:true,approved:true,revision,device:{device_id:7,snmp_version:'v3'},collectorEndpoint:'https://erp.example.test/api/switch/collector'};
+const sync={allowCollect:true,approved:true,revision,ingestToken:token,device:{device_id:7,snmp_version:'v3'},collectorEndpoint:'https://erp.example.test/api/switch/collector'};
 const opt={fetcher,pause:async()=>{},now:()=>clock,beforeAttempt:guard};
 const batches=[1,2].map(if_index=>({device_id:7,snmp_version:'v3',source_timestamp:new Date(start).toISOString(),ports:[{if_index,status:'up'}]}));
 try{
@@ -539,7 +546,7 @@ let sent=[],failSecond=true;
 const oltOpts={pause:async()=>{},beforeAttempt:async()=>{},fetcher:async(_url,req)=>{
  const b=JSON.parse(req.body);sent.push(req.body);
  if(failSecond&&b.readings[0].key==='onu2')throw Error('offline');
- return Response.json({success:true,device_id:7,accepted:b.readings.length,timestamp:b.source_timestamp});
+ return Response.json({success:true,device_id:7,accepted:b.readings.length,timestamp:b.source_timestamp,oracle_revision:revision});
 }};
 try{
  const initial=await createOracleSnmpSpool(oltDir,oltSync,'olt',token,oltOpts);
