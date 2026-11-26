@@ -1,5 +1,94 @@
 import { buildMikrotikTelemetrySource } from "./mikrotik-telemetry-source";
 
+// Application-side safety bound; not a claim about every RouterOS version's time range.
+export const MAX_INSTALL_INTERVAL_SECONDS = 2147483647;
+export const DEFAULT_PPPOE_INSTALL_SECONDS = 15;
+export const DEFAULT_MONITOR_INSTALL_SECONDS = 45;
+export function validInstallSeconds(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_INSTALL_INTERVAL_SECONDS;
+}
+export function parseInstallSeconds(value: string): number | undefined {
+  if (!/^\d+$/.test(value)) return undefined;
+  const seconds = Number(value);
+  return validInstallSeconds(seconds) ? seconds : undefined;
+}
+export type RouterAgentInstallOptions = {
+  pppoeSeconds?: number;
+  monitorSeconds?: number;
+  updateExistingIntervals?: boolean;
+  brandName?: string;
+};
+export function getRouterAgentScriptNames(brandName?: string) {
+  const brand=brandName?.trim();
+  if(!brand)return {pppoe:"jos-erp-router-agent",monitor:"jos-erp-telemetry-heartbeat",installer:"jos-erp-installer.rsc"};
+  // RouterOS names and filenames are restricted to a safe ASCII slug. Keep
+  // Unicode-only brands distinct with a deterministic non-secret suffix.
+  let hash=2166136261;
+  for(const ch of brand)hash=Math.imul(hash^ch.codePointAt(0)!,16777619);
+  const slug=brand.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase()
+    .replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,38).replace(/-+$/g,"")
+    ||"isp-"+(hash>>>0).toString(16).padStart(8,"0");
+  return {pppoe:slug+"-pppoe",monitor:slug+"-monitor",installer:slug+"-installer.rsc"};
+}
+function ownedScriptMarker(origin: string, routerId: number, role: "pppoe"|"monitor") {
+  return "erp-managed:"+encodeURIComponent(new URL(origin).origin)+":"+routerId+":"+role;
+}
+// Only exact names or our exact non-secret ownership marker are candidates.
+// Never remove or overwrite an ambiguous script/scheduler. Legacy installs
+// retain their exact names and references; rebranding must not create a second job.
+function scriptNames(desired:string,legacy:string,marker?:string):string[] {
+  if(!marker)return ['  :local scriptName "'+legacy+'";','  :local schedulerName "'+legacy+'";'];
+  return [
+    '  :local desiredName "'+desired+'";',
+    '  :local legacyName "'+legacy+'";',
+    '  :local ownerMarker "'+marker+'";',
+    '  :local scriptName $desiredName;',
+    '  :local matchedScripts [:toarray ""];',
+    '  :foreach candidate in=[/system script find] do={',
+    '    :local candidateName [/system script get $candidate name];',
+    '    :local candidateOwner [/system script get $candidate comment];',
+    '    :if (($candidateName=$desiredName) || ($candidateName=$legacyName) || ($candidateOwner=$ownerMarker)) do={',
+    '      :if (($candidateName!=$legacyName) && ($candidateOwner!=$ownerMarker)) do={:error "Script name is occupied by an unverified owner; no changes made"};',
+    '      :if (($candidateName=$legacyName) && ([:pick $candidateOwner 0 12]="erp-managed:") && ($candidateOwner!=$ownerMarker)) do={:error "Legacy script belongs to another ERP registration; no changes made"};',
+    '      :set matchedScripts ($matchedScripts,$candidate);',
+    '    }',
+    '  }',
+    '  :if ([:len $matchedScripts]>1) do={:error "Ambiguous ERP scripts; no changes made"};',
+    '  :if ([:len $matchedScripts]=1) do={ :set scriptName [/system script get [:pick $matchedScripts 0] name] }',
+    '  :local schedulerName $scriptName;',
+    '  :if (($scriptName!=$desiredName) && ([:len [/system scheduler find where name=$desiredName]]>0)) do={:error "Branded scheduler name is already occupied; no changes made"};',
+    '  :if (($scriptName!=$legacyName) && ([:len [/system scheduler find where name=$legacyName]]>0)) do={:error "Legacy scheduler name is already occupied; no changes made"};',
+    '  :if ($scriptName!=$desiredName) do={ :put "Reusing the verified existing script name to preserve references and prevent duplicates." }',
+    '  :local expectedEvent ("/system script run " . $scriptName);',
+    '  :foreach scheduled in=[/system scheduler find] do={',
+    '    :local event [/system scheduler get $scheduled on-event];',
+    '    :if (($event=$expectedEvent) || ($event=$scriptName) || ($event=("/system/script/run " . $scriptName))) do={',
+    '      :if ([/system scheduler get $scheduled name]!=$schedulerName) do={:error "Another scheduler references this script; no changes made"};',
+    '    }',
+    '  }',
+  ];
+}
+function useCurrentJobName(source:string,legacy:string,marker?:string) {
+  if(!marker)return source;
+  const guard=':if ([:len [/system script job find where script="'+legacy+'"]] > 1) do={ :return }';
+  if(!source.includes(guard))throw Error("Router script execution guard was not found.");
+  return source.replace(guard,':if ([/system script job print count-only as-value where script=[:jobname]] > 1) do={ :return }');
+}
+function selectedInterval(value: number | undefined, fallback: number): number {
+  const result = value === undefined ? fallback : value;
+  if (!validInstallSeconds(result)) throw new Error("Unsupported scheduler interval.");
+  return result;
+}
+// A zero interval alone runs once at boot in RouterOS. Disable the scheduler
+// explicitly for manual-only mode. Positive values enable automatic polling
+// only on a new schedule or when the operator opted in to modifying it.
+function scheduleFields(seconds: number): string {
+  return "interval="+seconds+"s disabled="+(seconds===0?"yes":"no");
+}
+function intervalPreflight(seconds: number): string {
+  return '  :if ([:typeof [:totime "'+seconds+'s"]]!="time") do={:error "RouterOS does not accept this interval; no changes made"};';
+}
+
 // Quote the program once for both add and upgrade. Escape RouterOS variable interpolation.
 function installerSource(source:string):string {
   const lines=source.split("\n").map((line,i,all)=>
@@ -396,7 +485,83 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
   return lines;
 }
 
-function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, routerId: number): string {
+
+const SPLIT_AGENT_VERSION="1.23";
+function splitAgentBlocks(token:string,api:string) {
+  const legacy=routerAgentSourceLines(token,api,false);
+  const commandStart=legacy.indexOf(':local results [:toarray ""]');
+  const bindingStart=legacy.findIndex(line=>line.startsWith(':local binding ($response->"ipam_binding")'));
+  const accountingStart=legacy.indexOf(':onerror accountingBlockError in={');
+  const activeStart=legacy.indexOf(':local activeRows [:toarray ""]');
+  const activeEnd=legacy.findIndex(line=>line.startsWith(':local activeJson '));
+  const pollStart=legacy.indexOf(':local pollResult');
+  const pollEnd=legacy.findIndex(line=>line.startsWith(':onerror decodeError in={'));
+  if(commandStart<0||bindingStart<=commandStart||accountingStart<=bindingStart||
+    activeStart<0||activeEnd<=activeStart||pollStart<0||pollEnd<=pollStart)
+    throw new Error("Existing Router Agent program boundaries were not found.");
+  return {headers:legacy.slice(0,4),commands:legacy.slice(commandStart,bindingStart),
+    active:legacy.slice(activeStart,activeEnd+1),poll:legacy.slice(pollStart,pollEnd+1),
+    accounting:legacy.slice(accountingStart)};
+}
+function roleBody(role:"pppoe"|"monitor") {
+  return JSON.stringify({agent_version:SPLIT_AGENT_VERSION,agent_role:role});
+}
+function splitPppoeSource(token:string,api:string,profileKey:string):string {
+  const b=splitAgentBlocks(token,api),body=roleBody("pppoe");
+  // Only PPPoE profiles are read periodically; no per-poll subscriber scan.
+  // Each ERP/router has its own non-secret pacing key.
+  return [...b.headers,
+    ':local pollBody '+JSON.stringify(body),
+    ':local profilePollKey '+JSON.stringify(profileKey),
+    ':global erpPppoeProfilePoll',
+    ':if ([:typeof $erpPppoeProfilePoll]!="array") do={ :set erpPppoeProfilePoll [:toarray ""] }',
+    ':local profileNow [/system resource get uptime]',
+    ':local profilePrevious ($erpPppoeProfilePoll->$profilePollKey)',
+    ':if (([:typeof $profilePrevious]!="time") || ($profileNow<$profilePrevious) || (($profileNow-$profilePrevious)>=5m)) do={',
+    '  :set ($erpPppoeProfilePoll->$profilePollKey) $profileNow',
+    '  :onerror profileReadError in={',
+    '    :local profileRows [/ppp profile print as-value proplist=name,rate-limit,local-address,remote-address]',
+    '    :if (([:len $profileRows]>0) && ([:len $profileRows]<=500)) do={',
+    '      :local profileJson [:serialize to=json value=$profileRows options=json.no-string-conversion]',
+    '      :local profilePollBody ('+JSON.stringify(body.slice(0,-1)+',"profiles":')+' . $profileJson . "}")',
+    '      :if ([:len $profilePollBody]<=60000) do={ :set pollBody $profilePollBody }',
+    '    }',
+    '  } do={ :log warning "ERP PPPoE profile refresh unavailable; command poll continues" }',
+    '}',
+    ...b.poll,
+    ':if ((($response->"success")!=true) || (($response->"agent_role")!="pppoe")) do={ :log error "ERP PPPoE-only protocol not confirmed"; :return }',
+    ...b.commands.flatMap(line=>{
+      // Explicit ACK role applies only to the split control program.
+      if(line.startsWith('  :local ackBody '))
+        return ['  :local ackBody ('+JSON.stringify(body.slice(0,-1)+',"results":')+' . $resultsJson . "}")'];
+      if(line==='    :if ([:len $service]=0) do={ :set service "pppoe" }')
+        return ['    :if ($service!="pppoe") do={ :error "Only PPPoE commands are permitted" }'];
+      // A username collision with another PPP service (including service=any)
+      // must never change that secret's password, profile, service or state.
+      if(line==='      :local oldService [/ppp secret get $secretId service]')
+        return [line,'      :if ($oldService!="pppoe") do={ :error "Existing secret is not explicitly PPPoE; no changes made" }'];
+      return [line];
+    }),
+  ].join("\n");
+}
+function splitMonitorPoll(token:string,api:string):string[] {
+  const b=splitAgentBlocks(token,api),body=roleBody("monitor");
+  return [
+    ':onerror monitorPollError in={',
+    ':local pollBody '+JSON.stringify(body),
+    ':if ($collectMonitoring) do={',
+    ...b.active,
+    '  :local activePollBody ('+JSON.stringify(body.slice(0,-1)+',"active_sessions":')+' . $activeJson . "}")',
+    '  :if ([:len $activePollBody]<=60000) do={ :set pollBody $activePollBody }',
+    '}',
+    ...b.poll,
+    ':if ((($response->"success")!=true) || (($response->"agent_role")!="monitor")) do={ :log warning "ERP monitoring protocol not confirmed"; :return }',
+    ...b.accounting,
+    '} do={ :log warning "ERP monitoring poll unavailable" }',
+  ];
+}
+
+function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, routerId: number, seconds: number, updateExisting: boolean, brandName?:string): string {
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
   if (!Number.isSafeInteger(routerId) || routerId < 1) throw new Error("A linked telemetry router is required for the two-script installer.");
   let parsed: URL;
@@ -408,15 +573,19 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
   }
   const endpoint = parsed.origin + "/api/network-ingest/" + routerId;
   const collector=[":local api "+JSON.stringify(parsed.origin+"/api/mikrotik/agent"),
-    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json")',':if ($collectDiscovery) do={',...discoveryLines(),'}'];
-  const monitorSource = buildMikrotikTelemetrySource(endpoint, token, "7")+"\n"+collector.join("\n");
+    ':local headers ("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)")',':if ($collectDiscovery) do={',...discoveryLines(),'}',
+    ...(brandName?.trim()?splitMonitorPoll(token,parsed.origin+"/api/mikrotik/agent"):[])];
+  const names=getRouterAgentScriptNames(brandName);
+  const marker=brandName?.trim()?ownedScriptMarker(origin,routerId,"monitor"):undefined;
+  const monitorSource = useCurrentJobName(buildMikrotikTelemetrySource(endpoint, token, "7"),"jos-erp-telemetry-heartbeat",marker)+"\n"+collector.join("\n");
   const sourceBlock = installerSource(monitorSource);
   return [
     "{",
-    '  :local scriptName "jos-erp-telemetry-heartbeat";',
-    '  :local schedulerName "jos-erp-telemetry-heartbeat";',
+    ...scriptNames(names.monitor,"jos-erp-telemetry-heartbeat",marker),
+    intervalPreflight(seconds),
     '  :local replacementToken "' + token + '";',
-    '  :local expectedEndpoint "/api/network-ingest/' + routerId + '";',
+    // Match a complete generated endpoint, not an ID prefix (22 must not match 220).
+    '  :local expectedEndpoint ' + JSON.stringify(marker?':local endpoint "'+endpoint+'"':"/api/network-ingest/"+routerId+'"') + ';',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid Router Agent key; no telemetry changes made"};',
     '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent key; no telemetry changes made"};',
     sourceBlock,
@@ -427,7 +596,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     '  :if (([:len $scriptIds]=0) && ([:len $schedulerIds]>0)) do={:error "Telemetry scheduler exists without its script; no changes made"};',
     '  :if ([:len $schedulerIds]=1) do={',
     '    :local existingEvent [/system scheduler get [:pick $schedulerIds 0] on-event];',
-    '    :if ($existingEvent!="/system script run jos-erp-telemetry-heartbeat") do={:error "Telemetry scheduler name is used by another task; no changes made"};',
+    '    :if ($existingEvent!=("/system script run " . $scriptName)) do={:error "Telemetry scheduler name is used by another task; no changes made"};',
     '  }',
     '  :if ([:len $scriptIds]=1) do={',
     '    :local scriptId [:pick $scriptIds 0];',
@@ -449,20 +618,30 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     '      /system script set $scriptId policy=$oldPolicy source=$oldSource;',
     '      :error "Telemetry source verification failed; previous source restored";',
     '    }',
-    '    :put "Updated read-only telemetry script; its current scheduler interval and start time remain unchanged.";',
+    ...(marker?['    /system script set $scriptId comment=$ownerMarker;']:[]),
+    '    :put "Updated read-only telemetry script; its start time remains unchanged. Schedule handled below.";',
     '  } else={',
-    '    /system script add name=$scriptName policy=ftp,read,test source=$newSource;',
+    '    /system script add name=$scriptName policy=ftp,read,test source=$newSource'+(marker?' comment=$ownerMarker':'')+';',
     '    :put "Added the read-only telemetry script.";',
     '  }',
     '  :if ([:len $schedulerIds]=0) do={',
-    '    /system scheduler add name=$schedulerName interval=30s start-time=startup on-event="/system script run jos-erp-telemetry-heartbeat" policy=ftp,read,test;',
-    '    :put "Added the read-only telemetry scheduler at 30 seconds.";',
-    '  } else={ :put "Existing telemetry scheduler was left in place." }',
+    '    /system scheduler add name=$schedulerName '+scheduleFields(seconds)+' start-time=startup on-event=("/system script run " . $scriptName) policy=ftp,read,test;',
+    '    :put "Added the telemetry scheduler: '+(seconds===0?'manual only (disabled)':seconds+' seconds')+'.";',
+    ...(updateExisting ? [
+      '  } else={',
+      '    /system scheduler set [:pick $schedulerIds 0] '+scheduleFields(seconds)+';',
+      '    :put "Updated only the verified telemetry scheduler: '+(seconds===0?'manual only (disabled)':seconds+' seconds, enabled')+'.";',
+      '  }',
+    ] : ['  } else={ :put "Existing telemetry scheduler was left in place." }']),
     "}",
   ].join("\n");
 }
 
-export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both"): string {
+export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both", options: RouterAgentInstallOptions = {}): string {
+  if (part !== "both" && part !== "monitor" && part !== "pppoe") throw new Error("Invalid Router Agent installer role.");
+  const pppoeSeconds = selectedInterval(options.pppoeSeconds, DEFAULT_PPPOE_INSTALL_SECONDS);
+  const monitorSeconds = selectedInterval(options.monitorSeconds, DEFAULT_MONITOR_INSTALL_SECONDS);
+  const updateExisting = options.updateExistingIntervals === true;
   if (!/^josmt_[0-9a-f]{64}$/.test(token)) throw new Error("The staged key format is invalid.");
   let api: string;
   try {
@@ -475,12 +654,17 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
 
   const monitorRouterId = telemetryRouterId == null ? null : Number(telemetryRouterId);
   if (monitorRouterId !== null && (!Number.isSafeInteger(monitorRouterId) || monitorRouterId < 1)) throw new Error("A valid linked telemetry router is required.");
-  const source = routerAgentSourceLines(token, api, monitorRouterId === null).join("\n");
+  // Explicit read-only monitor selection must never fall back to a write-capable legacy PPPoE installer.
+  if (part === "monitor" && monitorRouterId === null) throw new Error("The monitor installer requires a linked telemetry router.");
+  if(options.brandName?.trim()&&monitorRouterId===null)throw new Error("Brand-specific installers require a linked router registration.");
+  const names=getRouterAgentScriptNames(options.brandName);
+  const marker=options.brandName?.trim()&&monitorRouterId!==null?ownedScriptMarker(origin,monitorRouterId,"pppoe"):undefined;
+  const source = useCurrentJobName(marker?splitPppoeSource(token,api,marker):routerAgentSourceLines(token, api, monitorRouterId === null).join("\n"),"jos-erp-router-agent",marker);
   const sourceBlock = installerSource(source);
   const agentInstaller = [
     "{",
-    '  :local scriptName "jos-erp-router-agent";',
-    '  :local schedulerName "jos-erp-router-agent";',
+    ...scriptNames(names.pppoe,"jos-erp-router-agent",marker),
+    intervalPreflight(pppoeSeconds),
     '  :local replacementToken "' + token + '";',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid staged token; no changes made"};',
     '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent token; no changes made"};',
@@ -492,13 +676,22 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '  :if (([:len $scriptIds]=0) && ([:len $schedulerIds]>0)) do={:error "Router Agent scheduler exists without its script; no changes made"};',
     '  :if ([:len $schedulerIds]=1) do={',
     '    :local existingEvent [/system scheduler get [:pick $schedulerIds 0] on-event];',
-    '    :if ($existingEvent!="/system script run jos-erp-router-agent") do={:error "Router Agent scheduler name is used by another task; no changes made"};',
+    '    :if ($existingEvent!=("/system script run " . $scriptName)) do={:error "Router Agent scheduler name is used by another task; no changes made"};',
     '  }',
     '  :if ([:len $scriptIds]=1) do={',
     '    :local scriptId [:pick $scriptIds 0];',
     '    :local oldSource [/system script get $scriptId source];',
-    '    :if ([:typeof [:find $oldSource "/api/mikrotik/agent"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
-    '    :if (([:typeof [:find $oldSource "agent_version"]]="nil") || ([:typeof [:find $oldSource "active_sessions"]]="nil") || ([:typeof [:find $oldSource "/poll"]]="nil")) do={:error "Existing Router Agent does not match the supported 1.17+ source; no changes made"};',
+    ...(marker?[
+      '    :local expectedAgentEndpoint '+JSON.stringify(':local api "'+api+'"')+';',
+      '    :if ([:typeof [:find $oldSource $expectedAgentEndpoint]]="nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+      // A split source carries the router registration in its profile pacing key.
+      // A missing/cleared script comment must not permit cross-router replacement.
+      '    :local expectedProfileKey '+JSON.stringify(':local profilePollKey "'+marker+'"')+';',
+      '    :if (([:typeof [:find $oldSource "agent_role"]]!="nil") && ([:typeof [:find $oldSource $expectedProfileKey]]="nil")) do={:error "Existing split Router Agent belongs to a different or unknown registration; no changes made"};',
+    ]:[
+      '    :if ([:typeof [:find $oldSource "/api/mikrotik/agent"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+    ]),
+    '    :if (([:typeof [:find $oldSource "agent_version"]]="nil") || (([:typeof [:find $oldSource "active_sessions"]]="nil") && ([:typeof [:find $oldSource "agent_role"]]="nil")) || ([:typeof [:find $oldSource "/poll"]]="nil") || ([:typeof [:find $oldSource "/ack"]]="nil")) do={:error "Existing Router Agent does not match the supported 1.17+ source; no changes made"};',
     '    :local marker ":local token ";',
     '    :local markerPos [:find $oldSource $marker];',
     '    :if ([:typeof $markerPos]="nil") do={:error "Existing Router Agent token declaration was not found; no changes made"};',
@@ -517,25 +710,102 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '      :error ("Router Agent upgrade failed; previous script restored: " . $upgradeError);',
     '    };',
     '    :local installedSource [/system script get $scriptId source];',
-    '    :if (([:typeof [:find $installedSource "1.22"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={',
+    ...(marker?[
+      '    :if (([:typeof [:find $installedSource "'+SPLIT_AGENT_VERSION+'"]]="nil") || ([:typeof [:find $installedSource "agent_role"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]!="nil") || ([:typeof [:find $installedSource "ipam_binding"]]!="nil")) do={',
+    ]:['    :if (([:typeof [:find $installedSource "1.22"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={']),
     '      /system script set $scriptId source=$oldSource;',
     '      :error "Agent source verification failed; original script restored";',
     '    };',
-    '    :put "Router Agent updated to 1.22. Existing scheduler and other scripts unchanged.";',
+    ...(marker?['    /system script set $scriptId comment=$ownerMarker;']:[]),
+    ...(marker?['    :put "Router Agent updated to 1.23. Other scripts unchanged; schedule handled below.";']:
+      ['    :put "Router Agent updated to 1.22. Other scripts unchanged; schedule handled below.";']),
     '  } else={',
-    '    /system script add name=$scriptName policy=ftp,read,write,test,password source=$newSource;',
+    '    /system script add name=$scriptName policy=ftp,read,write,test,password source=$newSource'+(marker?' comment=$ownerMarker':'')+';',
     '    :put "Added the separate Router Agent script; existing scripts were not changed.";',
     '  }',
     '  :if ([:len $schedulerIds]=0) do={',
-    '    /system scheduler add name=$schedulerName interval=15s start-time=startup on-event="/system script run jos-erp-router-agent" policy=ftp,read,write,test,password;',
-    '    :put "Added the Router Agent scheduler; existing schedulers were not changed.";',
+    '    /system scheduler add name=$schedulerName '+scheduleFields(pppoeSeconds)+' start-time=startup on-event=("/system script run " . $scriptName) policy=ftp,read,write,test,password;',
+    '    :put "Added the Router Agent scheduler: '+(pppoeSeconds===0?'manual only (disabled)':pppoeSeconds+' seconds')+'; other schedulers unchanged.";',
     '  } else={',
-    '    :put "Existing Router Agent scheduler was left unchanged.";',
+    ...(updateExisting ? [
+      '    /system scheduler set [:pick $schedulerIds 0] '+scheduleFields(pppoeSeconds)+';',
+      '    :put "Updated only the verified Router Agent scheduler: '+(pppoeSeconds===0?'manual only (disabled)':pppoeSeconds+' seconds, enabled')+'.";',
+    ] : ['    :put "Existing Router Agent scheduler was left unchanged.";']),
     '  }',
     "}",
   ].join("\n");
   if (part==="pppoe" || monitorRouterId === null) return agentInstaller;
-  const telemetryInstaller = buildMikrotikTelemetryInstallerBlock(token, origin, monitorRouterId);
+  const telemetryInstaller = buildMikrotikTelemetryInstallerBlock(token, origin, monitorRouterId, monitorSeconds, updateExisting, options.brandName);
   if(part==="monitor")return telemetryInstaller;
+  // Preflight the PPPoE role BEFORE editing monitoring. Otherwise a rejected
+  // existing PPPoE script can strand a successfully upgraded monitor role.
+  // This is a fail-closed preflight, NOT an atomic rollback for runtime errors.
+  if (marker) {
+    const expectedApi=JSON.stringify(':local api "'+api+'"');
+    const expectedProfileKey=JSON.stringify(':local profilePollKey "'+marker+'"');
+    const controlPreflight=[
+      "{",
+      ...scriptNames(names.pppoe,"jos-erp-router-agent",marker),
+      // Check both requested RouterOS time conversions before either role writes.
+      intervalPreflight(pppoeSeconds),
+      '  :local preflightScripts [/system script find where name=$scriptName];',
+      '  :local preflightSchedulers [/system scheduler find where name=$schedulerName];',
+      '  :if ([:len $preflightScripts]>1) do={:error "Combined installer: ambiguous PPPoE scripts; monitoring not changed"};',
+      '  :if ([:len $preflightSchedulers]>1) do={:error "Combined installer: ambiguous PPPoE schedulers; monitoring not changed"};',
+      '  :if (([:len $preflightScripts]=0) && ([:len $preflightSchedulers]>0)) do={:error "Combined installer: orphaned PPPoE scheduler; monitoring not changed"};',
+      '  :if ([:len $preflightSchedulers]=1) do={',
+      '    :if ([/system scheduler get [:pick $preflightSchedulers 0] on-event]!=("/system script run " . $scriptName)) do={:error "Combined installer: PPPoE scheduler ownership mismatch; monitoring not changed"};',
+      '  }',
+      '  :if ([:len $preflightScripts]=1) do={',
+      '    :local preflightSource [/system script get [:pick $preflightScripts 0] source];',
+      '    :local expectedApi '+expectedApi+';',
+      '    :local expectedProfileKey '+expectedProfileKey+';',
+      '    :if ([:typeof [:find $preflightSource $expectedApi]]="nil") do={:error "Combined installer: PPPoE endpoint mismatch; monitoring not changed"};',
+      '    :if (([:typeof [:find $preflightSource "agent_role"]]!="nil") && ([:typeof [:find $preflightSource $expectedProfileKey]]="nil")) do={:error "Combined installer: PPPoE registration mismatch; monitoring not changed"};',
+      '    :if (([:typeof [:find $preflightSource "agent_version"]]="nil") || (([:typeof [:find $preflightSource "active_sessions"]]="nil") && ([:typeof [:find $preflightSource "agent_role"]]="nil")) || ([:typeof [:find $preflightSource "/poll"]]="nil") || ([:typeof [:find $preflightSource "/ack"]]="nil")) do={:error "Combined installer: unsupported PPPoE source; monitoring not changed"};',
+      '    :local preflightTokenDeclaration ":local token ";',
+      '    :local preflightPos [:find $preflightSource $preflightTokenDeclaration];',
+      '    :if ([:typeof $preflightPos]="nil") do={:error "Combined installer: PPPoE token declaration missing; monitoring not changed"};',
+      '    :if ([:typeof [:find $preflightSource $preflightTokenDeclaration ($preflightPos+[:len $preflightTokenDeclaration])]]!="nil") do={:error "Combined installer: ambiguous PPPoE token; monitoring not changed"};',
+      "    :local preflightQuoteStart ($preflightPos+[:len $preflightTokenDeclaration]);",
+      "    :if ([:pick $preflightSource $preflightQuoteStart ($preflightQuoteStart+1)] != \"\\\"\") do={:error \"Combined installer: PPPoE token is unquoted; monitoring not changed\"};",
+      "    :local preflightValueStart ($preflightQuoteStart+1);",
+      "    :local preflightQuoteEnd [:find $preflightSource \"\\\"\" $preflightValueStart];",
+      "    :if ([:typeof $preflightQuoteEnd]=\"nil\") do={:error \"Combined installer: PPPoE token closing quote missing; monitoring not changed\"};",
+      "    :local preflightOldToken [:pick $preflightSource $preflightValueStart $preflightQuoteEnd];",
+      "    :if (([:len $preflightOldToken]!=70) || ([:pick $preflightOldToken 0 6]!=\"josmt_\")) do={:error \"Combined installer: PPPoE token format mismatch; monitoring not changed\"};",
+      '  }',
+      "}",
+    ].join("\n");
+    // A non-mutating monitor preflight covers predictable ownership failures
+    // before either role is edited. This is not a transaction or runtime rollback.
+    const monitorMarker=ownedScriptMarker(origin,monitorRouterId,"monitor");
+    const monitorExpectedEndpoint=JSON.stringify(':local endpoint "'+new URL(origin).origin+'/api/network-ingest/'+monitorRouterId+'"');
+    const monitorPreflight=[
+      "{",
+      ...scriptNames(names.monitor,"jos-erp-telemetry-heartbeat",monitorMarker),
+      intervalPreflight(monitorSeconds),
+      '  :local monitorScripts [/system script find where name=$scriptName];',
+      '  :local monitorSchedulers [/system scheduler find where name=$schedulerName];',
+      '  :if ([:len $monitorScripts]>1) do={:error "Combined installer: ambiguous monitor scripts; no changes made"};',
+      '  :if ([:len $monitorSchedulers]>1) do={:error "Combined installer: ambiguous monitor schedulers; no changes made"};',
+      '  :if (([:len $monitorScripts]=0) && ([:len $monitorSchedulers]>0)) do={:error "Combined installer: orphaned monitor scheduler; no changes made"};',
+      '  :if ([:len $monitorSchedulers]=1) do={',
+      '    :if ([/system scheduler get [:pick $monitorSchedulers 0] on-event]!=("/system script run " . $scriptName)) do={:error "Combined installer: monitor scheduler ownership mismatch; no changes made"};',
+      '  }',
+      '  :if ([:len $monitorScripts]=1) do={',
+      '    :local monitorSource [/system script get [:pick $monitorScripts 0] source];',
+      '    :local expectedMonitorEndpoint '+monitorExpectedEndpoint+';',
+      '    :if ([:typeof [:find $monitorSource $expectedMonitorEndpoint]]="nil") do={:error "Combined installer: monitor endpoint mismatch; no changes made"};',
+      '    :if (([:typeof [:find $monitorSource "router_snapshot"]]="nil") || ([:typeof [:find $monitorSource "ping_sample"]]="nil") || ([:typeof [:find $monitorSource ":local token "]]="nil")) do={:error "Combined installer: unsupported monitor source; no changes made"};',
+      '    :local monitorTokenDeclaration ":local token ";',
+      '    :local monitorTokenPos [:find $monitorSource $monitorTokenDeclaration];',
+      '    :if ([:typeof [:find $monitorSource $monitorTokenDeclaration ($monitorTokenPos+[:len $monitorTokenDeclaration])]]!="nil") do={:error "Combined installer: ambiguous monitor token; no changes made"};',
+      '  }',
+      "}",
+    ].join("\n");
+    return controlPreflight + "\n\n" + monitorPreflight + "\n\n" + telemetryInstaller + "\n\n" + agentInstaller;
+  }
+  // Legacy unbranded installers retain their already deployed behavior.
   return telemetryInstaller + "\n\n" + agentInstaller;
 }
