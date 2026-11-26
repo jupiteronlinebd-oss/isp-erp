@@ -306,6 +306,33 @@ const ackFetch=async(u,o)=>{assert.equal(u.origin,"https://erp.example.net:8443"
 assert.equal(await verifyOracleSnmpConfig(pulled,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch}),false);
 assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"wrong"),()=>false,syncKey,{fetcher:ackFetch}),false);
 assert.equal(await verifyOracleSnmpConfig(active,p=>session(p,"ok"),()=>false,syncKey,{fetcher:ackFetch,collectorEndpoint:"https://unrelated.example.net/api/switch/collector"}),true);
+ // Previously approved managed collection must recover after a transient
+ // outage without reauthorization. Never send a failed ACK on timeout alone,
+ // never collect during the outage, and require fresh identity before resuming.
+ for(const kind of ["switch","olt"]){
+   const ep=kind==="switch"?syncEndpoint:oltEndpoint;
+   const grant=kind==="switch"?candidate:{...candidate,kind:"olt"};
+   const managed=await pullOracleSnmpConfig({...local,oracle_sync:"collect"},kind,syncKey,{collectorEndpoint:ep,fetcher:async()=>response(grant)});
+   const explicitTest=await pullOracleSnmpConfig(local,kind,syncKey,{collectorEndpoint:ep,fetcher:async()=>response(grant)});
+   let receipts=[],closed=0;
+   const fetcher=async(_u,o)=>{
+     const body=JSON.parse(o.body);receipts.push(body.result);
+     return response({success:true,device_id:7,revision,result:body.result,approved:body.result==="passed"});
+   };
+   const failingSession=error=>()=>({get(_oids,cb){cb(error)},close(){closed++}});
+   for(const error of [Object.assign(Error("timeout"),{name:"RequestTimedOutError"}),Object.assign(Error("no route"),{code:"ENETUNREACH"})]){
+     await assert.rejects(verifyOracleSnmpConfig(managed,failingSession(error),()=>false,syncKey,{fetcher}),/transport temporarily unavailable/);
+     assert.deepEqual(receipts,[]);
+   }
+   assert.equal(closed,2);
+   assert.equal(await verifyOracleSnmpConfig(managed,p=>session(p,"ok"),()=>false,syncKey,{fetcher}),true);
+   assert.deepEqual(receipts,["passed"]);
+   assert.equal(await verifyOracleSnmpConfig(explicitTest,failingSession(Object.assign(Error("timeout"),{name:"RequestTimedOutError"})),()=>false,syncKey,{fetcher}),false);
+   assert.equal(await verifyOracleSnmpConfig(managed,p=>session(p,"wrong"),()=>false,syncKey,{fetcher}),false);
+   assert.equal(await verifyOracleSnmpConfig(managed,failingSession(Error("auth denied")),()=>false,syncKey,{fetcher}),false);
+   assert.deepEqual(receipts,["passed","failed","failed","failed"]);
+ }
+
 await assert.rejects(ackOracleSnmpConfig(7,revision,"passed",syncKey,{collectorEndpoint:syncEndpoint,fetcher:async()=>response({success:true,device_id:8,revision,result:"passed",approved:true})}));
 """],check=True)
 print("Synthetic SNMP shared delivery retry and ACK checks passed")

@@ -379,7 +379,16 @@ export async function verifyOracleSnmpConfig(sync,openSession,isVarbindError,tok
  const pinnedEndpoint=oracleCollectorEndpoint(sync.collectorEndpoint);
  const ackOptions={...options,collectorEndpoint:pinnedEndpoint};
  try{await collectSnmpPaths(sync.device,sync.device.snmp_version,openSession,async()=>true,isVarbindError)}
- catch{await ackOracleSnmpConfig(sync.device.device_id,sync.revision,"failed",token,ackOptions);return false}
+ catch(error){
+   // A previously approved managed poll may encounter a transient outage.
+   // Do not revoke its approval on timeout alone. No test ACK, measurement
+   // or delivery is permitted until identity succeeds on a later cycle.
+   // Explicit tests and identity/auth/config errors retain failure semantics.
+   if(sync.allowCollect===true&&sync.approved===true&&transportFailure(error))
+     throw Error("Oracle SNMP transport temporarily unavailable; retry next cycle");
+   await ackOracleSnmpConfig(sync.device.device_id,sync.revision,"failed",token,ackOptions);
+   return false;
+ }
  const ack=await ackOracleSnmpConfig(sync.device.device_id,sync.revision,"passed",token,ackOptions);
  return sync.allowCollect&&ack.approved;
 }
