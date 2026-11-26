@@ -390,7 +390,8 @@ async function oracleRouterManagementAdmin(env:OracleSyncEnv,staffId:number,body
 // It never changes the working RouterOS agent, customer sessions or control queue.
 // Source-specific keys in existing NMS samples cannot replace live agent readings.
 const routerCollectionKey=(id:number)=>"nms.oracle.sync.router.collection.v1."+id;
-const routerCollectionDeviceSQL="EXISTS(SELECT 1 FROM network_devices d WHERE d.id=? AND d.mikrotik_router_id=? AND lower(coalesce(d.device_type,d.type,'')) IN ('mikrotik','router') AND d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.status,''))<>'archived')";
+const routerCollectionScopeSQL="d.mikrotik_router_id=? AND lower(coalesce(d.device_type,d.type,'')) IN ('mikrotik','router') AND d.branch_id IS ? AND d.pop_id IS ? AND lower(coalesce(d.status,''))<>'archived'";
+const routerCollectionDeviceSQL="EXISTS(SELECT 1 FROM network_devices d WHERE d.id=? AND "+routerCollectionScopeSQL+")";
 const routerCollectionDeviceArgs=(row:RouterLink,deviceId:number)=>[deviceId,row.id,row.branch_id,row.pop_id];
 const validRouterInterface=(v:unknown):v is string=>typeof v==="string"&&v.length>=1&&v.length<=128&&v.trim()===v&&!/[\u0000-\u001f\u007f]/.test(v);
 type RouterCollectionGrant={generation:string;binding:string;test_revision:string;revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean};
@@ -438,6 +439,21 @@ async function readOracleRouterMeasurement(env:OracleSyncEnv,row:RouterLink,c:Ro
 }
 async function oracleRouterCollectionAdmin(env:OracleSyncEnv,staffId:number,body:any,row:RouterLink,regRaw:string|null,reg:Registration|null,testRaw:string|null){
  const op=body.operation,key=routerCollectionKey(row.id),raw=await setting(env.DB,key),g=routerGrant(testRaw);
+ if(op==="oracle_router_collection_options"){
+  const unavailable={success:true,router_id:row.id,can_authorize:false,devices:[]};
+  if(!reg||regRaw===null||!g||testRaw===null||!protectedRouterTest(g,reg,row)||!fresh(g.verified_at))return noStore(unavailable);
+  // Picker and grant use the same router/device scope. Never return credentials.
+  const guard="("+[registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL].join(" AND ")+")";
+  const args=[oracleKey,regRaw,routerGrantKey(row.id),testRaw,...routerSnapshotArgs(row)];
+  try{
+   const result=await env.DB.batch([
+    env.DB.prepare("SELECT "+guard+" AS authorized").bind(...args),
+    env.DB.prepare("SELECT d.id,d.name FROM network_devices d WHERE "+routerCollectionScopeSQL+" AND "+guard+" ORDER BY d.id LIMIT 100").bind(row.id,row.branch_id,row.pop_id,...args)
+   ]);
+   if((result[0]?.results?.[0] as {authorized?:number}|undefined)?.authorized!==1)return noStore({success:false,error:"Router or test changed; refresh."},409);
+   return noStore({success:true,router_id:row.id,can_authorize:true,test_revision:g.revision,devices:result[1]?.results||[]});
+  }catch{return noStore({success:false,error:"Collection options unavailable"},503)}
+ }
  if(op==="oracle_router_collection_revoke"){
   if(raw!==null&&!await saveControl(env.DB,key,raw,{revoked:true},staffId,op,row.id))return noStore({success:false,error:"Collection authorization changed; refresh."},409);
   return noStore({success:true,state:"revoked",collection_active:false,erp_ingest_verified:false});

@@ -810,6 +810,15 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  const registration={generation,token_hash:await auth.digestHex(host)};
  const test={generation,revision:testRevision,binding:JSON.stringify([3,30,1,2]),host:"10.44.0.2",port:2208,transport:"api-ssl",access_mode:"private",expected_routerboard_serial:"TEST-SERIAL",tls_server_name:null,private_route_confirmed:true,ciphertext:await encryptNmsSnmpCredential({username:"fixture-reader",password:"fixture-password"},env.NID_ENCRYPTION_KEY),last_result:"passed",reason:"verified",verified_at:new Date().toISOString()};
  put(regKey,registration);put(testKey,test);
+ db.exec("ALTER TABLE network_devices ADD COLUMN name TEXT;UPDATE network_devices SET name='Fixture router' WHERE id=7");
+ const opts=await (await admin("oracle_router_collection_options")).json();
+ assert.equal(opts.can_authorize,true);assert.equal(opts.test_revision,testRevision);assert.deepEqual(opts.devices,[{id:7,name:"Fixture router"}]);assert.equal(opts.credential,undefined);
+ put(testKey,{...test,expected_routerboard_serial:null});
+ const noOpts=await (await admin("oracle_router_collection_options")).json();assert.equal(noOpts.can_authorize,false);assert.deepEqual(noOpts.devices,[]);assert.equal(noOpts.test_revision,undefined);put(testKey,test);
+ beforeBatch=()=>db.exec("UPDATE network_devices SET status='archived' WHERE id=7");
+ assert.deepEqual((await (await admin("oracle_router_collection_options")).json()).devices,[]);db.exec("UPDATE network_devices SET status='online' WHERE id=7");
+ beforeBatch=()=>put(testKey,{...test,last_result:"pending",reason:null});
+ assert.equal((await admin("oracle_router_collection_options")).status,409);put(testKey,test);
  const grant={test_revision:testRevision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true,collection_confirmed:true};
  assert.equal((await admin("oracle_router_collection_authorize",{...grant,collection_confirmed:false})).status,400);
  for(const device_id of [8,9])assert.equal((await admin("oracle_router_collection_authorize",{...grant,device_id})).status,409);

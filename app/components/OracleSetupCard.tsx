@@ -134,3 +134,85 @@ export default function OracleSetupCard() {
   </section>;
 }
 
+
+
+type OracleCollectionOptions={router_id:number;can_authorize:boolean;test_revision?:string;devices:{id:number;name:string}[]};
+type OracleCollectionStatus={state:string;revision?:string;device_id?:number;bandwidth_interface?:string;ping_enabled?:boolean;measurement_state?:string;erp_ingest_verified?:boolean;last_measurement?:{source:string;source_timestamp:string;metrics:{key:string;value:number|null}[]}};
+// Opening/refreshing is read-only. Authorization is not host activation.
+export function OracleRouterCollectionPanel({routerId}:{routerId:number}){
+ const {t}=useUiLanguage();
+ const [opened,setOpened]=useState(false);
+ const [snapshot,setSnapshot]=useState<{status:OracleCollectionStatus;options:OracleCollectionOptions;checkedAt:string}|null>(null);
+ const [device,setDevice]=useState(""),[iface,setIface]=useState(""),[ping,setPing]=useState(false),[confirmed,setConfirmed]=useState(false);
+ const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const active=useRef(false),pending=useRef(false),request=useRef<AbortController|null>(null);
+ async function call(operation:string,extra:Record<string,unknown>,signal:AbortSignal){
+  const res=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({operation,router_id:routerId,...extra})});
+  const data=await res.json();
+  if(!res.ok||data?.success!==true)throw Error("request_failed");
+  return data;
+ }
+ async function run(operation?:"oracle_router_collection_authorize"|"oracle_router_collection_revoke"){
+  if(!active.current||pending.current)return;
+  let extra:Record<string,unknown>={};
+  if(operation==="oracle_router_collection_authorize"){
+   const options=snapshot?.options;
+   if(!options?.can_authorize||!options.test_revision||snapshot?.status.state==="authorized"||!options.devices.some(d=>String(d.id)===device)||!confirmed||!iface.trim()||iface.trim()!==iface||iface.length>128||/[\u0000-\u001f\u007f]/.test(iface))return;
+   extra={test_revision:options.test_revision,device_id:Number(device),bandwidth_interface:iface,ping_enabled:ping,collection_confirmed:true};
+  }
+  if(operation==="oracle_router_collection_revoke"&&(!snapshot||snapshot.status.state==="not_configured"||!window.confirm(t("Revoke this router's read-only collection authorization?"))))return;
+  pending.current=true;setBusy(true);setNotice("");setSnapshot(null);setConfirmed(false);
+  const controller=new AbortController();request.current=controller;
+  try{
+   if(operation)await call(operation,extra,controller.signal);
+   const [status,options]=await Promise.all([call("oracle_router_collection_status",{},controller.signal),call("oracle_router_collection_options",{},controller.signal)]);
+   if(!active.current||controller.signal.aborted)return;
+   if(options.router_id!==routerId||typeof options.can_authorize!=="boolean"||!Array.isArray(options.devices)||!["authorized","not_configured","stale_or_revoked"].includes(status.state))throw Error("invalid_status");
+   setSnapshot({status,options,checkedAt:new Date().toISOString()});
+   if(operation)setNotice("Authorization updated. This does not prove that the host is collecting.");
+  }catch{
+   if(active.current&&!controller.signal.aborted)setNotice(operation?"Result unavailable. Refresh before attempting another change.":"Collection status unavailable. Refresh to try again.");
+  }finally{
+   if(request.current===controller){
+    pending.current=false;
+    if(active.current&&!controller.signal.aborted)setBusy(false);
+   }
+  }
+ }
+ useEffect(()=>{
+  active.current=true;
+  if(opened)void run();
+  return()=>{active.current=false;request.current?.abort();pending.current=false;request.current=null};
+ },[opened,routerId]);
+ const status=snapshot?.status,options=snapshot?.options,measurement=status?.last_measurement;
+ const canAuthorize=!!options?.can_authorize&&!!options.test_revision&&status?.state!=="authorized";
+ const showMeasurement=status?.state==="authorized"&&(status.measurement_state==="fresh"||status.measurement_state==="stale")&&measurement?.source==="oracle-router"&&Array.isArray(measurement.metrics);
+ const metricLabels:Record<string,string>={cpu_load_percent:"CPU (%)",memory_total_bytes:"Total memory (bytes)",memory_free_bytes:"Free memory (bytes)",active_pppoe_sessions:"Active PPPoE sessions",rx_bps:"RX (bps)",tx_bps:"TX (bps)",sample_seconds:"Sample duration (s)","ping_1.1.1.1_sent":"Ping 1.1.1.1 sent","ping_1.1.1.1_received":"Ping 1.1.1.1 received","ping_1.1.1.1_packet_loss_percent":"Ping loss (%)","ping_1.1.1.1_min_rtt_us":"Min RTT (µs)","ping_1.1.1.1_avg_rtt_us":"Avg RTT (µs)","ping_1.1.1.1_max_rtt_us":"Max RTT (µs)"};
+ return <section data-section-key="oracle-router-collection" style={{display:"grid",gap:8,padding:10,border:"1px solid #cbd5e1",borderRadius:8,fontSize:13}}>
+  <button type="button" name="oracle-collection-open" aria-expanded={opened} onClick={()=>{if(!busy){setSnapshot(null);setConfirmed(false);setNotice("");setOpened(!opened)}}} disabled={busy}>{t("Read-only collection authorization & measurements")}</button>
+  {opened&&<>
+   <p style={{margin:0}}>{t("A fresh protected API test with a verified RouterBOARD serial is required. ERP authorization alone does not enable the host or prove live collection.")}</p>
+   <div role="status" data-oracle-collection-state={status?.state||"unavailable"}>
+    {t(busy?"Checking collection status…":status?.state==="authorized"?"Read-only collection authorized":status?.state==="stale_or_revoked"?"Collection authorization stale or revoked":status?.state==="not_configured"?"Collection not authorized":"Collection status unavailable")}
+    {snapshot&&<div>{t("Last checked")}: {snapshot.checkedAt}</div>}
+    {status?.state==="authorized"&&<div>{t("NMS device")}: #{status.device_id} · {t("Bandwidth interface name")}: {status.bandwidth_interface}</div>}
+   </div>
+   {status?.state==="authorized"&&<div role="status" data-oracle-measurement-state={status.measurement_state}>
+    {t(status.measurement_state==="fresh"&&status.erp_ingest_verified===true?"Recent verified ERP measurement receipt":status.measurement_state==="stale"?"Historical receipt — stale":status.measurement_state==="invalid"?"Measurement receipt invalid":status.measurement_state==="no_sample"?"No verified measurements received":"Measurement unavailable")}
+    {showMeasurement&&measurement&&<><div>{t("Source")}: {t("Network Collector")} · {measurement.source_timestamp}</div><dl style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:4,margin:0}}>{measurement.metrics.filter(m=>Object.prototype.hasOwnProperty.call(metricLabels,m.key)).map(m=><div key={m.key}><dt>{t(metricLabels[m.key])}</dt><dd style={{margin:0,fontWeight:600}}>{typeof m.value==="number"&&Number.isFinite(m.value)?m.value:"—"}</dd></div>)}</dl></>}
+    <small>{t("A measurement receipt is not proof that the host is currently running.")}</small>
+   </div>}
+   {canAuthorize&&<div style={{display:"grid",gap:8}}>
+    <label>{t("NMS device")} <select name="oracle-collection-device" value={device} onChange={e=>{setDevice(e.target.value);setConfirmed(false)}} disabled={busy}><option value="">{t("Select device")}</option>{options?.devices.map(d=><option key={d.id} value={String(d.id)}>{d.name} (#{d.id})</option>)}</select></label>
+    {options?.devices.length===0&&<small>{t("No linked NMS router device in this Branch/POP.")}</small>}
+    <label>{t("Bandwidth interface name")} <input name="oracle-collection-interface" value={iface} maxLength={128} onChange={e=>{setIface(e.target.value);setConfirmed(false)}} disabled={busy}/></label>
+    <label><input type="checkbox" name="oracle-collection-ping" checked={ping} onChange={e=>{setPing(e.target.checked);setConfirmed(false)}} disabled={busy}/> {t("Measure ping to 1.1.1.1")}</label>
+    <label><input type="checkbox" name="oracle-collection-confirm" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy}/> {t("I confirm the linked device, verified interface and read-only collection.")}</label>
+    <button type="button" name="oracle-collection-authorize" disabled={busy||!confirmed||!device||!iface.trim()||iface.trim()!==iface||/[\u0000-\u001f\u007f]/.test(iface)||!options?.devices.some(d=>String(d.id)===device)} onClick={()=>void run("oracle_router_collection_authorize")}>{t("Authorize read-only collection")}</button>
+   </div>}
+   {snapshot&&!canAuthorize&&status?.state!=="authorized"&&<small>{t("Run a fresh protected API test with the exact RouterBOARD serial before authorizing collection.")}</small>}
+   <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" name="oracle-collection-refresh" disabled={busy} onClick={()=>void run()}>{t("Refresh status")}</button>{status&&status.state!=="not_configured"&&<button type="button" name="oracle-collection-revoke" disabled={busy} onClick={()=>void run("oracle_router_collection_revoke")}>{t("Revoke collection authorization")}</button>}</div>
+   {notice&&<p role="status" style={{margin:0}}>{t(notice)}</p>}
+  </>}
+ </section>;
+}
