@@ -355,12 +355,31 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       local: String(row?.["local-address"] || row?.local_address || "").trim().slice(0, 64),
       remote: String(row?.["remote-address"] || row?.remote_address || "").trim().slice(0, 64),
     })).filter((row: any) => row.name);
-    const statements: any[] = [env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(identity.routerId)];
-    for (const profile of profiles) statements.push(env.DB.prepare(`INSERT OR REPLACE INTO mikrotik_ppp_profiles
-      (router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at) VALUES(?,?,?,?,?,datetime('now'))`)
-      .bind(identity.routerId, profile.name, profile.rate || null, profile.local || null, profile.remote || null));
-    for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
-    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId).run();
+    if (controlOnly) {
+      // A split-agent snapshot must be complete and unambiguous. Never clear
+      // the last verified profile cache for malformed/duplicate names.
+      if (rawProfiles.every((row: any) => typeof row?.name === "string" && row.name.trim().length > 0 && row.name.trim().length <= 128) &&
+          profiles.length === rawProfiles.length && new Set(profiles.map(p => p.name)).size === profiles.length) {
+        // D1 batch is atomic. Use one JSON-backed insert, rather than
+        // deleting the cache and committing a series of 100-row batches.
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(identity.routerId),
+          env.DB.prepare(`INSERT OR REPLACE INTO mikrotik_ppp_profiles
+            (router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at)
+            SELECT ?,json_extract(value,'$.name'),NULLIF(json_extract(value,'$.rate'),''),
+              NULLIF(json_extract(value,'$.local'),''),NULLIF(json_extract(value,'$.remote'),''),datetime('now')
+            FROM json_each(?)`).bind(identity.routerId, JSON.stringify(profiles)),
+          env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId),
+        ]);
+      }
+    } else {
+      const statements: any[] = [env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(identity.routerId)];
+      for (const profile of profiles) statements.push(env.DB.prepare(`INSERT OR REPLACE INTO mikrotik_ppp_profiles
+        (router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at) VALUES(?,?,?,?,?,datetime('now'))`)
+        .bind(identity.routerId, profile.name, profile.rate || null, profile.local || null, profile.remote || null));
+      for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+      await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId).run();
+    }
   }
 
   // Recover only commands previously rejected because the backend failed to

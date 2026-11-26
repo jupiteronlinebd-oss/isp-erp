@@ -530,8 +530,15 @@ function splitPppoeSource(token:string,api:string,profileKey:string):string {
     '}',
     ...b.poll,
     ':if ((($response->"success")!=true) || (($response->"agent_role")!="pppoe")) do={ :log error "ERP PPPoE-only protocol not confirmed"; :return }',
-    ...b.commands.map(line=>line==='    :if ([:len $service]=0) do={ :set service "pppoe" }'
-      ?'    :if ($service!="pppoe") do={ :error "Only PPPoE commands are permitted" }':line),
+    ...b.commands.flatMap(line=>{
+      if(line==='    :if ([:len $service]=0) do={ :set service "pppoe" }')
+        return ['    :if ($service!="pppoe") do={ :error "Only PPPoE commands are permitted" }'];
+      // A username collision with another PPP service (including service=any)
+      // must never change that secret's password, profile, service or state.
+      if(line==='      :local oldService [/ppp secret get $secretId service]')
+        return [line,'      :if ($oldService!="pppoe") do={ :error "Existing secret is not explicitly PPPoE; no changes made" }'];
+      return [line];
+    }),
   ].join("\n");
 }
 function splitMonitorPoll(token:string,api:string):string[] {
@@ -574,7 +581,8 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
     ...scriptNames(names.monitor,"jos-erp-telemetry-heartbeat",marker),
     intervalPreflight(seconds),
     '  :local replacementToken "' + token + '";',
-    '  :local expectedEndpoint "' + (marker?endpoint:"/api/network-ingest/"+routerId) + '";',
+    // Match a complete generated endpoint, not an ID prefix (22 must not match 220).
+    '  :local expectedEndpoint ' + JSON.stringify(marker?':local endpoint "'+endpoint+'"':"/api/network-ingest/"+routerId+'"') + ';',
     '  :if ([:len $replacementToken] != 70) do={:error "Invalid Router Agent key; no telemetry changes made"};',
     '  :if ([:pick $replacementToken 0 6] != "josmt_") do={:error "Invalid Router Agent key; no telemetry changes made"};',
     sourceBlock,
@@ -627,6 +635,7 @@ function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, rou
 }
 
 export function buildMikrotikRouterAgentInstaller(token: string, origin: string, telemetryRouterId?: number | null, part: "both"|"monitor"|"pppoe"="both", options: RouterAgentInstallOptions = {}): string {
+  if (part !== "both" && part !== "monitor" && part !== "pppoe") throw new Error("Invalid Router Agent installer role.");
   const pppoeSeconds = selectedInterval(options.pppoeSeconds, DEFAULT_PPPOE_INSTALL_SECONDS);
   const monitorSeconds = selectedInterval(options.monitorSeconds, DEFAULT_MONITOR_INSTALL_SECONDS);
   const updateExisting = options.updateExistingIntervals === true;
@@ -642,6 +651,8 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
 
   const monitorRouterId = telemetryRouterId == null ? null : Number(telemetryRouterId);
   if (monitorRouterId !== null && (!Number.isSafeInteger(monitorRouterId) || monitorRouterId < 1)) throw new Error("A valid linked telemetry router is required.");
+  // Explicit read-only monitor selection must never fall back to a write-capable legacy PPPoE installer.
+  if (part === "monitor" && monitorRouterId === null) throw new Error("The monitor installer requires a linked telemetry router.");
   if(options.brandName?.trim()&&monitorRouterId===null)throw new Error("Brand-specific installers require a linked router registration.");
   const names=getRouterAgentScriptNames(options.brandName);
   const marker=options.brandName?.trim()&&monitorRouterId!==null?ownedScriptMarker(origin,monitorRouterId,"pppoe"):undefined;
@@ -667,7 +678,16 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '  :if ([:len $scriptIds]=1) do={',
     '    :local scriptId [:pick $scriptIds 0];',
     '    :local oldSource [/system script get $scriptId source];',
-    '    :if ([:typeof [:find $oldSource "'+(marker?api:"/api/mikrotik/agent")+'"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+    ...(marker?[
+      '    :local expectedAgentEndpoint '+JSON.stringify(':local api "'+api+'"')+';',
+      '    :if ([:typeof [:find $oldSource $expectedAgentEndpoint]]="nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+      // A split source carries the router registration in its profile pacing key.
+      // A missing/cleared script comment must not permit cross-router replacement.
+      '    :local expectedProfileKey '+JSON.stringify(':local profilePollKey "'+marker+'"')+';',
+      '    :if (([:typeof [:find $oldSource "agent_role"]]!="nil") && ([:typeof [:find $oldSource $expectedProfileKey]]="nil")) do={:error "Existing split Router Agent belongs to a different or unknown registration; no changes made"};',
+    ]:[
+      '    :if ([:typeof [:find $oldSource "/api/mikrotik/agent"]] = "nil") do={:error "Existing Router Agent script endpoint did not match; no changes made"};',
+    ]),
     '    :if (([:typeof [:find $oldSource "agent_version"]]="nil") || (([:typeof [:find $oldSource "active_sessions"]]="nil") && ([:typeof [:find $oldSource "agent_role"]]="nil")) || ([:typeof [:find $oldSource "/poll"]]="nil") || ([:typeof [:find $oldSource "/ack"]]="nil")) do={:error "Existing Router Agent does not match the supported 1.17+ source; no changes made"};',
     '    :local marker ":local token ";',
     '    :local markerPos [:find $oldSource $marker];',

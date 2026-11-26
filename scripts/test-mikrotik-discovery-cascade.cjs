@@ -147,6 +147,13 @@ async function main(){
   assert.ok(prioritySource.includes("Cloudflare Zero Trust / Tunnel REST")&&prioritySource.includes("orderedModes.map"));
   assert.ok(prioritySource.includes("Saving priorities does not verify or establish a connection"));
   const installer=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22);
+  // Explicit monitor-only selection must fail closed when the telemetry link is absent.
+  const scopeKey="josmt_"+"a".repeat(64),scopeOrigin="https://erp.example";
+  for(const missing of [undefined,null]){
+    assert.throws(()=>buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"monitor"),/linked telemetry router/);
+    assert.equal(buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"both"),buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"pppoe"),"Keep the legacy unlinked control-only default");
+  }
+  assert.throws(()=>buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,22,"invalid"),/Invalid Router Agent installer role/);
   const agent=installer.slice(installer.indexOf(':local scriptName "jos-erp-router-agent"'));
   assert.ok(installer.includes("jbdBridgeOffset") && !agent.includes("jbdBridgeOffset"));
   const monitor=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor");
@@ -213,6 +220,27 @@ async function main(){
   const decodedSource=part=>part.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0]
     .split(" . "+String.fromCharCode(92,10)+"    ").map(l=>JSON.parse(l.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
   const controlSource=decodedSource(brandedPppoe),monitorSource=decodedSource(brandedMonitor);
+  // The actual generated guard must distinguish linked router IDs that share a prefix.
+  const expectedEndpoint=part=>JSON.parse(part.match(/:local expectedEndpoint (.+);/)[1]);
+  const strictEndpoint=expectedEndpoint(brandedMonitor), legacyEndpoint=expectedEndpoint(monitor);
+  assert.equal(strictEndpoint,':local endpoint "https://erp.example/api/network-ingest/22"');
+  assert.equal(legacyEndpoint,'/api/network-ingest/22"');
+  assert.ok(monitorSource.includes(strictEndpoint));
+  for(const needle of [strictEndpoint,legacyEndpoint]){
+    assert.ok((':local endpoint "https://erp.example/api/network-ingest/22"').includes(needle));
+    for(const id of [2,220,221,2222])assert.ok(!(':local endpoint "https://erp.example/api/network-ingest/'+id+'"').includes(needle));
+  }
+  assert.ok(!(':local endpoint "https://another.example/api/network-ingest/22"').includes(strictEndpoint));
+  assert.ok(!(':local unrelated "https://erp.example/api/network-ingest/22"').includes(strictEndpoint));
+  const expectedAgentEndpoint=JSON.parse(brandedPppoe.match(/:local expectedAgentEndpoint (.+);/)[1]);
+  const expectedProfileKey=JSON.parse(brandedPppoe.match(/:local expectedProfileKey (.+);/)[1]);
+  assert.equal(expectedAgentEndpoint,':local api "https://erp.example/api/mikrotik/agent"');
+  assert.equal(expectedProfileKey,':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:22:pppoe"');
+  assert.ok(controlSource.includes(expectedAgentEndpoint)&&controlSource.includes(expectedProfileKey));
+  for(const wrong of [':local api "https://erp.example/api/mikrotik/agent-other"',':local unrelated "https://erp.example/api/mikrotik/agent"',':local api "https://another.example/api/mikrotik/agent"'])assert.ok(!wrong.includes(expectedAgentEndpoint));
+  for(const id of [2,220,221])assert.ok(!(':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:'+id+':pppoe"').includes(expectedProfileKey));
+  assert.ok(!(':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:22:monitor"').includes(expectedProfileKey));
+  assert.ok(brandedPppoe.indexOf("Existing split Router Agent belongs to a different or unknown registration")<brandedPppoe.indexOf("/system script set $scriptId source=$newSource"));
   assert.ok(controlSource.includes("1.23")&&controlSource.includes("agent_role")&&controlSource.includes("/ack"));
   assert.ok(controlSource.includes("/ppp profile print")&&controlSource.includes(">=5m"));
   assert.ok(controlSource.includes("/ppp secret set")&&controlSource.includes("Only PPPoE commands are permitted"));
