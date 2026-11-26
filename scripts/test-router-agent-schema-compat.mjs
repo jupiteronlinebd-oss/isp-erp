@@ -41,7 +41,7 @@ function localModule(name){
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");
 
-function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false, recoverCommands = null } = {}) {
+function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false, recoverCommands = null, profileBatch = null } = {}) {
   const calls = [], writes = [];
   const identity = {
     collectionRaw, routerId: 27, name: "TEST", isActive: 1, tokenIsActive: 1,
@@ -98,6 +98,7 @@ function environment({ collectionRaw=null, legacy = false, unexpected = false, m
       };
     },
     async batch(statements) {
+      if (profileBatch && statements.some(s => s.sql.includes("DELETE FROM mikrotik_ppp_profiles"))) return profileBatch(statements);
       for (const statement of statements) await statement.run();
       return [];
     },
@@ -250,6 +251,47 @@ function request(value = token,capability = {}) {
   assert.ok(writes.some(sql=>sql.includes("INSERT OR REPLACE INTO mikrotik_ppp_profiles")),"actual profile refresh must run");
   assert.ok(writes.some(sql=>sql.includes("SET profiles_synced_at=datetime('now')")));
   assert.equal(recoveryAttempts,0,"profile refresh must not replay historical failed commands");
+}
+{
+  // Execute the actual split profile batch SQL in transactional SQLite,
+  // including a failure on the second statement after the scoped delete.
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE mikrotik_ppp_profiles(router_id INTEGER,profile_name TEXT,rate_limit TEXT,local_address TEXT,remote_address TEXT,last_synced_at TEXT,PRIMARY KEY(router_id,profile_name)); CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY,profiles_synced_at TEXT); INSERT INTO mikrotik_ppp_profiles VALUES(27,'old',NULL,NULL,NULL,'old'),(28,'other',NULL,NULL,NULL,'old'); INSERT INTO mikrotik_router_agent_tokens VALUES(27,'old'),(28,'old');");
+    let batches=0,fail=false;
+    const {env}=environment({profileBatch(statements){
+      batches++;
+      assert.equal(statements.length,3,"profile refresh must use one atomic D1 batch");
+      db.exec("BEGIN");
+      try {
+        for(const [i,statement] of statements.entries()){
+          if(fail&&i===1)throw Error("profile insert unavailable");
+          db.prepare(statement.sql).run(...statement.values);
+        }
+        db.exec("COMMIT");
+        return [];
+      } catch(error){db.exec("ROLLBACK");throw error;}
+    }});
+    const poll=profiles=>exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.23",agent_role:"pppoe",profiles}),env);
+    const read=()=>db.prepare("SELECT router_id,profile_name FROM mikrotik_ppp_profiles ORDER BY router_id,profile_name").all().map(r=>[r.router_id,r.profile_name]);
+    for(const profiles of [[],[{}],[{name:"dup"},{name:"dup"}],[{name:"valid"},{}]]){
+      assert.equal((await poll(profiles)).status,200);
+      assert.equal(batches,0);
+    }
+    const before=read();
+    fail=true;
+    await assert.rejects(poll([{name:"new"}]),/profile insert unavailable/);
+    assert.deepEqual(read(),before);
+    assert.equal(db.prepare("SELECT profiles_synced_at FROM mikrotik_router_agent_tokens WHERE router_id=27").get().profiles_synced_at,"old");
+    fail=false;
+    const profiles=Array.from({length:500},(_,i)=>({name:"plan-"+i,"rate-limit":"10M/10M"}));
+    assert.equal((await poll(profiles)).status,200);
+    assert.equal(read().length,501);
+    assert.equal(read().at(-1)[1],"other");
+    assert.notEqual(db.prepare("SELECT profiles_synced_at FROM mikrotik_router_agent_tokens WHERE router_id=27").get().profiles_synced_at,"old");
+    assert.equal(db.prepare("SELECT profiles_synced_at FROM mikrotik_router_agent_tokens WHERE router_id=28").get().profiles_synced_at,"old");
+    assert.equal(batches,2);
+  }finally{db.close();}
 }
 {
   const priorBindings=bindingCalls.length;
