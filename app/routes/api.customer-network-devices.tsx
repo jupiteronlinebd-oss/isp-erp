@@ -1,5 +1,11 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
+
+function deviceScope(session: { role: string; staffId: number }) {
+  const all = session.role === "admin" || session.role === "super_admin";
+  return { all, sql: all ? "1=1" : STAFF_CUSTOMER_SCOPE_SQL, args: all ? [] : [session.staffId] };
+}
 
 function json(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -25,9 +31,11 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   const customerId = Number(url.searchParams.get("customer_id"));
   if (!Number.isSafeInteger(customerId) || customerId <= 0) return json({ success: false, error: "Valid customer_id is required" }, 400);
+  const scope = deviceScope(session);
+  if (!await env.DB.prepare(`SELECT 1 FROM customers c WHERE c.id=? AND ${scope.sql}`).bind(customerId,...scope.args).first()) return json({ success:false,error:"Customer not found" },404);
   const { results } = await env.DB.prepare(
-    "SELECT id,customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes,created_at,updated_at FROM customer_network_devices WHERE customer_id=? ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'unknown' THEN 1 WHEN 'offline' THEN 2 ELSE 3 END, id DESC LIMIT 100"
-  ).bind(customerId).all();
+    "SELECT id,customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes,created_at,updated_at FROM customer_network_devices WHERE customer_id=? AND EXISTS(SELECT 1 FROM customers c WHERE c.id=customer_network_devices.customer_id AND "+scope.sql+") ORDER BY CASE status WHEN 'online' THEN 0 WHEN 'unknown' THEN 1 WHEN 'offline' THEN 2 ELSE 3 END, id DESC LIMIT 100"
+  ).bind(customerId,...scope.args).all();
   return json({ success: true, data: results || [] });
 }
 export async function action({ request, context }: ActionFunctionArgs) {
@@ -36,10 +44,11 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (!session) return json({ success: false, error: "Authentication required" }, 401);
   if (!can(session, "network.manage")) return json({ success: false, error: "Network manage permission required" }, 403);
   if (!isSameOrigin(request)) return json({ success: false, error: "Cross-origin request blocked" }, 403);
+  const scope = deviceScope(session);
   if (request.method === "DELETE") {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid device ID" }, 400);
-    const result = await env.DB.prepare("UPDATE customer_network_devices SET status='retired',updated_at=datetime('now') WHERE id=? AND status!='retired'").bind(id).run();
+    const result = await env.DB.prepare(`UPDATE customer_network_devices SET status='retired',updated_at=datetime('now') WHERE id=? AND status!='retired' AND EXISTS(SELECT 1 FROM customers c WHERE c.id=customer_network_devices.customer_id AND ${scope.sql})`).bind(id,...scope.args).run();
     return result.meta?.changes ? json({ success: true }) : json({ success: false, error: "Device not found" }, 404);
   }
   if (request.method !== "POST") return json({ success: false, error: "Method not allowed" }, 405);
@@ -60,8 +69,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (ip && ip.includes(".") && !validIpv4(ip)) return json({ success: false, error: "Invalid IPv4 address" }, 400);
   const routerId = body?.router_id == null || body.router_id === "" ? null : Number(body.router_id);
   if (routerId !== null && (!Number.isSafeInteger(routerId) || routerId <= 0)) return json({ success: false, error: "Invalid router ID" }, 400);
-  if (routerId !== null) { const router = await env.DB.prepare("SELECT id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first(); if (!router) return json({ success: false, error: "Active MikroTik router not found" }, 404); }
-  const customer = await env.DB.prepare("SELECT id FROM customers WHERE id=?").bind(customerId).first();
+  const routerGuard = routerId === null ? "1=1" : `EXISTS(SELECT 1 FROM erp_mikrotik_routers r WHERE r.id=? AND r.is_active=1${scope.all ? "" : ` AND r.id=COALESCE(NULLIF(c.mikrotik_router_id,0),(SELECT NULLIF(p.mikrotik_router_id,0) FROM packages p WHERE p.id=c.package_id),(SELECT d.router_id FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' LIMIT 1))`})`;
+  const routerArgs = routerId === null ? [] : [routerId];
+  const customer = await env.DB.prepare(`SELECT c.id FROM customers c WHERE c.id=? AND ${scope.sql} AND ${routerGuard}`).bind(customerId,...scope.args,...routerArgs).first();
   if (!customer) return json({ success: false, error: "Customer not found" }, 404);
   if (mac) {
     const duplicate = await env.DB.prepare("SELECT id FROM customer_network_devices WHERE lower(mac_address)=lower(?) AND status!='retired' LIMIT 1").bind(mac).first();
@@ -69,8 +79,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
   }
   try {
     const result = await env.DB.prepare(
-      "INSERT INTO customer_network_devices(customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-    ).bind(customerId,type,ownership,mac,ip,clean(body?.hostname),clean(body?.brand,80),clean(body?.model,100),clean(body?.serial_number),clean(body?.firmware_version,80),clean(body?.pppoe_username,100),routerId,clean(body?.olt_name,100),clean(body?.pon_port,60),source,"unknown",null,clean(body?.notes,1000)).run();
+      `INSERT INTO customer_network_devices(customer_id,device_type,ownership,mac_address,ip_address,hostname,brand,model,serial_number,firmware_version,pppoe_username,router_id,olt_name,pon_port,connection_source,status,last_seen_at,notes) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM customers c WHERE c.id=? AND ${scope.sql} AND ${routerGuard}`
+    ).bind(customerId,type,ownership,mac,ip,clean(body?.hostname),clean(body?.brand,80),clean(body?.model,100),clean(body?.serial_number),clean(body?.firmware_version,80),clean(body?.pppoe_username,100),routerId,clean(body?.olt_name,100),clean(body?.pon_port,60),source,"unknown",null,clean(body?.notes,1000),customerId,...scope.args,...routerArgs).run();
+    if (!result.meta?.changes) return json({ success:false,error:"Customer or router not found" },404);
     return json({ success: true, id: result.meta?.last_row_id || null }, 201);
   } catch {
     return json({ success: false, error: "Could not save device record" }, 500);
