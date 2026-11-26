@@ -163,6 +163,32 @@ async function main(){
   assert.ok(!branded.includes("/system script remove")&&!branded.includes("/system scheduler remove"));
   const brandedPppoe=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"pppoe",{brandName:"Other ISP"});
   const brandedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",{brandName:"Other ISP"});
+  // A branded both-role installer rejects invalid PPPoE ownership BEFORE
+  // touching monitoring. Standalone roles stay independent and unchanged.
+  assert.ok(branded.startsWith('{\\n  :local desiredName "other-isp-pppoe"'.replace('\\n','\n')),
+    "PPPoE ownership preflight must precede the monitor installer");
+  for(const text of [
+    "Combined installer: ambiguous PPPoE scripts",
+    "Combined installer: ambiguous PPPoE schedulers",
+    "Combined installer: orphaned PPPoE scheduler",
+    "Combined installer: PPPoE scheduler ownership mismatch",
+    "Combined installer: PPPoE endpoint mismatch",
+    "Combined installer: PPPoE registration mismatch",
+    "Combined installer: unsupported PPPoE source",
+    "Combined installer: PPPoE token declaration missing",
+    "Combined installer: ambiguous PPPoE token",
+  ]){
+    assert.ok(branded.includes(text),"Missing combined-install preflight: "+text);
+    assert.ok(branded.indexOf(text)<branded.indexOf(':local desiredName "other-isp-monitor"'),
+      "PPPoE preflight must run before monitoring writes: "+text);
+  }
+  assert.ok(branded.endsWith(brandedMonitor+"\n\n"+brandedPppoe),
+    "Successful both-role order remains monitor then PPPoE");
+  assert.ok(!brandedMonitor.includes("Combined installer:")&&!brandedPppoe.includes("Combined installer:"),
+    "Standalone roles must not inherit combined-only preflight");
+  // Preflight is not a transactional rollback: any runtime failure after
+  // monitor mutation still blocks real RouterOS rollout until recovery tests.
+
   const decodedSource=part=>part.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0]
     .split(" . "+String.fromCharCode(92,10)+"    ").map(l=>JSON.parse(l.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
   const controlSource=decodedSource(brandedPppoe),monitorSource=decodedSource(brandedMonitor);
