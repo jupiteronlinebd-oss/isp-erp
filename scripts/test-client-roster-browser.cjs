@@ -834,9 +834,12 @@ async function main() {
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= 95, 'Default desktop rows remain compact at95px or less');
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.equal(palette.reference,'true');
+          assert.equal(palette.header,'rgb(64, 35, 69)','Stock directory header follows the Jupiter logo');
+          assert.equal(palette.canvas,'rgb(247, 245, 248)','Default list canvas matches logo palette');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
-          assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
+          assert.equal(palette.active.color,'rgb(255, 255, 255)');
+          assert.match(palette.active.background,/140, 37, 142/,'Selected navigation uses the Jupiter plum accent');
         }
         if(width===1440||width===390){
           await checkRemoteIpLinks(page);
