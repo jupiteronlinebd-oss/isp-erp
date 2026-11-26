@@ -185,8 +185,11 @@ async function main(){
     assert.ok(branded.indexOf(text)<branded.indexOf(':local desiredName "other-isp-monitor"'),
       "PPPoE preflight must run before monitoring writes: "+text);
   }
-  assert.ok(branded.endsWith(brandedMonitor+"\n\n"+brandedPppoe),
-    "Successful both-role order remains monitor then PPPoE");
+  const brandedPairedOptions={brandName:"Other ISP",pppoeSeconds:15,monitorSeconds:45,updateExistingIntervals:true};
+  const brandedPairedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",brandedPairedOptions);
+  const brandedPairedPppoe=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"pppoe",brandedPairedOptions);
+  assert.ok(branded.endsWith(brandedPairedMonitor+"\n\n"+brandedPairedPppoe),
+    "Successful both-role order remains monitor then PPPoE with identical interval options");
   assert.ok(!brandedMonitor.includes("Combined installer:")&&!brandedPppoe.includes("Combined installer:"),
     "Standalone roles must not inherit combined-only preflight");
   // Preflight is not a transactional rollback: any runtime failure after
