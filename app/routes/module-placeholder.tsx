@@ -1,6 +1,6 @@
 import { collectorDisplayText } from "../lib/collector-display";
 import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
-import OracleSetupCard, { OracleRouterCollectionPanel } from "../components/OracleSetupCard";
+import OracleSetupCard, { OracleRouterCollectionPanel, OracleRouterManagementPanel } from "../components/OracleSetupCard";
 import { NetworkLocationFields, type NetworkLocationOptions } from "../components/NetworkLocationFields";
 import { listTelemetryRegistrations, withRouterTelemetryMetadata, type RouterReportedMetadata, type TelemetryRegistration } from "../lib/mikrotik-telemetry-registrations.server";
 import { withOracleRouterTestStatuses, type OracleInventoryTestStatus } from "../lib/nms-snmp-secret.server";
@@ -656,7 +656,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
             {oracleStatus?.router_id===Number(oracleSelected)?<><strong>{t(oracleStatus.state==="pending"?"API connection test in progress…":oracleStatus.state==="passed"?"API connection successful":oracleStatus.state==="failed"?"API connection failed":"API connection result unavailable")}</strong>{oracleStatus.host?<> · {oracleStatus.host}:{oracleStatus.port}</>:null}{oracleStatus.state==="failed"&&oracleStatus.reason?<> · {t(oracleTestReasons[oracleStatus.reason]||"Cause not yet verified")}</>:null}{oracleStatus.state==="passed"&&oracleStatus.serial_verification==="not_checked"&&<> · {t("Serial not checked")}</>}{oracleStatus.verified_at?<> · {formatBdTimestamp(oracleStatus.verified_at)}</>:null}<div>{t("No active monitoring or ingestion is enabled by this test.")}</div></>:t("API connection result unavailable")}
           </div>}
         </form>:<p style={{fontSize:13}}>{t("Select or link an existing router in HTTPS setup before preparing collector configuration.")} <a href="#https-router-setup" onClick={()=>setConnectionDialogOpen(false)}>{t("Open existing setup")}</a></p>}
-        {connectionDialogOpen&&canManage&&canEditTelemetry&&!routerLoadError&&!routerAccessDenied&&dialogEditId!==null&&oracleEligible.some(r=>r.id===dialogEditId)&&Number(oracleSelected)===dialogEditId&&<OracleRouterCollectionPanel key={dialogEditId+":"+(oracleStatus?.revision||"")} routerId={dialogEditId}/>}
+        {connectionDialogOpen&&canManage&&canEditTelemetry&&!routerLoadError&&!routerAccessDenied&&dialogEditId!==null&&oracleEligible.some(r=>r.id===dialogEditId)&&Number(oracleSelected)===dialogEditId&&<div key={dialogEditId+":"+(oracleStatus?.revision||"")} style={{display:"grid",gap:8}}><OracleRouterCollectionPanel routerId={dialogEditId}/><OracleRouterManagementPanel routerId={dialogEditId}/></div>}
       </div>}
       <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-saved-router-settings">
         <legend>{t("Primary & failover connections")}</legend>

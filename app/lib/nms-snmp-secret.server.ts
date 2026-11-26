@@ -360,7 +360,7 @@ function managementStatus(row:RouterLink,reg:Registration|null,g:RouterGrant|nul
  const matches=!!m&&!!reg&&!!g&&m.generation===reg.generation&&m.binding===routerBinding(row)&&m.test_revision===g.revision&&protectedRouterTest(g,reg,row);
  const eligible=protectedRouterTest(g,reg,row)&&fresh(g?.verified_at??null);
  return {success:true,router_id:row.id,state:matches?"credential_staged":raw===null?"not_configured":"stale_or_revoked",
-  can_stage:eligible,requires_protected_identity_test:!eligible,...(matches?{revision:m!.revision,staged_at:m!.staged_at,transport:g!.transport,host:g!.host,port:g!.port}:{}),
+  can_stage:eligible,requires_protected_identity_test:!eligible,...(eligible?{test_revision:g!.revision}:{}),...(matches?{revision:m!.revision,staged_at:m!.staged_at,transport:g!.transport,host:g!.host,port:g!.port}:{}),
   credential_verified:false,management_enabled:false,queue_connected:false};
 }
 // This is intentionally only protected, exact-router credential enrollment.

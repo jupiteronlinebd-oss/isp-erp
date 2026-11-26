@@ -216,3 +216,84 @@ export function OracleRouterCollectionPanel({routerId}:{routerId:number}){
   </>}
  </section>;
 }
+
+type ManagementEnrollmentStatus={router_id:number;state:"credential_staged"|"not_configured"|"stale_or_revoked";can_stage:boolean;test_revision?:string;transport?:string;host?:string;port?:number;staged_at?:string;credential_verified:false;management_enabled:false;queue_connected:false};
+// Credential staging is not authorization to execute commands. No credential
+// is sent to a read-only host or persisted in browser state/local storage.
+export function OracleRouterManagementPanel({routerId}:{routerId:number}){
+ const {t}=useUiLanguage();
+ const [opened,setOpened]=useState(false),[snapshot,setSnapshot]=useState<ManagementEnrollmentStatus|null>(null);
+ const [busy,setBusy]=useState(false),[confirmed,setConfirmed]=useState(false),[notice,setNotice]=useState("");
+ const username=useRef<HTMLInputElement|null>(null),password=useRef<HTMLInputElement|null>(null);
+ const active=useRef(false),pending=useRef(false),request=useRef<AbortController|null>(null);
+ const clear=()=>{if(username.current)username.current.value="";if(password.current)password.current.value=""};
+ const credential=(value:string,max:number)=>value.length>0&&value.length<=max&&!/[\u0000-\u001f\u007f]/.test(value);
+ async function call(operation:string,extra:Record<string,unknown>,signal:AbortSignal){
+  const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({operation,router_id:routerId,...extra})});
+  const data=await response.json();
+  if(!response.ok||data?.success!==true)throw Error("request_failed");
+  return data;
+ }
+ async function run(operation?:"oracle_router_management_stage"|"oracle_router_management_revoke"){
+  if(!active.current||pending.current)return;
+  let extra:Record<string,unknown>={};
+  if(operation==="oracle_router_management_stage"){
+   const user=username.current?.value||"",secret=password.current?.value||"";
+   if(!snapshot?.can_stage||!snapshot.test_revision||!confirmed||!credential(user,128)||!credential(secret,256)){
+    setNotice("A fresh protected test, dedicated management credentials and confirmation are required.");return;
+   }
+   extra={test_revision:snapshot.test_revision,username:user,password:secret,management_confirmed:true};
+  }
+  if(operation==="oracle_router_management_revoke"&&(!snapshot||snapshot.state==="not_configured"||!window.confirm(t("Revoke this router's staged management credentials?"))))return;
+  pending.current=true;setBusy(true);setSnapshot(null);setConfirmed(false);setNotice("");
+  clear();
+  const controller=new AbortController();request.current=controller;
+  try{
+   if(operation)await call(operation,extra,controller.signal);
+   const status=await call("oracle_router_management_status",{},controller.signal);
+   if(!active.current||controller.signal.aborted||request.current!==controller)return;
+   if(status.router_id!==routerId||!["not_configured","credential_staged","stale_or_revoked"].includes(status.state)||typeof status.can_stage!=="boolean"||
+      status.credential_verified!==false||status.management_enabled!==false||status.queue_connected!==false||
+      (status.can_stage&&(typeof status.test_revision!=="string"||! /^[a-f0-9]{64}$/.test(status.test_revision))))throw Error("invalid_status");
+   // Whitelist the response fields rather than retaining unexpected secrets.
+   setSnapshot({router_id:routerId,state:status.state,can_stage:status.can_stage,
+     ...(status.can_stage?{test_revision:status.test_revision}:{}),
+     ...(typeof status.host==="string"?{host:status.host}:{}),
+     ...(typeof status.transport==="string"?{transport:status.transport}:{}),
+     ...(Number.isSafeInteger(status.port)?{port:status.port}:{}),
+     ...(typeof status.staged_at==="string"?{staged_at:status.staged_at}:{}),
+     credential_verified:false,management_enabled:false,queue_connected:false});
+   if(operation)setNotice(operation==="oracle_router_management_stage"?"Credentials staged. Full management and write execution are not enabled.":"Staged credentials revoked. Existing read-only monitoring is unchanged.");
+  }catch{
+   if(active.current&&!controller.signal.aborted&&request.current===controller)setNotice(operation?"Result unavailable. Refresh before another change.":"Management status unavailable. Refresh to try again.");
+  }finally{
+   extra={};
+   if(request.current===controller){pending.current=false;if(active.current&&!controller.signal.aborted)setBusy(false)}
+  }
+ }
+ useEffect(()=>{
+  active.current=true;
+  if(opened)void run();
+  return()=>{active.current=false;request.current?.abort();request.current=null;pending.current=false;clear()};
+ },[opened,routerId]);
+ return <section data-section-key="oracle-router-management" style={{display:"grid",gap:8,padding:10,border:"1px solid #cbd5e1",borderRadius:8,fontSize:13}}>
+  <button type="button" name="oracle-management-open" aria-expanded={opened} disabled={busy} onClick={()=>{clear();setConfirmed(false);setSnapshot(null);setNotice("");setOpened(!opened)}}>{t("Management credentials (read/write API)")}</button>
+  {opened&&<>
+   <p style={{margin:0}}>{t("Use a dedicated management account on this verified router. A fresh protected API test with a matched RouterBOARD serial is required. Public plain API cannot authorize write access.")}</p>
+   <div role="status" data-oracle-management-state={snapshot?.state||"unavailable"}>{t(busy?"Checking management status…":snapshot?.state==="credential_staged"?"Encrypted management credentials staged":snapshot?.state==="stale_or_revoked"?"Management credentials stale or revoked":snapshot?.state==="not_configured"?"Management credentials not configured":"Management status unavailable")}
+    {snapshot?.host&&snapshot.port&&<div>{snapshot.transport?.toUpperCase()} · {snapshot.host}:{snapshot.port}</div>}
+    {snapshot?.staged_at&&<small>{t("Staged at")}: {snapshot.staged_at}</small>}
+   </div>
+   <small>{t("Full management: disabled. Credentials are not yet verified; command queue and write execution are not enabled.")}</small>
+   {snapshot?.can_stage&&<div style={{display:"grid",gap:6}}>
+    <label>{t("Dedicated API username")} <input ref={username} name="oracle-management-user" autoComplete="off" maxLength={128} disabled={busy} onInput={()=>setConfirmed(false)}/></label>
+    <label>{t("Dedicated API password")} <input ref={password} name="oracle-management-password" type="password" autoComplete="new-password" maxLength={256} disabled={busy} onInput={()=>setConfirmed(false)}/></label>
+    <label><input type="checkbox" name="oracle-management-confirm" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> {t("I confirm these dedicated credentials are for this exact verified router.")}</label>
+    <button type="button" name="oracle-management-stage" disabled={busy||!confirmed} onClick={()=>void run("oracle_router_management_stage")}>{t("Save encrypted management credentials")}</button>
+   </div>}
+   {snapshot&&!snapshot.can_stage&&<small>{t("Run a fresh protected API/API-SSL test with a verified serial to prepare management access.")}</small>}
+   <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" name="oracle-management-refresh" disabled={busy} onClick={()=>void run()}>{t("Refresh status")}</button>{snapshot&&snapshot.state!=="not_configured"&&<button type="button" name="oracle-management-revoke" disabled={busy} onClick={()=>void run("oracle_router_management_revoke")}>{t("Revoke staged management credentials")}</button>}</div>
+   {notice&&<p role="status" style={{margin:0}}>{t(notice)}</p>}
+  </>}
+ </section>;
+}

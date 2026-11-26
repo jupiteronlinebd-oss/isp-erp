@@ -511,7 +511,11 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await (await ra("oracle_router_status")).json()).serial_verification,"matched");
  const managementKey="nms.oracle.sync.router.management.v1.3",testKey="nms.oracle.sync.router.v1.3";
  const manageBody={test_revision:firstRouter.revision,management_confirmed:true,username:"fixture-write-user",password:"fixture-write-password"};
- assert.equal((await (await ra("oracle_router_management_status")).json()).can_stage,true);
+ const managementOptions=await (await ra("oracle_router_management_status")).json();
+ assert.equal(managementOptions.can_stage,true);
+ assert.equal(managementOptions.test_revision,firstRouter.revision);
+ assert.equal(managementOptions.management_enabled,false);
+ assert.equal(managementOptions.credential_verified,false);
  assert.equal((await ra("oracle_router_management_stage",{...manageBody,management_confirmed:false})).status,400);
  assert.equal((await ra("oracle_router_management_stage",{...manageBody,test_revision:"a".repeat(64)})).status,409);
  const originalProtected=kv.get(testKey);
@@ -522,6 +526,8 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
   {...JSON.parse(originalProtected),source_restriction_confirmed:undefined}
  ]){
   kv.set(testKey,JSON.stringify(unsafe));
+  const unsafeManagement=await (await ra("oracle_router_management_status")).json();
+  assert.equal(unsafeManagement.can_stage,false);assert.equal(unsafeManagement.test_revision,undefined);
   assert.equal((await ra("oracle_router_management_stage",manageBody)).status,409);
   assert.equal(kv.has(managementKey),false);
  }

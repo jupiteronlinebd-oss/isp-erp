@@ -11,14 +11,14 @@ const response=(body,status=200)=>({ok:status>=200&&status<300,status,json:async
 const status=(registered=false,connected=false)=>response({success:true,registered,host:{connected,last_seen_at:connected?'2026-11-24 12:34:56':null,version:connected?'fixture-version':null}});
 const deferred=()=>{let resolve;return{promise:new Promise(r=>resolve=r),resolve:v=>resolve(v)}};
 const installer=()=>({success:true,installer:{oracle_key:sample,key_from_existing_host_required:false,version:'fixture-version',capabilities:['router-api-test']}});
-function harness(replies,{helperError=false,helperWait=null,collection=false}={}){
+function harness(replies,{helperError=false,helperWait=null,collection=false,management=false}={}){
  let cursor=0,mounted=true,tree,postUnmountWrites=0;const slots=[],effects=[],intervals=new Map(),timeouts=[],requests=[],files=new Map(),downloads=[],helperCalls=[],revoked=[],generated=[];
  const react={useState(initial){const i=cursor++;if(!slots[i])slots[i]={state:typeof initial==='function'?initial():initial};return[slots[i].state,v=>{if(!mounted)postUnmountWrites++;slots[i].state=typeof v==='function'?v(slots[i].state):v}]},useRef(initial){const i=cursor++;if(!slots[i])slots[i]={ref:{current:initial}};return slots[i].ref},useEffect(fn,deps){const i=cursor++;const old=slots[i];if(!old||deps.some((v,n)=>!Object.is(v,old.deps[n]))){old?.cleanup?.();slots[i]={deps};effects.push(()=>slots[i].cleanup=fn())}}};
  const buildOracleHostInstaller=async input=>{helperCalls.push({origin:input.origin,keyWasValid:input.payload.oracle_key===sample});if(helperError)throw Error(sample);if(helperWait)await helperWait.promise;const result={filename:'jupiterbd-oracle-host-install.sh',script:'#!/bin/sh\n# synthetic fixture '+input.payload.oracle_key+'\n'};generated.push(result);return result};
  const module={exports:{}};
  const sandbox={module,exports:module.exports,require:id=>id==='react'?react:id==='react/jsx-runtime'?jsx:id==='../lib/use-ui-language'?{useUiLanguage:()=>({t:s=>s})}:id==='../lib/oracle-host-installer'?{default:buildOracleHostInstaller}:(()=>{throw Error(id)})(),AbortController,Blob,Date,Intl,window:{location:{origin},confirm:()=>true,setInterval(fn){const id=intervals.size+1;intervals.set(id,fn);return id},clearInterval:id=>intervals.delete(id),setTimeout:fn=>timeouts.push(fn)},URL:{createObjectURL(file){const url='blob:fixture-'+files.size;files.set(url,file);return url},revokeObjectURL:url=>revoked.push(url)},document:{createElement(tag){assert.equal(tag,'a');return{href:'',download:'',click(){downloads.push({href:this.href,filename:this.download,file:files.get(this.href)})}}}},fetch:async(url,options)=>{requests.push({url,options,body:JSON.parse(options.body)});if(!replies.length)throw Error('Unexpected request');return replies.shift()}};
- vm.runInNewContext(code.outputText,sandbox);const Component=collection?module.exports.OracleRouterCollectionPanel:module.exports.default;
- function render(){cursor=0;tree=Component(collection?{routerId:3}:undefined);while(effects.length)effects.shift()();return tree}
+ vm.runInNewContext(code.outputText,sandbox);const Component=management?module.exports.OracleRouterManagementPanel:collection?module.exports.OracleRouterCollectionPanel:module.exports.default;
+ function render(){cursor=0;tree=Component(collection||management?{routerId:3}:undefined);while(effects.length)effects.shift()();return tree}
  function nodes(value,result=[]){if(!value||typeof value!=='object')return result;if(value.props){result.push(value);const children=value.props.children;for(const child of Array.isArray(children)?children:[children])nodes(child,result)}else if(Array.isArray(value))for(const child of value)nodes(child,result);return result}
  const named=name=>nodes(tree).find(n=>n.props.name===name),settle=async()=>{for(let i=0;i<18;i++)await Promise.resolve();if(mounted)render()};
  render();return{render,settle,named,requests,downloads,helperCalls,generated,revoked,slots,tick:()=>{for(const fn of intervals.values())fn()},flushTimeouts:()=>{while(timeouts.length)timeouts.shift()()},unmount:()=>{mounted=false;for(const slot of slots)slot?.cleanup?.()},writes:()=>postUnmountWrites,html:()=>ReactDOMServer.renderToStaticMarkup(tree)};
@@ -49,6 +49,25 @@ function harness(replies,{helperError=false,helperWait=null,collection=false}={}
  panel.unmount();
  const late=deferred(),closing=harness([late.promise,options],{collection:true});closing.named('oracle-collection-open').props.onClick();closing.render();closing.unmount();late.resolve(noGrant);await closing.settle();assert.equal(closing.writes(),0);
  const denied=harness([response({},403),options],{collection:true});denied.named('oracle-collection-open').props.onClick();await denied.settle();await denied.settle();assert.match(denied.html(),/Collection status unavailable/);assert.equal(denied.named('oracle-collection-authorize'),undefined);denied.unmount();
+ const managementStatus=(state='not_configured',canStage=true)=>response({success:true,router_id:3,state,can_stage:canStage,...(canStage?{test_revision:sample}:{}),credential_verified:false,management_enabled:false,queue_connected:false});
+ const m=harness([managementStatus(),response({success:true}),managementStatus('credential_staged'),response({success:true}),managementStatus('stale_or_revoked',false)],{management:true});
+ assert.equal(m.requests.length,0);
+ m.named('oracle-management-open').props.onClick();await m.settle();await m.settle();
+ assert.deepEqual(m.requests[0].body,{operation:"oracle_router_management_status",router_id:3});
+ assert.match(m.html(),/Full management: disabled/);
+ assert.equal(m.named('oracle-management-stage').props.disabled,true);
+ const usernameNode={value:'fixture-management-user'},passwordNode={value:'fixture-management-password'};
+ m.named('oracle-management-user').props.ref.current=usernameNode;m.named('oracle-management-password').props.ref.current=passwordNode;
+ m.named('oracle-management-confirm').props.onChange({target:{checked:true}});m.render();
+ m.named('oracle-management-stage').props.onClick();m.named('oracle-management-stage').props.onClick();await m.settle();
+ assert.deepEqual(m.requests[1].body,{operation:"oracle_router_management_stage",router_id:3,test_revision:sample,username:'fixture-management-user',password:'fixture-management-password',management_confirmed:true});
+ assert.equal(m.requests.length,3);assert.equal(usernameNode.value,'');assert.equal(passwordNode.value,'');
+ assert.match(m.html(),/Encrypted management credentials staged/);assert.match(m.html(),/Full management: disabled/);
+ assert(!m.html().includes('fixture-management-password'));assert(!JSON.stringify(m.slots).includes('fixture-management-password'));
+ m.named('oracle-management-revoke').props.onClick();await m.settle();
+ assert.equal(m.requests[3].body.operation,'oracle_router_management_revoke');assert.match(m.html(),/Management credentials stale or revoked/);assert.equal(m.named('oracle-management-stage'),undefined);m.unmount();
+ const failedMgmt=harness([response({},403)],{management:true});failedMgmt.named('oracle-management-open').props.onClick();await failedMgmt.settle();await failedMgmt.settle();assert.match(failedMgmt.html(),/Management status unavailable/);assert.equal(failedMgmt.named('oracle-management-stage'),undefined);failedMgmt.unmount();
+ const delayedMgmt=deferred(),lateMgmt=harness([delayedMgmt.promise],{management:true});lateMgmt.named('oracle-management-open').props.onClick();lateMgmt.render();lateMgmt.unmount();delayedMgmt.resolve(managementStatus());await lateMgmt.settle();assert.equal(lateMgmt.writes(),0);
  for(const h of [a,c,d,e,f,g])h.unmount();
  console.log('Central Network Collector UI passed: explicit global download; key/script cleanup; status/heartbeat distinction; stale request, polling, unmount and permission error guards; no secret in state or rendered UI.');
 })().catch(e=>{console.error(e);process.exit(1)});
