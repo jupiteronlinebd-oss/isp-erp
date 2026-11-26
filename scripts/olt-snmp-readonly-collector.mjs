@@ -82,20 +82,26 @@ async function sampleTable(session, type, fields) {
     const values = await walk(session, column.oid);
     for (const entry of values) {
       const row = rows.get(entry.suffix) || { type, key: (type === "pon" ? "PON-" : "ONU-") + entry.suffix, status: "unknown" };
-      const value = rawText(entry.value, column.encoding);
+      const optical = column.field === "rx_power_dbm" || column.field === "tx_power_dbm";
+      // Preserve the original numeric type; never stringify arrays or other
+      // objects into a plausible optical measurement. Textual SNMP octets
+      // are decoded as text; a hex column is not a numeric optical column.
+      const value = optical
+        ? (Buffer.isBuffer(entry.value) ? entry.value.toString("utf8") : entry.value)
+        : rawText(entry.value, column.encoding);
       if (column.field === "status") {
         // Status mappings are vendor/model-specific. Unrecognized values remain unknown.
         const mapped = String(column.value_map[value] || "unknown").toLowerCase();
         const allowed = type === "pon" ? ["up", "down", "degraded", "unknown"] : ["online", "offline", "los", "unknown"];
         if (!allowed.includes(mapped)) throw new Error("Invalid verified " + type + " status mapping: " + mapped);
         row.status = mapped;
-      } else if (column.field === "rx_power_dbm" || column.field === "tx_power_dbm") {
+      } else if (optical) {
         const reading = column.encoding === "hex" ? null : parseOltOpticalDbm(value, column.scale);
         if (reading !== null) {
           row[column.field] = reading;
-        } else if (value) {
+        } else if (value !== null && value !== undefined && value !== "") {
           // Ignore invalid vendor sentinel/scale values instead of rejecting an entire batch.
-          console.warn("OLT optical value outside accepted dBm range; omitting", type, column.field, entry.suffix);
+          console.warn("OLT optical value or scale invalid; omitting", type, column.field, entry.suffix);
         }
       } else if (value) row[column.field] = value;
       rows.set(entry.suffix, row);

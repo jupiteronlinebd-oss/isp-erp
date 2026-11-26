@@ -21,6 +21,7 @@ assert '["online", "offline", "los", "unknown"]' in receiver
 assert 'parseOltOpticalDbm(value, column.scale)' in collector
 assert 'reading !== null' in collector
 assert 'column.encoding === "hex" ? null' in collector
+assert 'Buffer.isBuffer(entry.value) ? entry.value.toString("utf8") : entry.value' in collector
 assert 'value >= -80 && value <= 25' in receiver
 assert 'validKey(row.key)' in collector
 assert 'itemKey(r.key)' in receiver
@@ -72,6 +73,40 @@ assert.equal(parseOltOpticalDbm('-80'),-80);
 assert.equal(parseOltOpticalDbm('25'),25);
 assert.equal(parseOltOpticalDbm('-80.01'),null);
 assert.equal(parseOltOpticalDbm('25.01'),null);
+// Exercise the actual OLT sampling function, not only its numeric parser.
+const {readFileSync}=await import('node:fs');
+const oltSource=readFileSync('./scripts/olt-snmp-readonly-collector.mjs','utf8');
+const rawTextSource=oltSource.slice(oltSource.indexOf('function rawText('),oltSource.indexOf('function validOid('));
+const samplingSource=oltSource.slice(oltSource.indexOf('async function sampleTable('),oltSource.indexOf('async function submit('));
+const sampleTable=new Function('walk','parseOltOpticalDbm','console',rawTextSource+samplingSource+'\nreturn sampleTable;')(
+ async(_session,oid)=>({
+  'rx':[
+    {suffix:'1',value:-2000},{suffix:'2',value:Buffer.from('-2100')},
+    {suffix:'3',value:[0]},{suffix:'4',value:{toString:()=>'-2000'}},
+    {suffix:'5',value:0},{suffix:'6',value:Buffer.from([0xff])},
+    {suffix:'7',value:null},{suffix:'8',value:'-2200'}
+  ],
+  'tx':[{suffix:'1',value:Buffer.from('20')}],
+  'status':[{suffix:'1',value:1},{suffix:'2',value:2}],
+  'key':[{suffix:'1',value:Buffer.from('ABC123')}]
+ })[oid]||[],parseOltOpticalDbm,{warn:()=>{}});
+const sampled=await sampleTable(null,'onu',[
+ {field:'status',oid:'status',value_map:{1:'online',2:'offline'}},
+ {field:'key',oid:'key'},
+ {field:'rx_power_dbm',oid:'rx',scale:0.01},
+ {field:'tx_power_dbm',oid:'tx',encoding:'hex'}
+]);
+const bySuffix=Object.fromEntries(sampled.map(row=>[row.key,row]));
+assert.equal(bySuffix.ABC123.rx_power_dbm,-20);
+assert.equal(bySuffix.ABC123.status,'online');
+assert.equal(bySuffix.ABC123.tx_power_dbm,undefined);
+assert.equal(bySuffix['ONU-2'].rx_power_dbm,-21);
+assert.equal(bySuffix['ONU-2'].status,'offline');
+assert.equal(bySuffix['ONU-5'].rx_power_dbm,0);
+assert.equal(bySuffix['ONU-8'].rx_power_dbm,-22);
+for(const suffix of [3,4,6,7])assert.equal(bySuffix['ONU-'+suffix].rx_power_dbm,undefined);
+const invalidScale=await sampleTable(null,'onu',[{field:'rx_power_dbm',oid:'rx',scale:0}]);
+assert.ok(invalidScale.every(row=>row.rx_power_dbm===undefined));
 // Unknown SNMP fields and imprecise counters must not become zero traffic.
 for(const bad of [undefined,null,'',' ','-1','1.5','1e3',false,4294967296,NaN])
  assert.equal(parseSnmpUint32(bad),null);
