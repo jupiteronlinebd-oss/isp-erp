@@ -44,6 +44,7 @@ vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Dat
    if(id==="react-router")return {Form:props=>React.createElement("form",props),Link:({to,children})=>React.createElement("a",{href:to},children),useLoaderData:()=>data,useNavigate:()=>()=>{},useRevalidator:()=>({})};
    if(id.endsWith("auth.server"))return {getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes("*")||session.permissions.includes(permission)};
    if(id.endsWith("use-ui-language"))return {useUiLanguage:()=>({t:value=>value,language:"en"})};
+   if(id.endsWith("invoice-presentation"))return {printedBrand:async()=>({companyName:"Fixture ISP",logo:"/jupiter-logo.svg",address:"Fixture business address",showLogo:true})};
    if(id.endsWith("ui-settings.server"))return {requirePrint:async()=>{}};
    if(id.endsWith("payment-referenced-months"))return metadataExports;
    if(id.endsWith("BillingStatusAction"))return {QuickCollectDialog:props=>React.createElement("span",{"data-shared-customer":props.customerId})};
@@ -173,4 +174,7 @@ data=await ledger('from=2026-11-14&to=2026-11-14');
 const totals=renderToStaticMarkup(React.createElement(exports.default));
 assert.match(totals,/data-collection-total="received">৳40.00</);
 assert.match(totals,/data-collection-total="discount">৳5.00</);
+assert.match(totals,/<header class="collection-report-brand">[\s\S]*?<img[^>]*src="\/jupiter-logo\.svg"/,'Printed report includes configured logo');
+assert.match(totals,/<strong>Fixture ISP<\/strong><address>Fixture business address<\/address>/,'Printed report includes configured company name and address');
+assert.match(totals,/role="region" tabindex="0"[^>]*aria-describedby="collection-scroll-hint"/i,'The horizontally scrollable table has a keyboard target and visible swipe instructions');
 db.close();

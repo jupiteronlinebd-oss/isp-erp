@@ -15,11 +15,17 @@ export async function readInvoiceBrandSnapshot(db: D1Database): Promise<{setting
 export async function readInvoiceBrand(db: D1Database): Promise<InvoiceBrand> {
   return (await readInvoiceBrandSnapshot(db)).settings;
 }
-export async function printedBrand(db:D1Database,kind:"invoice"|"receipt"="invoice") {
+export async function printedBrand(db:D1Database,kind:"invoice"|"receipt"|"collection"="invoice") {
   let row:{config_json:string}|null=null;
   try{row=await db.prepare("SELECT config_json FROM erp_ui_publication p JOIN erp_ui_revisions r ON r.id=p.revision_id WHERE p.singleton=1").first<{config_json:string}>();}
   catch(error){if(!String(error).includes("no such table"))throw error;}
   const local=await readInvoiceBrand(db);
+  if(kind==="collection"){
+    if(!row)return {showLogo:true,companyName:"Jupiter Online Services",logo:"/jupiter-logo.svg",address:local.address.trim(),document:null};
+    const {branding}=JSON.parse(row.config_json) as UiConfig;
+    const logo=branding.logoMode==="uploaded"&&branding.logoAsset?"/ui-assets/"+branding.logoAsset:"/jupiter-logo.svg";
+    return {showLogo:true,companyName:branding.companyName||"Jupiter Online Services",logo,address:branding.address?.trim()||local.address.trim(),document:null};
+  }
   const dedicated=kind==="invoice";
   const paper=dedicated?{invoicePaperMode:local.paperMode}:{};
   const invoiceLogo=dedicated&&local.logoAsset?"/ui-assets/"+local.logoAsset:"";
