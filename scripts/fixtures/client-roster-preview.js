@@ -212,7 +212,7 @@ const revalidate=()=>{
 };
 const useFixtureRevalidator=()=>{const snapshot=React.useSyncExternalStore(React.useCallback(listener=>{revalidationListeners.add(listener);return()=>revalidationListeners.delete(listener)},[]),()=>revalidationSnapshot,()=>revalidationSnapshot);return React.useMemo(()=>({state:snapshot.state,revalidate}),[snapshot]);};
 const Router={
- Link:link,NavLink:navLink,Form:({children,navigate,reloadDocument,...props})=>React.createElement('form',{...props,onSubmit:event=>event.preventDefault()},children),
+ Link:link,NavLink:navLink,Form:({children,navigate,reloadDocument,...props})=>React.createElement('form',{...props,onSubmit:reloadDocument&&props.className==='roster-table-search'?undefined:event=>event.preventDefault()},children),
  useLoaderData:()=>React.useContext(DataContext),useParams:()=>page==='router-settings'?{module:'mikrotik'}:{},useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
  Outlet:()=>React.createElement(DataContext.Provider,{value:routeData},React.createElement(Route)),
  Meta:()=>React.createElement('title',null,'JupiterBD — local UI fixture'),Links:()=>React.createElement('style',{'data-fixture-styles':true},styleText),Scripts:()=>null,ScrollRestoration:()=>null,
@@ -285,7 +285,7 @@ if(billingParityScenario){
 // Permission variants model the loader's flags AND omit redacted financial data.
 const canViewMonitoringBilling=!readOnlyMonitoring&&!hiddenBillingMonitoring;
 const monitoringClients=rows.map(row=>({
- id:row.id,name:row.name,phone:row.phone,client_code:row.client_code,username:row.username,
+ id:row.id,name:row.name,phone:row.phone,client_code:row.client_code,username:row.username,roster_has_photo:readOnlyMonitoring?0:row.roster_has_photo,
  server_name:row.server_name,protocol_type:'pppoe',connection_type:row.connection_type,
  mikrotik_profile:row.mikrotik_profile,zone_name:row.zone_name,sub_zone_name:row.sub_zone_name,
  box_name:row.box_name,package_name:row.package_name,live_status:row.connection_status,
