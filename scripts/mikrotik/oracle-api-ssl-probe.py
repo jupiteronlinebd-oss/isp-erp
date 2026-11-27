@@ -516,12 +516,14 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
 # device-scoped, attempt-specific durable claim and authorization callback.
 # Never use this as an arbitrary RouterOS API proxy or retry an uncertain write.
 def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
-                       dial=socket.create_connection, tls_context=ssl.create_default_context):
+                       consume_authorization, dial=socket.create_connection,
+                       tls_context=ssl.create_default_context, permit_clock=time.monotonic):
     attempted = False
     base = {}
     try:
-        if type(command) is not dict or not callable(authorize):
-            raise ValueError("explicit command and claim authorization required")
+        if (type(command) is not dict or not callable(authorize)
+                or not callable(consume_authorization) or not callable(permit_clock)):
+            raise ValueError("explicit command, current claim check and one-shot permit required")
         command = dict(command)
         expected_keys = {"id", "customer_id", "username", "password", "service",
                          "profile", "profile_warning", "enabled", "force_password", "control_version"}
@@ -572,9 +574,18 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
                 raise ValueError("TLS certificate verification required")
         elif ca is not None:
             raise ValueError("unexpected TLS configuration")
+        permit_deadline = None
+
         def check_claim():
+            # Current authorization is a non-consuming check, not the
+            # one-shot server permit. Check expiry on both sides of the
+            # network call so a slow response cannot extend a permit.
+            if permit_deadline is not None and permit_clock() >= permit_deadline:
+                raise ValueError("management permit expired")
             if authorize() is not True:
                 raise ValueError("command authorization changed")
+            if permit_deadline is not None and permit_clock() >= permit_deadline:
+                raise ValueError("management permit expired")
         check_claim()
         with connect_tcp(ip, dial, port=port) as tcp:
             channel = (context.wrap_socket(tcp, server_hostname=r.get("tls_server_name") or ip)
@@ -589,6 +600,13 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
                 identity = read(IDENTITY)
                 if len(identity) != 1 or identity[0].get("serial-number") != serial:
                     raise ValueError("management router identity mismatch")
+                # The ERP issues the immutable permit only once, after the
+                # authenticated device identity matches. Never retry this
+                # callback, even after a timeout or a lost response.
+                permit_deadline = permit_clock() + MAX_SECONDS
+                if consume_authorization() is not True:
+                    raise ValueError("management permit unavailable")
+                check_claim()
                 def write(words):
                     nonlocal attempted
                     check_claim()

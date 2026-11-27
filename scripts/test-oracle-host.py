@@ -56,7 +56,8 @@ class PppoeExecutorTests(unittest.TestCase):
                         "profile_warning": "", "enabled": True, "force_password": False,
                         "control_version": 4}
 
-    def run_fixture(self, replies, command=None, router=None, authorize=lambda: True):
+    def run_fixture(self, replies, command=None, router=None, authorize=lambda: True,
+                    consume=lambda: True, permit_clock=lambda: 0):
         probe = self.probe
         events = []
         incoming = io.BytesIO(b"".join(probe.sentence(words) for words in replies))
@@ -71,7 +72,8 @@ class PppoeExecutorTests(unittest.TestCase):
             return Socket()
         result = probe.execute_pppoe_sync(router or self.router, "10.2.3.4", None,
                                           ("fixture-management", "fixture-secret"),
-                                          command or self.command, authorize, dial=dial)
+                                          command or self.command, authorize, dial=dial,
+                                          consume_authorization=consume, permit_clock=permit_clock)
         self.assertNotIn("fixture-password", json.dumps(result))
         self.assertNotIn("fixture-secret", json.dumps(result))
         return result, events
@@ -173,6 +175,30 @@ class PppoeExecutorTests(unittest.TestCase):
         self.assertEqual(r["outcome"], "rejected_before_write")
         self.assertFalse(any(b"/ppp/secret/set" in e for e in events if isinstance(e, bytes)))
 
+    def test_one_shot_permit_and_current_checks_are_distinct(self):
+        calls = []
+        def consume():
+            calls.append("permit")
+            return len(calls) == 1
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      self.secret("true"), ["!done"], ["!done"],
+                                      self.secret(), ["!done"], ["!done"]], consume=consume)
+        self.assertEqual(r["outcome"], "verified")
+        self.assertEqual(calls, ["permit"])
+        self.assertEqual(sum(b"/ppp/secret/set" in e for e in events if isinstance(e, bytes)), 1)
+
+    def test_missing_or_expired_permit_never_writes(self):
+        def lost():
+            raise OSError("permit response lost")
+        for consume, clock in ((lambda: False, lambda: 0), (lost, lambda: 0),
+                               (lambda: True, iter([0, self.probe.MAX_SECONDS]).__next__)):
+            with self.subTest(consume=consume):
+                r, events = self.run_fixture(
+                    [["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"]],
+                    consume=consume, permit_clock=clock)
+                self.assertEqual(r["outcome"], "rejected_before_write")
+                self.assertFalse(any(b"/ppp/secret/" in e for e in events if isinstance(e, bytes)))
+
     def test_untrusted_command_and_duplicate_secret(self):
         for command in ({**self.command, "service": "any"},
                         {**self.command, "force_password": True, "password": ""},
@@ -190,7 +216,8 @@ class PppoeExecutorTests(unittest.TestCase):
             {**self.router, "access_mode": "dst_nat", "source_restriction_confirmed": True,
              "allow_public_plain_api": True, "public_plain_api_confirmed": True},
             "8.8.8.8", None, ("fixture-management", "fixture-secret"), self.command,
-            lambda: True, dial=lambda *args, **kwargs: self.fail("public plaintext dial"))
+            lambda: True, consume_authorization=lambda: self.fail("public plaintext permit"),
+            dial=lambda *args, **kwargs: self.fail("public plaintext dial"))
         self.assertEqual(result["outcome"], "rejected_before_write")
 
 
@@ -630,15 +657,17 @@ class ManagementJournalTests(unittest.TestCase):
                        "telemetry_router_id": 9, "transport": "api", "port": 2207,
                        "access_mode": "private", "private_route_confirmed": True,
                        "expected_routerboard_serial": "FIXTURE-123"}
-        self.executions, self.acks = [], []
+        self.executions, self.acks, self.permits = [], [], []
         self.fail_ack = False
         self.bad_ack = False
         self.crash = False
         self.authorized = True
         self.probe.execute_pppoe_sync = self.execute
 
-    def execute(self, router, ip, ca, credential, command, authorize):
+    def execute(self, router, ip, ca, credential, command, authorize, *, consume_authorization):
         self.executions.append(command["id"])
+        self.assertTrue(authorize())
+        self.assertTrue(consume_authorization())
         self.assertTrue(authorize())
         if self.crash:
             raise SystemExit("fixture interrupted after device I/O")
@@ -657,7 +686,12 @@ class ManagementJournalTests(unittest.TestCase):
         return self.controller.execute_claim_once(
             self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
             "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
-            lambda binding: binding if self.authorized else {}, self.ack)
+            lambda binding: binding if self.authorized else {}, self.ack,
+            consume_authorization=self.permit)
+
+    def permit(self, binding):
+        self.permits.append(copy.deepcopy(binding))
+        return binding if len(self.permits) == 1 else {}
 
     def assert_no_secret(self):
         for path in (self.root/"router-management").iterdir():
@@ -676,6 +710,7 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.executions, [7])
         self.assertEqual(len(self.acks), 2)
         self.assertEqual(self.acks[0], self.acks[1])
+        self.assertEqual(len(self.permits), 1)
         self.assert_no_secret()
 
     def test_interrupted_after_intent_is_uncertain_and_never_reexecuted(self):
@@ -703,15 +738,24 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.executions, [])
         self.assertEqual(self.acks, [])
 
+    def test_callback_cannot_mutate_journal_path(self):
+        self.permit = lambda binding: (binding["path"].update(port=65535) or binding)
+        result = self.run_claim()
+        self.assertEqual(result["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.acks[0]["binding"]["path"]["port"], 2207)
+        self.assertEqual(self.run_claim()["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.executions, [7])
+
     def test_concurrent_controller_does_not_report_false_uncertainty(self):
         original = self.probe.execute_pppoe_sync
 
-        def concurrent(router, ip, ca, credential, command, authorize):
+        def concurrent(router, ip, ca, credential, command, authorize, *, consume_authorization):
             # Intent already fsynced, but first write has not finished.
             with self.assertRaisesRegex(ValueError, "management journal busy"):
                 self.run_claim()
             self.assertEqual(self.acks, [])
-            return original(router, ip, ca, credential, command, authorize)
+            return original(router, ip, ca, credential, command, authorize,
+                            consume_authorization=consume_authorization)
 
         self.probe.execute_pppoe_sync = concurrent
         self.assertEqual(self.run_claim()["outcome"], "verified")

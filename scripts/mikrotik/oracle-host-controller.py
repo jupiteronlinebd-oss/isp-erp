@@ -457,12 +457,14 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
 # Keep terminal records until an explicit authenticated reconciliation/GC
 # protocol exists. An interrupted attempt can only report uncertainty.
 def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, claim,
-                       command, router, ip, ca, credential, probe, authorize, acknowledge):
+                       command, router, ip, ca, credential, probe, authorize, acknowledge, *,
+                       consume_authorization):
     if (type(claim) is not dict or set(claim) != {"attempt", "revision"}
             or any(not isinstance(claim[k], str) or not re.fullmatch(r"[0-9a-f]{64}", claim[k])
                    for k in claim)
             or type(command) is not dict or type(router) is not dict
             or not callable(authorize) or not callable(acknowledge)
+            or not callable(consume_authorization)
             or router.get("allow_pppoe_changes") is not True
             or router.get("erp_inventory_router_id") != router_id
             or router.get("telemetry_router_id") != telemetry_router_id):
@@ -497,9 +499,17 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         return {"id": command["id"], "control_version": command["control_version"],
                 "success": outcome == "verified", "outcome": outcome}
 
-    def authorized():
-        decision = authorize(dict(binding))
+    def exact_decision(callback):
+        # Do not give a callback a mutable reference to the nested path in
+        # the journal binding. Verify against the original exact identity.
+        decision = callback(probe.strict_json(wire_bytes(binding)))
         return type(decision) is dict and canonical(decision) == canonical(binding)
+
+    def authorized():
+        return exact_decision(authorize)
+
+    def consume_once():
+        return exact_decision(consume_authorization)
 
     with measurement_directory(state_root, "router-management") as fd:
         # Another controller must not interpret an in-flight intent as a
@@ -528,7 +538,9 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
             # Durable exclusive publication precedes any device I/O.
             persist_pending(fd, name, intent)
             try:
-                observed = probe.execute_pppoe_sync(router, ip, ca, credential, command, authorized)
+                observed = probe.execute_pppoe_sync(
+                    router, ip, ca, credential, command, authorized,
+                    consume_authorization=consume_once)
                 outcome = observed.get("outcome")
                 if (outcome not in outcomes or observed.get("id") != command["id"]
                         or type(observed.get("id")) is not int
