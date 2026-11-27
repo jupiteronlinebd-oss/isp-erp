@@ -1172,10 +1172,14 @@ void (async()=>{
   if(name==='../lib/auth.server')return {getAdminSession:async()=>session,getStaffSession:async()=>session,hasPermission:(s,p)=>s.permissions.includes(p),isSameOrigin:()=>true};
   throw Error('Unexpected upstream fixture import '+name);
  }});
- let schemaFailure=false,failPage=false,appendAfterBoundary=false,omitPage=false;
+ let schemaFailure=false,failPage=false,appendAfterBoundary=false,omitPage=false,writeReceipt="ok",batchReceipt="ok",summaryReceipt="ok";
  const statements=[];
  function statement(sql,args=[]){return {bind(...values){return statement(sql,values)},async all(){
   if(schemaFailure&&sql.startsWith('PRAGMA'))throw Error('private fixture failure');
+  if(sql.includes('SUM(bandwidth_allocation)')&&summaryReceipt!=='ok'){
+   if(summaryReceipt==='missing')return {success:true,results:[]};
+   return {success:false,results:[]};
+  }
   if(failPage&&sql.includes('ORDER BY id LIMIT 250')&&args[1]>0)return {success:false,results:[]};
   if(omitPage&&sql.includes('ORDER BY id LIMIT 250')&&args[1]>0)return {success:true,results:[]};
   const results=sqlite.prepare(sql).all(...args);
@@ -1184,8 +1188,19 @@ void (async()=>{
    sqlite.exec("INSERT INTO btrc_upstream_records(operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) VALUES('IIG','Later insert',10,100,'NOC','2026-11-01','2026-11-01','2026-11-30',1000,'2026-11','auto','excluded',5,100000,5000,105000)");
   }
   return {success:true,results};
- },async first(){return sqlite.prepare(sql).get(...args)??null},async run(){return sqlite.prepare(sql).run(...args)}}}
- const env={DB:{prepare(sql){statements.push(sql);return statement(sql)}}};
+ },async first(){return sqlite.prepare(sql).get(...args)??null},async run(){
+  if(writeReceipt==='failed')return {success:false,meta:{changes:0}};
+  if(writeReceipt==='zero')return {success:true,meta:{changes:0}};
+  if(writeReceipt==='throw')throw Error('private provider outage');
+  const result=sqlite.prepare(sql).run(...args);
+  if(writeReceipt==='ambiguous')return {success:true};
+  return {success:true,meta:{changes:Number(result.changes)}};
+ }}}
+ const env={DB:{prepare(sql){statements.push(sql);return statement(sql)},async batch(stmts){
+  if(batchReceipt==='missing')return [];
+  if(batchReceipt==='failed')return stmts.map(()=>({success:false,meta:{changes:0}}));
+  return Promise.all(stmts.map(stmt=>stmt.run()));
+ }}};
  const context={cloudflare:{env}};
  const origin='https://erp.example.invalid';
  const load=(extra='')=>route.loader({request:new Request(origin+'/reports/btrc-upstream?month=2026-11'+extra),context});
@@ -1233,6 +1248,24 @@ void (async()=>{
   session.permissions=session.permissions.filter(p=>p!=='billing.vat.view');
   await assert.rejects(load('&vat_option=with_vat'),e=>e instanceof Response&&e.status===403);
   await assert.rejects(add({vat_mode:'excluded',vat_percent:'5'}),e=>e instanceof Response&&e.status===403);assert.equal(count(),254);
-  console.log('PASS upstream VAT legacy/partial/migrated schema, ordinary purchases and CSV preserved, explicit tax denied before migration, verified snapshot and permission guards');
+  // Even successful HTTP transport is not proof that a D1 write committed.
+  const unavailable=error=>error instanceof Response&&error.status===503&&error.headers.get('Cache-Control')==='no-store';
+  const before=count();
+  for(const mode of ['failed','zero','throw']){
+   writeReceipt=mode;await assert.rejects(add(),unavailable);assert.equal(count(),before);
+  }
+  writeReceipt='ambiguous';await assert.rejects(add(),unavailable);
+  assert.equal(count(),before+1,'An ambiguous receipt is never blindly retried');
+  writeReceipt='ok';
+  const importCsv=()=>route.action({request:new Request(origin+'/reports/btrc-upstream',{method:'POST',body:new URLSearchParams({intent:'import',report_month:'2026-11',csv:'operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price\nIIG,Import fixture,10,100,NOC,2026-11-01,2026-11-01,2026-11-30,1000'})}),context});
+  for(const mode of ['missing','failed']){
+   batchReceipt=mode;await assert.rejects(importCsv(),unavailable);assert.equal(count(),before+1);
+  }
+  batchReceipt='ok';assert.equal((await importCsv()).ok,true);assert.equal(count(),before+2);
+  for(const mode of ['missing','failed']){
+   summaryReceipt=mode;await assert.rejects(load(),unavailable);
+  }
+  summaryReceipt='ok';assert.equal((await load()).summary.total,before+2);
+  console.log('PASS upstream VAT schema and permission guards, ordinary purchases/CSV, verified write receipts, ambiguous no-retry and missing summary rejection');
  }finally{sqlite.close()}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -29,6 +29,21 @@ async function readUpstreamRows<T>(pending:Promise<D1Result<T>>):Promise<T[]>{
   return result.results;
  }catch{throw new Response("Upstream report temporarily unavailable. No verified report produced.",{status:503,headers:{"Cache-Control":"no-store"}});}
 }
+// Provider receipts are required before reporting a successful purchase save.
+// A transport/receipt failure may be ambiguous: never retry an INSERT here.
+function verifiedUpstreamInsert(result:unknown):boolean{
+ if(!result||typeof result!=="object")return false;
+ const receipt=result as {success?:unknown;meta?:{changes?:unknown}};
+ return receipt.success===true&&receipt.meta?.changes===1;
+}
+function unverifiedUpstreamWrite(){
+ return new Response("Purchase save could not be verified. Check the existing records before retrying.",{status:503,headers:{"Cache-Control":"no-store"}});
+}
+async function saveUpstreamInsert(statement:D1PreparedStatement){
+ try{
+  if(!verifiedUpstreamInsert(await statement.run()))throw Error("Unverified write receipt");
+ }catch{throw unverifiedUpstreamWrite();}
+}
 const priceLabel=(option:PriceOption)=>option==="with_vat"?"Including VAT":option==="without_vat"?"Excluding VAT":"As recorded";
 function projectedRow(row:UpstreamRow & Record<string,unknown>,option:PriceOption):UpstreamRow{
  const {id,operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_at}=row;
@@ -69,9 +84,9 @@ export async function action({request,context}:ActionFunctionArgs){
    // Old and partially upgraded installations may still record ordinary
    // purchases. Never discard explicitly requested VAT or pretend it was saved.
    if(vatMode!=="disabled")return {ok:false,message:"VAT setup is not ready. No record was saved."};
-   await env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(...values).run();
+   await saveUpstreamInsert(env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(...values));
   }else{
-   await env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(...values,priceMode,vatMode,vatRate,Math.round(amounts.base_amount*100),Math.round(amounts.vat_amount*100),Math.round(amounts.total_amount*100)).run();
+   await saveUpstreamInsert(env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(...values,priceMode,vatMode,vatRate,Math.round(amounts.base_amount*100),Math.round(amounts.vat_amount*100),Math.round(amounts.total_amount*100)));
   }
   return {ok:true,message:"Upstream record সংরক্ষণ হয়েছে।"};
  }
@@ -83,7 +98,12 @@ export async function action({request,context}:ActionFunctionArgs){
   const data=rows.slice(1);if(data.length>2000)return {ok:false,message:"একবারে সর্বোচ্চ ২,০০০টি row import করা যাবে।"};
   const stmts=[];let bad=0;
   for(const row of data){const r:Record<string,string>={};HEADERS.forEach((h,i)=>r[h]=row[idx[i]]||"");r.activation_date=normalizeDate(r.activation_date);r.from_date=normalizeDate(r.from_date);r.to_date=normalizeDate(r.to_date);r.report_month=reportMonth;if(!validate(r)){bad++;continue;}stmts.push(env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(r.operator_type,r.operator_name,Number(r.bandwidth_allocation),Number(r.unit_price),r.bw_distribution_point,r.activation_date,r.from_date,r.to_date,Number(r.buying_price),reportMonth,session.staffId));}
-  if(stmts.length)await env.DB.batch(stmts);
+  if(stmts.length){
+   try{
+    const receipts=await env.DB.batch(stmts);
+    if(!Array.isArray(receipts)||receipts.length!==stmts.length||!receipts.every(verifiedUpstreamInsert))throw Error("Unverified import receipts");
+   }catch{throw unverifiedUpstreamWrite();}
+  }
   return {ok:bad===0,message:stmts.length+"টি row import হয়েছে; "+bad+"টি invalid row বাদ গেছে।"};
  }
  return {ok:false,message:"Unknown action."};
@@ -162,9 +182,15 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const [rows,months,summary]=await Promise.all([
   readUpstreamRows(env.DB.prepare("SELECT "+legacyFields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id LIMIT 2000").bind(month).all<UpstreamRow>()),
   readUpstreamRows(env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<{report_month:string;total:number}>()),
-  env.DB.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(bandwidth_allocation),0) AS bandwidth,COALESCE(SUM(buying_price),0) AS buying FROM btrc_upstream_records WHERE report_month=?").bind(month).first<{total:number;bandwidth:number;buying:number}>()
+  readUpstreamRows(env.DB.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(bandwidth_allocation),0) AS bandwidth,COALESCE(SUM(buying_price),0) AS buying FROM btrc_upstream_records WHERE report_month=?").bind(month).all<{total:number;bandwidth:number;buying:number}>())
  ]);
- return {month,rows,months,summary:summary||{total:0,bandwidth:0,buying:0},canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing:0};
+ const aggregate=summary[0];
+ if(summary.length!==1||!aggregate||!Number.isSafeInteger(aggregate.total)||aggregate.total<0||
+    typeof aggregate.bandwidth!=="number"||!Number.isFinite(aggregate.bandwidth)||
+    typeof aggregate.buying!=="number"||!Number.isFinite(aggregate.buying)){
+  throw new Response("Upstream summary unavailable. No verified totals produced.",{status:503,headers:{"Cache-Control":"no-store"}});
+ }
+ return {month,rows,months,summary:aggregate,canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing:0};
 }
 export default function BtrcUpstreamReport(){
  const {t}=useUiLanguage();
