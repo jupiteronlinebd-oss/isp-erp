@@ -144,6 +144,26 @@ export function featurePreviewPage(state,escape){
 
 const providerStageSlug=v=>typeof v==="string"&&/^stage-[a-z0-9](?:[a-z0-9-]{0,55}[a-z0-9])?$/.test(v);
 const providerUuid=v=>typeof v==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+// Verify the actual active Worker version's storage references against the
+// existing isolated tenant registry. Never return IDs, secret values or
+// credential scope claims. Unknown binding types require separate review.
+function stageStorageBindingState(bindings,assignments){
+ const expected={DB:["d1","d1","id"],CACHE:["kv_namespace","kv","namespace_id"],BACKUPS:["r2_bucket","r2","bucket_name"],BRAND_ASSETS:["r2_bucket","r2","bucket_name"],CUSTOMER_DOCUMENTS:["r2_bucket","r2","bucket_name"],MOBILE_APP_DOWNLOADS:["r2_bucket","r2","bucket_name"]};
+ if(!Array.isArray(bindings)||!Array.isArray(assignments)||bindings.length>128)return "unverified";
+ const seenNames=new Set(),seenResources=new Set();
+ const owned=new Set(assignments.map(r=>r.kind+":"+r.resource_id));
+ if(owned.size!==assignments.length||owned.size!==Object.keys(expected).length)return "unverified";
+ for(const b of bindings){
+  if(!b||typeof b.name!=="string"||!b.name||seenNames.has(b.name))return "unverified";
+  seenNames.add(b.name);
+  if(Object.hasOwn(expected,b.name)){
+   const [type,kind,field]=expected[b.name],resource=b[field],key=kind+":"+resource;
+   if(b.type!==type||typeof resource!=="string"||!resource||!owned.has(key)||seenResources.has(key))return "unverified";
+   seenResources.add(key);
+  }else if(!["secret_text","plain_text"].includes(b.type))return "unverified";
+ }
+ return seenResources.size===Object.keys(expected).length?"matched":"unverified";
+}
 // Read-only provider inventory. No browser-selected account, Worker or API URL.
 // The independently provisioned credential must have Workers Scripts Read only.
 export async function readStageProviderStatus(env,request=fetch){
@@ -183,10 +203,14 @@ export async function readStageProviderStatus(env,request=fetch){
    if(!a?.tenant_id)return unavailable;
    const before=single(await get(t.worker+"/deployments"));
    const v=await get(t.worker+"/versions/"+before.versionId);
+   const storageAssignments=async()=>env.CONTROL_DB.prepare("SELECT kind,resource_id FROM saas_resource_assignments WHERE tenant_id=? AND kind IN ('d1','kv','r2') ORDER BY kind,resource_id").bind(a.tenant_id).all();
+   const firstStorage=(await storageAssignments()).results;
    const after=single(await get(t.worker+"/deployments"));
    const again=await assignment();
-   if(again?.tenant_id!==a.tenant_id||before.deploymentId!==after.deploymentId||before.versionId!==after.versionId||v.id!==before.versionId||!Number.isSafeInteger(v.number)||v.number<1)throw Error("stale");
-   return {worker:t.worker,tenantId:a.tenant_id,state:"observed",...before,number:v.number};
+   const lastStorage=(await storageAssignments()).results;
+   if(again?.tenant_id!==a.tenant_id||before.deploymentId!==after.deploymentId||before.versionId!==after.versionId||v.id!==before.versionId||!Number.isSafeInteger(v.number)||v.number<1||JSON.stringify(firstStorage)!==JSON.stringify(lastStorage))throw Error("stale");
+   const storageBindings=stageStorageBindingState(v.resources?.bindings,lastStorage);
+   return {worker:t.worker,tenantId:a.tenant_id,state:"observed",...before,number:v.number,storageBindings};
   }catch{return unavailable}
  }));
  return {configured:true,rows};
@@ -197,9 +221,9 @@ export async function readReleaseAttemptHistory(db){
 }
 function providerAndHistorySection(provider,history,escape){
  const cell=v=>"<td>"+escape(v)+"</td>";
- const rows=(provider?.rows||[]).map(r=>"<tr>"+cell(r.worker)+cell(r.tenantId||"—")+cell(r.state==="observed"?"Cloudflare version "+r.number:"Unavailable / changed")+cell(r.versionId||"—")+cell(r.deploymentId||"—")+"</tr>").join("");
+ const rows=(provider?.rows||[]).map(r=>"<tr>"+cell(r.worker)+cell(r.tenantId||"—")+cell(r.state==="observed"?"Cloudflare version "+r.number:"Unavailable / changed")+cell(r.versionId||"—")+cell(r.deploymentId||"—")+cell(r.storageBindings==="matched"?"Registry matched":"Not verified")+"</tr>").join("");
  const attempts=(history||[]).map(a=>"<tr>"+cell(a.tenantId)+cell(a.worker)+cell(a.operation)+cell(a.version)+cell(a.outcome)+cell(Number.isSafeInteger(a.createdAt)&&a.createdAt>=0&&a.createdAt<8640000000000?new Date(a.createdAt*1000).toISOString():"Unknown")+cell(a.attemptId)+cell(a.deploymentId||"—")+"</tr>").join("");
- return '<section><h2>Current Cloudflare stage versions</h2><p>'+escape(provider?.configured?"Read-only provider observation. Not a product version mapping, health, backup, or deployment authorization.":"Provider read-only connection not configured.")+'</p><div class="table"><table><thead><tr><th>Stage worker</th><th>ISP</th><th>Provider version</th><th>Version ID</th><th>Deployment ID</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5">No stage readback available.</td></tr>')+'</tbody></table></div></section><section><h2>Update / Rollback History</h2><p>Synthetic rehearsals only. Outstanding or unresolved uncertain attempts remain locked. A verified synthetic recovery is shown separately; production automatic recovery remains inactive.</p><div class="table"><table><thead><tr><th>ISP</th><th>Worker</th><th>Operation</th><th>Target release</th><th>Outcome</th><th>UTC time</th><th>Attempt ID</th><th>Deployment ID</th></tr></thead><tbody>'+(attempts||'<tr><td colspan="8">No rehearsal records.</td></tr>')+'</tbody></table></div></section>';
+ return '<section><h2>Current Cloudflare stage versions</h2><p>'+escape(provider?.configured?"Read-only provider observation and storage registry comparison. Not proof of credential isolation, product artifact, health, backup, or deployment authorization.":"Provider read-only connection not configured.")+'</p><div class="table"><table><thead><tr><th>Stage worker</th><th>ISP</th><th>Provider version</th><th>Version ID</th><th>Deployment ID</th><th>Storage bindings</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6">No stage readback available.</td></tr>')+'</tbody></table></div></section><section><h2>Update / Rollback History</h2><p>Synthetic rehearsals only. Outstanding or unresolved uncertain attempts remain locked. A verified synthetic recovery is shown separately; production automatic recovery remains inactive.</p><div class="table"><table><thead><tr><th>ISP</th><th>Worker</th><th>Operation</th><th>Target release</th><th>Outcome</th><th>UTC time</th><th>Attempt ID</th><th>Deployment ID</th></tr></thead><tbody>'+(attempts||'<tr><td colspan="8">No rehearsal records.</td></tr>')+'</tbody></table></div></section>';
 }
 
 export function releaseCatalogPage(state,configured,escape,policy,now=Math.floor(Date.now()/1000),provider=null,history=[]) {

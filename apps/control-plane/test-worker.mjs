@@ -373,15 +373,29 @@ assert.equal(applyCalls,5);
 console.log("PASS synthetic stage provider rehearsal: exact approval/catalog/policy and assignment, durable per-tenant lock, lost response readback, compatible rollback, stale dispatch cancellation, uncertain outcome blocks replay, immutable journal; no real provider");
 // Read-only stage provider observation uses the existing verified assignment; never dispatches.
 const providerEnv={...rehearsalEnv,RELEASE_CF_ACCOUNT_ID:"a".repeat(32),RELEASE_CF_READ_TOKEN:"fixture-read-token-only"};
+const fixtureStorage=[
+ {name:"DB",type:"d1",id:"11111111-1111-1111-1111-111111111111"},
+ {name:"CACHE",type:"kv_namespace",namespace_id:"a".repeat(32)},
+ ...["BACKUPS","BRAND_ASSETS","CUSTOMER_DOCUMENTS","MOBILE_APP_DOWNLOADS"].map((name,i)=>({name,type:"r2_bucket",bucket_name:"stage-fixture-b-"+i}))
+];
+for(const b of fixtureStorage){
+ const [kind,resource]=b.type==="d1"?["d1",b.id]:b.type==="kv_namespace"?["kv",b.namespace_id]:["r2",b.bucket_name];
+ sqlite.prepare("INSERT INTO saas_resource_assignments(kind,resource_id,tenant_id) VALUES(?,?,'isp-b')").run(kind,resource);
+}
+let reportedBindings=[...fixtureStorage,{name:"KEY",type:"secret_text",text:"do-not-render"}];
 let providerCalls=[],providerDrift=false,providerSplit=false;
 const providerFetch=async(url,opt)=>{
  providerCalls.push(url);assert.ok(url.startsWith("https://api.cloudflare.com/client/v4/accounts/"+"a".repeat(32)+"/workers/scripts/"+featureTarget.worker+"/"));
  assert.equal(opt.method,"GET");assert.equal(opt.redirect,"error");
- const data=url.endsWith("/deployments")?{deployments:[{id:providerDrift&&providerCalls.length===3?id(998):id(90),versions:[{version_id:id(91),percentage:providerSplit?50:100}]}]}:{id:id(91),number:42,resources:{bindings:[{type:"secret_text",text:"do-not-render"}]}};
+ const data=url.endsWith("/deployments")?{deployments:[{id:providerDrift&&providerCalls.length===3?id(998):id(90),versions:[{version_id:id(91),percentage:providerSplit?50:100}]}]}:{id:id(91),number:42,resources:{bindings:reportedBindings}};
  return new Response(JSON.stringify({success:true,result:data}));
 };
 let provider=await readStageProviderStatus(providerEnv,providerFetch);
-assert.equal(provider.rows[0].number,42);assert.equal(provider.rows[0].tenantId,"isp-b");assert.equal(providerCalls.length,3);assert.ok(!JSON.stringify(provider).includes("do-not-render"));
+assert.equal(provider.rows[0].number,42);assert.equal(provider.rows[0].tenantId,"isp-b");assert.equal(providerCalls.length,3);assert.ok(!JSON.stringify(provider).includes("do-not-render"));assert.equal(provider.rows[0].storageBindings,"matched");assert.ok(!JSON.stringify(provider).includes(fixtureStorage[0].id));
+for(const bindings of [fixtureStorage.slice(1),[{...fixtureStorage[0],id:"other-tenant-db"},...fixtureStorage.slice(1)],[...fixtureStorage,{...fixtureStorage[0]}],[...fixtureStorage,{type:"service",name:"CROSS_TENANT",service:"isp-erp"}],[...fixtureStorage.slice(0,5),{...fixtureStorage[5],bucket_name:fixtureStorage[4].bucket_name}],[...fixtureStorage,{type:"d1",name:"EXTRA",id:"unknown"}]]){
+ providerCalls=[];reportedBindings=bindings;const readback=await readStageProviderStatus(providerEnv,providerFetch);assert.equal(readback.rows[0].storageBindings,"unverified");assert.equal(providerCalls.length,3);
+}
+reportedBindings=[...fixtureStorage,{name:"KEY",type:"secret_text",text:"do-not-render"}];
 providerCalls=[];providerDrift=true;assert.equal((await readStageProviderStatus(providerEnv,providerFetch)).rows[0].state,"unavailable");
 providerDrift=false;providerCalls=[];providerSplit=true;assert.equal((await readStageProviderStatus(providerEnv,providerFetch)).rows[0].state,"unavailable");assert.equal(providerCalls.length,1);
 providerCalls=[];assert.equal((await readStageProviderStatus({...providerEnv,RELEASE_PREVIEW_TARGETS:JSON.stringify([{worker:"isp-erp",origin:"https://isp-erp.example.test"}])},providerFetch)).configured,false);assert.equal(providerCalls.length,0);
