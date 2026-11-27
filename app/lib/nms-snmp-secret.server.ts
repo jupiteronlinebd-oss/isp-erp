@@ -386,6 +386,61 @@ async function oracleRouterManagementAdmin(env:OracleSyncEnv,staffId:number,body
  return noStore({...managementStatus(row,reg,g,JSON.stringify(next)),message:"Management credentials staged encrypted. Write execution is not enabled."});
 }
 
+
+/** Draft server-side admission primitive, deliberately NOT exposed by any
+ * route. The operator/host credential, permission and exact ACK integration
+ * and legacy path exclusion are mandatory before this can be enabled.
+ * Unlike the legacy agent poll this never adopts an existing queue row.
+ */
+const routerManagementApprovalKey=(id:number)=>"nms.oracle.sync.router.management.approval.v1."+id;
+const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
+ (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision)
+ SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?
+ FROM customer_connection_control ctrl JOIN customers c ON c.id=ctrl.customer_id
+ LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+ WHERE ctrl.customer_id=? AND ctrl.version=? AND ctrl.requested_by_staff_id=? AND ctrl.desired_state=?
+ AND ctrl.sync_state='pending' AND ctrl.retry_count=0 AND ctrl.next_retry_at IS NULL
+ AND c.archived_at IS NULL AND lower(trim(c.protocol_type))='pppoe'
+ AND length(trim(c.username)) BETWEEN 1 AND 128 AND ctrl.requested_pppoe_username=trim(c.username)
+ AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?
+ AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>?)
+ AND NOT EXISTS(SELECT 1 FROM customers other WHERE other.id<>c.id AND lower(trim(other.username))=lower(trim(c.username)))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands q WHERE q.customer_id=c.id AND q.status IN ('pending','claimed'))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.customer_id=c.id AND (a.control_version=ctrl.version OR a.outcome IS NULL OR a.outcome='write_outcome_unconfirmed'))
+ AND EXISTS(SELECT 1 FROM mikrotik_dispatch_locks l WHERE l.customer_id=c.id AND l.token=? AND l.expires_at>datetime('now'))
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND ${routerSnapshotSQL}`;
+export async function reserveOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,customerId:number,actor:number,version:number,desired:"on"|"off",dispatchLockToken:string){
+ // The eventual caller MUST first enforce current tenant/device/actor RBAC
+ // and hold the existing customer dispatch lock. Enrollment alone cannot
+ // grant this capability. There is intentionally no approval writer yet.
+ if(![routerId,customerId,actor,version].every(n=>Number.isSafeInteger(n)&&n>0)||!["on","off"].includes(desired)||
+    typeof dispatchLockToken!=="string"||dispatchLockToken.length<1||dispatchLockToken.length>128)return null;
+ const row=await linkedOracleRouter(env.DB,routerId);
+ const approvalKey=routerManagementApprovalKey(routerId);
+ const [regRaw,testRaw,managementRaw,approvalRaw]=await Promise.all([
+  setting(env.DB,oracleKey),setting(env.DB,routerGrantKey(routerId)),
+  setting(env.DB,routerManagementKey(routerId)),setting(env.DB,approvalKey)]);
+ const reg=registration(regRaw),g=routerGrant(testRaw),m=routerManagementGrant(managementRaw),a=parse<any>(approvalRaw);
+ if(!row||!reg||!g||!m||!regRaw||!testRaw||!managementRaw||!approvalRaw||!protectedRouterTest(g,reg,row)||
+    m.generation!==reg.generation||m.binding!==routerBinding(row)||m.test_revision!==g.revision||
+    !a||a.approved!==true||a.capability!=="pppoe_state"||a.generation!==reg.generation||a.binding!==m.binding||
+    a.test_revision!==g.revision||a.management_revision!==m.revision||!Number.isSafeInteger(a.approved_by_staff_id)||a.approved_by_staff_id<1)return null;
+ const attempt=hexToken();
+ const result=await env.DB.prepare(reserveOracleAttemptSQL).bind(attempt,row.id,row.telemetry_router_id,reg.generation,m.revision,g.revision,
+  customerId,version,actor,desired,row.id,row.id,dispatchLockToken,oracleKey,regRaw,routerGrantKey(row.id),testRaw,
+  routerManagementKey(row.id),managementRaw,approvalKey,approvalRaw,...routerSnapshotArgs(row)).run();
+ if(Number(result.meta?.changes)!==1)return null;
+ // Return no credential or executable command; exact authorization/ACK must
+ // be wired to the existing protected host before any delivery is allowed.
+ return env.DB.prepare("SELECT attempt,command_id,router_id,telemetry_router_id,customer_id,control_version,revision FROM mikrotik_oracle_command_attempts WHERE attempt=? AND command_id IS NOT NULL")
+  .bind(attempt).first();
+}
+
 // Oracle measured monitoring is a separate, explicit read-only authorization.
 // It never changes the working RouterOS agent, customer sessions or control queue.
 // Source-specific keys in existing NMS samples cannot replace live agent readings.
@@ -517,6 +572,67 @@ function exactObjectKeys(v:any,keys:string[]){
 function boundedNumber(v:unknown,min:number,max:number,integer=false):v is number{
  return typeof v==="number"&&Number.isFinite(v)&&v>=min&&v<=max&&(!integer||Number.isSafeInteger(v));
 }
+
+// Exact host result contract for the existing durable execute_claim_once
+// journal. A global installation bearer alone is never sufficient for an ACK.
+function normalizeOracleManagementAck(b:any){
+ if(!exactObjectKeys(b,["binding","result"]))return null;
+ const v=b.binding,p=v?.path,q=b.result;
+ if(!exactObjectKeys(v,["endpoint","router_id","telemetry_router_id","command_id","customer_id","control_version","attempt","revision","path"])||
+ !exactObjectKeys(p,["ip","port","transport","access_mode","tls_server_name","serial"])||
+ !exactObjectKeys(q,["id","control_version","success","outcome"]))return null;
+ if(typeof v.endpoint!=="string"||v.endpoint.length>2048||!v.endpoint.startsWith("https://")||
+ ![v.router_id,v.telemetry_router_id,v.command_id,v.customer_id,v.control_version].every(n=>boundedNumber(n,1,Number.MAX_SAFE_INTEGER,true))||
+ typeof v.attempt!=="string"||!hashPattern.test(v.attempt)||typeof v.revision!=="string"||!hashPattern.test(v.revision)||
+ typeof p.ip!=="string"||!ipv4Mode(p.ip)||!boundedNumber(p.port,1,65535,true)||!["api","api-ssl"].includes(p.transport)||
+ !["private","dst_nat"].includes(p.access_mode)||ipv4Mode(p.ip)!==p.access_mode||
+ (p.access_mode==="dst_nat"&&p.transport!=="api-ssl")||
+ !(p.tls_server_name===null||(p.transport==="api-ssl"&&typeof p.tls_server_name==="string"&&optionalTlsServerName(p.tls_server_name)===p.tls_server_name))||
+ !routerSerial(p.serial)||q.id!==v.command_id||q.control_version!==v.control_version||
+ !["verified","rejected_before_write","write_outcome_unconfirmed"].includes(q.outcome)||q.success!==(q.outcome==="verified"))return null;
+ try{const endpoint=new URL(v.endpoint);if(/\s/.test(v.endpoint)||endpoint.protocol!=="https:"||!endpoint.hostname||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||endpoint.pathname!=="/api/nms/agent-config")return null;}catch{return null}
+ // Fixed order, typed primitive fields only. The issuance handler must store
+ // this same serialization from the server-verified immutable claim.
+ const binding={endpoint:v.endpoint,router_id:v.router_id,telemetry_router_id:v.telemetry_router_id,command_id:v.command_id,customer_id:v.customer_id,control_version:v.control_version,attempt:v.attempt,revision:v.revision,path:{ip:p.ip,port:p.port,transport:p.transport,access_mode:p.access_mode,tls_server_name:p.tls_server_name,serial:p.serial}};
+ return {binding,result:{id:q.id,control_version:q.control_version,success:q.success,outcome:q.outcome}};
+}
+const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=? AND d.authorized_at IS NOT NULL
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
+const oracleManagementReceiptInsert=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
+ SELECT a.attempt,a.command_id,a.customer_id,a.router_id,a.telemetry_router_id,a.control_version,a.generation,a.revision,a.test_revision,?
+ FROM mikrotik_oracle_command_attempts a JOIN mikrotik_oracle_command_delivery d ON d.attempt=a.attempt
+ WHERE ${oracleManagementReceiptGuard} AND a.outcome IS NULL
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=a.attempt)`;
+const oracleManagementReceiptRead=`SELECT r.outcome FROM mikrotik_oracle_command_attempts a
+ JOIN mikrotik_oracle_command_delivery d ON d.attempt=a.attempt
+ JOIN mikrotik_oracle_command_receipts r ON r.attempt=a.attempt
+ WHERE ${oracleManagementReceiptGuard} AND r.outcome=a.outcome`;
+async function oracleManagementAck(request:Request,env:OracleSyncEnv,url:URL,regRaw:string,reg:Registration){
+ const query=url.searchParams,keys=["collector","router_id","management_ack"];
+ if([...query.keys()].length!==keys.length||keys.some(k=>query.getAll(k).length!==1)||query.get("collector")!=="oracle-router"||query.get("management_ack")!=="1")return noStore({success:false,error:"Exact management ACK selector required"},400);
+ if(request.method!=="POST")return noStore({success:false,error:"POST required"},405);
+ if((request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return noStore({success:false,error:"JSON required"},415);
+ const token=request.headers.get("X-Oracle-Attempt-Token");
+ if(!token||!hashPattern.test(token))return noStore({success:false,error:"Attempt authorization required"},403);
+ const parsed=await readOracleRouterJson(request,4096);
+ if(!parsed.ok)return noStore({success:false,error:"Invalid management ACK"},parsed.large?413:400);
+ const ack=normalizeOracleManagementAck(parsed.body);
+ if(!ack||String(ack.binding.router_id)!==query.get("router_id"))return noStore({success:false,error:"Invalid management ACK binding"},400);
+ const args=[ack.binding.attempt,ack.binding.router_id,reg.generation,await digestHex(token),JSON.stringify(ack.binding),oracleKey,regRaw];
+ try{
+  // The receipt insert and projection are one SQLite transaction. Exact
+  // duplicates read the existing result; mismatched outcomes never replace it.
+  // Revoking the device grant after execution does not erase historical
+  // evidence, but a revoked installation key cannot publish or read a receipt.
+  await env.DB.prepare(oracleManagementReceiptInsert).bind(ack.result.outcome,...args).run();
+  const receipt=await env.DB.prepare(oracleManagementReceiptRead).bind(...args).first<{outcome:string}>();
+  if(!receipt)return noStore({success:false,error:"Exact authorized receipt unavailable"},403);
+  if(receipt.outcome!==ack.result.outcome)return noStore({success:false,error:"Terminal management receipt differs"},409);
+  // Existing host callback expects its exact credential-free record.
+  return noStore(ack);
+ }catch{return noStore({success:false,error:"Management receipt unavailable; retain journal"},503)}
+}
+
 function normalizeOracleRouterMeasurement(b:any,c:RouterCollectionGrant){
  const expected=["revision","event_id","source_timestamp","measured",...(c.ping_enabled?["ping"]:[])];
  if(!exactObjectKeys(b,expected)||b.revision!==c.revision||typeof b.event_id!=="string"||!hashPattern.test(b.event_id)||typeof b.source_timestamp!=="string")return null;
@@ -675,7 +791,8 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  if(url.searchParams.get("measurements")==="1")return ingestOracleRouterMeasurement(request,env,url);
  const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
  const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
- if(!token||!reg||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
+ if(!token||!reg||regRaw===null||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
+ if(url.searchParams.has("management_ack"))return oracleManagementAck(request,env,url,regRaw,reg);
  const manifest=url.searchParams.get("host_manifest")==="1",bundleRequest=url.searchParams.get("host_bundle")==="1";
  if(manifest||bundleRequest){
    if(request.method!=="GET")return noStore({success:false,error:"Method not allowed"},405);

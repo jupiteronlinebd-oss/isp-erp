@@ -1,5 +1,6 @@
 import { decryptRouterPassword, routerHostIsPublic } from "./mikrotik-credentials.server";
 import { decryptPppoeSecret } from "./pppoe-secret.server";
+import { oracleOwnsCurrentControl, unresolvedOracleAttempt } from "./customer-connection.server";
 
 export const modeKeys = ["direct_rest", "tunnel_rest", "outbound_agent"] as const;
 export type ModeKey = typeof modeKeys[number];
@@ -138,6 +139,7 @@ async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv) {
 }
 export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>) {
   for (const mode of [...rows].sort((a,b)=>a.priority-b.priority)) {
+    if(await oracleOwnsCurrentControl(env.DB,subject.customerId))return "failed";
     if (!mode.enabled) continue;
     if (mode.mode_key==="outbound_agent") {
       if(agentOnline(router.agent_last_seen) && await queue()) return "queued";
@@ -166,6 +168,7 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
 }
 
 export async function queueCascade(db:D1Database,routerId:number,customerId:number) {
+  if(await oracleOwnsCurrentControl(db,customerId))return false;
   const results=await db.batch([
     db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status)
       SELECT ?,?,'sync','pending' WHERE EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens WHERE router_id=?
@@ -183,5 +186,8 @@ export async function withCustomerDispatch(db:D1Database,customerId:number,work:
     ON CONFLICT(customer_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at
     WHERE mikrotik_dispatch_locks.expires_at<=datetime('now')`).bind(customerId,token).run();
   if(!lock.meta.changes)return Response.json({success:false,error:"A router operation for this customer is in progress"},{status:409});
-  try{return await work();}finally{await db.prepare("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=? AND token=?").bind(customerId,token).run();}
+  try{
+    if(await unresolvedOracleAttempt(db,customerId))return Response.json({success:false,error:"Previous router operation requires verified reconciliation"},{status:409});
+    return await work();
+  }finally{await db.prepare("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=? AND token=?").bind(customerId,token).run();}
 }

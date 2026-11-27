@@ -90,12 +90,38 @@ export async function requestConnection(db:D1Database,customerId:number,desired:
  return json({success:true,desired_state:desired,sync_state:"pending",version:next});
 }
 
+// Optional draft journal: never replay an owned version, or any version
+// of a customer with an unresolved attempt (including after router remap).
+const ORACLE_CONTROL_FENCE = ` AND NOT EXISTS (
+ SELECT 1 FROM mikrotik_oracle_command_attempts owner
+ WHERE owner.customer_id=customer_connection_control.customer_id
+ AND (owner.control_version=customer_connection_control.version
+ OR owner.outcome IS NULL OR owner.outcome='write_outcome_unconfirmed')
+)`;
+export async function oracleJournalExists(db:D1Database){
+ return Boolean(await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mikrotik_oracle_command_attempts'").first());
+}
+export async function oracleControlFence(db:D1Database){
+ return await oracleJournalExists(db)?ORACLE_CONTROL_FENCE:"";
+}
+export async function unresolvedOracleAttempt(db:D1Database,customerId:number){
+ if(!await oracleJournalExists(db))return false;
+ return Boolean(await db.prepare("SELECT 1 FROM mikrotik_oracle_command_attempts WHERE customer_id=? AND (outcome IS NULL OR outcome='write_outcome_unconfirmed') LIMIT 1").bind(customerId).first());
+}
+export async function oracleOwnsCurrentControl(db:D1Database,customerId:number){
+ if(!await oracleJournalExists(db))return false;
+ return Boolean(await db.prepare(`SELECT 1 FROM mikrotik_oracle_command_attempts owner
+ LEFT JOIN customer_connection_control ctrl ON ctrl.customer_id=owner.customer_id
+ WHERE owner.customer_id=? AND (owner.outcome IS NULL OR owner.outcome='write_outcome_unconfirmed' OR owner.control_version=ctrl.version) LIMIT 1`).bind(customerId).first());
+}
+
 /** Send a small bounded batch; failed ACKs may be retried, but never mistaken for sync. */
 export async function pullConnectionCommands(db:D1Database,routerId:number):Promise<Response>{
  // Configured routers send staff commands through the cascade. Keep legacy delivery for scheduled system intents.
  let cascade=false;
  try{cascade=!!await db.prepare("SELECT 1 AS ok FROM mikrotik_router_connection_modes m JOIN network_ingest_routers ir ON ir.mikrotik_router_id=m.router_id WHERE ir.id=? LIMIT 1").bind(routerId).first();}
  catch(error){if(!/no such table: (?:main\.)?mikrotik_router_connection_modes/i.test(String(error)))throw error;}
+ const fence=(await oracleControlFence(db)).replaceAll("customer_connection_control.","q.");
  const query=`SELECT q.customer_id,q.desired_state,q.version,trim(c.username) AS pppoe_username
  FROM customer_connection_control q
  JOIN customers c ON c.id=q.customer_id
@@ -115,6 +141,7 @@ export async function pullConnectionCommands(db:D1Database,routerId:number):Prom
    AND q.requested_pppoe_username=trim(c.username)
    ${cascade?"AND q.requested_by_staff_id IS NULL":""}
    AND NOT EXISTS (SELECT 1 FROM customers other WHERE other.id!=c.id AND lower(trim(other.username))=lower(trim(c.username)))
+ ${fence}
  ORDER BY q.requested_at,q.customer_id LIMIT 20`;
  const rows=await db.prepare(query).bind(routerId).all<{customer_id:number;desired_state:DesiredConnection;version:number;pppoe_username:string}>();
  return json({success:true,commands:rows.results||[]});
@@ -124,6 +151,7 @@ export async function acknowledgeConnectionCommand(db:D1Database,routerId:number
     typeof body?.applied!=="boolean"||!["on","off",null].includes(body?.observed_state??null))
   return json({success:false,error:"Invalid acknowledgement"},400);
  const customerId=body.customer_id;
+ if(await oracleOwnsCurrentControl(db,customerId))return json({success:false,error:"Connection command requires its original verified acknowledgement"},409);
  const mapping=await linkedCustomerRouter(db,customerId);
  const router=await db.prepare("SELECT mikrotik_router_id FROM network_ingest_routers WHERE id=? AND is_active=1").bind(routerId).first<{mikrotik_router_id:number|null}>();
  if(!mapping||!router||Number(router.mikrotik_router_id)!==Number(mapping.router_id))
@@ -135,8 +163,9 @@ export async function acknowledgeConnectionCommand(db:D1Database,routerId:number
  const applied=body.applied===true&&body.observed_state===current.desired_state;
  const detail=applied?null:(typeof body.error==="string"&&/^[a-z0-9_ -]{1,100}$/i.test(body.error)?body.error:"Router state not verified");
  const newState=applied?"synced":"failed";
+ const fence=await oracleControlFence(db);
  const write=db.prepare(
-  "UPDATE customer_connection_control SET sync_state=?,last_attempt_at=datetime('now'),last_attempt_router_id=?,last_error=?,last_synced_at=CASE WHEN ?=1 THEN datetime('now') ELSE last_synced_at END,last_synced_state=CASE WHEN ?=1 THEN desired_state ELSE last_synced_state END,retry_count=CASE WHEN ?=1 THEN 0 ELSE retry_count+1 END,next_retry_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now','+60 seconds') END WHERE customer_id=? AND version=? AND desired_state=? AND sync_state IN ('pending','failed')"
+  "UPDATE customer_connection_control SET sync_state=?,last_attempt_at=datetime('now'),last_attempt_router_id=?,last_error=?,last_synced_at=CASE WHEN ?=1 THEN datetime('now') ELSE last_synced_at END,last_synced_state=CASE WHEN ?=1 THEN desired_state ELSE last_synced_state END,retry_count=CASE WHEN ?=1 THEN 0 ELSE retry_count+1 END,next_retry_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now','+60 seconds') END WHERE customer_id=? AND version=? AND desired_state=? AND sync_state IN ('pending','failed')"+fence
  ).bind(newState,routerId,detail,applied?1:0,applied?1:0,applied?1:0,applied?1:0,customerId,current.version,current.desired_state);
  const result=await write.run();
  if(Number(result.meta?.changes)!==1)return json({success:false,error:"Concurrent command replaced"},409);

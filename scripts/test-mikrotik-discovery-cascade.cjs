@@ -5,7 +5,7 @@ const {readFileSync}=require("node:fs");
 const ts=require("typescript");
 require.extensions[".ts"]=(module,filename)=>module._compile(ts.transpileModule(readFileSync(filename,"utf8"),
   {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,filename);
-const {agentOnline,modesFor,dispatchPppoe,probeModes,endpointUrl,exposedModes,withCustomerDispatch}=require("../app/lib/mikrotik-cascade.server.ts");
+const {agentOnline,modesFor,dispatchPppoe,probeModes,endpointUrl,exposedModes,withCustomerDispatch,queueCascade}=require("../app/lib/mikrotik-cascade.server.ts");
 const {recordBridgeObservations}=require("../app/lib/onu-bridge.server.ts");
 const {parseUniversalOltOpticalPower:parse}=require("../app/lib/universal-olt-optical-parser.ts");
 const {encryptRouterPassword}=require("../app/lib/mikrotik-credentials.server.ts");
@@ -281,6 +281,33 @@ async function main(){
       assert.equal(health.find(m=>m.mode_key==="direct_rest").last_error,"Router write outcome unconfirmed; verify before retry");
     }
   }finally{global.fetch=originalFetch;}
+  // Actual cascade functions must refuse Oracle-owned versions even if the
+  // router remains reachable and an agent would accept a queued command.
+  // The full journal/queue trigger migration is independently tested by the
+  // SQLite connection-queue regression; this minimal isolated fixture tests
+  // the real dispatch boundary without making any device calls.
+  sql.exec("CREATE TABLE customer_connection_control(customer_id INTEGER PRIMARY KEY,version INTEGER); CREATE TABLE mikrotik_oracle_command_attempts(customer_id INTEGER,control_version INTEGER,outcome TEXT); INSERT INTO customer_connection_control VALUES(11,6),(12,1); INSERT INTO mikrotik_oracle_command_attempts VALUES(11,6,NULL)");
+  const priorVisits=visited.length,priorQueue=queued;
+  let entered=false;
+  for(const phase of ["reserved","remapped","uncertain","terminal_same_version"]){
+    if(phase==="remapped")sql.exec("UPDATE customer_connection_control SET version=7 WHERE customer_id=11");
+    if(phase==="uncertain")sql.exec("UPDATE mikrotik_oracle_command_attempts SET outcome='write_outcome_unconfirmed'");
+    if(phase==="terminal_same_version")sql.exec("UPDATE mikrotik_oracle_command_attempts SET outcome='rejected_before_write'; UPDATE customer_connection_control SET version=6 WHERE customer_id=11");
+    assert.equal(await dispatchPppoe(env,safetyRouter,safetyRows,subject,queue),"failed",phase);
+    assert.equal(await queueCascade(db,1,11),false,phase);
+    if(phase!=="terminal_same_version"){
+      assert.equal((await withCustomerDispatch(db,11,async()=>{entered=true;return new Response()})).status,409);
+      assert.equal(entered,false);
+      assert.equal(sql.prepare("SELECT count(*) AS n FROM mikrotik_dispatch_locks WHERE customer_id=11").get().n,0);
+    }
+  }
+  assert.equal(visited.length,priorVisits);
+  assert.equal(queued,priorQueue);
+  sql.exec("UPDATE customer_connection_control SET version=8 WHERE customer_id=11");
+  assert.equal((await withCustomerDispatch(db,11,async()=>new Response())).status,200);
+  assert.equal((await withCustomerDispatch(db,12,async()=>new Response())).status,200);
+  sql.exec("DROP TABLE mikrotik_oracle_command_attempts; DROP TABLE customer_connection_control");
+  console.log("PASS actual cascade Oracle ownership fence: pending, remapped, uncertain, terminal version, no network/queue, released locks");
   // Execute the actual UI rank reducer with TS transpilation, not a duplicate.
   const prioritySource=readFileSync("app/components/RouterFailoverSettings.tsx","utf8");
   const priorityJs=ts.transpileModule(prioritySource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
