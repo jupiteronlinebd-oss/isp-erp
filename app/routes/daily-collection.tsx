@@ -1,3 +1,4 @@
+import { SearchableMultiPicker } from "../components/SearchableMultiPicker";
 import "../styles/bill-receive.css";
 import { readReferencedMonths } from "../lib/payment-referenced-months";
 import {requirePrint} from "../lib/ui-settings.server";
@@ -215,31 +216,9 @@ const csvCell=(v:unknown)=>'"'+String(v??"").replace(/"/g,'""')+'"';
 type StaffFilterName="received_by"|"approved_by"|"entry_by";
 const selectedStaffIds=(value:string[]|string|undefined)=>Array.isArray(value)?value:value?[value]:[];
 function CollectionStaffFilter({name,label,all,selected,staff,bn}:{name:StaffFilterName;label:string;all:string;selected:string[];staff:{id:number|string;name:string}[];bn:boolean}){
- const [ids,setIds]=useState(selected),[query,setQuery]=useState("");
- const control=useRef<HTMLDivElement>(null),picker=useRef<HTMLDetailsElement>(null),search=useRef<HTMLInputElement>(null);
- const options=[...staff,...selected.filter(id=>!staff.some(member=>String(member.id)===id)).map(id=>({id,name:"#"+id}))];
- const matches=options.filter(member=>member.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
- useEffect(()=>{
-  const dismiss=(event:PointerEvent)=>{if(picker.current?.open&&event.target instanceof Node&&!control.current?.contains(event.target))picker.current.open=false;};
-  document.addEventListener("pointerdown",dismiss);
-  return()=>document.removeEventListener("pointerdown",dismiss);
- },[]);
- const toggle=(id:string)=>setIds(current=>current.includes(id)?current.filter(value=>value!==id):[...current,id]);
- return <div className="filter-field" ref={control}><span>{label}</span><div className="collection-staff-field">
-   {ids.map(id=>{const title=options.find(member=>String(member.id)===id)?.name??"#"+id;return <button key={id} type="button" className="collection-staff-chip" aria-label={(bn?"বাদ দিন: ":"Remove ")+title} onClick={()=>toggle(id)}>× {title}</button>;})}
-   <details ref={picker} className="collection-staff-filter" onToggle={()=>{if(picker.current?.open){setQuery("");search.current?.focus({preventScroll:true});}}}>
-    <summary aria-label={label}>{ids.length===0?all:""}</summary>
-    <div className="collection-staff-options" onKeyDown={e=>{if(e.key==="Escape"&&picker.current){e.preventDefault();picker.current.open=false;picker.current.querySelector("summary")?.focus();}}}>
-     <input ref={search} type="search" aria-label={bn?"স্টাফ খুঁজুন":"Search staff"} placeholder={bn?"নাম খুঁজুন":"Search by name"} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")e.preventDefault();}}/>
-     <div className="collection-staff-results" role="group" aria-label={label}>
-      {matches.map(member=>{const id=String(member.id);return <button type="button" key={id} aria-pressed={ids.includes(id)} onClick={()=>toggle(id)}>{member.name}{ids.includes(id)&&<small aria-hidden="true">✓</small>}</button>;})}
-      {!matches.length&&<small role="status">{bn?"কোনো নাম পাওয়া যায়নি":"No matching staff"}</small>}
-     </div>
-     {ids.length>0&&<button className="collection-staff-clear" type="button" onClick={()=>setIds([])}>{bn?"বাছাই মুছুন":"Clear selection"}</button>}
-    </div>
-   </details>
-   {ids.map(id=><input key={id} type="hidden" name={name} value={id}/>)}
-  </div></div>;
+ const [ids,setIds]=useState(selected);
+ const options=[...staff.map(member=>({value:String(member.id),label:member.name})),...selected.filter(id=>!staff.some(member=>String(member.id)===id)).map(id=>({value:id,label:"#"+id}))];
+ return <div className="filter-field"><span>{label}</span><SearchableMultiPicker name={name} label={label} placeholder={all} options={options} values={ids} onChange={setIds} bn={bn}/></div>;
 }
 function CollectionStaffFilterFields({filters}:{filters:readonly (readonly [StaffFilterName,string[]])[]}){
  return <>{filters.flatMap(([name,ids])=>ids.map(id=><input key={name+":"+id} type="hidden" name={name} value={id}/>))}</>;
@@ -557,15 +536,6 @@ function CollectionView({data}:{data:any}){
       .collection .collection-ledger{padding:8px}.collection .collection-ledger .filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:7px}
       .collection .collection-actions button,.collection .collection-row-action .bill-receive-button{min-height:44px;padding-inline:8px}.collection .collection-workflow{order:-1}.collection .collection-actions .receive-cta{width:auto}.collection .collection-ledger .table-toolbar .list-search input{width:160px}.collection .collection-inline-actions :is(button,a){min-height:36px}
     }
-    .collection .collection-staff-field{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-height:34px;padding:3px;min-width:0;border:1px solid var(--jos-line,#ccd8e5);border-radius:5px;background:var(--jos-paper,#fff);color:var(--jos-ink,#16253c)}
-    .collection .collection-staff-field button.collection-staff-chip{min-height:28px;padding:3px 6px;border:1px solid var(--jos-line,#ccd8e5);border-radius:4px;background:var(--jos-wash,#edf4ff);color:var(--jos-ink,#16253c);font-size:12px;text-align:left;white-space:normal;overflow-wrap:anywhere;max-width:100%}
-    .collection .collection-staff-filter{min-width:0;flex:1}
-    .collection .collection-staff-filter>summary{cursor:pointer;padding:5px 6px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .collection .collection-staff-options{position:absolute;top:100%;left:0;right:0;z-index:20;min-width:0;padding:5px;border:1px solid var(--jos-line,#ccd8e5);border-radius:5px;background:var(--jos-paper,#fff);box-shadow:0 6px 15px #091d4024}
-    .collection .collection-staff-options input[type=search]{box-sizing:border-box;width:100%;min-width:0}
-    .collection .collection-staff-results{max-height:190px;overflow:auto;margin-top:4px}
-    .collection .collection-staff-results>button,.collection .collection-staff-options>button.collection-staff-clear{display:flex;justify-content:space-between;gap:4px;text-align:left;width:100%;min-height:38px;padding:5px 6px;border:0;border-radius:4px;background:transparent;color:var(--jos-ink,#16253c);font-size:12px;overflow-wrap:anywhere}
-    .collection .collection-staff-results>button:is(:hover,:focus-visible,[aria-pressed="true"]){background:var(--jos-wash,#edf4ff)}
   `}</style>
 
   {!linked&&<><div className="breadcrumb"><span>{t("Billing")}</span><span>›</span><strong>{t("Daily Bill Collection")}</strong></div>
