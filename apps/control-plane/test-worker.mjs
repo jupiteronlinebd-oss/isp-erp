@@ -106,6 +106,11 @@ for(const changes of [{term:"other"},{term:"lifetime"},{expires:"2026-11-01"},{s
  assert.equal((await configure(makeSettings("isp-a","0",changes))).status,400);
 }
 assert.equal((await configure(makeSettings())).status,303);
+const readyPage=await (await call("/tenants/configure?tenant_id=isp-a")).text();
+assert.ok(readyPage.includes("Activation prerequisites"));
+assert.ok(readyPage.includes("Consistent saved configuration: <strong>Ready</strong>"));
+assert.ok(readyPage.includes("Independent resource, credential, runtime and activation acceptance: <strong>Pending</strong>"));
+
 assert.equal(sqlite.prepare("SELECT state FROM saas_tenants WHERE tenant_id='isp-a'").get().state,"pending");
 assert.equal(sqlite.prepare("SELECT term FROM saas_licenses WHERE tenant_id='isp-a'").get().term,"monthly");
 assert.equal(sqlite.prepare("SELECT enabled FROM saas_module_grants WHERE tenant_id='isp-a' AND module_key='billing'").get().enabled,1);
