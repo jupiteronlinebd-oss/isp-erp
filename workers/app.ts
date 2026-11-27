@@ -1,3 +1,4 @@
+import { monthlyInvoicePortalUrl } from "../app/lib/invoice-delivery";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
 import {collectionKeyPrefix,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
@@ -1407,8 +1408,7 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
     let result:{success:boolean;error?:string};
-    const publicAppUrl=((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL||"https://portal.jupiterbd.net").trim().replace(/\/+$/,"");
-    const portalUrl=`${publicAppUrl}/client/login`;
+    const portalUrl=monthlyInvoicePortalUrl((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL);
     try {
       if(row.channel==="sms") {
         const message=`JupiterBD: Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}. Sign in: ${portalUrl}`;
