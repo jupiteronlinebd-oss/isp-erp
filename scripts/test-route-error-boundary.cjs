@@ -427,7 +427,7 @@ void (async () => {
     ['app/routes/btrc-upstream-report.tsx', 'btrc.upstream', 'btrc-upstream'],
   ]) {
     let fault = 'store', reads = 0, snapshotJson = '{"rows":[]}';
-    const fixture = {permissions: []};
+    const fixture = {permissions: [],staffId:42};
     const exported = {};
     const js = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
       fileName: filename,
@@ -444,7 +444,8 @@ void (async () => {
             if (fault === 'expired') return null;
             return fixture;
           },
-          getAdminSession() { throw new Error('Read loader must use strict session lookup'); },
+          getAdminSession() { assert.equal(route,'btrc-upstream');return fixture; },
+          isSameOrigin: request => request.headers.get('Origin') === new URL(request.url).origin,
           hasPermission: (session, p) => session.permissions.includes(p),
         };
         if (specifier.endsWith('/btrc-dis-monthly')) return {
@@ -457,6 +458,11 @@ void (async () => {
             compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
           }).outputText,{exports:vat});
           return vat;
+        }
+        if (specifier.endsWith('/btrc-client-report-data')) {
+          const helpers={};
+          vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/btrc-client-report-data.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:helpers});
+          return helpers;
         }
         if (specifier === 'react/jsx-runtime') return require(specifier);
         throw new Error('Unexpected monthly report import: ' + specifier);
@@ -509,6 +515,28 @@ void (async () => {
       assert.match(grossCsv,/Selling Price BDT \(Including VAT\)/);
       assert.match(grossCsv,/"01-10-2026","315"/);
       assert.equal(grossCsv.split('\r\n')[0].split(',').length,11);
+    }else{
+      result.results=[{operator_type:'IIG',operator_name:'=1+1',buying_price:102560}];
+      const safeCsv=await (await load(true)).text();
+      assert.ok(safeCsv.includes('"\'=1+1"'));
+      assert.equal(safeCsv.split('\r\n')[0].split(',').length,9);
+      let writes=[];
+      const actionEnv={DB:{prepare(sql){return {bind(...args){return {run:async()=>{writes.push({sql,args});}};}};}}};
+      const fields={intent:'add',operator_type:'IIG',operator_name:'fixture',bandwidth_allocation:'641',unit_price:'160',bw_distribution_point:'NOC',activation_date:'2026-10-01',from_date:'2026-10-01',to_date:'2026-10-31',report_month:'2026-10',price_mode:'auto',vat_mode:'excluded',vat_percent:'5'};
+      const add=(override={},origin='https://erp.jupiterbd.net')=>exported.action({request:new Request('https://erp.jupiterbd.net/reports/btrc-upstream',{method:'POST',headers:{Origin:origin},body:new URLSearchParams({...fields,...override})}),context:{cloudflare:{env:actionEnv}}});
+      fixture.permissions=['btrc.upstream.manage'];
+      await assert.rejects(add({},'https://other.example'),e=>e instanceof Response&&e.status===403);
+      await assert.rejects(add(),e=>e instanceof Response&&e.status===403);
+      assert.equal(writes.length,0);
+      fixture.permissions.push('billing.vat.view');
+      assert.equal((await add({activation_date:'2026-02-30'})).ok,false);
+      assert.equal((await add({vat_percent:''})).ok,false);
+      assert.equal((await add({bandwidth_allocation:''})).ok,false);
+      assert.equal(writes.length,0);
+      assert.equal((await add()).ok,true);
+      assert.equal(writes.length,1);
+      assert.equal(writes[0].args[10],42);
+      assert.equal(writes[0].args[16],10768800);
     }
   }
   console.log('PASS monthly DIS and upstream report loaders: temporary session outage, expiry and permission checks remain distinct.');

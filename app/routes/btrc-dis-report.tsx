@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, redirect, useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
+import { csvCell } from "../lib/btrc-client-report-data";
 import { generateMonthlyBtrcDisReport } from "../../workers/lib/btrc-dis-monthly";
 import { getAdminSession, getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
@@ -12,11 +13,6 @@ function reportHeaders(option:VatOption){return option==="with_vat"?[...HEADERS.
 function verifiedInclusivePrice(r:Record<string,unknown>){
  const v=r.selling_price_bdt_including_vat;
  return r.price_snapshot_source==="verified_invoice_vat"&&typeof v==="number"&&Number.isFinite(v)&&v>=0?v:"";
-}
-function csvCell(value: unknown) {
-  let text = String(value ?? "");
-  if (/^[\s]*[=+@-]/.test(text)) text = "'" + text;
-  return '"' + text.replaceAll('"','""') + '"';
 }
 function validMonth(value: string) { return /^\d{4}-(0[1-9]|1[0-2])$/.test(value); }
 function previousCompleteBdMonth(now = new Date()) {
