@@ -62,10 +62,10 @@ def extended_router_pull_tests():
     assert found, "Router pull query not found in actual TypeScript source"
     grace = (ROOT / "app/lib/customer-grace.ts").read_text(encoding="utf-8")
     grace_sql = re.search(r'export const customerGraceSql = "([^"]+)"', grace).group(1)
-    pull = found.group(1).replace("${customerGraceSql}", grace_sql).replace('${cascade?"AND q.requested_by_staff_id IS NULL":""}', "")
+    pull = found.group(1).replace("${customerGraceSql}", grace_sql).replace('${cascade?"AND q.requested_by_staff_id IS NULL":""}', "").replace("${fence}", "")
 
     updated = re.search(
-        r'const write=db\.prepare\(\s*"(UPDATE customer_connection_control SET .*?)"\s*\)\.bind',
+        r'const write=db\.prepare\(\s*"(UPDATE customer_connection_control SET .*?)"\+fence\s*\)\.bind',
         source, re.S
     )
     assert updated, "ACK compare-and-swap query not found in actual TypeScript source"
@@ -286,6 +286,33 @@ def verify_oracle_attempt_reservation():
     assert owned[1:]==(1,3,6,11,"off",None)
     assert db.execute("SELECT customer_id,router_id,status,attempt_count,force_password FROM mikrotik_agent_commands WHERE id=?", (owned[0],)).fetchone()==(1,3,"claimed",1,0)
     assert reserve(p0="e"*64)==0
+    # The direct telemetry pull/ACK fence is also checked in SQL, not just UI.
+    control_source = (ROOT / "app/lib/customer-connection.server.ts").read_text(encoding="utf8")
+    control_fence = re.search(r"const ORACLE_CONTROL_FENCE = \x60(.*?)\x60;", control_source, re.S).group(1)
+    query = "SELECT customer_id FROM customer_connection_control WHERE customer_id=?" + control_fence
+    assert db.execute(query,(1,)).fetchone() is None
+    assert db.execute("UPDATE customer_connection_control SET sync_state='synced' WHERE customer_id=?" + control_fence,(1,)).rowcount == 0
+    db.execute("UPDATE customer_connection_control SET version=7 WHERE customer_id=1")
+    assert db.execute(query,(1,)).fetchone() is None
+    db.execute("UPDATE customer_connection_control SET version=6 WHERE customer_id=1")
+    db.execute("INSERT INTO customer_connection_control VALUES(2,1,11,'on','pending',0,NULL,'legacy')")
+    assert db.execute(query,(2,)).fetchone()==(2,)
+    assert db.execute("UPDATE customer_connection_control SET sync_state='synced' WHERE customer_id=?" + control_fence,(2,)).rowcount == 1
+    # Historical exact versions stay fenced even after a terminal receipt;
+    # only an explicit newer version can follow a confirmed pre-write rejection.
+    db.execute("SAVEPOINT control_terminal")
+    db.execute("UPDATE mikrotik_oracle_command_attempts SET outcome='rejected_before_write',outcome_at=datetime('now')")
+    assert db.execute(query,(1,)).fetchone() is None
+    db.execute("UPDATE customer_connection_control SET version=7 WHERE customer_id=1")
+    assert db.execute(query,(1,)).fetchone()==(1,)
+    db.execute("ROLLBACK TO control_terminal")
+    db.execute("RELEASE control_terminal")
+    assert "if(await oracleOwnsCurrentControl(db,customerId))" in control_source
+    assert '" +fence' not in control_source
+    cascade_source = (ROOT / "app/lib/mikrotik-cascade.server.ts").read_text(encoding="utf8")
+    assert "if(await oracleOwnsCurrentControl(env.DB,subject.customerId))" in cascade_source
+    assert "if(await oracleOwnsCurrentControl(db,customerId))" in cascade_source
+    assert "if(await unresolvedOracleAttempt(db,customerId))" in cascade_source
     # Exercise the exact legacy ownership predicate in poll, claim, and ACK.
     agent = (ROOT / "workers/lib/mikrotik-agent.ts").read_text(encoding="utf8")
     fence = re.search(r"const ORACLE_LEGACY_QUEUE_FENCE = \x60(.*?)\x60;", agent, re.S).group(1)
