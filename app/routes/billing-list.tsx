@@ -367,16 +367,16 @@ export default function BillingListPage(){
     const ids=[...selected],period=d.billingPeriod,label=channel==="sms"?"SMS":"Email";
     const month=new Intl.DateTimeFormat(language==="bn"?"bn-BD":"en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(period+"-01T00:00:00Z"));
     const confirmMessage=language==="bn"
-      ? `${month} মাসের বকেয়া বিলের জন্য নির্বাচিত ${ids.length.toLocaleString("bn-BD")} জনকে ${label} পাঠানোর অনুরোধ করবেন? অন্য মাসের বিল যাবে না। নতুন বিল বা পেমেন্ট তৈরি হবে না।`
-      : `Queue ${label} for the ${month} due invoices of ${ids.length} selected clients? No other month, new invoice or payment is included.`;
+      ? `${month} মাসের ইনভয়েস নির্বাচিত ${ids.length.toLocaleString("bn-BD")} জনকে ${label}-এ পাঠানোর অনুরোধ করবেন? অন্য মাসের বিল যাবে না। নতুন বিল বা পেমেন্ট তৈরি হবে না।`
+      : `Queue ${label} for the ${month} invoices of ${ids.length} selected clients? No other month, new invoice or payment is included.`;
     if(!window.confirm(confirmMessage))return;
     setBulkBusy(true);
     try{
       const response=await fetch("/api/billing-notifications",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids,channel,period})});
       const result=await response.json() as {success?:boolean;message?:string;error?:string;queued?:number;already_queued?:number;already_sent?:number;no_invoice?:number;no_contact?:number;failed?:number};
       if(!response.ok||!result.success)throw new Error(result.error||result.message||t("{channel} request failed").replace("{channel}",label));
-      const noDue=language==="bn"?"এই মাসে বকেয়া বিল নেই":"No due invoice in this month";
-      window.alert(month+" · "+label+"\n"+t("Queued")+": "+(result.queued||0)+" · "+t("Already queued")+": "+(result.already_queued||0)+" · "+t("Already sent")+": "+(result.already_sent||0)+" · "+noDue+": "+(result.no_invoice||0)+" · "+t("Missing contact")+": "+(result.no_contact||0)+(result.failed?" · "+t("Failed")+": "+result.failed:""));
+      const noInvoice=language==="bn"?"এই মাসে পাঠানোর মতো ইনভয়েস নেই":"No eligible invoice in this month";
+      window.alert(month+" · "+label+"\n"+t("Queued")+": "+(result.queued||0)+" · "+t("Already queued")+": "+(result.already_queued||0)+" · "+t("Already sent")+": "+(result.already_sent||0)+" · "+noInvoice+": "+(result.no_invoice||0)+" · "+t("Missing contact")+": "+(result.no_contact||0)+(result.failed?" · "+t("Failed")+": "+result.failed:""));
       revalidator.revalidate();
     }catch(error){window.alert(error instanceof Error?error.message:t("Notification request failed"));}
     finally{setBulkBusy(false);}
