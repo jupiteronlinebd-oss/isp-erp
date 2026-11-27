@@ -99,14 +99,14 @@ export default function HomeScreen() {
     const shortcuts: {id:string;label:string;icon:AppIconName;action():void}[] = [];
     for(const item of menuItems){
       if(item.key==='collection'){
-        if(can('payments.view'))shortcuts.push({id:'collection',label:menuLabel(item,language,'Collection'),icon:'collection',
+        if(can('payments.view'))shortcuts.push({id:'collection',label:menuConfig?.customNav ? menuLabel(item,language,t('Collection')) : t('Collection'),icon:'collection',
           action:()=>router.push({pathname:'/operations',params:{module:'billing',tab:'payments',language}})});
         continue;
       }
       const module=sections.find(section=>section.key===item.key);
       if(!module || !canOpenStaffModule(identity,module))continue;
-      const fallback=module.key==='hrm'?'Attendance':module.label;
-      shortcuts.push({id:module.key,label:menuLabel(item,language,fallback),icon:module.key,
+      const fallback=module.key==='hrm'?'Attendance':module.key==='billing'?'Billing':module.key==='support'?'Support':module.key==='network'?'Network':module.label;
+      shortcuts.push({id:module.key,label:menuConfig?.customNav ? menuLabel(item,language,t(fallback)) : t(fallback),icon:module.key,
         action:()=>openModule(module.key)});
     }
     const cards = [
@@ -119,7 +119,7 @@ export default function HomeScreen() {
       <View style={styles.welcomeCard}><View style={styles.avatar}><Text style={styles.avatarText}>{identity.name.trim().slice(0,1).toUpperCase()}</Text></View><View style={styles.welcomeInfo}><Text style={styles.eyebrow}>{t('Welcome back')}</Text><Text style={styles.personName} numberOfLines={2}>{identity.name}</Text><Text style={styles.role}>{identity.role} · {t('Verified account')}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={language==='bn'?'অ্যাকাউন্ট':'Account'} onPress={()=>router.push('/account')} style={styles.accountButton}><AppIcon name="person" size={30}/></Pressable></View>
       {can('customers.view') && <View style={styles.searchBox}><AppIcon name="search" size={22}/><TextInput value={search} onChangeText={setSearch} placeholder={t('Search clients by name, code or phone')} placeholderTextColor="#8793a1" accessibilityLabel={t('Search clients by name, code or phone')} returnKeyType="search" maxLength={100} style={styles.searchInput} onSubmitEditing={()=>router.push({pathname:'/operations',params:{module:'customers',q:search.trim(),language}})}/><Pressable accessibilityRole="button" accessibilityLabel={t('Search')} onPress={()=>router.push({pathname:'/operations',params:{module:'customers',q:search.trim(),language}})} style={styles.searchAction}><AppIcon name="arrow" color="#fff" size={22}/></Pressable></View>}
       <View style={styles.sectionHeading}><Text style={styles.sectionTitle}>{t('Quick actions')}</Text><Pressable onPress={()=>void refresh()} accessibilityRole="button" accessibilityLabel={t('Refresh')} style={styles.refreshButton}>{refreshing?<ActivityIndicator size="small" color="#496f9d"/>:<AppIcon name="refresh" size={21}/>}</Pressable></View>
-      <View style={styles.shortcuts}>{shortcuts.map(item=><Pressable key={item.id} onPress={item.action} accessibilityRole="button" accessibilityLabel={t(item.label)} accessibilityHint={t('Open module →')} style={styles.shortcut}><View style={styles.shortcutIcon}><AppIcon name={item.icon} size={26}/></View><Text numberOfLines={2} style={styles.shortcutLabel}>{t(item.label)}</Text></Pressable>)}</View>
+      <View style={styles.shortcuts}>{shortcuts.map(item=><Pressable key={item.id} onPress={item.action} accessibilityRole="button" accessibilityLabel={item.label} accessibilityHint={t('Open module →')} style={styles.shortcut}><View style={styles.shortcutIcon}><AppIcon name={item.icon} size={26}/></View><Text numberOfLines={2} style={styles.shortcutLabel}>{item.label}</Text></Pressable>)}</View>
       {!shortcuts.length && <Text style={styles.empty}>{t('No modules assigned. Contact your ERP administrator.')}</Text>}
       {!!dashboard.errors.length && <Text accessibilityRole="alert" style={styles.errorBanner}>{t('Some information could not be loaded. Pull down or tap refresh to retry.')}</Text>}
       {cards.length>0 && can('dashboard.view') && <><Text style={styles.sectionTitle}>{t('Account overview')}</Text><View style={styles.metricGrid}>{cards.map(card=><Pressable key={card.label} onPress={()=>openModule(card.key)} accessibilityRole="button" style={styles.metric}><AppIcon name={card.icon} size={21}/><Text style={styles.metricValue}>{number(card.value)}</Text><Text style={styles.metricLabel}>{t(card.label)}</Text></Pressable>)}</View></>}
