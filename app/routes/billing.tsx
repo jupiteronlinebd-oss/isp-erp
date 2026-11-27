@@ -1,3 +1,4 @@
+import {invoiceDeliveryView,invoiceDeliveryBangla} from "../lib/invoice-delivery";
 import { activationInvoiceSchemaReady, combinedActivationSchemaReady } from "../lib/activation-invoice-writer.server";
 import { manualInvoiceCreationDisabled } from "../lib/activation-billing-review.server";
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
@@ -60,6 +61,19 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const current = Math.min(page,pages);
   const withCoverage = await activationInvoiceSchemaReady(db);
   const withCombined = withCoverage && await combinedActivationSchemaReady(db);
+  const [noticeSettings,smsSettings]=await Promise.all([
+    db.prepare("SELECT notify_sms,notify_email FROM monthly_billing_settings WHERE id=1").first<{notify_sms:number;notify_email:number}>(),
+    db.prepare("SELECT COUNT(DISTINCT key) AS configured FROM settings WHERE key IN ('sms_api_url','sms_api_key') AND trim(coalesce(value,''))<>''").first<{configured:number}>(),
+  ]);
+  const emailEnv=env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string};
+  const emailConfigured=Boolean(emailEnv.RESEND_API_KEY?.trim()&&emailEnv.INVOICE_FROM_EMAIL?.trim());
+  const smsConfigured=Number(smsSettings?.configured)===2;
+  const noticeSql=(channel:"sms"|"email")=>`COALESCE(
+    (SELECT json_object('status',q.status,'reason',q.last_error) FROM invoice_notification_queue q
+      WHERE q.invoice_id=i.id AND q.channel='${channel}'),
+    (SELECT json_object('status',n.status,'reason',n.detail) FROM invoice_notifications n
+      WHERE n.invoice_id=i.id AND n.channel='${channel}' ORDER BY n.id DESC LIMIT 1))`;
+
   const coverageFields = withCoverage ? `
     , coverage.start_date AS service_from, coverage.end_date AS service_through,
     CAST(julianday(coverage.end_date)-julianday(coverage.start_date)+1 AS INTEGER) AS service_days,
@@ -75,18 +89,26 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const {results: invoices} = await db.prepare(`
     SELECT i.id,i.invoice_number,i.customer_id,i.amount,i.status,i.issue_date,i.due_date,i.paid_date,
       i.payment_method,c.name AS customer_name,c.phone AS customer_phone,c.client_code,c.username,
-      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='sms' ORDER BY n.id DESC LIMIT 1) AS sms_status,
-      (SELECT n.status FROM invoice_notifications n WHERE n.invoice_id=i.id AND n.channel='email' ORDER BY n.id DESC LIMIT 1) AS email_status ${coverageFields}
+      ${noticeSql("sms")} AS sms_raw,${noticeSql("email")} AS email_raw,
+      CASE WHEN trim(coalesce(c.phone,''))<>'' OR trim(coalesce(c.mobile_number,''))<>'' THEN 1 ELSE 0 END AS has_sms_contact,
+      CASE WHEN trim(coalesce(c.email,''))<>'' THEN 1 ELSE 0 END AS has_email_contact ${coverageFields}
     FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ${coverageJoin} ${combinedJoin} ${where}
     ORDER BY i.created_at DESC,i.id DESC LIMIT ? OFFSET ?
-  `).bind(...args,limit,(current-1)*limit).all();
+  `).bind(...args,limit,(current-1)*limit).all<{sms_raw:string|null;email_raw:string|null;has_sms_contact:number;has_email_contact:number;[key:string]:unknown}>();
+  // Provider responses can contain contact data or request details. Only the
+  // approved summaries, not the raw diagnostics, may leave the loader.
+  const deliveryInvoices=invoices.map(({sms_raw,email_raw,has_sms_contact,has_email_contact,...invoice})=>({
+    ...invoice,
+    smsDelivery:invoiceDeliveryView("sms",sms_raw,noticeSettings?noticeSettings.notify_sms===1:null,has_sms_contact===1,smsConfigured),
+    emailDelivery:invoiceDeliveryView("email",email_raw,noticeSettings?noticeSettings.notify_email===1:null,has_email_contact===1,emailConfigured),
+  }));
   const {results: customers} = await db.prepare("SELECT id,name,phone,client_code,username,monthly_bill,package_id FROM customers c WHERE lower(trim(c.status)) = 'active' AND c.archived_at IS NULL"+scope+" ORDER BY name,id LIMIT 500").bind(...scopeArgs).all();
   const summary = await db.prepare(`SELECT
     COUNT(*) AS total,
     COALESCE(SUM(CASE WHEN i.status IN ('unpaid','partial','overdue') THEN MAX(i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND lower(p.payment_status)='completed'),0),0) ELSE 0 END),0) AS due,
     COALESCE((SELECT SUM(p.amount+p.advance_amount) FROM payments p JOIN invoices i ON i.id=p.invoice_id JOIN customers c ON c.id=i.customer_id WHERE lower(p.payment_status)='completed' AND i.archived_at IS NULL ${scope}),0) AS collected
     FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL ${scope}`).bind(...scopeArgs,...scopeArgs).first();
-  return {publishedSections:await formSections(db,"billing"),invoices,customers,summary,total,page:current,pages,limit,showAll,status,q,period,customerId:Number.isSafeInteger(customerId)&&customerId>0?customerId:null,canCreate:hasPermission(session,"billing.create_invoice")&&!await manualInvoiceCreationDisabled(env)};
+  return {publishedSections:await formSections(db,"billing"),invoices:deliveryInvoices,customers,summary,total,page:current,pages,limit,showAll,status,q,period,customerId:Number.isSafeInteger(customerId)&&customerId>0?customerId:null,canCreate:hasPermission(session,"billing.create_invoice")&&!await manualInvoiceCreationDisabled(env)};
 }
 
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -120,7 +142,12 @@ const data=useLoaderData<typeof loader>();
  {notice&&<div className="bill-notice" role="status">{notice}</div>}
  <p className="bill-muted">{t("SMS/Email delivery depends on provider configuration. Invoice link supports print / save as PDF.")}</p></section>}
  <section className="bill-card"><h2>{t("Invoice Records")}</h2><Form method="get" action="/billing" className="bill-filter">{data.period&&<input type="hidden" name="period" value={data.period}/>}<input name="q" defaultValue={data.q} placeholder={t("Search invoice, Customer Code, name, mobile, PPPoE, package, transaction ID...")}/><select name="status" defaultValue={data.status}><option value="">{t("All statuses")}</option><option value="unpaid">{t("Unpaid")}</option><option value="partial">{t("Partially Paid")}</option><option value="overdue">{t("Overdue")}</option><option value="paid">{t("Paid")}</option><option value="cancelled">{t("Cancelled")}</option></select>{data.customerId&&<input type="hidden" name="customer" value={data.customerId}/>}<label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,margin:0,whiteSpace:"nowrap"}}>{t("Show entries")}<select name="limit" defaultValue={data.showAll?"all":String(data.limit)} onChange={e=>e.currentTarget.form?.requestSubmit()} style={{width:82,padding:"7px 8px"}}>{PAGE_SIZES.map(size=><option key={size} value={size}>{size.toLocaleString("en-BD")}</option>)}<option value="all">{t("All")}</option></select></label><button style={{border:0,borderRadius:7,padding:"9px 13px",background:"#1e293b",color:"#fff"}}>{t("Filter")}</button></Form>
- <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>{t("Invoice")}</th><th>{t("Customer")}</th><th>{t("Amount")}</th><th>{t("Due")}</th><th>{t("Status")}</th><th>{t("SMS")}</th><th>{t("Email")}</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div>{i.service_from&&<details className="bill-muted"><summary>{i.opening_bill==="partial"?billLabels.partial:i.opening_bill==="full"?billLabels.full:i.opening_bill==="custom"?billLabels.custom:i.opening_bill==="partial_full"?billLabels.combined:billLabels.period}</summary><div>{i.service_from} – {i.service_through} ({i.service_days} {billLabels.days})</div>{i.opening_bill==="partial_full"&&<><div>{t("Partial")}: {i.service_from} – {i.partial_end} · {money(i.partial_poisha/100)}</div><div>{t("Full")}: {i.full_start} – {i.service_through} · {money(i.full_poisha/100)}</div></>}<div>{billLabels.amount}: {money(i.amount)}</div></details>}</td><td>{i.customer_name||"—"}<div className="bill-muted">{i.client_code ? `Code: ${i.client_code}` : ""}{i.customer_phone ? ` · ${i.customer_phone}` : ""}{i.username ? ` · PPPoE: ${i.username}` : ""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td><td>{i.sms_status||"—"}</td><td>{i.email_status||"—"}</td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">{t("No invoice records found.")}</div>}</div>
+ <div className="bill-table-wrap"><table className="bill-table"><thead><tr><th>{t("Invoice")}</th><th>{t("Customer")}</th><th>{t("Amount")}</th><th>{t("Due")}</th><th>{t("Status")}</th><th>{t("SMS")}</th><th>{t("Email")}</th></tr></thead><tbody>{data.invoices.map((i:any)=><tr key={i.id}><td><b>{i.invoice_number}</b><div className="bill-muted">#{i.id}</div>{i.service_from&&<details className="bill-muted"><summary>{i.opening_bill==="partial"?billLabels.partial:i.opening_bill==="full"?billLabels.full:i.opening_bill==="custom"?billLabels.custom:i.opening_bill==="partial_full"?billLabels.combined:billLabels.period}</summary><div>{i.service_from} – {i.service_through} ({i.service_days} {billLabels.days})</div>{i.opening_bill==="partial_full"&&<><div>{t("Partial")}: {i.service_from} – {i.partial_end} · {money(i.partial_poisha/100)}</div><div>{t("Full")}: {i.full_start} – {i.service_through} · {money(i.full_poisha/100)}</div></>}<div>{billLabels.amount}: {money(i.amount)}</div></details>}</td><td>{i.customer_name||"—"}<div className="bill-muted">{i.client_code ? `Code: ${i.client_code}` : ""}{i.customer_phone ? ` · ${i.customer_phone}` : ""}{i.username ? ` · PPPoE: ${i.username}` : ""}</div></td><td>{money(i.amount)}</td><td>{i.due_date||"—"}</td><td><span className={"bill-status "+(i.status==="paid"?"paid":"")}>{i.status}</span></td><td><InvoiceDeliveryCell delivery={i.smsDelivery} bn={language==="bn"}/></td><td><InvoiceDeliveryCell delivery={i.emailDelivery} bn={language==="bn"}/></td></tr>)}</tbody></table>{!data.invoices.length&&<div className="bill-empty">{t("No invoice records found.")}</div>}</div>
  <div className="bill-pages"><span>Page {data.page} of {data.pages} · {data.total} records</span><span><a href={pageUrl(Math.max(1,data.page-1))}>{t("Previous")}</a> <a href={pageUrl(Math.min(data.pages,data.page+1))}>{t("Next")}</a></span></div>
  </section></div></div>;
+}
+
+function InvoiceDeliveryCell({delivery,bn}:{delivery:{label:string;reason?:string};bn:boolean}){
+  const text=(key:string)=>bn?invoiceDeliveryBangla[key]||key:key;
+  return <><strong>{text(delivery.label)}</strong>{delivery.reason&&<div className="bill-muted" style={{whiteSpace:"normal",minWidth:140,maxWidth:240}}>{text(delivery.reason)}</div>}</>;
 }
