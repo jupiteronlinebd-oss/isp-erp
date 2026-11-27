@@ -61,7 +61,10 @@ assert.ok(edit.includes('name="entry_revision" value={layout.revision}'), "Edit 
 assert.ok(edit.includes('(hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")'), "Omitted profile fields must retain existing values");
 assert.ok(edit.includes('parity&&!visible("is_vip")?Number(current.is_vip||0)'), "Hidden VIP field must retain its saved state");
 assert.ok(edit.includes('json_patch(COALESCE(customer_entry_values.custom_form_data'), "Custom fields must merge without replacing hidden data");
-assert.ok(edit.includes('onSubmit={e=>{if(kycBusy)e.preventDefault();}}'), "Edit must prevent saving while KYC processing is running");
+for(const [formLabel,src] of [["Add",add],["Edit",edit]]){
+  assert.ok(src.includes('onSubmit={e=>{if(kycBusy||cardBusy)e.preventDefault();}}'), formLabel+" must prevent submitting while identity or contact-card processing is running");
+  assert.ok(src.includes('type="submit" disabled={kycBusy||cardBusy}'), formLabel+" Save must stay disabled during either scan");
+}
 assert.ok(!edit.includes('data-edit-tab-panel="personal"'), "Edit must not use a different tabbed form");
 
 // Screenshot composition, with real DB metrics rather than screenshot sample numbers.
