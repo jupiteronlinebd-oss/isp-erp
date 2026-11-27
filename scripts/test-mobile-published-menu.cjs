@@ -5,7 +5,7 @@ const {runInNewContext} = require('node:vm');
 const ts = require('typescript');
 function load(file, imports={}) {
  const code=ts.transpileModule(readFileSync(file,'utf8'), {fileName:file,
-  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  const exports={};
  runInNewContext(code,{exports,require(id) {
   assert.ok(Object.hasOwn(imports,id),'Unmocked dependency '+id+' from '+file);
@@ -54,6 +54,36 @@ assert.equal(native.parseNativeMenu({...serverMenu,success:false}),null);
 assert.equal(native.parseNativeMenu({...serverMenu,customNav:false}),null);
 assert.equal(native.visibleNativeMenu(staff,null).some(x=>x.key==='collection'),true);
 assert.equal(native.visibleNativeMenu({...staff,permissions:[]},parsed).length,0);
+// Exercise the real provider render with synthetic hooks. Effects are not
+// flushed: this specifically covers the first render after an actor switch.
+let renderActor=staff,renderSnapshot={owner:staff,config:parsed};
+const fakeContext={Provider:'fixture-provider'};
+const provider=load('apps/mobile/src/components/mobile-menu-provider.tsx',{
+ 'react':{
+  createContext:()=>fakeContext,
+  useState:()=>[renderSnapshot,()=>{}],
+  useCallback:fn=>fn,
+  useEffect:()=>{},
+  useRef:value=>({current:value})
+ },
+ 'react/jsx-runtime':{jsx:(type,props)=>({type,props})},
+ 'react-native':{AppState:{}},
+ '@/auth/auth-context':{useAuth:()=>({identity:renderActor})},
+ '@/lib/api':{apiRequest:()=>{throw Error('No network during render');}},
+ '@/lib/mobile-menu':native
+});
+const currentMenu=()=>provider.MobileMenuProvider({children:null}).props.value.config;
+assert.equal(currentMenu(),parsed);
+renderActor={...staff,staffId:6};
+assert.equal(currentMenu(),null,'Different staff cannot render previous actor menu before effects');
+renderActor={...staff};
+assert.equal(currentMenu(),null,'Fresh authentication must not reuse old identity object');
+renderActor=null;
+assert.equal(currentMenu(),null,'Logout hides previous menu synchronously');
+renderActor={kind:'client',role:'client',permissions:[]};
+assert.equal(currentMenu(),null,'Customer cannot render staff menu');
+renderActor=staff;renderSnapshot=null;
+assert.equal(currentMenu(),null,'No published snapshot yet');
 const config={navigation:{items}};
 let actor=staff,failAuth=false,failPublished=false,revision=4,dbQueries=0;
 const fakeDb={prepare(sql){
