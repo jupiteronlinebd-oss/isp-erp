@@ -16,19 +16,24 @@ import "../styles/client-roster.css";
 // Shared status-only sync for client, billing and monitoring lists. It never
 // changes desired Internet state or billing. All-client mode is server-scoped.
 type SyncResult={success?:boolean;error?:string;processed?:number;synced?:number;online?:number;offline?:number;unmapped?:number;failed_customers?:number;live_updated?:number;agent_verified?:number;errors?:Array<{router?:string;error?:string}>;next_after_id?:number;upper_id?:number;done?:boolean};
-export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
+type RosterSyncTarget={kind:"all"|"selected"|"row";id?:number};
+type RosterSyncPhase="checking"|"complete"|"partial"|"error";
+export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void|Promise<void>){
  const {language}=useUiLanguage();
- const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const [target,setTarget]=useState<RosterSyncTarget|null>(null);
+ const [report,setReport]=useState<{phase:RosterSyncPhase;text:string}|null>(null);
  const current=useRef<AbortController|null>(null);
  useEffect(()=>()=>{current.current?.abort();},[]);
  const bn=language==="bn";
- const run=async(ids?:number[])=>{
+ const run=async(ids?:number[],fromRow=false)=>{
   if(!allowed||current.current||(ids!==undefined&&(!ids.length||ids.length>100)))return;
   const controller=new AbortController();current.current=controller;
-  setBusy(true);setNotice(bn?"লাইভ স্ট্যাটাস যাচাই হচ্ছে…":"Checking live status…");
+  setTarget(ids===undefined?{kind:"all"}:fromRow?{kind:"row",id:ids[0]}:{kind:"selected"});
+  setReport({phase:"checking",text:bn?"লাইভ স্ট্যাটাস যাচাই হচ্ছে…":"Checking live status…"});
   let processed=0,synced=0,online=0,offline=0,unmapped=0,failed=0,agentVerified=0,liveUpdated=0,after=0,upper:number|undefined;
   const warnings=new Set<string>();
   const summary=()=> (bn?`যাচাই: ${processed} · নিশ্চিত: ${synced} · অনলাইন: ${online} · অফলাইন: ${offline} · ম্যাপিং নেই: ${unmapped} · যাচাই হয়নি: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`:`Checked: ${processed} · Verified: ${synced} · Online: ${online} · Offline: ${offline} · Unmapped: ${unmapped} · Unverified: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`)+([...warnings].length?" · "+[...warnings].slice(0,4).join(" · "):"");
+  let failure="";
   try{
    for(;;){
     if(controller.signal.aborted)break;
@@ -40,27 +45,47 @@ export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
     if(Array.isArray(result.errors))for(const item of result.errors)if(item?.error)warnings.add((item.router?item.router+": ":"")+item.error);
     if(!response.ok||!result.success)throw new Error(result.error||"Status sync failed.");
     if(controller.signal.aborted)break;
-    setNotice(summary());
+    setReport({phase:"checking",text:summary()});
     if(ids!==undefined||result.done===true)break;
     if(!Number.isSafeInteger(result.next_after_id)||!Number.isSafeInteger(result.upper_id)||Number(result.next_after_id)<=after||Number(result.next_after_id)>Number(result.upper_id)||(upper!==undefined&&upper!==result.upper_id))throw new Error("Invalid sync progress.");
     after=Number(result.next_after_id);upper=Number(result.upper_id);
    }
   }catch(error){
-   if(!controller.signal.aborted)setNotice(summary()+" · "+(bn?"সিঙ্ক অসম্পূর্ণ: ":"Sync incomplete: ")+(error instanceof Error?error.message:"Request failed"));
+   failure=error instanceof Error?error.message:(bn?"অনুরোধ ব্যর্থ":"Request failed");
   }finally{
-   if(current.current===controller){current.current=null;if(!controller.signal.aborted){setBusy(false);onUpdated();}}
+   if(current.current===controller){
+    if(!controller.signal.aborted){
+     try{await onUpdated();}catch{
+      failure=[failure,bn?"লিস্ট আপডেট হয়নি":"The list could not refresh"].filter(Boolean).join(" · ");
+     }
+    }
+    if(current.current===controller){current.current=null;if(!controller.signal.aborted){
+     const phase=failure?"error":failed>0||unmapped>0||synced!==processed||warnings.size>0?"partial":"complete";
+     setReport({phase,text:summary()+(failure?" · "+failure:"")});
+     setTarget(null);
+    }}
+   }
   }
  };
- return {busy,notice,run};
+ return {busy:target!==null,target,report,run,runRow:(id:number)=>run([id],true)};
 }
-export function RosterSyncToolbar({allowed,selected,busy,notice,onAll,onSelected,blocked=false}:{allowed:boolean;selected:number;busy:boolean;notice:string;onAll:()=>void;onSelected:()=>void;blocked?:boolean}){
+function RosterSyncIcon({spinning}:{spinning:boolean}){
+ return <span aria-hidden="true" className="roster-sync-icon" data-spinning={spinning?"true":undefined}>↻</span>;
+}
+export function RosterRowSync({label,active,disabled,onSync}:{label:string;active:boolean;disabled:boolean;onSync:()=>void}){
+ const {language}=useUiLanguage();
+ const title=(language==="bn"?"স্ট্যাটাস সিঙ্ক করুন":"Sync client status")+": "+label;
+ return <button type="button" className="roster-phone-row-sync" data-menu-key="client-sync-row" aria-label={title} title={title} aria-busy={active||undefined} disabled={disabled||active} onClick={onSync}><RosterSyncIcon spinning={active}/></button>;
+}
+export function RosterSyncToolbar({allowed,selected,target,report,onAll,onSelected,blocked=false}:{allowed:boolean;selected:number;target:RosterSyncTarget|null;report:{phase:RosterSyncPhase;text:string}|null;onAll:()=>void;onSelected:()=>void;blocked?:boolean}){
  const {language}=useUiLanguage();const bn=language==="bn";
  if(!allowed)return null;
+ const heading=report?.phase==="complete"?(bn?"সিঙ্ক সম্পন্ন":"Sync complete"):report?.phase==="partial"?(bn?"সিঙ্ক শেষ, কিছু স্ট্যাটাস যাচাই হয়নি":"Sync finished with unverified results"):report?.phase==="error"?(bn?"সিঙ্ক অসম্পূর্ণ":"Sync incomplete"):"";
  return <section className="roster-sync-toolbar" aria-label={bn?"ক্লায়েন্ট সিঙ্ক":"Client sync"} data-roster-sync-toolbar="">
-  <div className="roster-sync-buttons"><button type="button" className="roster-sync-primary" data-menu-key="sync-all-clients" disabled={busy||blocked} onClick={onAll}>⟳ {bn?"সব ক্লায়েন্ট সিঙ্ক":"Sync All Clients"}</button>
-  <button type="button" data-menu-key="sync-selected-clients" disabled={busy||blocked||selected===0} onClick={onSelected}>{bn?"নির্বাচিত ক্লায়েন্ট সিঙ্ক":"Sync Selected"} ({selected})</button>
+  <div className="roster-sync-buttons"><button type="button" className="roster-sync-primary" data-menu-key="sync-selected-clients" disabled={!!target||blocked||selected===0} aria-busy={target?.kind==="selected"||undefined} onClick={onSelected}><RosterSyncIcon spinning={target?.kind==="selected"}/> {bn?"নির্বাচিত ক্লায়েন্ট সিঙ্ক":"Sync Selected"} ({selected})</button>
+  <button type="button" data-menu-key="sync-all-clients" disabled={!!target||blocked} aria-busy={target?.kind==="all"||undefined} onClick={onAll}><RosterSyncIcon spinning={target?.kind==="all"}/> {bn?"সব ক্লায়েন্ট সিঙ্ক":"Sync All Clients"}</button>
   <span className="roster-sync-scope">{bn?"শুধু সংযোগের স্ট্যাটাস":"Connection status only"}</span></div>
-  {notice&&<p role="status" aria-live="polite">{notice}</p>}
+  <p role="status" aria-live="polite" aria-atomic="true" data-phase={report?.phase}>{heading&&<strong>{heading}: </strong>}{report?.text}</p>
  </section>;
 }
 
@@ -156,7 +181,7 @@ const phoneExtraColumns:Record<ListName,PhoneRosterColumn[]>={
   clients:[{key:"speed",label:"Speed",after:"c8"},{key:"vip",label:"VIP",after:"c11"}],
   billing:[{key:"vip",label:"VIP",after:"c10"},{key:"plan-fee",label:"Monthly Bill",after:"c11"}],
 };
-export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns=[],phoneOptical,phoneAction}:{list:ListName;view:ListView;row?:any;children:ReactNode;phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode}) {
+export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns=[],phoneOptical,phoneAction,phoneIdentityTools}:{list:ListName;view:ListView;row?:any;children:ReactNode;phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode;phoneIdentityTools?:ReactNode}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
   const allowed=view.items.filter(i=>i.place==="column");
   const controls=list==="clients"?["c23","c20","c22","c24"]:["c18","c19"];
@@ -180,7 +205,10 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       if(i!==identityFields[0])return null;
       const attrs={"data-phone-field":"code-pppoe","data-roster-list":list,"data-roster-fields":identityFields.map(f=>f.id).join(" ")};
       return row?<td key="phone-code-pppoe" {...attrs}><div className="roster-phone-id-stack">
-       {ordered.some(f=>f.id==="c2")&&<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>}
+       {ordered.some(f=>f.id==="c2")&&(phoneIdentityTools?<div className="roster-phone-avatar-tools">
+        <RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>
+        <div className="roster-phone-avatar-tools-row">{phoneIdentityTools}</div>
+       </div>:<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>)}
        {identityFields.map(f=><div key={f.id} data-list-col={f.id} className={f.id==="c0"?"roster-phone-id-code":"roster-phone-id-ppp"}>{(cells[Number(f.id.slice(1))] as ReactElement<{children:ReactNode}> | undefined)?.props.children}</div>)}
        {list==="billing"&&ordered.some(f=>f.id==="c18")&&<div data-billing-sync-slot="" data-list-col="c18"/>}
       </div></td>:<th key="phone-code-pppoe" scope="col" {...attrs}>{t(i.id!=="c0"?"PPPoE / IP":identityFields.length===1?"Code":"Code & PPPoE")}</th>;
@@ -236,9 +264,9 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
 // Reuse the original field IDs and the server-filtered layout. Grouping changes
 // presentation only: denied fields never enter a group, and user visibility,
 // custom fields, labels and appearance overrides keep their existing contract.
-export function GroupedListCells({list,view,row,children,groups,phoneRoster=false,phoneColumns,phoneOptical,phoneAction}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[];phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode}) {
+export function GroupedListCells({list,view,row,children,groups,phoneRoster=false,phoneColumns,phoneOptical,phoneAction,phoneIdentityTools}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[];phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode;phoneIdentityTools?:ReactNode}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
-  if(phoneRoster)return <ListCells list={list} view={view} row={row} phoneRoster phoneColumns={phoneColumns} phoneOptical={phoneOptical} phoneAction={phoneAction}>{children}</ListCells>;
+  if(phoneRoster)return <ListCells list={list} view={view} row={row} phoneRoster phoneColumns={phoneColumns} phoneOptical={phoneOptical} phoneAction={phoneAction} phoneIdentityTools={phoneIdentityTools}>{children}</ListCells>;
   const referenceOrder=view.rosterOrder==="reference"||(!view.rosterOrder&&view.revision===0);
   const fields=view.items.filter(i=>i.place==="column");
   const fieldLabel=(item:ListItem)=>language==="bn"&&item.labelBn||t(item.label);

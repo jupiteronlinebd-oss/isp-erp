@@ -2,7 +2,7 @@ import { useRosterPhoneTable } from "../lib/use-roster-phone-table";
 import { manualInvoiceCreationDisabled } from "../lib/activation-billing-review.server";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
-import { ListColumns, ListActions, ListActionDisclosure, GroupedListCells, RosterSyncToolbar, useRosterStatusSync, useScopedRosterSelection, RosterCustomerPhoto } from "../components/ListColumns";
+import { ListColumns, ListActions, ListActionDisclosure, GroupedListCells, RosterSyncToolbar, RosterRowSync, useRosterStatusSync, useScopedRosterSelection, RosterCustomerPhoto } from "../components/ListColumns";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff,readListLayout } from "../lib/list-layout.server";
@@ -284,15 +284,69 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   return {presence,manualDisabled:await manualInvoiceCreationDisabled(env),listView,rows:rows.results,summary,periodSummary,currentPeriod,canNetworkDetails,canReadRosterOnus,rosterOnusAvailable,canSearchNetwork,networkSearchAvailable,canFilterPayment,canFilterMethod:readable("Payment Date"),canFilterServer:readable("Server"),canFilterConnection:readable("M.Status / Last Seen"),canGenerate:adminScope&&hasPermission(session,"billing.create_invoice"),canDiscount:hasPermission(session,"payments.discount.apply"),canViewPayments:hasPermission(session,"payments.view"),canEditPayment:hasPermission(session,"payments.remarks.edit")||hasPermission(session,"payments.assign_receiver"),total,pages,page:current,limit,showAll,f,billingPeriod,sortKey,sortDirection:sortDirection.toLowerCase(),servers:servers.results,protocols:protocols.results,zones:zones.results,subs:subs.results,boxes:boxes.results,packages:packages.results,billings:billings.results,connections:connections.results,clients:clients.results,staff:staff.results,auditRows:auditRows.results,canBulk,canPay,canNotify,canSync,smsConfigured,emailConfigured};
 }
 const money=(v:unknown)=>"৳"+Number(v||0).toLocaleString("en-BD",{maximumFractionDigits:2});
-function BillingMacLockMark({state,t}:{state?:unknown;t:(value:string)=>string}){
-  const known=state==="locked"||state==="unlocked"?state:"unknown";
-  const label=known==="locked"?t("MAC locked"):known==="unlocked"?t("MAC unlocked"):t("MAC Lock / Unlock unavailable");
-  return <span className="bl-mac-lock-unavailable" data-mac-lock={known} role="img" aria-label={label} title={label}>
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d={known==="unlocked"?"M8 11V7a4 4 0 0 1 8 0":"M8 11V7a4 4 0 0 1 8 0v4"} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/>
-      <path fill="currentColor" fillRule="evenodd" d="M6 10h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Zm6 3.2a1.55 1.55 0 0 0-.65 2.95V18h1.3v-1.85A1.55 1.55 0 0 0 12 13.2Z"/>
-    </svg>
-  </span>;
+function BillingMacLockMark({customerId,allowed,initial,state,t,bn}:{customerId:number;allowed:boolean;initial?:string|null;state?:unknown;t:(value:string)=>string;bn:boolean}){
+  type State="locked"|"unlocked"|"unknown";
+  type Fallback={mac:string;seen_at:string;expires:number;confirmation:string};
+  const [verified,setVerified]=useState<State>("unknown"),[address,setAddress]=useState<string|null>(null);
+  const [opened,setOpened]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[done,setDone]=useState(false),[fallback,setFallback]=useState<Fallback|null>(null);
+  const [sampled,setSampled]=useState(false);
+  const request=useRef(false),ref=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null);
+  useEffect(()=>{if(opened&&ref.current&&!ref.current.open)ref.current.showModal();},[opened]);
+  const known=allowed?verified:state==="locked"||state==="unlocked"?state:"unknown";
+  const words=bn?(known==="locked"?"MAC লক করা আছে":known==="unlocked"?"MAC আনলক করা আছে":"MAC লকের অবস্থা যাচাই হয়নি"):known==="locked"?t("MAC locked"):known==="unlocked"?t("MAC unlocked"):t("MAC Lock / Unlock unavailable");
+  const svg=<svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d={known==="unlocked"?"M8 11V7a4 4 0 0 1 8 0":"M8 11V7a4 4 0 0 1 8 0v4"} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/>
+    <path fill="currentColor" fillRule="evenodd" d="M6 10h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Zm6 3.2a1.55 1.55 0 0 0-.65 2.95V18h1.3v-1.85A1.55 1.55 0 0 0 12 13.2Z"/>
+  </svg>;
+  if(!allowed)return initial?<div className="bl-router-mac"><span className="bl-mac-label">MAC <span className="bl-mac-lock-unavailable" data-mac-lock={known} role="img" aria-label={words} title={words}>{svg}</span></span><span className="bl-mac-address">{initial}</span></div>:null;
+  const close=()=>{if(!request.current){setOpened(false);setFallback(null);trigger.current?.focus({preventScroll:true});}};
+  const label=(bn?"MAC লক / আনলক":"MAC Lock / Unlock");
+  const run=async(action:"mac-read"|"mac-lock"|"mac-unlock"|"mac-confirm-last-seen",approval?:Fallback)=>{
+    if(request.current)return;
+    request.current=true;
+    setBusy(true);setFallback(null);setDone(false);
+    setNotice(bn?"রাউটারের তথ্য যাচাই হচ্ছে…":"Checking router…");
+    try{
+      const response=await fetch("/api/customer-connection-control",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify({action,customer_id:customerId,expected_state:known,...(approval?{confirmation:approval.confirmation,expires:approval.expires}:{})})});
+      const result=await response.json();
+      if(response.ok&&result.success&&(result.state==="locked"||result.state==="unlocked")){
+        setVerified(result.state);setAddress(result.live_mac||null);setSampled(true);setDone(action!=="mac-read");
+        setNotice(action==="mac-read"?"":bn?"রাউটারে পরিবর্তন নিশ্চিত হয়েছে।":"Router confirmed the change.");
+        return;
+      }
+      if(result.code==="CONFIRM_LAST_SEEN"&&typeof result.mac==="string"&&typeof result.seen_at==="string"&&typeof result.confirmation==="string"&&typeof result.expires==="number"){
+        setFallback({mac:result.mac,seen_at:result.seen_at,confirmation:result.confirmation,expires:result.expires});setNotice("");setAddress(null);setSampled(true);return;
+      }
+      const reasons:Record<string,[string,string]>={
+        NO_API_SSL:["এই রাউটারে সরাসরি API-SSL সক্রিয় নেই।","Direct API-SSL is not available for this router."],
+        NO_ROUTER:["ক্লায়েন্টের MikroTik ম্যাপিং যাচাই করা যায়নি।","The assigned MikroTik could not be verified."],
+        NO_ACTIVE_MAC:["লাইভ বা নিরাপদ শেষবারের MAC পাওয়া যায়নি।","No live or verified last-seen MAC was found."],
+        NO_PERMISSION:["এই কাজের অনুমতি নেই।","You do not have permission for this operation."],
+        CONFIRMATION_EXPIRED:["নিশ্চিতকরণের সময় শেষ, অথবা MAC বদলেছে। আবার যাচাই করুন।","Confirmation expired or the observation changed. Check again."],
+        ROUTER_STATE_CHANGED:["রাউটারের অবস্থা বদলেছে। আবার যাচাই করুন।","Router state changed. Check again."],
+        LOCK_STATE_CHANGED:["লকের অবস্থা বদলেছে। আবার যাচাই করুন।","Lock state changed. Check again."],
+        WRITE_UNCONFIRMED:["রাউটারের ফল নিশ্চিত নয়। আবার যাচাই করুন; একই পরিবর্তন আবার পাঠানো হয়নি।","Change unconfirmed. Check again; no write was retried."],
+      };
+      setVerified("unknown");setNotice(reasons[result.code]?.[bn?0:1]||(bn?"MAC বা রাউটারের অবস্থা যাচাই করা যায়নি।":"Could not verify the MAC or router state."));
+    }catch{setVerified("unknown");setNotice(bn?"রাউটারের ফল নিশ্চিত নয়। আবার যাচাই করুন।":"Router result unconfirmed. Check again.");}
+    finally{request.current=false;setBusy(false);}
+  };
+  const liveAddress=sampled?address:initial;
+  const timeText=(raw:string)=>{const iso=raw.replace(" ","T"),date=new Date(/(?:Z|[+-]\d\d:\d\d)$/i.test(iso)?iso:iso+"Z");return Number.isFinite(date.getTime())?new Intl.DateTimeFormat(bn?"bn-BD":"en-GB",{timeZone:"Asia/Dhaka",dateStyle:"medium",timeStyle:"medium"}).format(date):"—";};
+  return <div className="bl-router-mac">
+    <span className="bl-mac-label">MAC <button ref={trigger} type="button" className="bl-mac-lock-unavailable bl-mac-action" data-mac-lock={known} data-menu-key="billing-mac-lock" aria-label={label+": "+words} title={label} onClick={()=>{setOpened(true);void run("mac-read");}}>{svg}</button></span>
+    {liveAddress&&<span className="bl-mac-address">{liveAddress}</span>}
+    {opened&&<dialog ref={ref} className="bl-mac-dialog" aria-label={label} onCancel={event=>{event.preventDefault();close();}}>
+      <h2>{label}</h2>
+      {notice&&<p role="status">{notice}</p>}
+      {!busy&&!done&&verified!=="unknown"&&!fallback&&<p>{bn?"রাউটারের স্ট্যাটাস":"Router status"}: <strong>{words}</strong>{address&&<><br/>{bn?"লাইভ MAC":"Live MAC"}: <code>{address}</code></>}</p>}
+      {fallback&&<p>{bn?"লাইভ MAC পাওয়া যায়নি। শেষবার দেখা MAC":"No live MAC found. Last seen MAC"}: <code>{fallback.mac}</code><br/>{bn?"শেষ দেখা":"Last seen"}: <time>{timeText(fallback.seen_at)}</time> ({bn?"ঢাকা সময়":"Dhaka time"})<br/>{bn?"পুরোনো MAC ভুল হলে পরের সংযোগ আটকে যেতে পারে।":"If this MAC has changed, the next connection may be blocked."}</p>}
+      <div className="bl-mac-dialog-actions">
+        {!busy&&!done&&(fallback?<button type="button" onClick={()=>void run("mac-confirm-last-seen",fallback)}>{bn?"শেষবারের MAC দিয়ে লক করো":"Lock with last-seen MAC"}</button>:verified==="unknown"?<button type="button" onClick={()=>void run("mac-read")}>{bn?"আবার যাচাই করো":"Check again"}</button>:<button type="button" onClick={()=>void run(verified==="locked"?"mac-unlock":"mac-lock")}>{verified==="locked"?(bn?"আনলক করো":"Unlock"):(bn?"MAC লক করো":"Lock MAC")}</button>)}
+        <button type="button" disabled={busy} onClick={close}>{bn?"বন্ধ করো":"Close"}</button>
+      </div>
+    </dialog>}
+  </div>;
 }
 const dateText=(v:unknown)=>v?String(v).slice(0,10):"—";
 export default function BillingListPage(){
@@ -305,7 +359,7 @@ export default function BillingListPage(){
   };
   const d=useLoaderData<typeof loader>(); const [params]=useSearchParams(); const [expanded,setExpanded]=useState(false); const pageIds=(d.rows as any[]).map(r=>Number(r.id)); const selectionScope=JSON.stringify([d.billingPeriod,d.page,d.limit,d.f,d.sortKey,d.sortDirection]); const [selected,setSelected]=useScopedRosterSelection(selectionScope,pageIds); const [selectionNotice,setSelectionNotice]=useState(""); const [bulkActionBusy,setBulkBusy]=useState(false); const [bulkBox,setBulkBox]=useState(""); const [bulkStaff,setBulkStaff]=useState(""); const [extendDays,setExtendDays]=useState("30"); const [bulkTargetStatus,setBulkTargetStatus]=useState(""); const [bulkProfile,setBulkProfile]=useState(""); const [bulkDistrict,setBulkDistrict]=useState(""); const [bulkUpazila,setBulkUpazila]=useState(""); const revalidator=useRevalidator();
   const syncAllowed=d.canSync&&d.listView.items.some(item=>item.id==="sync");
-  const rosterSync=useRosterStatusSync(syncAllowed,()=>{void revalidator.revalidate();});
+  const rosterSync=useRosterStatusSync(syncAllowed,()=>revalidator.revalidate());
   const bulkBusy=bulkActionBusy||rosterSync.busy;
   const [bulkMode,setBulkMode]=useState("");
   const searchInput=useRef<HTMLInputElement>(null);
@@ -359,8 +413,8 @@ export default function BillingListPage(){
   const toggleAll=(checked:boolean)=>{if(!checked){setSelected([]);setSelectionNotice("");return;}setSelected(pageIds.slice(0,100));setSelectionNotice(pageIds.length>100?t("Bulk actions are limited to 100 clients at a time."):"");};
   const toggleOne=(id:number,checked:boolean)=>{if(checked&&selected.length>=100&&!selected.includes(id)){setSelectionNotice(t("Bulk actions are limited to 100 clients at a time."));return;}setSelectionNotice("");setSelected(old=>checked?[...new Set([...old,id])]:old.filter(x=>x!==id));};
   const toggleCustomerStatus=async(id:number,current:string)=>{if(bulkBusy||!d.canBulk)return;const next=current==="active"?"inactive":"active";setBulkBusy(true);try{const response=await fetch("/api/customers/bulk",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"set-status",ids:[id],status:next})});const result=await response.json() as {success?:boolean;message?:string};if(!response.ok||!result.success)throw new Error(result.message||t("Status update failed"));revalidator.revalidate();}catch(error){window.alert(error instanceof Error?error.message:t("Status update failed"));}finally{setBulkBusy(false);}};
-  const syncSelected=async(ids:number[]=selected)=>{if(!bulkBusy)await rosterSync.run(ids);};
-  const syncAll=async()=>{if(!bulkBusy)await rosterSync.run();};
+  const syncSelected=async(ids:number[]=selected)=>{if(!bulkBusy&&navigation.state==="idle")await rosterSync.run(ids);};
+  const syncAll=async()=>{if(!bulkBusy&&navigation.state==="idle")await rosterSync.run();};
   const notifySelected=async(channel:"sms"|"email")=>{
     if(!selected.length||bulkBusy||!d.canNotify||navigation.state!=="idle"||
       (channel==="sms"?!d.smsConfigured:!d.emailConfigured))return;
@@ -405,7 +459,6 @@ export default function BillingListPage(){
     excel:<button onClick={excel}/>,csv:<button onClick={csv}/>,print:<button onClick={()=>window.print()}/>,
     refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
     download:d.canBulk&&<button disabled={!selected.length||bulkBusy} onClick={downloadInvoices}/>,
-    sync:d.canSync&&<button disabled={!selected.length||bulkBusy} onClick={()=>void syncSelected()}/>,
     sms:d.canNotify&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,
     email:d.canNotify&&<button disabled={!selected.length||!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}/>,
     ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,d.canBulk&&<button disabled={!selected.length} onClick={()=>setBulkMode(key)}/>])),
@@ -415,7 +468,7 @@ export default function BillingListPage(){
   // Keep the shared action renderer, including original keys, permissions and
   // selected-client commands. Every saved layout uses the requested V4 header.
   const exportView={...d.listView,canManage:false,items:exportItems.map(item=>({...item,place:"toolbar" as const}))};
-  const moreView={...d.listView,canManage:false,items:d.listView.items.filter(item=>item.place==="selected"||(["toolbar","menu"].includes(item.place)&&!["excel","csv"].includes(item.id))).map(item=>item.place==="menu"?{...item,place:"toolbar" as const}:item)};
+  const moreView={...d.listView,canManage:false,items:d.listView.items.filter(item=>item.id!=="sync"&&(item.place==="selected"||(["toolbar","menu"].includes(item.place)&&!["excel","csv"].includes(item.id)))).map(item=>item.place==="menu"?{...item,place:"toolbar" as const}:item)};
   return <main className="bl-page" data-roster-reference={phoneRoster?"billing":undefined} data-erp-style="item:billing-list"><style>{`
 .bl-page{width:100%;min-width:0;max-width:100%;color:var(--jos-ink,#24334a);font-size:13px;line-height:1.4}
 .bl-page *{box-sizing:border-box}.bl-page :is(h1,h2,p){margin:0}.bl-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}.bl-head h1{font-size:22px;line-height:1.2;font-weight:800}.bl-breadcrumb{display:flex;gap:8px;font-size:11px;color:var(--jos-muted,#64748b);margin-bottom:7px}.bl-muted{font-size:11px;color:var(--jos-muted,#64748b)}
@@ -456,7 +509,7 @@ export default function BillingListPage(){
       </div>
     </div>
   </header>
-  <RosterSyncToolbar allowed={syncAllowed} selected={selected.length} busy={rosterSync.busy} blocked={bulkActionBusy} notice={rosterSync.notice} onAll={()=>void syncAll()} onSelected={()=>void syncSelected()}/>
+  <RosterSyncToolbar allowed={syncAllowed} selected={selected.length} target={rosterSync.target} blocked={bulkActionBusy||navigation.state!=="idle"} report={rosterSync.report} onAll={()=>void syncAll()} onSelected={()=>void syncSelected()}/>
   {d.canFilterConnection&&d.presence&&<nav className="roster-presence-nav" aria-label={t("Connection status")}>{([["Total Clients","total",""],["Online Clients","online","online"],["Offline Clients","offline","offline"],["Unknown / Stale Clients","unknown","unknown"]] as const).map(([label,key,status])=><Link key={key} data-status={key} aria-current={d.f.live===status?"page":undefined} to={filterUrl({connection_status:status,payment_status:""})}>{t(label)} <b>{d.presence?.available?d.presence[key].toLocaleString("en-BD"):"—"}</b></Link>)}</nav>}
   <span className="bl-copy-notice" role="status" aria-live="polite">{copyNotice}</span>
   {selectionNotice&&<p className="bl-muted" role="status" style={{color:"#92400e"}}>{selectionNotice}</p>}
@@ -592,13 +645,13 @@ export default function BillingListPage(){
           <GroupedListCells phoneRoster={phoneRoster} list="billing" view={d.listView} groups={billingGroups} row={r} phoneOptical={phoneRoster&&d.canReadRosterOnus&&<BillingRosterOnuCell sample={r.roster_onu} available={d.rosterOnusAvailable} t={t}/>} phoneAction={phoneRoster&&<ListActions list="billing" mode="row" view={rowView} row={r} receiveAllowed={mayCollect} receivePeriod={d.billingPeriod} commands={{status:d.canBulk&&<button type="button" className={"bl-status-toggle "+(r.status==="active"?"is-on":"is-off")} disabled={bulkBusy} aria-label={t(r.status==="active"?"Set customer inactive (stops future invoices)":"Set customer active (resumes future billing)")} aria-pressed={r.status==="active"} title={t("Customer Status")+": "+t(r.status==="active"?"Active":"Inactive")} onClick={()=>toggleCustomerStatus(Number(r.id),String(r.status||"inactive"))}><span className="bl-toggle-dot"/>{localizedKnownStatus(r.status==="active"?"active":"inactive")}</button>}}/>} phoneColumns={[{key:"vip",label:"VIP",after:"c10",value:Number(r.is_vip)===1?<span className="bl-phone-vip-badge">{t("VIP")}</span>:<></>},
             {key:"plan-fee",label:"Monthly Bill",after:"c11",value:r.monthly_bill==null?null:money(r.monthly_bill)}]}>
           <td>{phoneRoster&&r.client_code?<button type="button" className="roster-phone-copy-code" aria-label={t("Copy customer code")+": "+r.client_code} onClick={()=>copyValue(r.client_code)}>{r.client_code} <span aria-hidden="true">⧉</span></button>:<><span className="roster-code">{t("Code")}: {r.client_code||"—"}</span>{r.client_code&&<button type="button" className="bl-copy" title={t("Copy customer code")} aria-label={t("Copy customer code")} onClick={()=>copyValue(r.client_code)}>⧉</button>}</>}{phoneRoster&&canShowNetworkDetails&&<div data-list-col="c17" className="roster-phone-code-bw"><div data-list-col="c18"><div className="bl-live-rates"><span>↓ {trafficRate(r.live_traffic?.download_bps)}</span> · <span>↑ {trafficRate(r.live_traffic?.upload_bps)}</span>{!r.live_traffic?.rate_sampled_at&&<small className="bl-no-traffic"> · {t("no fresh sample")}</small>}</div></div></div>}{!phoneRoster&&Number(r.is_vip)===1&&<div className="bl-muted">{t("VIP Client")}</div>}</td><td><span className="bl-pppoe">{!phoneRoster?"PPP: ":""}{canShowNetworkDetails&&r.username?<ClientRemoteIpLink ip={r.live_traffic?.ip_state==="live"?r.live_traffic?.live_pppoe_ip:null} state={r.live_traffic?.ip_state} sourceColumns={["c17","c18"]}>{r.username}</ClientRemoteIpLink>:r.username||"—"}</span>{r.username&&<button type="button" className="bl-copy" title={t("Copy PPPoE username")} aria-label={t("Copy PPPoE username")} onClick={()=>copyValue(r.username)}>⧉</button>}{phoneRoster&&canShowPresence&&<span className="roster-phone-presence-dot" data-list-col="c18" data-tone={observedPresence(r)||"unknown"} title={localizedKnownStatus(observedPresence(r)||"unknown")}/>}
-          {phoneRoster&&d.canSync&&d.listView.items.some(item=>item.id==="sync")&&<button type="button" className="roster-phone-row-sync" data-menu-key="client-sync-row" disabled={bulkBusy} title={t("Sync Clients & Servers")} aria-label={t("Sync Clients & Servers")+": "+(r.client_code||r.name||r.id)} onClick={()=>void syncSelected([Number(r.id)])}>⟳</button>}</td><td><div className="bl-identity roster-identity"><RosterCustomerPhoto id={Number(r.id)} name={r.name} hasPhoto={!phoneRoster&&Number(r.roster_has_photo)===1} className="bl-avatar roster-avatar">{observedPresence(r)&&<span className={"roster-presence-dot "+observedPresence(r)} data-list-col="c18"/>}</RosterCustomerPhoto><Link className="roster-name" to={"/customers/"+r.id}>{r.name}</Link></div>{!phoneRoster&&canShowNetworkDetails&&<div className="bl-optical-link" data-list-col="c17"><div data-list-col="c18"><ClientNetworkDetails customerId={Number(r.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
+          {syncAllowed&&<RosterRowSync label={String(r.client_code||r.name||r.id)} active={rosterSync.target?.kind==="row"&&rosterSync.target.id===Number(r.id)} disabled={bulkBusy||navigation.state!=="idle"} onSync={()=>void rosterSync.runRow(Number(r.id))}/>}</td><td><div className="bl-identity roster-identity"><RosterCustomerPhoto id={Number(r.id)} name={r.name} hasPhoto={!phoneRoster&&Number(r.roster_has_photo)===1} className="bl-avatar roster-avatar">{observedPresence(r)&&<span className={"roster-presence-dot "+observedPresence(r)} data-list-col="c18"/>}</RosterCustomerPhoto><Link className="roster-name" to={"/customers/"+r.id}>{r.name}</Link></div>{!phoneRoster&&canShowNetworkDetails&&<div className="bl-optical-link" data-list-col="c17"><div data-list-col="c18"><ClientNetworkDetails customerId={Number(r.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
           <td><span className="bl-phone">{r.mobile_number||r.phone||"—"}{whatsapp(r.mobile_number||r.phone)&&<a className="bl-whatsapp" href={whatsapp(r.mobile_number||r.phone)!} target="_blank" rel="noopener noreferrer" title={t("Open WhatsApp")} aria-label={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</span></td><td><span className="roster-code">⌖ {[r.zone_name,r.sub_zone_name,r.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
           <td>{r.client_type||"—"}{r.client_profile&&<div className="bl-muted">{t(r.client_profile)}</div>}</td><td>{r.connection_type||"—"}</td><td>{r.address||"—"}</td><td><span className="roster-package">{r.package_name||"—"}</span>{canShowNetworkDetails&&<div data-list-col="c17"><div data-list-col="c18">{!phoneRoster&&<div className="bl-live-rates"><span>↓ {trafficRate(r.live_traffic?.download_bps)}</span> · <span>↑ {trafficRate(r.live_traffic?.upload_bps)}</span>{!r.live_traffic?.rate_sampled_at&&<small className="bl-no-traffic"> · {t("no fresh sample")}</small>}</div>}{!phoneRoster&&r.live_traffic?.rate_sampled_at&&<ClientTrafficSparkline history={r.live_traffic.rate_history||[]} compact/>}{!phoneRoster&&<ClientNetworkDetails customerId={Number(r.id)} allowed={canShowNetworkDetails} mode="traffic" label={t("Live graph")}/>}</div></div>}</td><td>{r.speed_mbps?r.speed_mbps+" Mbps":"—"}</td>
           <td><CustomerBillingSettings customerId={Number(r.id)} customerName={r.name} expiry={r.expire_date} isVip={r.is_vip===undefined?undefined:Number(r.is_vip)===1} allowed={d.listView.items.some(item=>["extend-date","grace-date","edit"].includes(item.id))} from="billing" variant="inline"><span className={"bl-expiry is-"+expiryState(r.expire_date)}>{expiryLabel(r.expire_date)}</span></CustomerBillingSettings></td><td>{phoneRoster?(Number(r.period_invoice_count)>0?<Link className="bl-invoice-mark" to={invoiceRecordsUrl(Number(r.id))} title={t("Invoice Records")+": "+money(r.period_amount)} aria-label={t("Invoice Records")+": "+(r.name||r.client_code||r.id)}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></svg></Link>:"—"):Number(r.period_invoice_count)>0?<Link to={invoiceRecordsUrl(Number(r.id))} className="bl-invoice-row-link" aria-label={t("Invoice Records")+": "+(r.name||r.client_code||r.id)}>{money(r.period_amount)}</Link>:money(r.period_amount)}</td><td>{money(r.period_received)}</td><td title={t("VAT is not tracked in this ledger")}>—</td>
-          <td><span title={r.period_payment_status==="no-invoice"?noInvoiceLabel:undefined} className={"bl-payment-line "+(r.period_payment_status==="no-invoice"?"is-unbilled":r.period_payment_status==="partial"?"is-partial":Number(r.period_due)>0?"is-due":"is-paid")}>{r.period_payment_status==null?"—":r.period_payment_status==="paid"?money(r.period_received):r.period_payment_status==="partial"?t("Partial")+": "+money(r.period_due):r.period_payment_status==="unpaid"?t("Due")+": "+money(r.period_due):t("No Invoice")}</span>{!phoneRoster&&r.period_payment_status==="no-invoice"&&sourceFieldVisible("c11")&&r.monthly_bill!=null&&<small className="bl-package-charge" data-list-col="c11" title={packageChargeLabel} aria-label={packageChargeLabel+": "+money(r.monthly_bill)}>{t("Package")}: {money(r.monthly_bill)}</small>}</td><td>{money(r.advance)}</td><td><span className="bl-payment-meta">{r.period_payment_method&&<PaymentMethodBadge method={r.period_payment_method} iconOnly={phoneRoster}/>}{phoneRoster&&r.period_receipt_collector&&<span className="bl-collector-mark" role="img" aria-label={t("Received by")+": "+r.period_receipt_collector} title={t("Received by")+": "+r.period_receipt_collector}><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19v-1a7 7 0 1 1 14 0v1z"/></svg></span>}{r.period_last_payment&&<span>{dateText(r.period_last_payment)}</span>}</span></td><td><span className="roster-package">◉ {r.server_name||t("Not assigned")}</span>{phoneRoster&&canShowNetworkDetails&&["live","waiting"].includes(r.live_traffic?.ip_state)&&<div data-list-col="c18" className="bl-router-addresses">
-           {[r.live_traffic.live_pppoe_ip,r.live_traffic.live_pppoe_ipv6].filter((ip,index,ips)=>ip&&ips.indexOf(ip)===index).map(ip=><div className="bl-router-ip" key={ip}><span>{ip.includes(":")?"IPv6":"IPv4"}: </span><ClientRemoteIpLink ip={ip} state="live">{ip}</ClientRemoteIpLink></div>)}
-           {r.live_traffic.live_pppoe_mac&&<div className="bl-router-mac"><span>MAC: {r.live_traffic.live_pppoe_mac}</span><BillingMacLockMark state={r.live_traffic.mac_lock_state} t={t}/></div>}
+          <td><span title={r.period_payment_status==="no-invoice"?noInvoiceLabel:undefined} className={"bl-payment-line "+(r.period_payment_status==="no-invoice"?"is-unbilled":r.period_payment_status==="partial"?"is-partial":Number(r.period_due)>0?"is-due":"is-paid")}>{r.period_payment_status==null?"—":r.period_payment_status==="paid"?money(r.period_received):r.period_payment_status==="partial"?t("Partial")+": "+money(r.period_due):r.period_payment_status==="unpaid"?t("Due")+": "+money(r.period_due):t("No Invoice")}</span>{!phoneRoster&&r.period_payment_status==="no-invoice"&&sourceFieldVisible("c11")&&r.monthly_bill!=null&&<small className="bl-package-charge" data-list-col="c11" title={packageChargeLabel} aria-label={packageChargeLabel+": "+money(r.monthly_bill)}>{t("Package")}: {money(r.monthly_bill)}</small>}</td><td>{money(r.advance)}</td><td><span className="bl-payment-meta">{r.period_payment_method&&<PaymentMethodBadge method={r.period_payment_method} iconOnly={phoneRoster}/>}{phoneRoster&&r.period_receipt_collector&&<span className="bl-collector-mark" role="img" aria-label={t("Received by")+": "+r.period_receipt_collector} title={t("Received by")+": "+r.period_receipt_collector}><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19v-1a7 7 0 1 1 14 0v1z"/></svg></span>}{r.period_last_payment&&<span>{dateText(r.period_last_payment)}</span>}</span></td><td><span className="roster-package">◉ {r.server_name||t("Not assigned")}</span>{phoneRoster&&canShowNetworkDetails&&<div data-list-col="c18" className="bl-router-addresses">
+           {[r.live_traffic?.live_pppoe_ip,r.live_traffic?.live_pppoe_ipv6].filter((ip,index,ips)=>ip&&ips.indexOf(ip)===index).map(ip=><div className="bl-router-ip" key={ip}><span>{ip.includes(":")?"IPv6":"IPv4"}: </span><ClientRemoteIpLink ip={ip} state="live">{ip}</ClientRemoteIpLink></div>)}
+           <BillingMacLockMark customerId={Number(r.id)} allowed={d.canBulk&&d.canSync&&Boolean(r.username)} initial={r.live_traffic?.live_pppoe_mac} state={r.live_traffic?.mac_lock_state} t={t} bn={language==="bn"}/>
           </div>}</td>
           <td><CustomerConnectionControl customerId={Number(r.id)} customerName={r.name||""} customerCode={r.client_code||r.username||""} observedStatus={observedPresence(r)} allowed={d.canBulk&&d.canSync} lazy compact diagnosticsInBillingIdentity={phoneRoster} presenceInSwitch={phoneRoster} details={<span className="bl-control-duration"><ConnectionDuration status={observedPresence(r)} since={observedPresence(r)==="online"?r.online_since:observedPresence(r)==="offline"?r.offline_since:null}/></span>}/></td>
 
