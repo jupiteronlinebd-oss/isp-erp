@@ -1,3 +1,4 @@
+import { dispatchInvoiceWhatsapp, invoiceWhatsappWebhook } from "../app/lib/invoice-whatsapp.server";
 import { monthlyInvoicePortalUrl } from "../app/lib/invoice-delivery";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
@@ -1463,6 +1464,11 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    if(new URL(request.url).pathname==="/api/whatsapp/invoice-webhook"){
+      try{return await invoiceWhatsappWebhook(request,env);}
+      catch{return new Response(null,{status:503});}
+    }
+
     const url = new URL(request.url);
     const path = url.pathname;
     const page = documentPath(path);
@@ -1659,6 +1665,8 @@ export default {
       } catch (error) {
         console.error("Invoice notification dispatch failed", error);
       }
+      ctx.waitUntil(dispatchInvoiceWhatsapp(env,6).catch(()=>console.error("WhatsApp invoice dispatch unavailable")));
+
 
       try {
         const result=await runCustomerSchedules(env,new Date(event.scheduledTime));
