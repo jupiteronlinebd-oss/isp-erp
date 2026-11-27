@@ -90,9 +90,25 @@ export function summarizeLogTime(rows,now){
  return {latestAt,freshness:invalidTimestamps?"unknown":now.getTime()-Date.parse(latestAt)>86400000?"older-than-24h":"within-24h",invalidTimestamps};
 }
 
+// Bounded, read-only structural checks, not payment reconciliation or full ledger audit.
+export async function collectInvoiceStructureHealth(db){
+ const unknown={status:"unknown",sampled:null,invalidAmounts:null,missingCustomers:null,truncated:false};
+ try{
+  const row=await db.prepare(`WITH recent AS (SELECT id,customer_id,amount,archived_at FROM invoices ORDER BY id DESC LIMIT 201),
+sample AS (SELECT * FROM recent ORDER BY id DESC LIMIT 200)
+SELECT COUNT(*) AS sampled,
+ COALESCE(SUM(CASE WHEN typeof(s.amount) NOT IN ('integer','real') THEN 1 ELSE 0 END),0) AS invalid_amounts,
+ COALESCE(SUM(CASE WHEN s.archived_at IS NULL AND c.id IS NULL THEN 1 ELSE 0 END),0) AS missing_customers,
+ (SELECT COUNT(*) FROM recent) AS recent_count
+FROM sample s LEFT JOIN customers c ON c.id=s.customer_id`).first();
+  if(!row||![row.sampled,row.invalid_amounts,row.missing_customers,row.recent_count].every(v=>Number.isSafeInteger(v)&&v>=0)||row.recent_count>201||row.sampled!==Math.min(row.recent_count,200)||row.invalid_amounts>row.sampled||row.missing_customers>row.sampled)return unknown;
+  return {status:row.sampled===0?"no-records":row.invalid_amounts||row.missing_customers?"review-needed":"no-sampled-anomalies",sampled:row.sampled,invalidAmounts:row.invalid_amounts,missingCustomers:row.missing_customers,truncated:row.recent_count>200};
+ }catch{return unknown;}
+}
+
 export async function collectSystemHealth(db,readStorage,now=new Date()){
  const checkedAt=now.toISOString();
- const report={schemaVersion:1,checkedAt,moduleSchema:Object.entries(MODULE_SCHEMA_GROUPS).map(([module,tables])=>({module,status:"unknown",expected:tables.length,present:null})),database:{status:"unknown",latencyMs:null},logs:{status:"unknown",sampled:null,errors:null,warnings:null,truncated:false,latestAt:null,freshness:"unknown",invalidTimestamps:null},networkReceipt:{status:"unknown",receivedAt:null},backup:{status:"unknown",completedAt:null},storage:{status:"unknown",usagePercent:null}};
+ const report={schemaVersion:1,checkedAt,moduleSchema:Object.entries(MODULE_SCHEMA_GROUPS).map(([module,tables])=>({module,status:"unknown",expected:tables.length,present:null})),database:{status:"unknown",latencyMs:null},logs:{status:"unknown",sampled:null,errors:null,warnings:null,truncated:false,latestAt:null,freshness:"unknown",invalidTimestamps:null},networkReceipt:{status:"unknown",receivedAt:null},invoiceStructure:{status:"unknown",sampled:null,invalidAmounts:null,missingCustomers:null,truncated:false},backup:{status:"unknown",completedAt:null},storage:{status:"unknown",usagePercent:null}};
  const safeCount=v=>Number.isSafeInteger(v)&&v>=0;
  const t=Date.now();
  try{
@@ -103,6 +119,7 @@ export async function collectSystemHealth(db,readStorage,now=new Date()){
  if(report.database.status!=="responding")return report;
  await Promise.all([
   (async()=>{report.moduleSchema=await collectModuleSchemaHealth(db)})(),
+  (async()=>{report.invoiceStructure=await collectInvoiceStructureHealth(db)})(),
   (async()=>{try{
     const result=await db.prepare("SELECT level,created_at FROM system_logs ORDER BY id DESC LIMIT 201").all();
     if(result?.success===false||!Array.isArray(result?.results)||result.results.length>201)return;
@@ -124,11 +141,7 @@ export async function collectSystemHealth(db,readStorage,now=new Date()){
     if(!row){report.backup.status="no-records";return;}
     if(["queued","running","success","failed"].includes(row.status)){
      report.backup.status=row.status;
-     const value=row.completed_at;
-     if(typeof value==="string"&&value.length<=32&&/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z?$/.test(value)){
-      const iso=value.replace(" ","T").replace(/Z?$/,"Z");
-      if(Number.isFinite(Date.parse(iso)))report.backup.completedAt=new Date(iso).toISOString();
-     }
+     report.backup.completedAt=healthTimestamp(row.completed_at,now);
     }
   }catch{}})(),
   (async()=>{try{

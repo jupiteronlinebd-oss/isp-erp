@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {summarizeLogTime,collectModuleSchemaHealth,collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,systemUpdateMasterLink} from "../app/lib/system-health.server.mjs";
+import {collectInvoiceStructureHealth,summarizeLogTime,collectModuleSchemaHealth,collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,systemUpdateMasterLink} from "../app/lib/system-health.server.mjs";
 async function runHealthTests(collect,readScheduled,scheduled,assert){
  const now=new Date("2026-11-27T01:00:00Z"),seen=[];
  let logged;
@@ -28,7 +28,7 @@ async function runHealthTests(collect,readScheduled,scheduled,assert){
  check(await readScheduled(cache,new Date("2026-11-27T00:59:00Z"))===null,"future evidence accepted");
  check(await readScheduled({get:async()=>({...logged,source:"manual"})},now)===null,"untrusted source accepted");
  check((await scheduled({DB:db,CACHE:{put:async()=>{throw Error("private")}}},storage,now)).stored===false,"cache failure mislabeled");
- check(seen.every(sql=>/^SELECT /.test(sql)),"unexpected business-data write");
+ check(seen.every(sql=>/^SELECT /.test(sql)||sql.startsWith("WITH recent AS (SELECT id,customer_id,amount,archived_at FROM invoices")),"unexpected business-data write");
  return n;
 }
 console.log("System health probe checks passed:",await runHealthTests(collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,assert.ok));
@@ -179,3 +179,24 @@ assert.ok(!JSON.stringify(receiptReport).includes("PRIVATE-"));
 const invalidReceipt=await collectSystemHealth({prepare(sql){return {first:async()=>sql==="SELECT 1 AS ok"?{ok:1}:sql.includes("network_router_telemetry")?{received_at:"2026-11-27 09:37:01"}:null,all:async()=>({results:[]})}}},async()=>({}),evidenceNow);
 assert.deepEqual(invalidReceipt.networkReceipt,{status:"unknown",receivedAt:null});
 console.log("PASS log evidence age and latest telemetry receipt: seven timestamp cases and read-only integration");
+
+const invoiceDb=new DatabaseSync(":memory:");
+try{
+ const sqls=[];
+ const adapter={prepare(sql){sqls.push(sql);return {first:async()=>invoiceDb.prepare(sql).get()}}};
+ invoiceDb.exec("CREATE TABLE customers(id INTEGER PRIMARY KEY); CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,archived_at TEXT);");
+ assert.deepEqual(await collectInvoiceStructureHealth(adapter),{status:"no-records",sampled:0,invalidAmounts:0,missingCustomers:0,truncated:false});
+ invoiceDb.exec("INSERT INTO customers VALUES(1); INSERT INTO invoices VALUES(1,1,0,NULL),(2,2,12,'2026-11-01'),(3,1,-5,NULL);");
+ assert.deepEqual(await collectInvoiceStructureHealth(adapter),{status:"no-sampled-anomalies",sampled:3,invalidAmounts:0,missingCustomers:0,truncated:false});
+ invoiceDb.exec("INSERT INTO invoices VALUES(4,1,'invalid',NULL),(5,2,40,NULL),(6,1,NULL,NULL);");
+ assert.deepEqual(await collectInvoiceStructureHealth(adapter),{status:"review-needed",sampled:6,invalidAmounts:2,missingCustomers:1,truncated:false});
+ const insert=invoiceDb.prepare("INSERT INTO invoices VALUES(?,1,100,NULL)");for(let i=7;i<=206;i++)insert.run(i);
+ assert.deepEqual(await collectInvoiceStructureHealth(adapter),{status:"no-sampled-anomalies",sampled:200,invalidAmounts:0,missingCustomers:0,truncated:true});
+ for(const row of [null,{sampled:201,recent_count:201,invalid_amounts:0,missing_customers:0},{sampled:5,recent_count:5,invalid_amounts:6,missing_customers:0},{sampled:"5",recent_count:5,invalid_amounts:0,missing_customers:0},{sampled:1,recent_count:2,invalid_amounts:0,missing_customers:0}])assert.equal((await collectInvoiceStructureHealth({prepare(){return {first:async()=>row}}})).status,"unknown");
+ assert.equal((await collectInvoiceStructureHealth({prepare(){throw Error("private")}})).status,"unknown");
+ assert.ok(sqls.every(sql=>sql.startsWith("WITH recent AS (SELECT")&&!/\b(INSERT|UPDATE|DELETE|DROP)\b/i.test(sql)));
+ const integrated=await collectSystemHealth({prepare(sql){return {first:async()=>sql==="SELECT 1 AS ok"?{ok:1}:sql.startsWith("WITH recent AS")?invoiceDb.prepare(sql).get():sql.includes("erp_backup_runs")?{status:"success",completed_at:"2026-11-28T00:00:00Z"}:null,all:async()=>({results:[]})}}},async()=>({}),evidenceNow);
+ assert.equal(integrated.invoiceStructure.sampled,200);
+ assert.equal(integrated.backup.completedAt,null);
+ console.log("PASS bounded invoice structure: 200 latest rows, archived reference exception, non-numeric amounts, no reconciliation claim, malformed/failed evidence and future backup timestamp");
+}finally{invoiceDb.close()}
