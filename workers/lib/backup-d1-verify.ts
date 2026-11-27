@@ -10,6 +10,7 @@ export type IsolatedRestoreVerification = {
   verifiedRows: number;
   foreignKeyViolations: number;
   integrity: string;
+  integrityMethod: "quick_check";
 };
 
 function quoteTable(table: string): string {
@@ -38,15 +39,23 @@ export async function verifyIsolatedD1Restore(
     }
     verifiedRows += item.expectedRows;
   }
-  const integrity = await isolatedDb.prepare("PRAGMA integrity_check").first<Record<string, string>>();
-  const integrityResult = integrity ? Object.values(integrity)[0] : "";
-  if (integrityResult !== "ok") throw new Error("Isolated database integrity check failed");
+  // Cloudflare D1 rejects PRAGMA integrity_check (SQLITE_AUTH); quick_check is
+  // supported and is deliberately identified as the narrower SQLite check.
+  // Do not call this a full integrity_check or silently ignore unavailable results.
+  const integrity = await isolatedDb.prepare("PRAGMA quick_check").all<Record<string, string>>();
+  const rows = integrity.results;
+  if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.quick_check !== "ok") {
+    throw new Error("Isolated database quick integrity check failed");
+  }
   const violations = await isolatedDb.prepare("PRAGMA foreign_key_check").all();
-  if ((violations.results ?? []).length) throw new Error("Isolated restore foreign-key check failed");
+  if (!Array.isArray(violations.results) || violations.results.length) {
+    throw new Error("Isolated restore foreign-key check failed");
+  }
   return {
     verifiedTables: expectations.length,
     verifiedRows,
     foreignKeyViolations: 0,
     integrity: "ok",
+    integrityMethod: "quick_check",
   };
 }
