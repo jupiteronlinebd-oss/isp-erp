@@ -1679,6 +1679,21 @@ async function tenantStageGate(request:Request,env:Env,ctx:ExecutionContext):Pro
   return null;
 }
 
+// A D1 capacity failure is not a credential rejection or successful command
+// receipt. Keep the existing authenticated handlers and their idempotency
+// contracts; do not repeat any request here, especially a possible write.
+async function withNetworkStorageAvailability(route:string,readOnly:boolean,run:()=>Promise<Response>):Promise<Response>{
+  try{return await run();}
+  catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    if(!/\bD1_ERROR\b/i.test(message)||!/\bD1 DB is overloaded\b/i.test(message))throw error;
+    console.warn("Network storage temporarily overloaded",{route,readOnly});
+    return Response.json({success:false,error:"Network storage temporarily unavailable.",code:"NETWORK_STORAGE_OVERLOADED",
+      ...(readOnly?{retryable:true}:{outcome:"unconfirmed"})},
+      {status:503,headers:{"Cache-Control":"no-store",...(readOnly?{"Retry-After":"30"}:{})}});
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const stageFailure=await tenantStageGate(request,env,ctx);
@@ -1723,11 +1738,11 @@ export default {
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
      const publicConnectionControl = path.match(/^\/api\/network-ingest\/(\d+)\/connection-commands$/);
     const publicPppoeAgent = path.match(/^\/api\/mikrotik\/pppoe-agents\/(\d+)\/commands$/);
-    if (path === "/api/mikrotik/agent/poll") return securityHeaders(await handleMikrotikAgentPoll(request,env));
+    if (path === "/api/mikrotik/agent/poll") return securityHeaders(await withNetworkStorageAvailability("agent-poll",false,()=>handleMikrotikAgentPoll(request,env)));
     if (path === "/api/mikrotik/agent/ping") return securityHeaders(await handleMikrotikAgentPing(request,env));
     if (path === "/api/mikrotik/agent/discovery") return securityHeaders(await handleMikrotikAgentDiscovery(request,env));
     if (path === "/api/mikrotik/agent/ack") return securityHeaders(await handleMikrotikAgentAck(request,env));
-    if (path === "/api/mikrotik/agent/accounting") return securityHeaders(await handleMikrotikAgentAccounting(request,env));
+    if (path === "/api/mikrotik/agent/accounting") return securityHeaders(await withNetworkStorageAvailability("agent-accounting",false,()=>handleMikrotikAgentAccounting(request,env)));
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
     const isClientOnlyPath = page === "/client" || page === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
 
@@ -1744,7 +1759,7 @@ export default {
     }
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
-      return securityHeaders(await handleNetworkIngest(request,env,id));
+      return securityHeaders(await withNetworkStorageAvailability("network-ingest",false,()=>handleNetworkIngest(request,env,id)));
     }
 
     if (publicNetworkAccountingIngest) {
@@ -1815,7 +1830,14 @@ export default {
     if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession)); }
     if (path === "/api/network-ingest/ping-targets") { const session=await getStaffSession(env as AuthEnv,request); if(!session)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleNetworkPingTargets(request,env,session)); }
     if (path === "/api/network-ingest/packet-loss") { const session=await getStaffSession(env as AuthEnv,request); if(!session)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePacketLossHistory(request,env,session)); }
-    if (path === "/api/network-ingest/status") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkIngestStatus(request,env,staffSession)); }
+    if (path === "/api/network-ingest/status") {
+      let staffSession:Awaited<ReturnType<typeof getStaffSession>>;
+      try{staffSession=await getStaffSession(env as AuthEnv,request,false,{throwOnError:true});}
+      catch{return securityHeaders(Response.json({success:false,error:"Session verification temporarily unavailable",retryable:true},{status:503,headers:{"Cache-Control":"no-store"}}));}
+      if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
+      if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403}));
+      return securityHeaders(await withNetworkStorageAvailability("network-ingest-status",request.method==="GET",()=>handleNetworkIngestStatus(request,env,staffSession)));
+    }
     if (path === "/api/network-ingest/credentials") {
       const staffSession=await getStaffSession(env as AuthEnv,request);
       if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
