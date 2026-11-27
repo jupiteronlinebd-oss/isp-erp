@@ -68,10 +68,10 @@ const invoiceColumns = ["id", "customer_id", "invoice_number", "package_id", "am
 type InvoiceRow = Record<typeof invoiceColumns[number], Value> & { package_name: string | null; ledger_json: string };
 const invoiceSelect = `SELECT ${invoiceColumns.map(column => "i." + column).join(",")},p.name AS package_name,${ledgerSql} AS ledger_json
   FROM invoices i LEFT JOIN packages p ON p.id=i.package_id`;
-async function invoiceRows(db: D1Database, actor: StaffSession, customerId: number, invoiceId?: number): Promise<InvoiceRow[]> {
-  return (await db.prepare(`${invoiceSelect} WHERE i.customer_id=? AND i.archived_at IS NULL${invoiceId ? " AND i.id=?" : ""}
+async function invoiceRows(db: D1Database, actor: StaffSession, customerId: number, invoiceId?: number, period?: string | null): Promise<InvoiceRow[]> {
+  return (await db.prepare(`${invoiceSelect} WHERE i.customer_id=? AND i.archived_at IS NULL${invoiceId ? " AND i.id=?" : ""}${period ? " AND COALESCE(i.billing_period,substr(i.issue_date,1,7))=?" : ""}
     AND EXISTS(SELECT 1 FROM customers c WHERE c.id=i.customer_id AND c.archived_at IS NULL AND (?=1 OR ${STAFF_CUSTOMER_SCOPE_SQL})) ORDER BY i.id DESC LIMIT 200`)
-    .bind(customerId, ...(invoiceId ? [invoiceId] : []), admin(actor) ? 1 : 0, actor.staffId).all<InvoiceRow>()).results || [];
+    .bind(customerId, ...(invoiceId ? [invoiceId] : []), ...(period ? [period] : []), admin(actor) ? 1 : 0, actor.staffId).all<InvoiceRow>()).results || [];
 }
 async function editSnapshot(invoice: InvoiceRow): Promise<string> {
   return digestHex(JSON.stringify([invoiceColumns.map(column => invoice[column] ?? null), invoice.ledger_json]));
@@ -156,7 +156,9 @@ export async function invoiceCustomerDue(db: D1Database, actor: StaffSession, cu
   return scopedInvoiceDue(db, actor, customerId);
 }
 
-export async function profileInvoices(db: D1Database, actor: StaffSession, rawId: unknown) {
+export async function profileInvoices(db: D1Database, actor: StaffSession, rawId: unknown, rawPeriod?: string | null) {
+  const period = invoicePeriod(rawPeriod);
+  if (rawPeriod != null && !period) throw new InvoiceEditorError("A valid billing month is required.");
   const customerId = positiveId(rawId);
   if (!customerId) throw new InvoiceEditorError("A valid customer is required.");
   const access = await sourceAccess(db, actor);
@@ -164,7 +166,7 @@ export async function profileInvoices(db: D1Database, actor: StaffSession, rawId
   const customer = await scopedCustomer(db, actor, customerId);
   if (!customer) throw new InvoiceEditorError("Customer unavailable in your assigned Branch/POP.", 404);
   const canEdit = hasPermission(actor, "billing.update_invoice");
-  const [rows, packages, network, due] = await Promise.all([invoiceRows(db, actor, customerId), packageOptions(db, actor, customer), canEdit ? packageContext(db, actor, customerId) : Promise.resolve(null), scopedInvoiceDue(db, actor, customerId)]);
+  const [rows, packages, network, due] = await Promise.all([invoiceRows(db, actor, customerId, undefined, period), packageOptions(db, actor, customer), canEdit ? packageContext(db, actor, customerId) : Promise.resolve(null), scopedInvoiceDue(db, actor, customerId)]);
   const { router_id: _routerId, ...publicCustomer } = customer;
   return { success: true, customer_id: customerId,
     customer: { ...publicCustomer, customer_snapshot: network?.snapshot || null, due },

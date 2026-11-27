@@ -101,7 +101,10 @@ function profileInvoiceRequest(method,u,body){
  if(!canReadFixtureBilling())return Response.json({success:false,message:'Billing is not available to this fixture role.'},{status:403});
  const id=Number(method==='GET'?u.searchParams.get('customer_id'):body?.customer_id),profile=invoiceProfile(id);
  if(!profile)return Response.json({success:false,message:'Customer unavailable'},{status:404});
- if(method==='GET')return Response.json(profile);
+ if(method==='GET'){
+  const period=u.searchParams.get('period');
+  return Response.json({...profile,invoices:profile.invoices.filter(invoice=>!period||invoice.billing_period===period)});
+ }
  const outcome=window.__fixtureInvoiceOutcome;window.__fixtureInvoiceOutcome=null;
  if(outcome==='conflict')return Response.json({success:false,message:'The bill changed. Refresh and reopen its latest version.'},{status:409});
  const pkg=fixturePackages.find(item=>item.id===body?.package_id)||null;

@@ -32,6 +32,10 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
   customerId: number; compact?: boolean; from?: string | null; to?: string | null; initialQuery?: string; initialStatus?: string;
 }) {
   const { t, language } = useUiLanguage(), bn = language === "bn";
+  const defaultPeriod = from?.slice(0,7) || new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit"}).format(new Date());
+  const [periodOverride, setPeriodOverride] = useState<{ forPeriod: string; value: string } | null>(null);
+  const period = periodOverride?.forPeriod === defaultPeriod ? periodOverride.value : defaultPeriod;
+  const [loadedPeriod,setLoadedPeriod] = useState("");
   const [profile, setProfile] = useState<InvoiceProfile | null>(null), [error, setError] = useState("");
   const [loading, setLoading] = useState(true), [revision, setRevision] = useState(0);
   const [query, setQuery] = useState(initialQuery), [status, setStatus] = useState(initialStatus);
@@ -40,22 +44,22 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError("");
-    void fetch(`/api/invoices?view=profile&customer_id=${customerId}`, { credentials: "same-origin", cache: "no-store", signal: controller.signal })
+    void fetch(`/api/invoices?view=profile&customer_id=${customerId}&period=${encodeURIComponent(period)}`, { credentials: "same-origin", cache: "no-store", signal: controller.signal })
       .then(async response => {
         const result = await response.json() as InvoiceProfile;
         if (!response.ok || !result.success || result.customer_id !== customerId || !Array.isArray(result.invoices))
           throw Error(result.message || result.error || (bn ? "বিলের তথ্য পাওয়া যায়নি।" : "Bill details are unavailable."));
-        setProfile(result);
+        if (!controller.signal.aborted) { setProfile(result); setLoadedPeriod(period); }
       }).catch(error => { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Bill details are unavailable."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [customerId, revision]);
+  }, [customerId, period, revision]);
   useEffect(() => subscribeCustomerUpdates(update => {
     if (update.customerId === customerId) setRevision(value => value + 1);
   }), [customerId]);
   useEffect(() => { setEditor(null); setProfile(null); setNotice(""); setPage(1); }, [customerId]);
   useEffect(() => { setQuery(initialQuery); setStatus(initialStatus); }, [customerId, initialQuery, initialStatus]);
-  useEffect(() => setPage(1), [query, status, from, to, pageSize]);
+  useEffect(() => setPage(1), [query, status, from, to, pageSize, period]);
   const rows = (profile?.invoices || []).filter(row => {
     const date = String(row.issue_date || row.billing_period || "").slice(0, 10);
     return (status === "all" || row.status === status) && (!from || date >= from) && (!to || date <= to)
@@ -63,12 +67,13 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
   });
   const pages = Math.max(1, Math.ceil(rows.length / pageSize)), currentPage = Math.min(page, pages);
   const visible = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  const ready = profile?.customer_id === customerId;
+  const ready = profile?.customer_id === customerId && loadedPeriod === period;
   return <section className={`customer-bills-panel${compact ? " is-compact" : ""}`} data-menu-key="customer-generated-bills">
     <header className="customer-bills-heading"><div><h2>{bn ? "তৈরি ও সংশোধিত বিল" : "Generated & Updated Bills"}</h2>
       <p>{bn ? "মাসভিত্তিক বিল, প্যাকেজ, টাকা ও মন্তব্য" : "Invoice months, packages, amounts and remarks"}</p></div>
       {ready && profile.canCreate && <button type="button" className="cb-primary" data-menu-key="profile-generate-bill" onClick={() => setEditor({ invoice: null, customer: profile.customer })}>＋ {t("Generate Bill")}</button>}
     </header>
+    <label>{bn ? "বিলের মাস" : "Billing month"} <input type="month" min="2000-01" max="2100-12" value={period} onChange={event => { const value=event.currentTarget.value; if (/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/.test(value)) {setPeriodOverride({forPeriod:defaultPeriod,value});setEditor(null);} }}/></label>
     {notice && <p role="status" className="cb-success">{notice}</p>}
     {error && <div role="alert" className="cb-error">{error}<button type="button" onClick={() => setRevision(value => value + 1)}>{t("Retry")}</button></div>}
     {loading && !ready && <p role="status">{t("Loading…")}</p>}
@@ -87,13 +92,14 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
           <td data-label={t("Amount")}><strong>{money(row.amount)}</strong><small className={`cb-state is-${row.status}`}>{t(row.status === "paid" ? "Paid" : row.status === "partial" ? "Partial" : row.status === "unpaid" ? "Due" : row.status)}</small></td>
           <td data-label={t("Due")}><strong>{money(row.due)}</strong>{amountOf(row.pending_amount) + amountOf(row.pending_discount) > 0 && <small>{bn ? "অনুমোদনের অপেক্ষায়" : "Pending"}: {money(amountOf(row.pending_amount) + amountOf(row.pending_discount))}</small>}</td>
           <td data-label={t("Remarks")}><span className="cb-remarks" title={row.notes || undefined}>{row.notes || "—"}</span></td>
-          <td data-label={t("Action")}>{profile.canEdit && <button type="button" data-menu-key="profile-edit-generated-bill" onClick={() => setEditor({ invoice: { ...row }, customer: { ...profile.customer } })}>{t("Edit")} ↗</button>}</td>
+          <td data-label={t("Action")}>{!["cancelled","canceled"].includes(row.status.toLowerCase())&&<a className="cb-history-link" href={`/billing/invoices/print?customer_id=${customerId}&invoice_id=${row.id}`} target="_blank" rel="noopener noreferrer">{bn?"প্রিন্ট / PDF":"Print / PDF"}</a>} {profile.canEdit && <button type="button" data-menu-key="profile-edit-generated-bill" onClick={() => setEditor({ invoice: { ...row }, customer: { ...profile.customer } })}>{t("Edit")} ↗</button>}</td>
         </tr>)}{!visible.length && <tr><td colSpan={7}>{bn ? "এই ফিল্টারে কোনো বিল নেই।" : "No bills match these filters."}</td></tr>}</tbody></table>
       <footer className="cb-pagination"><label>{t("Show")} <select aria-label={bn ? "প্রতি পাতায় বিল" : "Bills per page"} value={pageSize} onChange={event => setPageSize(Number(event.target.value))}>{[5, 10, 25, 50].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
         <span>{rows.length ? (currentPage - 1) * pageSize + 1 : 0}–{Math.min(currentPage * pageSize, rows.length)} / {rows.length}</span>
         <button type="button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)} aria-label={t("Previous")}>‹</button><span>{currentPage} / {pages}</span><button type="button" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)} aria-label={t("Next")}>›</button></footer>
       <Link className="cb-history-link" to={`/customers/${customerId}?tab=payments`}>{bn ? "আদায়ের ইতিহাস ও রসিদ" : "Payment History & Receipts"} ↗</Link>
-      {editor && <BillEditor key={`${customerId}:${editor.invoice?.id || "new"}`} customerId={customerId} data={profile} editor={editor} onClose={() => setEditor(null)} onSaved={(message, packageUpdated) => {
+      {editor && <BillEditor key={`${customerId}:${editor.invoice?.id || "new"}`} customerId={customerId} data={profile} editor={editor} onClose={() => setEditor(null)} onSaved={(message, packageUpdated, generatedPeriod) => {
+        if (generatedPeriod) setPeriodOverride({forPeriod:defaultPeriod,value:generatedPeriod});
         setEditor(null); setNotice(message); publishCustomerUpdate(customerId, packageUpdated ? "package" : "invoice");
       }} />}
     </>}
@@ -101,7 +107,7 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
 }
 
 function BillEditor({ customerId, data, editor, onClose, onSaved }: {
-  customerId: number; data: InvoiceProfile; editor: Editor; onClose: () => void; onSaved: (message: string, packageUpdated: boolean) => void;
+  customerId: number; data: InvoiceProfile; editor: Editor; onClose: () => void; onSaved: (message: string, packageUpdated: boolean, generatedPeriod?: string) => void;
 }) {
   const { t, language } = useUiLanguage(), bn = language === "bn", invoice = editor.invoice;
   const [packageId, setPackageId] = useState(String(invoice?.package_id ?? editor.customer.package_id ?? ""));
@@ -140,7 +146,7 @@ function BillEditor({ customerId, data, editor, onClose, onSaved }: {
       }
       if (result.customer_id !== customerId || (invoice && result.invoice_id !== invoice.id)) throw new TypeError("Unverified bill response");
       const sync = result.current_package_updated ? (bn ? " বর্তমান প্যাকেজ আপডেট হয়েছে; রাউটারের সমন্বয় অবস্থা দেখুন।" : " Current package updated; check the router sync state.") : "";
-      onSaved((invoice ? (bn ? "বিল সংশোধন হয়েছে।" : "Bill updated.") : (bn ? "বিল তৈরি হয়েছে।" : "Bill generated.")) + sync, Boolean(result.current_package_updated));
+      onSaved((invoice ? (bn ? "বিল সংশোধন হয়েছে।" : "Bill updated.") : (bn ? "বিল তৈরি হয়েছে।" : "Bill generated.")) + sync, Boolean(result.current_package_updated), invoice ? undefined : period);
     } catch (error) {
       if (!mounted.current) return;
       const uncertain = error instanceof TypeError || error instanceof SyntaxError;
