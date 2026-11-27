@@ -10,6 +10,7 @@ import json
 import http.client
 import re
 import subprocess
+from urllib.parse import urlsplit
 
 PATTERN = re.compile(r"dnsb|jupiter|mikrotik|routeros|netflow|ipfix|snmp|syslog|collector|nfcapd|nfdump|pmacct|softflowd|telegraf|zabbix|librenms|cacti", re.I)
 SAFE_NAME = re.compile(r"[A-Za-z0-9_.@-]{1,128}\Z")
@@ -100,15 +101,33 @@ def inventory(query=run):
             "container_candidates": containers[:LIMIT], "containers_capped": len(containers) > LIMIT,
             "live_polling_verified": False, "configuration_modified": False}
 
-def erp_connectivity(connect=http.client.HTTPSConnection):
-    """One fixed-origin TLS-verified GET; no cookies, auth token or response body."""
-    result = {"erp_origin": "https://erp.jupiterbd.net", "https_reachable": False,
+def erp_origin_parts(origin):
+    # Operator-supplied origin only; never read a URL from a remote response.
+    if not isinstance(origin, str) or len(origin) > 512 or any(ord(c) <= 32 or ord(c) >= 127 for c in origin):
+        raise ValueError("invalid ERP HTTPS origin")
+    parsed = urlsplit(origin)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.path not in ("", "/")
+            or parsed.query or parsed.fragment or "?" in origin or "#" in origin):
+        raise ValueError("invalid ERP HTTPS origin")
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", parsed.hostname):
+        raise ValueError("invalid ERP hostname")
+    port = parsed.port if parsed.port is not None else 443
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid ERP port")
+    return parsed.hostname, port
+
+
+def erp_connectivity(connect=http.client.HTTPSConnection, origin="https://erp.jupiterbd.net"):
+    """One configured-origin TLS-verified GET; no cookies, auth token or response body."""
+    host, port = erp_origin_parts(origin)
+    result = {"erp_origin": f"https://{host}" + (f":{port}" if port != 443 else ""), "https_reachable": False,
               "http_status": None, "release_sha": None, "auth_guard_verified": False,
               "authenticated_sync_verified": False, "configuration_modified": False}
     conn = None
     try:
         # HTTPSConnection verifies certificates and does not follow redirects.
-        conn = connect("erp.jupiterbd.net", port=443, timeout=8)
+        conn = connect(host, port=port, timeout=8)
         conn.request("GET", "/api/dashboard", headers={"Cache-Control": "no-cache"})
         response = conn.getresponse()
         result["https_reachable"] = True
@@ -186,6 +205,28 @@ def self_test():
     probe = erp_connectivity(unreachable)
     assert not probe["https_reachable"] and not probe["auth_guard_verified"]
     assert "PRIVATE" not in json.dumps(probe)
+    assert erp_origin_parts("https://isp.example.net:8443/") == ("isp.example.net", 8443)
+    for invalid in ("http://isp.example.net", "https://user:secret@isp.example.net",
+                    "https://isp.example.net/path", "https://isp.example.net?x=1",
+                    "https://isp.example.net:0", "https://isp.example.net:65536",
+                    "https://isp.example.net#fragment", "https://isp.example.net\n"):
+        try:
+            erp_connectivity(unreachable, origin=invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid origin accepted")
+    class CustomConnection:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("isp.example.net", 8443, 8)
+        def request(self, method, path, headers):
+            assert (method, path, headers) == ("GET", "/api/dashboard", {"Cache-Control": "no-cache"})
+        def getresponse(self):
+            return Reply(401, "b"*40)
+        def close(self):
+            pass
+    custom = erp_connectivity(CustomConnection, origin="https://isp.example.net:8443")
+    assert custom["erp_origin"] == "https://isp.example.net:8443" and custom["auth_guard_verified"]
     print("Synthetic DNSB-LOG service inventory and ERP connectivity checks passed")
 
 if __name__ == "__main__":
@@ -193,11 +234,17 @@ if __name__ == "__main__":
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--self-test", action="store_true")
     mode.add_argument("--erp-connectivity", action="store_true")
+    p.add_argument("--erp-origin", default=None, help="Explicit HTTPS origin for ERP connectivity check")
     args = p.parse_args()
+    if args.erp_origin is not None and not args.erp_connectivity:
+        p.error("--erp-origin requires --erp-connectivity")
     if args.self_test:
         self_test()
     elif args.erp_connectivity:
-        probe = erp_connectivity()
+        try:
+            probe = erp_connectivity(origin=args.erp_origin or "https://erp.jupiterbd.net")
+        except ValueError:
+            p.error("invalid ERP HTTPS origin")
         print(json.dumps(probe, indent=2, sort_keys=True))
         if not probe["auth_guard_verified"]:
             raise SystemExit(1)
