@@ -1,3 +1,4 @@
+import { CustomerImagePreview } from "../components/CustomerImagePreview";
 import { FirstBillActivationReview } from "../components/FirstBillActivationReview";
 import { billableCustomer } from "../lib/activation-invoice-plan";
 import { activationReviewSettings,checkActivationBill } from "../lib/activation-billing-review.server";
@@ -839,8 +840,8 @@ export default function EditCustomerPage() {
     nid_number:<Input label={label("nid_number")} name="nid_number" placeholder={t("Leave blank to keep existing NID")}/>,
     registration_form_no:fieldNode("registration_form_no"),
     special_note:<div className="client-note">{fieldNode("special_note","text",true)}</div>,
-    customer_photo:<div className="client-form-stack"><Input label={label("customer_photo")} name="customer_photo" type="file"/>{c.customer_photo_key&&<a href={`/api/customer-documents/${c.id}/photo`} target="_blank" rel="noreferrer">{t("View current customer photo")}</a>}</div>,
-    registration_form_photo:<div className="client-form-stack"><Input label={label("registration_form_photo")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&canViewSensitiveDocuments&&<a href={`/api/customer-documents/${c.id}/registration`} target="_blank" rel="noreferrer">{t("View current registration form")}</a>}</div>,
+    customer_photo:<div className="client-form-stack"><Input label={label("customer_photo")} name="customer_photo" type="file"/>{c.customer_photo_key&&<CustomerImagePreview src={`/api/customer-documents/${c.id}/photo`} label={t("View current customer photo")} triggerStyle={{justifySelf:"start"}}>{t("View current customer photo")}</CustomerImagePreview>}</div>,
+    registration_form_photo:<div className="client-form-stack"><Input label={label("registration_form_photo")} name="registration_form_photo" type="file"/>{c.registration_form_photo_key&&canViewSensitiveDocuments&&<CustomerImagePreview src={`/api/customer-documents/${c.id}/registration`} label={t("View current registration form")} documentImage triggerStyle={{justifySelf:"start"}}>{t("View current registration form")}</CustomerImagePreview>}</div>,
     nid_photo:<CustomerNidDocuments label={label("nid_photo")} compact side="front" customerId={c.id} hasFront={Boolean(c.nid_photo_key)} canView={canViewSensitiveDocuments}/>,
     nid_back_photo:<CustomerNidDocuments label={label("nid_back_photo")} compact side="back" customerId={c.id} hasBack={nidBackAvailable} canView={canViewSensitiveDocuments} backUnavailable={nidBackUnavailable}/>,
     mobile_number:fieldNode("mobile_number","tel"),
@@ -901,7 +902,7 @@ export default function EditCustomerPage() {
           <strong>{t("Saved KYC Scan History · আগের স্ক্যান")}</strong>
           {kycDocuments.length===0?<small>{t("No saved KYC scans. New scans are appended; earlier scans are retained.")}</small>:kycDocuments.map(doc=><div key={`${doc.source}-${doc.id}`} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap",borderTop:"1px solid #e2e8f0",paddingTop:8}}>
             <span>{doc.document_type.replaceAll("_"," ")} · {doc.created_at} · {Math.max(1,Math.round(doc.size_bytes/1024))} KB</span>
-            <a href={doc.source==="extended"?`/api/customer-kyc-extra-documents/${doc.id}`:`/api/customer-kyc-documents/${doc.id}`} target="_blank" rel="noopener noreferrer" style={{color:"#941b81",fontSize:12}}>{t("View protected scan")}</a>
+            <CustomerImagePreview src={doc.source==="extended"?`/api/customer-kyc-extra-documents/${doc.id}`:`/api/customer-kyc-documents/${doc.id}`} label={t("View protected scan")} documentImage triggerStyle={{fontSize:12}}>{t("View protected scan")}</CustomerImagePreview>
           </div>)}
         </div>:<small>{t("Saved scan history is protected by customers.nid.view permission.")}</small>}
         {canViewKyc&&onboardingConsents.length>0?<div style={{display:"grid",gap:8,border:"1px solid #dbe3eb",borderRadius:9,padding:12}}>

@@ -1397,3 +1397,10 @@
 .j-shell .j-content .client-roster-table .list-row-actions>.roster-menu-panel [data-roster-action]{
  min-height:44px!important
 }
+
+/* The same photo viewer, with a rectangular, pannable surface for documents. */
+.customer-image-preview-trigger{border:0;padding:0;background:transparent;color:var(--jos-action,#075af2);font:inherit;cursor:zoom-in;text-align:start;text-decoration:underline}
+.customer-image-preview-trigger:focus-visible{outline:2px solid var(--jos-action,#174e90);outline-offset:3px}
+.customer-document-dialog .roster-photo-stage{width:min(720px,calc(100vw - 36px));height:min(68dvh,760px);aspect-ratio:auto;border-radius:9px;overflow:auto;touch-action:pan-x pan-y;overscroll-behavior:contain}
+.customer-document-dialog .roster-photo-full{position:static;max-width:none;max-height:none;object-fit:contain}
+.customer-document-dialog .roster-photo-controls,.roster-photo-error-controls{position:static;transform:none;opacity:1;pointer-events:auto;flex-wrap:wrap}

@@ -124,3 +124,16 @@ assert.ok(shell.includes('id="erp-main-navigation"')&&shell.includes('onClick={t
   "Top-bar trigger and dashboard must share the root menu state");
 assert.ok(dashboard.includes('aria-controls="erp-main-navigation" aria-expanded={!!shell.sidebarOpen} onClick={shell.toggleSidebar}'),
   "The dashboard More button must open the same drawer and report its open state");
+
+const sharedImages=read("app/components/CustomerImagePreview.tsx");
+const rosterImages=read("app/components/ListColumns.tsx");
+const profileImages=read("app/routes/customers.$customerId.tsx");
+const documentCss=read("app/styles/client-roster.css");
+assert.ok(sharedImages.includes("function CustomerImagePreview")&&sharedImages.includes("dialog.current.showModal()")&&rosterImages.includes('<CustomerImagePreview key={id}'),
+  "Roster and document previews must share the existing native image viewer");
+assert.ok(profileImages.includes('contact-card?card=${card.card_id}`} label=')&&profileImages.includes('label={t("View protected scan")} documentImage'),
+  "Saved contact cards and NID scans must use protected in-page image controls");
+assert.ok(!nidFields.includes('href={savedUrl}')&&!edit.includes('target="_blank" rel="noreferrer">{t("View current customer photo")}'),
+  "Client Edit document previews must not navigate away");
+assert.ok(documentCss.includes(".customer-document-dialog .roster-photo-stage")&&documentCss.includes("touch-action:pan-x pan-y"),
+  "Document previews must remain rectangular and pannable");

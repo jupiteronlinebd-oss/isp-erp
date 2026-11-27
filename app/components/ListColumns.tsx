@@ -1,3 +1,4 @@
+import { CustomerImagePreview } from "./CustomerImagePreview";
 import { Children, Fragment, cloneElement, isValidElement, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { Link } from "react-router";
 import { createPortal } from "react-dom";
@@ -110,60 +111,17 @@ export function useScopedRosterSelection(scopeKey:string,visibleIds:number[]){
  return [selected,setSelected] as const;
 }
 
-// Private customer photo, opened in an in-page native dialog (no navigation).
 export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",children}:{id:number;name?:string;hasPhoto?:boolean;className?:string;children?:ReactNode}){
  const {language}=useUiLanguage(),bn=language==="bn";
- const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null),photo=useRef<HTMLDivElement>(null);
- const [zoom,setZoom]=useState(100);
- const changeZoom=(step:number)=>setZoom(value=>Math.max(100,Math.min(400,value+step)));
- const [open,setOpen]=useState(false),[unavailable,setUnavailable]=useState(false),[previewFailed,setPreviewFailed]=useState(false);
+ const [unavailable,setUnavailable]=useState(false);
  const permitted=Boolean(hasPhoto&&Number.isSafeInteger(id)&&id>0),label=bn?"ক্লায়েন্টের ছবি":"Customer photo";
  const fallback=className.includes("roster-avatar")?(String(name||"?").trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join("").toUpperCase()||"?"):(Array.from(String(name||"?").trim())[0]||"?");
- useEffect(()=>{setUnavailable(false);setPreviewFailed(false);},[id,hasPhoto]);
- useEffect(()=>{if(open&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[open]);
- useEffect(()=>{
-  const target=photo.current;
-  if(!open||previewFailed||!target)return;
-  const wheel=(event:WheelEvent)=>{
-   if(event.ctrlKey||event.metaKey||!event.deltaY)return;
-   event.preventDefault();
-   const delta=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?120:1);
-   changeZoom(-Math.sign(delta)*Math.min(25,Math.max(1,Math.round(Math.abs(delta)/4))));
-  };
-  let pinchDistance=0;
-  const pinch=(event:TouchEvent)=>{
-   const [first,second]=Array.from(event.touches);
-   if(!first||!second){pinchDistance=0;return;}
-   if(event.cancelable)event.preventDefault();
-   const distance=Math.hypot(first.clientX-second.clientX,first.clientY-second.clientY);
-   if(pinchDistance>0&&distance>0){
-    const ratio=distance/pinchDistance;
-    setZoom(value=>Math.max(100,Math.min(400,value*ratio)));
-   }
-   pinchDistance=distance;
-  };
-  target.addEventListener("wheel",wheel,{passive:false});
-  target.addEventListener("touchstart",pinch,{passive:false});
-  target.addEventListener("touchmove",pinch,{passive:false});
-  target.addEventListener("touchend",pinch);
-  target.addEventListener("touchcancel",pinch);
-  return()=>{
-   target.removeEventListener("wheel",wheel);
-   target.removeEventListener("touchstart",pinch);
-   target.removeEventListener("touchmove",pinch);
-   target.removeEventListener("touchend",pinch);
-   target.removeEventListener("touchcancel",pinch);
-  };
- },[open,previewFailed]);
- const close=()=>{dialog.current?.close();setOpen(false);trigger.current?.focus();};
+ useEffect(()=>{setUnavailable(false);},[id,hasPhoto]);
  if(!permitted||unavailable)return <span className={className} data-customer-number={id} aria-hidden="true"><span>{fallback}</span>{children}</span>;
  const src="/api/customer-documents/"+id+"/photo";
- return <><button ref={trigger} type="button" className={className+" roster-photo-trigger"} data-customer-number={id} aria-label={label+": "+(name||id)} aria-haspopup="dialog" title={label} onClick={()=>{setZoom(100);setPreviewFailed(false);setOpen(true);}}>
-  <span aria-hidden="true">{fallback}</span><img src={src} loading="lazy" decoding="async" alt="" onError={()=>setUnavailable(true)}/>{children}</button>
-  {open&&typeof document!=="undefined"&&createPortal(<dialog ref={dialog} className="roster-photo-dialog" aria-label={label} onClose={()=>{setOpen(false);trigger.current?.focus();}} onClick={event=>{if(event.target===event.currentTarget)close();}}>
-   <section>
-   {previewFailed?<p role="status">{bn?"ছবি দেখা যাচ্ছে না।":"Photo is unavailable."}</p>:<><div ref={photo} className="roster-photo-stage" tabIndex={0} autoFocus aria-label={label+(name?": "+name:"")} onKeyDown={event=>{if(["+","=","-","0"].includes(event.key)){event.preventDefault();if(event.key==="0")setZoom(100);else changeZoom(event.key==="-"?-25:25);}}}><img className="roster-photo-full" src={src} alt={label+(name?": "+name:"")} style={{transform:`scale(${zoom/100})`}} onError={()=>setPreviewFailed(true)}/></div><div className="roster-photo-controls" role="group" aria-label={bn?"ছবির জুম":"Photo zoom"}><button type="button" aria-label={bn?"ছোট করুন":"Zoom out"} onClick={()=>changeZoom(-25)} disabled={zoom<=100}>−</button><button type="button" aria-label={bn?"জুম রিসেট":"Reset zoom"} onClick={()=>setZoom(100)}>{Math.round(zoom)}%</button><button type="button" aria-label={bn?"বড় করুন":"Zoom in"} onClick={()=>changeZoom(25)} disabled={zoom>=400}>+</button><button type="button" aria-label={bn?"বন্ধ করুন":"Close photo"} onClick={close}>×</button></div></>}</section>
-  </dialog>,document.body)}</>;
+ return <CustomerImagePreview key={id} src={src} label={label+": "+(name||id)} className={className+" roster-photo-trigger"} customerNumber={id}>
+  <span aria-hidden="true">{fallback}</span><img src={src} loading="lazy" decoding="async" alt="" onError={()=>setUnavailable(true)}/>{children}
+ </CustomerImagePreview>;
 }
 
 export type ListView=ListLayout & {canManage:boolean};

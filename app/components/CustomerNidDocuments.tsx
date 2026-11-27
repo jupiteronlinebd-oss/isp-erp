@@ -1,3 +1,4 @@
+import { CustomerImagePreview } from "./CustomerImagePreview";
 import { CustomerFieldMessage } from "./CustomerFieldIssues";
 import { useEffect, useId, useRef, useState } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -61,7 +62,7 @@ function NidImageField({ name, side, savedUrl, saved, unavailable = false, compa
     {error && <small id={`${id}-error`} role="alert" style={{color:"#b91c1c"}}>{error}</small>}
     {preview && <img src={preview} alt={`${title} ${bn ? "নির্বাচিত ছবির প্রিভিউ" : "selected image preview"}`} style={{width:"100%",maxHeight:compact?64:180,objectFit:"contain",borderRadius:7,background:"#f1f5f9"}}/>}
     {file && <button type="button" onClick={clearSelection} style={{justifySelf:"start",padding:"5px 9px",fontSize:12,color:"#334155",background:"#f8fafc",border:"1px solid #cbd5e1",borderRadius:6,cursor:"pointer"}}>{bn ? "নির্বাচন বাতিল" : "Clear selection"}</button>}
-    {savedUrl ? <a href={savedUrl} target="_blank" rel="noopener noreferrer" style={{fontSize:12,color:"#075af2",fontWeight:650}}>{bn ? "সেভ করা ছবি দেখুন" : "View saved image"}</a>
+    {savedUrl ? <CustomerImagePreview src={savedUrl} label={bn ? "সেভ করা ছবি দেখুন" : "View saved image"} documentImage triggerStyle={{fontSize:12,fontWeight:650,justifySelf:"start"}}>{bn ? "সেভ করা ছবি দেখুন" : "View saved image"}</CustomerImagePreview>
       : saved ? <small style={{color:"#64748b"}}>{bn ? "সেভ করা আছে · দেখার জন্য NID permission প্রয়োজন" : "Saved · NID view permission required"}</small> : null}
     {unavailable && <small role="status" style={{color:"#92400e"}}>{bn ? "সেভ করা পেছনের ছবির অবস্থা যাচাই করা যায়নি। পরে আবার চেষ্টা করুন।" : "Saved back image status could not be checked. Try again later."}</small>}
   </div>;
