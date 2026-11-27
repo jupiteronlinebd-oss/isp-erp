@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import worker from "./worker.mjs";
+import {rehearseStageRelease} from "./releases.mjs";
 const sqlite=new DatabaseSync(":memory:");
 sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
 class Statement{
@@ -254,5 +255,71 @@ assert.throws(()=>sqlite.exec("DELETE FROM saas_feature_preview_reviews"));
 assert.throws(()=>sqlite.exec("UPDATE saas_feature_preview_reviews SET decision='approved'"));
 console.log("PASS feature preview review: signed exact-artifact receipt, safe origin, authenticated immutable decision, stale/concurrent denial; no deployment");
 
+// Synthetic provider execution rehearsal; never configure a real binding.
+assert.equal((await previewPost(changedPreview,3,"approved")).status,303);
+sqlite.prepare("INSERT INTO saas_resource_assignments(kind,resource_id,tenant_id) VALUES('worker',?,'isp-b')").run(featureTarget.worker);
+sqlite.prepare("INSERT INTO saas_domains(hostname,tenant_id,verified_at_ms) VALUES(?,'isp-b',?)").run(new URL(featureTarget.origin).hostname,catalogNow*1000);
+const rehearsalEnv={...changedPreview.e,STAGE_RELEASE_REHEARSAL:"synthetic-only"};
+const id=n=>String(n).padStart(8,"0")+"-1111-1111-1111-111111111111";
+const fingerprints="7".repeat(64);
+const providerVersions={
+ [releaseB.version]:{...releaseB,workerVersionId:id(11),knownGood:true,approved:true},
+ [featureRelease.version]:{...featureRelease,workerVersionId:id(12),knownGood:true,approved:true}
+};
+let activeRelease=providerVersions[releaseB.version],deploymentId=id(21),nextDeployment=22,applyCalls=0,readbackFails=false,loseResponse=false;
+const scope={tenantId:"isp-b",workerName:featureTarget.worker};
+const evidence={bindingOwnershipVerified:true,backupVerified:true,targetHealthChecksPassed:true,recoveryControllerHealthy:true,activeHealthChecksPassed:true};
+const adapter={
+ mode:"synthetic",
+ async observe({targetVersion}){return {observed:{...scope,deploymentId,release:activeRelease,operationInProgress:false,bindingFingerprint:fingerprints,schemaVersion:2},target:{...providerVersions[targetVersion],...scope,bindingFingerprint:fingerprints},evidence}},
+ async apply(request){
+  applyCalls++;assert.equal(request.expectedDeploymentId,deploymentId);
+  activeRelease=Object.values(providerVersions).find(v=>v.workerVersionId===request.targetWorkerVersionId);
+  assert.equal(activeRelease.artifactSha256,request.artifactSha256);deploymentId=id(nextDeployment++);
+  if(loseResponse)throw Error("synthetic lost response after write");
+ },
+ async readback(){return {...scope,deploymentId,workerVersionId:activeRelease.workerVersionId,artifactSha256:activeRelease.artifactSha256,bindingFingerprint:fingerprints,schemaVersion:2,healthChecksPassed:!readbackFails}}
+};
+const makeIntent=(operation="update",targetVersion=featureRelease.version)=>({...scope,operation,channel:"stable",expectedDeploymentId:deploymentId,targetVersion,expectedArtifactSha256:providerVersions[targetVersion].artifactSha256,plannedSchemaVersion:2,catalogDigest:featureCatalog,policyRevision:policyState().revision,previewRevision:4,previewReceiptDigest:changedPreview.id});
+const invoke=(n,intent=makeIntent(),e=rehearsalEnv,a=adapter)=>rehearseStageRelease(e,{attemptId:id(n),intent,actor:"fixture-operator",adapter:a},catalogNow);
+const attempts=()=>sqlite.prepare("SELECT count(*) n FROM saas_stage_release_attempts").get().n;
+assert.equal((await invoke(31,makeIntent(),changedPreview.e)).ok,false);
+assert.equal((await invoke(32,{...makeIntent(),workerName:"isp-erp"})).ok,false);
+assert.equal((await invoke(33,{...makeIntent(),tenantId:"isp-a"})).ok,false);
+assert.equal((await invoke(34,{...makeIntent(),policyRevision:1})).ok,false);
+assert.equal((await invoke(35,{...makeIntent(),previewRevision:3})).ok,false);
+assert.equal((await invoke(36,{...makeIntent(),expectedDeploymentId:id(999)})).ok,false);
+assert.equal((await invoke(37,{...makeIntent(),plannedSchemaVersion:3})).ok,false);
+assert.equal(attempts(),0);assert.equal(applyCalls,0);
+// Lost provider response is resolved by exact readback, never repeated.
+loseResponse=true;
+const up=await invoke(38);assert.equal(up.ok,true);assert.equal(up.deployAllowed,false);assert.equal(applyCalls,1);
+assert.equal(activeRelease.version,featureRelease.version);
+assert.equal(sqlite.prepare("SELECT outcome FROM saas_stage_release_attempt_results WHERE attempt_id=?").get(id(38)).outcome,"verified");
+loseResponse=false;
+// A reviewed compatible previous version can be rehearsed without schema restore.
+const down=await invoke(39,makeIntent("rollback",releaseB.version));assert.equal(down.ok,true);assert.equal(applyCalls,2);
+assert.equal(activeRelease.version,releaseB.version);
+// Another process changing the observation before dispatch cancels safely.
+let observations=0;
+const drifting={...adapter,async observe(q){const v=await adapter.observe(q);if(++observations===2)v.observed.deploymentId=id(997);return v}};
+assert.equal((await invoke(40,makeIntent(),rehearsalEnv,drifting)).ok,false);
+assert.equal(applyCalls,2);
+assert.equal(sqlite.prepare("SELECT outcome FROM saas_stage_release_attempt_results WHERE attempt_id=?").get(id(40)).outcome,"cancelled");
+// Two concurrent requests cannot both dispatch. Unhealthy readback locks the
+// tenant indefinitely; even a later rollback cannot replay uncertain writes.
+readbackFails=true;
+const same=makeIntent();
+const competing=await Promise.all([invoke(41,same),invoke(42,same)]);
+assert.ok(competing.every(r=>!r.ok&&r.deployAllowed===false));assert.equal(applyCalls,3);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_stage_release_attempt_results WHERE outcome='uncertain'").get().n,1);
+assert.equal((await invoke(43,makeIntent("rollback",releaseB.version))).ok,false);
+assert.equal(applyCalls,3);
+assert.throws(()=>sqlite.exec("UPDATE saas_stage_release_attempts SET operation='rollback'"));
+assert.throws(()=>sqlite.exec("DELETE FROM saas_stage_release_attempt_results"));
+sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
+assert.equal((await invoke(44,makeIntent("rollback",releaseB.version))).ok,false);
+assert.equal(applyCalls,3);
+console.log("PASS synthetic stage provider rehearsal: exact approval/catalog/policy and assignment, durable per-tenant lock, lost response readback, compatible rollback, stale dispatch cancellation, uncertain outcome blocks replay, immutable journal; no real provider");
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");

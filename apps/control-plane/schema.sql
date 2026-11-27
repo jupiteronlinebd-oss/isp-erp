@@ -152,3 +152,46 @@ END;
 CREATE TRIGGER IF NOT EXISTS saas_feature_preview_no_delete BEFORE DELETE ON saas_feature_preview_reviews BEGIN
  SELECT RAISE(ABORT,'preview decisions are immutable');
 END;
+
+
+-- Stage-only rehearsal journal in CONTROL_DB. Reservation and result are
+-- append-only; uncertain/missing results keep the tenant locked. No live worker
+-- or ERP business DB is accessed by this schema.
+CREATE TABLE IF NOT EXISTS saas_stage_release_attempts (
+ attempt_id TEXT PRIMARY KEY NOT NULL CHECK(length(attempt_id)=36),
+ tenant_id TEXT NOT NULL REFERENCES saas_tenants(tenant_id) ON DELETE RESTRICT,
+ worker_name TEXT NOT NULL CHECK(worker_name LIKE 'stage-%' AND length(worker_name)<=63),
+ operation TEXT NOT NULL CHECK(operation IN ('update','rollback')),
+ expected_deployment_id TEXT NOT NULL CHECK(length(expected_deployment_id)=36),
+ target_worker_version_id TEXT NOT NULL CHECK(length(target_worker_version_id)=36),
+ target_version TEXT NOT NULL REFERENCES saas_release_artifact_registry(version) ON DELETE RESTRICT,
+ artifact_sha256 TEXT NOT NULL CHECK(length(artifact_sha256)=64 AND artifact_sha256 NOT GLOB '*[^a-f0-9]*'),
+ binding_fingerprint TEXT NOT NULL CHECK(length(binding_fingerprint)=64 AND binding_fingerprint NOT GLOB '*[^a-f0-9]*'),
+ catalog_digest TEXT NOT NULL REFERENCES saas_release_catalog_admissions(digest) ON DELETE RESTRICT,
+ policy_revision INTEGER NOT NULL REFERENCES saas_release_policy_revisions(revision) ON DELETE RESTRICT,
+ preview_revision INTEGER NOT NULL CHECK(typeof(preview_revision)='integer' AND preview_revision>=0),
+ preview_digest TEXT CHECK(preview_digest IS NULL OR (length(preview_digest)=64 AND preview_digest NOT GLOB '*[^a-f0-9]*')),
+ actor_subject TEXT NOT NULL CHECK(length(actor_subject) BETWEEN 1 AND 256),
+ created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at>=0),
+ CHECK((operation='rollback' AND preview_revision=0 AND preview_digest IS NULL) OR (operation='update' AND preview_revision>0 AND preview_digest IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS saas_stage_release_attempt_results (
+ attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES saas_stage_release_attempts(attempt_id) ON DELETE RESTRICT,
+ outcome TEXT NOT NULL CHECK(outcome IN ('verified','cancelled','uncertain')),
+ observed_deployment_id TEXT CHECK(observed_deployment_id IS NULL OR length(observed_deployment_id)=36),
+ recorded_at INTEGER NOT NULL CHECK(typeof(recorded_at)='integer' AND recorded_at>=0),
+ CHECK(outcome<>'verified' OR observed_deployment_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS saas_stage_attempt_tenant_idx ON saas_stage_release_attempts(tenant_id);
+CREATE TRIGGER IF NOT EXISTS saas_stage_attempt_no_update BEFORE UPDATE ON saas_stage_release_attempts BEGIN
+ SELECT RAISE(ABORT,'stage attempts are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_stage_attempt_no_delete BEFORE DELETE ON saas_stage_release_attempts BEGIN
+ SELECT RAISE(ABORT,'stage attempts are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_stage_attempt_result_no_update BEFORE UPDATE ON saas_stage_release_attempt_results BEGIN
+ SELECT RAISE(ABORT,'stage attempt results are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_stage_attempt_result_no_delete BEFORE DELETE ON saas_stage_release_attempt_results BEGIN
+ SELECT RAISE(ABORT,'stage attempt results are immutable');
+END;

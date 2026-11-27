@@ -1,5 +1,5 @@
 // Independent Master Admin release catalog. No deployment or business-data writes.
-import {verifySignedReleaseCatalog,compareProductReleaseVersions} from "../../scripts/tenant-installation-preflight.mjs";
+import {verifySignedReleaseCatalog,compareProductReleaseVersions,reviewCloudflareReleaseTransition} from "../../scripts/tenant-installation-preflight.mjs";
 
 const CURRENT="catalog/current.json";
 const SIGNATURE="catalog/current.sig";
@@ -146,4 +146,94 @@ export function releaseCatalogPage(state,configured,escape,policy,now=Math.floor
  const releases=state?[...state.releases].sort((a,b)=>compareProductReleaseVersions(b.version,a.version)??0):[];
  const rows=releases.map(r=>'<tr><td>'+escape(r.version)+'</td><td>'+escape(r.securityBlocked?"Security blocked":expired?"Catalog expired":"Catalog verified; deployment not approved")+'</td><td>'+escape(r.sourceSha.slice(0,12))+'</td><td>'+escape(r.schemaMin)+' – '+escape(r.schemaMax)+'</td><td>'+(!expired&&!r.securityBlocked?'<a href="/system-update/preview?version='+encodeURIComponent(r.version)+'">Preview &amp; review</a>':'Unavailable')+'</td></tr>').join("");
  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>System Update &amp; Recovery</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1050px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin:16px 0}button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:#2357a1;color:white}button:disabled{opacity:.55}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:10px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}a{display:inline-block;padding:8px}h1{margin:0}</style></head><body><header><h1>System Update &amp; Recovery</h1>Independent Master Admin</header><main><a href="/">Back to ISP registry</a><section><h2>Release catalog</h2><p>'+escape(state?"Verified catalog sequence "+state.sequence+(expired?" — expired":""):"No verified release catalog")+'</p><p>Current installed version: not yet connected to provider readback.</p><form method="post" action="/system-update/catalog"><input type="hidden" name="action" value="refresh"><button'+(configured?'':' disabled')+'>Check for Update</button></form><p>Update and rollback remain unavailable until the independently verified deployment controller and recovery tests are complete. Refresh does not change any ISP deployment or data.</p></section>'+releasePolicySection(policy,escape)+'<section><h2>Signed release versions</h2><div class="table"><table><thead><tr><th>Version</th><th>Status</th><th>Source</th><th>Schema range</th><th>Feature review</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5">No verified releases.</td></tr>')+'</tbody></table></div></section></main></body></html>';
+}
+
+
+// Isolated synthetic provider rehearsal only. This is deliberately not wired to
+// a Worker route, cron, provider token, real deployment binding or live tenant.
+// A future provider adapter must prove the same conditional-write and readback
+// contract independently. The caller never receives production authorization.
+export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}={},now=Math.floor(Date.now()/1000)){
+ const deny=reason=>({ok:false,reason,deployAllowed:false});
+ const uuid=v=>typeof v==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+ const hex64=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+ const slug=v=>typeof v==="string"&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(v);
+ const db=env?.CONTROL_DB;
+ if(env?.STAGE_RELEASE_REHEARSAL!=="synthetic-only"||adapter?.mode!=="synthetic"||!db?.batch||!["observe","apply","readback"].every(k=>typeof adapter[k]==="function")||!uuid(attemptId)||!safeIdentity(actor)||!Number.isSafeInteger(now)||now<0)return deny("rehearsal-disabled");
+ let plan;
+ try{plan=structuredClone(intent)}catch{return deny("invalid-intent")}
+ if(!plan||!slug(plan.tenantId)||!slug(plan.workerName)||!plan.workerName.startsWith("stage-")||!uuid(plan.expectedDeploymentId)||!hex64(plan.catalogDigest)||!Number.isSafeInteger(plan.policyRevision)||plan.policyRevision<1||plan.channel!=="stable"||!["update","rollback"].includes(plan.operation))return deny("invalid-intent");
+ const scope={tenantId:plan.tenantId,workerName:plan.workerName};
+ let reservation=false,dispatched=false;
+ const record=async(status,observedId=null)=>{
+  try{
+   await db.batch([db.prepare("INSERT INTO saas_stage_release_attempt_results(attempt_id,outcome,observed_deployment_id,recorded_at) VALUES(?,?,?,?)").bind(attemptId,status,observedId,Math.max(now,Math.floor(Date.now()/1000)))]);
+   return true;
+  }catch{return false}
+ };
+ async function inspect(){
+  const targets=JSON.parse(env.RELEASE_PREVIEW_TARGETS||"[]");
+  const target=Array.isArray(targets)&&targets.find(t=>t?.worker===scope.workerName);
+  if(!target||typeof target.origin!=="string")throw Error("stage-not-allowlisted");
+  const url=new URL(target.origin);
+  if(url.origin!==target.origin||url.protocol!=="https:"||url.port||!url.hostname.startsWith(scope.workerName+".")||url.hostname.endsWith(".workers.dev")||url.hostname.endsWith(".pages.dev"))throw Error("stage-origin-invalid");
+  const assignment=await db.prepare("SELECT a.tenant_id FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND a.tenant_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL").bind(scope.workerName,scope.tenantId,url.hostname).first();
+  if(!assignment)throw Error("stage-assignment-unverified");
+  const [catalog,policy,admission]=await Promise.all([readReleaseCatalogState(db),readReleasePolicy(db),db.prepare("SELECT signature_hex FROM saas_release_catalog_admissions WHERE digest=?").bind(plan.catalogDigest).first()]);
+  if(!catalog||catalog.digest!==plan.catalogDigest||catalog.expiresAt<=now||policy.revision!==plan.policyRevision||!admission||!/^([a-f0-9]{2}){64}$/.test(admission.signature_hex))throw Error("stale-release-evidence");
+  const key=await pinnedKey(env.RELEASE_CATALOG_PUBLIC_JWK);
+  if(key.fingerprint!==catalog.keyFingerprint)throw Error("catalog-key-mismatch");
+  // Verify the original admitted bytes, including key order, rather than a
+  // reserialized reconstruction (catalog producers may order fields differently).
+  const row=await db.prepare("SELECT payload_json FROM saas_release_catalog_admissions WHERE digest=?").bind(plan.catalogDigest).first();
+  if(!row)throw Error("catalog-missing");
+  const signed=await verifySignedReleaseCatalog({payload:encode.encode(row.payload_json),signature:Uint8Array.from(admission.signature_hex.match(/../g),v=>parseInt(v,16)),publicKey:key.publicKey,now,previous:{sequence:catalog.sequence,digest:catalog.digest}});
+  if(!signed.ok)throw Error("signed-catalog-invalid");
+  // Synthetic observations must pass the same existing transition review.
+  const observedPlan=structuredClone(await adapter.observe({...scope,operation:plan.operation,targetVersion:plan.targetVersion}));
+  const {observed,target:release,evidence}=observedPlan||{};
+  const matches=r=>signed.catalog.releases.some(c=>c.version===r?.version&&["sourceSha","artifactSha256","schemaMin","schemaMax","securityBlocked"].every(k=>c[k]===r[k]));
+  if(!matches(observed?.release)||!matches(release))throw Error("catalog-release-mismatch");
+  // This rehearsal does not migrate any database, even the stage.
+  if(plan.plannedSchemaVersion!==observed.schemaVersion)throw Error("rehearsal-schema-change-forbidden");
+  const transition=reviewCloudflareReleaseTransition({intent:plan,observed,target:{...release,signatureVerified:true},evidence});
+  if(!transition.eligibleForReview)throw Error("transition-not-ready");
+  let previewRevision=0,previewDigest=null;
+  if(plan.operation==="update"){
+   // Until trusted patch classification exists, require exact owner review
+   // for every update, even if the desired automatic preference is ON.
+   const preview=await readFeaturePreview(env,plan.targetVersion,now);
+   if(!preview.ok||preview.decision!=="approved"||preview.receiptDigest!==plan.previewReceiptDigest||preview.revision!==plan.previewRevision)throw Error("preview-approval-required");
+   previewRevision=preview.revision;previewDigest=preview.receiptDigest;
+  }
+  return {observed,release,hostname:url.hostname,previewRevision,previewDigest};
+ }
+ // Bind the lock to exact catalog/policy/approval revision and stage assignment.
+ // A lost process or ambiguous write leaves an outstanding record indefinitely;
+ // a later invocation cannot replay it merely because a timeout has elapsed.
+ try{
+  const first=await inspect();
+  const reserve="INSERT INTO saas_stage_release_attempts(attempt_id,tenant_id,worker_name,operation,expected_deployment_id,target_worker_version_id,target_version,artifact_sha256,binding_fingerprint,catalog_digest,policy_revision,preview_revision,preview_digest,actor_subject,created_at) VALUES((SELECT CASE WHEN (SELECT digest FROM saas_release_catalog_admissions ORDER BY sequence DESC LIMIT 1)=? AND (SELECT expires_at FROM saas_release_catalog_admissions WHERE digest=?)>? AND (SELECT MAX(revision) FROM saas_release_policy_revisions)=? AND EXISTS(SELECT 1 FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND a.tenant_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL) AND (?='rollback' OR EXISTS(SELECT 1 FROM saas_feature_preview_reviews p WHERE p.catalog_digest=? AND p.version=? AND p.revision=? AND p.receipt_digest=? AND p.decision='approved' AND p.revision=(SELECT MAX(revision) FROM saas_feature_preview_reviews WHERE catalog_digest=p.catalog_digest AND version=p.version))) AND NOT EXISTS(SELECT 1 FROM saas_stage_release_attempts a LEFT JOIN saas_stage_release_attempt_results r ON r.attempt_id=a.attempt_id WHERE a.tenant_id=? AND (r.outcome IS NULL OR r.outcome='uncertain')) THEN ? ELSE NULL END),?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+  await db.batch([db.prepare(reserve).bind(plan.catalogDigest,plan.catalogDigest,now,plan.policyRevision,scope.workerName,scope.tenantId,first.hostname,plan.operation,plan.catalogDigest,plan.targetVersion,first.previewRevision,first.previewDigest,scope.tenantId,attemptId,scope.tenantId,scope.workerName,plan.operation,plan.expectedDeploymentId,first.release.workerVersionId,plan.targetVersion,plan.expectedArtifactSha256,first.observed.bindingFingerprint,plan.catalogDigest,plan.policyRevision,first.previewRevision,first.previewDigest,actor,now)]);
+  reservation=true;
+  const second=await inspect();
+  if(second.observed.deploymentId!==first.observed.deploymentId||second.observed.release.workerVersionId!==first.observed.release.workerVersionId||second.observed.bindingFingerprint!==first.observed.bindingFingerprint||second.release.workerVersionId!==first.release.workerVersionId||second.previewRevision!==first.previewRevision||second.previewDigest!==first.previewDigest)throw Error("stage-observation-changed");
+  // The synthetic adapter models a conditional compare-and-deploy. There is no
+  // retry, no migration, no credential/device/payment operation, and no
+  // automatic compensating write on an unverified outcome.
+  dispatched=true;
+  try{await adapter.apply({...scope,attemptId,expectedDeploymentId:plan.expectedDeploymentId,targetWorkerVersionId:first.release.workerVersionId,artifactSha256:plan.expectedArtifactSha256})}catch{/* still inspect actual outcome; never blindly repeat */}
+  let actual=null;
+  try{actual=structuredClone(await adapter.readback({...scope,attemptId}))}catch{}
+  const verified=actual?.tenantId===scope.tenantId&&actual?.workerName===scope.workerName&&uuid(actual.deploymentId)&&actual.deploymentId!==plan.expectedDeploymentId&&actual.workerVersionId===first.release.workerVersionId&&actual.artifactSha256===plan.expectedArtifactSha256&&actual.bindingFingerprint===first.observed.bindingFingerprint&&actual.schemaVersion===plan.plannedSchemaVersion&&actual.healthChecksPassed===true;
+  const persisted=await record(verified?"verified":"uncertain",uuid(actual?.deploymentId)?actual.deploymentId:null);
+  if(!verified||!persisted)return deny("outcome-uncertain-reconciliation-required");
+  return {ok:true,reason:"synthetic-readback-verified",deploymentId:actual.deploymentId,deployAllowed:false};
+ }catch{
+  if(reservation){
+   const recorded=await record(dispatched?"uncertain":"cancelled");
+   if(dispatched||!recorded)return deny("outcome-uncertain-reconciliation-required");
+  }
+  return deny(reservation?"rehearsal-cancelled-before-write":"rehearsal-preflight-or-lock-denied");
+ }
 }
