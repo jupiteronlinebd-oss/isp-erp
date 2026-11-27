@@ -78,6 +78,20 @@ function routerOsDurationToMilliseconds(value: unknown): number | null {
   return Number.isFinite(milliseconds) && milliseconds >= 0 && milliseconds <= 60000 ? Math.round(milliseconds * 10) / 10 : null;
 }
 
+// The journal migration is intentionally optional until the protected Oracle
+// runtime is ready. Do not cache its absence or swallow database errors.
+// Only fixed SQL identifiers are used; never interpolate caller input.
+const ORACLE_LEGACY_QUEUE_FENCE = ` AND NOT EXISTS (
+  SELECT 1 FROM mikrotik_oracle_command_attempts AS owner
+  WHERE owner.command_id=mikrotik_agent_commands.id
+    OR (owner.customer_id=mikrotik_agent_commands.customer_id
+      AND (owner.outcome IS NULL OR owner.outcome='write_outcome_unconfirmed'))
+)`;
+async function legacyQueueFence(db:D1Database):Promise<string>{
+  const journal=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mikrotik_oracle_command_attempts'").first<{name:string}>();
+  return journal ? ORACLE_LEGACY_QUEUE_FENCE : "";
+}
+
 export async function enqueueMikrotikAgentCommand(db: any, routerId: number, customerId: number, forcePassword = false): Promise<void> {
   // Avoid duplicate queue entries if staff requests the same state repeatedly
   // while the prior command is pending or waiting for a RouterOS ACK.
@@ -87,7 +101,8 @@ export async function enqueueMikrotikAgentCommand(db: any, routerId: number, cus
       AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
     .bind(routerId, customerId, forcePassword ? 1 : 0, routerId, routerId, customerId).run();
   if (forcePassword) {
-    await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')")
+    const fence=await legacyQueueFence(db);
+    await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')"+fence)
       .bind(routerId, customerId).run();
   }
 }
@@ -394,6 +409,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // and avoids reopening stale work superseded by a newer command.
   // Preserve legacy recovery only. Split-role profile refresh must never
   // reopen historical failed commands without operator-approved retry.
+  const legacyFence=monitorOnly?"":await legacyQueueFence(env.DB);
   if (!monitorOnly && !controlOnly && supportsProfileWarning) {
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
@@ -405,7 +421,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
           WHERE other.router_id=mikrotik_agent_commands.router_id
             AND other.customer_id=mikrotik_agent_commands.customer_id
             AND (other.status IN ('pending','claimed') OR other.id>mikrotik_agent_commands.id)
-        )`)
+        )${legacyFence}`)
       .bind(identity.routerId).run();
   }
 
@@ -415,12 +431,12 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   const deliver=!monitorOnly&&(!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
   const pending = !deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
-    ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
+    ${legacyFence} ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
   const commands: any[] = [];
   for (const queued of pending.results || []) {
     const claim = await env.DB.prepare(`UPDATE mikrotik_agent_commands SET status='claimed',claimed_at=datetime('now'),
       attempt_count=attempt_count+1 WHERE id=? AND router_id=? AND
-      (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))`)
+      (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))${legacyFence}`)
       .bind(queued.id, identity.routerId).run();
     if (Number(claim.meta?.changes || 0) !== 1) continue;
     const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.billing_status,c.is_vip,c.expire_date,${customerGraceSql} AS grace_until,c.mikrotik_profile,c.protocol_type,
@@ -914,10 +930,11 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
   const controlAcks: {customerId:number;version:number;observed:"on"|"off"}[] = [];
   const acknowledgedClients: {customerId:number;profile:string|null;username:string;claimedAt:string|null;profileSynced:boolean}[] = [];
   let accepted = 0, failed = 0;
+  const legacyFence=await legacyQueueFence(env.DB);
   for (const result of results) {
     const id = Number(result?.id);
     if (!Number.isSafeInteger(id) || id <= 0) continue;
-    const command = await env.DB.prepare("SELECT id,customer_id,claimed_at FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'")
+    const command = await env.DB.prepare("SELECT id,customer_id,claimed_at FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'"+legacyFence)
       .bind(id, identity.routerId).first<any>();
     if (!command) continue;
     const resultSuccess = result?.success === true || String(result?.success).toLowerCase() === "true";
