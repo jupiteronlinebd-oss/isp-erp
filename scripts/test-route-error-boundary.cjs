@@ -426,7 +426,7 @@ void (async () => {
     ['app/routes/btrc-dis-report.tsx', 'btrc.dis', 'btrc-dis'],
     ['app/routes/btrc-upstream-report.tsx', 'btrc.upstream', 'btrc-upstream'],
   ]) {
-    let fault = 'store', reads = 0;
+    let fault = 'store', reads = 0, snapshotJson = '{"rows":[]}';
     const fixture = {permissions: []};
     const exported = {};
     const js = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
@@ -457,7 +457,7 @@ void (async () => {
     });
     const result = {results: []};
     const statement = {bind: () => statement, all: async () => result,
-      first: async () => ({report_json: '{"rows":[]}', total: 0, bandwidth: 0, buying: 0})};
+      first: async () => ({report_json: snapshotJson, total: 0, bandwidth: 0, buying: 0})};
     const env = {DB: {prepare(sql) {
       assert.equal(fault, 'healthy');
       assert.ok(fixture.permissions.includes(permission + '.view'));
@@ -465,8 +465,8 @@ void (async () => {
       reads++;
       return statement;
     }}};
-    const load = (csv = false) => exported.loader({
-      request: new Request('https://erp.jupiterbd.net/reports/' + route + '?month=2026-10' + (csv ? '&format=csv' : '')),
+    const load = (csv = false, vat = '') => exported.loader({
+      request: new Request('https://erp.jupiterbd.net/reports/' + route + '?month=2026-10' + (csv ? '&format=csv' : '') + (vat ? '&vat_option=' + vat : '')),
       context: {cloudflare: {env}},
     });
     for (const csv of [false, true]) {
@@ -487,6 +487,22 @@ void (async () => {
     const csv = await load(true);
     assert.equal(csv.status, 200);
     assert.match(csv.headers.get('Content-Type'), /text\/csv/);
+    if(route==='btrc-dis'){
+      snapshotJson=JSON.stringify({rows:[{client_username:'fixture',activation_date:'2026-10-01',selling_price_bdt_excluding_vat:300}]});
+      await assert.rejects(load(false,'with_vat'),e=>e instanceof Response&&e.status===403);
+      fixture.permissions.push('billing.vat.view');
+      assert.equal((await load(false,'with_vat')).vatMissing,1);
+      await assert.rejects(load(true,'with_vat'),e=>e instanceof Response&&e.status===409);
+      const baseCsv=await (await load(true)).text();
+      assert.match(baseCsv,/Selling Price BDT \(Excluding VAT\)/);
+      assert.match(baseCsv,/"01-10-2026","300"/);
+      snapshotJson=JSON.stringify({rows:[{client_username:'fixture',activation_date:'2026-10-01',selling_price_bdt_excluding_vat:300,selling_price_bdt_including_vat:315,price_snapshot_source:'verified_invoice_vat'}]});
+      assert.equal((await load(false,'with_vat')).vatMissing,0);
+      const grossCsv=await (await load(true,'with_vat')).text();
+      assert.match(grossCsv,/Selling Price BDT \(Including VAT\)/);
+      assert.match(grossCsv,/"01-10-2026","315"/);
+      assert.equal(grossCsv.split('\r\n')[0].split(',').length,11);
+    }
   }
   console.log('PASS monthly DIS and upstream report loaders: temporary session outage, expiry and permission checks remain distinct.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -1014,3 +1030,33 @@ void (async () => {
   for(const call of calls)assert.deepEqual(call,[false,true]);
   console.log('PASS Cloud IP Log context: retryable outage, genuine expiry, view/export permissions and no idle TTL refresh.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// Configured VAT arithmetic and additive migration preserve all legacy values.
+(() => {
+  const vat={};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/billing-vat.ts','utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+  }).outputText,{exports:vat});
+  const compute=vat.computePackageVat;
+  for(const [enabled,mode,base,amount,gross] of [[false,'excluded',300,0,300],[true,'included',285.71,14.29,300],[true,'excluded',300,15,315]]){
+    const r=compute(300,enabled,mode,5);
+    assert.equal(r.baseAmount,base);assert.equal(r.vatAmount,amount);assert.equal(r.totalPayable,gross);
+  }
+  assert.equal(compute('0.10',true,'excluded',5).vatAmount,0.01);
+  assert.throws(()=>compute(-1,true,'included',5));
+  assert.throws(()=>compute(300,true,'excluded',101));
+  const observed={amount:315,base_amount:300,vat_amount:15,vat_percent:5,vat_calc_type:'excluded',vat_snapshot_at:'2026-11-27T00:00:00Z'};
+  assert.equal(vat.verifiedInvoiceVat(observed).totalPayable,315);
+  assert.equal(vat.verifiedInvoiceVat({...observed,base_amount:null}),null);
+  assert.equal(vat.verifiedInvoiceVat({...observed,vat_amount:14.99}),null);
+  assert.equal(vat.verifiedInvoiceVat({amount:300}),null);
+  const {DatabaseSync}=require('node:sqlite'),db=new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE packages(id INTEGER PRIMARY KEY,price REAL);CREATE TABLE invoices(id INTEGER PRIMARY KEY,amount REAL,status TEXT);CREATE TABLE payments(id INTEGER PRIMARY KEY,amount REAL);CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key TEXT);CREATE TABLE role_permissions(role_id,permission_id,allowed,UNIQUE(role_id,permission_id));INSERT INTO packages VALUES(1,300);INSERT INTO invoices VALUES(1,300,'paid');INSERT INTO payments VALUES(1,300);INSERT INTO roles VALUES(1,'admin'),(2,'staff');");
+  db.exec(fs.readFileSync('migrations/2026-11-27-package-invoice-vat-foundation.sql','utf8'));
+  const invoice=db.prepare('SELECT * FROM invoices').get();
+  assert.equal(invoice.amount,300);assert.equal(invoice.status,'paid');assert.equal(invoice.base_amount,null);assert.equal(invoice.vat_amount,null);assert.equal(invoice.paid_vat_amount,null);
+  assert.equal(db.prepare('SELECT is_vat_enabled FROM packages').get().is_vat_enabled,0);
+  assert.equal(db.prepare('SELECT amount FROM payments').get().amount,300);
+  assert.equal(db.prepare('SELECT count(*) n FROM role_permissions WHERE role_id=2').get().n,0);
+  db.close();console.log('PASS VAT integer arithmetic, legacy NULL evidence, unchanged ledger and restricted permissions');
+})();
