@@ -558,3 +558,24 @@ export async function createOracleSnmpSpool(directory,sync,kind,token,{fetcher=f
  };
  return {drain,submit};
 }
+
+
+// Replay a previously measured, durably stored poll under its exact current
+// ERP grant before opening another device session. A device outage must not
+// prevent delivery of already verified observations, and a replay consumes
+// this cycle so a restart cannot trigger an immediate duplicate poll.
+export async function runOracleSnmpCycle(sync,kind,key,directory,{verify,poll,isRunning,fetcher=fetch,pause=sleep,now=Date.now}){
+ if(!isRunning())return "stopped";
+ if(sync.allowCollect!==true||sync.approved!==true){
+   await verify(); // explicit test only, never construct a collection spool
+   return "tested";
+ }
+ const guard=oracleCollectionGuard(sync,kind,key,{fetcher});
+ const spool=await createOracleSnmpSpool(directory,sync,kind,sync.ingestToken,{beforeAttempt:guard,fetcher,pause,now});
+ if(await spool.drain())return "replayed";
+ if(!isRunning()||!await verify()||!isRunning())return "not_ready";
+ await guard();
+ if(!isRunning())return "stopped";
+ await poll(spool);
+ return "collected";
+}

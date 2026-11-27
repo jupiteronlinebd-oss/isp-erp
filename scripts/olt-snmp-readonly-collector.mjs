@@ -6,7 +6,7 @@
  * Only subtree/GET-BULK operations are used. There are NO SNMP SET calls.
  */
 import { readFile } from "node:fs/promises";
-import { legacySnmpTokenRequired,submitSnmpPoll,parseOltOpticalDbm, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,oracleCollectionGuard,walkSnmpColumn,assertUniqueSnmpItemKeys,createOracleSnmpSpool } from "./snmp-collector-delivery.mjs";
+import { legacySnmpTokenRequired,submitSnmpPoll,parseOltOpticalDbm, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,runOracleSnmpCycle,walkSnmpColumn,assertUniqueSnmpItemKeys } from "./snmp-collector-delivery.mjs";
 
 const configPath = process.argv[2] || process.env.OLT_COLLECTOR_CONFIG;
 if (!configPath) throw new Error("Usage: node olt-snmp-readonly-collector.mjs ./collector.json");
@@ -162,14 +162,10 @@ do {
       if(olt.oracle_sync!==undefined){
         const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
         const sync=await pullOracleSnmpConfig(olt,"olt",key,{collectorEndpoint:config.endpoint});
-        const ready=await verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key);
-        if(ready&&running){
-          const guard=oracleCollectionGuard(sync,"olt",key);
-          const spool=await createOracleSnmpSpool(config.oracle_spool_directory,sync,"olt",sync.ingestToken,{beforeAttempt:guard});
-          await spool.drain();
-          await guard();
-          if(running)await poll(sync.device,sync.credential,spool);
-        }
+        await runOracleSnmpCycle(sync,"olt",key,config.oracle_spool_directory,{
+          verify:()=>verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key),
+          poll:spool=>poll(sync.device,sync.credential,spool),isRunning:()=>running
+        });
       }else await poll(olt);
     }
     catch (error) { console.error(new Date().toISOString(), "OLT", olt.device_id, olt.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":String(error?.message || error)); }

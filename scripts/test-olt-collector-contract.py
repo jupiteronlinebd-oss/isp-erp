@@ -565,7 +565,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,readdir,rm,stat,rename,link,writeFile,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createOracleSnmpSpool,legacySnmpTokenRequired,submitSnmpPoll} from './scripts/snmp-collector-delivery.mjs';
+import {createOracleSnmpSpool,legacySnmpTokenRequired,submitSnmpPoll,runOracleSnmpCycle} from './scripts/snmp-collector-delivery.mjs';
 // Managed-only processes need no legacy bearer. Mixed processes still do.
 assert.equal(legacySnmpTokenRequired([{oracle_sync:'test'},{oracle_sync:'collect'}]),false);
 assert.equal(legacySnmpTokenRequired([{oracle_sync:'collect'},{}]),true);
@@ -593,6 +593,59 @@ for(const kind of ['olt','switch']){
    return Response.json({success:true,device_id:7,accepted:1,[kind==='olt'?'timestamp':'source_timestamp']:ts});
  }});
  assert.equal(sent,1);
+}
+// Actual managed cycle: a valid pending observation must drain even when
+// the device is offline. An ERP denial must retain it without opening a
+// session. After exact ACK, the next cycle may obtain a new observation.
+for(const kind of ['olt','switch']){
+ const cycleDir=await mkdtemp(join(tmpdir(),'oracle-cycle-test-'));
+ const revision='a'.repeat(64),token='d'.repeat(64),key='e'.repeat(64),start=Date.now();
+ const stamp=new Date(start).toISOString();
+ const sync={allowCollect:true,approved:true,revision,ingestToken:token,
+  device:{device_id:7,snmp_version:'v3'},collectorEndpoint:'https://erp.example.test/api/'+kind+'/collector'};
+ const batch={device_id:7,snmp_version:'v3',source_timestamp:stamp,
+  ...(kind==='olt'?{readings:[{type:'onu',key:'onu1'}]}:{ports:[{if_index:1}]})};
+ let allowed=false,posts=[],checks=0,verified=0,polled=0,deviceReady=false,stopped=false;
+ const fetcher=async(u,req)=>{
+  if(u.pathname==='/api/nms/agent-config'){
+   checks++;assert.equal(req.headers.Authorization,'Bearer '+key);
+   assert.equal(u.searchParams.get('revision'),revision);
+   assert.equal(u.searchParams.get('receipt_only'),'1');
+   return allowed?Response.json({success:true,device_id:7,kind,revision,approved:true}):Response.json({}, {status:403});
+  }
+  assert.equal(req.headers.Authorization,'Bearer '+token);
+  assert.equal(req.headers['X-Oracle-Grant-Revision'],revision);
+  posts.push(req.body);
+  return Response.json({success:true,device_id:7,accepted:1,
+   [kind==='olt'?'timestamp':'source_timestamp']:stamp,oracle_revision:revision});
+ };
+ const args={fetcher,pause:async()=>{},now:()=>start,isRunning:()=>!stopped,
+  verify:async()=>{verified++;return deviceReady},
+  poll:async spool=>{polled++;await spool.submit([batch])}};
+ try{
+  const spool=await createOracleSnmpSpool(cycleDir,sync,kind,token,{now:()=>start,
+   beforeAttempt:async()=>{throw Error('offline')},fetcher});
+  await assert.rejects(spool.submit([batch]),/offline/);
+  const [name]=await readdir(cycleDir),saved=await readFile(join(cycleDir,name),'utf8');
+  await assert.rejects(runOracleSnmpCycle(sync,kind,key,cycleDir,args),/403/);
+  assert.equal(verified,0);assert.equal(polled,0);assert.equal(posts.length,0);
+  assert.equal(await readFile(join(cycleDir,name),'utf8'),saved);
+  allowed=true;
+  assert.equal(await runOracleSnmpCycle(sync,kind,key,cycleDir,args),'replayed');
+  assert.deepEqual(posts,[JSON.stringify(batch)]);assert.equal(verified,0);assert.equal(polled,0);
+  assert.deepEqual(await readdir(cycleDir),[]);
+  assert.equal(await runOracleSnmpCycle(sync,kind,key,cycleDir,args),'not_ready');
+  assert.equal(verified,1);assert.equal(polled,0);
+  deviceReady=true;
+  assert.equal(await runOracleSnmpCycle(sync,kind,key,cycleDir,args),'collected');
+  assert.equal(verified,2);assert.equal(polled,1);assert.equal(posts.length,2);
+  assert.equal(await runOracleSnmpCycle({...sync,allowCollect:false},kind,key,'invalid-unused-directory',args),'tested');
+  assert.equal(verified,3);assert.equal(polled,1);
+  stopped=true;
+  assert.equal(await runOracleSnmpCycle(sync,kind,key,cycleDir,args),'stopped');
+  assert.equal(verified,3);assert.equal(polled,1);
+  assert.ok(checks>=4);
+ }finally{await rm(cycleDir,{recursive:true,force:true})}
 }
 const dir=await mkdtemp(join(tmpdir(),'snmp-spool-test-'));
 const revision='a'.repeat(64),token='d'.repeat(64),start=Date.now();
@@ -703,10 +756,11 @@ try{
  await assert.rejects(restart.drain(),/terminal rejection/);
 }finally{await rm(oltDir,{recursive:true,force:true})}
 """],check=True)
-assert "await spool.drain()" in collector and "await spool.drain()" in switch_collector
+shared_delivery = Path("scripts/snmp-collector-delivery.mjs").read_text()
+assert "if(await spool.drain())return \"replayed\"" in shared_delivery
 for source in (collector,switch_collector):
     assert "await submitSnmpPoll(" in source and "legacySnmpTokenRequired(" in source
-    assert "const spool=await createOracleSnmpSpool(" in source
+    assert "await runOracleSnmpCycle(" in source
     assert "oracle_spool_directory===undefined?null" not in source
     assert "oracleAuth" not in source
     assert "deliverSnmpBatch(" not in source
