@@ -15,7 +15,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { customerAge, customerAgeToday, formatCustomerAge } from "../lib/customer-age";
 import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
 import React, { useEffect, useRef, useState } from "react";
-import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerKycOcr, { CustomerContactCard } from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerOnboardingExtras from "../components/CustomerOnboardingExtras";
 import CustomerMacScanner from "../components/CustomerMacScanner";
@@ -23,7 +23,7 @@ import { encryptNid } from "../lib/nid-encryption.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { nidBackHistoryStatement, validateCustomerImageUploads } from "../lib/customer-documents.server";
+import { nidBackHistoryStatement, validateCustomerImageUploads, contactCardStorageReady, readContactCardUpload, uploadContactCard, type PreparedContactCard } from "../lib/customer-documents.server";
 import { getCustomerOtpSecret, normalizeBangladeshMobile, releaseReservedCustomerOtp, reserveVerifiedCustomerOtp } from "../lib/customer-onboarding-otp.server";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -42,7 +42,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const canManageFields=canManageLocations || hasPermission(session,"customers.form.manage");
   const layout=await readEntryLayout(env.DB);
   const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
-  return { firstBillSettings:await activationReviewSettings(env), publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
+  return { contactCardsEnabled:hasPermission(session,"customers.nid.view")&&hasPermission(session,"customers.view")&&Boolean((env as Env & {CUSTOMER_DOCUMENTS?:R2Bucket}).CUSTOMER_DOCUMENTS)&&await contactCardStorageReady(env.DB), firstBillSettings:await activationReviewSettings(env), publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -198,6 +198,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   for(const id of ["username","pppoe_secret"]) if(needed(id) && !String(input[id]||"").trim()) return {field:id,error:"This field is required."};
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
+  let cardInput:Awaited<ReturnType<typeof readContactCardUpload>>;
+  try{cardInput=await readContactCardUpload(env.DB,form,hasPermission(session,"customers.nid.view")&&hasPermission(session,"customers.view"),bucket);}
+  catch(error){return {error:error instanceof Error?error.message:"Could not prepare contact card."};}
   let customerCreated = false;
   let customerCreateAttempted = false;
   const paperlessEkyc = String(form.get("onboarding_ekyc") || "") === "1";
@@ -314,10 +317,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
       uploaded.push(onboardingSignatureKey);
     }
+    let contactCard:PreparedContactCard|undefined;
+    if(cardInput){contactCard=await uploadContactCard(bucket!,cardInput,session.staffId);uploaded.push(contactCard.objectKey);}
     customerCreateAttempted = true;
     // Keep the validated names in the existing legacy-compatible location columns.
     input.zone=zone?.name??null;input.sub_zone=subZone?.name??null;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),openingBill);
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),openingBill,contactCard);
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
@@ -619,7 +624,7 @@ function CustomerAgeField({required=false,label}:{required?:boolean;label:string
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
-  const { firstBillSettings,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const { contactCardsEnabled, firstBillSettings,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
   const choices=(category:string,fallback:string[])=>{const names=(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name));return names.length?names:fallback;};
   const result = useActionData<typeof action>();
   const locationFetcher = useFetcher();
@@ -636,6 +641,7 @@ export default function NewCustomerPage() {
   const [showPppoeSecret,setShowPppoeSecret] = useState(false);
    const [selectedPackageId,setSelectedPackageId] = useState("");
   const [kycBusy,setKycBusy] = useState(false);
+  const [cardBusy,setCardBusy]=useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   const packageControl=useRef<HTMLSelectElement>(null);
@@ -758,7 +764,7 @@ export default function NewCustomerPage() {
     <Form method="post" encType="multipart/form-data" onChange={e=>{
       const el=e.target;
       if(el instanceof HTMLSelectElement && conditionSources.includes(el.name)) setConditionValues(values=>({...values,[el.name]:el.value}));
-    }} onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
+    }} onSubmit={e=>{if(kycBusy||cardBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
 
       {result?.error && !("field" in result)&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <input type="hidden" name="entry_revision" value={layout.revision}/>
@@ -766,11 +772,12 @@ export default function NewCustomerPage() {
       {layout.sections.map(({id:section,label:title})=>
         <Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
       <PublishedFields sections={publishedSections}/>
+      {contactCardsEnabled&&<CustomerContactCard onBusyChange={setCardBusy}/>}
       {firstBillSettings&&<FirstBillActivationReview settings={firstBillSettings} wasBillable={false} isNew
         initial={{status:"active",billingStatus:"pending",billingDay:"",bill:String(selectedPackage?.price??"")}}/>}
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
-        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
+        <button type="submit" disabled={kycBusy||cardBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:(kycBusy||cardBusy)?.5:1}}>{kycBusy||cardBusy?"Processing image…":"Save & Exit"}</button>
       </div></div>
     </Form>
     </CustomerFieldIssues>

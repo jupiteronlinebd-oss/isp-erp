@@ -13,7 +13,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
-import { getLatestNidBackDocument, getLatestNidKycScan } from "../lib/customer-documents.server";
+import { getLatestNidBackDocument, getLatestNidKycScan, listContactCards } from "../lib/customer-documents.server";
 import { buildTrafficSeries, parseTrafficTimestamp, trafficPointX } from "../lib/traffic-graph";
 import { loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
 import { invoiceCustomerDue } from "../lib/invoice-editor.server";
@@ -116,12 +116,14 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  let nidBackUnavailable=false;
  let nidKycScan: Awaited<ReturnType<typeof getLatestNidKycScan>> = null;
  let nidKycUnavailable=false;
+ let contactCards:Awaited<ReturnType<typeof listContactCards>>=[];
  if(canViewNid){
   try { nidBackAvailable=Boolean(await getLatestNidBackDocument(db,id)); }
   catch { nidBackUnavailable=true; }
   if(url.searchParams.get("tab")==="personal"){
    try { nidKycScan=await getLatestNidKycScan(db,id); }
    catch { nidKycUnavailable=true; }
+   if(!customer.archived_at){try{contactCards=await listContactCards(db,id);}catch{/* Older deployments have no contact-card storage. */}}
   }
  }
  // Secondary customer tabs must never prevent the core profile from opening.
@@ -260,7 +262,7 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
    .bind(id).first<any>().catch(() => null);
  const customData:Record<string,string>=JSON.parse(customer.custom_form_data||"{}");
  const extraRows=Object.keys(customData).length?(await readEntryLayout(db)).fields.filter(f=>f.kind!=="standard" && customData[f.id]!==undefined).map(f=>[f.label,customData[f.id]] as [string,string]):[];
- return {canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,nidKycScan,nidKycUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
+ return {canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,nidKycScan,nidKycUnavailable,contactCards,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
 const money=(v:any)=>v==null||v===""?"—":"৳"+Number(v).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -347,7 +349,7 @@ function CustomerTrafficGraph({samples,customer}:{samples:CustomerTrafficSample[
 
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
-const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,nidKycScan,nidKycUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,nidKycScan,nidKycUnavailable,contactCards,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const navigation=useNavigation();
  const [params,setParams]=useSearchParams();
@@ -532,6 +534,13 @@ const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,pa
  {active==="personal" && extraRows.length>0 && section("Custom fields",info(extraRows))}
  {active==="personal"&&<>{section("Personal Information",info([["Name",c.name],["নাম (বাংলা)",c.name_bn],["Phone",c.phone],["Mobile",c.mobile_number],["Email",c.email],["Gender",c.gender],["Date of Birth",c.date_of_birth],["NID",c.nid_number],["Registration Form",c.registration_form_no],["Occupation",c.occupation],["Father",c.father_name],["Mother",c.mother_name],["District",c.district],["Upazila",c.upazila],["Present Address",c.present_address||c.address],["Permanent Address",c.permanent_address],["Road",c.road_number],["House",c.house_number],["Special Note",c.special_note]]))}{section("Customer Documents",<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:14}}>{([["photo","Customer Photo",Boolean(c.customer_photo_key)],["nid","NID Front",Boolean(c.nid_photo_key)],["nid-back","NID Back",nidBackAvailable]] as const).map(([kind,label,key])=><div key={kind}><strong style={{display:"block",marginBottom:8}}>{label}</strong>{kind!=="photo"&&!canViewSensitiveDocuments?<p className="cp-muted">{t("NID view permission required.")}</p>:kind==="nid-back"&&nidBackUnavailable?<p className="cp-muted">{t("Saved back image status is unavailable. Try again later.")}</p>:key?<a href={`/api/customer-documents/${c.id}/${kind}`} target="_blank" rel="noopener noreferrer"><img src={`/api/customer-documents/${c.id}/${kind}`} alt={label} loading="lazy" style={{width:"100%",maxWidth:260,maxHeight:260,objectFit:"contain",border:"1px solid #dfe5eb",borderRadius:8}}/></a>:<p className="cp-muted">{kind!=="photo"&&nidKycScan?t("No separate image. See saved NID scan below."):t("Not uploaded.")}</p>}</div>)}
  {canViewSensitiveDocuments&&nidKycScan&&<div style={{gridColumn:"1 / -1"}}><strong style={{display:"block",marginBottom:8}}>{t("Saved NID scan (Smart KYC)")}</strong><a href={nidKycScan.source==="extended"?`/api/customer-kyc-extra-documents/${nidKycScan.id}`:`/api/customer-kyc-documents/${nidKycScan.id}`} target="_blank" rel="noopener noreferrer">{t("View protected scan")}</a></div>}
+ {canViewSensitiveDocuments&&contactCards.length>0&&<div style={{gridColumn:"1 / -1"}}>
+  <strong style={{display:"block",marginBottom:8}}>{t("Visiting card / Company card")}</strong>
+  <ul style={{margin:0,paddingInlineStart:20}}>{contactCards.map(card=><li key={card.card_id}>
+   <a href={`/api/customer-documents/${c.id}/contact-card?card=${card.card_id}`} target="_blank" rel="noopener noreferrer">{t(card.card_type==="visiting"?"View visiting card":"View company card")}</a>
+   {[card.company_name,card.job_title].filter(Boolean).map((text,index)=><span key={index}> · {text}</span>)}
+  </li>)}</ul>
+ </div>}
  {canViewSensitiveDocuments&&!nidKycScan&&nidKycUnavailable&&<p className="cp-muted" style={{gridColumn:"1 / -1"}}>{t("Saved KYC scan status is unavailable. Try again later.")}</p>}
  </div>)}</>}
  {["invoices","payments","tickets","remarks","messages","changelog","statuslog","sales","usage"].includes(active)&&<form method="get" style={{display:"flex",flexWrap:"wrap",alignItems:"end",gap:10,marginBottom:16,padding:12,background:"#f4f7fb",borderRadius:8}}>

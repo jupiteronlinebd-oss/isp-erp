@@ -156,3 +156,26 @@ export function parseRegistrationPhoto(raw:string):KycFields {
  if(number)parsed.registration_form_no=number;
  return parsed;
 }
+
+export type ContactCardFields={name?:string;company?:string;title?:string;phone?:string;email?:string};
+
+export function readContactCardText(raw:string):ContactCardFields {
+ const text=raw.slice(0,6000).normalize("NFKC").replace(/[০-৯]/g,d=>String(d.charCodeAt(0)-0x09E6));
+ const lines=text.split(/\r?\n/u).map(line=>line.trim()).filter(Boolean);
+ const value=(pattern:RegExp,max:number)=>lines.map(line=>line.match(pattern)?.[1]?.trim())
+   .find(v=>v&&v.length<=max&&/\p{L}/u.test(v));
+ const email=[...new Set((text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)??[]).map(v=>v.toLowerCase()))];
+ const phone=[...new Set((text.match(/(?<!\d)(?:\+?88[ .-]?)?01[3-9](?:[ .-]?\d){8}(?!\d)/g)??[])
+   .map(v=>v.replace(/[ .-]/g,"").replace(/^\+?88/,"")))];
+ const company=value(/^(?:company|organisation|organization|employer|কোম্পানি|প্রতিষ্ঠান)\s*[:：-]\s*(.+)$/iu,150)
+  ??lines.find(v=>v.length<=150&&/^\p{L}.*(?:\b(?:Ltd|Limited|LLC|Inc)\b\.?|লিমিটেড|লিঃ)$/iu.test(v));
+ const title=value(/^(?:designation|position|job title|পদবি|পদবী)\s*[:：-]\s*(.+)$/iu,100)
+  ??lines.find(v=>v.length<=100&&/^(?:(?:Senior|Assistant|General|Managing|Deputy) )?(?:Director|Executive|Manager|Engineer|Consultant|Accountant|Founder|CEO|CTO)(?:[, -][\p{L} &-]+)?$/iu.test(v));
+ const nearTitle=title?lines[lines.indexOf(title)-1]:undefined;
+ const name=value(/^(?:full name|employee name|name|নাম)\s*[:：-]\s*(.+)$/iu,100)
+  ??(nearTitle&&nearTitle!==company&&nearTitle.length<=100&&/^\p{L}[\p{L}\p{Mark}.'’-]*(?: +\p{L}[\p{L}\p{Mark}.'’-]*){1,4}$/u.test(nearTitle)
+     && !/\b(?:company|group|limited|services|solutions|office|corporation)\b/i.test(nearTitle)?nearTitle:undefined);
+ const listedPhone=lines.map(line=>line.match(/^(?:telephone|phone|tel|ফোন)\s*[:：-]\s*([\d+() .-]{7,28})$/iu)?.[1]?.replace(/[() .-]/g,""))
+   .filter((v):v is string=>Boolean(v&&/^\+?\d{7,15}$/.test(v)));
+ return {name,company,title,phone:phone.length===1?phone[0]:phone.length===0&&new Set(listedPhone).size===1?listedPhone[0]:undefined,email:email.length===1?email[0]:undefined};
+}

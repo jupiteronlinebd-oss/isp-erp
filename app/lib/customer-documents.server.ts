@@ -114,3 +114,56 @@ export async function saveClientProfilePhoto(db:D1Database,bucket:R2Bucket,custo
  await bucket.delete(key).catch(()=>{});
  return false;
 }
+
+export type ContactCardType="visiting"|"company";
+type ContactCardInput={file:File;type:ContactCardType;company:string|null;title:string|null};
+export type PreparedContactCard=Omit<ContactCardInput,"file">&{id:string;objectKey:string;staffId:number};
+type ContactCardListItem={card_id:string;card_type:ContactCardType;company_name:string|null;job_title:string|null;created_at:string};
+export const CONTACT_CARD_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export async function contactCardStorageReady(db:D1Database){
+ try {return Boolean(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='customer_contact_cards'").first());}
+ catch{return false;}
+}
+
+export async function readContactCardUpload(db:D1Database,form:FormData,allowed:boolean,bucket?:R2Bucket):Promise<ContactCardInput|null>{
+ const file=form.get("contact_card_image");
+ if(!file||(file instanceof File&&file.size===0))return null;
+ if(!allowed)throw new Error("Private customer document permission required.");
+ if(!(file instanceof File)||file.type!=="image/webp"||file.size>512*1024)throw new Error("Card photo must be a prepared WebP image, 512 KB or smaller.");
+ await validateCustomerImageUploads([file]);
+ const type=form.get("contact_card_type");
+ if(type!=="visiting"&&type!=="company")throw new Error("Choose the card type before saving.");
+ const field=(key:string,max:number)=>{
+  const value=form.get(key);
+  if(value===null)return null;
+  if(typeof value!=="string"||value.length>max||/[\x00-\x1f\x7f]/.test(value))throw new Error("Review the company and job title before saving the card.");
+  return value.trim()||null;
+ };
+ if(!bucket||!await contactCardStorageReady(db))throw new Error("Private contact card storage is unavailable. Existing documents were not changed.");
+ return {file,type,company:field("contact_card_company",150),title:field("contact_card_title",100)};
+}
+
+export async function uploadContactCard(bucket:R2Bucket,input:ContactCardInput,staffId:number):Promise<PreparedContactCard>{
+ const id=crypto.randomUUID(),objectKey="customers/contact-cards/"+id+".webp";
+ await bucket.put(objectKey,input.file.stream(),{httpMetadata:{contentType:"image/webp",cacheControl:"private, no-store"}});
+ return {id,objectKey,type:input.type,company:input.company,title:input.title,staffId};
+}
+
+/** Immediately after the guarded customer write. WITHOUT ROWID preserves the
+ * original INSERT id for the existing form and first-invoice statements. */
+export function insertContactCardAfterCustomerWrite(db:D1Database,card:PreparedContactCard,customerId:number|null){
+ return db.prepare("INSERT INTO customer_contact_cards(customer_id,card_id,card_type,object_key,company_name,job_title,uploaded_by_staff_id) SELECT COALESCE(?,last_insert_rowid()),?,?,?,?,?,? WHERE changes()=1")
+  .bind(customerId,card.id,card.type,card.objectKey,card.company,card.title,card.staffId);
+}
+
+export async function listContactCards(db:D1Database,customerId:number){
+ const result=await db.prepare("SELECT card_id,card_type,company_name,job_title,created_at FROM customer_contact_cards WHERE customer_id=? ORDER BY created_at DESC,card_id DESC LIMIT 50")
+   .bind(customerId).all<ContactCardListItem>();
+ return result.results??[];
+}
+
+export async function getSavedContactCard(db:D1Database,customerId:number,cardId:string){
+ return db.prepare("SELECT object_key FROM customer_contact_cards WHERE customer_id=? AND card_id=?")
+  .bind(customerId,cardId).first<{object_key:string}>();
+}

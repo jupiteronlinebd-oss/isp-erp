@@ -2,7 +2,7 @@ import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerFieldMessage } from "./CustomerFieldIssues";
 import {useEffect,useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
-import {parseKycText,detectKycDocumentType,suggestKycProfile,readNidBackAddress,parseRegistrationPhoto,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
+import {parseKycText,detectKycDocumentType,suggestKycProfile,readNidBackAddress,parseRegistrationPhoto,readContactCardText,type ContactCardFields,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
 
 const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:10,padding:9,background:"#f8fafc",display:"grid",gap:7};
 const label:CSSProperties={display:"grid",gap:4,fontSize:12,color:"#334155",fontWeight:600};
@@ -169,10 +169,8 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    let registrationFields:KycFields={},registrationScore=0;
    const backCandidates=new Map<number,{text:string;confidence:number}>();
    try{
-    const {createWorker,PSM}=await import("tesseract.js");
-    worker=await createWorker("eng+ben",1,{
-     workerPath:"/ocr/worker.min.js",langPath:"/ocr",corePath:"/ocr",workerBlobURL:false
-    });
+    const {PSM}=await import("tesseract.js");
+    worker=await startKycTextWorker();
     const reader=worker;
     for(let i=0;i<originals.length&&live.current;i++){
      const original=originals[i];
@@ -488,3 +486,101 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  </div>;
 }
 
+
+async function startKycTextWorker(){
+ const {createWorker}=await import("tesseract.js");
+ return createWorker("eng+ben",1,{
+  workerPath:"/ocr/worker.min.js",langPath:"/ocr",corePath:"/ocr",workerBlobURL:false
+ });
+}
+
+export function CustomerContactCard({onBusyChange}:{onBusyChange:(busy:boolean)=>void}){
+ const fileRef=useRef<HTMLInputElement>(null);
+ const picker=useRef<HTMLInputElement>(null);
+ const live=useRef(true);
+ const busyRef=useRef(false);
+ const previewRef=useRef("");
+ const [ready,setReady]=useState(false),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false);
+ const [photo,setPhoto]=useState(""),[status,setStatus]=useState("");
+ const [fields,setFields]=useState<ContactCardFields>({});
+ const {t}=useUiLanguage();
+ useEffect(()=>{
+  live.current=true;
+  return ()=>{live.current=false;if(previewRef.current){URL.revokeObjectURL(previewRef.current);previewRef.current="";}if(busyRef.current){busyRef.current=false;onBusyChange(false);}};
+ },[onBusyChange]);
+ function clear(){
+  if(fileRef.current)fileRef.current.value="";
+  if(picker.current)picker.current.value="";
+  if(previewRef.current)URL.revokeObjectURL(previewRef.current);
+  previewRef.current="";setPhoto("");setFields({});setReady(false);setConfirmed(false);setStatus("");
+ }
+ async function choose(event:ChangeEvent<HTMLInputElement>){
+  const image=event.currentTarget.files?.[0];if(!image||busyRef.current)return;
+  clear();busyRef.current=true;setBusy(true);onBusyChange(true);
+  let worker:Awaited<ReturnType<typeof startKycTextWorker>>|undefined;
+  try{
+   verifyImage(image);
+   const prepared=await compressWebP([{file:image,angle:0,enhance:false}],512*1024);
+   if(!live.current||!fileRef.current)return;
+   const transfer=new DataTransfer();transfer.items.add(prepared);fileRef.current.files=transfer.files;
+   previewRef.current=URL.createObjectURL(prepared);setPhoto(previewRef.current);
+   setStatus(t("Reading card…"));
+   try{
+    worker=await startKycTextWorker();
+    const read=(await worker.recognize(prepared)).data;
+    if(live.current&&read.confidence>=60&&detectKycDocumentType(read.text)){
+     clear();setStatus(t("This looks like an identity document. Upload it in Smart KYC instead."));return;
+    }
+    if(live.current&&read.confidence>=50)setFields(readContactCardText(read.text));
+    if(live.current)setStatus(t("Check the card details before using them."));
+   }catch{if(live.current)setStatus(t("Could not read the card. You can enter the details yourself or save just the photo."));}
+   if(live.current)setReady(true);
+  }catch(error){if(live.current){clear();setStatus(error instanceof Error?error.message:t("Could not prepare the card photo."));}}
+  finally{
+   if(live.current){busyRef.current=false;setBusy(false);onBusyChange(false);}
+   await worker?.terminate().catch(()=>{});
+  }
+ }
+ function useDetails(){
+  const form=fileRef.current?.form;
+  let count=0;
+  const cardPhone=fields.phone?.trim().replace(/[() .-]/g,"");
+  const phoneField=cardPhone&&/^(?:\+?88)?01[3-9][0-9]{8}$/.test(cardPhone)?"mobile_number":"phone";
+  for(const [key,value] of [["name",fields.name],[phoneField,cardPhone],["email",fields.email]]){
+   const el=form?.elements.namedItem(key);
+   if(!(el instanceof HTMLInputElement)||el.disabled||el.readOnly||el.value.trim()||!value)continue;
+   if(key==="email"&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()))continue;
+   if((key==="mobile_number"||key==="phone")&&!/^\+?\d{7,15}$/.test(value.trim()))continue;
+   const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+   setter?.call(el,value.trim());
+   el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));
+   count++;
+  }
+  setConfirmed(true);
+  setStatus(count?t("Empty contact fields filled. Existing values kept."):t("Existing contact fields kept. Company and job title will be saved with the card."));
+ }
+ const cardHelp=t("Optional. This is not an NID. The card photo is saved with Save & Exit.");
+ return <details className="client-consent-details"><summary>{t("Visiting card / Company card")}</summary>
+  <div style={box}>
+   <small>{cardHelp}</small>
+   <label style={label}>{t("Card type")}<select name="contact_card_type" defaultValue="visiting" style={input}>
+    <option value="visiting">{t("Visiting card")}</option><option value="company">{t("Company card")}</option>
+   </select></label>
+   <input ref={picker} type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>void choose(e)} hidden/>
+   <input ref={fileRef} name="contact_card_image" type="file" hidden/>
+   <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+    <button type="button" style={pickerButton} disabled={busy} onClick={()=>picker.current?.click()}>{t("Upload card photo")}</button>
+    {ready&&<button type="button" onClick={clear}>{t("Remove selected card")}</button>}
+   </div>
+   {photo&&<img src={photo} alt={t("Card preview")} style={{width:"100%",maxWidth:320,objectFit:"contain"}}/>}
+   {ready&&<>
+    {([["name","Name"],["company","Company"],["title","Job title"],["phone","Phone number"],["email","Email"]] as const).map(([key,labelText])=><label style={label} key={key}>
+     {t(labelText)}<input style={input} maxLength={key==="company"?150:key==="email"?190:100} value={fields[key]??""} onChange={e=>{setConfirmed(false);setFields({...fields,[key]:e.currentTarget.value});}}/>
+    </label>)}
+    {confirmed&&<><input type="hidden" name="contact_card_company" value={fields.company??""}/><input type="hidden" name="contact_card_title" value={fields.title??""}/></>}
+    <button type="button" style={pickerButton} onClick={useDetails}>{t("Use reviewed details in empty fields")}</button>
+   </>}
+   {status&&<small role="status">{status}</small>}
+  </div>
+ </details>;
+}

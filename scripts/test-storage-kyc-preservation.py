@@ -121,3 +121,37 @@ assert "worker.min.js" in copy and "ben" in copy and "eng" in copy
 assert "https://" not in copy
 assert "DELETE FROM" not in read("app/lib/storage-governance.server.ts")
 print("PASS: KYC additive migration, preserved old R2 document history, no automatic old-data deletion, local OCR assets.")
+
+# Contact cards need a separate additive table because existing identity types
+# have fixed CHECK lists. A card cannot be accepted as NID or profile photo.
+contact_schema=read("migrations/2026-11-27_customer_contact_cards.sql")
+contact_db=sqlite3.connect(":memory:")
+contact_db.executescript("""
+PRAGMA foreign_keys=ON;
+CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE staff(id INTEGER PRIMARY KEY);
+CREATE TABLE extra(id INTEGER PRIMARY KEY, flag TEXT);
+INSERT INTO staff VALUES(1);
+""")
+contact_db.executescript(contact_schema)
+contact_db.executescript(contact_schema)
+contact_db.execute("INSERT INTO customers VALUES(17,'Example')")
+contact_db.execute("""INSERT INTO customer_contact_cards
+ (customer_id,card_id,card_type,object_key,company_name,job_title,uploaded_by_staff_id)
+ SELECT COALESCE(?,last_insert_rowid()),?,?,?,?,?,? WHERE changes()=1""",
+ (None,"synthetic-card","visiting","customers/contact-cards/synthetic.webp","Sample Ltd","Engineer",1))
+assert contact_db.execute("SELECT last_insert_rowid()").fetchone()==(17,)
+assert contact_db.execute("SELECT customer_id,company_name,job_title FROM customer_contact_cards").fetchone()==(17,"Sample Ltd","Engineer")
+try:
+    contact_db.execute("UPDATE customer_contact_cards SET card_type='nid_old'")
+    assert False,"ID type must not be accepted in contact-card storage"
+except sqlite3.IntegrityError:
+    pass
+contact_route=read("app/routes/api.customer-documents.$customerId.$kind.ts")
+assert "CONTACT_CARD_ID.test(cardId)" in contact_route
+assert ".get(objectKey)" in contact_route and "customer.contact_card.view" in contact_route
+assert contact_route.index("STAFF_CUSTOMER_SCOPE_SQL));") < contact_route.index("getSavedContactCard(env.DB,customerId,cardId)")
+assert contact_route.index("customer.contact_card.view") < contact_route.index(".get(objectKey)")
+assert "readContactCardUpload" in new and "readContactCardUpload" in edit
+assert "CustomerContactCard" in new and "CustomerContactCard" in edit
+assert "Use reviewed details in empty fields" in component

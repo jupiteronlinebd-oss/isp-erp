@@ -5,7 +5,7 @@ import { activationInvoiceStatements,latestActivationCoverage,resumeActivationSt
 import {attachEntryValues,entryValueTable,readCustomerBanglaName} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
 import {customValueError,entryRequired,conditionSources,visibleEntryFields,type EntryField,type EntrySection} from "../lib/customer-entry";
-import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerKycOcr, { CustomerContactCard } from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
 import {CustomerFieldIssues,CustomerFieldMessage} from "../components/CustomerFieldIssues";
@@ -23,7 +23,7 @@ import { decryptPppoeSecret, encryptPppoeSecret } from "../lib/pppoe-secret.serv
 import { encryptNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
-import { getLatestNidBackDocument, nidBackHistoryStatement, validateCustomerImageUploads } from "../lib/customer-documents.server";
+import { getLatestNidBackDocument, nidBackHistoryStatement, validateCustomerImageUploads, contactCardStorageReady, readContactCardUpload, uploadContactCard, type PreparedContactCard, insertContactCardAfterCustomerWrite } from "../lib/customer-documents.server";
 import { Form, Link, redirect, useActionData, useFetcher, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
@@ -111,7 +111,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const firstBillSettings=settings?{...settings,allowCombined:settings.allowCombined&&
     !billableCustomer(customer.status,customer.billing_status,customer.monthly_bill)&&await combinedActivationCoverageKnown(db,id)}:null;
   const tracked=firstBillSettings?await latestActivationCoverage(db,id):null;
-  return { firstBillSettings, coveredThrough:tracked?.stopped?tracked.end_date:null, publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedZone ?? "", selectedSubZoneId: selectedSub ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { contactCardsEnabled:!customer.archived_at&&canViewKyc&&Boolean(session&&hasPermission(session,"customers.view"))&&Boolean((context.cloudflare.env as Env & {CUSTOMER_DOCUMENTS?:R2Bucket}).CUSTOMER_DOCUMENTS)&&await contactCardStorageReady(db), firstBillSettings, coveredThrough:tracked?.stopped?tracked.end_date:null, publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedZone ?? "", selectedSubZoneId: selectedSub ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -400,6 +400,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     catch(error){return {error:error instanceof Error?error.message:"Published fields could not be validated."};}
   }
   const bucket = env.CUSTOMER_DOCUMENTS;
+  let cardInput:Awaited<ReturnType<typeof readContactCardUpload>>;
+  try{cardInput=await readContactCardUpload(db,form,!current.archived_at&&hasPermission(editorSession,"customers.view")&&hasPermission(editorSession,"customers.nid.view"),bucket);}
+  catch(error){return {error:error instanceof Error?error.message:"Could not prepare contact card."};}
   const kycFile=form.get("kyc_document_image");
   const hasKycImage=kycFile instanceof File&&kycFile.size>0;
   const kycKind=String(form.get("kyc_document_type")||"");
@@ -488,6 +491,14 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
       return {error:"Could not save private KYC image. Existing customer documents remain unchanged."};
     }
   }
+  let contactCard:PreparedContactCard|undefined;
+  if(cardInput){
+   try{contactCard=await uploadContactCard(bucket!,cardInput,editorSession.staffId);newDocumentKeys.push(contactCard.objectKey);}
+   catch{
+    await Promise.all(newDocumentKeys.map(k=>bucket!.delete(k).catch(()=>undefined)));
+    return {error:"Could not save the card photo. Existing documents were not changed."};
+   }
+  }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
   if(zoneChanged)changes.zone={from:current.zone??null,to:nextZone};
   if(subZoneChanged)changes.sub_zone={from:current.sub_zone??null,to:nextSubZone};
@@ -521,10 +532,14 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const recheckScope=billingTransition && editorSession.role!=="admin" && editorSession.role!=="super_admin";
   const activationGuard=billingTransition ? `AND c.archived_at IS NULL AND c.status IS ? AND c.billing_status IS ? AND c.monthly_bill IS ? ${recheckScope?`AND ${STAFF_CUSTOMER_SCOPE_SQL}`:""}`:"";
   const activationGuardArgs=billingTransition?[current.status,current.billing_status,current.monthly_bill,...(recheckScope?[editorSession.staffId]:[])]:[];
+  const cardScope=contactCard&&!recheckScope&&editorSession.role!=="admin"&&editorSession.role!=="super_admin";
+  const cardGuard=contactCard? ` AND c.archived_at IS NULL${cardScope?` AND ${STAFF_CUSTOMER_SCOPE_SQL}`:""}`:"";
+  const cardGuardArgs=cardScope?[editorSession.staffId]:[];
   try {
-    await db.batch([
-    db.prepare(`UPDATE customers AS c SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE c.id=? ${activationGuard}`)
-      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id,...activationGuardArgs),
+    const saveResult=await db.batch([
+    db.prepare(`UPDATE customers AS c SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE c.id=? ${activationGuard}${cardGuard}`)
+      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id,...activationGuardArgs,...cardGuardArgs),
+    ...(contactCard?[insertContactCardAfterCustomerWrite(db,contactCard,id)]:[]),
     ...(banglaNameChanged?[db.prepare("INSERT INTO customer_entry_values(id,name_bn) SELECT ?,? WHERE changes()=1 ON CONFLICT(id) DO UPDATE SET name_bn=excluded.name_bn").bind(id,nextBanglaName||null)]:[]),
     ...(reactivation ? resumeActivationStatements(db,id,reactivation.invoice_id):[]),
     ...(activationDraft && activationSettings ? activationInvoiceStatements(db,{id,package_id:packageId,monthly_bill:monthlyBill},activationDraft,activationSettings.dueDay,{sms:false,email:false},reactivation?.invoice_id??null,true):[]),
@@ -555,6 +570,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
         .bind(editorSession.staffId,"customer.kyc.document.added","customers","customer",String(id),JSON.stringify({document_type:kycKind,size_bytes:kycFile.size,document_number_encrypted:Boolean(kycNumberCiphertext),object_retained:true}))
     ]:[])
     ]);
+    if(contactCard&&Number(saveResult[1]?.meta?.changes||0)!==1)return {error:"The card was not attached. Reopen the customer profile before trying again."};
   } catch {
     // A network error may arrive after D1 committed. Keep all new private
     // objects until the result is known; never delete a potentially saved NID.
@@ -777,7 +793,7 @@ function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{init
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();
-  const {firstBillSettings,coveredThrough,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const { contactCardsEnabled, firstBillSettings,coveredThrough,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const locationFetcher=useFetcher<{saved?:boolean;error?:string}>();
   const [quickTarget,setQuickTarget]=useState("");
@@ -785,6 +801,7 @@ export default function EditCustomerPage() {
   const [quickSubZoneName,setQuickSubZoneName]=useState("");
   const [quickBoxName,setQuickBoxName]=useState("");
   const [kycBusy,setKycBusy]=useState(false);
+  const [cardBusy,setCardBusy]=useState(false);
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const [boxId,setBoxId]=useState(String(c.box_id??""));
@@ -912,7 +929,7 @@ export default function EditCustomerPage() {
   return <main className="new-customer-page">
     <header className="client-form-intro"><div><Link to="/customers">{t("Customers")}</Link><h1>{t("Edit Customer")}</h1></div><div className="client-entry-header-actions">{canManageFields&&<CustomerEntrySettings layout={layout} used={used}/>}<span className="client-form-key"><em className="client-required" aria-hidden="true">*</em> {t("Required fields")}</span></div></header>
     <CustomerFieldIssues issue={null}>
-    <Form className="customer-edit-form" method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy)e.preventDefault();}} onChange={e=>{const el=e.target;if(el instanceof HTMLSelectElement&&conditionSources.includes(el.name))setConditionValues(v=>({...v,[el.name]:el.value}));}} style={{background:"transparent",borderRadius:10,padding:0}}>
+    <Form className="customer-edit-form" method="post" encType="multipart/form-data" onSubmit={e=>{if(kycBusy||cardBusy)e.preventDefault();}} onChange={e=>{const el=e.target;if(el instanceof HTMLSelectElement&&conditionSources.includes(el.name))setConditionValues(v=>({...v,[el.name]:el.value}));}} style={{background:"transparent",borderRadius:10,padding:0}}>
       {result?.error&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <input type="hidden" name="intent" value="entry-parity"/>
       <input type="hidden" name="entry_revision" value={layout.revision}/>
@@ -921,6 +938,7 @@ export default function EditCustomerPage() {
       <input type="hidden" name="server_name" value={c.server_name??""}/>
       {layout.sections.map(({id:section,label:title})=><Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
       <PublishedFields sections={publishedSections} values={publishedValues}/>
+      {contactCardsEnabled&&<CustomerContactCard onBusyChange={setCardBusy}/>}
       <details className="client-consent-details"><summary>{t("Existing client controls")}</summary><Section title={t("Existing client controls")} tone="service">
         <Link to={"/customers/"+c.id}>{t("Back to Profile")}</Link>
         <SelectField label={t("Customer Status")} name="status" value={c.status}>{!["active","inactive","left","blocked"].includes(String(c.status??""))&&<option value={String(c.status??"")}>{t("Current status")}</option>}<option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
@@ -937,7 +955,7 @@ export default function EditCustomerPage() {
         initial={{status:String(c.status??""),billingStatus:String(c.billing_status??""),billingDay:String(c.billing_day??""),bill:String(c.monthly_bill??"")}}/>}
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
-        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
+        <button type="submit" disabled={kycBusy||cardBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:(kycBusy||cardBusy)?.5:1}}>{kycBusy||cardBusy?"Processing image…":"Save & Exit"}</button>
       </div></div>
     </Form>
     </CustomerFieldIssues>
