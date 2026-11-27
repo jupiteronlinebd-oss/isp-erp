@@ -123,9 +123,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  }
  let networkSearchUnavailable=false;
  if(f.q){
-  const term="%"+f.q+"%";
-  const alternatives=["c.name LIKE ?","c.client_code LIKE ?","c.username LIKE ?","c.phone LIKE ?"];
-  args.push(term,term,term,term);
+  const alternatives=["c.name","c.client_code","c.username","c.phone"].map(column=>`instr(lower(COALESCE(CAST(${column} AS TEXT),'')), lower(?)) > 0`);
+  args.push(f.q,f.q,f.q,f.q);
   const search=canNetworkDetails?parseSessionSearch(f.q,canSearchMac):null;
   if(search){
    const matched=await findVerifiedSessionCustomers(db,search,{staffId:session.staffId,allBranches:admin});
