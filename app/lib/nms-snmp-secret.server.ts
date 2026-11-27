@@ -386,6 +386,60 @@ async function oracleRouterManagementAdmin(env:OracleSyncEnv,staffId:number,body
  return noStore({...managementStatus(row,reg,g,JSON.stringify(next)),message:"Management credentials staged encrypted. Write execution is not enabled."});
 }
 
+
+/** Draft server-side admission primitive, deliberately NOT exposed by any
+ * route. The operator/host credential, permission and exact ACK integration
+ * and legacy path exclusion are mandatory before this can be enabled.
+ * Unlike the legacy agent poll this never adopts an existing queue row.
+ */
+const routerManagementApprovalKey=(id:number)=>"nms.oracle.sync.router.management.approval.v1."+id;
+const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
+ (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,desired_state,pppoe_username,generation,revision,test_revision)
+ SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,ctrl.desired_state,trim(c.username),?,?,?
+ FROM customer_connection_control ctrl JOIN customers c ON c.id=ctrl.customer_id
+ LEFT JOIN packages p ON p.id=c.package_id
+ WHERE ctrl.customer_id=? AND ctrl.version=? AND ctrl.requested_by_staff_id=? AND ctrl.desired_state=?
+ AND ctrl.sync_state='pending' AND ctrl.retry_count=0 AND ctrl.next_retry_at IS NULL
+ AND c.archived_at IS NULL AND lower(trim(c.protocol_type))='pppoe'
+ AND length(trim(c.username)) BETWEEN 1 AND 128 AND ctrl.requested_pppoe_username=trim(c.username)
+ AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?
+ AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>?)
+ AND NOT EXISTS(SELECT 1 FROM customers other WHERE other.id<>c.id AND lower(trim(other.username))=lower(trim(c.username)))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands q WHERE q.customer_id=c.id AND q.status IN ('pending','claimed'))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.customer_id=c.id AND (a.outcome IS NULL OR a.outcome='write_outcome_unconfirmed'))
+ AND EXISTS(SELECT 1 FROM mikrotik_dispatch_locks l WHERE l.customer_id=c.id AND l.token=? AND l.expires_at>datetime('now'))
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND ${routerSnapshotSQL}`;
+export async function reserveOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,customerId:number,actor:number,version:number,desired:"on"|"off",dispatchLockToken:string){
+ // The eventual caller MUST first enforce current tenant/device/actor RBAC
+ // and hold the existing customer dispatch lock. Enrollment alone cannot
+ // grant this capability. There is intentionally no approval writer yet.
+ if(![routerId,customerId,actor,version].every(n=>Number.isSafeInteger(n)&&n>0)||!["on","off"].includes(desired)||
+    typeof dispatchLockToken!=="string"||dispatchLockToken.length<1||dispatchLockToken.length>128)return null;
+ const row=await linkedOracleRouter(env.DB,routerId);
+ const approvalKey=routerManagementApprovalKey(routerId);
+ const [regRaw,testRaw,managementRaw,approvalRaw]=await Promise.all([
+  setting(env.DB,oracleKey),setting(env.DB,routerGrantKey(routerId)),
+  setting(env.DB,routerManagementKey(routerId)),setting(env.DB,approvalKey)]);
+ const reg=registration(regRaw),g=routerGrant(testRaw),m=routerManagementGrant(managementRaw),a=parse<any>(approvalRaw);
+ if(!row||!reg||!g||!m||!regRaw||!testRaw||!managementRaw||!approvalRaw||!protectedRouterTest(g,reg,row)||
+    m.generation!==reg.generation||m.binding!==routerBinding(row)||m.test_revision!==g.revision||
+    !a||a.approved!==true||a.capability!=="pppoe_state"||a.generation!==reg.generation||a.binding!==m.binding||
+    a.test_revision!==g.revision||a.management_revision!==m.revision||!Number.isSafeInteger(a.approved_by_staff_id)||a.approved_by_staff_id<1)return null;
+ const attempt=hexToken();
+ const result=await env.DB.prepare(reserveOracleAttemptSQL).bind(attempt,row.id,row.telemetry_router_id,reg.generation,m.revision,g.revision,
+  customerId,version,actor,desired,row.id,row.id,dispatchLockToken,oracleKey,regRaw,routerGrantKey(row.id),testRaw,
+  routerManagementKey(row.id),managementRaw,approvalKey,approvalRaw,...routerSnapshotArgs(row)).run();
+ if(Number(result.meta?.changes)!==1)return null;
+ // Return no credential or executable command; exact authorization/ACK must
+ // be wired to the existing protected host before any delivery is allowed.
+ return env.DB.prepare("SELECT attempt,command_id,router_id,telemetry_router_id,customer_id,control_version,revision FROM mikrotik_oracle_command_attempts WHERE attempt=? AND command_id IS NOT NULL")
+  .bind(attempt).first();
+}
+
 // Oracle measured monitoring is a separate, explicit read-only authorization.
 // It never changes the working RouterOS agent, customer sessions or control queue.
 // Source-specific keys in existing NMS samples cannot replace live agent readings.

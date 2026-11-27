@@ -223,6 +223,91 @@ def verify_single_onoff_control():
         assert 'aria-label={`MikroTik connection' not in source, f"Legacy duplicate slider found in {filename}"
     print("PASS: single V4 segmented ON/OFF switch, accessible requested state, separate observed state, queue indication, four pages")
 
+
+def verify_oracle_attempt_reservation():
+    # Exercise the exact draft SQL and additive migration, not a second queue.
+    source = (ROOT / "app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf8")
+    sql = re.search(r"const reserveOracleAttemptSQL=\x60(.*?)\x60;", source, re.S).group(1)
+    snapshot = re.search(r'const routerSnapshotSQL="([^"]+)"', source).group(1)
+    sql = sql.replace("${routerSnapshotSQL}", snapshot)
+    migration = (ROOT / "migrations/2026-11-27-oracle-command-attempt-journal.sql").read_text(encoding="utf8")
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+      PRAGMA foreign_keys=ON;
+      CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,archived_at TEXT,protocol_type TEXT,mikrotik_router_id INTEGER,package_id INTEGER);
+      CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER);
+      CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
+      CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
+      CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
+      CREATE TABLE customer_connection_control(customer_id INTEGER PRIMARY KEY,version INTEGER,requested_by_staff_id INTEGER,desired_state TEXT,sync_state TEXT,retry_count INTEGER,next_retry_at TEXT,requested_pppoe_username TEXT);
+      CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+      CREATE TABLE mikrotik_dispatch_locks(customer_id INTEGER PRIMARY KEY,token TEXT,expires_at TEXT);
+      CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY AUTOINCREMENT,router_id INTEGER,customer_id INTEGER,operation TEXT,force_password INTEGER,status TEXT,claimed_at TEXT,attempt_count INTEGER);
+      CREATE UNIQUE INDEX one_open ON mikrotik_agent_commands(router_id,customer_id) WHERE status IN ('pending','claimed');
+      INSERT INTO customers VALUES(1,'fixture-user',NULL,'pppoe',3,NULL),(2,'legacy',NULL,'pppoe',3,NULL);
+      INSERT INTO erp_mikrotik_routers VALUES(3,1,4,5),(8,1,4,5);
+      INSERT INTO network_ingest_routers VALUES(7,3,1),(9,8,1);
+      INSERT INTO customer_connection_control VALUES(1,6,11,'off','pending',0,NULL,'fixture-user');
+      INSERT INTO settings VALUES('registration','reg'),('test','test'),('management','management'),('approval','approval');
+      INSERT INTO mikrotik_dispatch_locks VALUES(1,'lock',datetime('now','+10 minutes'));
+      INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status,claimed_at,attempt_count) VALUES(3,2,'sync',0,'claimed',datetime('now','-5 minutes'),1);
+    """)
+    legacy = db.execute("SELECT * FROM mikrotik_agent_commands WHERE customer_id=2").fetchone()
+    db.executescript(migration)
+    db.executescript(migration)
+    args = ["a"*64,3,7,"b"*64,"c"*64,"d"*64,1,6,11,"off",3,3,"lock","registration","reg","test","test","management","management","approval","approval",3,7,4,5]
+    assert sql.count("?")==len(args)
+    def reserve(**overrides):
+        values=args.copy()
+        for key,value in overrides.items(): values[int(key[1:])]=value
+        return db.execute(sql,values).rowcount
+    # Deny changed authority, wrong scope, old version, lock, ambiguous mapping,
+    # stale or already attempted intent, and any preexisting legacy open row.
+    for change,restore in [
+      ("UPDATE settings SET value='revoked' WHERE key='approval'", "UPDATE settings SET value='approval' WHERE key='approval'"),
+      ("UPDATE settings SET value='rotated' WHERE key='registration'", "UPDATE settings SET value='reg' WHERE key='registration'"),
+      ("UPDATE settings SET value='restaged' WHERE key='management'", "UPDATE settings SET value='management' WHERE key='management'"),
+      ("UPDATE erp_mikrotik_routers SET pop_id=6 WHERE id=3", "UPDATE erp_mikrotik_routers SET pop_id=5 WHERE id=3"),
+      ("UPDATE network_ingest_routers SET is_active=0 WHERE id=7", "UPDATE network_ingest_routers SET is_active=1 WHERE id=7"),
+      ("UPDATE customer_connection_control SET version=7 WHERE customer_id=1", "UPDATE customer_connection_control SET version=6 WHERE customer_id=1"),
+      ("UPDATE customer_connection_control SET retry_count=1 WHERE customer_id=1", "UPDATE customer_connection_control SET retry_count=0 WHERE customer_id=1"),
+      ("UPDATE mikrotik_dispatch_locks SET expires_at=datetime('now','-1 second')", "UPDATE mikrotik_dispatch_locks SET expires_at=datetime('now','+10 minutes')"),
+      ("INSERT INTO customer_network_devices VALUES(1,8,'active')", "DELETE FROM customer_network_devices"),
+      ("UPDATE customers SET username='fixture-user' WHERE id=2", "UPDATE customers SET username='legacy' WHERE id=2"),
+      ("INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status,attempt_count) VALUES(8,1,'sync',0,'pending',0)", "DELETE FROM mikrotik_agent_commands WHERE customer_id=1"),
+    ]:
+        db.execute(change)
+        assert reserve()==0, change
+        assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone()[0]==0
+        db.execute(restore)
+    assert reserve(p8=12)==0 and reserve(p12="wrong")==0
+    assert reserve()==1
+    owned = db.execute("SELECT command_id,customer_id,router_id,control_version,actor_staff_id,desired_state,outcome FROM mikrotik_oracle_command_attempts").fetchone()
+    assert owned[1:]==(1,3,6,11,"off",None)
+    assert db.execute("SELECT customer_id,router_id,status,attempt_count,force_password FROM mikrotik_agent_commands WHERE id=?", (owned[0],)).fetchone()==(1,3,"claimed",1,0)
+    assert reserve(p0="e"*64)==0
+    def blocked(query, params=()):
+        try:
+            db.execute(query,params)
+        except sqlite3.IntegrityError:
+            return
+        raise AssertionError("Expected immutable journal rejection: "+query)
+    blocked("UPDATE mikrotik_oracle_command_attempts SET control_version=7")
+    blocked("UPDATE mikrotik_oracle_command_attempts SET command_id=1")
+    blocked("DELETE FROM mikrotik_oracle_command_attempts")
+    blocked("DELETE FROM mikrotik_agent_commands WHERE id=?", (owned[0],))
+    db.execute("UPDATE mikrotik_oracle_command_attempts SET outcome='write_outcome_unconfirmed',outcome_at=datetime('now')")
+    blocked("UPDATE mikrotik_oracle_command_attempts SET outcome='verified',outcome_at=datetime('now')")
+    # Even if a later legacy path closes the old row, the unresolved journal
+    # still prevents admitting another Oracle attempt on the remapped device.
+    db.execute("UPDATE mikrotik_agent_commands SET status='failed' WHERE id=?", (owned[0],))
+    db.execute("UPDATE customers SET mikrotik_router_id=8 WHERE id=1")
+    assert reserve(p0="f"*64,p1=8,p2=9,p10=8,p11=8,p21=8,p22=9)==0
+    assert db.execute("SELECT * FROM mikrotik_agent_commands WHERE customer_id=2").fetchone()==legacy
+    assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone()[0]==1
+    print("PASS: draft Oracle atomic fresh queue admission, exact scope, immutable ownership, uncertain replay lock and legacy preservation")
+
 if __name__ == "__main__":
     main()
+    verify_oracle_attempt_reservation()
 
