@@ -8,7 +8,7 @@ import { isIP } from "node:net";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, link, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 // Explicit paths are opt-in. Existing single-host configurations are unchanged.
 const privateV4=host=>{
   const [a,b]=host.split(".").map(Number);
@@ -469,20 +469,50 @@ export async function createOracleSnmpSpool(directory,sync,kind,token,{fetcher=f
    }
  };
  const syncDirectory=async()=>{const fd=await open(directory,fsConstants.O_RDONLY|fsConstants.O_DIRECTORY|fsConstants.O_NOFOLLOW);try{await fd.sync()}finally{await fd.close()}};
+ const staging=filename+".staging";
+ const readRecord=async path=>{
+   let fd;
+   try{fd=await open(path,fsConstants.O_RDONLY|fsConstants.O_NOFOLLOW|fsConstants.O_NONBLOCK)}
+   catch(e){if(e?.code==="ENOENT")return null;throw e}
+   try{
+     const original=await fd.stat();
+     if(!original.isFile()||(original.mode&0o077)!==0||original.uid!==dir.uid||original.size<1||original.size>SPOOL_MAX)
+       throw Error("Invalid private Oracle spool file");
+     const raw=await fd.readFile("utf8");
+     if(Buffer.byteLength(raw)>SPOOL_MAX)throw Error("Oracle spool poll exceeds size limit");
+     const record=strictResponseJson(raw);
+     validate(record);
+     // Flush a fully written but not yet published stage before linking it.
+     if(path===staging)await fd.sync();
+     return {record,original};
+   }finally{await fd.close()}
+ };
+ const sameFile=(a,b)=>a.dev===b.dev&&a.ino===b.ino;
+ const recover=async()=>{
+   const stage=await readRecord(staging);
+   const pending=await readRecord(filename);
+   if(!stage)return pending;
+   // A complete interrupted stage is the same observation, not a new poll.
+   // An incomplete, expired or conflicting stage must remain for review.
+   if(pending){
+     if(!sameFile(stage.original,pending.original))throw Error("Conflicting Oracle staged and pending polls; retained");
+   }else{
+     if(!sameFile(stage.original,await lstat(staging)))throw Error("Oracle staged poll changed; retained");
+     await link(staging,filename);
+     await syncDirectory();
+   }
+   if(!sameFile(stage.original,await lstat(staging))||!sameFile(stage.original,await lstat(filename)))
+     throw Error("Oracle staged poll changed; retained");
+   await unlink(staging);
+   await syncDirectory();
+   return readRecord(filename);
+ };
  const drain=async()=>{
    // Preserve terminally rejected data without automatically trying it again.
    try{await lstat(filename+".blocked");throw Error("Oracle spool terminal rejection; pending data retained")}catch(e){if(e?.code!=="ENOENT")throw e}
-   let fd;
-   try{fd=await open(filename,fsConstants.O_RDONLY|fsConstants.O_NOFOLLOW)}
-   catch(e){if(e?.code==="ENOENT")return false;throw e}
-   let record,original;
-   try{
-     original=await fd.stat();
-     if(!original.isFile()||(original.mode&0o077)!==0||original.uid!==dir.uid||original.size>SPOOL_MAX)
-       throw Error("Invalid private Oracle spool file");
-     record=strictResponseJson(await fd.readFile("utf8"));
-   }finally{await fd.close()}
-   validate(record);
+   const loaded=await recover();
+   if(!loaded)return false;
+   const {record,original}=loaded;
    for(const batch of record.batches){
      // Recheck on every retry, including after a process restart. Leave the
      // exact file intact if authorization, ACK or transport is uncertain.
@@ -513,11 +543,17 @@ export async function createOracleSnmpSpool(directory,sync,kind,token,{fetcher=f
    if(Buffer.byteLength(content)>SPOOL_MAX)throw Error("Oracle spool poll exceeds size limit");
    // Persist before the network recheck: an ERP outage after the measurement
    // must not lose the local observation. Delivery still rechecks the grant.
-   const tmp=join(directory,".snmp-"+randomUUID()+".tmp");
-   const fd=await open(tmp,"wx",0o600);
-   try{try{await fd.writeFile(content,"utf8");await fd.sync()}finally{await fd.close()}
-     await link(tmp,filename);await syncDirectory();
-   }finally{await unlink(tmp)}
+   // Stable per-device staging is recoverable after interruption, unlike a
+   // randomly named temporary file. Never unlink on failed publication.
+   for(const path of [filename,filename+".blocked"]){
+     try{await lstat(path);throw Object.assign(Error("Unresolved Oracle poll retained"),{code:"EEXIST"})}
+     catch(e){if(e?.code!=="ENOENT")throw e}
+   }
+   const fd=await open(staging,"wx",0o600);
+   try{
+     await syncDirectory();
+     await fd.writeFile(content,"utf8");await fd.sync();
+   }finally{await fd.close()}
    return drain();
  };
  return {drain,submit};
