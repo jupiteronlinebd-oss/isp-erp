@@ -173,6 +173,8 @@ node scripts/test-tenant-stage-config.mjs
 node scripts/test-mobile-client-optional-data.mjs
 node scripts/test-mobile-auth-runtime.mjs
 node scripts/test-mobile-storage-serial.mjs
+node scripts/test-mobile-published-menu.cjs
+ruby scripts/test-mobile-release-workflow.rb
 node scripts/test-mobile-native-role-navigation.mjs
 node scripts/test-mobile-apk-artifact.mjs
 node apps/control-plane/test-entitlements.mjs
