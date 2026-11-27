@@ -144,10 +144,10 @@ export async function persist(env:UiEnv,request:Request){
  if(op==="layout-reset"||op==="layout-undo"){
   // Use the immutable requested base, not whichever revision happens to be
   // current now. The existing DB trigger rejects stale concurrent publications.
-  const snapshot=base===null?null:await db.prepare("SELECT parent_id,config_json FROM erp_ui_revisions WHERE id=?").bind(base).first<{parent_id:number|null;config_json:string}>();
-  if(base!==null&&!snapshot)throw Error("Layout revision not found");
-  const current=snapshot?JSON.parse(snapshot.config_json) as UiConfig:defaultUi();
-  if(op==="layout-undo"&&!snapshot)throw Error("No previous layout revision");
+  if(base===null||base<1)throw Error("No published layout to recover");
+  const snapshot=await db.prepare("SELECT parent_id,config_json FROM erp_ui_revisions WHERE id=?").bind(base).first<{parent_id:number|null;config_json:string}>();
+  if(!snapshot)throw Error("Layout revision not found");
+  const current=JSON.parse(snapshot.config_json) as UiConfig;
   let desired=defaultUi();
   if(op==="layout-undo"&&snapshot?.parent_id!=null){
    const previous=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(snapshot.parent_id).first<{config_json:string}>();
