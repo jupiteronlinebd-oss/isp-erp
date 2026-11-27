@@ -7,22 +7,44 @@ import type {UiConfig,UiNavItem} from "./ui-types";
 
 export type UiEnv=AuthEnv & {BRAND_ASSETS:R2Bucket;BACKUPS:R2Bucket};
 type Snapshot={revision:number;config:UiConfig};
-export async function published(db:D1Database,cache?:KVNamespace):Promise<Snapshot>{
+type PublishedCache=Pick<KVNamespace,"get"|"put">;
+// The existing installation identity is provisioned independently of browser
+// requests. Missing or invalid identity disables shared caching, not ERP reads.
+export function uiRevisionCacheKey(tenantId:unknown,revision:number):string|null {
+ if(typeof tenantId!=="string"||!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(tenantId)||!Number.isSafeInteger(revision)||revision<1)return null;
+ return "ui:v1:tenant:"+tenantId+":menu:r:"+revision;
+}
+export async function published(db:D1Database,cache?:PublishedCache):Promise<Snapshot>{
  let top:{revision_id:number|null}|null;
  try{top=await db.prepare("SELECT revision_id FROM erp_ui_publication WHERE singleton=1").first<{revision_id:number|null}>();}
  catch(e){if(!String(e).includes("no such table"))throw e;return {revision:0,config:defaultUi()};}
  const revision=top?.revision_id||0;
  if(!revision)return {revision:0,config:defaultUi()};
- const key="ui:v1:jupiterbd:r:"+revision;
+ let key:string|null=null,tenantId:string|undefined;
  if(cache){
-   const cached=await cache.get<Snapshot>(key,"json").catch(()=>null);
-   if(cached?.revision===revision&&cached.config)return cached;
+  try{
+   const identity=await db.prepare("SELECT tenant_id FROM nms_connection_tenant WHERE singleton=1").first<{tenant_id:string}>();
+   tenantId=identity?.tenant_id;
+   key=uiRevisionCacheKey(tenantId,revision);
+  }catch{/* Legacy or unavailable installation identity: never use shared cache. */}
+ }
+ if(cache&&key){
+  try{
+   const cached=await cache.get<{schemaVersion:number;tenantId:string;revision:number;config:UiConfig}>(key,"json");
+   if(cached?.schemaVersion===1&&cached.tenantId===tenantId&&cached.revision===revision){
+    validateUi(cached.config);
+    return {revision,config:cached.config};
+   }
+  }catch{/* Unavailable or malformed cache: read the authoritative revision. */}
  }
  const row=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(revision).first<{config_json:string}>();
  if(!row)throw new Error("Published revision is missing");
  const config=JSON.parse(row.config_json) as UiConfig;
- if(cache){const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(row.config_json));
-   await cache.put(key,JSON.stringify({schemaVersion:1,revision,config,sha256:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")}),{expirationTtl:86400}).catch(()=>{});}
+ // The publication pointer is always read from D1; publishing/restore/reset
+ // selects a new immutable key immediately. Old entries expire naturally.
+ if(cache&&key){
+  try{await cache.put(key,JSON.stringify({schemaVersion:1,tenantId,revision,config}),{expirationTtl:86400});}catch{}
+ }
  return {revision,config};
 }
 export async function requireUi(env:UiEnv,request:Request,permission:string){
