@@ -1,0 +1,48 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
+import { AppState } from 'react-native';
+import { useAuth } from '@/auth/auth-context';
+import { apiRequest } from '@/lib/api';
+import { parseNativeMenu, type NativeMenuConfig } from '@/lib/mobile-menu';
+
+type MenuContextValue = { config:NativeMenuConfig|null; refresh():Promise<void> };
+const Context=createContext<MenuContextValue|null>(null);
+
+/** A published ERP Customizer revision is read on sign-in, on foreground
+ * resume and periodically while active. Presentation failures preserve the
+ * last valid menu for this exact login only, never another actor's settings.
+ * Server authorization is mandatory for every actual business API/action.
+ */
+export function MobileMenuProvider({children}:PropsWithChildren) {
+  const {identity}=useAuth();
+  const [config,setConfig]=useState<NativeMenuConfig|null>(null);
+  const generation=useRef(0);
+  const refresh=useCallback(async()=>{
+    if(identity?.kind!=='staff')return;
+    const mine=generation.current;
+    try {
+      const response=await apiRequest('/api/mobile/menu');
+      if(!response.ok)return;
+      const next=parseNativeMenu(await response.json());
+      if(next && mine===generation.current)setConfig(next);
+    } catch { /* Offline: retain this login's last verified menu only. */ }
+  },[identity]);
+  useEffect(()=>{
+    generation.current++;
+    setConfig(null);
+    if(identity?.kind!=='staff')return;
+    void refresh();
+    const subscription=AppState.addEventListener('change',state=>{
+      if(state==='active')void refresh();
+    });
+    const timer=setInterval(()=>{
+      if(AppState.currentState==='active')void refresh();
+    },60_000);
+    return ()=>{generation.current++;subscription.remove();clearInterval(timer);};
+  },[identity,refresh]);
+  return <Context.Provider value={{config,refresh}}>{children}</Context.Provider>;
+}
+export function useMobileMenu(){
+  const value=useContext(Context);
+  if(!value)throw new Error('MobileMenuProvider missing');
+  return value;
+}
