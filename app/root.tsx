@@ -307,7 +307,7 @@ export default function App() {
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
   if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (
-    <div className="j-shell" data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <div className="j-shell" data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme,ui.branding.companyName):erpTheme==="light"?{...themeVariables(defaultUi().theme,erpTheme),"--erp-accent":undefined} as React.CSSProperties:undefined} data-accent={erpAccent}>
       {canSearchERP&&<ErpSearchPanel key={location.pathname} lang={uiLanguage} pathname={location.pathname}/>}
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}

@@ -1049,9 +1049,9 @@ async function main() {
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= (width > 1100 ? 120 : 95), 'Readable roster rows remain bounded: '+JSON.stringify(measured.rowHeights));
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.header,width<=600?'rgb(30, 41, 59)':'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(255, 255, 255)');assert.equal(palette.canvas,'rgb(232, 238, 245)');
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
-          assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
+          assert.equal(palette.active.color,'rgb(0, 0, 0)');assert.equal(palette.active.background,'rgb(0, 136, 204)');
         }
         if(width===1440||width===390){
           await checkRemoteIpLinks(page);
@@ -1514,7 +1514,7 @@ async function main() {
         const palette=await paletteMetrics(page);all.push({name:'customers',width:1440,theme:'light',published,palette,errors});
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         assert.deepEqual(errors,[]);
-        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');assert.match(palette.active.background,/18, 102, 237/);}
+        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(255, 255, 255)');assert.equal(palette.canvas,'rgb(232, 238, 245)');assert.equal(palette.active.background,'rgb(0, 136, 204)');}
         else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
       }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
       finally{await page.close();}

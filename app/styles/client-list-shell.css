@@ -1,6 +1,5 @@
-/* The shell marks an untouched shipped palette, including a published default
-   snapshot. Real custom palettes and per-item appearance rules retain priority. */
-.j-shell[data-list-page][data-list-reference="true"] {
+/* Retain dark-mode reference styling; light pages use the shared active ISP preset. */
+.j-shell[data-list-page][data-list-reference="true"][data-theme="dark"] {
   --jos-chrome-header: #0b46a0;
   --jos-chrome-header-text: #fff;
   --jos-chrome-selected: linear-gradient(105deg,#1266ed,#0b46a0);
@@ -12,51 +11,12 @@
   --jos-sidebar-selected-text: #fff;
   --jos-sidebar-focus: #1266ed;
 }
-.j-shell[data-list-page][data-list-reference="true"]:not([data-theme="dark"]) {
-  --erp-primary: #1266ed!important;
-  --erp-secondary: #0b46a0!important;
-  --erp-background: #f4f7fe!important;
-  --erp-header: #0b46a0!important;
-  --erp-headerText: #fff!important;
-  --erp-sidebar: #f6f9ff!important;
-  --erp-sidebarText: #142440!important;
-  --erp-buttonText: #fff!important;
-  --jos-mast: #0b46a0;
-  --jos-plum: #0b46a0;
-  --jos-cyan: #1266ed;
-  --jos-ink: #142440;
-  --jos-muted: #64748b;
-  --jos-paper: #fff;
-  --jos-canvas: #f4f7fe;
-  --jos-line: #dce5f1;
-  --jos-action: #1266ed;
-  --jos-action-text: #fff;
-  --jos-wash: #edf4ff;
-  --jos-nav: #f6f9ff;
-  --jos-nav-text: #142440;
-  --jos-nav-current: #0b46a0;
-  --jos-nav-active: #e7effe;
-  --jos-chrome-hover: #e7effe;
-  --jos-chrome-hover-text: #0b46a0;
-}
-.j-shell[data-list-page][data-list-reference="true"]:not([data-theme="dark"])>.j-sidebar {
-  --jos-nav: #f6f9ff;
-  --jos-nav-text: #142440;
-  --jos-sidebar-header: #0b46a0;
-  --jos-sidebar-title: #fff;
-  --jos-sidebar-hover: #e7effe;
-  --jos-sidebar-hover-text: #0b46a0;
-  --jos-sidebar-selected: linear-gradient(105deg,#1266ed,#0b46a0);
-  --jos-sidebar-selected-text: #fff;
-  --jos-sidebar-guide: #dce5f1;
-  --jos-sidebar-footer: #f4f7fe;
-}
-.j-shell[data-list-page][data-list-reference="true"] .j-sidebar .j-nav a.active {
+.j-shell[data-list-page][data-list-reference="true"][data-theme="dark"] .j-sidebar .j-nav a.active {
   background:var(--jos-sidebar-selected)!important;
   color:var(--jos-sidebar-selected-text)!important;
   box-shadow:inset 3px 0 #69b6ff!important;
 }
-.j-shell[data-list-page][data-customized="yes"]:not([data-list-reference="true"]) {
+.j-shell[data-list-page][data-customized="yes"][data-theme="dark"]:not([data-list-reference="true"]) {
   --jos-action:var(--erp-primary);
   --jos-action-text:var(--erp-buttonText);
   --jos-ink:var(--erp-text);

@@ -4,14 +4,14 @@ import {editPage,requireUi,type UiEnv} from "../lib/ui-settings.server";
 import {BillReceiveDesignEditor,BillReceiveDesignPreview} from "../components/BillReceiveDesignEditor";
 import {assertBillReceiveDesign} from "../lib/bill-receive-design";
 import {UiEditor} from "../components/UiEditor";
-import {paintStyle} from "../components/PublishedUi";
+import {effectiveDefaultTheme,paintStyle} from "../components/PublishedUi";
 import {LoginDesignPreview} from "../components/LoginDesignPreview";
 import {imageUrl} from "../lib/ui-catalog";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {downloadSettings,readSettings} from "../lib/ui-files.client";
 import {RolesPanel} from "../components/UiRoles";
 import type {UiConfig} from "../lib/ui-types";
-const initialTabFor=(tab:string|null)=>tab==="login"?8:tab==="bill-receive"?9:0;
+const initialTabFor=(tab:string|null)=>tab==="login"?8:tab==="bill-receive"?9:tab==="theme"?3:0;
 export async function loader({request,context}:LoaderFunctionArgs){const env=context.cloudflare.env as UiEnv;return {...await editPage(env,await requireUi(env,request,"ui.customize")),initialTab:initialTabFor(new URL(request.url).searchParams.get("tab"))};}
 const modules=[
  ["Brand identity","ব্র্যান্ড পরিচিতি",["branding"]],["Dashboard cards","ড্যাশবোর্ড কার্ড",["widgets"]],["Navigation","মেনু ও নেভিগেশন",["navigation","actions","helpLocations"]],
@@ -20,7 +20,8 @@ const modules=[
 ] as const;
 export default function Customizer(){
  const data=useLoaderData<typeof loader>(),{language}=useUiLanguage(),bn=language==="bn",l=(en:string,bd:string)=>bn?bd:en;
- const revalidator=useRevalidator(),[tab,setTab]=useState(data.initialTab),[config,setConfig]=useState(data.config),[version,setVersion]=useState(data.version),[base,setBase]=useState(data.base),[dirty,setDirty]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[night,setNight]=useState(false);
+ const effectiveTheme=effectiveDefaultTheme(data.config.theme,data.config.branding.companyName);
+ const revalidator=useRevalidator(),[tab,setTab]=useState(data.initialTab),[config,setConfig]=useState({...data.config,theme:effectiveTheme}),[version,setVersion]=useState(data.version),[base,setBase]=useState(data.base),[dirty,setDirty]=useState(effectiveTheme!==data.config.theme),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[night,setNight]=useState(false);
  const [billLanguage,setBillLanguage]=useState<"bn"|"en">(language==="bn"?"bn":"en");
  const previousRequest=useRef({signature:"",id:""});
  const can=(p:string)=>data.permissions.includes("*")||data.permissions.includes(p);

@@ -643,3 +643,52 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 
 /* Column menu must open toward the viewport, not beyond the right edge. */
 .j-shell .j-content :is(.customers-page,.bl-page) .list-columns .list-column-options{inset-inline-start:auto;inset-inline-end:0;max-width:calc(100vw - 24px);max-height:60dvh;overflow:auto;box-sizing:border-box}
+
+/* Shared light chrome. Read the active ISP preset; preserve dark chrome and
+   the existing desktop dashboard account overlay. */
+.j-shell[data-theme="light"]:is([data-customized],:not([data-customized])) {
+  --jos-plum:var(--erp-secondary); --jos-cyan:var(--erp-primary); --jos-mast:var(--erp-header);
+  --jos-paper:var(--erp-card); --jos-canvas:var(--erp-background); --jos-ink:var(--erp-text);
+  --jos-action:var(--erp-button); --jos-action-text:var(--erp-buttonText);
+  --jos-line:var(--erp-border); --jos-muted:var(--erp-mutedText);
+  --jos-wash:color-mix(in srgb,var(--erp-primary) 10%,var(--erp-card));
+  --jos-chrome-header:var(--erp-header); --jos-chrome-header-text:var(--erp-headerText);
+  --jos-chrome-surface:var(--erp-card); --jos-chrome-ink:var(--erp-text);
+  --jos-chrome-soft:var(--jos-wash); --jos-chrome-muted:var(--erp-mutedText);
+  --jos-chrome-line:var(--erp-border); --jos-chrome-hover:var(--jos-wash);
+  --jos-chrome-hover-text:var(--erp-headerIcon); --jos-chrome-accent:var(--erp-headerIcon);
+  --jos-chrome-selected:var(--erp-button); --jos-chrome-selected-text:var(--erp-buttonText);
+  --jos-chrome-focus:var(--erp-primary);
+  background:var(--erp-background);
+}
+.j-shell[data-theme="light"] > .j-sidebar {
+  --jos-nav:var(--erp-sidebar); --jos-nav-text:var(--erp-sidebarText);
+  --jos-sidebar-header:var(--erp-header); --jos-sidebar-title:var(--erp-headerText);
+  --jos-sidebar-hover:var(--jos-wash); --jos-sidebar-hover-text:var(--erp-headerIcon);
+  --jos-sidebar-selected:var(--erp-primary); --jos-sidebar-selected-text:var(--erp-onPrimary);
+  --jos-sidebar-focus:var(--erp-primary); --jos-sidebar-guide:var(--erp-border);
+  --jos-sidebar-footer:var(--erp-background);
+}
+.j-shell[data-theme="light"] .j-main > .j-topbar[data-dashboard],
+.j-shell[data-theme="light"] .j-main .j-content .jbd-dashboard .jbd-command-bar {
+  background:var(--erp-header)!important; color:var(--erp-headerText)!important;
+  border-bottom:2px solid var(--erp-primary)!important; box-shadow:0 2px 8px #0000000d!important;
+}
+@media(min-width:1101px) {
+  .j-shell[data-theme="light"] .j-main > .j-topbar[data-dashboard="true"] {
+    background:transparent!important; border:0!important; box-shadow:none!important;
+  }
+}
+.j-shell[data-theme="light"] .j-topbar :is(.j-menu-toggle,.j-account-button,.j-top-icon,.j-preferences-trigger) {
+  color:var(--erp-headerIcon)!important;
+}
+.j-shell[data-theme="light"] .j-content .jbd-dashboard .jbd-command-brand :is(strong,small,span) {color:var(--erp-headerText)!important}
+.j-shell[data-theme="light"] .j-content .jbd-dashboard .jbd-chart-legend span:first-child {color:var(--erp-primaryInk)}
+.j-shell[data-theme="light"] .j-content .jbd-dashboard .jbd-chart-legend span:nth-child(2) {color:var(--erp-secondaryInk)}
+.j-shell[data-theme="light"] .j-content .jbd-dashboard .jbd-billing-columns div:first-child {background:var(--erp-primary)}
+.j-shell[data-theme="light"] .j-content .jbd-dashboard .jbd-billing-columns div:nth-child(2) {background:var(--erp-secondary)}
+.j-shell[data-theme="light"] .j-content .jbd-dashboard .jbd-billing-columns div:first-child em {color:var(--erp-onPrimary)}
+.j-shell[data-theme="light"] .j-content .jbd-dashboard .jbd-billing-columns div:nth-child(2) em {color:var(--erp-onSecondary)}
+.j-shell[data-theme="light"] .j-content .jbd-dashboard .jbd-billing-bars {border-bottom-color:var(--erp-border)}
+
+.j-shell[data-theme="light"][data-customized] > .j-sidebar {--jos-sidebar-selected:var(--erp-primary);--jos-sidebar-selected-text:var(--erp-onPrimary);--jos-sidebar-focus:var(--erp-primary)}

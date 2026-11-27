@@ -91,7 +91,7 @@ vm.runInNewContext(ts.transpileModule(read("app/components/PublishedUi.tsx"), {
   require(name) {
     if (name === "react/jsx-runtime") return require(name);
     if (name === "react-router") return {};
-    if (name.endsWith("/ui-catalog")) return { routeKey: path => path.replace(/^\//, "").replace(/[^a-zA-Z0-9_.:-]/g, "-") };
+    if (name.endsWith("/ui-catalog")) return { defaultUi:()=>JSON.parse(read("docs/white-label/jupiter-defaults.json")), routeKey: path => path.replace(/^\//, "").replace(/[^a-zA-Z0-9_.:-]/g, "-") };
     throw new Error("Unexpected published-rules dependency: " + name);
   },
 });
@@ -117,3 +117,38 @@ assert.equal(publishedDensity("/reports", "compact", "comfortable"), "", "An unr
 console.log("PASS: actual published density rules preserve compact/comfortable cell padding without padding grouped field or visibility wrappers");
 
 
+
+const jupiterConfig=JSON.parse(read("docs/white-label/jupiter-defaults.json"));
+const jupiterLight=publishedExports.themeVariables(jupiterConfig.theme,"light");
+assert.equal(jupiterConfig.branding.tagline.en,"YOUR DIGITAL DREAM");
+for(const [key,value] of Object.entries({primary:"#0088CC",secondary:"#7A2382",background:"#E8EEF5",card:"#FFFFFF",header:"#FFFFFF",headerIcon:"#7A2382",text:"#1E293B",border:"#E2E8F0"})){
+  assert.equal(jupiterLight["--erp-"+key],value,key);
+}
+const other=JSON.parse(JSON.stringify(jupiterConfig.theme));
+other.presets[0].light={...other.presets[0].light,primary:"#175D78",secondary:"#FDFDFD",background:"#F7F8F9",header:"#ECEFF1",text:"#192335"};
+const beforeOther=JSON.stringify(other);
+const vars=publishedExports.themeVariables(other,"light");
+assert.equal(vars["--erp-primary"],"#175D78");
+assert.equal(vars["--erp-secondary"],"#FDFDFD");
+assert.equal(vars["--erp-background"],"#F7F8F9");
+assert.equal(vars["--erp-header"],"#ECEFF1");
+assert.equal(vars["--erp-headerIcon"],"#192335","Low-contrast custom icon must use readable ink");
+assert.equal(JSON.stringify(other),beforeOther,"Rendering must not mutate tenant preferences");
+assert.equal(publishedExports.themeVariables(jupiterConfig.theme,"dark")["--erp-background"],jupiterConfig.theme.presets[0].dark.background);
+assert.ok(read("app/styles/jupiter-brand.css").includes("border-bottom:2px solid var(--erp-primary)!important"));
+assert.ok(!read("app/styles/client-list-shell.css").includes("--erp-primary: #1266ed!important"));
+console.log("PASS: Jupiter light preset, independent ISP palette and shared chrome");
+
+const legacyTheme=JSON.parse(JSON.stringify(jupiterConfig.theme));
+legacyTheme.mode="system";
+legacyTheme.presets[0].light={"primary":"#195D7A","secondary":"#6B2472","accent":"#009DC8","background":"#F3F5FA","card":"#FFFFFF","sidebar":"#F9F5FA","header":"#412442","button":"#175D78","text":"#192335","mutedText":"#566677","border":"#C6D2DD","buttonText":"#FFFFFF","sidebarText":"#282237","headerText":"#FFFFFF"};
+const legacyBefore=JSON.stringify(legacyTheme);
+const upgraded=publishedExports.effectiveDefaultTheme(legacyTheme,jupiterConfig.branding.companyName);
+assert.equal(upgraded.presets[0].light.background,"#E8EEF5");
+assert.equal(upgraded.mode,"system");
+assert.deepEqual(JSON.parse(JSON.stringify(upgraded.presets[0].dark)),legacyTheme.presets[0].dark);
+assert.equal(JSON.stringify(legacyTheme),legacyBefore);
+assert.equal(publishedExports.effectiveDefaultTheme(legacyTheme,"Independent ISP"),legacyTheme);
+const customLegacy=JSON.parse(legacyBefore);customLegacy.presets[0].light.primary="#175D78";
+assert.equal(publishedExports.effectiveDefaultTheme(customLegacy,jupiterConfig.branding.companyName),customLegacy);
+console.log("PASS existing untouched Jupiter default, preserved custom ISP palettes and dark mode");
