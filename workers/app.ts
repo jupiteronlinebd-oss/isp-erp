@@ -938,6 +938,7 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON request body required."},{status:415});
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"MikroTik management permission required."},{status:403});
  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+ try{
  const all=body?.mode==="all";
  if(body?.mode!==undefined&&body.mode!=="selected"&&!all)return Response.json({success:false,error:"Invalid sync mode."},{status:400});
  const scope=networkIsAdmin(session)?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
@@ -988,21 +989,39 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
  }
  if(groups.size>8)return Response.json({success:false,error:"Selected customers map to more than 8 routers. Select customers from fewer routers and retry."},{status:400});
  const updates:Array<{id:number;status:"online"|"offline";sessionId:string|null}>=[];
+ const agentVerified:Array<{id:number;status:"online"|"offline"}>=[];
  const errors:Array<{router:string;error:string}>=[];
  const routerGroups=[...groups.entries()];
  for(let offset=0;offset<routerGroups.length;offset+=4)await Promise.all(routerGroups.slice(offset,offset+4).map(async([routerId,clients])=>{
-  const router=await env.DB.prepare("SELECT id,name,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
+  const router=await env.DB.prepare("SELECT id,name,branch_id,pop_id,connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
   const routerName=String(router?.name||("Router "+routerId));
   if(!router){errors.push({router:routerName,error:"Active MikroTik router not found."});return;}
   if(!await networkBranchPopAllowed(env.DB,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id))){errors.push({router:routerName,error:"Router is outside your assigned Branch/POP scope."});return;}
   try{
+   if(router.connection_mode==="router_agent"){
+    // Outbound agents need no inbound API credentials. Re-read their latest
+    // verified PPPoE observations, never advance timestamps for cached data
+    // or infer offline from a missing/expired agent observation.
+    const recentAgent=await env.DB.prepare("SELECT 1 ok FROM mikrotik_router_agent_tokens WHERE router_id=? AND is_active=1 AND julianday(last_seen_at) BETWEEN julianday('now','-5 minutes') AND julianday('now')").bind(routerId).first();
+    if(!recentAgent){errors.push({router:routerName,error:"Router Agent has no recent heartbeat. Existing statuses were preserved."});return;}
+    const verified=new Map<number,"online"|"offline">();
+    for(let start=0;start<clients.length;start+=50){
+     const part=clients.slice(start,start+50).map(client=>client.id);
+     const states=await env.DB.prepare("SELECT c.id,cs.connection_status FROM customers c LEFT JOIN packages p ON p.id=c.package_id JOIN customer_connection_state cs ON cs.customer_id=c.id WHERE c.id IN ("+part.map(()=>"?").join(",")+") AND c.archived_at IS NULL AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=? AND lower(COALESCE(c.protocol_type,''))='pppoe' AND cs.status_source IN ('mikrotik','agent') AND cs.connection_status IN ('online','offline') AND julianday(cs.last_checked_at) BETWEEN julianday('now','-5 minutes') AND julianday('now') AND NOT EXISTS (SELECT 1 FROM customers other LEFT JOIN packages op ON op.id=other.package_id WHERE other.id<>c.id AND other.archived_at IS NULL AND lower(trim(other.username))=lower(trim(c.username)) AND COALESCE(other.mikrotik_router_id,op.mikrotik_router_id)=?)").bind(...part,routerId,routerId).all<{id:number;connection_status:"online"|"offline"}>();
+     for(const state of states.results||[])verified.set(Number(state.id),state.connection_status);
+    }
+    for(const [id,status] of verified)agentVerified.push({id,status});
+    if(verified.size<clients.length)errors.push({router:routerName,error:"Some clients have no fresh verified Agent status. Existing statuses were preserved."});
+    return;
+   }
    const activeRows=await fetchRouterActivePppSessions(env,routerId);
    const active=new Map<string,string|null>();
    for(const row of activeRows){const name=String(row.name||"");if(name)active.set(name,row["session-id"]?String(row["session-id"]):null);}
    for(const client of clients){const sessionId=active.get(client.username);updates.push({id:client.id,status:active.has(client.username)?"online":"offline",sessionId:active.get(client.username)||null});}
   }catch(error){errors.push({router:routerName,error:(error instanceof Error?error.message:"Router query failed").slice(0,180)});}
  }));
- const online=updates.filter(row=>row.status==="online").length,offline=updates.length-online;
+ const verified=[...updates,...agentVerified];
+ const online=verified.filter(row=>row.status==="online").length,offline=verified.length-online;
  const statements=updates.map(row=>env.DB.prepare(
   "INSERT INTO customer_connection_state(customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at,online_since) " +
   "VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),?,datetime('now'),CASE WHEN ?='online' THEN datetime('now') ELSE NULL END) " +
@@ -1012,12 +1031,22 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
   "online_since=CASE WHEN excluded.connection_status='online' THEN CASE WHEN customer_connection_state.connection_status='online' THEN COALESCE(customer_connection_state.online_since,datetime('now')) ELSE datetime('now') END ELSE NULL END," +
   "last_checked_at=datetime('now'),last_session_id=excluded.last_session_id,updated_at=datetime('now')"
  ).bind(row.id,row.status,row.status,row.status,row.sessionId,row.status));
- const syncedIds=updates.map(row=>row.id);
- const summary="MikroTik PPPoE status sync: "+updates.length+" updated ("+online+" online, "+offline+" offline), "+unmapped+" unmapped, "+errors.length+" router error(s).";
- statements.push(env.DB.prepare("INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES (?,?,?,?,?,?,?)").bind(session.staffId,session.name,session.email,"mikrotik-status-sync",summary,JSON.stringify(syncedIds.length?syncedIds:ids),updates.length));
- for(let i=0;i<statements.length;i+=100)await env.DB.batch(statements.slice(i,i+100));
- if(!all&&!updates.length&&errors.length)return Response.json({success:false,error:"No PPPoE statuses were synced. Check router access and branch/POP permissions.",synced:0,online:0,offline:0,unmapped,failed_routers:errors.length,errors},{status:502,headers:{"Cache-Control":"no-store"}});
- return Response.json({success:true,message:updates.length+" client status(es) synced from live MikroTik PPP sessions.",processed:ids.length,synced:updates.length,online,offline,unmapped,failed_customers:ids.length-updates.length-unmapped,failed_routers:errors.length,errors,...(all?{next_after_id:ids[ids.length-1],upper_id:upperId,done:!more}:{})},{headers:{"Cache-Control":"no-store"}});
+ const syncedIds=verified.map(row=>row.id);
+ const failedCustomers=ids.length-verified.length-unmapped;
+ // Legacy customer_bulk_audit has a restrictive CHECK on action. Reuse the
+ // central, extensible audit table; do not alter or rewrite historical rows.
+ statements.push(env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,after_json) VALUES(?,'mikrotik.status.sync','network','customer_batch',?)").bind(session.staffId,JSON.stringify({mode:all?"all":"selected",target_ids:ids,verified_ids:syncedIds,processed:ids.length,synced:verified.length,live_updated:updates.length,agent_verified:agentVerified.length,online,offline,unmapped,failed_customers:failedCustomers,failed_routers:errors.length})));
+ // At most 100 selected status writes plus one audit. Keep each chunk under
+ // the D1 statement limit, including its own matching audit when necessary.
+ // Selected batches are limited to 100; use one transactional D1 batch.
+ await env.DB.batch(statements);
+ const result={success:true,message:verified.length+" client status(es) verified.",processed:ids.length,synced:verified.length,live_updated:updates.length,agent_verified:agentVerified.length,online,offline,unmapped,failed_customers:failedCustomers,failed_routers:errors.length,errors,...(all?{next_after_id:ids[ids.length-1],upper_id:upperId,done:!more}:{})};
+ if(!all&&!verified.length&&errors.length)return Response.json({...result,success:false,error:"No recent PPPoE status could be verified. Check Router Agent or API-SSL connectivity."},{status:502,headers:{"Cache-Control":"no-store"}});
+ return Response.json(result,{headers:{"Cache-Control":"no-store"}});
+ }catch(error){
+  console.error("MikroTik client status sync failed",{message:error instanceof Error?error.message:String(error)});
+  return Response.json({success:false,error:"Client status sync could not be saved or read. Existing data was preserved. Retry or check Worker logs.",code:"CLIENT_STATUS_SYNC_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}});
+ }
 }
 async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
  if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
@@ -1611,7 +1640,7 @@ export default {
      if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/pppoe-agents") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePppoeAgentSetup(request,env,staffSession)); }
     if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
-    if (path === "/api/mikrotik/sync-selected-clients") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession)); }
+    if (path === "/api/mikrotik/sync-selected-clients") { try{const staffSession=await getStaffSession(env as AuthEnv,request,false,{throwOnError:true}); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession));}catch(error){console.error("Client sync request failed",{message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Client sync service is temporarily unavailable.",retryable:true},{status:503,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }

@@ -15,7 +15,7 @@ import "../styles/client-roster.css";
 
 // Shared status-only sync for client, billing and monitoring lists. It never
 // changes desired Internet state or billing. All-client mode is server-scoped.
-type SyncResult={success?:boolean;error?:string;processed?:number;synced?:number;online?:number;offline?:number;unmapped?:number;failed_customers?:number;next_after_id?:number;upper_id?:number;done?:boolean};
+type SyncResult={success?:boolean;error?:string;processed?:number;synced?:number;online?:number;offline?:number;unmapped?:number;failed_customers?:number;live_updated?:number;agent_verified?:number;errors?:Array<{router?:string;error?:string}>;next_after_id?:number;upper_id?:number;done?:boolean};
 export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
  const {language}=useUiLanguage();
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
@@ -26,16 +26,19 @@ export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
   if(!allowed||current.current||(ids!==undefined&&(!ids.length||ids.length>100)))return;
   const controller=new AbortController();current.current=controller;
   setBusy(true);setNotice(bn?"লাইভ স্ট্যাটাস যাচাই হচ্ছে…":"Checking live status…");
-  let processed=0,synced=0,online=0,offline=0,unmapped=0,failed=0,after=0,upper:number|undefined;
-  const summary=()=>bn?`যাচাই: ${processed} · সিঙ্ক: ${synced} · অনলাইন: ${online} · অফলাইন: ${offline} · ম্যাপিং নেই: ${unmapped} · ব্যর্থ: ${failed}`:`Checked: ${processed} · Synced: ${synced} · Online: ${online} · Offline: ${offline} · Unmapped: ${unmapped} · Failed: ${failed}`;
+  let processed=0,synced=0,online=0,offline=0,unmapped=0,failed=0,agentVerified=0,liveUpdated=0,after=0,upper:number|undefined;
+  const warnings=new Set<string>();
+  const summary=()=> (bn?`যাচাই: ${processed} · নিশ্চিত: ${synced} · অনলাইন: ${online} · অফলাইন: ${offline} · ম্যাপিং নেই: ${unmapped} · যাচাই হয়নি: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`:`Checked: ${processed} · Verified: ${synced} · Online: ${online} · Offline: ${offline} · Unmapped: ${unmapped} · Unverified: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`)+([...warnings].length?" · "+[...warnings].slice(0,4).join(" · "):"");
   try{
    for(;;){
     if(controller.signal.aborted)break;
-    const response=await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(ids===undefined?{mode:"all",after_id:after,...(upper===undefined?{}:{upper_id:upper})}:{mode:"selected",ids}),signal:controller.signal});
-    const result=await response.json() as SyncResult;
-    if(!response.ok||!result.success)throw new Error(result.error||"Status sync failed.");
+    const response=await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify(ids===undefined?{mode:"all",after_id:after,...(upper===undefined?{}:{upper_id:upper})}:{mode:"selected",ids}),signal:controller.signal});
+    if(response.redirected||!(response.headers.get("content-type")||"").includes("application/json"))throw new Error(response.redirected||response.status===401?(bn?"সেশন যাচাই করুন, তারপর আবার সিঙ্ক করুন।":"Check your session and retry sync."):(bn?"সিঙ্ক সার্ভার প্রত্যাশিত ফলাফল দেয়নি।":"Sync server returned an unexpected response.")+" (HTTP "+response.status+")");
+    let result:SyncResult;try{result=await response.json() as SyncResult;}catch{throw new Error(bn?"সিঙ্ক ফলাফল পড়া যায়নি।":"Could not read the sync response.");}
     const count=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0?value:0;
-    processed+=count(result.processed);synced+=count(result.synced);online+=count(result.online);offline+=count(result.offline);unmapped+=count(result.unmapped);failed+=count(result.failed_customers);
+    processed+=count(result.processed);synced+=count(result.synced);online+=count(result.online);offline+=count(result.offline);unmapped+=count(result.unmapped);failed+=count(result.failed_customers);agentVerified+=count(result.agent_verified);liveUpdated+=count(result.live_updated);
+    if(Array.isArray(result.errors))for(const item of result.errors)if(item?.error)warnings.add((item.router?item.router+": ":"")+item.error);
+    if(!response.ok||!result.success)throw new Error(result.error||"Status sync failed.");
     if(controller.signal.aborted)break;
     setNotice(summary());
     if(ids!==undefined||result.done===true)break;
@@ -59,6 +62,47 @@ export function RosterSyncToolbar({allowed,selected,busy,notice,onAll,onSelected
   <span className="roster-sync-scope">{bn?"শুধু সংযোগের স্ট্যাটাস":"Connection status only"}</span></div>
   {notice&&<p role="status" aria-live="polite">{notice}</p>}
  </section>;
+}
+
+// Selection belongs to the visible result set, not a previous filter or page.
+export function useScopedRosterSelection(scopeKey:string,visibleIds:number[]){
+ const [state,setState]=useState<{scope:string;ids:number[]}>({scope:scopeKey,ids:[]});
+ const visible=new Set(visibleIds);
+ const selected=state.scope===scopeKey?state.ids.filter(id=>visible.has(id)):[];
+ const visibleKey=visibleIds.join(",");
+ useEffect(()=>{
+  setState(previous=>{
+   if(previous.scope!==scopeKey)return {scope:scopeKey,ids:[]};
+   const ids=previous.ids.filter(id=>visible.has(id));
+   return ids.length===previous.ids.length?previous:{scope:scopeKey,ids};
+  });
+ },[scopeKey,visibleKey]);
+ const setSelected=(value:number[]|((previous:number[])=>number[]))=>setState(previous=>{
+  const before=previous.scope===scopeKey?previous.ids.filter(id=>visible.has(id)):[];
+  const ids=typeof value==="function"?value(before):value;
+  return {scope:scopeKey,ids:[...new Set(ids.filter(id=>visible.has(id)))].slice(0,100)};
+ });
+ return [selected,setSelected] as const;
+}
+
+// Private customer photo, opened in an in-page native dialog (no navigation).
+export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",children}:{id:number;name?:string;hasPhoto?:boolean;className?:string;children?:ReactNode}){
+ const {language}=useUiLanguage(),bn=language==="bn";
+ const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null);
+ const [open,setOpen]=useState(false),[unavailable,setUnavailable]=useState(false),[previewFailed,setPreviewFailed]=useState(false);
+ const permitted=Boolean(hasPhoto&&Number.isSafeInteger(id)&&id>0),label=bn?"ক্লায়েন্টের ছবি":"Customer photo";
+ const fallback=className.includes("roster-avatar")?(String(name||"?").trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join("").toUpperCase()||"?"):(Array.from(String(name||"?").trim())[0]||"?");
+ useEffect(()=>{setUnavailable(false);setPreviewFailed(false);},[id,hasPhoto]);
+ useEffect(()=>{if(open&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[open]);
+ const close=()=>{dialog.current?.close();setOpen(false);trigger.current?.focus();};
+ if(!permitted||unavailable)return <span className={className} data-customer-number={id} aria-hidden="true"><span>{fallback}</span>{children}</span>;
+ const src="/api/customer-documents/"+id+"/photo";
+ return <><button ref={trigger} type="button" className={className+" roster-photo-trigger"} data-customer-number={id} aria-label={label+": "+(name||id)} aria-haspopup="dialog" title={label} onClick={()=>{setPreviewFailed(false);setOpen(true);}}>
+  <span aria-hidden="true">{fallback}</span><img src={src} loading="lazy" decoding="async" alt="" onError={()=>setUnavailable(true)}/>{children}</button>
+  {open&&typeof document!=="undefined"&&createPortal(<dialog ref={dialog} className="roster-photo-dialog" aria-label={label} onClose={()=>{setOpen(false);trigger.current?.focus();}} onClick={event=>{if(event.target===event.currentTarget)close();}}>
+   <section><header><strong>{name||label}</strong><button type="button" autoFocus aria-label={bn?"বন্ধ করুন":"Close photo"} onClick={close}>×</button></header>
+   {previewFailed?<p role="status">{bn?"ছবি দেখা যাচ্ছে না।":"Photo is unavailable."}</p>:<img className="roster-photo-full" src={src} alt={label+(name?": "+name:"")} onError={()=>setPreviewFailed(true)}/>}</section>
+  </dialog>,document.body)}</>;
 }
 
 export type ListView=ListLayout & {canManage:boolean};
@@ -100,10 +144,7 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       if(i!==identityFields[0])return null;
       const attrs={"data-phone-field":"code-pppoe","data-roster-list":list,"data-roster-fields":identityFields.map(f=>f.id).join(" ")};
       return row?<td key="phone-code-pppoe" {...attrs}><div className="roster-phone-id-stack">
-       {list==="billing"&&<span className="bl-code-avatar" data-customer-number={row.id} aria-hidden="true">
-        <span>{Array.from(String(row.name||"?").trim())[0]||"?"}</span>
-        {Number(row.roster_has_photo)===1&&Number.isSafeInteger(Number(row.id))&&Number(row.id)>0&&<img src={`/api/customer-documents/${Number(row.id)}/photo`} loading="lazy" decoding="async" alt="" onError={event=>{event.currentTarget.hidden=true;}}/>}
-       </span>}
+       {ordered.some(f=>f.id==="c2")&&(list==="billing"||Number(row.roster_has_photo)===1)&&<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>}
        {identityFields.map(f=><div key={f.id} data-list-col={f.id} className={f.id==="c0"?"roster-phone-id-code":"roster-phone-id-ppp"}>{(cells[Number(f.id.slice(1))] as ReactElement<{children:ReactNode}> | undefined)?.props.children}</div>)}
        {list==="billing"&&ordered.some(f=>f.id==="c18")&&<div data-billing-sync-slot="" data-list-col="c18"/>}
       </div></td>:<th key="phone-code-pppoe" scope="col" {...attrs}>{t(i.id!=="c0"?"PPPoE / IP":identityFields.length===1?"Code":"Code & PPPoE")}</th>;

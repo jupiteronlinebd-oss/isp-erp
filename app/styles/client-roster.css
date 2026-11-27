@@ -1143,3 +1143,29 @@
  .j-shell .j-content .bl-page nav.bl-stats .bl-stat strong{white-space:normal;overflow-wrap:anywhere}
  .j-shell .j-content .roster-sync-buttons>*{max-width:100%}
 }
+
+/* Private customer photo preview stays on the current roster. Native dialog's
+ * top layer is independent of the scrolling table and sidebar. */
+.roster-photo-trigger{border:0;padding:0;cursor:zoom-in;isolation:isolate}
+.roster-photo-trigger img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;pointer-events:none}
+.roster-photo-trigger:focus-visible{outline:2px solid var(--jos-action,#174e90);outline-offset:2px}
+.roster-photo-dialog{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(720px,calc(100vw - 28px));max-width:calc(100vw - 28px);max-height:calc(100dvh - 28px);padding:0;border:1px solid #526477;border-radius:12px;background:#17243a;color:#fff;overflow:auto}
+.roster-photo-dialog::backdrop{background:rgba(9,17,31,.76)}
+.roster-photo-dialog>section{display:grid;gap:10px;padding:12px;min-width:0}
+.roster-photo-dialog header{display:flex;align-items:center;justify-content:space-between;gap:10px;color:#fff}
+.roster-photo-dialog header strong{font-size:15px;overflow-wrap:anywhere}
+.roster-photo-dialog header button{min-width:40px;height:40px;border:1px solid #728198;border-radius:8px;background:#26384e;color:#fff;font-size:24px;cursor:pointer}
+.roster-photo-dialog .roster-photo-full{display:block;width:100%;max-height:calc(100dvh - 115px);object-fit:contain;border-radius:6px;background:#0f172a}
+@media screen and (max-width:1200px){.j-shell .j-content .roster-phone-id-stack:has(.bl-code-avatar){padding-inline-start:25px}}
+
+/* A single search control, immediately above the table. Filter controls stay above it. */
+.j-shell .j-content .roster-table-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;width:100%;min-width:0;max-width:100%;box-sizing:border-box;margin:0 0 6px;padding:0}
+.j-shell .j-content .roster-table-search :is(.bl-search-box,.ocm-search-field){position:relative;display:block;min-width:0;width:100%;grid-column:auto;grid-row:auto;margin:0}
+.j-shell .j-content .roster-table-search input[type=search]{width:100%;min-width:0;box-sizing:border-box;height:36px;min-height:36px;font:inherit;font-size:12px;padding:6px 10px;border:1px solid var(--jos-line,#d7ddeb);border-radius:7px;background:var(--jos-paper,#fff);color:var(--jos-ink,#24334a)}
+.j-shell .j-content .roster-table-search kbd{display:none}
+.j-shell .j-content .roster-table-search button[type=submit]{height:36px;min-height:36px;min-width:44px;grid-column:auto;grid-row:auto;align-self:center;border:1px solid var(--jos-action,#174e90);border-radius:7px;background:var(--jos-action,#174e90);color:var(--jos-action-text,#fff);font-size:12px;font-weight:700;padding:6px 12px;cursor:pointer}
+.j-shell .j-content .bl-page .bl-main-filters.roster-top-filters{grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px;width:100%}
+.j-shell .j-content .bl-page .bl-main-filters.roster-top-filters select{grid-column:auto!important;grid-row:auto!important;min-width:0;width:100%}
+.j-shell .j-content .ocm-filter-form.roster-top-filters .ocm-quick-filters{grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))!important;grid-column:1/-1}
+.j-shell .j-content .ocm-filter-form.roster-top-filters .ocm-quick-filters>.ocm-field{grid-column:auto!important;grid-row:auto!important;min-width:0}
+@media print{.roster-table-search{display:none!important}}
