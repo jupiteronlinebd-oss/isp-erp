@@ -73,6 +73,7 @@ node scripts/test-client-presence-cards.mjs
 node scripts/test-customer-connection-polling.mjs
 node scripts/test-client-roster-ui.cjs
 node scripts/test-billing-status-action.mjs
+node --experimental-strip-types scripts/test-billing-mac-lock.mjs
 node scripts/test-connection-duration-clock.mjs
 node scripts/test-daily-billing-preflight.mjs
 node scripts/test-btrc-ha-kit.mjs
