@@ -136,6 +136,34 @@ async function main(){
   assert.ok(!html.includes('<form')&&!html.includes('<input'));
   const restored=await save('1','restore',cfg,rev.revision,0,'https://erp.example',rev.revision);
   assert.ok(restored.revision>rev.revision);
+  // Layout-only recovery reuses the real immutable revision/audit triggers.
+  const navItem={key:"fixture-linked-menu",label:{en:"Fixture menu",bn:"পরীক্ষা"},icon:"menu",routeKey:null,visible:true,children:[]};
+  const custom={...cfg,branding:{...cfg.branding,companyName:"Fixture custom branding"},navigation:{...cfg.navigation,behavior:"mini",items:[navItem]}};
+  const publishedLayout=await save("1","publish",custom,restored.revision);
+  db.exec("INSERT INTO customers(id) VALUES(91)");
+  db.prepare("INSERT INTO erp_ui_record_links(kind,resource_key,customer_id) VALUES('menu',?,91)").run(navItem.key);
+  await assert.rejects(save("2","layout-reset",custom,publishedLayout.revision),e=>e.status===403);
+  const resetLayout=await save("1","layout-reset",defaults,publishedLayout.revision);
+  const resetState=await service.published(DB);
+  assert.equal(resetState.revision,resetLayout.revision);
+  assert.equal(resetState.config.navigation.behavior,defaults.navigation.behavior);
+  assert.equal(resetState.config.navigation.items.find(n=>n.key===navItem.key).visible,false);
+  assert.deepEqual(resetState.config.branding,custom.branding);
+  assert.deepEqual(resetState.config.forms,custom.forms);
+  assert.deepEqual(resetState.config.billReceiveDesign,custom.billReceiveDesign);
+  assert.deepEqual(resetState.config.documents,custom.documents);
+  await assert.rejects(save("1","layout-reset",defaults,publishedLayout.revision),/stale UI revision/);
+  const undoLayout=await save("1","layout-undo",defaults,resetLayout.revision);
+  const undoState=await service.published(DB);
+  assert.equal(undoState.revision,undoLayout.revision);
+  assert.deepEqual(undoState.config.navigation,custom.navigation);
+  assert.deepEqual(undoState.config.branding,custom.branding);
+  assert.deepEqual(undoState.config.documents,custom.documents);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM customers WHERE id=91").get().n,1);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM erp_ui_record_links WHERE customer_id=91").get().n,1);
+  assert.equal(db.prepare("SELECT operation FROM erp_ui_revisions WHERE id=?").get(resetLayout.revision).operation,"reset");
+  assert.equal(db.prepare("SELECT operation FROM erp_ui_revisions WHERE id=?").get(undoLayout.revision).operation,"restore");
+  console.log("PASS: audited layout-only reset/undo preserves branding, forms, documents and linked business records");
   console.log('PASS: real generated schema and migration, private drafts, same-origin authorization, audited publish/restore and stale rejection, localized fallback, dark contrast, noninteractive SSR preview.');
   if(process.env.BILL_RECEIVE_PREVIEW_OUT){
     const light=require('react-dom/server').renderToStaticMarkup(React.createElement(preview,{config:design,bn:false,night:false}));
