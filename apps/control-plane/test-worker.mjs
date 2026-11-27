@@ -392,6 +392,34 @@ const providerFetch=async(url,opt)=>{
 };
 let provider=await readStageProviderStatus(providerEnv,providerFetch);
 assert.equal(provider.rows[0].number,42);assert.equal(provider.rows[0].tenantId,"isp-b");assert.equal(providerCalls.length,3);assert.ok(!JSON.stringify(provider).includes("do-not-render"));assert.equal(provider.rows[0].storageBindings,"matched");assert.ok(!JSON.stringify(provider).includes(fixtureStorage[0].id));
+
+ // Exact provider-version mapping: reuse the pinned catalog key, never a
+ // browser-selected artifact or provider version. Mapping is read-only.
+ assert.equal(provider.rows[0].mappedRelease,null);
+ const sortedAssignments=sqlite.prepare("SELECT kind,resource_id FROM saas_resource_assignments WHERE tenant_id='isp-b' AND kind IN ('d1','kv','r2') ORDER BY kind,resource_id").all().map(r=>[r.kind,r.resource_id]);
+ const storageFingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(sortedAssignments)))),b=>b.toString(16).padStart(2,"0")).join("");
+ const mappingReceipt={product:"jupiterbd-erp-stage-version",schemaVersion:1,accountId:"a".repeat(32),tenantId:"isp-b",workerName:featureTarget.worker,providerVersionId:id(91),catalogDigest:featureCatalog,releaseVersion:featureRelease.version,sourceSha:featureRelease.sourceSha,artifactSha256:featureRelease.artifactSha256,storageFingerprint,issuedAt:catalogNow-10,expiresAt:catalogNow+600};
+ async function mappingEnv(receipt,key=catalogKey.privateKey,tamper=false){
+  const payload=new TextEncoder().encode(JSON.stringify(receipt));
+  const sig=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,payload));if(tamper)sig[0]^=1;
+  const path="provider-versions/"+featureTarget.worker+"/"+id(91);
+  const objects={[path+".json"]:payload,[path+".sig"]:sig};
+  return {...providerEnv,RELEASE_CATALOG:{get:async name=>objects[name]?{size:objects[name].length,arrayBuffer:async()=>objects[name].slice().buffer}:providerEnv.RELEASE_CATALOG.get(name)}};
+ }
+ providerCalls=[];
+ const signedMapping=await mappingEnv(mappingReceipt);
+ const mapped=await readStageProviderStatus(signedMapping,providerFetch);
+ assert.equal(mapped.rows[0].mappedRelease,featureRelease.version);
+ assert.equal(mapped.rows[0].storageBindings,"matched");
+ assert.equal(providerCalls.length,3);
+ assert.ok(!JSON.stringify(mapped).includes(storageFingerprint));
+ for(const change of [{accountId:"b".repeat(32)},{tenantId:"isp-a"},{workerName:"stage-other"},{providerVersionId:id(92)},{catalogDigest:"0".repeat(64)},{artifactSha256:"0".repeat(64)},{sourceSha:"0".repeat(40)},{storageFingerprint:"0".repeat(64)},{expiresAt:catalogNow-1},{extra:true}]){
+  providerCalls=[];assert.equal((await readStageProviderStatus(await mappingEnv({...mappingReceipt,...change}),providerFetch)).rows[0].mappedRelease,null);
+ }
+ providerCalls=[];assert.equal((await readStageProviderStatus(await mappingEnv(mappingReceipt,otherKey.privateKey),providerFetch)).rows[0].mappedRelease,null);
+ providerCalls=[];assert.equal((await readStageProviderStatus(await mappingEnv(mappingReceipt,catalogKey.privateKey,true),providerFetch)).rows[0].mappedRelease,null);
+ console.log("PASS signed stage version mapping: exact account/tenant/worker/provider/catalog/artifact/storage, expiry, wrong key and tampered signature");
+
 for(const bindings of [fixtureStorage.slice(1),[{...fixtureStorage[0],id:"other-tenant-db"},...fixtureStorage.slice(1)],[...fixtureStorage,{...fixtureStorage[0]}],[...fixtureStorage,{type:"service",name:"CROSS_TENANT",service:"isp-erp"}],[...fixtureStorage.slice(0,5),{...fixtureStorage[5],bucket_name:fixtureStorage[4].bucket_name}],[...fixtureStorage,{type:"d1",name:"EXTRA",id:"unknown"}]]){
  providerCalls=[];reportedBindings=bindings;const readback=await readStageProviderStatus(providerEnv,providerFetch);assert.equal(readback.rows[0].storageBindings,"unverified");assert.equal(providerCalls.length,3);
 }
