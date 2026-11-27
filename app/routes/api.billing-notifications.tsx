@@ -3,7 +3,7 @@ import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../l
 import { getSmsConfig } from "../lib/sms";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
-type OutstandingInvoiceRow = {
+type InvoiceNoticeCandidate = {
   customer_id: number;
   invoice_id: number | null;
   phone: string | null;
@@ -67,10 +67,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
     "SELECT c.id AS customer_id,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) AS phone,NULLIF(trim(c.email),'') AS email,i.id AS invoice_id " +
     "FROM customers c LEFT JOIN invoices i ON i.id=(" +
       "SELECT oi.id FROM invoices oi WHERE oi.customer_id=c.id AND oi.archived_at IS NULL " +
-      "AND oi.status IN ('unpaid','partial','overdue') " +
+      (selectedMonth ? "AND oi.status IN ('paid','unpaid','partial','overdue') " : "AND oi.status IN ('unpaid','partial','overdue') ") +
       (selectedMonth ? "AND "+periodSql+"=? ORDER BY oi.id DESC LIMIT 1" : "ORDER BY "+periodSql+" DESC,oi.id DESC LIMIT 1") +
     ") WHERE c.id IN (SELECT value FROM json_each(?)) AND c.archived_at IS NULL"+(admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL)
-  ).bind(...(selectedMonth?[period]:[]),idsJson,...(admin?[]:[session.staffId])).all<OutstandingInvoiceRow>();
+  ).bind(...(selectedMonth?[period]:[]),idsJson,...(admin?[]:[session.staffId])).all<InvoiceNoticeCandidate>();
 
   const rows = results || [];
   if (rows.length !== ids.length) {
@@ -79,7 +79,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   let noInvoice = 0;
   let noContact = 0;
-  const eligible: OutstandingInvoiceRow[] = [];
+  const eligible: InvoiceNoticeCandidate[] = [];
   for (const row of rows) {
     if (!row.invoice_id) { noInvoice++; continue; }
     const contact = channel === "sms" ? row.phone : row.email;
@@ -135,7 +135,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   if (statements.length) await env.DB.batch(statements);
   const summary = channel.toUpperCase() + " notices (" + (selectedMonth ? period : "latest due") + ") queued for " + queued + " selected client(s); " +
-    alreadyQueued + " already queued, " + alreadySent + " already sent, " + noInvoice + " without an outstanding invoice, " +
+    alreadyQueued + " already queued, " + alreadySent + " already sent, " + noInvoice + (selectedMonth ? " without an eligible invoice in that month, " : " without an outstanding invoice, ") +
     noContact + " missing contact, " + failed + " previously failed.";
   await env.DB.prepare(
     "INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES (?,?,?,?,?,?,?)"

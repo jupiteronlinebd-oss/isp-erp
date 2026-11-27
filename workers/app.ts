@@ -1416,14 +1416,14 @@ function requiredPermission(path: string, method: string): string | null {
 type InvoiceNoticeRow = {
   id:number; invoice_id:number; channel:"sms"|"email"; attempts:number;
   customer_name:string; phone:string|null; email:string|null;
-  invoice_number:string; amount:number; due_date:string|null;
+  invoice_number:string; amount:number; due_date:string|null; invoice_status:string;
 };
 
 async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
   const db=env.DB;
   const {results}=await db.prepare(`
     SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
-      i.invoice_number,i.amount,i.due_date
+      i.invoice_number,i.amount,i.due_date,i.status invoice_status
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
     JOIN customers c ON c.id=i.customer_id
@@ -1441,10 +1441,11 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     const portalUrl=monthlyInvoicePortalUrl((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL);
     try {
       if(row.channel==="sms") {
-        const message=`JupiterBD: Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}. Sign in: ${portalUrl}`;
+        const statusLine=row.invoice_status==="paid" ? "Paid. No payment required." : `Due ${row.due_date||"as shown in your account"}.`;
+        const message=`JupiterBD: Invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)}. ${statusLine} Sign in: ${portalUrl}`;
         result=row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
       } else {
-        result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,amount:Number(row.amount),dueDate:row.due_date||null}):{success:false,error:"Customer email missing"};
+        result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,amount:Number(row.amount),dueDate:row.due_date||null,status:row.invoice_status}):{success:false,error:"Customer email missing"};
       }
     } catch(error) {
       result={success:false,error:error instanceof Error?error.message:"Notification provider request failed"};

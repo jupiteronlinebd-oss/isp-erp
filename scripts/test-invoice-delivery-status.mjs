@@ -39,8 +39,49 @@ assert.equal((await email.sendMonthlyBillingEmail({RESEND_API_KEY:"synthetic",IN
 assert.equal(seen.length,1);
 assert.match(seen[0][1].html,/https:\/\/erp\.jupiterbd\.net\/client\/login/);
 assert.match(seen[0][1].text,/https:\/\/erp\.jupiterbd\.net\/client\/login/);
+assert.match(seen[0][1].text,/Due date: 2026-12-12/);
+await email.sendMonthlyBillingEmail({RESEND_API_KEY:"synthetic",INVOICE_FROM_EMAIL:"sender@example.invalid"},{...fixture,status:"paid"});
+const paidMail=seen[1][1];
+assert.match(paidMail.subject,/paid invoice/i);
+for(const part of [paidMail.html,paidMail.text]){
+ assert.match(part,/Paid\. No payment is required\./);
+ assert.match(part,/https:\/\/erp\.jupiterbd\.net\/client\/login/);
+ assert.doesNotMatch(part,/Due date|2026-12-12|payment options/i);
+}
 const worker=readFileSync("workers/app.ts","utf8");
 assert.match(worker,/const portalUrl=monthlyInvoicePortalUrl\(/);
+const dispatchStart=worker.indexOf("async function dispatchInvoiceNotificationQueue(");
+const dispatchEnd=worker.indexOf("\nexport default {",dispatchStart);
+assert.ok(dispatchStart>=0&&dispatchEnd>dispatchStart);
+const compiledDispatch=ts.transpileModule(worker.slice(dispatchStart,dispatchEnd),{
+ compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
+}).outputText;
+const smsCaptures=[],emailCaptures=[],auditCalls=[];
+const runDispatch=vm.runInNewContext(compiledDispatch+"\ndispatchInvoiceNotificationQueue;",{
+ monthlyInvoicePortalUrl:url,
+ sendSms:async(_db,phone,message)=>{smsCaptures.push({phone,message});return {success:true};},
+ sendMonthlyBillingEmail:async(_env,input)=>{emailCaptures.push(input);return {success:true};},
+});
+const dispatchRows=["paid","partial","unpaid","paid"].map((invoice_status,index)=>({
+ id:index+1,invoice_id:index+101,attempts:0,channel:index===3?"email":"sms",
+ phone:"01000000000",email:"billing@example.invalid",customer_name:"Test",
+ invoice_number:"DEMO-"+index,amount:525,due_date:"2026-12-12",invoice_status,
+}));
+await runDispatch({DB:{
+ prepare(sql){return {bind(...args){return {
+  all:async()=>{assert.match(sql,/i\.status invoice_status/);return {results:dispatchRows};},
+  run:async()=>({meta:{changes:1}}),
+  audit:[sql,args],
+ };}};},
+ async batch(stmts){auditCalls.push(...stmts.map(stmt=>stmt.audit));},
+}});
+assert.match(smsCaptures[0].message,/Paid\. No payment required\./);
+assert.doesNotMatch(smsCaptures[0].message,/Due|2026-12-12/);
+for(const sent of smsCaptures.slice(1))assert.match(sent.message,/Due 2026-12-12\./);
+for(const sent of smsCaptures)assert.match(sent.message,/https:\/\/erp\.jupiterbd\.net\/client\/login/);
+assert.equal(emailCaptures[0].status,"paid","the dispatch-time paid status reaches the email formatter");
+assert.equal(auditCalls.filter(([sql])=>sql.includes("INSERT INTO invoice_notifications")).length,4);
+
 for(const file of ["app/routes/billing.tsx","workers/app.ts"]){
  const s=ts.createSourceFile(file,readFileSync(file,"utf8"),ts.ScriptTarget.Latest,true,file.endsWith("tsx")?ts.ScriptKind.TSX:ts.ScriptKind.TS);
  assert.equal(s.parseDiagnostics.length,0);
@@ -190,15 +231,18 @@ assert.equal((await (await bulkRequest(selected)).json()).already_queued,1);
 assert.equal((await (await bulkRequest({...selected,channel:"email"})).json()).queued,1,"separate channels retain independent deduplication");
 assert.deepEqual(notificationIds("email"),[100,202]);
 assert.equal((await (await bulkRequest({...selected,period:"2026-09"})).json()).no_invoice,3,"never fall back to another month");
-assert.equal((await (await bulkRequest({...selected,ids:[1],period:"2026-10"})).json()).no_invoice,1,"paid invoice is not sent as a due notice");
+const paidOctober={...selected,ids:[1],period:"2026-10"};
+assert.equal((await (await bulkRequest(paidOctober)).json()).queued,1,"Paid invoice is available in selected-month mode");
+assert.equal((await (await bulkRequest(paidOctober)).json()).already_queued,1,"Paid invoice preserves per-channel deduplication");
+assert.equal((await (await bulkRequest({...paidOctober,channel:"email"})).json()).queued,1,"Paid invoice can also be emailed");
 assert.equal((await (await bulkRequest({...selected,ids:[3],period:"2026-10"})).json()).queued,1,"NULL billing period falls back to issue month");
-assert.deepEqual(notificationIds("sms"),[202,205]);
+assert.deepEqual(notificationIds("sms"),[101,202,205]);
 assert.equal((await (await bulkRequest({channel:"sms",ids:[1],invoiceSelection:"latest_due"})).json()).queued,1,"Client List retains its explicitly confirmed latest-due option");
-assert.deepEqual(notificationIds("sms"),[200,202,205]);
+assert.deepEqual(notificationIds("sms"),[101,200,202,205]);
 const maxClients=Array.from({length:100},(_,i)=>1000+i);
 const newClient=db.prepare("INSERT INTO customers(id,phone,mikrotik_router_id) VALUES(?, '01000000001', 1)");
-const newInvoice=db.prepare("INSERT INTO invoices(id,customer_id,status,issue_date) VALUES(?,?,'unpaid','2026-11-01')");
-for(const id of maxClients){newClient.run(id);newInvoice.run(id,id);}
+const newInvoice=db.prepare("INSERT INTO invoices(id,customer_id,status,issue_date) VALUES(?,?,?,'2026-11-01')");
+for(const id of maxClients){newClient.run(id);newInvoice.run(id,id,["paid","partial","unpaid"][id%3]);}
 assert.equal((await (await bulkRequest({...selected,ids:maxClients})).json()).queued,100);
 assert.equal((await bulkRequest({...selected,ids:[1,...maxClients]})).status,400);
 assert.equal((await (await bulkRequest({...selected,ids:maxClients})).json()).already_queued,100);
