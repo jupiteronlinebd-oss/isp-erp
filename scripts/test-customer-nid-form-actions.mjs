@@ -75,7 +75,7 @@ async function load(filename,{real=false}={}) {
 }
 async function route(name){const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
 
-const textColumns = 'name phone email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
+const textColumns = 'name zone sub_zone phone email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
 const originalFront='customers/1/11111111-1111-4111-8111-111111111111-nid';
 const originalBack='customers/1/22222222-2222-4222-8222-222222222222-nid-back';
 const profile = {
@@ -167,6 +167,33 @@ principal=actor();
   assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,name_bn:""}))),"Optional Bangla name can be cleared explicitly");
   assert.equal(stored(),null);
   assert.equal(row(state).name,"Fixture customer");
+  principal=actor();state.sqlite.close();
+}
+
+// Zone/sub-zone save and reopen must not depend on a Box, and mismatches do not write.
+{
+  const state=fixture();
+  principal=actor(100,["*"],"admin");
+  state.sqlite.exec("INSERT INTO config_options(id,name,category,status,parent_id) VALUES(91,'Fixture sub','sub-zone','active',90),(92,'Other zone','zone','active',NULL),(93,'Other sub','sub-zone','active',92)");
+  const layout=(await create.loader(args(state,undefined,1,"GET"))).layout;
+  const revision=String(layout.revision);
+  assertSaved(await call(create.action,args(state,newForm({sub_zone:"91"}))),"Add validates Zone/Sub Zone without a Box");
+  assert.equal(lastCreateInput.zone,"Fixture zone");
+  assert.equal(lastCreateInput.sub_zone,"Fixture sub");
+  const real=await load("app/lib/db.ts",{real:true});if(real.status!=="evaluated")await real.evaluate();
+  const created=await real.namespace.createCustomer(state.env.DB,{name:"Location fixture",phone:"01700000123",client_code:"FIXTURE-ZONE",zone:lastCreateInput.zone,sub_zone:lastCreateInput.sub_zone});
+  const reopened=await edit.loader(args(state,undefined,created.meta.last_row_id,"GET"));
+  assert.equal(reopened.selectedZoneId,90);assert.equal(reopened.selectedSubZoneId,91);
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,zone:"92",sub_zone:"93",box_id:""}))),"Edit Zone/Sub Zone");
+  assert.equal(row(state).zone,"Other zone");assert.equal(row(state).sub_zone,"Other sub");
+  assertFailure(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,zone:"90",sub_zone:"93",box_id:""}))),"Wrong Zone/Sub Zone hierarchy");
+  assert.equal(row(state).zone,"Other zone");
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision}))),"Unrelated Edit");
+  assert.equal(row(state).sub_zone,"Other sub");
+  state.sqlite.prepare("UPDATE customers SET zone=NULL,sub_zone=NULL WHERE id=1").run();
+  state.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(1,'customer_created',?)").run(JSON.stringify({zone_id:90,sub_zone_id:91}));
+  const legacy=await edit.loader(args(state,undefined,1,"GET"));
+  assert.equal(legacy.selectedZoneId,90);assert.equal(legacy.selectedSubZoneId,91);
   principal=actor();state.sqlite.close();
 }
 

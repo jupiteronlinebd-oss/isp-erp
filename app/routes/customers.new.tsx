@@ -144,12 +144,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
   for(const key of form.keys()) if(key.startsWith("custom_") && !rules.has(key)) return {error:"A custom field was removed. Review the updated form."};
   if (input.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(input.protocol_type))) return {field:"protocol_type",error:"Select a valid protocol."};
   const zoneId=Number(input.zone);
-  const zone=zoneId?await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(Number.isSafeInteger(zoneId)?zoneId:0).first<{id:number}>():null;
+  const zone=zoneId?await env.DB.prepare("SELECT id,name FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(Number.isSafeInteger(zoneId)?zoneId:0).first<{id:number;name:string}>():null;
+  let subZone:{id:number;name:string}|null=null;
   if (input.zone && !zone) return {field:"zone",error:"Select an active zone."};
   if (input.sub_zone || input.box_id) {
-    const sub=await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND parent_id=? AND category='sub-zone' AND status='active'").bind(Number(input.sub_zone)||0,zone?.id||0).first<{id:number}>();
-    if (!sub) return {field:"sub_zone",error:"Select a sub zone belonging to this zone."};
-    if (input.box_id && !await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND parent_id=? AND category='box' AND status='active'").bind(Number(input.box_id)||0,sub.id).first()) return {field:"box_id",error:"Select a box belonging to this sub zone."};
+    subZone=await env.DB.prepare("SELECT id,name FROM config_options WHERE id=? AND parent_id=? AND category='sub-zone' AND status='active'").bind(Number(input.sub_zone)||0,zone?.id||0).first<{id:number;name:string}>();
+    if (!subZone) return {field:"sub_zone",error:"Select a sub zone belonging to this zone."};
+    if (input.box_id && !await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND parent_id=? AND category='box' AND status='active'").bind(Number(input.box_id)||0,subZone.id).first()) return {field:"box_id",error:"Select a box belonging to this sub zone."};
   }
   const mobile = String(form.get("mobile_number") || "").trim();
   if (mobile && !String(input.phone || "").trim()) input.phone=mobile;
@@ -314,6 +315,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
       uploaded.push(onboardingSignatureKey);
     }
     customerCreateAttempted = true;
+    // Keep the validated names in the existing legacy-compatible location columns.
+    input.zone=zone?.name??null;input.sub_zone=subZone?.name??null;
     const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),openingBill);
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
@@ -351,7 +354,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
-        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, ...(monthlyBillOverride!==undefined?{package_price:packageListPrice,monthly_bill:monthlyBillOverride}:{}), zone_id: zone?.id??null, sub_zone_id: Number(input.sub_zone)||null, nid_front_uploaded: Boolean(input.nid_photo_key), nid_back_uploaded: Boolean(nidBackObjectKey) })).run();
+        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, ...(monthlyBillOverride!==undefined?{package_price:packageListPrice,monthly_bill:monthlyBillOverride}:{}), zone_id: zone?.id??null, sub_zone_id: subZone?.id??null, nid_front_uploaded: Boolean(input.nid_photo_key), nid_back_uploaded: Boolean(nidBackObjectKey) })).run();
     }
     // Newly created PPPoE customers need a RouterOS provisioning command.
     // Reuse the existing outbound agent; do not alter telemetry or billing.

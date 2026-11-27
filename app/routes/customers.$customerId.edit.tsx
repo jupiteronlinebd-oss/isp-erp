@@ -54,6 +54,22 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   await attachEntryValues(db,customer);
   const hasPppoeSecret = Boolean(customer.pppoe_secret_ciphertext);
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
+  const saved= (raw:unknown,items:any[])=>{
+    const value=String(raw??"").trim();
+    return value?items.find(item=>String(item.id)===value||String(item.name).trim()===value):undefined;
+  };
+  let selectedZone=selectedBox?.zone_id??saved(customer.zone,zones.results)?.id;
+  let selectedSub=selectedBox?.sub_zone_id??saved(customer.sub_zone,(subZones.results as any[]).filter(x=>String(x.parent_id)===String(selectedZone)))?.id;
+  // Older Add forms recorded a zone only in their creation audit when no Box
+  // was chosen. Recover only same-customer, still-active IDs, never other rows.
+  if(!selectedZone&&customer.box_id==null&&customer.zone==null&&customer.sub_zone==null){
+    const previous=await db.prepare("SELECT changes_json FROM customer_audit_logs WHERE customer_id=? AND action='customer_created' ORDER BY id DESC LIMIT 1").bind(id).first<{changes_json:string}>().catch(()=>null);
+    try{
+      const original=JSON.parse(previous?.changes_json??"{}");
+      selectedZone=saved(original.zone_id,zones.results)?.id;
+      selectedSub=saved(original.sub_zone_id,(subZones.results as any[]).filter(x=>String(x.parent_id)===String(selectedZone)))?.id;
+    }catch{/* Leave unknown legacy selections blank. */}
+  }
   const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
   let nidBackAvailable = false;
   let nidBackUnavailable = false;
@@ -95,7 +111,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const firstBillSettings=settings?{...settings,allowCombined:settings.allowCombined&&
     !billableCustomer(customer.status,customer.billing_status,customer.monthly_bill)&&await combinedActivationCoverageKnown(db,id)}:null;
   const tracked=firstBillSettings?await latestActivationCoverage(db,id):null;
-  return { firstBillSettings, coveredThrough:tracked?.stopped?tracked.end_date:null, publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  return { firstBillSettings, coveredThrough:tracked?.stopped?tracked.end_date:null, publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedZone ?? "", selectedSubZoneId: selectedSub ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -315,12 +331,31 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   } catch (e) {
     return {error:e instanceof Error?e.message:"Could not verify the first bill."};
   }
+  const locationSubmitted=Boolean(parityLayout&&visible("zone")&&form.has("zone"));
+  let nextZone=String(current.zone??""),nextSubZone=String(current.sub_zone??"");
+  let zoneId:number|null=null,subZoneId:number|null=null;
+  if(locationSubmitted){
+    const requested=String(form.get("zone")??"").trim();
+    const zone=requested?await db.prepare("SELECT id,name FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(Number(requested)||0).first<{id:number;name:string}>():null;
+    if(requested&&!zone)return {error:"Select an active Zone."};
+    zoneId=zone?.id??null;nextZone=zone?.name??"";
+    if(visible("sub_zone")){
+      const requestedSub=String(form.get("sub_zone")??"").trim();
+      const sub=requestedSub?await db.prepare("SELECT id,name FROM config_options WHERE id=? AND parent_id=? AND category='sub-zone' AND status='active'").bind(Number(requestedSub)||0,zoneId??0).first<{id:number;name:string}>():null;
+      if(requestedSub&&!sub)return {error:"Select a Sub Zone belonging to the selected Zone."};
+      subZoneId=sub?.id??null;nextSubZone=sub?.name??"";
+      if(visible("box_id")&&!subZoneId&&!form.has("box_id"))input.box_id="";
+    }
+  }
   const boxId = input.box_id ? Number(input.box_id) : null;
   if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) return { error: "Invalid Box." };
   if (boxId !== null) {
-    const validBox = await db.prepare("SELECT b.id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.id=? AND b.category='box' AND b.status='active'").bind(boxId).first();
+    const validBox = await db.prepare("SELECT b.id,sz.id AS sub_zone_id,z.id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.id=? AND b.category='box' AND b.status='active'").bind(boxId).first<{id:number;sub_zone_id:number;zone_id:number}>();
     if (!validBox) return { error: "Selected Box is unavailable." };
+    if(locationSubmitted&&(validBox.zone_id!==zoneId||(visible("sub_zone")&&validBox.sub_zone_id!==subZoneId)))return {error:"Select a Box belonging to the same Zone and Sub Zone."};
   }
+  const zoneChanged=locationSubmitted&&(String(current.zone??"")!==nextZone||current.zone==null&&nextZone==="");
+  const subZoneChanged=locationSubmitted&&visible("sub_zone")&&(String(current.sub_zone??"")!==nextSubZone||current.sub_zone==null&&nextSubZone==="");
 
   const rawBanglaName=parity&&visible("name_bn")?form.get("name_bn"):null;
   const currentBanglaName=rawBanglaName!==null?(await readCustomerBanglaName(db,id)??""):"";
@@ -454,6 +489,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
+  if(zoneChanged)changes.zone={from:current.zone??null,to:nextZone};
+  if(subZoneChanged)changes.sub_zone={from:current.sub_zone??null,to:nextSubZone};
   if(banglaNameChanged)changes.name_bn={from:currentBanglaName?"[saved]":null,to:nextBanglaName?"[updated]":null};
   if(customTable)changes.custom_form_data={from:"[existing custom values]",to:"[updated custom values]"};
   if(publishedChanges.length)changes.published_fields={from:"[existing custom values]",to:"[updated custom values]"};
@@ -477,7 +514,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const profileColumns = editable.filter((key) => !["package_id","box_id"].includes(key));
   const profileValues = profileColumns.map((key) => key === "billing_day" ? (input[key] ? Number(input[key]) : null) : (input[key] || null));
-  const assignments = profileColumns.map((key) => `${key}=?`).join(",");
+  if(zoneChanged)profileValues.push(nextZone);
+  if(subZoneChanged)profileValues.push(nextSubZone);
+  const assignments = profileColumns.map((key) => `${key}=?`).join(",")+(zoneChanged?",zone=?":"")+(subZoneChanged?",sub_zone=?":"");
   const billingTransition=Boolean(activationDraft||reactivation);
   const recheckScope=billingTransition && editorSession.role!=="admin" && editorSession.role!=="super_admin";
   const activationGuard=billingTransition ? `AND c.archived_at IS NULL AND c.status IS ? AND c.billing_status IS ? AND c.monthly_bill IS ? ${recheckScope?`AND ${STAFF_CUSTOMER_SCOPE_SQL}`:""}`:"";
@@ -749,6 +788,9 @@ export default function EditCustomerPage() {
   const [zoneId,setZoneId]=useState(String(selectedZoneId??""));
   const [subZoneId,setSubZoneId]=useState(String(selectedSubZoneId??""));
   const [boxId,setBoxId]=useState(String(c.box_id??""));
+  useEffect(()=>{
+    setZoneId(String(selectedZoneId??""));setSubZoneId(String(selectedSubZoneId??""));setBoxId(String(c.box_id??""));
+  },[c.id,c.box_id,selectedZoneId,selectedSubZoneId]);
   const filteredSubZones=(subZones as any[]).filter(x=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter(x=>String(x.sub_zone_id)===subZoneId);
   const [selectedPackageId,setSelectedPackageId]=useState(String(c.package_id??""));

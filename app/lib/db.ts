@@ -272,6 +272,9 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new CustomerFieldError("username","PPPoE Username already exists.");
     throw new CustomerFieldError(existingUsername===clientCode.trim().toLowerCase()?"client_code":"username","Customer Code and PPPoE Username must not match another customer's identifier.");
   }
+  const zone=value("zone",120),subZone=value("sub_zone",120);
+  if(zone){columns.push("zone");values.push(zone);}
+  if(subZone){columns.push("sub_zone");values.push(subZone);}
   const banglaName=value("name_bn",190);
   if(banglaName){
     if(await entryValueTable(db)!=="customer_entry_values")throw new CustomerFieldError("name_bn","বাংলা নামের স্টোরেজ প্রস্তুত নয়।");
