@@ -15,6 +15,7 @@ import { listForStaff, readListLayout } from "../lib/list-layout.server";
 import { mergeTable, tableSettings } from "../lib/ui-table.server";
 import { CustomerConnectionControl, CustomerConnectionBulkControl } from "../components/customer-connection-control";
 import { ClientNetworkDetails, ClientRemoteIpLink, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
+import { loadLatestRosterPayments } from "../lib/roster-latest-payment.server";
 import { BrandIcon, PaymentMethodBadge } from "../components/BrandIcon";
 import { BillingStatusAction } from "../components/BillingStatusAction";
 import { ListActions, RosterColumnsMenu, RosterSyncToolbar, RosterRowSync, useRosterStatusSync, useScopedRosterSelection, RosterCustomerPhoto } from "../components/ListColumns";
@@ -184,16 +185,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    const byId=new Map<number,PaymentSummary>((balances.results||[]).map((row:PaymentSummary)=>[row.id,row]));
    for(const client of batch){const balance=byId.get(client.id);if(balance){client.due=balance.due;client.received=balance.received;client.payment_status=balance.payment_status;}}
    if(canViewPaymentMetadata){
-    type Receipt={customer_id:number;payment_method:string|null;payment_date:string|null};
-    const receipts=await db.prepare(`SELECT customer_id,payment_method,payment_date FROM (
-     SELECT py.customer_id,py.payment_method,py.payment_date,
-      ROW_NUMBER() OVER(PARTITION BY py.customer_id ORDER BY py.payment_date DESC,py.id DESC) receipt_rank
-     FROM payments py JOIN invoices i ON i.id=py.invoice_id AND i.customer_id=py.customer_id
-     JOIN customers c ON c.id=py.customer_id
-     WHERE c.archived_at IS NULL AND c.id IN (${ids.map(()=>"?").join(",")})${scope}
-      AND i.archived_at IS NULL AND i.status IN ('paid','unpaid','partial','overdue') AND lower(py.payment_status)='completed'
-    ) WHERE receipt_rank=1`).bind(...ids,...scopeArgs).all<Receipt>();
-    const receiptsById=new Map<number,Receipt>((receipts.results||[]).map((receipt:Receipt)=>[receipt.customer_id,receipt]));
+    const receiptsById=await loadLatestRosterPayments(db,ids,{staffId:session.staffId,allBranches:admin});
     for(const client of batch){const receipt=receiptsById.get(client.id);client.last_payment=receipt?.payment_date||null;client.payment_method=receipt?.payment_method||null;}
    }
   }
@@ -439,7 +431,7 @@ export default function OnlineClientMonitoring(){
    <td className="roster-phone-col" data-phone-field="name" data-ocm-phone-col="name"><Link className="roster-name" to={"/customers/"+client.id} title={client.name}>{client.name}</Link></td>
    <td className="roster-group" data-roster-group="contact" data-ocm-phone-col="contact" data-roster-label={tr("Contact & Location")}><div className="roster-group-content"><span className="ocm-phone">{client.phone?<><a href={"tel:"+encodeURIComponent(client.phone)}>{client.phone}</a>{/\d{10,}/.test(client.phone.replace(/\D/g,""))&&<a className="ocm-whatsapp" href={"https://wa.me/"+(client.phone.replace(/\D/g,"").startsWith("0")?"88":"")+client.phone.replace(/\D/g,"")} target="_blank" rel="noopener noreferrer" title={tr("Open WhatsApp")} aria-label={tr("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</>:"—"}</span><small className="roster-code">⌖ {[client.zone_name,client.sub_zone_name,client.box_name].filter(Boolean).join(" · ")||tr("Not assigned")}</small></div></td>
    <td className="roster-group" data-roster-group="package" data-ocm-phone-col="package" data-roster-label={tr("Package & Live Bandwidth")} data-erp-style="item:client-live-traffic"><span className="roster-package">{client.mikrotik_profile||client.package_name||"—"}</span></td>
-   <td className="roster-group" data-roster-group="payment" data-ocm-phone-col="payment" data-roster-label={tr("Payment & Expiry")}>{canViewBillingStatus?<><div className="ocm-payment-main"><strong className="ocm-payment-value" data-payment={client.payment_status}>{client.payment_status==="paid"?money(client.received):client.payment_status==="partial"?tr("Partial")+": "+money(client.due):client.payment_status==="unpaid"?tr("Due")+": "+money(client.due):client.payment_status==="no-invoice"?tr("No Invoice"):"—"}</strong>{canViewPaymentMetadata&&client.payment_method&&<PaymentMethodBadge method={client.payment_method}/>}</div></>:<span className="ocm-muted">—</span>}</td>
+   <td className="roster-group" data-roster-group="payment" data-ocm-phone-col="payment" data-roster-label={tr("Payment & Expiry")}>{canViewBillingStatus?<><div className="ocm-payment-main"><strong className="ocm-payment-value" data-payment={client.payment_status}>{client.payment_status==="paid"?money(client.received):client.payment_status==="partial"?tr("Partial")+": "+money(client.due):client.payment_status==="unpaid"?tr("Due")+": "+money(client.due):client.payment_status==="no-invoice"?tr("No Invoice"):"—"}</strong>{canViewPaymentMetadata&&client.payment_method&&<PaymentMethodBadge method={client.payment_method} iconOnly/>}</div></>:<span className="ocm-muted">—</span>}</td>
    {canViewBillingStatus&&canViewExpiry&&<td data-phone-field="expiry" data-ocm-phone-col="expiry"><CustomerBillingSettings customerId={client.id} customerName={client.name} expiry={client.expire_date} allowed={actionView.items.some(item=>["extend-date","grace-date","edit"].includes(item.id))} from="monitoring" variant="inline">{expiry(client)}</CustomerBillingSettings></td>}
    {canViewBillingStatus&&canViewPaymentMetadata&&<td data-phone-field="payment-date" data-ocm-phone-col="payment-date">{client.last_payment?shortDate(client.last_payment):"—"}</td>}
    <td className="roster-group" data-roster-group="network" data-ocm-phone-col="router" data-roster-label={tr("Router / OLT / ONU")} data-erp-style="item:client-live-pppoe-ip"><div className="roster-group-content"><span className="roster-package">◉ {client.server_name||tr("Not assigned")}</span>{canOlt&&<small className="ocm-muted">{tr("OLT")}: {client.olt_name||tr("Unmapped")}</small>}{clientDetails(client)}{canNetworkDetails&&<div className="roster-phone-optical"><ClientNetworkDetails customerId={client.id} allowed={canNetworkDetails} /></div>}</div></td>
