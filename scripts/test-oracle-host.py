@@ -80,9 +80,16 @@ class PppoeExecutorTests(unittest.TestCase):
         return ["!re", "=.id=*A", "=name=fixture-user", "=service=pppoe",
                 "=disabled=" + disabled, "=profile=" + profile]
 
+    def password_readback(self, value="fixture-password", identity="*A"):
+        row = ["!re", "=.id=" + identity, "=name=fixture-user"]
+        if value is not None:
+            row.append("=password=" + value)
+        return row
+
     def test_create_and_readback(self):
         r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
-                                      ["!done"], ["!done"], self.secret(), ["!done"], ["!done"]])
+                                      ["!done"], ["!done"], self.secret(), ["!done"],
+                                      self.password_readback(), ["!done"], ["!done"]])
         self.assertTrue(r["success"])
         self.assertEqual(r["control_version"], 4)
         self.assertEqual(r["outcome"], "verified")
@@ -96,6 +103,7 @@ class PppoeExecutorTests(unittest.TestCase):
         writes = [e for e in events if isinstance(e, bytes) and b"/ppp/secret/set" in e]
         self.assertEqual(len(writes), 1)
         self.assertNotIn(b"=password=", writes[0])
+        self.assertFalse(any(b"=.proplist=.id,name,password" in e for e in events if isinstance(e, bytes)))
 
     def test_disable_and_verified_session_removal(self):
         active = ["!re", "=.id=*B", "=name=fixture-user", "=service=pppoe"]
@@ -111,13 +119,36 @@ class PppoeExecutorTests(unittest.TestCase):
     def test_password_and_profile_change(self):
         r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
                                       self.secret(profile="OLD"), ["!done"], ["!done"],
-                                      self.secret(), ["!done"], ["!done"], ["!done"]],
+                                      self.secret(), ["!done"], self.password_readback(), ["!done"],
+                                      ["!done"], ["!done"]],
                                      command={**self.command, "force_password": True})
         self.assertTrue(r["success"])
         writes = [e for e in events if isinstance(e, bytes) and b"/ppp/secret/set" in e]
         self.assertEqual(len(writes), 1)
         self.assertIn(b"=password=fixture-password", writes[0])
         self.assertIn(b"=profile=HOME", writes[0])
+
+    def test_password_readback_missing_masked_wrong_or_foreign_is_uncertain(self):
+        for rows in ([], [self.password_readback(None)], [self.password_readback("********")],
+                     [self.password_readback("other-password")], [self.password_readback(identity="*B")],
+                     [self.password_readback(), self.password_readback()]):
+            with self.subTest(rows=len(rows)):
+                r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                              self.secret(profile="OLD"), ["!done"], ["!done"],
+                                              self.secret(), ["!done"], *rows, ["!done"]],
+                                             command={**self.command, "force_password": True})
+                self.assertFalse(r["success"])
+                self.assertEqual(r["outcome"], "write_outcome_unconfirmed")
+                self.assertNotIn("other-password", json.dumps(r))
+                self.assertEqual(sum(b"/ppp/secret/set" in e for e in events if isinstance(e, bytes)), 1)
+                self.assertFalse(any(b"/ppp/active/" in e for e in events if isinstance(e, bytes)))
+
+    def test_create_without_password_readback_is_uncertain(self):
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      ["!done"], ["!done"], self.secret(), ["!done"], ["!done"]])
+        self.assertEqual(r["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(sum(b"/ppp/secret/add" in e for e in events if isinstance(e, bytes)), 1)
+        self.assertFalse(any(b"/ppp/active/" in e for e in events if isinstance(e, bytes)))
 
     def test_lost_response_is_uncertain_and_never_retried(self):
         r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],

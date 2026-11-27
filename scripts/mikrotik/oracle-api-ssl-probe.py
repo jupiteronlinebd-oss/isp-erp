@@ -11,6 +11,7 @@ import argparse
 from contextlib import nullcontext
 from unittest.mock import patch
 import errno
+import hmac
 import ipaddress
 import http.client
 from urllib.parse import urlsplit, urlencode
@@ -650,6 +651,25 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
                         (profile and final["profile"] != profile) or
                         (initial is not None and initial[".id"] != final[".id"])):
                     raise ValueError("PPP secret readback mismatch")
+                # An accepted add/set response and metadata readback alone do
+                # not prove a new password was stored. Read only the exact
+                # target, only after an explicitly authorized password write.
+                # Never return or persist the secret. If the RouterOS account
+                # cannot read it (e.g. sensitive permission is absent), the
+                # mutation is uncertain and must not be automatically replayed.
+                if initial is None or force:
+                    check_claim()
+                    password_rows = read(("/ppp/secret/print", "=.proplist=.id,name,password",
+                                          "?name=" + username))
+                    if len(password_rows) != 1:
+                        raise ValueError("PPP password readback unavailable")
+                    password_row = password_rows[0]
+                    observed = password_row.get("password")
+                    if (password_row.get(".id") != final[".id"] or password_row.get("name") != username
+                            or not isinstance(observed, str) or not observed
+                            or all(ch in "*•" for ch in observed)
+                            or not hmac.compare_digest(observed.encode("utf-8"), password.encode("utf-8"))):
+                        raise ValueError("PPP password readback unconfirmed")
                 if kick:
                     for session_id in active():
                         # Recheck exact username/session immediately before removal.
