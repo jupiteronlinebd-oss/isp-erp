@@ -388,6 +388,38 @@ def verify_oracle_attempt_reservation():
             assert db.execute("SELECT count(*) FROM customer_connection_control_audit").fetchone()[0]==audits
             db.execute("ROLLBACK TO stale_projection")
             db.execute("RELEASE stale_projection")
+    # Exercise the actual authenticated ACK route's SQL with a synthetic
+    # immutable delivery proof. This does not issue any real host credential.
+    db.execute("SAVEPOINT delivery_receipt")
+    import json
+    guard = re.search(r"const oracleManagementReceiptGuard=\x60(.*?)\x60;",source,re.S).group(1)
+    insert = re.search(r"const oracleManagementReceiptInsert=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
+    read = re.search(r"const oracleManagementReceiptRead=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
+    binding=json.dumps({"endpoint":"https://fixture.invalid/api/nms/oracle-sync","router_id":3,"telemetry_router_id":7,"command_id":owned[0],"customer_id":1,"control_version":6,"attempt":"a"*64,"revision":"c"*64,"path":{"ip":"192.0.2.9","port":2208,"transport":"api-ssl","access_mode":"dst_nat","tls_server_name":"fixture.invalid","serial":"FIXTURE1"}},separators=(",",":"))
+    auth_args=["a"*64,3,"b"*64,"e"*64,binding,"registration","reg"]
+    assert db.execute(insert,["verified",*auth_args]).rowcount==0
+    blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding.replace('"router_id":3','"router_id":8')))
+    db.execute("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
+    assert db.execute(insert,["verified",*auth_args]).rowcount==0
+    blocked("UPDATE mikrotik_oracle_command_delivery SET token_hash=?",("f"*64,))
+    blocked("DELETE FROM mikrotik_oracle_command_delivery")
+    blocked("INSERT OR REPLACE INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
+    db.execute("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
+    blocked("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
+    for index in range(len(auth_args)):
+        wrong=auth_args.copy()
+        wrong[index]=99 if isinstance(wrong[index],int) else "wrong"
+        assert db.execute(insert,["verified",*wrong]).rowcount==0
+        assert db.execute(read,wrong).fetchone() is None
+    assert db.execute(insert,["verified",*auth_args]).rowcount==1
+    assert db.execute(read,auth_args).fetchone()==("verified",)
+    assert db.execute(insert,["verified",*auth_args]).rowcount==0
+    assert db.execute(insert,["write_outcome_unconfirmed",*auth_args]).rowcount==0
+    assert db.execute(read,auth_args).fetchone()==("verified",)
+    db.execute("UPDATE settings SET value='rotated' WHERE key='registration'")
+    assert db.execute(read,auth_args).fetchone() is None
+    db.execute("ROLLBACK TO delivery_receipt")
+    db.execute("RELEASE delivery_receipt")
     # Verify the success transition atomically and undo the synthetic result.
     db.execute("SAVEPOINT verified_receipt")
     db.execute(receipt_sql,receipt_args[:-1]+["verified"])

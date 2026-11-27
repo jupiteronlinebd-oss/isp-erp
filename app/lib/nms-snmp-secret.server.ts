@@ -572,6 +572,67 @@ function exactObjectKeys(v:any,keys:string[]){
 function boundedNumber(v:unknown,min:number,max:number,integer=false):v is number{
  return typeof v==="number"&&Number.isFinite(v)&&v>=min&&v<=max&&(!integer||Number.isSafeInteger(v));
 }
+
+// Exact host result contract for the existing durable execute_claim_once
+// journal. A global installation bearer alone is never sufficient for an ACK.
+function normalizeOracleManagementAck(b:any){
+ if(!exactObjectKeys(b,["binding","result"]))return null;
+ const v=b.binding,p=v?.path,q=b.result;
+ if(!exactObjectKeys(v,["endpoint","router_id","telemetry_router_id","command_id","customer_id","control_version","attempt","revision","path"])||
+ !exactObjectKeys(p,["ip","port","transport","access_mode","tls_server_name","serial"])||
+ !exactObjectKeys(q,["id","control_version","success","outcome"]))return null;
+ if(typeof v.endpoint!=="string"||v.endpoint.length>2048||!v.endpoint.startsWith("https://")||
+ ![v.router_id,v.telemetry_router_id,v.command_id,v.customer_id,v.control_version].every(n=>boundedNumber(n,1,Number.MAX_SAFE_INTEGER,true))||
+ typeof v.attempt!=="string"||!hashPattern.test(v.attempt)||typeof v.revision!=="string"||!hashPattern.test(v.revision)||
+ typeof p.ip!=="string"||!ipv4Mode(p.ip)||!boundedNumber(p.port,1,65535,true)||!["api","api-ssl"].includes(p.transport)||
+ !["private","dst_nat"].includes(p.access_mode)||ipv4Mode(p.ip)!==p.access_mode||
+ (p.access_mode==="dst_nat"&&p.transport!=="api-ssl")||
+ !(p.tls_server_name===null||(typeof p.tls_server_name==="string"&&p.tls_server_name.length>0&&p.tls_server_name.length<=253))||
+ !routerSerial(p.serial)||q.id!==v.command_id||q.control_version!==v.control_version||
+ !["verified","rejected_before_write","write_outcome_unconfirmed"].includes(q.outcome)||q.success!==(q.outcome==="verified"))return null;
+ try{const endpoint=new URL(v.endpoint);if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.hash)return null;}catch{return null}
+ // Fixed order, typed primitive fields only. The issuance handler must store
+ // this same serialization from the server-verified immutable claim.
+ const binding={endpoint:v.endpoint,router_id:v.router_id,telemetry_router_id:v.telemetry_router_id,command_id:v.command_id,customer_id:v.customer_id,control_version:v.control_version,attempt:v.attempt,revision:v.revision,path:{ip:p.ip,port:p.port,transport:p.transport,access_mode:p.access_mode,tls_server_name:p.tls_server_name,serial:p.serial}};
+ return {binding,result:{id:q.id,control_version:q.control_version,success:q.success,outcome:q.outcome}};
+}
+const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=? AND d.authorized_at IS NOT NULL
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
+const oracleManagementReceiptInsert=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
+ SELECT a.attempt,a.command_id,a.customer_id,a.router_id,a.telemetry_router_id,a.control_version,a.generation,a.revision,a.test_revision,?
+ FROM mikrotik_oracle_command_attempts a JOIN mikrotik_oracle_command_delivery d ON d.attempt=a.attempt
+ WHERE ${oracleManagementReceiptGuard} AND a.outcome IS NULL
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=a.attempt)`;
+const oracleManagementReceiptRead=`SELECT r.outcome FROM mikrotik_oracle_command_attempts a
+ JOIN mikrotik_oracle_command_delivery d ON d.attempt=a.attempt
+ JOIN mikrotik_oracle_command_receipts r ON r.attempt=a.attempt
+ WHERE ${oracleManagementReceiptGuard} AND r.outcome=a.outcome`;
+async function oracleManagementAck(request:Request,env:OracleSyncEnv,url:URL,regRaw:string,reg:Registration){
+ const query=url.searchParams,keys=["collector","router_id","management_ack"];
+ if([...query.keys()].length!==keys.length||keys.some(k=>query.getAll(k).length!==1)||query.get("collector")!=="oracle-router"||query.get("management_ack")!=="1")return noStore({success:false,error:"Exact management ACK selector required"},400);
+ if(request.method!=="POST")return noStore({success:false,error:"POST required"},405);
+ if(!/^application\\/json(?:;|$)/i.test(request.headers.get("Content-Type")||""))return noStore({success:false,error:"JSON required"},415);
+ const token=request.headers.get("X-Oracle-Attempt-Token");
+ if(!token||!hashPattern.test(token))return noStore({success:false,error:"Attempt authorization required"},403);
+ const parsed=await readOracleRouterJson(request,4096);
+ if(!parsed.ok)return noStore({success:false,error:"Invalid management ACK"},parsed.large?413:400);
+ const ack=normalizeOracleManagementAck(parsed.body);
+ if(!ack||String(ack.binding.router_id)!==query.get("router_id"))return noStore({success:false,error:"Invalid management ACK binding"},400);
+ const args=[ack.binding.attempt,ack.binding.router_id,reg.generation,await digestHex(token),JSON.stringify(ack.binding),oracleKey,regRaw];
+ try{
+  // The receipt insert and projection are one SQLite transaction. Exact
+  // duplicates read the existing result; mismatched outcomes never replace it.
+  // Revoking the device grant after execution does not erase historical
+  // evidence, but a revoked installation key cannot publish or read a receipt.
+  await env.DB.prepare(oracleManagementReceiptInsert).bind(ack.result.outcome,...args).run();
+  const receipt=await env.DB.prepare(oracleManagementReceiptRead).bind(...args).first<{outcome:string}>();
+  if(!receipt)return noStore({success:false,error:"Exact authorized receipt unavailable"},403);
+  if(receipt.outcome!==ack.result.outcome)return noStore({success:false,error:"Terminal management receipt differs"},409);
+  // Existing host callback expects its exact credential-free record.
+  return noStore(ack);
+ }catch{return noStore({success:false,error:"Management receipt unavailable; retain journal"},503)}
+}
+
 function normalizeOracleRouterMeasurement(b:any,c:RouterCollectionGrant){
  const expected=["revision","event_id","source_timestamp","measured",...(c.ping_enabled?["ping"]:[])];
  if(!exactObjectKeys(b,expected)||b.revision!==c.revision||typeof b.event_id!=="string"||!hashPattern.test(b.event_id)||typeof b.source_timestamp!=="string")return null;
@@ -730,7 +791,8 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  if(url.searchParams.get("measurements")==="1")return ingestOracleRouterMeasurement(request,env,url);
  const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
  const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
- if(!token||!reg||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
+ if(!token||!reg||regRaw===null||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
+ if(url.searchParams.has("management_ack"))return oracleManagementAck(request,env,url,regRaw,reg);
  const manifest=url.searchParams.get("host_manifest")==="1",bundleRequest=url.searchParams.get("host_bundle")==="1";
  if(manifest||bundleRequest){
    if(request.method!=="GET")return noStore({success:false,error:"Method not allowed"},405);

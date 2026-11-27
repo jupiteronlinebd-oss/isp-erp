@@ -168,3 +168,38 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_owned_queue_replace
  BEFORE INSERT ON mikrotik_agent_commands
  WHEN EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.command_id=NEW.id)
  BEGIN SELECT RAISE(ABORT,'Oracle-owned queue row requires reconciliation'); END;
+
+-- Durable per-attempt delivery proof, not a second queue. Issuance and
+-- authorization must be tied to the exact protected path and host grant.
+-- No existing route can issue/authorize a delivery in this draft.
+CREATE TABLE IF NOT EXISTS mikrotik_oracle_command_delivery (
+ attempt TEXT PRIMARY KEY NOT NULL REFERENCES mikrotik_oracle_command_attempts(attempt) ON DELETE RESTRICT,
+ token_hash TEXT NOT NULL UNIQUE CHECK(length(token_hash)=64 AND token_hash NOT GLOB '*[^0-9a-f]*'),
+ binding_json TEXT NOT NULL CHECK(length(binding_json)<=4096 AND json_valid(binding_json)),
+ issued_at TEXT NOT NULL DEFAULT (datetime('now')),
+ authorized_at TEXT
+);
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_insert
+ BEFORE INSERT ON mikrotik_oracle_command_delivery
+ WHEN NEW.authorized_at IS NOT NULL
+ OR EXISTS(SELECT 1 FROM mikrotik_oracle_command_delivery WHERE attempt=NEW.attempt OR token_hash=NEW.token_hash)
+ OR NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a
+ WHERE a.attempt=NEW.attempt AND a.outcome IS NULL AND a.command_id IS NOT NULL
+ AND json_extract(NEW.binding_json,'$.attempt')=a.attempt
+ AND json_extract(NEW.binding_json,'$.revision')=a.revision
+ AND json_extract(NEW.binding_json,'$.command_id')=a.command_id
+ AND json_extract(NEW.binding_json,'$.customer_id')=a.customer_id
+ AND json_extract(NEW.binding_json,'$.router_id')=a.router_id
+ AND json_extract(NEW.binding_json,'$.telemetry_router_id')=a.telemetry_router_id
+ AND json_extract(NEW.binding_json,'$.control_version')=a.control_version)
+ BEGIN SELECT RAISE(ABORT,'Oracle delivery requires an exact unissued attempt'); END;
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_update
+ BEFORE UPDATE ON mikrotik_oracle_command_delivery
+ WHEN NEW.attempt IS NOT OLD.attempt OR NEW.token_hash IS NOT OLD.token_hash
+ OR NEW.binding_json IS NOT OLD.binding_json OR NEW.issued_at IS NOT OLD.issued_at
+ OR OLD.authorized_at IS NOT NULL OR NEW.authorized_at IS NULL
+ OR NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.attempt=OLD.attempt AND a.outcome IS NULL)
+ BEGIN SELECT RAISE(ABORT,'Oracle delivery proof is immutable except first authorization'); END;
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_delete
+ BEFORE DELETE ON mikrotik_oracle_command_delivery
+ BEGIN SELECT RAISE(ABORT,'Oracle delivery proof requires reconciliation'); END;
