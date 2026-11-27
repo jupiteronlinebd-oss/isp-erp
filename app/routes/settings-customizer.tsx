@@ -53,7 +53,7 @@ export default function Customizer(){
  {(tab===1||tab===2)&&<div className="uc-tools" aria-label={l("Menu and card layout recovery","মেনু ও কার্ড লেআউট পুনরুদ্ধার")}>
  <small>{l("Layout recovery affects only the published menu and dashboard cards. Branding, forms and business records stay unchanged.","শুধু প্রকাশিত মেনু ও ড্যাশবোর্ড কার্ডের লেআউট বদলাবে। ব্র্যান্ডিং, ফর্ম ও ব্যবসার তথ্য অপরিবর্তিত থাকবে।")}</small>
  {can("ui.publish")&&<button type="button" disabled={busy||dirty||!!version||!base} onClick={()=>window.confirm(l("Undo the last published menu and card layout?","শেষ প্রকাশিত মেনু ও কার্ড লেআউট আগের অবস্থায় ফেরাবেন?"))&&save("layout-undo")}>{l("Undo Last Change","শেষ পরিবর্তন ফিরিয়ে আনুন")}</button>}
- {can("ui.reset")&&can("ui.publish")&&<button type="button" disabled={busy||dirty||!!version} onClick={()=>window.confirm(l("Reset the published menu and dashboard cards to factory defaults?","প্রকাশিত মেনু ও ড্যাশবোর্ড কার্ড ডিফল্টে ফেরাবেন?"))&&save("layout-reset")}>{l("Reset Menu & Cards","মেনু ও কার্ড ডিফল্ট করুন")}</button>}
+ {can("ui.reset")&&can("ui.publish")&&<button type="button" disabled={busy||dirty||!!version||!base} onClick={()=>window.confirm(l("Reset the published menu and dashboard cards to factory defaults?","প্রকাশিত মেনু ও ড্যাশবোর্ড কার্ড ডিফল্টে ফেরাবেন?"))&&save("layout-reset")}>{l("Reset Menu & Cards","মেনু ও কার্ড ডিফল্ট করুন")}</button>}
  </div>}
  {tab===9&&<BillReceiveDesignEditor config={config.billReceiveDesign??{}} bn={bn} night={night} lang={billLanguage} onLanguage={setBillLanguage} onChange={v=>changed({...config,billReceiveDesign:v})}/>}
  {tab===4&&<RolesPanel bn={bn} administrator={["admin","super_admin"].includes(data.role)}/>}
