@@ -1,0 +1,117 @@
+// ERP Customizer -> native menu: isolated projection, not production API writes.
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {runInNewContext} = require('node:vm');
+const ts = require('typescript');
+function load(file, imports={}) {
+ const code=ts.transpileModule(readFileSync(file,'utf8'), {fileName:file,
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const exports={};
+ runInNewContext(code,{exports,require(id) {
+  assert.ok(Object.hasOwn(imports,id),'Unmocked dependency '+id+' from '+file);
+  return imports[id];
+ },Response,Request,Headers,URL,URLSearchParams,console,Set,Map},{filename:file,timeout:5000});
+ return exports;
+}
+const projector=load('app/lib/mobile-menu-projection.ts');
+const nav=(key,routeKey,children=[],visible=true)=>({key,routeKey,
+ label:{en:key,bn:key+'-bn'},icon:'menu',children,visible});
+const items=[
+ nav('clients','customers'),
+ nav('hidden','network',[nav('net-child','modules-olts')],false),
+ nav('billing','billing-list',[nav('collect','billing-collections')]),
+ nav('support','support'),
+ nav('dup','customers'),
+ nav('fake','https://evil.invalid')
+];
+const select=(allowMenu=()=>true,allowModule=()=>true)=>
+ projector.projectVisibleMobileMenu(items,allowMenu,allowModule);
+assert.deepEqual(Array.from(select(),x=>x.key),['customers','billing','collection','support']);
+assert.deepEqual(Array.from(select(k=>k!=='billing'),x=>x.key),['customers','support']);
+assert.deepEqual(Array.from(select(()=>true,k=>k!=='collection'),x=>x.key),['customers','billing','support']);
+assert.equal(select()[0].label.bn,'clients-bn');
+assert.deepEqual(Array.from(projector.projectVisibleMobileMenu([],()=>true,()=>true)),[]);
+const modules=load('apps/mobile/src/lib/staff-modules.ts');
+const native=load('apps/mobile/src/lib/mobile-menu.ts',{'./staff-modules':modules});
+const staff={kind:'staff',name:'Fixture',role:'staff',
+ permissions:['customers.view','billing.view','payments.view'],staffId:5};
+const serverMenu={success:true,revision:7,customNav:true,
+ items:[{key:'support',label:{en:'Help',bn:'সহায়তা'}},
+  {key:'billing',label:{en:'Invoices',bn:'বিল'}},
+  {key:'collection',label:{en:'Receive',bn:'আদায়'}},
+  {key:'customers',label:{en:'Clients',bn:'গ্রাহক'}}]};
+let parsed=native.parseNativeMenu(serverMenu);
+assert.ok(parsed);
+assert.deepEqual(Array.from(native.visibleNativeMenu(staff,parsed),x=>x.key),
+ ['support','billing','collection','customers']);
+assert.equal(native.menuLabel(parsed.items[0],'bn','Support'),'সহায়তা');
+assert.deepEqual(Array.from(native.visibleNativeMenu({kind:'client',role:'client',permissions:['*']},parsed)),[]);
+assert.equal(native.parseNativeMenu({...serverMenu,items:[...serverMenu.items,serverMenu.items[0]]}),null);
+assert.equal(native.parseNativeMenu({...serverMenu,items:[{key:'https://evil.invalid',label:{en:'X',bn:'X'}}]}),null);
+assert.equal(native.parseNativeMenu({...serverMenu,items:[{key:'customers',label:{en:'X',bn:'X'},token:'not-allowed'}]})?.items.length,1);
+// Unknown settings fields are not echoed into the native menu.
+assert.equal(native.parseNativeMenu({...serverMenu,success:false}),null);
+assert.equal(native.parseNativeMenu({...serverMenu,customNav:false}),null);
+assert.equal(native.visibleNativeMenu(staff,null).some(x=>x.key==='collection'),true);
+assert.equal(native.visibleNativeMenu({...staff,permissions:[]},parsed).length,0);
+const config={navigation:{items}};
+let actor=staff,failAuth=false,failPublished=false,revision=4,dbQueries=0;
+const fakeDb={prepare(sql){
+ assert.match(sql,/erp_ui_capabilities/);dbQueries++;
+ return{all:async()=>({results:[{permission_key:'ui.resource.menu.collect.view'}]})};
+}};
+const capability=(kind,key)=>'ui.resource.'+kind+'.'+key+'.view';
+const route=load('app/routes/api.mobile.menu.ts',{
+ '../lib/auth.server':{
+  getStaffSession:async()=>{if(failAuth)throw Error('DB unavailable');return actor;},
+  hasPermission:(a,key)=>a.permissions.includes('*')||a.permissions.includes(key)
+ },
+ '../lib/ui-settings.server':{
+  published:async()=>{if(failPublished)throw Error('Invalid publication');return {revision,config};}
+ },
+ '../lib/ui-contract':{validateUi:()=>{}},
+ '../lib/ui-catalog':{capability},
+ '../lib/mobile-menu-projection':projector
+});
+const request=new Request('https://erp.example.invalid/api/mobile/menu');
+const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
+(async()=>{
+ let result=await route.loader({request,context});
+ assert.equal(result.status,200);
+ assert.equal(result.headers.get('Cache-Control'),'private, no-store');
+ assert.equal(result.headers.get('Vary'),'Authorization, Cookie');
+ let body=await result.json();
+ assert.equal(body.customNav,true);
+ assert.deepEqual(Array.from(body.items,x=>x.key),['customers','billing','support']);
+ // Server's menu capability blocks collection despite payment access.
+ assert.equal(dbQueries,1);
+ actor={...staff,permissions:['customers.view','billing.view','payments.view','ui.resource.menu.collect.view']};
+ result=await route.loader({request,context});
+ body=await result.json();
+ assert.deepEqual(Array.from(body.items,x=>x.key),['customers','billing','collection','support']);
+ actor={...staff,permissions:['customers.view']};
+ result=await route.loader({request,context});
+ body=await result.json();
+ assert.deepEqual(Array.from(body.items,x=>x.key),['customers','support']);
+ actor=null;
+ assert.equal((await route.loader({request,context})).status,401);
+ actor=staff;failAuth=true;
+ assert.equal((await route.loader({request,context})).status,503);
+ failAuth=false;failPublished=true;
+ assert.equal((await route.loader({request,context})).status,503);
+ failPublished=false;config.navigation.items=[];dbQueries=0;
+ result=await route.loader({request,context});
+ body=await result.json();
+ assert.equal(body.customNav,false);assert.deepEqual(body.items,[]);assert.equal(dbQueries,0);
+ const routes=readFileSync('app/routes.ts','utf8'),worker=readFileSync('workers/app.ts','utf8');
+ assert.ok(routes.includes('route("api/mobile/menu", "routes/api.mobile.menu.ts")'));
+ assert.ok(worker.includes('path !== "/api/mobile/session" && path !== "/api/mobile/menu"'));
+ const publicPaths=worker.match(/const publicPaths = new Set\(\[([^\]]+)\]\)/)?.[1]||'';
+ assert.ok(!publicPaths.includes('/api/mobile/menu'),'Native menu must never be anonymous');
+ const root=readFileSync('apps/mobile/src/app/_layout.tsx','utf8');
+ assert.match(root,/<AuthProvider><MobileMenuProvider>/);
+ assert.match(readFileSync('apps/mobile/src/components/mobile-menu-provider.tsx','utf8'),/60_000/);
+ assert.match(readFileSync('apps/mobile/src/components/mobile-shell.tsx','utf8'),/shownTabs.filter/);
+ assert.match(readFileSync('apps/mobile/src/app/index.tsx','utf8'),/visibleNativeMenu\(identity,menuConfig\)/);
+ console.log('PASS published ERP mobile menu: order, hidden parents, UI capabilities, native allowlist, staff rights, unauthenticated/503 fail-closed and no public route.');
+})().catch(error=>{console.error(error);process.exitCode=1});
