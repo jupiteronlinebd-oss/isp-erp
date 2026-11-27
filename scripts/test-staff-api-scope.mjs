@@ -329,7 +329,10 @@ console.log('PASS scoped profile/message actions: source grants, clicked-client 
 
 const notificationsApi=await route('api.billing-notifications.tsx');
 const writesBeforeNotice=writes;
-assert.equal((await notificationsApi.action(args('/api/billing-notifications','POST',{ids:[3],channel:'sms'}))).status,404);
+assert.equal((await notificationsApi.action(args('/api/billing-notifications','POST',{ids:[3],channel:'sms'}))).status,400,'A stale page cannot fall back to a different month');
+for(const selection of [{period:'2026-11'},{invoiceSelection:'latest_due'}]){
+  assert.equal((await notificationsApi.action(args('/api/billing-notifications','POST',{ids:[3],channel:'sms',...selection}))).status,404);
+}
 assert.equal(writes,writesBeforeNotice,'Out-of-scope notification must not queue or audit another client');
 assert.equal(notificationCalls,callsBefore+2);
 sqlite.close();
