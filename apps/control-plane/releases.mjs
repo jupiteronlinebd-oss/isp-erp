@@ -177,7 +177,7 @@ function validStageMapping(receipt,scope,catalog,storageFingerprint,now){
  const release=catalog.releases.find(r=>r.version===receipt.releaseVersion);
  return !!release&&release.securityBlocked===false&&release.sourceSha===receipt.sourceSha&&release.artifactSha256===receipt.artifactSha256;
 }
-async function readSignedStageMapping(env,scope,assignments,now=Math.floor(Date.now()/1000)){
+async function readSignedStageMapping(env,scope,bindings,now=Math.floor(Date.now()/1000)){
  // Only called after exact provider storage references match the pending registry.
  // No browser input, no provider write, no private signing key in the Worker.
  try{
@@ -190,7 +190,7 @@ async function readSignedStageMapping(env,scope,assignments,now=Math.floor(Date.
   if(!admission||typeof admission.signature_hex!=="string"||!/^([a-f0-9]{2}){64}$/.test(admission.signature_hex))return null;
   const verified=await verifySignedReleaseCatalog({payload:encode.encode(admission.payload_json),signature:Uint8Array.from(admission.signature_hex.match(/../g),v=>parseInt(v,16)),publicKey:key.publicKey,now,previous:{sequence:catalog.sequence,digest:catalog.digest}});
   if(!verified.ok||verified.digest!==catalog.digest)return null;
-  const storageFingerprint=await digest(encode.encode(JSON.stringify(assignments.map(r=>[r.kind,r.resource_id]).sort((a,b)=>a[0]===b[0]?(a[1]<b[1]?-1:a[1]>b[1]?1:0):a[0]<b[0]?-1:1))));
+  const storageFingerprint=await digest(encode.encode(JSON.stringify(bindings.filter(b=>["d1","kv_namespace","r2_bucket"].includes(b.type)).map(b=>[b.name,b.type,b.type==="d1"?b.id:b.type==="kv_namespace"?b.namespace_id:b.bucket_name]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0))));
   const path="provider-versions/"+scope.workerName+"/"+scope.providerVersionId;
   const [payload,signature]=await Promise.all([readFixedObject(env.RELEASE_CATALOG,path+".json",8192),readFixedObject(env.RELEASE_CATALOG,path+".sig",64,64)]);
   if(!await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},key.publicKey,signature,payload))return null;
@@ -243,7 +243,7 @@ export async function readStageProviderStatus(env,request=fetch){
    const storageAssignments=async()=>env.CONTROL_DB.prepare("SELECT kind,resource_id FROM saas_resource_assignments WHERE tenant_id=? AND kind IN ('d1','kv','r2') ORDER BY kind,resource_id").bind(a.tenant_id).all();
    const firstStorage=(await storageAssignments()).results;
    const storageBindings=stageStorageBindingState(v.resources?.bindings,firstStorage);
-   const mappedRelease=storageBindings==="matched"?await readSignedStageMapping(env,{accountId:account,tenantId:a.tenant_id,workerName:t.worker,providerVersionId:before.versionId},firstStorage):null;
+   const mappedRelease=storageBindings==="matched"?await readSignedStageMapping(env,{accountId:account,tenantId:a.tenant_id,workerName:t.worker,providerVersionId:before.versionId},v.resources.bindings):null;
    const after=single(await get(t.worker+"/deployments"));
    const again=await assignment();
    const lastStorage=(await storageAssignments()).results;

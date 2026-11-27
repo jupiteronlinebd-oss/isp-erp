@@ -396,7 +396,7 @@ assert.equal(provider.rows[0].number,42);assert.equal(provider.rows[0].tenantId,
  // Exact provider-version mapping: reuse the pinned catalog key, never a
  // browser-selected artifact or provider version. Mapping is read-only.
  assert.equal(provider.rows[0].mappedRelease,null);
- const sortedAssignments=sqlite.prepare("SELECT kind,resource_id FROM saas_resource_assignments WHERE tenant_id='isp-b' AND kind IN ('d1','kv','r2') ORDER BY kind,resource_id").all().map(r=>[r.kind,r.resource_id]);
+ const sortedAssignments=fixtureStorage.map(b=>[b.name,b.type,b.type==="d1"?b.id:b.type==="kv_namespace"?b.namespace_id:b.bucket_name]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
  const storageFingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(sortedAssignments)))),b=>b.toString(16).padStart(2,"0")).join("");
  const mappingReceipt={product:"jupiterbd-erp-stage-version",schemaVersion:1,accountId:"a".repeat(32),tenantId:"isp-b",workerName:featureTarget.worker,providerVersionId:id(91),catalogDigest:featureCatalog,releaseVersion:featureRelease.version,sourceSha:featureRelease.sourceSha,artifactSha256:featureRelease.artifactSha256,storageFingerprint,issuedAt:catalogNow-10,expiresAt:catalogNow+600};
  async function mappingEnv(receipt,key=catalogKey.privateKey,tamper=false){
@@ -413,6 +413,10 @@ assert.equal(provider.rows[0].number,42);assert.equal(provider.rows[0].tenantId,
  assert.equal(mapped.rows[0].storageBindings,"matched");
  assert.equal(providerCalls.length,3);
  assert.ok(!JSON.stringify(mapped).includes(storageFingerprint));
+ const swapped=[...reportedBindings];swapped[2]={...swapped[2],bucket_name:reportedBindings[3].bucket_name};swapped[3]={...swapped[3],bucket_name:reportedBindings[2].bucket_name};
+ const originals=reportedBindings;reportedBindings=swapped;providerCalls=[];
+ const swappedResult=await readStageProviderStatus(signedMapping,providerFetch);assert.equal(swappedResult.rows[0].storageBindings,"matched");assert.equal(swappedResult.rows[0].mappedRelease,null);
+ reportedBindings=originals;
  for(const change of [{accountId:"b".repeat(32)},{tenantId:"isp-a"},{workerName:"stage-other"},{providerVersionId:id(92)},{catalogDigest:"0".repeat(64)},{artifactSha256:"0".repeat(64)},{sourceSha:"0".repeat(40)},{storageFingerprint:"0".repeat(64)},{expiresAt:catalogNow-1},{extra:true}]){
   providerCalls=[];assert.equal((await readStageProviderStatus(await mappingEnv({...mappingReceipt,...change}),providerFetch)).rows[0].mappedRelease,null);
  }
