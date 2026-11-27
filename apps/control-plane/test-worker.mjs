@@ -24,7 +24,7 @@ assert.equal(result.status,403);
  // Deferred Access: none of the existing registry or release endpoints may
  // reach D1 or release storage while activation is incomplete or identity is invalid.
  const protectedRoutes=[
-  ["/","GET"],["/api/tenants","GET"],["/tenants","POST"],
+  ["/","GET"],["/api/tenants","GET"],["/tenants","POST"],["/demos","GET"],["/demos","POST"],
   ["/tenants/configure?tenant_id=isp-a","GET"],["/tenants/configure","POST"],
   ["/system-update","GET"],["/system-update/catalog","POST"],
   ["/system-update/policy","POST"],["/system-update/preview?version=1.0.0","GET"],
@@ -525,6 +525,32 @@ console.log("PASS provider stage readback and history: scoped GET only, stale an
  assert.throws(()=>sqlite.prepare("DELETE FROM saas_stage_provider_dispatches WHERE attempt_id=?").run(second.attemptId));
  console.log("PASS reserved Cloudflare provider transport: independent signed permit, storage identity, pause after claim, exactly one POST, lost response readback and no health claim");
  }
+
+// M1 protected lifecycle: actual Worker and isolated SQLite, never public activation.
+{
+ const future=m=>new Date(Math.ceil(Date.now()/60000)*60000+m*60000).toISOString().slice(0,16)+"Z";
+ const post=(v,h={Origin:origin,"Content-Type":"application/x-www-form-urlencoded"})=>call("/demos",{method:"POST",headers:h,body:new URLSearchParams(v)});
+ assert.equal((await call("/demos",{},env,{})).status,403);
+ assert.equal((await post({action:"generate",expires_at:future(60)},{"Content-Type":"application/x-www-form-urlencoded"})).status,403);
+ for(const expires_at of ["2026-02-30T01:00Z",future(-5),future(91*1440)])assert.equal((await post({action:"generate",expires_at})).status,400);
+ assert.equal((await post({action:"generate",expires_at:future(60),tenant_id:"isp-a"})).status,400);
+ assert.equal((await post({action:"generate",expires_at:future(60)})).status,303);
+ const row=sqlite.prepare("SELECT * FROM saas_demo_revisions").get(),demo_id=row.demo_id;
+ assert.equal(row.revision,1);assert.equal(row.actor_subject,"access-email:master@example.test");
+ assert.equal((await post({action:"extend",demo_id,revision:"1",expires_at:future(30)})).status,409);
+ assert.equal((await post({action:"extend",demo_id,revision:"1",expires_at:future(120)})).status,303);
+ assert.equal((await post({action:"revoke",demo_id,revision:"1"})).status,409);
+ assert.equal((await post({action:"revoke",demo_id,revision:"2"})).status,303);
+ assert.equal((await post({action:"extend",demo_id,revision:"3",expires_at:future(180)})).status,409);
+ assert.throws(()=>sqlite.prepare("UPDATE saas_demo_revisions SET action='generate' WHERE demo_id=?").run(demo_id));
+ assert.throws(()=>sqlite.prepare("DELETE FROM saas_demo_revisions WHERE demo_id=?").run(demo_id));
+ assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_demo_revisions").get().n,3);
+ const page=await call("/demos");assert.equal(page.status,200);assert.equal(page.headers.get("Cache-Control"),"private, no-store");assert.ok((await page.text()).includes("revoked"));
+ assert.equal((await call("/demos?after=invalid")).status,400);
+ assert.equal((await call("/demos",{method:"DELETE"})).status,405);
+ assert.equal((await worker.fetch(new Request("https://demo.example.test/"+demo_id),env,ctx)).status,403);
+ console.log("PASS protected demo configuration lifecycle, immutable revisions, no public activation");
+}
 
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");

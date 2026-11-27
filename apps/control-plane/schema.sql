@@ -234,3 +234,32 @@ END;
 CREATE TRIGGER IF NOT EXISTS saas_stage_provider_dispatch_no_delete BEFORE DELETE ON saas_stage_provider_dispatches BEGIN
  SELECT RAISE(ABORT,'stage provider dispatches are immutable');
 END;
+
+-- Demo setup metadata only; never grants live ERP access or allocates storage.
+CREATE TABLE IF NOT EXISTS saas_demo_revisions (
+ demo_id TEXT NOT NULL CHECK(length(demo_id)=36),
+ revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=1),
+ action TEXT NOT NULL CHECK(action IN ('generate','extend','revoke')),
+ expires_at_ms INTEGER NOT NULL CHECK(typeof(expires_at_ms)='integer' AND expires_at_ms>0),
+ recorded_at_ms INTEGER NOT NULL CHECK(typeof(recorded_at_ms)='integer' AND recorded_at_ms>=0),
+ actor_subject TEXT NOT NULL CHECK(length(actor_subject) BETWEEN 1 AND 256),
+ PRIMARY KEY(demo_id,revision),
+ CHECK(expires_at_ms>recorded_at_ms)
+);
+CREATE TRIGGER IF NOT EXISTS saas_demo_revision_validate BEFORE INSERT ON saas_demo_revisions BEGIN
+ SELECT CASE WHEN NEW.action='generate' AND (NEW.revision<>1 OR EXISTS(SELECT 1 FROM saas_demo_revisions WHERE demo_id=NEW.demo_id))
+ THEN RAISE(ABORT,'invalid demo generation') END;
+ SELECT CASE WHEN NEW.action<>'generate' AND NOT EXISTS(
+ SELECT 1 FROM saas_demo_revisions p WHERE p.demo_id=NEW.demo_id
+ AND p.revision=NEW.revision-1 AND p.action<>'revoke' AND p.expires_at_ms>NEW.recorded_at_ms
+ AND p.recorded_at_ms<=NEW.recorded_at_ms
+ AND NOT EXISTS(SELECT 1 FROM saas_demo_revisions n WHERE n.demo_id=p.demo_id AND n.revision>p.revision)
+ AND ((NEW.action='extend' AND NEW.expires_at_ms>p.expires_at_ms) OR (NEW.action='revoke' AND NEW.expires_at_ms=p.expires_at_ms))
+ ) THEN RAISE(ABORT,'stale or invalid demo transition') END;
+END;
+CREATE TRIGGER IF NOT EXISTS saas_demo_revision_no_update BEFORE UPDATE ON saas_demo_revisions BEGIN
+ SELECT RAISE(ABORT,'demo revisions are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_demo_revision_no_delete BEFORE DELETE ON saas_demo_revisions BEGIN
+ SELECT RAISE(ABORT,'demo revisions are immutable');
+END;

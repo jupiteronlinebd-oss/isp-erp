@@ -35,7 +35,7 @@ async function listTenants(db,after){
 function page(result){
  const rows=result.tenants.map(t=>"<tr><td>"+esc(t.tenant_id)+"</td><td>"+esc(t.display_name)+"</td><td>"+esc(t.state)+"</td><td>"+esc(t.term||"Not assigned")+"</td><td>"+esc(t.expires_at_ms===null&&t.term==="lifetime"?"Lifetime":Number.isSafeInteger(t.expires_at_ms)&&t.expires_at_ms<=8640000000000000?new Date(t.expires_at_ms).toISOString().slice(0,10):"—")+"</td><td>"+esc(t.verified_domains)+" / "+esc(t.domains)+"</td><td>"+esc(t.enabled_modules)+"</td><td>"+(t.state==="pending"?'<a href="/tenants/configure?tenant_id='+encodeURIComponent(t.tenant_id)+'">Configure</a>':"—")+"</td></tr>").join("");
  const next=result.next?'<a href="/?after='+encodeURIComponent(result.next)+'">Next page</a>':"";
- return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ISP Platform · Master Admin</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1100px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin-bottom:20px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end}label{display:grid;gap:6px}input,button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:Canvas;color:CanvasText}button{background:#2357a1;color:white}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:9px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}small{display:block;margin-top:8px}a{display:inline-block;padding:8px}h1,h2{margin:0 0 10px}</style></head><body><header><h1>ISP Platform · Master Admin</h1>Isolated tenant registry</header><main><a href="/system-update">System Update &amp; Recovery</a><section><h2>New ISP — pending setup</h2><form method="post" action="/tenants"><label>ISP ID<input name="tenant_id" required maxlength="63" pattern="[a-z0-9]+(?:-[a-z0-9]+)*"></label><label>Company name<input name="display_name" required maxlength="120"></label><label>ERP domain (unverified)<input name="hostname" required maxlength="253" placeholder="erp.example.com"></label><button type="submit">Create pending ISP</button></form><small>Does not allocate resources, enable modules or activate service. Domain and storage ownership require independent verification.</small></section><section><h2>ISP registry</h2><div class="table"><table><thead><tr><th>ISP ID</th><th>Company</th><th>State</th><th>License</th><th>Expiry (UTC)</th><th>Verified domains</th><th>Enabled modules</th><th>Setup</th></tr></thead><tbody>'+ (rows||'<tr><td colspan="8">No registered ISPs.</td></tr>')+'</tbody></table></div>'+next+'</section></main></body></html>';
+ return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ISP Platform · Master Admin</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1100px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin-bottom:20px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end}label{display:grid;gap:6px}input,button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:Canvas;color:CanvasText}button{background:#2357a1;color:white}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:9px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}small{display:block;margin-top:8px}a{display:inline-block;padding:8px}h1,h2{margin:0 0 10px}</style></head><body><header><h1>ISP Platform · Master Admin</h1>Isolated tenant registry</header><main><a href="/system-update">System Update &amp; Recovery</a><a href="/demos">Demo setup</a><section><h2>New ISP — pending setup</h2><form method="post" action="/tenants"><label>ISP ID<input name="tenant_id" required maxlength="63" pattern="[a-z0-9]+(?:-[a-z0-9]+)*"></label><label>Company name<input name="display_name" required maxlength="120"></label><label>ERP domain (unverified)<input name="hostname" required maxlength="253" placeholder="erp.example.com"></label><button type="submit">Create pending ISP</button></form><small>Does not allocate resources, enable modules or activate service. Domain and storage ownership require independent verification.</small></section><section><h2>ISP registry</h2><div class="table"><table><thead><tr><th>ISP ID</th><th>Company</th><th>State</th><th>License</th><th>Expiry (UTC)</th><th>Verified domains</th><th>Enabled modules</th><th>Setup</th></tr></thead><tbody>'+ (rows||'<tr><td colspan="8">No registered ISPs.</td></tr>')+'</tbody></table></div>'+next+'</section></main></body></html>';
 }
 async function readBoundedForm(request,maxBytes=4096){
  const contentType=(request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
@@ -95,6 +95,55 @@ async function savePendingConfig(db,id,actor,c){
  await db.batch(statements);
 }
 
+// M1: protected configuration only. Runtime routing remains disabled until
+// independent demo host, sandbox storage and null-effect adapters are verified.
+const DEMO_ID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+function demoState(row,now){
+ if(!row||typeof row.demo_id!=="string"||!DEMO_ID.test(row.demo_id)||!Number.isSafeInteger(row.revision)||row.revision<1||
+ !Number.isSafeInteger(row.expires_at_ms)||row.expires_at_ms<=0||row.expires_at_ms>253402300799999||!Number.isSafeInteger(now)||now<0||
+ !["generate","extend","revoke"].includes(row.action))return "invalid";
+ return row.action==="revoke"?"revoked":now>=row.expires_at_ms?"expired":"configured";
+}
+function validateDemoForm(form,now){
+ const action=form.get("action");
+ if(!["generate","extend","revoke"].includes(action)||!Number.isSafeInteger(now)||now<0)return null;
+ const fields=action==="generate"?["action","expires_at"]:action==="extend"?["action","demo_id","revision","expires_at"]:["action","demo_id","revision"];
+ if([...form.keys()].length!==fields.length||fields.some(k=>form.getAll(k).length!==1))return null;
+ let expires=null;
+ if(action!=="revoke"){
+  const raw=form.get("expires_at");
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/.test(raw))return null;
+  expires=Date.parse(raw);
+  if(!Number.isSafeInteger(expires)||new Date(expires).toISOString().slice(0,16)+"Z"!==raw||expires<=now||expires-now>90*86400000)return null;
+ }
+ if(action==="generate")return {action,expires};
+ const id=form.get("demo_id"),rawRevision=form.get("revision"),revision=Number(rawRevision);
+ if(!DEMO_ID.test(id)||!/^[1-9]\d{0,15}$/.test(rawRevision)||!Number.isSafeInteger(revision)||revision>=Number.MAX_SAFE_INTEGER)return null;
+ return {action,id,revision,expires};
+}
+async function saveDemoRevision(db,form,actor,now){
+ const c=validateDemoForm(form,now);
+ if(!c)return 400;
+ if(c.action==="generate"){
+  await db.prepare("INSERT INTO saas_demo_revisions(demo_id,revision,action,expires_at_ms,recorded_at_ms,actor_subject) VALUES(?,1,'generate',?,?,?)").bind(crypto.randomUUID(),c.expires,now,"access-email:"+actor).run();
+  return 303;
+ }
+ const p=await db.prepare("SELECT demo_id,revision,action,expires_at_ms FROM saas_demo_revisions WHERE demo_id=? ORDER BY revision DESC LIMIT 1").bind(c.id).first();
+ if(demoState(p,now)!=="configured"||p.revision!==c.revision||(c.action==="extend"&&c.expires<=p.expires_at_ms))return 409;
+ // SQL trigger checks current revision and expiry atomically at insertion.
+ await db.prepare("INSERT INTO saas_demo_revisions(demo_id,revision,action,expires_at_ms,recorded_at_ms,actor_subject) VALUES(?,?,?,?,?,?)").bind(c.id,c.revision+1,c.action,c.expires??p.expires_at_ms,now,"access-email:"+actor).run();
+ return 303;
+}
+function demoPage(rows,now,next){
+ const expiry='<label>Expiry UTC (YYYY-MM-DDTHH:MMZ) <input name="expires_at" required maxlength="17"></label>';
+ const list=rows.map(r=>{
+  const state=demoState(r,now),fields='<input type="hidden" name="demo_id" value="'+esc(r.demo_id)+'"><input type="hidden" name="revision" value="'+esc(r.revision)+'">';
+  return '<li>'+esc(r.demo_id)+' · '+esc(state)+' · '+esc(state==="invalid"?"Invalid expiry":new Date(r.expires_at_ms).toISOString())+
+   (state==="configured"?'<form method="post" action="/demos">'+fields+'<input type="hidden" name="action" value="extend">'+expiry+'<button>Extend</button></form><form method="post" action="/demos">'+fields+'<button name="action" value="revoke">Revoke</button></form>':'')+'</li>';
+ }).join("");
+ return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Demo setup</title><main><a href="/">Back to registry</a><h1>Demo setup</h1><p>Configuration only. Public sandbox is not activated. Maximum expiry horizon: 90 days.</p><form method="post" action="/demos"><input type="hidden" name="action" value="generate">'+expiry+'<button>Generate demo record</button></form><ul>'+list+'</ul>'+(next?'<a href="/demos?after='+encodeURIComponent(next)+'">Next page</a>':'')+'</main></html>';
+}
+
 export default {
  async fetch(request,env,ctx){
   const origin=controlOrigin(env.MASTER_ORIGIN);
@@ -147,6 +196,23 @@ export default {
    catch{try{const latest=await pendingConfig(db,id);if(!latest||latest.revision!==c.revision)return reply("Configuration changed. Reload before editing.",409)}catch{}return reply("Configuration unavailable; no settings saved",503)}
   }
 
+  if(url.pathname==="/demos"&&request.method==="GET"){
+   const after=url.searchParams.get("after")||"";
+   if([...url.searchParams.keys()].some(k=>k!=="after")||url.searchParams.getAll("after").length>1||(after&&!DEMO_ID.test(after)))return reply("Invalid demo cursor",400);
+   try{
+    const {results}=await db.prepare("SELECT d.demo_id,d.revision,d.action,d.expires_at_ms FROM saas_demo_revisions d WHERE d.demo_id>? AND d.revision=(SELECT MAX(n.revision) FROM saas_demo_revisions n WHERE n.demo_id=d.demo_id) ORDER BY d.demo_id LIMIT 101").bind(after).all();
+    return reply(demoPage(results.slice(0,100),Date.now(),results.length>100?results[99].demo_id:null),200,{"Content-Type":"text/html; charset=utf-8"});
+   }catch{return reply("Demo registry unavailable",503)}
+  }
+  if(url.pathname==="/demos"&&request.method==="POST"){
+   if(request.headers.get("Origin")!==origin)return reply("Forbidden",403);
+   let form;try{form=await readBoundedForm(request,512)}catch{return reply("Invalid demo form",400)}
+   try{
+    const status=await saveDemoRevision(db,form,actor,Date.now());
+    return status===303?reply("Demo record saved; runtime not activated",303,{Location:"/demos"}):reply("Demo change refused",status);
+   }catch{return reply("Demo write unavailable or concurrent change; reload",503)}
+  }
+
   // The independent Access-authenticated Master Admin is the recovery surface.
   // Do not expose deployment actions before the real provider adapter is verified.
   if(url.pathname==="/system-update"&&request.method==="GET"){
@@ -184,7 +250,7 @@ export default {
    const result=await saveFeaturePreviewReview(env,form,"access-email:"+actor);
    return result.ok?reply("Preview decision saved; no deployment performed",303,{Location:"/system-update/preview?version="+encodeURIComponent(form.get("version"))}):reply("Preview review refused: "+result.reason,result.status);
   }
-  if(["/","/api/tenants","/tenants","/tenants/configure","/system-update","/system-update/catalog","/system-update/policy","/system-update/preview"].includes(url.pathname))return reply("Method not allowed",405);
+  if(["/demos","/","/api/tenants","/tenants","/tenants/configure","/system-update","/system-update/catalog","/system-update/policy","/system-update/preview"].includes(url.pathname))return reply("Method not allowed",405);
   return reply("Not found",404);
  }
 };
