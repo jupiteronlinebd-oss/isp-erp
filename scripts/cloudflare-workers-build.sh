@@ -200,6 +200,7 @@ node --experimental-vm-modules scripts/test-staff-list-layout.mjs
 node scripts/test-jupiter-reference-ui.mjs
 node scripts/test-new-client-reference-fields.mjs
 node scripts/test-kyc-document-detection.mjs
+node --experimental-strip-types scripts/test-customer-age.mjs
 node scripts/test-month-end-inactivity.mjs
 # Cloudflare Ubuntu 24.04 has no root access and omits Chromium shared libraries.
 # Fetch authenticated Ubuntu packages into a temporary user-owned directory.

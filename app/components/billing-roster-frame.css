@@ -215,3 +215,22 @@
  .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table .roster-name{font-weight:700}
  .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table .roster-phone-ref-line small{font-size:13px}
 }
+
+/* The status marker is informative, separate from the ON/OFF action. */
+.j-shell .j-content .bl-page[data-billing-roster] .roster-phone-presence-dot{
+ display:inline-block;inline-size:10px;block-size:10px;flex:none;margin:0;border-radius:50%;background:#748298
+}
+.j-shell .j-content .bl-page[data-billing-roster] .roster-phone-presence-dot[data-tone="online"]{background:#13864e}
+.j-shell .j-content .bl-page[data-billing-roster] .roster-phone-presence-dot[data-tone="offline"]{background:#dc3b51}
+@media screen and (min-width:1101px){
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-id-stack:has(>.roster-phone-avatar-tools){
+  grid-template-columns:40px minmax(0,1fr);column-gap:6px;align-items:center;padding-inline:0!important
+ }
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-id-stack:has(>.roster-phone-avatar-tools)>:not(.roster-phone-avatar-tools){grid-column:2}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-id-stack>.roster-phone-avatar-tools{
+  grid-column:1;grid-row:1/span 2;position:static;inset:auto;transform:none;
+  width:40px;display:grid;justify-items:center;gap:2px
+ }
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-avatar-tools-row{justify-content:center;gap:3px}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-avatar-tools-row .roster-phone-presence-dot{inline-size:12px;block-size:12px}
+}

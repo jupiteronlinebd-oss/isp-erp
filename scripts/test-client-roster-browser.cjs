@@ -590,7 +590,7 @@ async function verifyClientFormParity(browser) {
   loaderData={...addData,layout:visibleLayout};
   const visibleAddHtml=renderToStaticMarkup(React.createElement(add));
   loaderData={...shared,entryLayout:layout,publishedValues:{fixture_note:'Existing note'},publishedRevision:'fixture',
-    customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
+    customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',date_of_birth:'2000-05-24',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
     selectedZoneId:10,selectedSubZoneId:20,staff:[{id:1,name:'Fixture employee'}],routerOptions:[],hasPppoeSecret:true,canViewSensitiveDocuments:false,canViewKyc:false,kycDocuments:[],onboardingConsents:[],nidBackAvailable:false,nidBackUnavailable:false,canToggle:false,canInternet:false};
   const editHtml=renderToStaticMarkup(React.createElement(edit));
   loaderData={...loaderData,entryLayout:visibleLayout,customer:{...loaderData.customer,registration_form_no:'FIXTURE-REG',special_note:'Existing fixture remarks'}};
@@ -604,6 +604,15 @@ async function verifyClientFormParity(browser) {
         await page.route('**/*',route=>route.abort());
         await page.setContent('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;max-width:100%;box-sizing:border-box}*,*:before,*:after{box-sizing:border-box}'+css+'</style></head><body><div class="j-shell" data-theme="'+theme+'">'+html+'</div></body></html>');
         await settleLayout(page);
+        const dob=page.locator('input[name="date_of_birth"]');
+        const ageLabel=dob.locator('..').locator('[aria-live="polite"]');
+        if(mode==='edit'){
+          assert.equal(await dob.inputValue(),'2000-05-24');
+          assert.match(await ageLabel.textContent(),/^Age: \d+ years?, \d+ months?, \d+ days?$/);
+        }else{
+          assert.equal(await dob.inputValue(),'');
+          assert.equal(await ageLabel.count(),0);
+        }
         const metric=await page.evaluate(()=>{
           const form=document.querySelector('main.new-customer-page form');
           const cards=[...form.querySelectorAll(':scope>.new-customer-card')];
@@ -732,6 +741,16 @@ async function main() {
         const photo=page.locator('button.roster-photo-trigger').first();
         await photo.waitFor({state:'visible'});
         await photo.locator('img').evaluate(image=>image.decode());
+        const presence=photo.locator('..').locator('.roster-phone-presence-dot');
+        await presence.waitFor({state:'visible'});
+        const presenceGeometry=await presence.evaluate(dot=>{
+          const p=dot.closest('.roster-phone-avatar-tools').querySelector('.bl-code-avatar').getBoundingClientRect();
+          const d=dot.getBoundingClientRect();
+          return {w:d.width,h:d.height,y:d.top,photoBottom:p.bottom,tone:dot.dataset.tone,label:dot.getAttribute('aria-label')};
+        });
+        assert.ok(presenceGeometry.w>=10&&presenceGeometry.h>=10&&presenceGeometry.y>=presenceGeometry.photoBottom-1,
+          name+' status dot must be visible below the photo: '+JSON.stringify(presenceGeometry));
+        assert.ok(['online','offline','unknown'].includes(presenceGeometry.tone)&&presenceGeometry.label,'Presence has a real state and accessible label');
         const crop=await photo.evaluate(button=>{const img=button.querySelector('img'),a=button.getBoundingClientRect(),b=img.getBoundingClientRect();return {w:a.width,h:a.height,iw:b.width,ih:b.height,dx:b.left-a.left,dy:b.top-a.top,fit:getComputedStyle(img).objectFit,radius:getComputedStyle(button).borderTopLeftRadius};});
         assert.ok(Math.abs(crop.w-crop.h)<1,'In-row photo trigger stays square');
         if(width>1100){

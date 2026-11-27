@@ -1,6 +1,6 @@
 import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerFieldMessage } from "./CustomerFieldIssues";
-import {useRef,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
 import {parseKycText,detectKycDocumentType,suggestKycProfile,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
 
@@ -18,28 +18,59 @@ const types:{value:KycDocType;label:string}[]=[
  {value:"trade_license",label:"Trade License (ট্রেড লাইসেন্স)"},
  {value:"tin_certificate",label:"TIN Certificate (ই-টিআইএন)"}
 ];
-async function compressWebP(original:File):Promise<File>{
- if(!/^image\/(?:jpeg|png|webp)$/.test(original.type))throw new Error("Use a JPG, PNG or WebP photograph, not a PDF.");
- if(original.size>10*1024*1024)throw new Error("Capture an image smaller than 10 MB.");
- const bitmap=await createImageBitmap(original);
- try{
-  let width=Math.min(bitmap.width,1500),height=Math.max(1,Math.round(bitmap.height*width/bitmap.width));
-  const canvas=document.createElement("canvas");
-  for(const scale of [1,.92,.84,.74,.64]){
-   canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
-   const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Browser image compression is unavailable.");
-   ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
-   ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
-   for(const quality of [.82,.72,.61,.5,.41]){
-    const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/webp",quality));
-    if(!blob||blob.type!=="image/webp")throw new Error("WebP compression is not supported by this browser.");
-    if(blob.size>0&&blob.size<=102400)
-      return new File([blob],"customer-kyc-"+Date.now()+".webp",{type:"image/webp",lastModified:Date.now()});
-   }
-  }
-  throw new Error("This document cannot be compressed below 100 KB without losing too much detail. Retake a sharp, well-lit photo cropped to the document.");
- }finally{bitmap.close();}
+const savedSizeLimit=102400;
+const acceptedImage=/^image\/(?:jpeg|png|webp)$/;
+function verifyImage(image:File){
+ if(!acceptedImage.test(image.type))throw new Error("Use a JPG, PNG or WebP photograph, not a PDF.");
+ if(image.size>20*1024*1024)throw new Error("This image is over 20 MB. Take a lower-resolution photo or export it as JPG and try again.");
 }
+type PreparedSide={file:File;angle:number;enhance:boolean};
+async function compressWebP(sides:PreparedSide[]):Promise<File>{
+ const bitmaps:ImageBitmap[]=[];
+ try{
+  for(const side of sides){
+   const bitmap=await createImageBitmap(side.file);bitmaps.push(bitmap);
+   if(bitmap.width*bitmap.height>32_000_000)throw new Error("This photo is over 32 megapixels. Retake it at a lower resolution.");
+  }
+  const canvas=document.createElement("canvas");
+  try{
+   for(const maxSide of [1800,1600,1400,1200,1050]){
+    const sizes=bitmaps.map((bitmap,index)=>{
+     const q=sides[index].angle%180!==0;
+     const scale=Math.min(1,maxSide/Math.max(bitmap.width,bitmap.height));
+     const w=Math.max(1,Math.round(bitmap.width*scale)),h=Math.max(1,Math.round(bitmap.height*scale));
+     return {w,h,dw:q?h:w,dh:q?w:h};
+    });
+    const gutter=sides.length>1?8:0;
+    canvas.width=Math.max(...sizes.map(side=>side.dw));
+    canvas.height=sizes.reduce((sum,side)=>sum+side.dh,0)+gutter;
+    const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Browser image compression is unavailable.");
+    ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+    let y=0;
+    for(let i=0;i<sides.length;i++){
+     const {w,h,dh}=sizes[i];
+     ctx.save();
+     ctx.translate(canvas.width/2,y+dh/2);
+     ctx.rotate(sides[i].angle*Math.PI/180);
+     if(sides[i].enhance)ctx.filter="contrast(1.08)";
+     ctx.drawImage(bitmaps[i],-w/2,-h/2,w,h);
+     ctx.restore();
+     y+=dh+gutter;
+    }
+    // Keep enough encoding quality for small print, then reduce dimensions if necessary.
+    // The existing private storage does not accept anything above 100 KB.
+    for(const quality of [.87,.77,.67,.59]){
+     const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/webp",quality));
+     if(!blob||blob.type!=="image/webp")throw new Error("WebP compression is not supported by this browser.");
+     if(blob.size>0&&blob.size<=savedSizeLimit)
+       return new File([blob],"customer-kyc-"+Date.now()+".webp",{type:"image/webp",lastModified:Date.now()});
+    }
+   }
+  }finally{canvas.width=0;canvas.height=0;}
+  throw new Error("Could not keep this document legible within 100 KB. Retake a close, sharp photo with the edges fully visible.");
+ }finally{bitmaps.forEach(bitmap=>bitmap.close());}
+}
+
 export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false,compact=false,heading="Smart KYC"}:{heading?:string;compact?:boolean;onBusyChange?:(busy:boolean)=>void;allowUpdatingExisting?:boolean}){
  const [kind,setKind]=useState<KycDocType|null>(null);
  const {t}=useUiLanguage();
@@ -50,9 +81,31 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  const [fields,setFields]=useState<KycFields>({});
  const [profileSuggestion,setProfileSuggestion]=useState<ReturnType<typeof suggestKycProfile>>({});
  const [uploadedName,setUploadedName]=useState("");
+ const [previewUrl,setPreviewUrl]=useState("");
+ const [sideCount,setSideCount]=useState(0);
+ const [turns,setTurns]=useState(0);
+ const previewRef=useRef("");
+ const latestFiles=useRef<File[]>([]);
+ const scanLock=useRef(false);
+ const live=useRef(true);
+ const onBusyRef=useRef(onBusyChange);onBusyRef.current=onBusyChange;
+ useEffect(()=>{
+  live.current=true;
+  return ()=>{
+   live.current=false;
+   if(previewRef.current){URL.revokeObjectURL(previewRef.current);previewRef.current="";}
+   if(scanLock.current)onBusyRef.current?.(false);
+  };
+ },[]);
+ const showPrepared=(file:File|null)=>{
+  if(previewRef.current)URL.revokeObjectURL(previewRef.current);
+  previewRef.current=file?URL.createObjectURL(file):"";
+  setPreviewUrl(previewRef.current);
+ };
  const ref=useRef<HTMLInputElement>(null); // The sole named file input submitted with the form.
  const cameraRef=useRef<HTMLInputElement>(null);
  const uploadRef=useRef<HTMLInputElement>(null);
+ const backRef=useRef<HTMLInputElement>(null);
  const applyScannedFields=(extracted:KycFields,replaceExisting:boolean)=>{
   const form=ref.current?.closest("form");
   let count=0;
@@ -73,75 +126,152 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
   }
   return count;
  };
- const changeFile=async(e:ChangeEvent<HTMLInputElement>)=>{
-  const original=e.target.files?.[0];if(!original)return;
-  e.target.value=""; // Selecting the same image again must still trigger processing.
-  if(ref.current)ref.current.value=""; // Never submit an older image after a failed replacement.
-  setPrepared(false);setFields({});setProfileSuggestion({});setKind(null);setNumber("");setUploadedName("");setStatus("Preparing locally in your browser…");
-  setBusy(true);onBusyChange?.(true);
+ const changeFile=async(e:ChangeEvent<HTMLInputElement>,append=false)=>{
+  const selected=Array.from(e.target.files??[]);e.target.value="";
+  if(!selected.length||scanLock.current)return;
+  if(selected.length>2){setStatus("Select at most two images for one document.");return;}
+  const originals=append&&latestFiles.current.length?[latestFiles.current[0],selected[0]]:selected;
+  if(!ref.current)return;
+  ref.current.value=""; // Never submit an older image after a failed replacement.
+  showPrepared(null);latestFiles.current=[];
+  setPrepared(false);setFields({});setProfileSuggestion({});setKind(null);setNumber("");setUploadedName("");setSideCount(0);setTurns(0);
+  setStatus("Preparing locally in your browser…");
+  scanLock.current=true;setBusy(true);onBusyChange?.(true);
+  let worker:Awaited<ReturnType<typeof import("tesseract.js").createWorker>>|undefined;
   try{
-   const compressed=await compressWebP(original);
-   if(!ref.current)throw new Error("File input unavailable");
-   const transfer=new DataTransfer();transfer.items.add(compressed);ref.current.files=transfer.files;
-   setPrepared(true);setUploadedName(original.name);setStatus("Image compressed to "+Math.round(compressed.size/1024)+" KB. Reading Bangla and English locally…");
+   for(const file of originals)verifyImage(file);
+   type Result={text:string;type:KycDocType|null;confidence:number;angle:number;enhance:boolean;fields:KycFields};
+   const empty=():Result=>({text:"",type:null,confidence:0,angle:0,enhance:false,fields:{}});
+   const isNid=(type:KycDocType|null)=>type==="nid_smart"||type==="nid_old";
+   const complete=(item:Result)=>Number(Boolean(item.fields.name))+Number(Boolean(item.fields.nid_number))+Number(Boolean(item.fields.date_of_birth));
+   const results:Result[]=[];
+   let ocrUnavailable=false;
    try{
-    const {createWorker}=await import("tesseract.js");
-    const worker=await createWorker("eng+ben",1,{
+    const {createWorker,PSM}=await import("tesseract.js");
+    worker=await createWorker("eng+ben",1,{
      workerPath:"/ocr/worker.min.js",langPath:"/ocr",corePath:"/ocr",workerBlobURL:false
     });
-    let ocrText="";
-    let detected:KycDocType|null=null;
-    let confidence=0;
-    try{
-     // Prefer the original image; retry sideways/upside-down scans only when classification fails.
-     const first=await worker.recognize(original);
-     ocrText=first.data.text||"";
-     confidence=Number.isFinite(Number(first.data.confidence))?Number(first.data.confidence):0;
-     detected=detectKycDocumentType(ocrText);
-     if(!detected||confidence<55){
-      const bitmap=await createImageBitmap(original);
-      try{
-       for(const angle of [180,90,270]){
-        const sideways=angle===90||angle===270;
-        const canvas=document.createElement("canvas");
-        canvas.width=sideways?bitmap.height:bitmap.width;
-        canvas.height=sideways?bitmap.width:bitmap.height;
-        const ctx=canvas.getContext("2d");
-        if(!ctx)break;
-        ctx.translate(canvas.width/2,canvas.height/2);
-        ctx.rotate(angle*Math.PI/180);
-        ctx.drawImage(bitmap,-bitmap.width/2,-bitmap.height/2);
-        const rotated=await worker.recognize(canvas);
-        const candidate=rotated.data.text||"";
-        const candidateType=detectKycDocumentType(candidate);
-        const candidateConfidence=Number.isFinite(Number(rotated.data.confidence))?Number(rotated.data.confidence):0;
-        if(candidateType&&(!detected||candidateConfidence>confidence)){
-         ocrText=candidate;detected=candidateType;confidence=candidateConfidence;
-        }
-        if(detected&&confidence>=70)break;
+    const reader=worker;
+    for(let i=0;i<originals.length&&live.current;i++){
+     const original=originals[i];
+     let best=empty(),orientation=empty();
+     const ready=()=>best.type&&best.confidence>=70&&(!isNid(best.type)||complete(best)===3);
+     const consider=(data:{text:string;confidence:number},angle:number,enhance:boolean)=>{
+      const text=data.text||"";
+      const type=detectKycDocumentType(text);
+      const confidence=Number.isFinite(Number(data.confidence))?Number(data.confidence):0;
+      const fields=type?parseKycText(text,type):{};
+      const item:Result={text,type,confidence,angle,enhance,fields};
+      // For a back-only image, orient from printed labels; never infer ID type
+      // or identity details from the picture, aspect ratio, or barcode alone.
+      const readableBack=/(?:blood\s*group|রক্তের\s*গ্রুপ)/iu.test(text)
+        && /(?:address|ঠিকানা|issue\s*date|প্রদানের\s*তারিখ|issuing\s*authority)/iu.test(text);
+      if(confidence>=55&&(type||readableBack)&&confidence>orientation.confidence)orientation=item;
+      if(!type)return;
+      const moreComplete=type===best.type&&isNid(type)&&complete(item)!==complete(best);
+      if(!best.type||(confidence>=55&&best.confidence<55)||
+        ((confidence>=55)===(best.confidence>=55)&&(moreComplete?complete(item)>complete(best):confidence>best.confidence)))best=item;
+     };
+     const bitmap=await createImageBitmap(original);
+     try{
+      if(bitmap.width*bitmap.height>32_000_000)throw new Error("Image too large to read safely.");
+      // A bounded bitmap avoids sending a full photograph to the OCR worker.
+      const scale=Math.min(1.35,1800/Math.max(bitmap.width,bitmap.height));
+      const makeCanvas=(angle:number,enhance:boolean)=>{
+       const w=Math.max(1,Math.round(bitmap.width*scale)),h=Math.max(1,Math.round(bitmap.height*scale));
+       const sideways=angle%180!==0,canvas=document.createElement("canvas");
+       canvas.width=sideways?h:w;canvas.height=sideways?w:h;
+       const ctx=canvas.getContext("2d");if(!ctx)return null;
+       ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+       ctx.translate(canvas.width/2,canvas.height/2);ctx.rotate(angle*Math.PI/180);
+       if(enhance)ctx.filter="grayscale(1) contrast(1.25)";
+       ctx.drawImage(bitmap,-w/2,-h/2,w,h);
+       return canvas;
+      };
+      const recognize=async(canvas:HTMLCanvasElement,angle:number,enhance:boolean,rectangle?:{left:number;top:number;width:number;height:number})=>{
+       if(live.current)consider((await reader.recognize(canvas,rectangle?{rectangle}:undefined)).data,angle,enhance);
+      };
+      // Existing original-file fast path for normal photos; large images are downsampled before OCR.
+      await reader.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK});
+      if(bitmap.width<=1800&&bitmap.height<=1800)consider((await reader.recognize(original)).data,0,false);
+      else{
+       const canvas=makeCanvas(0,false);
+       if(canvas)try{await recognize(canvas,0,false);}finally{canvas.width=0;canvas.height=0;}
+      }
+      if(!ready()){
+       const paired=originals.length===1;
+       let scans=0;
+       for(const angle of [0,180,90,270]){
+        if(!live.current||scans>=12)break;
+        const canvas=makeCanvas(angle,true);
+        if(!canvas)break;
+        try{
+         await recognize(canvas,angle,true);scans++;
+         const {width,height}=canvas;
+         // Inspect both ends; a combined scan can put the front after the back.
+         // Regions are OCR-only and never remove any pixels from the saved copy.
+         const vertical=height>=width*1.08;
+         const horizontal=width>=height*1.95;
+         if(paired&&!ready()&&(!best.type||isNid(best.type))&&(vertical||horizontal)){
+          const extent=vertical?height:width;
+          for(const [amount,offset] of [[.47,0],[.55,0],[.55,.45]]){
+           if(ready()||scans>=12)break;
+           const span=Math.round(extent*amount),from=Math.round((extent-span)*(offset?1:0));
+           await recognize(canvas,angle,true,vertical?{left:0,top:from,width,height:span}:{left:from,top:0,width:span,height});
+           scans++;
+          }
+         }
+         if(ready()||(originals.length===2&&!best.type&&orientation.confidence>=70))break;
+        }finally{canvas.width=0;canvas.height=0;}
        }
-      }finally{bitmap.close();}
-     }
-    }finally{await worker.terminate();}
-    setKind(detected);
-    if(!detected){setStatus("Automatic document detection was inconclusive. Review the uploaded image, select its document type below, and enter details manually. No OCR values were applied.");return;}
-    const extracted=parseKycText(ocrText,detected);setFields(extracted);
-    if(confidence<55){setFields({});setStatus("Document detected, but OCR confidence is low. Review the image and enter details manually; no uncertain values were auto-filled.");return;}
-    setNumber(extracted.kyc_document_number||"");
-    setProfileSuggestion(suggestKycProfile(ocrText,detected,confidence));
-    // OCR fills empty profile fields. Existing values change only after explicit review.
-    const count=applyScannedFields(extracted,false);
-    setStatus(count>0||Object.keys(extracted).length>0
-     ?"OCR ready. Review the populated fields and the ID number carefully before Save."
-     :"Image ready, but OCR could not reliably identify labeled fields. Enter details manually.");
-   }catch{
-    setKind(null);setFields({});setNumber("");
-    setStatus("Compressed image is ready, but OCR was unavailable. Review the image, select its document type below, and fill details manually.");
+      }
+     }finally{bitmap.close();}
+     // Never rotate a saved image based only on uncertain OCR.
+     const aligned=best.confidence>=55?best:orientation;
+     results.push({...best,angle:aligned.angle,enhance:aligned.enhance});
+    }
+   }catch{ocrUnavailable=true;results.length=0;}
+   finally{if(worker)try{await worker.terminate();}catch{/* close the local reader */}}
+   if(!ref.current||!live.current)return;
+   const paired=originals.map((file,index)=>({file,angle:results[index]?.angle??0,enhance:results[index]?.enhance??false}));
+   const qualified=results.filter(item=>item.type&&item.confidence>=55);
+   const sorted=qualified.map((item,index)=>({item,index})).sort((a,b)=>complete(b.item)-complete(a.item)||b.item.confidence-a.item.confidence);
+   const best=sorted[0]?.item??[...results].sort((a,b)=>b.confidence-a.confidence).find(item=>item.type)??empty();
+   const conflict=qualified.length>1&&qualified.some(item=>
+    (item.type!==best.type&&!(isNid(item.type)&&isNid(best.type)))||
+    (["nid_number","kyc_document_number","date_of_birth"] as const).some(key=>item.fields[key]&&best.fields[key]&&item.fields[key]!==best.fields[key]));
+   if(paired.length===2&&!conflict&&isNid(best.type)&&results.indexOf(best)===1&&complete(best)>complete(results[0])){
+    // Put the confidently recognized front first when two files arrive in reverse order.
+    paired.reverse();
    }
+   const compressed=await compressWebP(paired);
+   if(!ref.current||!live.current)return;
+   const transfer=new DataTransfer();transfer.items.add(compressed);ref.current.files=transfer.files;
+   showPrepared(compressed);
+   latestFiles.current=originals;
+   setPrepared(true);setUploadedName(originals.map(file=>file.name).join(" + "));setSideCount(originals.length);
+   setTurns(paired.filter(side=>side.angle!==0).length);
+   const detected=best.type;
+   setKind(conflict?null:detected);
+   if(ocrUnavailable){setStatus("Compressed image is ready, but OCR was unavailable. Review the preview, select its type and enter the details manually.");return;}
+   if(conflict){setStatus("The two images appear to contain different document details. No fields were filled. Check both images before saving.");return;}
+   if(!detected){setStatus("Automatic document detection was inconclusive. Review the preview and select its document type. If the text is blurred, retake a sharp photo. No OCR values were applied.");return;}
+   if(best.confidence<55){setStatus("Document detected, but the text is not clear enough. Review the preview or retake a sharp photo; no uncertain values were filled.");return;}
+   const extracted=best.fields;setFields(extracted);
+   setNumber(extracted.kyc_document_number||"");
+   setProfileSuggestion(suggestKycProfile(best.text,detected,best.confidence));
+   const count=applyScannedFields(extracted,false);
+   setStatus(count>0||Object.keys(extracted).length>0
+    ?"OCR ready. Review the image and every populated field before Save."
+    :"Image ready, but OCR could not reliably identify labeled fields. Enter the details manually.");
   }catch(error){
    if(ref.current)ref.current.value="";
-   setPrepared(false);setStatus(error instanceof Error?error.message:"Could not prepare KYC document");
-  }finally{setBusy(false);onBusyChange?.(false);}
+   if(live.current){showPrepared(null);setPrepared(false);setStatus(error instanceof Error?error.message:"Could not prepare KYC document");}
+  }finally{
+   const wasLive=live.current;
+   scanLock.current=false;
+   if(wasLive){setBusy(false);onBusyRef.current?.(false);}
+  }
  };
  return <div className={compact?"client-smart-tools":"full"} style={compact?undefined:box}>
    <strong>{compact?heading:"Smart KYC Document Scan · বাংলা / English"}</strong>
@@ -163,16 +293,24 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
      <button type="button" disabled={busy} onClick={()=>cameraRef.current?.click()} style={{...pickerButton,opacity:busy?.6:1}}>{compact?t("Take Photo"):"📷 Take Photo"}</button>
      <button type="button" data-validation-field="kyc_document_image" disabled={busy} onClick={()=>uploadRef.current?.click()} style={{...pickerButton,background:"#fff",color:"#21465e",opacity:busy?.6:1}}>{compact?t("Upload File"):"🖼 Upload from Gallery / Files"}</button>
+     {prepared&&sideCount===1&&<button type="button" disabled={busy} onClick={()=>backRef.current?.click()} style={pickerButton}>{t("Add back / second side")}</button>}
+
     </div>
     <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Take KYC document photo"/>
-    <input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Upload KYC document from gallery or files"/>
+    <input ref={uploadRef} type="file" multiple accept="image/jpeg,image/png,image/webp" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Upload KYC document from gallery or files"/>
+    <input ref={backRef} type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e,true)} aria-label="Add second side of KYC document"/>
+    <small>{t("Select one photo or both sides. Photos are processed on this device before saving.")}</small>
     <input ref={ref} name="kyc_document_image" type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} tabIndex={-1} aria-hidden="true"/>
    </div>
    <CustomerFieldMessage name="kyc_document_image" value={prepared}/>
    {kind&&kind!=="nid_smart"&&kind!=="nid_old"?<label style={label}>Document Number (check manually)
     <input name="kyc_document_number" style={input} value={number} maxLength={40} onChange={e=>setNumber(e.target.value)} placeholder="Document number / ID / TIN"/><CustomerFieldMessage name="kyc_document_number"/>
    </label>:null}
-   {uploadedName&&<div style={{fontSize:12,color:"#334155"}}>Uploaded document: {uploadedName} · {kind?types.find(t=>t.value===kind)?.label:"Type needs verification"}</div>}
+   {uploadedName&&<div style={{fontSize:12,color:"#334155",overflowWrap:"anywhere"}}>Uploaded document: {uploadedName} · {kind?types.find(t=>t.value===kind)?.label:"Type needs verification"}</div>}
+   {previewUrl&&<details>
+    <summary>{t("Review prepared image")} · {sideCount===2?t("Both sides"):t("One image")}{turns>0?" · "+t("Rotated to read"):""}</summary>
+    <img src={previewUrl} alt={t("Prepared document, check that the text is clear")} style={{display:"block",maxWidth:"100%",maxHeight:680,objectFit:"contain",marginTop:6}}/>
+   </details>}
    {(busy||status) && <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>}
    {(profileSuggestion.gender||profileSuggestion.profile)&&<div role="status" style={{fontSize:12,color:"#334155"}}>{profileSuggestion.gender&&<div>লিঙ্গের পরামর্শ / Gender suggestion: <strong>{profileSuggestion.gender==="male"?"Male":"Female"}</strong></div>}{profileSuggestion.profile&&<div>প্রোফাইলের পরামর্শ / Profile suggestion: <strong>Corporate</strong></div>}<small>পরিচয়পত্রের লেখা থেকে। সেভ করার আগে মিলিয়ে নিন।</small></div>}
    {Object.keys(fields).length>0?<div style={{display:"grid",gap:9}}>
@@ -182,7 +320,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
       setStatus(count>0?"Reviewed scan values applied to matching existing profile fields. Check every value before Save Changes.":"No profile fields changed; review the OCR candidates manually.");
     }}>Apply Reviewed Scan to Existing Profile · পুরোনো তথ্য বদলান</button>:null}
    </div>:null}
-   {!compact && <p style={{margin:0,fontSize:11,color:"#64748b"}}>New document upload: WebP at most 100 KB. Previous images and original KYC history are preserved. Compression is rejected rather than silently saving unreadable photographs.</p>}
+   {!compact && <p style={{margin:0,fontSize:11,color:"#64748b"}}>The processed copy is saved privately as WebP up to 100 KB. Previous KYC documents are unchanged. Review small print in the preview before saving.</p>}
  </div>;
 }
 
