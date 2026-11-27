@@ -10,7 +10,7 @@ import {PublishedFields} from "../components/PublishedFields";
 import {captureFields,fieldInput,fieldWrites,formSections} from "../lib/ui-fields.server";
 import { customerConnectors, customerPackages } from "../lib/customer-onboarding-options.server";
 import { CustomerFieldError } from "../lib/customer-field-error";
-import { CustomerFieldIssues, CustomerFieldMessage } from "../components/CustomerFieldIssues";
+import { CustomerFieldIssues, CustomerFieldMessage, EmployeeChoice } from "../components/CustomerFieldIssues";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
 import React, { useEffect, useRef, useState } from "react";
@@ -420,17 +420,7 @@ function MonthlyBillField({price,editable,label}:{label:string;price:number|null
   </div>;
 }
 
-function EmployeeChoice({name,label,staff,selectLabel,required}:{required:boolean;name:string;label:string;staff:string[];selectLabel:string}) {
-  const [selected,setSelected]=useState<string[]>([]);
-  const {t}=useUiLanguage();
-  const canSelectAll=staff.length>0 && staff.length<=10 && staff.join("; ").length<=150;
-  return <fieldset className="client-employees"><legend>{label}{required && <em className="client-required"> *</em>}</legend><details><summary aria-label={label} data-validation-field={name}>{selected.length?selected.join(", "):selectLabel}</summary>
-    <div>{!staff.length && <small>{t("No available employees")}</small>}
-      {canSelectAll && <label><input type="checkbox" checked={selected.length===staff.length} data-validation-field={name} onChange={e=>setSelected(e.currentTarget.checked?[...staff]:[])}/>{t("Select All")}</label>}
-      {staff.map(person=><label key={person}><input type="checkbox" name={name} value={person} checked={selected.includes(person)} disabled={!selected.includes(person) && (selected.length>=10 || [...selected,person].join("; ").length>150)}
-      onChange={e=>setSelected(current=>e.target.checked?[...current,person]:current.filter(value=>value!==person))}/>{person}</label>)}</div>
-  </details><CustomerFieldMessage name={name} value={selected}/></fieldset>;
-}
+
 function Section({title,tone,children}:{title:string;tone:string;children:React.ReactNode}) {
   return <section className="new-customer-card" data-help-section="" data-tone={tone}>
     <header><h2>{title}</h2></header>

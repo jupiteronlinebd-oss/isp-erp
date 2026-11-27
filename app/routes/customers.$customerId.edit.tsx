@@ -8,7 +8,7 @@ import {customValueError,entryRequired,conditionSources,visibleEntryFields,type 
 import CustomerKycOcr from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerMacScanner from "../components/CustomerMacScanner";
-import {CustomerFieldIssues,CustomerFieldMessage} from "../components/CustomerFieldIssues";
+import {CustomerFieldIssues,CustomerFieldMessage,EmployeeChoice} from "../components/CustomerFieldIssues";
 import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
 import {PublishedFields} from "../components/PublishedFields";
 import {readCustomerEditFields,editFieldSections,captureCustomerEditFields,fieldWrites} from "../lib/ui-fields.server";
@@ -714,17 +714,7 @@ function CustomerAgeField({required=false,label,initialValue=""}:{required?:bool
   })();
   return <label className="client-form-field"><span className="jos-field-caption">{label}{required && <em className="client-required"> *</em>}</span><input required={required} ref={dobRef} type="date" name="date_of_birth" value={dob} max={(()=>{const now=new Date();return `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;})()} onChange={e=>setDob(e.target.value)} style={{width:"100%",minHeight:44,padding:9,border:"1px solid #cbd5e1",borderRadius:9,boxSizing:"border-box"}}/>{age!==null&&<span aria-live="polite" style={{color:"#15803d",fontWeight:700}}>Age: {age} years</span>}<CustomerFieldMessage name="date_of_birth"/></label>;
 }
-function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{initial?:string[];required:boolean;name:string;label:string;staff:string[];selectLabel:string}) {
-  const [selected,setSelected]=useState<string[]>(initial);
-  const {t}=useUiLanguage();
-  const canSelectAll=staff.length>0 && staff.length<=10 && staff.join("; ").length<=150;
-  return <fieldset className="client-employees"><legend>{label}{required && <em className="client-required"> *</em>}</legend><details><summary aria-label={label} data-validation-field={name}>{selected.length?selected.join(", "):selectLabel}</summary>
-    <div>{!staff.length && <small>{t("No available employees")}</small>}
-      {canSelectAll && <label><input type="checkbox" checked={selected.length===staff.length} data-validation-field={name} onChange={e=>setSelected(e.currentTarget.checked?[...staff]:[])}/>{t("Select All")}</label>}
-      {staff.map(person=><label key={person}><input type="checkbox" name={name} value={person} checked={selected.includes(person)} disabled={!selected.includes(person) && (selected.length>=10 || [...selected,person].join("; ").length>150)}
-      onChange={e=>setSelected(current=>e.target.checked?[...current,person]:current.filter(value=>value!==person))}/>{person}</label>)}</div>
-  </details><CustomerFieldMessage name={name} value={selected}/></fieldset>;
-}
+
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();

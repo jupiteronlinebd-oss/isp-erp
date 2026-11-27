@@ -1,0 +1,13 @@
+.erp-multi-picker{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-height:34px;padding:3px;min-width:0;border:1px solid var(--jos-line,#ccd8e5);border-radius:5px;background:var(--jos-paper,#fff);color:var(--jos-ink,#16253c)}
+.erp-multi-picker button.erp-multi-chip{min-height:28px;padding:3px 6px;border:1px solid var(--jos-line,#ccd8e5);border-radius:4px;background:var(--jos-wash,#edf4ff);color:var(--jos-ink,#16253c);font:inherit;font-size:12px;text-align:start;white-space:normal;overflow-wrap:anywhere;max-width:100%;cursor:pointer}
+.erp-multi-detail{min-width:0;flex:1}
+.erp-multi-detail>summary{cursor:pointer;padding:5px 6px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.erp-multi-options{position:absolute;top:100%;left:0;right:0;z-index:25;min-width:0;padding:5px;border:1px solid var(--jos-line,#ccd8e5);border-radius:5px;background:var(--jos-paper,#fff);box-shadow:0 6px 15px #091d4024}
+.erp-multi-options .erp-multi-search{box-sizing:border-box;width:100%;min-width:0;font:inherit;color:inherit;background:var(--jos-paper,#fff);border:1px solid var(--jos-line,#ccd8e5);border-radius:4px;padding:6px}
+.erp-multi-results{max-height:190px;overflow:auto;margin-top:4px}
+.erp-multi-results>button,.erp-multi-options>button{display:flex;justify-content:space-between;gap:4px;text-align:start;width:100%;min-height:38px;padding:5px 6px;border:0;border-radius:4px;background:transparent;color:var(--jos-ink,#16253c);font:inherit;font-size:12px;overflow-wrap:anywhere;cursor:pointer}
+.erp-multi-results>button:is(:hover,:focus-visible,[aria-pressed="true"]){background:var(--jos-wash,#edf4ff)}
+.erp-multi-picker button:disabled{opacity:.55;cursor:not-allowed}
+.erp-multi-results small{display:block}
+.erp-multi-validity{position:absolute!important;clip-path:inset(50%)!important;width:1px!important;height:1px!important;min-height:0!important;padding:0!important;border:0!important}
+.client-erp-picker details>.erp-multi-options{max-height:none;overflow:visible;margin:0}

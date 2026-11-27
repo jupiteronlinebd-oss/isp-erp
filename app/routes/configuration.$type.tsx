@@ -1,3 +1,4 @@
+import { SearchableMultiPicker } from "../components/SearchableMultiPicker";
 import {getStaffSession,isSameOrigin,type AuthEnv} from "../lib/auth.server";
 import {captureFields,existingValues,fieldInput,fieldWrites,formSections} from "../lib/ui-fields.server";
 import {PublishedFields} from "../components/PublishedFields";
@@ -349,7 +350,7 @@ function PackageForm({item,routers,profiles,clientTypes,vasServices}:{item?:Pack
   <label style={{...compactLabel,gridColumn:"1/-1"}}>{t("Description")}<textarea name="description" maxLength={500} defaultValue={item?.description||""} rows={2} placeholder={t("Optional package details")} style={{...input,resize:"vertical"}}/></label>
   <section style={{gridColumn:"1/-1",border:"1px solid #e2e8f0",borderRadius:8,padding:10,background:"#f8fafc"}}>
    <strong style={{display:"block",fontSize:12,marginBottom:7}}>{t("Add VAS (Value Added Service)")}</strong>
-   {vasServices.length?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:6}}>{vasServices.map(service=><label key={service.id} style={{display:"flex",alignItems:"flex-start",gap:7,padding:8,border:"1px solid #e2e8f0",borderRadius:7,background:"#fff",fontSize:12,opacity:service.is_active?1:.7}}><input type="checkbox" name="vas_service_ids" value={service.id} defaultChecked={linked.has(service.id)} disabled={!service.is_active&&!linked.has(service.id)}/><span><b>{service.name}{!service.is_active&&" (Inactive; linked)"}</b><small style={{display:"block",color:"#64748b"}}>৳{Number(service.price).toFixed(2)} · {service.billing_cycle==="one_time"?"One time":"Monthly"}</small></span></label>)}</div>:<p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Add active services under Settings → VAS to include them in packages.")}</p>}
+   {vasServices.length?<PackageVasPicker key={item?.operational_id??"new"} services={vasServices} initial={[...linked].map(String)}/>:<p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Add active services under Settings → VAS to include them in packages.")}</p>}
    <div style={{display:"flex",gap:14,flexWrap:"wrap",marginTop:9,fontSize:12}}><span style={{fontWeight:700}}>{t("VAS User Assignment")}</span><label><input type="radio" name="assignment_mode" value="automatic" defaultChecked={defaultMode==="automatic"}/> {t("Add Automatically")}</label><label><input type="radio" name="assignment_mode" value="manual" defaultChecked={defaultMode!=="automatic"}/> {t("Add Manually")}</label></div>
   </section>
   <label style={{display:"flex",alignItems:"center",gap:7,fontSize:12}}><input type="checkbox" name="display_on_profile" value="1" defaultChecked={item?item.display_on_profile!==0:true}/>{t("Show on client profile")}</label>
@@ -358,6 +359,12 @@ function PackageForm({item,routers,profiles,clientTypes,vasServices}:{item?:Pack
  </Form>;
 }
 
+function PackageVasPicker({services,initial}:{services:VasChoice[];initial:string[]}){
+ const {t,language}=useUiLanguage(),[values,setValues]=useState(initial);
+ return <SearchableMultiPicker name="vas_service_ids" label={t("Value-added services")} placeholder={t("Select")} values={values} onChange={setValues} bn={language==="bn"}
+   options={services.map(service=>({value:String(service.id),label:service.name+(!service.is_active?" ("+t("Inactive")+")":""),disabled:!service.is_active,
+     detail:"৳"+Number(service.price).toFixed(2)+" · "+t(service.billing_cycle==="one_time"?"One time":"Monthly")}))}/>;
+}
 function PackageConfiguration({items,routers,profiles,clientTypes,vasServices}:{items:PackageRecord[];routers:any[];profiles:any[];clientTypes:ConfigChoice[];vasServices:VasChoice[]}){
  const {t}=useUiLanguage();
  const actionData=useActionData<typeof action>() as {error?:string}|undefined;
