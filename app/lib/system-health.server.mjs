@@ -70,9 +70,29 @@ export async function collectModuleSchemaHealth(db){
  }catch{return fallback()}
 }
 
+function healthTimestamp(value,now){
+ if(typeof value!=="string"||value.length>32||!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z?$/.test(value))return null;
+ const normalized=value.replace(" ","T").replace(/Z?$/,"Z");
+ const ms=Date.parse(normalized);
+ if(!Number.isFinite(ms)||ms>now.getTime())return null;
+ const canonical=new Date(ms).toISOString();
+ if(canonical.slice(0,19)!==normalized.slice(0,19))return null;
+ return canonical;
+}
+export function summarizeLogTime(rows,now){
+ if(!rows.length)return {latestAt:null,freshness:"no-records",invalidTimestamps:0};
+ let latestAt=null,invalidTimestamps=0;
+ for(const row of rows){
+  const value=healthTimestamp(row?.created_at,now);
+  if(!value){invalidTimestamps++;continue}
+  if(latestAt===null||value>latestAt)latestAt=value;
+ }
+ return {latestAt,freshness:invalidTimestamps?"unknown":now.getTime()-Date.parse(latestAt)>86400000?"older-than-24h":"within-24h",invalidTimestamps};
+}
+
 export async function collectSystemHealth(db,readStorage,now=new Date()){
  const checkedAt=now.toISOString();
- const report={schemaVersion:1,checkedAt,moduleSchema:Object.entries(MODULE_SCHEMA_GROUPS).map(([module,tables])=>({module,status:"unknown",expected:tables.length,present:null})),database:{status:"unknown",latencyMs:null},logs:{status:"unknown",sampled:null,errors:null,warnings:null,truncated:false},backup:{status:"unknown",completedAt:null},storage:{status:"unknown",usagePercent:null}};
+ const report={schemaVersion:1,checkedAt,moduleSchema:Object.entries(MODULE_SCHEMA_GROUPS).map(([module,tables])=>({module,status:"unknown",expected:tables.length,present:null})),database:{status:"unknown",latencyMs:null},logs:{status:"unknown",sampled:null,errors:null,warnings:null,truncated:false,latestAt:null,freshness:"unknown",invalidTimestamps:null},networkReceipt:{status:"unknown",receivedAt:null},backup:{status:"unknown",completedAt:null},storage:{status:"unknown",usagePercent:null}};
  const safeCount=v=>Number.isSafeInteger(v)&&v>=0;
  const t=Date.now();
  try{
@@ -84,11 +104,20 @@ export async function collectSystemHealth(db,readStorage,now=new Date()){
  await Promise.all([
   (async()=>{report.moduleSchema=await collectModuleSchemaHealth(db)})(),
   (async()=>{try{
-    const result=await db.prepare("SELECT level FROM system_logs ORDER BY id DESC LIMIT 201").all();
-    if(!Array.isArray(result?.results)||result.results.length>201)return;
-    const levels=result.results.slice(0,200).map(row=>typeof row.level==="string"?row.level.toLowerCase().trim():"");
+    const result=await db.prepare("SELECT level,created_at FROM system_logs ORDER BY id DESC LIMIT 201").all();
+    if(result?.success===false||!Array.isArray(result?.results)||result.results.length>201)return;
+    const rows=result.results.slice(0,200);
+    const levels=rows.map(row=>typeof row?.level==="string"?row.level.toLowerCase().trim():"");
     const errors=levels.filter(l=>["error","critical","fatal"].includes(l)).length,warnings=levels.filter(l=>["warn","warning"].includes(l)).length;
-    report.logs={status:levels.length?"sampled":"no-records",sampled:levels.length,errors,warnings,truncated:result.results.length>200};
+    report.logs={status:levels.length?"sampled":"no-records",sampled:levels.length,errors,warnings,truncated:result.results.length>200,...summarizeLogTime(rows,now)};
+  }catch{}})(),
+  (async()=>{try{
+    // Latest recorded receipt only; this does not establish router health,
+    // all-router coverage, device identity or success of a management command.
+    const row=await db.prepare("SELECT received_at FROM network_router_telemetry ORDER BY received_at DESC LIMIT 1").first();
+    if(!row){report.networkReceipt.status="no-records";return;}
+    const receivedAt=healthTimestamp(row.received_at,now);
+    if(receivedAt)report.networkReceipt={status:"recorded",receivedAt};
   }catch{}})(),
   (async()=>{try{
     const row=await db.prepare("SELECT status,completed_at FROM erp_backup_runs ORDER BY id DESC LIMIT 1").first();

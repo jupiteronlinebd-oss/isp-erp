@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
-import {collectModuleSchemaHealth,collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,systemUpdateMasterLink} from "../app/lib/system-health.server.mjs";
+import {summarizeLogTime,collectModuleSchemaHealth,collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,systemUpdateMasterLink} from "../app/lib/system-health.server.mjs";
 async function runHealthTests(collect,readScheduled,scheduled,assert){
  const now=new Date("2026-11-27T01:00:00Z"),seen=[];
  let logged;
@@ -76,3 +76,106 @@ try{
  assert.ok(report.moduleSchema.every(x=>x.status==="unknown"));
  console.log("PASS module schema probes: ten modules, fixed SQLite metadata query, empty/missing/view/complete/failed/malformed evidence, no business rows");
 }finally{schemaDb.close()}
+
+// Evidence age must not confuse old or malformed timestamps with current coverage.
+const evidenceNow=new Date("2026-11-27T09:37:00Z");
+const evidenceCases=[
+ [
+  [],
+  {
+   "latestAt": null,
+   "freshness": "no-records",
+   "invalidTimestamps": 0
+  }
+ ],
+ [
+  [
+   {
+    "created_at": "2026-11-24 18:57:46"
+   }
+  ],
+  {
+   "latestAt": "2026-11-24T18:57:46.000Z",
+   "freshness": "older-than-24h",
+   "invalidTimestamps": 0
+  }
+ ],
+ [
+  [
+   {
+    "created_at": "2026-11-27 09:36:00"
+   }
+  ],
+  {
+   "latestAt": "2026-11-27T09:36:00.000Z",
+   "freshness": "within-24h",
+   "invalidTimestamps": 0
+  }
+ ],
+ [
+  [
+   {
+    "created_at": "2026-11-27 09:37:01"
+   },
+   {
+    "created_at": "2026-11-27 09:36:00"
+   }
+  ],
+  {
+   "latestAt": "2026-11-27T09:36:00.000Z",
+   "freshness": "unknown",
+   "invalidTimestamps": 1
+  }
+ ],
+ [
+  [
+   {
+    "created_at": "2026-02-30 01:00:00"
+   },
+   {
+    "created_at": "bad"
+   }
+  ],
+  {
+   "latestAt": null,
+   "freshness": "unknown",
+   "invalidTimestamps": 2
+  }
+ ],
+ [
+  [
+   {
+    "created_at": "2026-11-26T09:37:00Z"
+   }
+  ],
+  {
+   "latestAt": "2026-11-26T09:37:00.000Z",
+   "freshness": "within-24h",
+   "invalidTimestamps": 0
+  }
+ ],
+ [
+  [
+   {
+    "created_at": "2026-11-27T09:30:00.1Z"
+   },
+   {
+    "created_at": "2026-11-27T09:31:00Z"
+   }
+  ],
+  {
+   "latestAt": "2026-11-27T09:31:00.000Z",
+   "freshness": "within-24h",
+   "invalidTimestamps": 0
+  }
+ ]
+];
+for(const [rows,expected] of evidenceCases)assert.deepEqual(summarizeLogTime(rows,evidenceNow),expected);
+const receiptDb={prepare(sql){return {first:async()=>sql==="SELECT 1 AS ok"?{ok:1}:sql.includes("network_router_telemetry")?{received_at:"2026-11-27 09:36:55",identity:"PRIVATE-ROUTER"}:null,all:async()=>({results:sql.includes("system_logs")?[{level:"warning",created_at:"2026-11-24 18:57:46",message:"PRIVATE-LOG"}]:[]})}}};
+const receiptReport=await collectSystemHealth(receiptDb,async()=>({}),evidenceNow);
+assert.equal(receiptReport.logs.freshness,"older-than-24h");
+assert.deepEqual(receiptReport.networkReceipt,{status:"recorded",receivedAt:"2026-11-27T09:36:55.000Z"});
+assert.ok(!JSON.stringify(receiptReport).includes("PRIVATE-"));
+const invalidReceipt=await collectSystemHealth({prepare(sql){return {first:async()=>sql==="SELECT 1 AS ok"?{ok:1}:sql.includes("network_router_telemetry")?{received_at:"2026-11-27 09:37:01"}:null,all:async()=>({results:[]})}}},async()=>({}),evidenceNow);
+assert.deepEqual(invalidReceipt.networkReceipt,{status:"unknown",receivedAt:null});
+console.log("PASS log evidence age and latest telemetry receipt: seven timestamp cases and read-only integration");
