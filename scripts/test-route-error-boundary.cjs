@@ -450,7 +450,14 @@ void (async () => {
         if (specifier.endsWith('/btrc-dis-monthly')) return {
           generateMonthlyBtrcDisReport() { throw new Error('Read loader must not generate a snapshot'); },
         };
-        if (specifier === 'react-router' || specifier.endsWith('/use-ui-language')) return {};
+        if (specifier === 'react' || specifier === 'react-router' || specifier.endsWith('/use-ui-language')) return {};
+        if (specifier.endsWith('/billing-vat')) {
+          const vat = {};
+          vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/billing-vat.ts','utf8'), {
+            compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+          }).outputText,{exports:vat});
+          return vat;
+        }
         if (specifier === 'react/jsx-runtime') return require(specifier);
         throw new Error('Unexpected monthly report import: ' + specifier);
       },
@@ -1057,6 +1064,8 @@ void (async () => {
   assert.equal(vat.calculatePurchase('auto',641,160,undefined,excl).total_amount,107688);
   assert.equal(vat.calculatePurchase('manual',641,160,100000,excl).total_amount,105000);
   assert.equal(vat.calculatePurchase('auto','0.05','0.10',undefined,off).total_amount,0.01);
+  assert.equal(vat.calculatePurchase('auto','0.29','0.5',undefined,off).total_amount,0.15);
+  assert.throws(()=>vat.calculateVat(300,{mode:'included',rate:100.01}));
   assert.equal(vat.calculatePurchase('auto',0,160,undefined,off).total_amount,0);
   assert.equal(JSON.stringify(vat.resolveVat('auto',incl)),JSON.stringify(incl));
   assert.equal(JSON.stringify(vat.resolveVat('manual',incl,{mode:'excluded',rate:'5.00'})),JSON.stringify(excl));
@@ -1071,12 +1080,18 @@ void (async () => {
   assert.throws(()=>vat.calculatePurchase('auto',1000000000,1000000000,undefined,off));
   assert.throws(()=>vat.calculatePurchase('auto',-1,160,undefined,off));
   const {DatabaseSync}=require('node:sqlite'),db=new DatabaseSync(':memory:');
-  db.exec("CREATE TABLE packages(id INTEGER PRIMARY KEY,price REAL);CREATE TABLE invoices(id INTEGER PRIMARY KEY,amount REAL,status TEXT);CREATE TABLE payments(id INTEGER PRIMARY KEY,amount REAL);CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key TEXT);CREATE TABLE role_permissions(role_id,permission_id,allowed,UNIQUE(role_id,permission_id));INSERT INTO packages VALUES(1,300);INSERT INTO invoices VALUES(1,300,'paid');INSERT INTO payments VALUES(1,300);INSERT INTO roles VALUES(1,'admin'),(2,'staff');");
+  db.exec("CREATE TABLE packages(id INTEGER PRIMARY KEY,price REAL);CREATE TABLE invoices(id INTEGER PRIMARY KEY,amount REAL,status TEXT);CREATE TABLE payments(id INTEGER PRIMARY KEY,amount REAL);CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);CREATE TABLE roles(id INTEGER PRIMARY KEY,role_key TEXT);CREATE TABLE role_permissions(role_id,permission_id,allowed,UNIQUE(role_id,permission_id));INSERT INTO packages VALUES(1,300);INSERT INTO invoices VALUES(1,300,'paid');INSERT INTO payments VALUES(1,300);INSERT INTO roles VALUES(1,'admin'),(2,'staff');CREATE TABLE btrc_upstream_records(id INTEGER PRIMARY KEY,buying_price REAL);INSERT INTO btrc_upstream_records VALUES(1,102560);");
   db.exec(fs.readFileSync('migrations/2026-11-27-package-invoice-vat-foundation.sql','utf8'));
   const invoice=db.prepare('SELECT * FROM invoices').get();
   assert.equal(invoice.amount,300);assert.equal(invoice.status,'paid');assert.equal(invoice.base_amount,null);assert.equal(invoice.vat_amount,null);assert.equal(invoice.paid_vat_amount,null);
   assert.equal(db.prepare('SELECT is_vat_enabled FROM packages').get().is_vat_enabled,0);
   assert.equal(db.prepare('SELECT amount FROM payments').get().amount,300);
   assert.equal(db.prepare('SELECT count(*) n FROM role_permissions WHERE role_id=2').get().n,0);
+  const legacyUpstream=db.prepare('SELECT * FROM btrc_upstream_records').get();
+  assert.equal(legacyUpstream.buying_price,102560);
+  for(const column of ['price_mode','vat_mode','vat_percent','base_amount_paisa','vat_amount_paisa','total_amount_paisa'])assert.equal(legacyUpstream[column],null);
+  db.prepare('INSERT INTO btrc_upstream_records(id,buying_price,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) VALUES(?,?,?,?,?,?,?,?)').run(2,102560,'auto','excluded',5,10256000,512800,10768800);
+  assert.equal(db.prepare('SELECT total_amount_paisa FROM btrc_upstream_records WHERE id=2').get().total_amount_paisa,10768800);
+  assert.throws(()=>db.prepare("UPDATE btrc_upstream_records SET vat_mode='invalid' WHERE id=2").run());
   db.close();console.log('PASS VAT integer arithmetic, legacy NULL evidence, unchanged ledger and restricted permissions');
 })();
