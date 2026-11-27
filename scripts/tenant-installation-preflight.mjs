@@ -149,3 +149,29 @@ export async function verifySignedReleaseCatalog({payload,signature,publicKey,no
     return {ok:true,catalog,digest,deployAllowed:false};
   } catch {return deny("catalog-verification-failed");}
 }
+
+
+// Join the authenticated catalog to the exact proposed transition. This is a
+// read-only controller preflight: provider observations, approval, backup and
+// binding evidence must come from the independent controller, not HTTP input.
+export async function reviewSignedCloudflareReleaseTransition({transition,catalogEnvelope}={}) {
+  const denied=(reason)=>({eligibleForReview:false,deployAllowed:false,errors:[reason]});
+  if(!transition||typeof transition!=="object")return denied("invalid-transition");
+  // Snapshot trusted observations before asynchronous verification so the
+  // reviewed target cannot change while signature verification is in flight.
+  let snapshot;
+  try {snapshot=structuredClone(transition)} catch {return denied("invalid-transition")}
+  const signed=await verifySignedReleaseCatalog(catalogEnvelope);
+  if(!signed.ok)return denied("signed-catalog:"+signed.reason);
+  const exactRelease=(release)=>{
+    const entry=signed.catalog.releases.find(r=>r.version===release?.version);
+    return !!entry&&["sourceSha","artifactSha256","schemaMin","schemaMax","securityBlocked"].every(k=>entry[k]===release[k]);
+  };
+  if(!exactRelease(snapshot.target))return denied("target-not-in-signed-catalog");
+  if(!exactRelease(snapshot.observed?.release))return denied("active-not-in-signed-catalog");
+  // A caller boolean cannot substitute for the actual signed bytes. Approval,
+  // provider mapping, and known-good evidence are still distinct requirements.
+  snapshot.target.signatureVerified=true;
+  const review=reviewCloudflareReleaseTransition(snapshot);
+  return {...review,catalogSequence:signed.catalog.sequence,catalogDigest:signed.digest};
+}

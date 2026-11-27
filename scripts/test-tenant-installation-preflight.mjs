@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {validateInstallationManifest,compareProductReleaseVersions,reviewCloudflareReleaseTransition,verifySignedReleaseCatalog} from "./tenant-installation-preflight.mjs";
+import {validateInstallationManifest,compareProductReleaseVersions,reviewCloudflareReleaseTransition,verifySignedReleaseCatalog,reviewSignedCloudflareReleaseTransition} from "./tenant-installation-preflight.mjs";
 function runTests(validate, assert) {
   const a = {tenantId:"synthetic-a",workerName:"erp-a",domains:["erp.a.example.test"],databaseId:"11111111-1111-1111-1111-111111111111",cacheNamespaceId:"1".repeat(32),buckets:{CUSTOMER_DOCUMENTS:"a-documents",BRAND_ASSETS:"a-documents",BACKUPS:"a-backups",MOBILE_APP_DOWNLOADS:"a-mobile"},credentialScope:"a-secrets",whiteLabelAppId:"test.example.a"};
   const b = {tenantId:"synthetic-b",workerName:"erp-b",domains:["erp.b.example.test"],databaseId:"22222222-2222-2222-2222-222222222222",cacheNamespaceId:"2".repeat(32),buckets:{CUSTOMER_DOCUMENTS:"b-documents",BRAND_ASSETS:"b-brand",BACKUPS:"b-backups",MOBILE_APP_DOWNLOADS:"b-mobile"},credentialScope:"b-secrets",whiteLabelAppId:"test.example.b"};
@@ -106,3 +106,29 @@ async function runSignedCatalogTests(verify,assert){
 }
 
 console.log("Signed catalog checks passed:",await runSignedCatalogTests(verifySignedReleaseCatalog,assert.ok));
+
+
+async function runSignedTransitionTests(review,assert){
+  const key=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},false,["sign","verify"]);
+  const now=1795737600,binding="a".repeat(64);
+  const active={version:"v1.0.0",sourceSha:"a".repeat(40),artifactSha256:"a".repeat(64),workerVersionId:"11111111-1111-1111-1111-111111111111",approved:true,knownGood:true,securityBlocked:false,schemaMin:1,schemaMax:3};
+  const target={...active,version:"v1.0.1",sourceSha:"b".repeat(40),artifactSha256:"b".repeat(64),workerVersionId:"22222222-2222-2222-2222-222222222222",tenantId:"synthetic-a",workerName:"stage-erp-a",bindingFingerprint:binding};
+  const fixture=()=>({intent:{operation:"update",channel:"stable",tenantId:"synthetic-a",workerName:"stage-erp-a",expectedDeploymentId:"33333333-3333-3333-3333-333333333333",expectedArtifactSha256:target.artifactSha256,targetVersion:target.version,plannedSchemaVersion:2},observed:{tenantId:"synthetic-a",workerName:"stage-erp-a",deploymentId:"33333333-3333-3333-3333-333333333333",bindingFingerprint:binding,schemaVersion:2,operationInProgress:false,release:{...active}},target:{...target},evidence:{bindingOwnershipVerified:true,backupVerified:true,healthChecksPassed:true,additiveMigrationVerified:true}});
+  const entry=r=>Object.fromEntries(["version","sourceSha","artifactSha256","schemaMin","schemaMax","securityBlocked"].map(k=>[k,r[k]]));
+  const sign=async(releases)=>{const payload=new TextEncoder().encode(JSON.stringify({product:"jupiterbd-erp",schemaVersion:1,sequence:1,issuedAt:now-1,expiresAt:now+3600,releases}));return {payload,signature:new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key.privateKey,payload)),publicKey:key.publicKey,now,previous:{sequence:0,digest:null}}};
+  const envelope=await sign([entry(active),entry(target)]);let count=0;
+  const good=async(t,e=envelope)=>{const r=await review({transition:t,catalogEnvelope:e});assert(r.eligibleForReview&&r.deployAllowed===false&&r.catalogSequence===1&&/^[a-f0-9]{64}$/.test(r.catalogDigest),"valid signed transition denied: "+JSON.stringify(r));count++};
+  const bad=async(t,reason,e=envelope)=>{const r=await review({transition:t,catalogEnvelope:e});assert(!r.eligibleForReview&&r.deployAllowed===false&&r.errors.includes(reason),"expected "+reason+", got "+JSON.stringify(r));count++};
+  await good(fixture());
+  const altered=fixture();altered.target.artifactSha256="c".repeat(64);altered.intent.expectedArtifactSha256=altered.target.artifactSha256;await bad(altered,"target-not-in-signed-catalog");
+  for(const k of ["sourceSha","schemaMin","schemaMax","securityBlocked"]){const f=fixture();f.target[k]=k==="sourceSha"?"c".repeat(40):k==="securityBlocked"?true:2;await bad(f,"target-not-in-signed-catalog")}
+  const omitted=await sign([entry(active)]);await bad(fixture(),"target-not-in-signed-catalog",omitted);
+  const noFallback=await sign([entry(target)]);await bad(fixture(),"active-not-in-signed-catalog",noFallback);
+  const wrongActive=fixture();wrongActive.observed.release.securityBlocked=true;await bad(wrongActive,"active-not-in-signed-catalog");
+  const forged=fixture();forged.target.signatureVerified=true;await bad(forged,"signed-catalog:invalid-envelope",{...envelope,signature:new Uint8Array()});
+  const approval=fixture();approval.target.approved=false;await bad(approval,"target-not-approved-verified-safe");
+  const noBackup=fixture();noBackup.evidence.backupVerified=false;await bad(noBackup,"missing-preflight-evidence");
+  const rollback=fixture();rollback.intent.operation="rollback";rollback.observed.release={...target};rollback.target={...active,tenantId:"synthetic-a",workerName:"stage-erp-a",bindingFingerprint:binding};rollback.intent.expectedArtifactSha256=active.artifactSha256;rollback.intent.targetVersion=active.version;await good(rollback);
+  return count;
+}
+console.log("Signed transition binding checks passed:",await runSignedTransitionTests(reviewSignedCloudflareReleaseTransition,assert.ok));
