@@ -83,7 +83,7 @@ const sourceDb=new DatabaseSync(":memory:"),targetDb=new DatabaseSync(":memory:"
 for(const d of [sourceDb,targetDb])d.exec("CREATE TABLE synthetic_recovery(id INTEGER PRIMARY KEY, label TEXT NOT NULL, amount INTEGER NOT NULL)");
 sourceDb.exec("INSERT INTO synthetic_recovery VALUES(1,'A',300),(2,'B',500)");
 const asD1=db=>{
- const prepare=(sql,args=[])=>({bind(...p){return prepare(sql,p)},first:async()=>db.prepare(sql).get(...args)??null,all:async()=>({results:db.prepare(sql).all(...args)}),run:()=>db.prepare(sql).run(...args)});
+ const prepare=(sql,args=[])=>({bind(...p){return prepare(sql,p)},first:async()=>db.prepare(sql).get(...args)??null,all:async()=>({success:true,results:db.prepare(sql).all(...args)}),run:()=>({success:true,meta:db.prepare(sql).run(...args)})});
  return {prepare,async batch(statements){db.exec("BEGIN");try{const r=statements.map(s=>s.run());db.exec("COMMIT");return r}catch(e){db.exec("ROLLBACK");throw e}}};
 };
 const fixtureRun="isolated_table_fixture_001",fixtureTable="synthetic_recovery";
@@ -93,6 +93,9 @@ const manifest=await writeBackupManifest(bucket,secret,{version:1,runId:fixtureR
 await assert.rejects(()=>readVerifiedD1Page(bucket,secret,fixtureRun,b.receipt,fixtureTable,0),/identity mismatch/);
 await assert.rejects(()=>restoreVerifiedFixtureTable(asD1(targetDb),bucket,secret,fixtureRun,manifest,{mode:"live",table:fixtureTable,expectedRows:2}),/synthetic fixture/);
 await assert.rejects(()=>restoreVerifiedFixtureTable(asD1(targetDb),bucket,secret,fixtureRun,manifest,{mode:"synthetic-only",table:fixtureTable,expectedRows:1}),/row count/);
+assert.equal(targetDb.prepare("SELECT count(*) n FROM synthetic_recovery").get().n,0);
+const unverifiedBatch={...asD1(targetDb),batch:async()=>[{success:false},{success:true}]};
+await assert.rejects(()=>restoreVerifiedFixtureTable(unverifiedBatch,bucket,secret,fixtureRun,manifest,{mode:"synthetic-only",table:fixtureTable,expectedRows:2}),/batch unverified/);
 assert.equal(targetDb.prepare("SELECT count(*) n FROM synthetic_recovery").get().n,0);
 const result=await restoreVerifiedFixtureTable(asD1(targetDb),bucket,secret,fixtureRun,manifest,{mode:"synthetic-only",table:fixtureTable,expectedRows:2});
 assert.equal(result.verifiedRows,2);assert.equal(result.fixtureOnly,true);assert.equal(result.documentsRestored,false);

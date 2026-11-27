@@ -117,7 +117,7 @@ export async function restoreVerifiedFixtureTable(
     throw new Error("Incomplete fixture page chain");
   }
   const info = await isolatedDb.prepare("PRAGMA table_info(" + quote(table) + ")").all<{name: string; pk: number}>();
-  if (!Array.isArray(info.results) || JSON.stringify(info.results.map(c => c.name)) !== JSON.stringify(columns) ||
+  if (info.success !== true || !Array.isArray(info.results) || JSON.stringify(info.results.map(c => c.name)) !== JSON.stringify(columns) ||
       !info.results.some(c => c.pk > 0)) throw new Error("Destination schema mismatch");
   const count = await isolatedDb.prepare("SELECT COUNT(*) AS count FROM " + quote(table)).first<{count:number}>();
   if (!count || count.count !== 0) throw new Error("Destination fixture must be empty");
@@ -125,7 +125,12 @@ export async function restoreVerifiedFixtureTable(
   const sql = "INSERT INTO " + quote(table) + " (" + c.map(quote).join(",") + ") VALUES (" +
     c.map(() => "?").join(",") + ")";
   // Plain INSERT, no REPLACE or conflict-ignore. D1 batch is atomic for writes.
-  if (rows.length) await isolatedDb.batch(rows.map(row => isolatedDb.prepare(sql).bind(...c.map(k => row[k]))));
+  if (rows.length) {
+    const applied = await isolatedDb.batch(rows.map(row => isolatedDb.prepare(sql).bind(...c.map(k => row[k]))));
+    if (!Array.isArray(applied) || applied.length !== rows.length || applied.some(result => result.success !== true)) {
+      throw new Error("Fixture restore batch unverified; do not retry into the same destination");
+    }
+  }
   const status = await verifyIsolatedD1Restore(isolatedDb, [{table, expectedRows}]);
   const readback = await exportD1TablePage(isolatedDb, table, 0, Math.max(1, expectedRows));
   const canon = (row: Record<string, unknown>) => JSON.stringify(c.map(k => row[k]));
