@@ -407,9 +407,17 @@ const oracleCurrentActorSQL=`EXISTS(SELECT 1 FROM staff actor LEFT JOIN hrm_staf
  EXISTS(SELECT 1 FROM hrm_staff_permission_overrides o WHERE o.staff_id=actor.id AND o.permission_id=perm.id AND o.allowed=1)
  OR (NOT EXISTS(SELECT 1 FROM hrm_staff_permission_overrides o WHERE o.staff_id=actor.id AND o.permission_id=perm.id)
  AND EXISTS(SELECT 1 FROM staff_role_assignments sa JOIN roles rr ON rr.id=sa.role_id JOIN role_permissions rp ON rp.role_id=rr.id WHERE sa.staff_id=actor.id AND rp.permission_id=perm.id AND rp.allowed=1))))))))`;
+// Hash exact stored settings rather than just the revision identifiers. A
+// restage/reapproval with the same visible IDs must not authorize an old intent.
+// Never persist raw settings, encrypted credentials or installation keys in
+// the attempt journal. All four raw values are separately compared in SQL
+// to close the read/hash/write race.
+async function oracleManagementSnapshotHash(regRaw:string,testRaw:string,managementRaw:string,approvalRaw:string){
+ return digestHex(JSON.stringify(["oracle-management-v1",regRaw,testRaw,managementRaw,approvalRaw]));
+}
 const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
- (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision)
- SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?
+ (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,grant_snapshot_hash)
+ SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?,?
  FROM customer_connection_control ctrl JOIN customers c ON c.id=ctrl.customer_id
  LEFT JOIN packages p ON p.id=c.package_id
  JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
@@ -445,8 +453,8 @@ export async function reserveOraclePppoeAttempt(env:OracleSyncEnv,routerId:numbe
     m.generation!==reg.generation||m.binding!==routerBinding(row)||m.test_revision!==g.revision||
     !a||a.approved!==true||a.capability!=="pppoe_state"||a.generation!==reg.generation||a.binding!==m.binding||
     a.test_revision!==g.revision||a.management_revision!==m.revision||!Number.isSafeInteger(a.approved_by_staff_id)||a.approved_by_staff_id<1)return null;
- const attempt=hexToken();
- const result=await env.DB.prepare(reserveOracleAttemptSQL).bind(attempt,row.id,row.telemetry_router_id,reg.generation,m.revision,g.revision,
+ const attempt=hexToken(),snapshotHash=await oracleManagementSnapshotHash(regRaw,testRaw,managementRaw,approvalRaw);
+ const result=await env.DB.prepare(reserveOracleAttemptSQL).bind(attempt,row.id,row.telemetry_router_id,reg.generation,m.revision,g.revision,snapshotHash,
   customerId,version,actor,desired,row.id,row.id,dispatchLockToken,oracleKey,regRaw,routerGrantKey(row.id),testRaw,
   routerManagementKey(row.id),managementRaw,approvalKey,approvalRaw,...routerSnapshotArgs(row)).run();
  if(Number(result.meta?.changes)!==1)return null;
@@ -622,7 +630,10 @@ const oracleManagementAuthorizeSQL=`UPDATE mikrotik_oracle_command_delivery SET 
  JOIN customers c ON c.id=a.customer_id LEFT JOIN packages p ON p.id=c.package_id
  JOIN erp_mikrotik_routers r ON r.id=a.router_id
  WHERE a.attempt=mikrotik_oracle_command_delivery.attempt
- AND a.generation=? AND a.revision=? AND a.test_revision=? AND a.outcome IS NULL
+ AND a.generation=? AND a.revision=? AND a.test_revision=? AND a.grant_snapshot_hash=? AND a.outcome IS NULL
+ AND datetime(a.reserved_at)>datetime('now','-5 minutes') AND datetime(a.reserved_at)<=datetime('now')
+ AND datetime(mikrotik_oracle_command_delivery.issued_at)>datetime('now','-2 minutes') AND datetime(mikrotik_oracle_command_delivery.issued_at)<=datetime('now')
+ AND datetime(mikrotik_oracle_command_delivery.issued_at)>=datetime(a.reserved_at)
  AND q.customer_id=a.customer_id AND q.router_id=a.router_id AND q.status='claimed'
  AND q.operation='sync' AND q.force_password=0 AND q.attempt_count=1
  AND ctrl.version=a.control_version AND ctrl.requested_by_staff_id=a.actor_staff_id
@@ -641,6 +652,30 @@ const oracleManagementAuthorizeSQL=`UPDATE mikrotik_oracle_command_delivery SET 
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND ${oracleCurrentActorSQL})`;
+// Server-side prewrite authorization helper. It intentionally has no public
+// issuer/route until exclusive legacy drain and verified protected credential
+// proof are available. Its input is the already server-normalized binding;
+// only a successful one-shot update can produce a permit. Never retry a
+// missing/ambiguous authorize response as a write.
+async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullable<ReturnType<typeof normalizeOracleManagementAck>>["binding"],attemptToken:string,regRaw:string,reg:Registration){
+ if(!hashPattern.test(attemptToken))return false;
+ const row=await linkedOracleRouter(env.DB,binding.router_id);
+ if(!row||row.telemetry_router_id!==binding.telemetry_router_id)return false;
+ const testKey=routerGrantKey(row.id),managementKey=routerManagementKey(row.id),approvalKey=routerManagementApprovalKey(row.id);
+ const [testRaw,managementRaw,approvalRaw]=await Promise.all([setting(env.DB,testKey),setting(env.DB,managementKey),setting(env.DB,approvalKey)]);
+ const g=routerGrant(testRaw),m=routerManagementGrant(managementRaw),a=parse<any>(approvalRaw);
+ if(!g||!m||!testRaw||!managementRaw||!approvalRaw||!protectedRouterTest(g,reg,row)||
+    m.generation!==reg.generation||m.binding!==routerBinding(row)||m.test_revision!==g.revision||binding.revision!==m.revision||
+    !a||a.approved!==true||a.capability!=="pppoe_state"||a.generation!==reg.generation||a.binding!==m.binding||
+    a.test_revision!==g.revision||a.management_revision!==m.revision||!Number.isSafeInteger(a.approved_by_staff_id)||a.approved_by_staff_id<1)return false;
+ const p=binding.path;
+ if(p.ip!==g.host||p.port!==g.port||p.transport!==g.transport||p.access_mode!==g.access_mode||
+    p.tls_server_name!==(g.tls_server_name??null)||p.serial!==g.expected_routerboard_serial)return false;
+ const snapshotHash=await oracleManagementSnapshotHash(regRaw,testRaw,managementRaw,approvalRaw);
+ const result=await env.DB.prepare(oracleManagementAuthorizeSQL).bind(binding.attempt,await digestHex(attemptToken),JSON.stringify(binding),
+  reg.generation,m.revision,g.revision,snapshotHash,oracleKey,regRaw,testKey,testRaw,managementKey,managementRaw,approvalKey,approvalRaw).run();
+ return Number(result.meta?.changes)===1;
+}
 const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=? AND d.authorized_at IS NOT NULL
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
 const oracleManagementReceiptInsert=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)

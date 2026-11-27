@@ -270,7 +270,7 @@ def verify_oracle_attempt_reservation():
     legacy = db.execute("SELECT * FROM mikrotik_agent_commands WHERE customer_id=2").fetchone()
     db.executescript(migration)
     db.executescript(migration)
-    args = ["a"*64,3,7,"b"*64,"c"*64,"d"*64,1,6,11,"off",3,3,"lock","registration","reg","test","test","management","management","approval","approval",3,7,4,5]
+    args = ["a"*64,3,7,"b"*64,"c"*64,"d"*64,"f"*64,1,6,11,"off",3,3,"lock","registration","reg","test","test","management","management","approval","approval",3,7,4,5]
     assert sql.count("?")==len(args)
     def reserve(**overrides):
         values=args.copy()
@@ -295,7 +295,7 @@ def verify_oracle_attempt_reservation():
         assert reserve()==0, change
         assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone()[0]==0
         db.execute(restore)
-    assert reserve(p8=12)==0 and reserve(p12="wrong")==0
+    assert reserve(p9=12)==0 and reserve(p13="wrong")==0
     # Revocation, account suspension and permission/scope changes are checked
     # atomically, including the current actor's individual overrides.
     for changes,expected in (
@@ -387,6 +387,7 @@ def verify_oracle_attempt_reservation():
             return
         raise AssertionError("Expected immutable journal rejection: "+query)
     blocked("UPDATE mikrotik_oracle_command_attempts SET control_version=7")
+    blocked("UPDATE mikrotik_oracle_command_attempts SET grant_snapshot_hash=?",("e"*64,))
     blocked("UPDATE mikrotik_oracle_command_attempts SET command_id=1")
     blocked("DELETE FROM mikrotik_oracle_command_attempts")
     blocked("DELETE FROM mikrotik_agent_commands WHERE id=?", (owned[0],))
@@ -450,7 +451,7 @@ def verify_oracle_attempt_reservation():
     blocked("DELETE FROM mikrotik_oracle_command_delivery")
     blocked("INSERT OR REPLACE INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
     authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
-    authorize_args=["a"*64,"e"*64,binding,"b"*64,"c"*64,"d"*64,"registration","reg","test","test","management","management","approval","approval"]
+    authorize_args=["a"*64,"e"*64,binding,"b"*64,"c"*64,"d"*64,"f"*64,"registration","reg","test","test","management","management","approval","approval"]
     assert authorize.count("?")==len(authorize_args)
     assert db.execute(authorize,authorize_args).rowcount==0
     db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
@@ -489,6 +490,27 @@ def verify_oracle_attempt_reservation():
         assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==(None,)
         db.execute("ROLLBACK TO prewrite_change")
         db.execute("RELEASE prewrite_change")
+    # Even supplying the latest raw setting values cannot reauthorize an old
+    # reservation with a different exact snapshot. The caller computes the
+    # fingerprint from the four raw settings, never from the host request.
+    db.execute("SAVEPOINT restage_snapshot")
+    db.execute("UPDATE settings SET value='new approval' WHERE key='approval'")
+    restaged=authorize_args.copy()
+    restaged[6]="9"*64
+    restaged[-1]="new approval"
+    assert db.execute(authorize,restaged).rowcount==0
+    db.execute("ROLLBACK TO restage_snapshot")
+    db.execute("RELEASE restage_snapshot")
+    # Expired/future delivery timestamps are rejected. The test fixture may
+    # insert a historical issuance directly, but runtime cannot alter it.
+    for offset in ("-3 minutes","+1 minute"):
+        db.execute("SAVEPOINT expired_delivery")
+        # A fresh fixture without the immutable delivery (roll back below).
+        db.execute("DROP TRIGGER trg_mikrotik_oracle_delivery_update")
+        db.execute("UPDATE mikrotik_oracle_command_delivery SET issued_at=datetime('now',?)",(offset,))
+        assert db.execute(authorize,authorize_args).rowcount==0, offset
+        db.execute("ROLLBACK TO expired_delivery")
+        db.execute("RELEASE expired_delivery")
     assert db.execute(authorize,authorize_args).rowcount==1
     assert db.execute(authorize,authorize_args).rowcount==0, "lost authorize response must not reissue permission"
     blocked("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")

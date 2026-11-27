@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS mikrotik_oracle_command_attempts (
  generation TEXT NOT NULL CHECK(length(generation)=64 AND generation NOT GLOB '*[^0-9a-f]*'),
  revision TEXT NOT NULL CHECK(length(revision)=64 AND revision NOT GLOB '*[^0-9a-f]*'),
  test_revision TEXT NOT NULL CHECK(length(test_revision)=64 AND test_revision NOT GLOB '*[^0-9a-f]*'),
+ grant_snapshot_hash TEXT NOT NULL CHECK(length(grant_snapshot_hash)=64 AND grant_snapshot_hash NOT GLOB '*[^0-9a-f]*'),
  reserved_at TEXT NOT NULL DEFAULT (datetime('now')),
  outcome TEXT CHECK(outcome IN ('verified','rejected_before_write','write_outcome_unconfirmed')),
  outcome_at TEXT,
@@ -46,7 +47,7 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_reserve_command
  UPDATE mikrotik_oracle_command_attempts SET command_id=last_insert_rowid() WHERE attempt=NEW.attempt;
  END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_attempt_immutable
- BEFORE UPDATE OF attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,reserved_at
+ BEFORE UPDATE OF attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,grant_snapshot_hash,reserved_at
  ON mikrotik_oracle_command_attempts
  BEGIN SELECT RAISE(ABORT,'Oracle attempt binding is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_command_immutable
