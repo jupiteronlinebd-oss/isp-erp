@@ -348,6 +348,19 @@ for (const body of [null, [], 'wrong body', { success: true, data: {} }]) {
   assert.equal(malformedDashboard.invoices, null);
   assert.deepEqual(Array.from(malformedDashboard.errors), ['invoices']);
 }
+// Reject corrupted list payloads rather than silently filtering to false zeroes.
+for (const [permission, key] of [['billing.view', 'invoices'], ['customers.view', 'tickets']]) {
+  for (const data of [[null], [false], [[]], [{}], [{id: 0}], [{id: -1}], [{id: 1.5}], [{id: '1'}], [{id: 1, status: 'paid'}, null]]) {
+    const bad = await dashboardApi.loadStaffDashboard(staff([permission]), async () => Response.json({success:true,data}));
+    assert.equal(bad[key], null, `${key} malformed or mixed list must be unavailable`);
+    assert.deepEqual(Array.from(bad.errors), [key]);
+  }
+  for (const data of [[], [{id: 1, status: 'unknown'}]]) {
+    const good = await dashboardApi.loadStaffDashboard(staff([permission]), async () => Response.json({success:true,data}));
+    assert.deepEqual(plainDashboard(good[key]), data);
+    assert.deepEqual(Array.from(good.errors), []);
+  }
+}
 const partialDashboard = await dashboardApi.loadStaffDashboard(staff(['dashboard.view', 'billing.view']), async path =>
   path === '/api/dashboard'
     ? Response.json({ success: false }, { status: 403 })
