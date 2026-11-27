@@ -300,26 +300,43 @@ loseResponse=false;
 // A reviewed compatible previous version can be rehearsed without schema restore.
 const down=await invoke(39,makeIntent("rollback",releaseB.version));assert.equal(down.ok,true);assert.equal(applyCalls,2);
 assert.equal(activeRelease.version,releaseB.version);
+
+ // Confirmed synthetic health failure: rollback under the original durable lock.
+ // Only this fixture supplies positive failure confirmation; an unavailable
+ // readback below still cannot authorize rollback.
+ const recovering={...adapter,
+  async observe(q){const v=await adapter.observe(q);return {...v,evidence:{...v.evidence,activeHealthChecksPassed:activeRelease.version===releaseB.version}}},
+  async readback(q){const v=await adapter.readback(q);return {...v,healthChecksPassed:activeRelease.version===releaseB.version,healthFailureConfirmed:activeRelease.version!==releaseB.version}}
+ };
+ const recovered=await invoke(45,makeIntent(),rehearsalEnv,recovering);
+ assert.equal(recovered.ok,false);assert.equal(recovered.recovered,true);assert.equal(recovered.deployAllowed,false);
+ assert.equal(activeRelease.version,releaseB.version);assert.equal(applyCalls,4);
+ const link=sqlite.prepare("SELECT child_attempt_id FROM saas_stage_release_recovery_links WHERE parent_attempt_id=?").get(id(45));
+ assert.ok(link);assert.equal(sqlite.prepare("SELECT outcome FROM saas_stage_release_attempt_results WHERE attempt_id=?").get(link.child_attempt_id).outcome,"verified");
+ assert.equal(sqlite.prepare("SELECT outcome FROM saas_stage_release_attempt_results WHERE attempt_id=?").get(id(45)).outcome,"uncertain");
+ assert.throws(()=>sqlite.exec("DELETE FROM saas_stage_release_recovery_links"));
+ console.log("PASS synthetic confirmed failure auto rollback: exact known-good recovery, immutable linked journal, no replay, no live activation");
+
 // Another process changing the observation before dispatch cancels safely.
 let observations=0;
 const drifting={...adapter,async observe(q){const v=await adapter.observe(q);if(++observations===2)v.observed.deploymentId=id(997);return v}};
 assert.equal((await invoke(40,makeIntent(),rehearsalEnv,drifting)).ok,false);
-assert.equal(applyCalls,2);
+assert.equal(applyCalls,4);
 assert.equal(sqlite.prepare("SELECT outcome FROM saas_stage_release_attempt_results WHERE attempt_id=?").get(id(40)).outcome,"cancelled");
 // Two concurrent requests cannot both dispatch. Unhealthy readback locks the
 // tenant indefinitely; even a later rollback cannot replay uncertain writes.
 readbackFails=true;
 const same=makeIntent();
 const competing=await Promise.all([invoke(41,same),invoke(42,same)]);
-assert.ok(competing.every(r=>!r.ok&&r.deployAllowed===false));assert.equal(applyCalls,3);
-assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_stage_release_attempt_results WHERE outcome='uncertain'").get().n,1);
+assert.ok(competing.every(r=>!r.ok&&r.deployAllowed===false));assert.equal(applyCalls,5);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_stage_release_attempt_results WHERE outcome='uncertain'").get().n,2);
 assert.equal((await invoke(43,makeIntent("rollback",releaseB.version))).ok,false);
-assert.equal(applyCalls,3);
+assert.equal(applyCalls,5);
 assert.throws(()=>sqlite.exec("UPDATE saas_stage_release_attempts SET operation='rollback'"));
 assert.throws(()=>sqlite.exec("DELETE FROM saas_stage_release_attempt_results"));
 sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
 assert.equal((await invoke(44,makeIntent("rollback",releaseB.version))).ok,false);
-assert.equal(applyCalls,3);
+assert.equal(applyCalls,5);
 console.log("PASS synthetic stage provider rehearsal: exact approval/catalog/policy and assignment, durable per-tenant lock, lost response readback, compatible rollback, stale dispatch cancellation, uncertain outcome blocks replay, immutable journal; no real provider");
 // Read-only stage provider observation uses the existing verified assignment; never dispatches.
 const providerEnv={...rehearsalEnv,RELEASE_CF_ACCOUNT_ID:"a".repeat(32),RELEASE_CF_READ_TOKEN:"fixture-read-token-only"};
@@ -336,7 +353,7 @@ providerCalls=[];providerDrift=true;assert.equal((await readStageProviderStatus(
 providerDrift=false;providerCalls=[];providerSplit=true;assert.equal((await readStageProviderStatus(providerEnv,providerFetch)).rows[0].state,"unavailable");assert.equal(providerCalls.length,1);
 providerCalls=[];assert.equal((await readStageProviderStatus({...providerEnv,RELEASE_PREVIEW_TARGETS:JSON.stringify([{worker:"isp-erp",origin:"https://isp-erp.example.test"}])},providerFetch)).configured,false);assert.equal(providerCalls.length,0);
 const historyPage=await (await call("/system-update",{},rehearsalEnv)).text();
-assert.ok(historyPage.includes("Update / Rollback History"));assert.ok(historyPage.includes("uncertain"));assert.ok(historyPage.includes("Synthetic rehearsals only"));assert.ok(historyPage.includes("Provider read-only connection not configured."));
+assert.ok(historyPage.includes("Update / Rollback History"));assert.ok(historyPage.includes("uncertain"));assert.ok(historyPage.includes("auto-rolled-back"));assert.ok(historyPage.includes("Synthetic rehearsals only"));assert.ok(historyPage.includes("Provider read-only connection not configured."));
 assert.equal((await call("/system-update",{},rehearsalEnv,{})).status,403);
 console.log("PASS provider stage readback and history: scoped GET only, stale and split deployment denial, no secret rendering, Access guard");
 sqlite.close();

@@ -192,14 +192,14 @@ export async function readStageProviderStatus(env,request=fetch){
  return {configured:true,rows};
 }
 export async function readReleaseAttemptHistory(db){
- const r=await db.prepare("SELECT a.tenant_id,a.worker_name,a.operation,a.target_version,a.created_at,a.attempt_id,r.outcome,r.observed_deployment_id FROM saas_stage_release_attempts a LEFT JOIN saas_stage_release_attempt_results r ON r.attempt_id=a.attempt_id ORDER BY a.created_at DESC,a.attempt_id DESC LIMIT 50").all();
+ const r=await db.prepare("SELECT a.tenant_id,a.worker_name,a.operation,a.target_version,a.created_at,a.attempt_id,CASE WHEN r.outcome='uncertain' AND EXISTS(SELECT 1 FROM saas_stage_release_recovery_links l JOIN saas_stage_release_attempt_results rr ON rr.attempt_id=l.child_attempt_id WHERE l.parent_attempt_id=a.attempt_id AND rr.outcome='verified') THEN 'auto-rolled-back' ELSE r.outcome END AS outcome,r.observed_deployment_id FROM saas_stage_release_attempts a LEFT JOIN saas_stage_release_attempt_results r ON r.attempt_id=a.attempt_id ORDER BY a.created_at DESC,a.attempt_id DESC LIMIT 50").all();
  return r.results.map(x=>({tenantId:x.tenant_id,worker:x.worker_name,operation:x.operation,version:x.target_version,createdAt:x.created_at,attemptId:x.attempt_id,outcome:x.outcome||"outstanding",deploymentId:x.observed_deployment_id}));
 }
 function providerAndHistorySection(provider,history,escape){
  const cell=v=>"<td>"+escape(v)+"</td>";
  const rows=(provider?.rows||[]).map(r=>"<tr>"+cell(r.worker)+cell(r.tenantId||"—")+cell(r.state==="observed"?"Cloudflare version "+r.number:"Unavailable / changed")+cell(r.versionId||"—")+cell(r.deploymentId||"—")+"</tr>").join("");
  const attempts=(history||[]).map(a=>"<tr>"+cell(a.tenantId)+cell(a.worker)+cell(a.operation)+cell(a.version)+cell(a.outcome)+cell(Number.isSafeInteger(a.createdAt)&&a.createdAt>=0&&a.createdAt<8640000000000?new Date(a.createdAt*1000).toISOString():"Unknown")+cell(a.attemptId)+cell(a.deploymentId||"—")+"</tr>").join("");
- return '<section><h2>Current Cloudflare stage versions</h2><p>'+escape(provider?.configured?"Read-only provider observation. Not a product version mapping, health, backup, or deployment authorization.":"Provider read-only connection not configured.")+'</p><div class="table"><table><thead><tr><th>Stage worker</th><th>ISP</th><th>Provider version</th><th>Version ID</th><th>Deployment ID</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5">No stage readback available.</td></tr>')+'</tbody></table></div></section><section><h2>Update / Rollback History</h2><p>Synthetic rehearsals only. Outstanding or uncertain attempts remain locked; no production deployment or automatic recovery is implied.</p><div class="table"><table><thead><tr><th>ISP</th><th>Worker</th><th>Operation</th><th>Target release</th><th>Outcome</th><th>UTC time</th><th>Attempt ID</th><th>Deployment ID</th></tr></thead><tbody>'+(attempts||'<tr><td colspan="8">No rehearsal records.</td></tr>')+'</tbody></table></div></section>';
+ return '<section><h2>Current Cloudflare stage versions</h2><p>'+escape(provider?.configured?"Read-only provider observation. Not a product version mapping, health, backup, or deployment authorization.":"Provider read-only connection not configured.")+'</p><div class="table"><table><thead><tr><th>Stage worker</th><th>ISP</th><th>Provider version</th><th>Version ID</th><th>Deployment ID</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5">No stage readback available.</td></tr>')+'</tbody></table></div></section><section><h2>Update / Rollback History</h2><p>Synthetic rehearsals only. Outstanding or unresolved uncertain attempts remain locked. A verified synthetic recovery is shown separately; production automatic recovery remains inactive.</p><div class="table"><table><thead><tr><th>ISP</th><th>Worker</th><th>Operation</th><th>Target release</th><th>Outcome</th><th>UTC time</th><th>Attempt ID</th><th>Deployment ID</th></tr></thead><tbody>'+(attempts||'<tr><td colspan="8">No rehearsal records.</td></tr>')+'</tbody></table></div></section>';
 }
 
 export function releaseCatalogPage(state,configured,escape,policy,now=Math.floor(Date.now()/1000),provider=null,history=[]) {
@@ -232,7 +232,7 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}=
    return true;
   }catch{return false}
  };
- async function inspect(){
+ async function inspect(p=plan){
   const targets=JSON.parse(env.RELEASE_PREVIEW_TARGETS||"[]");
   const target=Array.isArray(targets)&&targets.find(t=>t?.worker===scope.workerName);
   if(!target||typeof target.origin!=="string")throw Error("stage-not-allowlisted");
@@ -240,41 +240,87 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}=
   if(url.origin!==target.origin||url.protocol!=="https:"||url.port||!url.hostname.startsWith(scope.workerName+".")||url.hostname.endsWith(".workers.dev")||url.hostname.endsWith(".pages.dev"))throw Error("stage-origin-invalid");
   const assignment=await db.prepare("SELECT a.tenant_id FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND a.tenant_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL").bind(scope.workerName,scope.tenantId,url.hostname).first();
   if(!assignment)throw Error("stage-assignment-unverified");
-  const [catalog,policy,admission]=await Promise.all([readReleaseCatalogState(db),readReleasePolicy(db),db.prepare("SELECT signature_hex FROM saas_release_catalog_admissions WHERE digest=?").bind(plan.catalogDigest).first()]);
-  if(!catalog||catalog.digest!==plan.catalogDigest||catalog.expiresAt<=now||policy.revision!==plan.policyRevision||!admission||!/^([a-f0-9]{2}){64}$/.test(admission.signature_hex))throw Error("stale-release-evidence");
+  const [catalog,policy,admission]=await Promise.all([readReleaseCatalogState(db),readReleasePolicy(db),db.prepare("SELECT signature_hex FROM saas_release_catalog_admissions WHERE digest=?").bind(p.catalogDigest).first()]);
+  if(!catalog||catalog.digest!==p.catalogDigest||catalog.expiresAt<=now||policy.revision!==p.policyRevision||!admission||!/^([a-f0-9]{2}){64}$/.test(admission.signature_hex))throw Error("stale-release-evidence");
   const key=await pinnedKey(env.RELEASE_CATALOG_PUBLIC_JWK);
   if(key.fingerprint!==catalog.keyFingerprint)throw Error("catalog-key-mismatch");
   // Verify the original admitted bytes, including key order, rather than a
   // reserialized reconstruction (catalog producers may order fields differently).
-  const row=await db.prepare("SELECT payload_json FROM saas_release_catalog_admissions WHERE digest=?").bind(plan.catalogDigest).first();
+  const row=await db.prepare("SELECT payload_json FROM saas_release_catalog_admissions WHERE digest=?").bind(p.catalogDigest).first();
   if(!row)throw Error("catalog-missing");
   const signed=await verifySignedReleaseCatalog({payload:encode.encode(row.payload_json),signature:Uint8Array.from(admission.signature_hex.match(/../g),v=>parseInt(v,16)),publicKey:key.publicKey,now,previous:{sequence:catalog.sequence,digest:catalog.digest}});
   if(!signed.ok)throw Error("signed-catalog-invalid");
   // Synthetic observations must pass the same existing transition review.
-  const observedPlan=structuredClone(await adapter.observe({...scope,operation:plan.operation,targetVersion:plan.targetVersion}));
+  const observedPlan=structuredClone(await adapter.observe({...scope,operation:p.operation,targetVersion:p.targetVersion}));
   const {observed,target:release,evidence}=observedPlan||{};
   const matches=r=>signed.catalog.releases.some(c=>c.version===r?.version&&["sourceSha","artifactSha256","schemaMin","schemaMax","securityBlocked"].every(k=>c[k]===r[k]));
   if(!matches(observed?.release)||!matches(release))throw Error("catalog-release-mismatch");
   // This rehearsal does not migrate any database, even the stage.
-  if(plan.plannedSchemaVersion!==observed.schemaVersion)throw Error("rehearsal-schema-change-forbidden");
-  const transition=reviewCloudflareReleaseTransition({intent:plan,observed,target:{...release,signatureVerified:true},evidence});
+  if(p.plannedSchemaVersion!==observed.schemaVersion)throw Error("rehearsal-schema-change-forbidden");
+  const transition=reviewCloudflareReleaseTransition({intent:p,observed,target:{...release,signatureVerified:true},evidence});
   if(!transition.eligibleForReview)throw Error("transition-not-ready");
   let previewRevision=0,previewDigest=null;
-  if(plan.operation==="update"){
+  if(p.operation==="update"){
    // Until trusted patch classification exists, require exact owner review
    // for every update, even if the desired automatic preference is ON.
-   const preview=await readFeaturePreview(env,plan.targetVersion,now);
-   if(!preview.ok||preview.decision!=="approved"||preview.receiptDigest!==plan.previewReceiptDigest||preview.revision!==plan.previewRevision)throw Error("preview-approval-required");
+   const preview=await readFeaturePreview(env,p.targetVersion,now);
+   if(!preview.ok||preview.decision!=="approved"||preview.receiptDigest!==p.previewReceiptDigest||preview.revision!==p.previewRevision)throw Error("preview-approval-required");
    previewRevision=preview.revision;previewDigest=preview.receiptDigest;
   }
-  return {observed,release,hostname:url.hostname,previewRevision,previewDigest};
+  return {observed,release,evidence,policy,hostname:url.hostname,previewRevision,previewDigest};
  }
+
+ // A synthetic confirmed unhealthy deployment can recover while the original
+ // lock is still held. Missing/ambiguous readback or policy changes never
+ // authorize a compensating write. Real provider execution stays disabled.
+ async function autoRecover(first,actual){
+  if(plan.operation!=="update"||actual.healthChecksPassed!==false||actual.healthFailureConfirmed!==true||first.policy.autoRollback!==true)return null;
+  const previous=first.observed.release;
+  const recovery={...plan,operation:"rollback",expectedDeploymentId:actual.deploymentId,targetVersion:previous.version,expectedArtifactSha256:previous.artifactSha256};
+  let childId=null,childReserved=false,childDispatched=false;
+  const matches=state=>state.policy.autoRollback===true&&state.observed.deploymentId===actual.deploymentId&&state.observed.release.workerVersionId===first.release.workerVersionId&&state.observed.bindingFingerprint===first.observed.bindingFingerprint&&state.release.workerVersionId===previous.workerVersionId&&state.evidence.activeHealthChecksPassed===false;
+  const finish=async(outcome,observedId)=>{
+   const timestamp=Math.max(now,Math.floor(Date.now()/1000));
+   try{
+    await db.batch([
+     db.prepare("INSERT INTO saas_stage_release_attempt_results(attempt_id,outcome,observed_deployment_id,recorded_at) VALUES(?,'uncertain',?,?)").bind(attemptId,actual.deploymentId,timestamp),
+     db.prepare("INSERT INTO saas_stage_release_attempt_results(attempt_id,outcome,observed_deployment_id,recorded_at) VALUES(?,?,?,?)").bind(childId,outcome,observedId,timestamp)
+    ]);return true;
+   }catch{return false}
+  };
+  try{
+   const fresh=await inspect(recovery);
+   if(!matches(fresh))return null;
+   childId=crypto.randomUUID();
+   const sql="INSERT INTO saas_stage_release_attempts(attempt_id,tenant_id,worker_name,operation,expected_deployment_id,target_worker_version_id,target_version,artifact_sha256,binding_fingerprint,catalog_digest,policy_revision,preview_revision,preview_digest,actor_subject,created_at) SELECT ?,a.tenant_id,a.worker_name,'rollback',?,?,?,?,a.binding_fingerprint,a.catalog_digest,a.policy_revision,0,NULL,?,? FROM saas_stage_release_attempts a WHERE a.attempt_id=? AND a.operation='update' AND NOT EXISTS(SELECT 1 FROM saas_stage_release_attempt_results WHERE attempt_id=a.attempt_id) AND (SELECT digest FROM saas_release_catalog_admissions ORDER BY sequence DESC LIMIT 1)=a.catalog_digest AND (SELECT expires_at FROM saas_release_catalog_admissions WHERE digest=a.catalog_digest)>? AND EXISTS(SELECT 1 FROM saas_release_policy_revisions p WHERE p.revision=a.policy_revision AND p.revision=(SELECT MAX(revision) FROM saas_release_policy_revisions) AND p.auto_rollback=1) AND EXISTS(SELECT 1 FROM saas_resource_assignments ra JOIN saas_tenants t ON t.tenant_id=ra.tenant_id JOIN saas_domains d ON d.tenant_id=ra.tenant_id WHERE ra.kind='worker' AND ra.resource_id=a.worker_name AND ra.tenant_id=a.tenant_id AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL)";
+   await db.batch([
+    db.prepare(sql).bind(childId,actual.deploymentId,previous.workerVersionId,previous.version,previous.artifactSha256,actor,now,attemptId,now,fresh.hostname),
+    db.prepare("INSERT INTO saas_stage_release_recovery_links(parent_attempt_id,child_attempt_id) VALUES(?,?)").bind(attemptId,childId)
+   ]);
+   childReserved=true;
+   const finalCheck=await inspect(recovery);
+   if(!matches(finalCheck))throw Error("recovery-observation-changed");
+   childDispatched=true;
+   try{await adapter.apply({...scope,attemptId:childId,expectedDeploymentId:actual.deploymentId,targetWorkerVersionId:previous.workerVersionId,artifactSha256:previous.artifactSha256})}catch{}
+   let restored=null;
+   try{restored=structuredClone(await adapter.readback({...scope,attemptId:childId}))}catch{}
+   const verified=restored?.tenantId===scope.tenantId&&restored?.workerName===scope.workerName&&uuid(restored.deploymentId)&&restored.deploymentId!==actual.deploymentId&&restored.workerVersionId===previous.workerVersionId&&restored.artifactSha256===previous.artifactSha256&&restored.bindingFingerprint===first.observed.bindingFingerprint&&restored.schemaVersion===plan.plannedSchemaVersion&&restored.healthChecksPassed===true;
+   const persisted=await finish(verified?"verified":"uncertain",uuid(restored?.deploymentId)?restored.deploymentId:null);
+   if(verified&&persisted)return {ok:false,recovered:true,reason:"synthetic-auto-rollback-verified",deploymentId:restored.deploymentId,deployAllowed:false};
+   return deny("outcome-uncertain-reconciliation-required");
+  }catch{
+   if(!childReserved)return null;
+   await finish(childDispatched?"uncertain":"cancelled",null);
+   return deny("outcome-uncertain-reconciliation-required");
+  }
+ }
+
  // Bind the lock to exact catalog/policy/approval revision and stage assignment.
  // A lost process or ambiguous write leaves an outstanding record indefinitely;
  // a later invocation cannot replay it merely because a timeout has elapsed.
  try{
   const first=await inspect();
-  const reserve="INSERT INTO saas_stage_release_attempts(attempt_id,tenant_id,worker_name,operation,expected_deployment_id,target_worker_version_id,target_version,artifact_sha256,binding_fingerprint,catalog_digest,policy_revision,preview_revision,preview_digest,actor_subject,created_at) VALUES((SELECT CASE WHEN (SELECT digest FROM saas_release_catalog_admissions ORDER BY sequence DESC LIMIT 1)=? AND (SELECT expires_at FROM saas_release_catalog_admissions WHERE digest=?)>? AND (SELECT MAX(revision) FROM saas_release_policy_revisions)=? AND EXISTS(SELECT 1 FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND a.tenant_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL) AND (?='rollback' OR EXISTS(SELECT 1 FROM saas_feature_preview_reviews p WHERE p.catalog_digest=? AND p.version=? AND p.revision=? AND p.receipt_digest=? AND p.decision='approved' AND p.revision=(SELECT MAX(revision) FROM saas_feature_preview_reviews WHERE catalog_digest=p.catalog_digest AND version=p.version))) AND NOT EXISTS(SELECT 1 FROM saas_stage_release_attempts a LEFT JOIN saas_stage_release_attempt_results r ON r.attempt_id=a.attempt_id WHERE a.tenant_id=? AND (r.outcome IS NULL OR r.outcome='uncertain')) THEN ? ELSE NULL END),?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+  const reserve="INSERT INTO saas_stage_release_attempts(attempt_id,tenant_id,worker_name,operation,expected_deployment_id,target_worker_version_id,target_version,artifact_sha256,binding_fingerprint,catalog_digest,policy_revision,preview_revision,preview_digest,actor_subject,created_at) VALUES((SELECT CASE WHEN (SELECT digest FROM saas_release_catalog_admissions ORDER BY sequence DESC LIMIT 1)=? AND (SELECT expires_at FROM saas_release_catalog_admissions WHERE digest=?)>? AND (SELECT MAX(revision) FROM saas_release_policy_revisions)=? AND EXISTS(SELECT 1 FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND a.tenant_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL) AND (?='rollback' OR EXISTS(SELECT 1 FROM saas_feature_preview_reviews p WHERE p.catalog_digest=? AND p.version=? AND p.revision=? AND p.receipt_digest=? AND p.decision='approved' AND p.revision=(SELECT MAX(revision) FROM saas_feature_preview_reviews WHERE catalog_digest=p.catalog_digest AND version=p.version))) AND NOT EXISTS(SELECT 1 FROM saas_stage_release_attempts a LEFT JOIN saas_stage_release_attempt_results r ON r.attempt_id=a.attempt_id WHERE a.tenant_id=? AND (r.outcome IS NULL OR (r.outcome='uncertain' AND NOT EXISTS(SELECT 1 FROM saas_stage_release_recovery_links l JOIN saas_stage_release_attempt_results rr ON rr.attempt_id=l.child_attempt_id WHERE l.parent_attempt_id=a.attempt_id AND rr.outcome='verified')))) THEN ? ELSE NULL END),?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
   await db.batch([db.prepare(reserve).bind(plan.catalogDigest,plan.catalogDigest,now,plan.policyRevision,scope.workerName,scope.tenantId,first.hostname,plan.operation,plan.catalogDigest,plan.targetVersion,first.previewRevision,first.previewDigest,scope.tenantId,attemptId,scope.tenantId,scope.workerName,plan.operation,plan.expectedDeploymentId,first.release.workerVersionId,plan.targetVersion,plan.expectedArtifactSha256,first.observed.bindingFingerprint,plan.catalogDigest,plan.policyRevision,first.previewRevision,first.previewDigest,actor,now)]);
   reservation=true;
   const second=await inspect();
@@ -286,7 +332,9 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}=
   try{await adapter.apply({...scope,attemptId,expectedDeploymentId:plan.expectedDeploymentId,targetWorkerVersionId:first.release.workerVersionId,artifactSha256:plan.expectedArtifactSha256})}catch{/* still inspect actual outcome; never blindly repeat */}
   let actual=null;
   try{actual=structuredClone(await adapter.readback({...scope,attemptId}))}catch{}
-  const verified=actual?.tenantId===scope.tenantId&&actual?.workerName===scope.workerName&&uuid(actual.deploymentId)&&actual.deploymentId!==plan.expectedDeploymentId&&actual.workerVersionId===first.release.workerVersionId&&actual.artifactSha256===plan.expectedArtifactSha256&&actual.bindingFingerprint===first.observed.bindingFingerprint&&actual.schemaVersion===plan.plannedSchemaVersion&&actual.healthChecksPassed===true;
+  const exactReadback=actual?.tenantId===scope.tenantId&&actual?.workerName===scope.workerName&&uuid(actual.deploymentId)&&actual.deploymentId!==plan.expectedDeploymentId&&actual.workerVersionId===first.release.workerVersionId&&actual.artifactSha256===plan.expectedArtifactSha256&&actual.bindingFingerprint===first.observed.bindingFingerprint&&actual.schemaVersion===plan.plannedSchemaVersion;
+  if(exactReadback&&actual.healthChecksPassed===false&&actual.healthFailureConfirmed===true){const recovered=await autoRecover(first,actual);if(recovered)return recovered;}
+  const verified=exactReadback&&actual.healthChecksPassed===true;
   const persisted=await record(verified?"verified":"uncertain",uuid(actual?.deploymentId)?actual.deploymentId:null);
   if(!verified||!persisted)return deny("outcome-uncertain-reconciliation-required");
   return {ok:true,reason:"synthetic-readback-verified",deploymentId:actual.deploymentId,deployAllowed:false};

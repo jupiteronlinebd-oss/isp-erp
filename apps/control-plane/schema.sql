@@ -195,3 +195,29 @@ END;
 CREATE TRIGGER IF NOT EXISTS saas_stage_attempt_result_no_delete BEFORE DELETE ON saas_stage_release_attempt_results BEGIN
  SELECT RAISE(ABORT,'stage attempt results are immutable');
 END;
+
+
+-- A confirmed synthetic failure can reserve exactly one rollback child under
+-- the original update lock. Both attempts and results remain immutable.
+CREATE TABLE IF NOT EXISTS saas_stage_release_recovery_links (
+ parent_attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES saas_stage_release_attempts(attempt_id) ON DELETE RESTRICT,
+ child_attempt_id TEXT NOT NULL UNIQUE REFERENCES saas_stage_release_attempts(attempt_id) ON DELETE RESTRICT,
+ CHECK(parent_attempt_id<>child_attempt_id)
+);
+CREATE TRIGGER IF NOT EXISTS saas_stage_recovery_link_validate BEFORE INSERT ON saas_stage_release_recovery_links BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM saas_stage_release_attempts p JOIN saas_stage_release_attempts c
+  ON p.tenant_id=c.tenant_id AND p.worker_name=c.worker_name AND p.binding_fingerprint=c.binding_fingerprint
+  AND p.catalog_digest=c.catalog_digest AND p.policy_revision=c.policy_revision
+  WHERE p.attempt_id=NEW.parent_attempt_id AND c.attempt_id=NEW.child_attempt_id
+  AND p.operation='update' AND c.operation='rollback'
+  AND p.target_worker_version_id<>c.target_worker_version_id
+  AND NOT EXISTS(SELECT 1 FROM saas_stage_release_attempt_results WHERE attempt_id IN (p.attempt_id,c.attempt_id))
+ ) THEN RAISE(ABORT,'invalid stage recovery link') END;
+END;
+CREATE TRIGGER IF NOT EXISTS saas_stage_recovery_link_no_update BEFORE UPDATE ON saas_stage_release_recovery_links BEGIN
+ SELECT RAISE(ABORT,'stage recovery links are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_stage_recovery_link_no_delete BEFORE DELETE ON saas_stage_release_recovery_links BEGIN
+ SELECT RAISE(ABORT,'stage recovery links are immutable');
+END;
