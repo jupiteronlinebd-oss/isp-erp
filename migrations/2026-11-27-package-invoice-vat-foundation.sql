@@ -9,6 +9,7 @@ ALTER TABLE invoices ADD COLUMN vat_amount REAL CHECK(vat_amount>=0);
 ALTER TABLE invoices ADD COLUMN paid_vat_amount REAL CHECK(paid_vat_amount>=0);
 ALTER TABLE invoices ADD COLUMN vat_calc_type TEXT CHECK(vat_calc_type IN('off','included','excluded'));
 ALTER TABLE invoices ADD COLUMN vat_snapshot_at TEXT;
+ALTER TABLE invoices ADD COLUMN vat_snapshot_source TEXT CHECK(vat_snapshot_source IN('recurring_tariff','manual_charge'));
 -- Do not backfill, enable package VAT, or change settled invoices here.
 INSERT OR IGNORE INTO permissions(permission_key,module,action,description) VALUES
  ('billing.vat.view','billing','vat_view','View verified VAT breakdowns and VAT-inclusive reports');
