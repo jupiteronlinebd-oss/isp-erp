@@ -4,8 +4,8 @@
   "branding": {
     "companyName": "Jupiter Online Services",
     "tagline": {
-      "en": "ISP operations",
-      "bn": "আইএসপি পরিচালনা"
+      "en": "YOUR DIGITAL DREAM",
+      "bn": "YOUR DIGITAL DREAM"
     },
     "helpline": "",
     "address": "",
@@ -92,20 +92,20 @@
           "bn": "জুপিটার"
         },
         "light": {
-          "primary": "#195D7A",
-          "secondary": "#6B2472",
-          "accent": "#009DC8",
-          "background": "#F3F5FA",
+          "primary": "#0088CC",
+          "secondary": "#7A2382",
+          "accent": "#0088CC",
+          "background": "#E8EEF5",
           "card": "#FFFFFF",
           "sidebar": "#F9F5FA",
-          "header": "#412442",
-          "button": "#175D78",
-          "text": "#192335",
+          "header": "#FFFFFF",
+          "button": "#006B96",
+          "text": "#1E293B",
           "mutedText": "#566677",
-          "border": "#C6D2DD",
+          "border": "#E2E8F0",
           "buttonText": "#FFFFFF",
           "sidebarText": "#282237",
-          "headerText": "#FFFFFF"
+          "headerText": "#1E293B"
         },
         "dark": {
           "primary": "#195D7A",
@@ -147,7 +147,7 @@
     "defaultCard": {
       "fill": "inherit",
       "color": "#FFFFFF",
-      "gradientEnd": "#E7F4FA",
+      "gradientEnd": "#E6F4FA",
       "angle": 120,
       "border": "#D4DFE7",
       "radius": 12,
