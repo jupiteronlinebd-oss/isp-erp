@@ -34,7 +34,7 @@ export default function Customizer(){
    const res=await fetch("/api/ui-settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...payload,requestId:previousRequest.current.id})});
    if(!res.ok){const raw=await res.text();let error=raw;try{error=JSON.parse(raw).error||raw;}catch{}throw Error(error);}
    const result=await res.json() as {revision:number;version:number};
-   if(op==="reset"||op==="restore"){window.location.reload();return;}
+   if(["reset","restore","layout-reset","layout-undo"].includes(op)){window.location.reload();return;}
    setConfig(next);setVersion(result.version);if(op!=="draft")setBase(result.revision);setDirty(false);
    setMessage(op==="draft"?l("Draft saved","খসড়া সংরক্ষিত"):l("Published","প্রকাশিত"));await revalidator.revalidate();
   }catch(e){setMessage(String(e instanceof Error?e.message:e));}finally{setBusy(false);}
@@ -50,6 +50,11 @@ export default function Customizer(){
  {message&&<p className="uc-status" role="status">{message}</p>}
  <div className={"uc-workspace"+(tab===8?" uc-login-workspace":"")}><aside className="uc-tabs">{modules.map(([en,bd],i)=><button key={en} aria-current={tab===i?"page":undefined} onClick={()=>setTab(i)}>{l(en,bd)}</button>)}</aside>
  <section className="uc-panel"><h2>{modules[tab][bn?1:0]}</h2>{tab===8&&<LoginDesignPreview branding={config.branding} theme={config.theme} bn={bn} night={night}/>}{modules[tab][2].map(section=><UiEditor key={section} section={section} loginPage={tab===8} config={config} bn={bn} canUpload={can("ui.brand.assets")} onChange={changed}/>)}
+ {(tab===1||tab===2)&&<div className="uc-tools" aria-label={l("Menu and card layout recovery","মেনু ও কার্ড লেআউট পুনরুদ্ধার")}>
+ <small>{l("Layout recovery affects only the published menu and dashboard cards. Branding, forms and business records stay unchanged.","শুধু প্রকাশিত মেনু ও ড্যাশবোর্ড কার্ডের লেআউট বদলাবে। ব্র্যান্ডিং, ফর্ম ও ব্যবসার তথ্য অপরিবর্তিত থাকবে।")}</small>
+ {can("ui.publish")&&<button type="button" disabled={busy||dirty||!!version||!base} onClick={()=>window.confirm(l("Undo the last published menu and card layout?","শেষ প্রকাশিত মেনু ও কার্ড লেআউট আগের অবস্থায় ফেরাবেন?"))&&save("layout-undo")}>{l("Undo Last Change","শেষ পরিবর্তন ফিরিয়ে আনুন")}</button>}
+ {can("ui.reset")&&can("ui.publish")&&<button type="button" disabled={busy||dirty||!!version} onClick={()=>window.confirm(l("Reset the published menu and dashboard cards to factory defaults?","প্রকাশিত মেনু ও ড্যাশবোর্ড কার্ড ডিফল্টে ফেরাবেন?"))&&save("layout-reset")}>{l("Reset Menu & Cards","মেনু ও কার্ড ডিফল্ট করুন")}</button>}
+ </div>}
  {tab===9&&<BillReceiveDesignEditor config={config.billReceiveDesign??{}} bn={bn} night={night} lang={billLanguage} onLanguage={setBillLanguage} onChange={v=>changed({...config,billReceiveDesign:v})}/>}
  {tab===4&&<RolesPanel bn={bn} administrator={["admin","super_admin"].includes(data.role)}/>}
  {tab===6&&can("settings.invoice_brand.manage")&&<div className="uc-tools"><Link to="/settings/invoice-brand">{l("Upload or change invoice logo","ইনভয়েসের লোগো আপলোড বা পরিবর্তন করুন")}</Link></div>}
