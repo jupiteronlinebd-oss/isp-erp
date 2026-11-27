@@ -1164,7 +1164,7 @@ void (async()=>{
  const compile=(file,jsx=false)=>ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,...(jsx?{jsx:ts.JsxEmit.ReactJSX}:{})}}).outputText;
  vm.runInNewContext(compile('app/lib/billing-vat.ts'),{exports:vat});
  const session={staffId:7,role:'admin',permissions:['btrc.upstream.view','btrc.upstream.manage','btrc.upstream.export','billing.vat.view']};
- vm.runInNewContext(compile('app/routes/btrc-upstream-report.tsx',true),{exports:route,Response,URL,require(name){
+ vm.runInNewContext(compile('app/routes/btrc-upstream-report.tsx',true),{exports:route,Response,URL,TextEncoder,require(name){
   if(name==='react'||name==='react/jsx-runtime')return require(name);
   if(name==='react-router'||name==='../lib/use-ui-language')return {};
   if(name==='../lib/billing-vat')return vat;
@@ -1172,9 +1172,19 @@ void (async()=>{
   if(name==='../lib/auth.server')return {getAdminSession:async()=>session,getStaffSession:async()=>session,hasPermission:(s,p)=>s.permissions.includes(p),isSameOrigin:()=>true};
   throw Error('Unexpected upstream fixture import '+name);
  }});
- let schemaFailure=false;
+ let schemaFailure=false,failPage=false,appendAfterBoundary=false,omitPage=false;
  const statements=[];
- function statement(sql,args=[]){return {bind(...values){return statement(sql,values)},async all(){if(schemaFailure&&sql.startsWith('PRAGMA'))throw Error('private fixture failure');return {success:true,results:sqlite.prepare(sql).all(...args)}},async first(){return sqlite.prepare(sql).get(...args)??null},async run(){return sqlite.prepare(sql).run(...args)}}}
+ function statement(sql,args=[]){return {bind(...values){return statement(sql,values)},async all(){
+  if(schemaFailure&&sql.startsWith('PRAGMA'))throw Error('private fixture failure');
+  if(failPage&&sql.includes('ORDER BY id LIMIT 250')&&args[1]>0)return {success:false,results:[]};
+  if(omitPage&&sql.includes('ORDER BY id LIMIT 250')&&args[1]>0)return {success:true,results:[]};
+  const results=sqlite.prepare(sql).all(...args);
+  if(appendAfterBoundary&&sql.includes('MAX(id) AS max_id')){
+   appendAfterBoundary=false;
+   sqlite.exec("INSERT INTO btrc_upstream_records(operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) VALUES('IIG','Later insert',10,100,'NOC','2026-11-01','2026-11-01','2026-11-30',1000,'2026-11','auto','excluded',5,100000,5000,105000)");
+  }
+  return {success:true,results};
+ },async first(){return sqlite.prepare(sql).get(...args)??null},async run(){return sqlite.prepare(sql).run(...args)}}}
  const env={DB:{prepare(sql){statements.push(sql);return statement(sql)}}};
  const context={cloudflare:{env}};
  const origin='https://erp.example.invalid';
@@ -1206,9 +1216,23 @@ void (async()=>{
   assert.equal(sqlite.prepare('SELECT total_amount_paisa FROM btrc_upstream_records WHERE id=3').get().total_amount_paisa,105000);
   assert.equal((await load('&vat_option=with_vat')).vatMissing,2);
   await assert.rejects(load('&vat_option=with_vat&format=csv'),e=>e instanceof Response&&e.status===409);
+  // Create 250 additional verified rows in the isolated fixture so the report
+  // needs two pages. The two legacy rows remain deliberately unknown.
+  const clone=sqlite.prepare("INSERT INTO btrc_upstream_records(operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) SELECT operator_type,?,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa FROM btrc_upstream_records WHERE id=3");
+  for(let i=0;i<250;i++)clone.run(i===0?'বাংলা':i===1?'A supplier':'Z supplier');
+  const expected=sqlite.prepare("SELECT id FROM btrc_upstream_records ORDER BY operator_name,id").all().map(r=>r.id);
+  const paged=await load('&vat_option=with_vat');assert.equal(paged.summary.total,253);
+  assert.equal(JSON.stringify(paged.rows.map(r=>r.id)),JSON.stringify(expected));
+  failPage=true;
+  await assert.rejects(load('&vat_option=with_vat&format=csv'),e=>e instanceof Response&&e.status===503&&e.headers.get('Cache-Control')==='no-store');
+  failPage=false;omitPage=true;
+  await assert.rejects(load('&vat_option=with_vat'),e=>e instanceof Response&&e.status===409);
+  omitPage=false;appendAfterBoundary=true;
+  assert.equal((await load('&vat_option=with_vat')).summary.total,253);assert.equal(count(),254);
+  assert.equal((await load('&vat_option=with_vat')).summary.total,254);
   session.permissions=session.permissions.filter(p=>p!=='billing.vat.view');
   await assert.rejects(load('&vat_option=with_vat'),e=>e instanceof Response&&e.status===403);
-  await assert.rejects(add({vat_mode:'excluded',vat_percent:'5'}),e=>e instanceof Response&&e.status===403);assert.equal(count(),3);
+  await assert.rejects(add({vat_mode:'excluded',vat_percent:'5'}),e=>e instanceof Response&&e.status===403);assert.equal(count(),254);
   console.log('PASS upstream VAT legacy/partial/migrated schema, ordinary purchases and CSV preserved, explicit tax denied before migration, verified snapshot and permission guards');
  }finally{sqlite.close()}
 })().catch(error=>{console.error(error);process.exitCode=1;});

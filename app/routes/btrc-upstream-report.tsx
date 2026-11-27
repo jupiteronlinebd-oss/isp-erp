@@ -15,10 +15,19 @@ const upstreamVatColumns=["price_mode","vat_mode","vat_percent","base_amount_pai
 async function hasUpstreamVatSchema(db:D1Database){
  try{
   const result=await db.prepare("PRAGMA table_info(btrc_upstream_records)").all<{name:string}>();
-  if(result.success===false||!Array.isArray(result.results)||result.results.some(row=>typeof row?.name!=="string"))throw Error("Schema observation unavailable");
+  if(result.success!==true||!Array.isArray(result.results)||result.results.some(row=>typeof row?.name!=="string"))throw Error("Schema observation unavailable");
   const names=new Set(result.results.map(row=>row.name));
   return upstreamVatColumns.every(name=>names.has(name));
  }catch{throw new Response("Upstream schema verification temporarily unavailable.",{status:503,headers:{"Cache-Control":"no-store"}});}
+}
+// A failed/malformed D1 result is not a verified empty report. Never emit a
+// partial VAT CSV or zero totals because a later page failed.
+async function readUpstreamRows<T>(pending:Promise<D1Result<T>>):Promise<T[]>{
+ try{
+  const result=await pending;
+  if(result?.success!==true||!Array.isArray(result.results))throw Error("Unverified report response");
+  return result.results;
+ }catch{throw new Response("Upstream report temporarily unavailable. No verified report produced.",{status:503,headers:{"Cache-Control":"no-store"}});}
 }
 const priceLabel=(option:PriceOption)=>option==="with_vat"?"Including VAT":option==="without_vat"?"Excluding VAT":"As recorded";
 function projectedRow(row:UpstreamRow & Record<string,unknown>,option:PriceOption):UpstreamRow{
@@ -104,34 +113,58 @@ export async function loader({request,context}:LoaderFunctionArgs){
   // for complete verified monthly totals/export; never silently truncate.
   const rows:UpstreamRow[]=[];
   const fields=legacyFields+","+upstreamVatColumns.join(",");
-  let offset=0;
-  for(;;){
-   const batch=await env.DB.prepare("SELECT "+fields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id LIMIT 250 OFFSET ?").bind(month,offset).all<UpstreamRow & Record<string,unknown>>();
-   const values=batch.results||[];
-   if(rows.length+values.length>10000)throw new Response("VAT report exceeds the 10,000 record verification limit; no partial export produced.",{status:422});
-   for(const row of values)rows.push(projectedRow(row,vatOption));
-   if(values.length<250)break;
-   offset+=values.length;
+  // Fence new append-only imports at the observed highest ID and use a
+  // deterministic ID cursor. This is not a transaction-wide D1 snapshot:
+  // existing-row modifications still require a separate snapshot protocol.
+  const [boundary]=await readUpstreamRows(env.DB.prepare("SELECT COUNT(*) AS total,MAX(id) AS max_id FROM btrc_upstream_records WHERE report_month=?").bind(month).all<{total:number;max_id:number|null}>());
+  if(!boundary||!Number.isSafeInteger(boundary.total)||boundary.total<0||
+     (boundary.total===0?boundary.max_id!==null:!Number.isSafeInteger(boundary.max_id)||Number(boundary.max_id)<1)){
+   throw new Response("Upstream report boundary unavailable.",{status:503,headers:{"Cache-Control":"no-store"}});
   }
+  if(boundary.total>10000)throw new Response("VAT report exceeds the 10,000 record verification limit; no partial export produced.",{status:422});
+  let cursor=0;
+  const maxId=boundary.max_id??0;
+  for(;;){
+   const values=await readUpstreamRows(env.DB.prepare("SELECT "+fields+" FROM btrc_upstream_records WHERE report_month=? AND id>? AND id<=? ORDER BY id LIMIT 250").bind(month,cursor,maxId).all<UpstreamRow & Record<string,unknown>>());
+   if(values.length>250||rows.length+values.length>boundary.total)throw new Response("Upstream report changed. Retry the report.",{status:409,headers:{"Cache-Control":"no-store"}});
+   for(const row of values){
+    if(!row||!Number.isSafeInteger(row.id)||row.id<=cursor||row.id>maxId||row.report_month!==month||typeof row.operator_name!=="string"){
+     throw new Response("Upstream report page invalid.",{status:503,headers:{"Cache-Control":"no-store"}});
+    }
+    cursor=row.id;
+    rows.push(projectedRow(row,vatOption));
+   }
+   if(values.length<250||cursor===maxId)break;
+  }
+  if(rows.length!==boundary.total)throw new Response("Upstream report changed. Retry the report.",{status:409,headers:{"Cache-Control":"no-store"}});
+  // Match SQLite's default BINARY operator-name ordering (UTF-8 bytes) before
+  // serving the existing report and its nine-column CSV.
+  const encoder=new TextEncoder();
+  const keyed=rows.map(row=>({row,key:encoder.encode(row.operator_name)}));
+  keyed.sort((a,b)=>{
+   for(let i=0;i<Math.min(a.key.length,b.key.length);i++)if(a.key[i]!==b.key[i])return a.key[i]-b.key[i];
+   return a.key.length-b.key.length||a.row.id-b.row.id;
+  });
+  for(let i=0;i<rows.length;i++)rows[i]=keyed[i].row;
   const vatMissing=rows.filter(r=>r.buying_price===null||r.unit_price===null).length;
   if(exporting){
    if(vatMissing)throw new Response("VAT CSV unavailable: some records lack verified VAT amounts.",{status:409,headers:{"Cache-Control":"no-store"}});
    return writeCsv(rows);
   }
-  const months=await env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<{report_month:string;total:number}>();
+  const months=await readUpstreamRows(env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<{report_month:string;total:number}>());
   const summary={total:rows.length,bandwidth:rows.reduce((s,r)=>s+Number(r.bandwidth_allocation||0),0),buying:vatMissing?null:rows.reduce((s,r)=>s+Math.round(Number(r.buying_price)*100),0)/100};
-  return {month,rows:rows.slice(0,2000),months:months.results||[],summary,canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing};
+  return {month,rows:rows.slice(0,2000),months,summary,canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing};
  }
  if(exporting){
-  const result=await env.DB.prepare("SELECT "+legacyFields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<UpstreamRow>();
-  return writeCsv(result.results||[]);
+  const rows=await readUpstreamRows(env.DB.prepare("SELECT "+legacyFields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<UpstreamRow>());
+  return writeCsv(rows);
  }
  const [rows,months,summary]=await Promise.all([
-  env.DB.prepare("SELECT "+legacyFields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id LIMIT 2000").bind(month).all<UpstreamRow>(),
-  env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<{report_month:string;total:number}>(),
+  readUpstreamRows(env.DB.prepare("SELECT "+legacyFields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id LIMIT 2000").bind(month).all<UpstreamRow>()),
+  readUpstreamRows(env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<{report_month:string;total:number}>()),
   env.DB.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(bandwidth_allocation),0) AS bandwidth,COALESCE(SUM(buying_price),0) AS buying FROM btrc_upstream_records WHERE report_month=?").bind(month).first<{total:number;bandwidth:number;buying:number}>()
  ]);
- return {month,rows:rows.results||[],months:months.results||[],summary:summary||{total:0,bandwidth:0,buying:0},canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing:0};
+ return {month,rows,months,summary:summary||{total:0,bandwidth:0,buying:0},canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing:0};
 }
 export default function BtrcUpstreamReport(){
  const {t}=useUiLanguage();
