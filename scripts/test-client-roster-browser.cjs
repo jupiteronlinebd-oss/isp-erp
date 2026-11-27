@@ -364,7 +364,7 @@ async function checkSavedCollection(page,name,label){
 async function paletteMetrics(page) {
   return page.evaluate(()=>{const shell=document.querySelector('.j-shell'),active=document.querySelector('.j-sidebar a[aria-current="page"]');return{reference:shell.dataset.listReference||null,header:getComputedStyle(document.querySelector('.j-topbar')).backgroundColor,canvas:getComputedStyle(document.querySelector('.j-content')).backgroundColor,action:getComputedStyle(shell).getPropertyValue('--jos-action').trim(),active:active?{text:active.textContent,color:getComputedStyle(active).color,background:getComputedStyle(active).backgroundImage==='none'?getComputedStyle(active).backgroundColor:getComputedStyle(active).backgroundImage}:null};});
 }
-const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length}));
+const updateCounts=page=>page.evaluate(()=>({updates:window.__fixtureUpdates.length,revalidations:window.__revalidations,invoiceReads:window.__fixtureRequests.filter(request=>request.method==='GET'&&new URL(request.url,location.origin).pathname==='/api/invoices'&&new URL(request.url,location.origin).searchParams.get('view')==='profile'&&new URL(request.url,location.origin).searchParams.get('customer_id')==='1'&&/^\d{4}-\d{2}$/.test(new URL(request.url,location.origin).searchParams.get('period')||'')).length}));
 async function settleUpdates(page){await page.waitForFunction(()=>window.__fixtureRevalidationState==='idle');await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,120)));}
 async function assertSingleUpdate(page,before,change){
   await page.waitForFunction(start=>window.__fixtureUpdates.length>start,before.updates);await settleUpdates(page);
@@ -452,6 +452,8 @@ async function checkGeneratedBillsWorkflow(page,label){
   assert.equal(after.invoiceReads,before.invoiceReads+1,'The matching invoice panel reloads once after generation');
   const created=await page.evaluate(()=>window.__fixtureRequests.find(request=>request.method==='POST'&&request.url==='/api/invoices'));
   assert.deepEqual(created.body,{customer_id:1,package_id:2,amount:650,notes:'Fixture January bill.',billing_period:'2027-01',due_date:'2027-01-28',notify:false});
+  assert.equal(await panel.locator('input[type=month]').inputValue(),'2027-01','Viewing switches to the saved billing month');
+  assert.equal(await panel.locator('tr[data-invoice-id="101"]').count(),0,'The other month is not loaded into the active view');
   assert.match(await row.innerText(),/2027-01/);assert.match(await row.innerText(),/Premium 50 Mbps/);assert.match(await row.innerText(),/650/);
   assert.match(await page.locator('table.client-roster-table tbody>tr').first().locator('.billing-status-button.partial').textContent(),/650/,'The authorized customer roster projection refreshes its new outstanding balance');
   await row.locator('[data-menu-key="profile-edit-generated-bill"]').click();editor=page.locator('dialog[data-roster-dialog="bill-editor"]');
@@ -485,7 +487,7 @@ async function checkGeneratedBillsWorkflow(page,label){
     assert.equal(await page.evaluate(()=>window.__fixtureRequests.filter(request=>request.method==='PATCH'&&request.url==='/api/invoices').length),count+1,'No automatic invoice retry');
     await editor.locator('header button').click();await editor.waitFor({state:'hidden'});
     await panel.getByRole('button',{name:'Refresh List',exact:true}).click();
-    await page.waitForFunction(start=>window.__fixtureRequests.filter(request=>request.method==='GET'&&request.url==='/api/invoices?view=profile&customer_id=1').length>start,before.invoiceReads);await settleLayout(page);
+    await page.waitForFunction(start=>window.__fixtureRequests.filter(request=>request.method==='GET'&&new URL(request.url,location.origin).pathname==='/api/invoices'&&new URL(request.url,location.origin).searchParams.get('view')==='profile'&&new URL(request.url,location.origin).searchParams.get('customer_id')==='1'&&/^\d{4}-\d{2}$/.test(new URL(request.url,location.origin).searchParams.get('period')||'')).length>start,before.invoiceReads);await settleLayout(page);
   }
   assert.match(await row.innerText(),/825/,'An explicit read resolves an unknown save without repeating the write');
   await assertMenuBounds(page,profile,'Profile with generated bills');await page.screenshot({path:path.join(output,label+'-generated-bills.png'),fullPage:false});
