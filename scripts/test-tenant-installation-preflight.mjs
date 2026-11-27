@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {validateInstallationManifest,compareProductReleaseVersions,reviewCloudflareReleaseTransition} from "./tenant-installation-preflight.mjs";
+import {validateInstallationManifest,compareProductReleaseVersions,reviewCloudflareReleaseTransition,verifySignedReleaseCatalog} from "./tenant-installation-preflight.mjs";
 function runTests(validate, assert) {
   const a = {tenantId:"synthetic-a",workerName:"erp-a",domains:["erp.a.example.test"],databaseId:"11111111-1111-1111-1111-111111111111",cacheNamespaceId:"1".repeat(32),buckets:{CUSTOMER_DOCUMENTS:"a-documents",BRAND_ASSETS:"a-documents",BACKUPS:"a-backups",MOBILE_APP_DOWNLOADS:"a-mobile"},credentialScope:"a-secrets",whiteLabelAppId:"test.example.a"};
   const b = {tenantId:"synthetic-b",workerName:"erp-b",domains:["erp.b.example.test"],databaseId:"22222222-2222-2222-2222-222222222222",cacheNamespaceId:"2".repeat(32),buckets:{CUSTOMER_DOCUMENTS:"b-documents",BRAND_ASSETS:"b-brand",BACKUPS:"b-backups",MOBILE_APP_DOWNLOADS:"b-mobile"},credentialScope:"b-secrets",whiteLabelAppId:"test.example.b"};
@@ -72,3 +72,37 @@ function runReleaseTransitionTests(review,compare,assert){
   return count;
 }
 console.log(`Central release transition preflight: ${runReleaseTransitionTests(reviewCloudflareReleaseTransition,compareProductReleaseVersions,assert.ok)} checks passed`);
+
+async function runSignedCatalogTests(verify,assert){
+  const key=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},false,["sign","verify"]);
+  const other=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},false,["sign","verify"]);
+  const now=1795737600,previous={sequence:0,digest:null};
+  const make=()=>({product:"jupiterbd-erp",schemaVersion:1,sequence:1,issuedAt:now-10,expiresAt:now+3600,releases:[{version:"v1.0.0",sourceSha:"a".repeat(40),artifactSha256:"b".repeat(64),schemaMin:1,schemaMax:2,securityBlocked:false}]});
+  const sign=async(raw)=>{const payload=new TextEncoder().encode(raw);const signature=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key.privateKey,payload));return {payload,signature,publicKey:key.publicKey,now,previous}};
+  let count=0;const good=async(f)=>{const p=await verify(f);assert(p.ok&&p.deployAllowed===false,"valid catalog denied: "+p.reason);count++;return p};
+  const bad=async(f,reason)=>{const p=await verify(f);assert(!p.ok&&p.deployAllowed===false&&p.reason===reason,"expected "+reason+", got "+p.reason);count++};
+  const base=await sign(JSON.stringify(make())),accepted=await good(base);
+  await good({...base,previous:{sequence:1,digest:accepted.digest}});
+  await bad({...base,previous:{sequence:2,digest:accepted.digest}},"catalog-replay-or-conflict");
+  await bad({...base,previous:{sequence:1,digest:"c".repeat(64)}},"catalog-replay-or-conflict");
+  await bad({...base,previous:undefined},"invalid-trusted-state");
+  await bad({...base,publicKey:other.publicKey},"signature-invalid");
+  await bad({...base,publicKey:key.privateKey},"invalid-trusted-key");
+  const altered=new Uint8Array(base.payload);altered[5]^=1;await bad({...base,payload:altered},"signature-invalid");
+  await bad({...base,signature:base.signature.slice(0,63)},"invalid-envelope");
+  const changed=async(edit,reason)=>{const c=make();edit(c);await bad(await sign(JSON.stringify(c)),reason)};
+  await changed(c=>c.product="other-product","invalid-catalog");
+  await changed(c=>c.expiresAt=now,"catalog-time-invalid");
+  await changed(c=>c.issuedAt=now+1,"catalog-time-invalid");
+  await changed(c=>c.expiresAt=now+604801,"catalog-time-invalid");
+  await changed(c=>c.releases.push({...c.releases[0]}),"invalid-release");
+  await changed(c=>c.releases[0].schemaMax=0,"invalid-release");
+  await changed(c=>c.releases[0].artifactSha256="unverified","invalid-release");
+  await changed(c=>c.releases[0].version="v1.0.0\n","invalid-release");
+  await changed(c=>c.releases[0].deployCommand="not allowed","invalid-release");
+  await bad(await sign(JSON.stringify(make()).replace('"sequence":1','"sequence":1,"sequence":1')),"invalid-catalog");
+  assert(Object.isFrozen(accepted.catalog.releases[0]),"verified catalog mutable");count++;
+  return count;
+}
+
+console.log("Signed catalog checks passed:",await runSignedCatalogTests(verifySignedReleaseCatalog,assert.ok));
