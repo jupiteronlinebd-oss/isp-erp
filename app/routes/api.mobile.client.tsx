@@ -30,7 +30,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
     Promise.resolve().then(() => env.DB.prepare("SELECT pppoe_username,started_at,ended_at,duration_seconds,download_bytes,upload_bytes,remote_ip,status FROM network_pppoe_sessions WHERE customer_id=? ORDER BY started_at DESC LIMIT 10").bind(session.customerId).all()),
   ]);
   const optionalRows = (result: PromiseSettledResult<D1Result<Record<string, unknown>>>, label: string) => {
-    if (result.status === "fulfilled" && result.value.success) return result.value.results || [];
+    if (result.status === "fulfilled" && result.value.success === true) return result.value.results || [];
     const reason = result.status === "rejected" ? result.reason : "D1 query unsuccessful";
     console.error("Mobile client optional data unavailable:", label, reason instanceof Error ? reason.message : String(reason));
     return [];
@@ -51,6 +51,12 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
       liveStatusSource: customer.status_source || "unconfigured",
       statusCheckedAt: customer.last_checked_at,
       offlineSince: customer.offline_since,
+    },
+    sectionAvailability: {
+      invoices: invoices.status === "fulfilled" && invoices.value.success === true,
+      tickets: tickets.status === "fulfilled" && tickets.value.success === true,
+      usage: usage.status === "fulfilled" && usage.value.success === true,
+      sessions: sessions.status === "fulfilled" && sessions.value.success === true,
     },
     invoices: optionalRows(invoices, "invoices"),
     tickets: optionalRows(tickets, "tickets"),

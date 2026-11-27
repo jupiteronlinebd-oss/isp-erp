@@ -33,6 +33,7 @@ const bn: Record<string, string> = {
   'Enter a subject and describe the issue.':'বিষয় ও সমস্যার বিস্তারিত লিখুন।','Ticket could not be created.':'টিকিট তৈরি করা যায়নি।','Support ticket':'সাপোর্ট টিকিট','created.':'তৈরি হয়েছে।',
   'Your tickets':'আপনার টিকিট','Recent records':'সাম্প্রতিক রেকর্ড','Search ticket number or subject':'টিকিট নম্বর বা বিষয় দিয়ে খুঁজুন','Search loaded support tickets':'পাওয়া সাপোর্ট টিকিটগুলোতে খুঁজুন',
   'Priority':'গুরুত্ব','Created':'তৈরি','No matching tickets':'মিল পাওয়া টিকিট নেই','No recent tickets available':'সাম্প্রতিক টিকিট পাওয়া যায়নি','You can create a support ticket using the form above.':'ওপরের ফর্ম থেকে সাপোর্ট টিকিট তৈরি করতে পারেন।',
+  'Records temporarily unavailable':'রেকর্ড সাময়িকভাবে পাওয়া যাচ্ছে না','Refresh to retry loading these records.':'রেকর্ড আবার লোড করতে হালনাগাদ করুন।','No recorded usage':'ব্যবহারের কোনো রেকর্ড নেই',
   'Home':'হোম','Bills':'বিল','Active':'সক্রিয়','Inactive':'নিষ্ক্রিয়','Paid':'পরিশোধিত','Unpaid':'অপরিশোধিত','Partial':'আংশিক','Overdue':'বকেয়া','Pending':'অপেক্ষমাণ',
   'Resolved':'সমাধান হয়েছে','Closed':'বন্ধ','Open':'খোলা','In Progress':'চলমান','Blocked':'ব্লক করা','Suspended':'স্থগিত','High':'বেশি','Medium':'মাঝারি','Low':'কম','Urgent':'জরুরি','Unconfigured':'কনফিগার করা হয়নি',
 };
@@ -41,13 +42,20 @@ function useCustomerText() {
   return (value: string) => language === 'bn' ? bn[value] || value : value;
 }
 
+type DashboardSection = 'invoices' | 'tickets' | 'usage' | 'sessions';
 type Dashboard = {
+  sectionAvailability?: Partial<Record<DashboardSection, boolean>>;
   customer: { name:string; customerCode:string; pppoeUsername?:string; packageName?:string; speedMbps?:number; monthlyBill?:number; expiresAt?:string; serviceStatus?:string; billingStatus?:string; liveStatus:string; liveStatusSource:string; statusCheckedAt?:string; offlineSince?:string };
   invoices: {id:number;invoice_number:string;amount:number;status:string;issue_date:string;due_date?:string}[];
   tickets: {id:number;ticket_number:string;subject:string;priority:string;status:string;created_at:string}[];
   usage: {date:string;download_bytes:number;upload_bytes:number;total_bytes:number;peak_download_mbps:number;online_hours:number;ip_address?:string}[];
   sessions: {started_at:string;ended_at?:string;duration_seconds:number;remote_ip?:string;status:string}[];
 };
+// Older servers cannot distinguish failed reads from healthy empty arrays.
+function sectionAvailable(data: Dashboard, section: DashboardSection): boolean {
+  const availability = data.sectionAvailability?.[section];
+  return availability === true || (availability === undefined && data[section].length > 0);
+}
 const asJson=async(response:Response)=>response.json().catch(()=>({})) as Promise<any>;
 const formatBytes=(v:number)=>{if(v==null||!Number.isFinite(Number(v))||Number(v)<0)return '—';if(Number(v)===0)return '0 B';const units=['B','KB','MB','GB','TB'];const i=Math.max(0,Math.min(Math.floor(Math.log(Number(v))/Math.log(1024)),units.length-1));return `${(Number(v)/1024**i).toFixed(i>1?2:0)} ${units[i]}`;};
 const money = (value: number | null | undefined) => value == null || !Number.isFinite(Number(value)) ? '—' : `৳${Number(value).toFixed(2)}`;
@@ -71,6 +79,10 @@ function Detail({ title, value }: { title: string; value?: string }) {
 function EmptyState({ title, message }: { title: string; message: string }) {
   const t = useCustomerText();
   return <View style={styles.empty}><Text style={styles.emptyTitle}>{t(title)}</Text><Text style={styles.muted}>{t(message)}</Text></View>;
+}
+
+function SectionUnavailable() {
+  return <EmptyState title="Records temporarily unavailable" message="Refresh to retry loading these records."/>;
 }
 
 function InvoiceCard({ invoice }: { invoice: Dashboard['invoices'][number] }) {
@@ -150,27 +162,27 @@ function CustomerDashboard({identity,logout}: {identity: MobileIdentity; logout:
         </View>
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Internet usage')}</Text><Text style={styles.sectionHint}>{t('Latest available days')}</Text></View>
         <View style={styles.card}>
-          {data.usage.length?data.usage.slice(0,7).map(item=><View key={item.date} style={styles.usageRow}><Text style={styles.usageDate}>{item.date}</Text><View style={styles.usageMetrics}><View style={styles.usageMetric}><Text style={styles.muted}>↓ {t('Download')}</Text><Text style={styles.textStrong}>{formatBytes(item.download_bytes)}</Text></View><View style={styles.usageMetric}><Text style={styles.muted}>↑ {t('Upload')}</Text><Text style={styles.textStrong}>{formatBytes(item.upload_bytes)}</Text></View></View></View>):<EmptyState title="Usage is unavailable" message="Your recorded internet usage will appear here when available."/>}
+          {!sectionAvailable(data,'usage')?<SectionUnavailable/>:data.usage.length?data.usage.slice(0,7).map(item=><View key={item.date} style={styles.usageRow}><Text style={styles.usageDate}>{item.date}</Text><View style={styles.usageMetrics}><View style={styles.usageMetric}><Text style={styles.muted}>↓ {t('Download')}</Text><Text style={styles.textStrong}>{formatBytes(item.download_bytes)}</Text></View><View style={styles.usageMetric}><Text style={styles.muted}>↑ {t('Upload')}</Text><Text style={styles.textStrong}>{formatBytes(item.upload_bytes)}</Text></View></View></View>):<EmptyState title="No recorded usage" message="Your recorded internet usage will appear here when available."/>}
         </View>
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Recent invoices')}</Text><Pressable accessibilityRole="button" onPress={()=>setTab('history')}><Text style={styles.link}>{t('View all')} →</Text></Pressable></View>
-        {data.invoices.length?data.invoices.slice(0,3).map(item=><InvoiceCard key={item.id} invoice={item}/>):<EmptyState title="No recent invoices available" message="Refresh to check for new invoice records."/>}
+        {!sectionAvailable(data,'invoices')?<SectionUnavailable/>:data.invoices.length?data.invoices.slice(0,3).map(item=><InvoiceCard key={item.id} invoice={item}/>):<EmptyState title="No recent invoices available" message="Refresh to check for new invoice records."/>}
       </>:tab==='history'?<>
         <Text style={styles.heading}>{t('My invoices')}</Text>
         <Text style={styles.muted}>{t('Recent invoice records for your account. A payment button will appear only when secure online payment is available.')}</Text>
         <TextInput value={invoiceSearch} onChangeText={setInvoiceSearch} placeholder={t('Search invoice number or issue date')} placeholderTextColor="#7c8594" autoCorrect={false} style={styles.search} accessibilityLabel={t('Search loaded invoices')}/>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}><FilterChip title="All" selected={invoiceStatus==='all'} onPress={()=>setInvoiceStatus('all')}/>{invoiceStatuses.map(status=><FilterChip key={status} title={label(status)} selected={invoiceStatus===status} onPress={()=>setInvoiceStatus(status)}/>)}</ScrollView>
-        <Text style={styles.results}>{language==='bn'?`সাম্প্রতিক ${data.invoices.length}টির মধ্যে ${invoices.length}টি দেখানো হচ্ছে`:`Showing ${invoices.length} of ${data.invoices.length} recent records`}</Text>
+        {!sectionAvailable(data,'invoices')?<SectionUnavailable/>:<><Text style={styles.results}>{language==='bn'?`সাম্প্রতিক ${data.invoices.length}টির মধ্যে ${invoices.length}টি দেখানো হচ্ছে`:`Showing ${invoices.length} of ${data.invoices.length} recent records`}</Text>
         {invoices.map(item=><InvoiceCard key={item.id} invoice={item}/>)}
-        {!invoices.length?<EmptyState title={data.invoices.length?'No matching invoices':'No recent invoices available'} message={data.invoices.length?'Try another search or select All.':'Refresh to check for new invoice records.'}/>:null}
+        {!invoices.length?<EmptyState title={data.invoices.length?'No matching invoices':'No recent invoices available'} message={data.invoices.length?'Try another search or select All.':'Refresh to check for new invoice records.'}/>:null}</>}
       </>:tab==='ping'?<>
         <Text style={styles.heading}>{t('Connection monitoring')}</Text>
         <View style={styles.recordCard}>
           <View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{t('Your connection')}</Text><StatusBadge value={data.customer.liveStatus}/></View><Detail title="PPPoE ID" value={data.customer.pppoeUsername}/><Detail title="Last checked" value={dateLabel(data.customer.statusCheckedAt)}/>{data.customer.liveStatus==='offline'?<Detail title="Offline since" value={dateLabel(data.customer.offlineSince)}/>:null}</View>
           <View style={styles.recordFooter}><Text style={styles.footerText}>{t('Status source')}</Text><Text style={styles.footerValue}>{t(label(data.customer.liveStatusSource))}</Text></View>
         </View>
-        <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Recent sessions')}</Text><Text style={styles.sectionHint}>{language==='bn'?`সর্বশেষ পাওয়া ${Math.min(data.sessions.length,10)}টি`:`Latest ${Math.min(data.sessions.length,10)} available`}</Text></View>
-        {data.sessions.slice(0,10).map((item,i)=><View key={`${item.started_at}-${i}`} style={styles.recordCard}><View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{item.remote_ip||t('IP unavailable')}</Text><StatusBadge value={item.status}/></View><Detail title="Started" value={dateLabel(item.started_at)}/>{item.ended_at?<Detail title="Ended" value={dateLabel(item.ended_at)}/>:null}</View><View style={styles.recordFooter}><Text style={styles.footerText}>{t('Recorded duration')}</Text><Text style={styles.footerValue}>{t(durationLabel(item.duration_seconds))}</Text></View></View>)}
-        {!data.sessions.length?<EmptyState title="No recent sessions available" message="Recorded connection sessions will appear here."/>:null}
+        <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Recent sessions')}</Text><Text style={styles.sectionHint}>{sectionAvailable(data,'sessions')?(language==='bn'?`সর্বশেষ পাওয়া ${Math.min(data.sessions.length,10)}টি`:`Latest ${Math.min(data.sessions.length,10)} available`):t('Unavailable')}</Text></View>
+        {!sectionAvailable(data,'sessions')?<SectionUnavailable/>:<>{data.sessions.slice(0,10).map((item,i)=><View key={`${item.started_at}-${i}`} style={styles.recordCard}><View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{item.remote_ip||t('IP unavailable')}</Text><StatusBadge value={item.status}/></View><Detail title="Started" value={dateLabel(item.started_at)}/>{item.ended_at?<Detail title="Ended" value={dateLabel(item.ended_at)}/>:null}</View><View style={styles.recordFooter}><Text style={styles.footerText}>{t('Recorded duration')}</Text><Text style={styles.footerValue}>{t(durationLabel(item.duration_seconds))}</Text></View></View>)}
+        {!data.sessions.length?<EmptyState title="No recent sessions available" message="Recorded connection sessions will appear here."/>:null}</>}
         <View style={styles.infoCard}><Text style={styles.muted}>{t('Live ping latency is not available for this account yet.')}</Text></View>
       </>:<>
         <Text style={styles.heading}>{t('Support & tickets')}</Text>
@@ -178,9 +190,9 @@ function CustomerDashboard({identity,logout}: {identity: MobileIdentity; logout:
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Your tickets')}</Text><Text style={styles.sectionHint}>{t('Recent records')}</Text></View>
         <TextInput value={ticketSearch} onChangeText={setTicketSearch} placeholder={t('Search ticket number or subject')} placeholderTextColor="#7c8594" autoCorrect={false} style={styles.search} accessibilityLabel={t('Search loaded support tickets')}/>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}><FilterChip title="All" selected={ticketStatus==='all'} onPress={()=>setTicketStatus('all')}/>{ticketStatuses.map(status=><FilterChip key={status} title={label(status)} selected={ticketStatus===status} onPress={()=>setTicketStatus(status)}/>)}</ScrollView>
-        <Text style={styles.results}>{language==='bn'?`সাম্প্রতিক ${data.tickets.length}টির মধ্যে ${tickets.length}টি দেখানো হচ্ছে`:`Showing ${tickets.length} of ${data.tickets.length} recent records`}</Text>
+        {!sectionAvailable(data,'tickets')?<SectionUnavailable/>:<><Text style={styles.results}>{language==='bn'?`সাম্প্রতিক ${data.tickets.length}টির মধ্যে ${tickets.length}টি দেখানো হচ্ছে`:`Showing ${tickets.length} of ${data.tickets.length} recent records`}</Text>
         {tickets.map(item=><View key={item.id} style={styles.recordCard}><View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.ticketNumber}>{item.ticket_number}</Text><StatusBadge value={item.status}/></View><Text style={styles.cardTitle}>{item.subject}</Text><Text style={styles.muted}>{t('Priority')}: {t(label(item.priority))}</Text></View><View style={styles.recordFooter}><Text style={styles.footerText}>{t('Created')}: {t(dateLabel(item.created_at))}</Text></View></View>)}
-        {!tickets.length?<EmptyState title={data.tickets.length?'No matching tickets':'No recent tickets available'} message={data.tickets.length?'Try another search or select All.':'You can create a support ticket using the form above.'}/>:null}
+        {!tickets.length?<EmptyState title={data.tickets.length?'No matching tickets':'No recent tickets available'} message={data.tickets.length?'Try another search or select All.':'You can create a support ticket using the form above.'}/>:null}</>}
       </>}</>:null}
     </ScrollView>
     <View style={styles.bottomNav}>{([['home','home','Home'],['ping','network','Connection'],['history','billing','Bills'],['support','support','Support']] as const).map(([key,icon,title])=><Pressable accessibilityRole="tab" accessibilityState={{selected:tab===key}} accessibilityLabel={t(title)} key={key} onPress={()=>setTab(key)} style={styles.navItem}><AppIcon name={icon} size={23} color={tab===key?'#496f9d':'#9198a3'}/><Text style={[styles.navLabel,tab===key&&styles.navSelected]}>{t(title)}</Text>{tab===key?<View style={styles.navMarker}/>:null}</Pressable>)}</View>

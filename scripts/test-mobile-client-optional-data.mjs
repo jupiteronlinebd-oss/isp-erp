@@ -61,14 +61,17 @@ assert.equal(healthy.status, 200);
 assert.equal(healthy.body.customer.customerCode, 'X-42');
 for (const section of sections) {
   assert.deepEqual(healthy.body[section], []);
+  assert.equal(healthy.body.sectionAvailability[section], true);
   for (const cause of ['prepare error', 'bind error', 'reject', 'unsuccessful']) {
     const mixed = await getDashboard(Object.fromEntries(sections.map(key => [key, key === section ? cause : [{ id: key }]])));
     assert.equal(mixed.status, 200);
     assert.equal(mixed.body.customer.customerCode, 'X-42');
     assert.deepEqual(mixed.body[section], []);
+    assert.equal(mixed.body.sectionAvailability[section], false);
     assert.doesNotMatch(JSON.stringify(mixed.body), /private|must-not-return|D1 query unsuccessful/);
     for (const other of sections.filter(key => key !== section)) {
       assert.deepEqual(mixed.body[other], [{ id: other }]);
+      assert.equal(mixed.body.sectionAvailability[other], true);
     }
   }
 }
@@ -108,3 +111,18 @@ db.exec('DELETE FROM customer_connection_state');
 assert.equal(db.prepare(query).get(42).connection_status,'unknown');
 db.close();
 console.log('Mobile customer reads: 16 isolated optional failures, session scope, and 10 SQLite freshness cases passed');
+
+// Exercise the actual native compatibility helper, not a duplicate implementation.
+const native = readFileSync("apps/mobile/src/app/client.tsx", "utf8");
+const helperSource = native.match(/function sectionAvailable\(data: Dashboard, section: DashboardSection\): boolean \{[\s\S]*?\n\}/)[0];
+const sectionAvailable = new Function(stripTypeScriptTypes(helperSource) + '\nreturn sectionAvailable;')();
+for (const section of sections) {
+  assert.equal(sectionAvailable({[section]:[],sectionAvailability:{[section]:true}},section),true);
+  assert.equal(sectionAvailable({[section]:[],sectionAvailability:{[section]:false}},section),false);
+  assert.equal(sectionAvailable({[section]:[]},section),false);
+  assert.equal(sectionAvailable({[section]:[{id:1}]},section),true);
+  assert.equal(sectionAvailable({[section]:[{id:1}],sectionAvailability:{[section]:false}},section),false);
+  assert.equal(sectionAvailable({[section]:[],sectionAvailability:{[section]:"true"}},section),false);
+  assert.ok(native.includes("!sectionAvailable(data,'"+section+"')?<SectionUnavailable/>"),section+' UI must handle unavailable data');
+}
+console.log('Mobile optional section availability compatibility and presentation checks passed');
