@@ -1,3 +1,4 @@
+import { handleMfsSmsIngest } from "./lib/mfs-sms-ingest";
 import { dispatchInvoiceWhatsapp, invoiceWhatsappWebhook } from "../app/lib/invoice-whatsapp.server";
 import { invoiceNoticeDetails, monthlyInvoicePortalUrl } from "../app/lib/invoice-delivery";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
@@ -1741,6 +1742,7 @@ export default {
 
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/api/ipn/mfs-sms-ingest") return securityHeaders(await handleMfsSmsIngest(request,env as Env & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;MFS_SMS_INGEST_MODE?:string}));
     const page = documentPath(path);
     if (path === "/__manifest") {
       // Older open tabs still ask for lazy route patches after a deployment.

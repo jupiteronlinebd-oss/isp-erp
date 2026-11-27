@@ -118,6 +118,7 @@ python3 scripts/test-olt-router-discovery.py
 python3 scripts/test-olt-four-vendor-profiles.py
 python3 scripts/test-payment-settlement.py
 node scripts/test-payment-credential-vault.mjs
+node scripts/test-payment-mfs-evidence.mjs
 python3 scripts/test-network-discovery-switch-fifo.py
 node scripts/test-router-agent-schema-compat.mjs
 node scripts/test-customer-monitoring-freshness.mjs

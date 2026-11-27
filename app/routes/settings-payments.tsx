@@ -10,7 +10,7 @@ import {sealGatewayCredentials,readGatewayTenant,reserveGatewayStepUp,type Gatew
 const labels=SETTLEMENT_GATEWAY_LABELS;
 const PAYBILL_PROVIDERS=["BKASH_PAYBILL","SSL_COMMERZ_PAYBILL","NAGAD_PAYBILL","ROCKET_PAYBILL","FOSTER_PAYMENT_PAYBILL","WALLETMIX_PAYBILL","BKASH_VFCP","SHURJOPAY_WEBHOOK","OTT_HUB"] as const;
 const PROVIDERS=[...SETTLEMENT_GATEWAYS,...PAYBILL_PROVIDERS];
-const MERCHANT_PROVIDERS=[...PROVIDERS,"shurjopay","stripe","paypal","razorpay"] as const;
+const MERCHANT_PROVIDERS=[...PROVIDERS,"shurjopay","stripe","paypal","razorpay","mfs_sms_bkash","mfs_sms_nagad","mfs_sms_rocket","mfs_sms_upay"] as const;
 const response=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
@@ -41,6 +41,7 @@ export async function action({context,request}:ActionFunctionArgs){
   const environment=String(form.get("environment")||"");const apiBase=String(form.get("api_base_url")||"").trim();
   const apiKey=String(form.get("api_key")||"");const apiSecret=String(form.get("api_secret")||"");const apiUsername=String(form.get("api_username")||"");const apiPassword=String(form.get("api_password")||"");const merchantPrivateKey=String(form.get("merchant_private_key")||"");const gatewayPublicKey=String(form.get("gateway_public_key")||"");const storePassword=String(form.get("store_password")||"");const ipnSecret=String(form.get("ipn_secret")||"");
   if(!(MERCHANT_PROVIDERS as readonly string[]).includes(provider)||!accountName||accountName.length>100||!merchantId||merchantId.length>150||!Number.isSafeInteger(branch)||branch<1||(pop!==null&&(!Number.isSafeInteger(pop)||pop<1))||!["sandbox","live"].includes(environment)||[apiKey,apiSecret,apiUsername,apiPassword,merchantPrivateKey,gatewayPublicKey,storePassword,ipnSecret].some(v=>v.length>8192))return response({success:false,error:"Invalid merchant account fields"},400);
+  if(provider.startsWith("mfs_sms_")&&(!/^[0-9a-f]{64}$/.test(ipnSecret)||apiBase))return response({success:false,error:"MFS receiver draft requires its own 64-hex signing secret and no API URL."},400);
   if(apiBase.length>2048)return response({success:false,error:"API base URL is too long"},400);
   if(apiBase){try{const u=new URL(apiBase);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.port||u.hostname==="localhost"||u.hostname.endsWith(".local")||u.hostname.endsWith(".internal")||/^(?:127|10|192\.168|169\.254)\./.test(u.hostname))return response({success:false,error:"Use a public HTTPS API base URL without credentials, query, or custom port"},400);}catch{return response({success:false,error:"Invalid HTTPS API base URL"},400);}}
   if(!await env.DB.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branch).first())return response({success:false,error:"Select an active Branch"},400);
@@ -57,7 +58,7 @@ export async function action({context,request}:ActionFunctionArgs){
    const auth=await env.DB.prepare("SELECT a.password_hash,a.password_salt,a.iterations FROM staff_auth a JOIN staff st ON st.id=a.staff_id WHERE a.staff_id=? AND st.is_active=1 AND st.role IN ('admin','super_admin')").bind(s.staffId).first<{password_hash:string;password_salt:string;iterations:number}>();
    if(!auth||!await verifyPassword(password,auth.password_hash,auth.password_salt,auth.iterations))return response({success:false,error:"Current password verification failed."},403);
    const accountRef="vault:"+crypto.randomUUID();
-   const scope:GatewayCredentialScope={tenantId,purpose:"merchant",provider,environment:environment as "sandbox"|"live",accountRef,branchId:branch,popId:pop,apiBaseUrl:apiBase||null};
+   const scope:GatewayCredentialScope={tenantId,purpose:provider.startsWith("mfs_sms_")?"ipn":"merchant",provider,environment:environment as "sandbox"|"live",accountRef,branchId:branch,popId:pop,apiBaseUrl:apiBase||null};
    const encrypted=await sealGatewayCredentials(encryptionKey,scope,{merchantId,apiKey,apiSecret,apiUsername,apiPassword,merchantPrivateKey,gatewayPublicKey,storePassword,ipnSecret});
    // The existing table stores a non-secret account reference instead of the
    // actual merchant ID. No legacy ciphertext is changed or reinterpreted.

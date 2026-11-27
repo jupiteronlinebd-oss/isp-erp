@@ -1,9 +1,20 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
+import {readGatewayTenant} from "../../workers/lib/gateway-credential-vault";
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const s=await getStaffSession(env,request);
  if(!s||!hasPermission(s,"payments.unmatched.view"))return Response.json({success:false,error:"Unmatched payment view permission required"},{status:403});
- const u=new URL(request.url);const status=u.searchParams.get("status")==="assigned_pending"?"assigned_pending":"unmatched";
+ const u=new URL(request.url);
+ if(u.searchParams.get("status")==="mfs_evidence"){
+  if(!["admin","super_admin"].includes(s.role))return Response.json({success:false,error:"MFS evidence review requires an administrator"},{status:403,headers:{"Cache-Control":"no-store"}});
+  const tenantId=await readGatewayTenant(env.DB);
+  if(!tenantId)return Response.json({success:false,error:"Registered installation required"},{status:503,headers:{"Cache-Control":"no-store"}});
+  try{
+   const {results}=await env.DB.prepare("SELECT receiver_id,event_id,environment,provider,transaction_id,amount_minor,customer_reference,payer_suffix,received_at_ms FROM payment_mfs_sms_evidence WHERE tenant_id=? ORDER BY received_at_ms DESC LIMIT 100").bind(tenantId).all();
+   return Response.json({success:true,data:results},{headers:{"Cache-Control":"private, no-store"}});
+  }catch{return Response.json({success:false,error:"MFS evidence inbox unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
+ }
+ const status=u.searchParams.get("status")==="assigned_pending"?"assigned_pending":"unmatched";
  const {results}=await env.DB.prepare("SELECT u.*,st.name AS created_by_name FROM unmatched_payments u LEFT JOIN staff st ON st.id=u.created_by WHERE u.status=? ORDER BY u.created_at DESC LIMIT 100").bind(status).all();
  return Response.json({success:true,data:results},{headers:{"Cache-Control":"no-store"}});
 }
