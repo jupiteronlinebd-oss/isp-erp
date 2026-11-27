@@ -106,7 +106,18 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  const cameraRef=useRef<HTMLInputElement>(null);
  const uploadRef=useRef<HTMLInputElement>(null);
  const backRef=useRef<HTMLInputElement>(null);
+ const pendingBanglaName=useRef<{field:HTMLInputElement;value:string}|null>(null);
+ const clearReplacedBanglaName=()=>{
+  const previous=pendingBanglaName.current;
+  pendingBanglaName.current=null;
+  if(!previous||previous.field!==ref.current?.closest("form")?.elements.namedItem("name_bn")||previous.field.value!==previous.value)return;
+  const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")?.set;
+  if(setter)setter.call(previous.field,"");else previous.field.value="";
+  previous.field.dispatchEvent(new Event("input",{bubbles:true}));
+  previous.field.dispatchEvent(new Event("change",{bubbles:true}));
+ };
  const applyScannedFields=(extracted:KycFields,replaceExisting:boolean)=>{
+  if(replaceExisting&&extracted.name_bn)pendingBanglaName.current=null;
   const form=ref.current?.closest("form");
   let count=0;
   for(const [name,value] of Object.entries(extracted)){
@@ -119,6 +130,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
      const prototype=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;
      const setter=Object.getOwnPropertyDescriptor(prototype,"value")?.set;
      if(setter)setter.call(el,value);else el.value=value;
+     if(name==="name_bn"&&!replaceExisting&&el instanceof HTMLInputElement)pendingBanglaName.current={field:el,value};
     el.dispatchEvent(new Event("input",{bubbles:true}));
      el.dispatchEvent(new Event("change",{bubbles:true}));
     count++;
@@ -132,6 +144,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
   if(selected.length>2){setStatus("Select at most two images for one document.");return;}
   const originals=append&&latestFiles.current.length?[latestFiles.current[0],selected[0]]:selected;
   if(!ref.current)return;
+  if(!append)clearReplacedBanglaName();
   ref.current.value=""; // Never submit an older image after a failed replacement.
   showPrepared(null);latestFiles.current=[];
   setPrepared(false);setFields({});setProfileSuggestion({});setKind(null);setNumber("");setUploadedName("");setSideCount(0);setTurns(0);

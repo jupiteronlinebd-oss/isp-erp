@@ -137,6 +137,37 @@ const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
 
+// Optional Bangla identity text is added without changing previously saved clients.
+{
+  const state=fixture();
+  state.sqlite.exec(fs.readFileSync("migrations/0190_customer_bangla_name.sql","utf8"));
+  assert.equal(row(state).name_bn,null);
+  principal=actor(100,["*"],"admin");
+  const layout=(await create.loader(args(state,undefined,1,"GET"))).layout;
+  const bangla="পরীক্ষার বাংলা নাম";
+  const newClient=newForm({name_bn:" "+bangla+" "});
+  assertSaved(await call(create.action,args(state,newClient)),"Client Add saves Bangla name");
+  assert.equal(lastCreateInput.name_bn,bangla.normalize("NFC"),"Add forwards the normalized saved name to the writer");
+  const real=await load("app/lib/db.ts",{real:true});
+  if(real.status!=="evaluated")await real.evaluate();
+  await real.namespace.createCustomer(state.env.DB,{name:"Database fixture",phone:"01700000099",client_code:"FIXTURE-BANGLA",name_bn:lastCreateInput.name_bn});
+  const saved=state.sqlite.prepare("SELECT name_bn FROM customers WHERE client_code='FIXTURE-BANGLA'").get();
+  assert.equal(saved.name_bn,bangla.normalize("NFC"));
+  const revision=String(layout.revision);
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,name_bn:bangla}))),"Existing client saves Bangla name");
+  assert.equal(row(state).name_bn,bangla.normalize("NFC"));
+  const loaded=await edit.loader(args(state,undefined,1,"GET"));
+  assert.equal(loaded.customer.name_bn,bangla.normalize("NFC"),"Edit loader shows the saved name");
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision}))),"Unsubmitted Bangla name stays unchanged");
+  assert.equal(row(state).name_bn,bangla.normalize("NFC"));
+  assertFailure(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,name_bn:"ক".repeat(191)}))),"Overlong Bangla name");
+  assert.equal(row(state).name_bn,bangla.normalize("NFC"));
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,name_bn:""}))),"Optional Bangla name can be cleared explicitly");
+  assert.equal(row(state).name_bn,null);
+  assert.equal(row(state).name,"Fixture customer");
+  principal=actor();state.sqlite.close();
+}
+
 // #826: exercise the same configured entry layout on a real existing-record update.
 // Missing hidden values, a forged hidden input, documents, balance and identity must survive.
 {
