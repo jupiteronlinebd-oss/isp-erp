@@ -6,7 +6,13 @@ const photoHeaders={"Cache-Control":"private, no-store","X-Content-Type-Options"
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv & {CUSTOMER_DOCUMENTS?:R2Bucket};
-  const session=await getClientSession(env,request);
+  let session: Awaited<ReturnType<typeof getClientSession>>;
+  try {
+    session = await getClientSession(env, request, { throwOnError: true });
+  } catch {
+    if(new URL(request.url).searchParams.get("view")==="profile-photo")return new Response(null,{status:503,headers:photoHeaders});
+    return Response.json({ success: false, error: "Session verification temporarily unavailable; retry shortly", retryable: true }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
   if(new URL(request.url).searchParams.get("view")==="profile-photo"){
     if(!session)return new Response(null,{status:401,headers:photoHeaders});
     const owner=await env.DB.prepare("SELECT customer_photo_key FROM customers WHERE id=?").bind(session.customerId).first<{customer_photo_key:string|null}>();

@@ -30,7 +30,15 @@ export async function loadStaffDashboard(identity: MobileIdentity | null, reques
       if (!response.ok || !body || body.success === false) throw new Error(key);
       if (key === 'counts') { const value=record(body.data); if(!value) throw new Error(key); result.counts=value; }
       else if (key === 'collections') { const value=record(body.summary); if(!value) throw new Error(key); result.collections=value; }
-      else { if(!Array.isArray(body.data)) throw new Error(key); result[key]=body.data.map(record).filter((row):row is DashboardRecord => row!==null); }
+      else {
+        if(!Array.isArray(body.data)) throw new Error(key);
+        const rows = body.data.map(record);
+        // Dropping malformed rows can turn an incomplete or corrupt response into
+        // a misleading empty list or partial chart. Treat the whole read as unavailable.
+        if (!rows.every((row): row is DashboardRecord => row !== null &&
+          typeof row.id === 'number' && Number.isSafeInteger(row.id) && row.id > 0)) throw new Error(key);
+        result[key] = rows;
+      }
     } catch { result.errors.push(key); }
   }));
   result.refreshedAt = Date.now();

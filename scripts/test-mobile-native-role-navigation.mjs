@@ -8,13 +8,13 @@ import './test-mobile-storage-serial.mjs';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const read = path => readFileSync(path, 'utf8');
-function loadTs(path, imports = {}) {
+function loadTs(path, imports = {}, globals = {}) {
   const js = ts.transpileModule(read(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
   vm.runInNewContext(js, { exports, require: id => {
     if (Object.hasOwn(imports, id)) return imports[id];
     throw new Error(`Unexpected runtime dependency: ${id}`);
-  }, Response, Request, Headers, URL, URLSearchParams, console, setTimeout, clearTimeout });
+  }, Response, Request, Headers, URL, URLSearchParams, console, setTimeout, clearTimeout, AbortController, ...globals });
   return exports;
 }
 const source = read('apps/mobile/src/app/index.tsx');
@@ -52,6 +52,33 @@ for(const isWeb of [false,true]){
 }
 assert.equal(await recovery.requestStaffRecovery('user@example.com',{origin:recoveryOrigin,isWeb:false,send:async()=>{throw new Error('network');}}),'instructions');
 assert.equal(recoveryCalls.length,2);
+
+ // Simulated clocks and hung fetch: no real delay or network activity.
+{
+  let timeout, cleared = 0, delay, sent = 0, requestSignal;
+  const bounded = loadTs('apps/mobile/src/lib/staff-recovery.ts', {}, {
+    setTimeout: (cb, ms) => { timeout = cb; delay = ms; return 123; },
+    clearTimeout: id => { assert.equal(id, 123); cleared++; },
+  });
+  const hung = (_url, init) => { sent++; requestSignal = init.signal; return new Promise(() => {}); };
+  const first = bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,send:hung});
+  assert.equal(delay, 15000);
+  assert.equal(sent, 1);
+  timeout();
+  assert.equal(await first, 'instructions');
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(cleared, 1);
+  const outside = new AbortController();
+  const second = bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,signal:outside.signal,send:hung});
+  outside.abort();
+  assert.equal(await second, 'instructions');
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(cleared, 2);
+  assert.equal(await bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,signal:outside.signal,send:hung}), 'instructions');
+  assert.equal(sent, 2);
+  assert.equal(await bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:true,send:async()=>Response.json({success:true})}), 'instructions');
+  assert.equal(cleared, 3);
+}
 const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
 const sessionPolicy = loadTs('apps/mobile/src/auth/staff-session-policy.ts');
 for (const [status, body, expected] of [
@@ -179,6 +206,24 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   '@/lib/staff-modules': modules,
   '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': {},
 });
+// Core staff lists must distinguish a real empty result from a corrupt response.
+for (const endpoint of ['/api/customers?q=fixture', '/api/invoices', '/api/tickets', '/api/payments?page=2']) {
+  const key = endpoint.startsWith('/api/payments') ? 'payments' : 'data';
+  const valid = rows => ({ success: true, [key]: rows });
+  assert.equal(operations.validateStaffListPayload(endpoint, valid([])), true);
+  assert.equal(operations.validateStaffListPayload(endpoint, valid([{ id: 1 }, { id: 2, status: 'unknown' }])), true);
+  assert.equal(operations.validateStaffListPayload(endpoint, { success: true }), false);
+  for (const malformed of [null, {}, [null], ['row'], [{}], [{ id: 0 }], [{ id: '1' }], [{ id: 1.5 }], [{ id: 1 }, null]]) {
+    assert.equal(operations.validateStaffListPayload(endpoint, valid(malformed)), false);
+  }
+  assert.equal(operations.validateStaffListPayload(endpoint, { success: false, [key]: [] }), false);
+  assert.equal(operations.validateStaffListPayload(endpoint, { [key]: [] }), key === 'payments');
+}
+assert.equal(operations.validateStaffListPayload('/api/payments', { success: null, payments: [] }), false);
+assert.equal(operations.validateStaffListPayload('/api/mobile/staff?module=btrc', { months: [] }), true);
+const operationValidationSource = read('apps/mobile/src/app/operations.tsx');
+assert.match(operationValidationSource, /if \(!validateStaffListPayload\(path, result\)\) throw new Error/);
+assert.match(operationValidationSource, /if \(!validateStaffListPayload\('\/api\/customers', data\)\) throw new Error/);
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];
 const submitSupport = operations.createSupportSubmitter(async (path, init) => {
@@ -347,6 +392,19 @@ for (const body of [null, [], 'wrong body', { success: true, data: {} }]) {
   const malformedDashboard = await dashboardApi.loadStaffDashboard(staff(['billing.view']), async () => Response.json(body));
   assert.equal(malformedDashboard.invoices, null);
   assert.deepEqual(Array.from(malformedDashboard.errors), ['invoices']);
+}
+// Reject corrupted list payloads rather than silently filtering to false zeroes.
+for (const [permission, key] of [['billing.view', 'invoices'], ['customers.view', 'tickets']]) {
+  for (const data of [[null], [false], [[]], [{}], [{id: 0}], [{id: -1}], [{id: 1.5}], [{id: '1'}], [{id: 1, status: 'paid'}, null]]) {
+    const bad = await dashboardApi.loadStaffDashboard(staff([permission]), async () => Response.json({success:true,data}));
+    assert.equal(bad[key], null, `${key} malformed or mixed list must be unavailable`);
+    assert.deepEqual(Array.from(bad.errors), [key]);
+  }
+  for (const data of [[], [{id: 1, status: 'unknown'}]]) {
+    const good = await dashboardApi.loadStaffDashboard(staff([permission]), async () => Response.json({success:true,data}));
+    assert.deepEqual(plainDashboard(good[key]), data);
+    assert.deepEqual(Array.from(good.errors), []);
+  }
 }
 const partialDashboard = await dashboardApi.loadStaffDashboard(staff(['dashboard.view', 'billing.view']), async path =>
   path === '/api/dashboard'

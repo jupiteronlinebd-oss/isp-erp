@@ -27,6 +27,7 @@ const bn: Record<string, string> = {
   'No records found':'কোনো রেকর্ড পাওয়া যায়নি', 'No verified records were returned for these filters.':'এই ফিল্টারের জন্য কোনো যাচাইকৃত রেকর্ড পাওয়া যায়নি।',
   'Previous':'আগের', 'Next':'পরের', 'Page':'পৃষ্ঠা', 'Show more':'আরও দেখুন', 'Sign in again':'আবার লগ ইন',
   'Module unavailable':'মডিউল পাওয়া যাচ্ছে না', 'Your account cannot open this module.':'আপনার অ্যাকাউন্টের এই মডিউল খোলার অনুমতি নেই।',
+  'ERP returned incomplete records. Please retry.':'ERP থেকে অসম্পূর্ণ তথ্য এসেছে। আবার চেষ্টা করুন।',
   'Loading records…':'রেকর্ড লোড হচ্ছে…', 'Customer':'গ্রাহক', 'Code':'কোড', 'Phone':'ফোন',
   'Package':'প্যাকেজ', 'Monthly bill':'মাসিক বিল', 'Due':'বকেয়া', 'Expires':'মেয়াদ', 'Zone':'জোন',
   'Connection':'সংযোগ', 'Last checked':'সর্বশেষ যাচাই', 'Amount':'পরিমাণ', 'Status':'অবস্থা', 'Issued':'ইস্যু',
@@ -81,6 +82,18 @@ const bn: Record<string, string> = {
 };
 const list = (value: unknown): Row[] => Array.isArray(value)
   ? value.filter((item): item is Row => !!item && typeof item === 'object' && !Array.isArray(item)) : [];
+// These four D1-backed endpoints promise complete arrays with numeric record IDs.
+export function validateStaffListPayload(path: string, payload: Payload): boolean {
+  const endpoint = path.split('?')[0];
+  const key = endpoint === '/api/payments' ? 'payments'
+    : ['/api/customers', '/api/invoices', '/api/tickets'].includes(endpoint) ? 'data' : null;
+  if (!key) return true; // Other modules have different response contracts.
+  if (endpoint !== '/api/payments' && payload.success !== true) return false;
+  if (endpoint === '/api/payments' && payload.success !== undefined && payload.success !== true) return false;
+  const rows = payload[key];
+  return Array.isArray(rows) && rows.every(row => row !== null && typeof row === 'object'
+    && !Array.isArray(row) && typeof row.id === 'number' && Number.isSafeInteger(row.id) && row.id > 0);
+}
 const record = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
 const value = (v: unknown) => v == null || v === '' ? '—' : typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : '—';
 const money = (v: unknown) => v == null || v === '' || !Number.isFinite(Number(v)) ? '—' : `৳${Number(v).toLocaleString('en-BD', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -175,6 +188,7 @@ function SupportEditor({ edit, identity, t, onCancel, onSaved, onRefresh, onSign
       const data = record(await response.json().catch(() => null));
       if (controller.signal.aborted || !alive.current) return;
       if (!response.ok || data.success !== true) { setExpired(response.status === 401); throw new Error(value(data.message || data.error || 'Unable to search customers.')); }
+      if (!validateStaffListPayload('/api/customers', data)) throw new Error('ERP returned incomplete records. Please retry.');
       setCustomers(list(data.data)); setSearched(true);
     } catch (cause) {
       if (!controller.signal.aborted && alive.current) setError(cause instanceof Error ? cause.message : 'Unable to search customers.');
@@ -372,6 +386,7 @@ function StaffRecords({ identity, module, language, initialTab, initialQuery }: 
           sessionExpired = response.status === 401;
           throw new Error(typeof result.error === 'string' ? result.error : typeof result.message === 'string' ? result.message : 'Unable to load ERP records. Please retry.');
         }
+        if (!validateStaffListPayload(path, result)) throw new Error('ERP returned incomplete records. Please retry.');
         setRequestState({ path, refresh, data: result, error: '', expired: false, updatedAt: Date.now() });
       } catch (cause) {
         if (!controller.signal.aborted) setRequestState({ path, refresh, data: null, error: cause instanceof Error ? cause.message : 'Unable to load ERP records.', expired: sessionExpired });
@@ -459,7 +474,7 @@ function StaffRecords({ identity, module, language, initialTab, initialQuery }: 
     {module.key === 'btrc' && <View style={styles.notice}><Text style={styles.cardTitle}>{t('Saved monthly reports')}</Text><Text style={styles.muted}>{t('Select a month to view its saved report.')}</Text><ScrollView horizontal contentContainerStyle={styles.tabs}>{list(data?.months).map(item => <Pressable accessibilityRole="button" key={value(item.report_month)} onPress={() => { setMonth(String(item.report_month)); setPage(1); }} style={[styles.tab, month === item.report_month && styles.tabSelected]}><Text style={[styles.tabText, month === item.report_month && styles.tabTextSelected]}>{value(item.report_month)} · {value(item.subscriber_count)}</Text></Pressable>)}</ScrollView>{data && !list(data.months).length && <Text style={styles.muted}>{t('No saved monthly reports available.')}</Text>}{month && data && <><Detail label="Subscribers" content={data.total} t={t}/><Detail label="Recorded sessions" content={data.sessionCount} t={t}/><Detail label="Report generated" content={data.generatedAt} t={t}/></>}</View>}
     {module.key === 'paymentSettings' && <View style={styles.notice}><Text style={styles.cardTitle}>{t('Read-only configuration')}</Text><Text style={styles.muted}>{t('Gateway activation and merchant credentials are managed in ERP settings.')}</Text></View>}
     <View style={styles.resultsRow}><View style={styles.resultsHeading}><Text style={styles.caption}>{t(sourceLabel)}</Text>{data && <Text accessibilityLiveRegion="polite" style={styles.resultCount}>{t('Showing')} {shown}{paginated && knownTotal !== null && !statusFilter ? ` ${t('of')} ${knownTotal}` : module.key === 'customers' && knownTotal !== null ? ` ${t('of')} ${knownTotal}` : ` / ${sourceRecords.length} ${t('loaded records')}`}</Text>}</View>{current?.updatedAt && <Text style={styles.updatedAt}>{t('Updated at')}{'\n'}{new Date(current.updatedAt).toLocaleTimeString(language === 'bn' ? 'bn-BD' : 'en-BD', { hour: '2-digit', minute: '2-digit' })}</Text>}</View>
-    {error !== '' && <View style={styles.errorBox}><Text accessibilityRole="alert" style={styles.error}>{error}</Text><Pressable onPress={() => expired ? void logout().then(() => router.replace('/')) : setRefresh(n => n + 1)} style={styles.outline}><Text style={styles.link}>{t(expired ? 'Sign in again' : 'Retry')}</Text></Pressable></View>}
+    {error !== '' && <View style={styles.errorBox}><Text accessibilityRole="alert" style={styles.error}>{t(error)}</Text><Pressable onPress={() => expired ? void logout().then(() => router.replace('/')) : setRefresh(n => n + 1)} style={styles.outline}><Text style={styles.link}>{t(expired ? 'Sign in again' : 'Retry')}</Text></Pressable></View>}
   </View>;
   const footer = <View style={styles.footer}>{paginated && data && (!error) ? <View style={styles.pagination}><Pressable accessibilityRole="button" disabled={currentPage <= 1 || loading} onPress={() => setPage(Math.max(1, currentPage - 1))} style={[styles.outline, currentPage <= 1 && styles.disabled]}><Text style={styles.link}>{t('Previous')}</Text></Pressable><Text style={styles.muted}>{t('Page')} {currentPage}{knownPages > 0 ? ` / ${knownPages}` : ''}</Text><Pressable accessibilityRole="button" disabled={!hasNext || loading} onPress={() => setPage(currentPage + 1)} style={[styles.outline, !hasNext && styles.disabled]}><Text style={styles.link}>{t('Next')}</Text></Pressable></View> : !paginated && visibleCount < records.length ? <Pressable onPress={() => setVisibleCount(n => n + 25)} style={styles.outline}><Text style={styles.link}>{t('Show more')} ({Math.min(visibleCount, records.length)} / {records.length})</Text></Pressable> : null}<Text style={styles.caption}>{t('These screens show existing ERP records.')}</Text></View>;
   return <MobileShell title={t(module.label)} activeTab={module.key === 'billing' ? tab === 'payments' ? 'collection' : 'billing' : module.key === 'support' ? 'support' : 'more'}>
