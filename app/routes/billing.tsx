@@ -42,6 +42,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     .bind(customerId,...scopeArgs).first<{id:number;name:string;phone:string|null;client_code:string|null;username:string|null;monthly_bill:number|null;package_id:number|null;status:string|null}>();
   if(!selectedCustomer) throw new Response("Customer not found",{status:404});
   const args:(string|number)[]=[customerId,...scopeArgs];if(!admin)clauses.push(STAFF_CUSTOMER_SCOPE_SQL);
+  const invoiceId=Number(url.searchParams.get("invoice_id"));
+  if(Number.isSafeInteger(invoiceId)&&invoiceId>0){clauses.push("i.id = ?");args.push(invoiceId);}
   if (period) { clauses.push("COALESCE(i.billing_period,substr(i.issue_date,1,7)) = ?"); args.push(period); }
   if (status) { clauses.push("i.status = ?"); args.push(status); }
   if (q) {
