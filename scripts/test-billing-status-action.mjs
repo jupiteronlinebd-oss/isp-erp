@@ -541,7 +541,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/routes/daily-collecti
    if(name==="../lib/payment-referenced-months")return metadataExports;
    if(name==="../lib/invoice-presentation")return {printedBrand:async()=>({companyName:"Fixture ISP",logo:"/jupiter-logo.svg",address:"Fixture business address",showLogo:true})};
    if(name==="../lib/ui-settings.server")return {requirePrint:async()=>{}};
-   if(["react","react-router","react/jsx-runtime","../components/BillingStatusAction","../components/BillReceiveButton","../lib/use-ui-language"].includes(name)||name.endsWith(".css"))return {};
+   if(["react","react-router","react/jsx-runtime","../components/BillingStatusAction","../components/BillReceiveButton","../components/SearchableMultiPicker","../lib/use-ui-language"].includes(name)||name.endsWith(".css"))return {};
    throw new Error("Unexpected collection import "+name);
  }
 });
