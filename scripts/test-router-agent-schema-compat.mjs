@@ -41,7 +41,7 @@ function localModule(name){
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");
 
-function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false, recoverCommands = null, profileBatch = null } = {}) {
+function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false, recoverCommands = null, profileBatch = null, journalDb = null, journalReadError = false } = {}) {
   const calls = [], writes = [];
   const identity = {
     collectionRaw, routerId: 27, name: "TEST", isActive: 1, tokenIsActive: 1,
@@ -64,6 +64,11 @@ function environment({ collectionRaw=null, legacy = false, unexpected = false, m
             return this.values[0] === tokenHash ? identity : null;
           }
           if (sql.includes("WHERE t.pending_token_hash=?")) return null;
+          if (sql === "SELECT name FROM sqlite_master WHERE type='table' AND name='mikrotik_oracle_command_attempts'") {
+            if (journalReadError) throw new Error("D1_ERROR: database is locked");
+            // Use real isolated SQLite when supplied; older schemas lack this optional table.
+            return journalDb ? journalDb.prepare(sql).get() ?? null : null;
+          }
           if (sql.includes("SELECT ping_last_requested_at")) {
             if (legacy) throw new Error("D1_ERROR: no such column: ping_last_requested_at");
             return { ping_last_requested_at: null };
@@ -160,6 +165,12 @@ function request(value = token,capability = {}) {
     "unexpected heartbeat write failures must not be swallowed");
 }
 {
+  const {env,writes} = environment({journalReadError:true});
+  await assert.rejects(exports.handleMikrotikAgentPoll(request(),env), /database is locked/,
+    "a failed ownership lookup must not be treated as absent schema");
+  assert.ok(!writes.some(sql=>sql.includes("mikrotik_agent_commands")));
+}
+{
   const { env } = environment({ unexpected: true });
   await assert.rejects(exports.handleMikrotikAgentPoll(request(), env), /database is locked/,
     "unexpected DB errors must not be swallowed");
@@ -217,7 +228,7 @@ function request(value = token,capability = {}) {
     const read = () => db.prepare("SELECT id,router_id,customer_id,status,claimed_at,completed_at,last_error FROM mikrotik_agent_commands ORDER BY id").all();
     const before = read();
     let executions = 0;
-    const {env} = environment({recoverCommands(sql,values) {
+    const {env} = environment({journalDb:db,recoverCommands(sql,values) {
       for (const match of sql.matchAll(/\b(?:LIKE|GLOB)\s+'([^']*)'/gi)) {
         assert.ok(Buffer.byteLength(match[1])<=50,"D1 pattern exceeds 50 bytes");
       }
@@ -246,6 +257,14 @@ function request(value = token,capability = {}) {
     assert.equal((await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.21"}),env)).status,200);
     assert.equal(executions,2);
     assert.deepEqual(read(),after,"Repeated polls must preserve the same open commands and never revive older work");
+    // A migration becoming available after prior polls must take effect immediately.
+    db.exec("CREATE TABLE mikrotik_oracle_command_attempts(command_id INTEGER,customer_id INTEGER,outcome TEXT)");
+    db.exec("INSERT INTO mikrotik_agent_commands VALUES(33,27,201,'failed','claimed','completed','No MikroTik PPPoE profile is mapped to this client'),(34,27,202,'failed','claimed','completed','No MikroTik PPPoE profile is mapped to this client'),(35,27,203,'failed','claimed','completed','No MikroTik PPPoE profile is mapped to this client'),(36,27,204,'failed','claimed','completed','No MikroTik PPPoE profile is mapped to this client')");
+    db.exec("INSERT INTO mikrotik_oracle_command_attempts VALUES(33,201,'write_rejected'),(900,202,NULL),(901,203,'write_outcome_unconfirmed')");
+    assert.equal((await exports.handleMikrotikAgentPoll(request(token,{agent_version:"1.21"}),env)).status,200);
+    assert.equal(executions,3);
+    assert.deepEqual(read().slice(-4).map(row=>row.status),["failed","failed","failed","pending"],
+      "owner, remapped unresolved customer and unconfirmed customer must stay fenced; unrelated legacy recovery still works");
   } finally { db.close(); }
 }
 {
