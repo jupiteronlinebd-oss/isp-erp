@@ -20,7 +20,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   if (url.searchParams.get("view") === "profile") {
     try {
-      const profile=await profileInvoices(env.DB,session,url.searchParams.get("customer_id"));
+      const profile=await profileInvoices(env.DB,session,url.searchParams.get("customer_id"),url.searchParams.get("period"));
       return Response.json({...profile,canCreate:profile.canCreate&&!await manualInvoiceCreationDisabled(env)}, { headers: { "Cache-Control": "no-store" } }); }
     catch (error) { return invoiceEditorFailure(error); }
   }
@@ -218,4 +218,3 @@ export async function action({ context, request }: ActionFunctionArgs) {
     { status: 201, headers: { "Cache-Control": "no-store" } }
   );
 }
-
