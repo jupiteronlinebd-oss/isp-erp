@@ -44,7 +44,7 @@ const sb={...logic,Response,console,Date,crypto,TextEncoder,routerTextEncoder:ne
 const fn=vm.runInNewContext(handler+'\nhandleBillingMac',sb);
 const run=async(input,user=actor,map=mapping)=>{const r=await fn(env,user,input,31,map);return [r.status,await r.json()];};
 let r=await run({action:'mac-read'});assert.deepEqual(r,[200,{success:true,state:'unlocked',live_mac:null}]);assert.equal(fixtures.writes.length,0);
-for(const [key,value,code] of [['allow',false,'NO_PERMISSION'],['columns',['c18'],'NO_PERMISSION'],['branch',false,'CUSTOMER_UNVERIFIED'],['routerMode','router_agent','NO_API_SSL'],['scope',99,'CUSTOMER_UNVERIFIED']]){
+for(const [key,value,code] of [['allow',false,'NO_PERMISSION'],['columns',['c18'],'NO_PERMISSION'],['branch',false,'CUSTOMER_UNVERIFIED'],['routerMode','router_agent','MAC_AGENT_NOT_READY'],['scope',99,'CUSTOMER_UNVERIFIED']]){
  const old=fixtures[key];fixtures[key]=value;assert.equal((await run({action:'mac-read'}))[1].code,code);fixtures[key]=old;
 }
 const lock={action:'mac-lock',expected_state:'unlocked'};
