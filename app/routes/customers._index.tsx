@@ -1,7 +1,7 @@
 import { useRosterPhoneTable } from "../lib/use-roster-phone-table";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
-import { ListColumns, ListActions, GroupedListCells, RosterSyncToolbar, useRosterStatusSync, useScopedRosterSelection, RosterCustomerPhoto, type ListGroup } from "../components/ListColumns";
+import { ListColumns, ListActions, GroupedListCells, RosterSyncToolbar, RosterRowSync, useRosterStatusSync, useScopedRosterSelection, RosterCustomerPhoto, type ListGroup } from "../components/ListColumns";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff, readListLayout } from "../lib/list-layout.server";
 const customerRemainingDays = (value: string | null | undefined): string => {
@@ -27,7 +27,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
 import "../styles/customers.css";
 import "../styles/roster-switch-parity.css";
-import { Form, Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
+import { Form, Link, useLoaderData, useNavigate, useNavigation, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getCustomersPaginated } from "../lib/db";
 import { getCustomerPresenceCounts } from "../lib/customer-presence-summary";
@@ -233,6 +233,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     useLoaderData<typeof loader>();
   const navigate=useNavigate();
   const revalidator = useRevalidator();
+  const navigation = useNavigation();
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") revalidator.revalidate();
@@ -252,7 +253,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const [bulkValue, setBulkValue] = useState("inactive");
   const [bulkActionBusy, setBulkBusy] = useState(false);
   const syncAllowed=canSync&&listView.items.some(item=>item.id==="sync");
-  const rosterSync=useRosterStatusSync(syncAllowed,()=>{void revalidator.revalidate();});
+  const rosterSync=useRosterStatusSync(syncAllowed,()=>revalidator.revalidate());
   const statusSyncBusy=rosterSync.busy;
   const bulkBusy=bulkActionBusy||statusSyncBusy;
   const [bulkMessage, setBulkMessage] = useState("");
@@ -390,8 +391,8 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     finally { setBulkBusy(false); }
   };
   const downloadInvoicesDisabled = !selected.length || !canBillingView;
-  const syncSelected = async (ids:number[]=selected) => {if(!bulkBusy)await rosterSync.run(ids);};
-  const syncAll = async () => {if(!bulkBusy)await rosterSync.run();};
+  const syncSelected = async (ids:number[]=selected) => {if(!bulkBusy&&navigation.state==="idle")await rosterSync.run(ids);};
+  const syncAll = async () => {if(!bulkBusy&&navigation.state==="idle")await rosterSync.run();};
 
   return (
     <div className="customers-page" data-roster-switch-parity={phoneRoster?true:undefined}>
@@ -405,11 +406,10 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div>
 
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <ListActions compact list="clients" mode="page" view={listView} selected={selected.length} commands={{
+          <ListActions compact list="clients" mode="page" view={listView} exclude={["sync"]} selected={selected.length} commands={{
             excel:<button onClick={downloadExcel}/>,csv:<button onClick={downloadCsv}/>,print:<button onClick={()=>window.print()}/>,
             refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
             download:canBillingView&&<button disabled={downloadInvoicesDisabled} onClick={downloadInvoices}/>,
-            sync:canSync&&<button disabled={!selected.length||statusSyncBusy} onClick={()=>void syncSelected()}/>,
             sms:canNotify&&<button disabled={!selected.length||!smsConfigured||bulkBusy} onClick={()=>void notifySelected("sms")}/>,
             email:canNotify&&<button disabled={!selected.length||!emailConfigured||bulkBusy} onClick={()=>void notifySelected("email")}/>,
             ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,canBulk&&<button disabled={!selected.length} onClick={()=>{
@@ -420,7 +420,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div>
       </div>
 
-      <RosterSyncToolbar allowed={syncAllowed} selected={selected.length} busy={statusSyncBusy} blocked={bulkActionBusy} notice={rosterSync.notice} onAll={()=>void syncAll()} onSelected={()=>void syncSelected()}/>
+      <RosterSyncToolbar allowed={syncAllowed} selected={selected.length} target={rosterSync.target} blocked={bulkActionBusy||navigation.state!=="idle"} report={rosterSync.report} onAll={()=>void syncAll()} onSelected={()=>void syncSelected()}/>
       <section className="roster-kpis" aria-label={t("Customer Summary")}>
         <Link className="roster-kpi" to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
         {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
@@ -556,7 +556,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                       {key:"vip",label:"VIP",after:"c11",value:customer.is_vip==null?null:Number(customer.is_vip)===1?t("Yes"):t("No")}]} >
                     <td><CopyClientValue label={t("Code")} value={customer.client_code} showLabel={!phoneRoster}/>{phoneRoster&&canShowNetworkDetails&&<div data-list-col="c18" className="roster-phone-code-bw"><div data-list-col="c19" className={"roster-traffic "+(customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"is-fresh":"")} title={customer.live_traffic?.sampled_at||t("Waiting for fresh samples from this active PPPoE session")}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{!(customer.connection_status==="online"&&customer.live_traffic?.is_fresh)&&<small> · {t("no fresh sample")}</small>}</div></div>}</td>
                     <td><CopyClientValue label="PPP" value={customer.username} showLabel={!phoneRoster} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/>{phoneRoster&&sourceFieldVisible("c20")&&<span className="roster-phone-presence-dot" data-list-col="c20" data-tone={customer.connection_status} title={localizedKnownStatus(customer.connection_status||"unknown")}/>}
-                    {phoneRoster&&canSync&&listView.items.some(item=>item.id==="sync")&&<button type="button" className="roster-phone-row-sync" data-menu-key="client-sync-row" disabled={statusSyncBusy} title={t("Sync Clients & Servers")} aria-label={t("Sync Clients & Servers")+": "+(customer.client_code||customer.name||customer.id)} onClick={()=>void syncSelected([Number(customer.id)])}>⟳</button>}</td>
+                    {syncAllowed&&<RosterRowSync label={String(customer.client_code||customer.name||customer.id)} active={rosterSync.target?.kind==="row"&&rosterSync.target.id===Number(customer.id)} disabled={bulkBusy||navigation.state!=="idle"} onSync={()=>void rosterSync.runRow(Number(customer.id))}/>}</td>
                     <td><div className="roster-identity">{!phoneRoster&&<RosterCustomerPhoto id={Number(customer.id)} name={customer.name} hasPhoto={Number(customer.roster_has_photo)===1}>{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</RosterCustomerPhoto>}<Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{!phoneRoster&&canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{whatsAppUrl(customer.mobile_number||customer.phone||"")&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)!} target="_blank" rel="noopener noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
