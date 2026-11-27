@@ -179,6 +179,24 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   '@/lib/staff-modules': modules,
   '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': {},
 });
+// Core staff lists must distinguish a real empty result from a corrupt response.
+for (const endpoint of ['/api/customers?q=fixture', '/api/invoices', '/api/tickets', '/api/payments?page=2']) {
+  const key = endpoint.startsWith('/api/payments') ? 'payments' : 'data';
+  const valid = rows => ({ success: true, [key]: rows });
+  assert.equal(operations.validateStaffListPayload(endpoint, valid([])), true);
+  assert.equal(operations.validateStaffListPayload(endpoint, valid([{ id: 1 }, { id: 2, status: 'unknown' }])), true);
+  assert.equal(operations.validateStaffListPayload(endpoint, { success: true }), false);
+  for (const malformed of [null, {}, [null], ['row'], [{}], [{ id: 0 }], [{ id: '1' }], [{ id: 1.5 }], [{ id: 1 }, null]]) {
+    assert.equal(operations.validateStaffListPayload(endpoint, valid(malformed)), false);
+  }
+  assert.equal(operations.validateStaffListPayload(endpoint, { success: false, [key]: [] }), false);
+  assert.equal(operations.validateStaffListPayload(endpoint, { [key]: [] }), key === 'payments');
+}
+assert.equal(operations.validateStaffListPayload('/api/payments', { success: null, payments: [] }), false);
+assert.equal(operations.validateStaffListPayload('/api/mobile/staff?module=btrc', { months: [] }), true);
+const operationValidationSource = read('apps/mobile/src/app/operations.tsx');
+assert.match(operationValidationSource, /if \(!validateStaffListPayload\(path, result\)\) throw new Error/);
+assert.match(operationValidationSource, /if \(!validateStaffListPayload\('\/api\/customers', data\)\) throw new Error/);
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];
 const submitSupport = operations.createSupportSubmitter(async (path, init) => {
