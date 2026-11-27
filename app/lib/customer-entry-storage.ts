@@ -11,3 +11,14 @@ export async function attachEntryValues(db:D1Database,record:Record<string,any>)
  }
 }
 
+
+export async function readCustomerBanglaName(db:D1Database,id:number):Promise<string|null>{
+ try{
+  const row=await db.prepare("SELECT name_bn FROM customer_entry_values WHERE id=?").bind(id).first<{name_bn:string|null}>();
+  return row?.name_bn??null;
+ }catch(error){
+  // Legacy workspaces can still open older customer records before the additive migration.
+  if(/no such (?:column|table):.*(?:name_bn|customer_entry_values)/i.test(String(error)))return null;
+  throw error;
+ }
+}

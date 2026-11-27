@@ -131,6 +131,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
     const item=form.get(field.id);
     const value=typeof item==="string"?item.trim():item instanceof File && item.size>0?item.name:"";
     if(needed(field.id) && !value) return {field:field.id,error:"This field is required."};
+    if(field.id==="name_bn"){
+      if(item!==null&&(typeof item!=="string"||value.length>190||/[\u0000-\u001f\u007f]/.test(value))) return {field:field.id,error:"বাংলা নাম সর্বোচ্চ ১৯০ অক্ষরে এক লাইনে লিখুন।"};
+      input.name_bn=value.normalize("NFC");
+    }
     if(field.kind!=="standard" && value) {
       const error=customValueError(field,value);
       if(error || typeof item!=="string") return {field:field.id,error:error||"Invalid custom value."};
@@ -401,7 +405,7 @@ const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"bor
 
 function Field({label,name,type="text",required=false,placeholder="",multiline=false,defaultValue,children}:any) {
   return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>
-    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...inputStyle,resize:"vertical",minHeight:name==="special_note"?36:76}}/> : <input name={name} type={type} step={type==="number"?"any":undefined} defaultValue={defaultValue} accept={type==="file"?"image/jpeg,image/png,image/webp":undefined} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
+    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...inputStyle,resize:"vertical",minHeight:name==="special_note"?36:76}}/> : <input name={name} type={type} maxLength={name==="name_bn"?190:undefined} step={type==="number"?"any":undefined} defaultValue={defaultValue} accept={type==="file"?"image/jpeg,image/png,image/webp":undefined} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
     {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
     <CustomerFieldMessage name={name} value={required}/>
   </label>;
@@ -654,7 +658,7 @@ export default function NewCustomerPage() {
   }
   const inputs:Record<string,React.ReactNode>={
     name:<Field required={required("name")} label={fieldLabel("name")} name="name"/>,
-    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn" placeholder="শুধু যাচাইয়ের জন্য, সংরক্ষিত হয় না"/>,
+    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn"/>,
     father_name:<Field required={required("father_name")} label={fieldLabel("father_name")} name="father_name"/>,
     mother_name:<Field required={required("mother_name")} label={fieldLabel("mother_name")} name="mother_name"/>,
     gender:<Field required={required("gender")} label={fieldLabel("gender")} name="gender"><select required={required("gender")} name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>,
