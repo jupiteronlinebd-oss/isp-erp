@@ -394,10 +394,11 @@ async function oracleRouterManagementAdmin(env:OracleSyncEnv,staffId:number,body
  */
 const routerManagementApprovalKey=(id:number)=>"nms.oracle.sync.router.management.approval.v1."+id;
 const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
- (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,desired_state,pppoe_username,generation,revision,test_revision)
- SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,ctrl.desired_state,trim(c.username),?,?,?
+ (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision)
+ SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?
  FROM customer_connection_control ctrl JOIN customers c ON c.id=ctrl.customer_id
  LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
  WHERE ctrl.customer_id=? AND ctrl.version=? AND ctrl.requested_by_staff_id=? AND ctrl.desired_state=?
  AND ctrl.sync_state='pending' AND ctrl.retry_count=0 AND ctrl.next_retry_at IS NULL
  AND c.archived_at IS NULL AND lower(trim(c.protocol_type))='pppoe'

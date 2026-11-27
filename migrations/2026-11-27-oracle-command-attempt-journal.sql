@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS mikrotik_oracle_command_attempts (
  telemetry_router_id INTEGER NOT NULL CHECK(telemetry_router_id>0),
  control_version INTEGER NOT NULL CHECK(control_version>0),
  actor_staff_id INTEGER NOT NULL CHECK(actor_staff_id>0),
+ branch_id INTEGER,
+ pop_id INTEGER,
  desired_state TEXT NOT NULL CHECK(desired_state IN ('on','off')),
  pppoe_username TEXT NOT NULL CHECK(length(pppoe_username) BETWEEN 1 AND 128 AND trim(pppoe_username)=pppoe_username),
  generation TEXT NOT NULL CHECK(length(generation)=64 AND generation NOT GLOB '*[^0-9a-f]*'),
@@ -18,7 +20,9 @@ CREATE TABLE IF NOT EXISTS mikrotik_oracle_command_attempts (
  reserved_at TEXT NOT NULL DEFAULT (datetime('now')),
  outcome TEXT CHECK(outcome IN ('verified','rejected_before_write','write_outcome_unconfirmed')),
  outcome_at TEXT,
- CHECK((outcome IS NULL)=(outcome_at IS NULL))
+ projection_state TEXT CHECK(projection_state IN ('applied','stale')),
+ CHECK((outcome IS NULL)=(outcome_at IS NULL)),
+ CHECK((outcome IS NULL)=(projection_state IS NULL))
 );
 -- An uncertain attempt blocks another command even after customer remapping.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mikrotik_oracle_unresolved_customer
@@ -42,7 +46,7 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_reserve_command
  UPDATE mikrotik_oracle_command_attempts SET command_id=last_insert_rowid() WHERE attempt=NEW.attempt;
  END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_attempt_immutable
- BEFORE UPDATE OF attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,desired_state,pppoe_username,generation,revision,test_revision,reserved_at
+ BEFORE UPDATE OF attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,reserved_at
  ON mikrotik_oracle_command_attempts
  BEGIN SELECT RAISE(ABORT,'Oracle attempt binding is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_command_immutable
@@ -51,8 +55,8 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_command_immutable
  SELECT 1 FROM mikrotik_agent_commands WHERE id=NEW.command_id AND customer_id=OLD.customer_id AND router_id=OLD.router_id AND status='claimed' AND attempt_count=1)
  BEGIN SELECT RAISE(ABORT,'Oracle queue ownership is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_outcome_immutable
- BEFORE UPDATE OF outcome,outcome_at ON mikrotik_oracle_command_attempts
- WHEN OLD.outcome IS NOT NULL OR NEW.outcome IS NULL OR NEW.outcome_at IS NULL
+ BEFORE UPDATE OF outcome,outcome_at,projection_state ON mikrotik_oracle_command_attempts
+ WHEN OLD.outcome IS NOT NULL OR NEW.outcome IS NULL OR NEW.outcome_at IS NULL OR NEW.projection_state IS NULL
  BEGIN SELECT RAISE(ABORT,'Oracle terminal outcome is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_attempt_retain
  BEFORE DELETE ON mikrotik_oracle_command_attempts
@@ -89,7 +93,7 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_receipt_delete
  BEFORE DELETE ON mikrotik_oracle_command_receipts
  BEGIN SELECT RAISE(ABORT,'Oracle receipt is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_outcome_requires_receipt
- BEFORE UPDATE OF outcome,outcome_at ON mikrotik_oracle_command_attempts
+ BEFORE UPDATE OF outcome,outcome_at,projection_state ON mikrotik_oracle_command_attempts
  WHEN NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=OLD.attempt AND r.outcome=NEW.outcome AND r.recorded_at=NEW.outcome_at)
  BEGIN SELECT RAISE(ABORT,'Oracle outcome requires exact receipt'); END;
 -- Receipt insertion, immutable outcome and terminal queue state commit in one
@@ -97,7 +101,29 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_outcome_requires_receipt
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_receipt_commit
  AFTER INSERT ON mikrotik_oracle_command_receipts
  BEGIN
- UPDATE mikrotik_oracle_command_attempts SET outcome=NEW.outcome,outcome_at=NEW.recorded_at WHERE attempt=NEW.attempt AND outcome IS NULL;
+ -- A historical receipt is retained even if the current customer or router
+ -- changed. Only a still-exact current operator intent can change its UI state.
+ -- The existing control audit trigger records the projection in this transaction.
+ UPDATE customer_connection_control SET
+ sync_state=CASE WHEN NEW.outcome='verified' THEN 'synced' ELSE 'failed' END,
+ last_attempt_at=NEW.recorded_at,last_attempt_router_id=NEW.telemetry_router_id,
+ last_error=CASE WHEN NEW.outcome='verified' THEN NULL ELSE NEW.outcome END,
+ last_synced_at=CASE WHEN NEW.outcome='verified' THEN NEW.recorded_at ELSE last_synced_at END,
+ last_synced_state=CASE WHEN NEW.outcome='verified' THEN desired_state ELSE last_synced_state END,
+ retry_count=CASE WHEN NEW.outcome='verified' THEN 0 ELSE retry_count+1 END,next_retry_at=NULL
+ WHERE customer_id=NEW.customer_id AND version=NEW.control_version AND sync_state IN ('pending','failed')
+ AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a JOIN customers c ON c.id=a.customer_id
+ LEFT JOIN packages p ON p.id=c.package_id JOIN erp_mikrotik_routers r ON r.id=a.router_id
+ WHERE a.attempt=NEW.attempt AND c.archived_at IS NULL AND lower(trim(c.protocol_type))='pppoe'
+ AND trim(c.username)=a.pppoe_username AND customer_connection_control.requested_pppoe_username=a.pppoe_username
+ AND customer_connection_control.desired_state=a.desired_state AND customer_connection_control.requested_by_staff_id=a.actor_staff_id
+ AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=a.router_id AND r.is_active=1
+ AND r.branch_id IS a.branch_id AND r.pop_id IS a.pop_id
+ AND a.telemetry_router_id=(SELECT min(t.id) FROM network_ingest_routers t WHERE t.mikrotik_router_id=r.id AND t.is_active=1)
+ AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>a.router_id)
+ AND NOT EXISTS(SELECT 1 FROM customers other WHERE other.id<>c.id AND lower(trim(other.username))=lower(trim(c.username))));
+ UPDATE mikrotik_oracle_command_attempts SET outcome=NEW.outcome,outcome_at=NEW.recorded_at,
+ projection_state=CASE WHEN changes()=1 THEN 'applied' ELSE 'stale' END WHERE attempt=NEW.attempt AND outcome IS NULL;
  SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'Oracle outcome transition failed') END;
  UPDATE mikrotik_agent_commands SET status=CASE WHEN NEW.outcome='verified' THEN 'completed' ELSE 'failed' END,
  completed_at=NEW.recorded_at,last_error=CASE WHEN NEW.outcome='verified' THEN NULL ELSE NEW.outcome END

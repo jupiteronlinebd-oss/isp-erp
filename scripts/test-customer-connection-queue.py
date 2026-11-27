@@ -239,7 +239,6 @@ def verify_oracle_attempt_reservation():
       CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
       CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
       CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
-      CREATE TABLE customer_connection_control(customer_id INTEGER PRIMARY KEY,version INTEGER,requested_by_staff_id INTEGER,desired_state TEXT,sync_state TEXT,retry_count INTEGER,next_retry_at TEXT,requested_pppoe_username TEXT);
       CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
       CREATE TABLE mikrotik_dispatch_locks(customer_id INTEGER PRIMARY KEY,token TEXT,expires_at TEXT);
       CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY AUTOINCREMENT,router_id INTEGER,customer_id INTEGER,operation TEXT,force_password INTEGER,status TEXT,claimed_at TEXT,attempt_count INTEGER,completed_at TEXT,last_error TEXT);
@@ -247,11 +246,12 @@ def verify_oracle_attempt_reservation():
       INSERT INTO customers VALUES(1,'fixture-user',NULL,'pppoe',3,NULL),(2,'legacy',NULL,'pppoe',3,NULL);
       INSERT INTO erp_mikrotik_routers VALUES(3,1,4,5),(8,1,4,5);
       INSERT INTO network_ingest_routers VALUES(7,3,1),(9,8,1);
-      INSERT INTO customer_connection_control VALUES(1,6,11,'off','pending',0,NULL,'fixture-user');
       INSERT INTO settings VALUES('registration','reg'),('test','test'),('management','management'),('approval','approval');
       INSERT INTO mikrotik_dispatch_locks VALUES(1,'lock',datetime('now','+10 minutes'));
       INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status,claimed_at,attempt_count) VALUES(3,2,'sync',0,'claimed',datetime('now','-5 minutes'),1);
     """)
+    db.executescript(MIGRATION.read_text(encoding="utf-8"))
+    db.execute("INSERT INTO customer_connection_control(customer_id,version,requested_by_staff_id,desired_state,sync_state,retry_count,next_retry_at,requested_pppoe_username) VALUES(1,6,11,'off','pending',0,NULL,'fixture-user')")
     legacy = db.execute("SELECT * FROM mikrotik_agent_commands WHERE customer_id=2").fetchone()
     db.executescript(migration)
     db.executescript(migration)
@@ -295,7 +295,7 @@ def verify_oracle_attempt_reservation():
     db.execute("UPDATE customer_connection_control SET version=7 WHERE customer_id=1")
     assert db.execute(query,(1,)).fetchone() is None
     db.execute("UPDATE customer_connection_control SET version=6 WHERE customer_id=1")
-    db.execute("INSERT INTO customer_connection_control VALUES(2,1,11,'on','pending',0,NULL,'legacy')")
+    db.execute("INSERT INTO customer_connection_control(customer_id,version,requested_by_staff_id,desired_state,sync_state,retry_count,next_retry_at,requested_pppoe_username) VALUES(2,1,11,'on','pending',0,NULL,'legacy')")
     assert db.execute(query,(2,)).fetchone()==(2,)
     assert db.execute("UPDATE customer_connection_control SET sync_state='synced' WHERE customer_id=?" + control_fence,(2,)).rowcount == 1
     # Historical exact versions stay fenced even after a terminal receipt;
@@ -359,17 +359,51 @@ def verify_oracle_attempt_reservation():
         blocked(receipt_sql,wrong)
     assert db.execute("SELECT COUNT(*) FROM mikrotik_oracle_command_receipts").fetchone()[0]==0
     assert db.execute("SELECT status FROM mikrotik_agent_commands WHERE id=?", (owned[0],)).fetchone()==("claimed",)
+    # Receipts must remain durable when the current control or scope changed,
+    # but never overwrite a newer or remapped intent or create a false sync audit.
+    for mutation in (
+        "UPDATE customer_connection_control SET version=7 WHERE customer_id=1",
+        "UPDATE customer_connection_control SET requested_by_staff_id=12 WHERE customer_id=1",
+        "UPDATE customer_connection_control SET requested_pppoe_username='other' WHERE customer_id=1",
+        "UPDATE customer_connection_control SET desired_state='on' WHERE customer_id=1",
+        "UPDATE customers SET username='changed' WHERE id=1",
+        "UPDATE customers SET archived_at='now' WHERE id=1",
+        "UPDATE customers SET mikrotik_router_id=8 WHERE id=1",
+        "UPDATE erp_mikrotik_routers SET branch_id=99 WHERE id=3",
+        "UPDATE erp_mikrotik_routers SET pop_id=NULL WHERE id=3",
+        "UPDATE network_ingest_routers SET is_active=0 WHERE id=7",
+        "INSERT INTO network_ingest_routers VALUES(6,3,1)",
+        "INSERT INTO customer_network_devices VALUES(1,8,'active')",
+        "UPDATE customers SET username='fixture-user' WHERE id=2",
+        "UPDATE customer_connection_control SET sync_state='synced' WHERE customer_id=1",
+    ):
+        for outcome in ("verified","rejected_before_write","write_outcome_unconfirmed"):
+            db.execute("SAVEPOINT stale_projection")
+            db.execute(mutation)
+            before=db.execute("SELECT * FROM customer_connection_control WHERE customer_id=1").fetchone()
+            audits=db.execute("SELECT count(*) FROM customer_connection_control_audit").fetchone()[0]
+            db.execute(receipt_sql,receipt_args[:-1]+[outcome])
+            assert db.execute("SELECT outcome,projection_state FROM mikrotik_oracle_command_attempts").fetchone()==(outcome,"stale"), mutation
+            assert db.execute("SELECT * FROM customer_connection_control WHERE customer_id=1").fetchone()==before
+            assert db.execute("SELECT count(*) FROM customer_connection_control_audit").fetchone()[0]==audits
+            db.execute("ROLLBACK TO stale_projection")
+            db.execute("RELEASE stale_projection")
     # Verify the success transition atomically and undo the synthetic result.
     db.execute("SAVEPOINT verified_receipt")
     db.execute(receipt_sql,receipt_args[:-1]+["verified"])
     assert db.execute("SELECT status,last_error FROM mikrotik_agent_commands WHERE id=?", (owned[0],)).fetchone()==("completed",None)
-    assert db.execute("SELECT outcome FROM mikrotik_oracle_command_attempts").fetchone()==("verified",)
+    assert db.execute("SELECT outcome,projection_state FROM mikrotik_oracle_command_attempts").fetchone()==("verified","applied")
+    assert db.execute("SELECT sync_state,last_synced_state,last_attempt_router_id,retry_count,next_retry_at,last_error FROM customer_connection_control WHERE customer_id=1").fetchone()==("synced","off",7,0,None,None)
+    assert db.execute("SELECT action,router_id FROM customer_connection_control_audit WHERE customer_id=1 ORDER BY id DESC LIMIT 1").fetchone()==("synced",7)
     db.execute("ROLLBACK TO verified_receipt")
     db.execute("RELEASE verified_receipt")
     receipt_args[-1]="write_outcome_unconfirmed"
     db.execute(receipt_sql,receipt_args)
     assert db.execute("SELECT status,last_error FROM mikrotik_agent_commands WHERE id=?", (owned[0],)).fetchone()==("failed","write_outcome_unconfirmed")
-    assert db.execute("SELECT outcome FROM mikrotik_oracle_command_attempts").fetchone()==("write_outcome_unconfirmed",)
+    assert db.execute("SELECT outcome,projection_state FROM mikrotik_oracle_command_attempts").fetchone()==("write_outcome_unconfirmed","applied")
+    assert db.execute("SELECT sync_state,last_synced_state,last_attempt_router_id,retry_count,next_retry_at,last_error FROM customer_connection_control WHERE customer_id=1").fetchone()==("failed",None,7,1,None,"write_outcome_unconfirmed")
+    assert db.execute("SELECT action,router_id,detail FROM customer_connection_control_audit WHERE customer_id=1 ORDER BY id DESC LIMIT 1").fetchone()==("failed",7,"write_outcome_unconfirmed")
+    blocked("UPDATE mikrotik_oracle_command_attempts SET projection_state='stale'")
     blocked(receipt_sql,receipt_args)
     blocked(receipt_sql.replace("INSERT INTO","INSERT OR REPLACE INTO"),receipt_args)
     blocked("UPDATE mikrotik_oracle_command_receipts SET outcome='verified'")
