@@ -7,7 +7,12 @@ const noStore = { "Cache-Control": "no-store" };
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
-  const session = await getClientSession(env, request);
+  let session: Awaited<ReturnType<typeof getClientSession>>;
+  try {
+    session = await getClientSession(env, request, { throwOnError: true });
+  } catch {
+    return Response.json({ success: false, error: "Session verification temporarily unavailable; retry shortly", retryable: true }, { status: 503, headers: noStore });
+  }
   if (!session) return Response.json({ success: false, error: "Client login required." }, { status: 401, headers: noStore });
 
   const customer = await env.DB.prepare(`
@@ -69,7 +74,12 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405, headers: noStore });
   if (!isSameOrigin(request)) return Response.json({ success: false, error: "Invalid request origin." }, { status: 403, headers: noStore });
   const env = context.cloudflare.env as Env & AuthEnv;
-  const session = await getClientSession(env, request);
+  let session: Awaited<ReturnType<typeof getClientSession>>;
+  try {
+    session = await getClientSession(env, request, { throwOnError: true });
+  } catch {
+    return Response.json({ success: false, error: "Session verification temporarily unavailable; retry shortly", retryable: true }, { status: 503, headers: noStore });
+  }
   if (!session) return Response.json({ success: false, error: "Client login required." }, { status: 401, headers: noStore });
   let input: unknown;
   try { input = await request.json(); } catch { return Response.json({ success: false, error: "Malformed JSON." }, { status: 400, headers: noStore }); }
