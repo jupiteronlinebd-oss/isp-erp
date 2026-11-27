@@ -83,6 +83,16 @@ export default function AutomaticActivityPage() {
       <h2 style={{fontSize:18,margin:"0 0 8px"}}>{l("System Health & Recovery","সিস্টেম হেলথ ও রিকভারি")}</h2>
       <p style={{fontSize:13}}>{l("Read-only operational checks. Missing evidence is unknown, not healthy.","শুধু তথ্য যাচাই করা হয়। তথ্য না থাকলে অজানা দেখাবে, সচল নয়।")}</p>
       <p style={{fontSize:12}}>{l("Checked","যাচাই")}: {new Date(health.checkedAt).toLocaleString("en-GB",{timeZone:"Asia/Dhaka"})} · {l("Hourly snapshot","ঘণ্টাভিত্তিক পরীক্ষা")}: {scheduledHealth?new Date(scheduledHealth.checkedAt).toLocaleString("en-GB",{timeZone:"Asia/Dhaka"}):l("No recent verified snapshot","সাম্প্রতিক যাচাইকৃত তথ্য নেই")}</p>
+      {scheduledHealth?.signals&&<div style={{margin:"8px 0",fontSize:12,border:"1px solid currentColor",borderRadius:8,padding:8}}>
+        <strong>{l("Recorded hourly review signals","ঘণ্টাভিত্তিক যাচাইয়ের সংকেত")}</strong>
+        <p style={{margin:"4px 0"}}>{[
+          [l("Core schema","মূল স্কিমা"),scheduledHealth.signals.schemaReview],
+          [l("Invoice sample","ইনভয়েস নমুনা"),scheduledHealth.signals.invoiceReview],
+          [l("Recorded storage","সংরক্ষিত স্টোরেজ"),scheduledHealth.signals.storageReview]
+        ].map(([name,value])=>name+": "+(value===true?l("Review needed","যাচাই প্রয়োজন"):value===false?l("No sampled warning","নমুনায় সতর্কতা নেই"):l("Unknown / no evidence","অজানা / তথ্য নেই"))).join(" · ")}</p>
+        <p style={{margin:"4px 0"}}>{l("Recorded log sample","সংরক্ষিত লগ নমুনা")}: {scheduledHealth.signals.logSampled===null?l("No evidence","তথ্য নেই"):scheduledHealth.signals.logErrors+" / "+scheduledHealth.signals.logSampled+" "+l("error-level records","এরর পর্যায়ের রেকর্ড")} · {scheduledHealth.signals.logFreshness==="within-24h"?l("Within 24 hours at check","পরীক্ষার সময় গত ২৪ ঘণ্টার মধ্যে"):scheduledHealth.signals.logFreshness==="older-than-24h"?l("Older than 24 hours at check","পরীক্ষার সময় ২৪ ঘণ্টার বেশি পুরোনো"):l("Age unknown / no records","সময় অজানা / রেকর্ড নেই")}</p>
+        <small>{l("Previous bounded sample, not live health or automatic repair.","আগের সীমিত নমুনা; লাইভ হেলথ বা স্বয়ংক্রিয় সংশোধনের প্রমাণ নয়।")}</small>
+      </div>}
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:10}}>
         {[
           [l("D1 database","ডেটাবেস"),health.database.status==="responding"?l("Responding","সাড়া দিচ্ছে"):health.database.status==="failed"?l("Probe failed","পরীক্ষা ব্যর্থ"):l("Unknown","অজানা"),health.database.latencyMs===null?null:health.database.latencyMs+" ms"],

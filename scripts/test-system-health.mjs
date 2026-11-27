@@ -22,7 +22,15 @@ async function runHealthTests(collect,readScheduled,scheduled,assert){
  check(offHour.ran===false&&logged===undefined,"ran outside hourly slot");
  const ran=await scheduled({DB:db,CACHE:cache},storage,now);
  check(ran.ran&&ran.stored&&logged.source==="hourly-cron","scheduled snapshot missing");
- check(Object.keys(logged).length===4&&!JSON.stringify(logged).includes("SECRET-LOG"),"cache has unexpected evidence");
+ check(Object.keys(logged).length===5&&!JSON.stringify(logged).includes("SECRET-LOG")&&!JSON.stringify(logged).includes("PRIVATE-BACKUP"),"cache has unexpected evidence");
+ check(logged.signals.storageReview===true&&logged.signals.schemaReview===null&&logged.signals.invoiceReview===null&&logged.signals.logErrors===1&&logged.signals.logSampled===200&&logged.signals.logFreshness==="unknown","scheduled aggregate signals missing");
+ check((await readScheduled(cache,now))?.signals?.storageReview===true,"valid cached aggregate rejected");
+ const legacy={...logged};delete legacy.signals;
+ check((await readScheduled({get:async()=>legacy},now))?.signals===null,"legacy cache not safely supported");
+ for(const signals of [{...logged.signals,logErrors:201},{...logged.signals,logSampled:null},{...logged.signals,schemaReview:"false"},{...logged.signals,logFreshness:"no-records"}]){
+  check((await readScheduled({get:async()=>({...logged,signals})},now))?.signals===null,"malformed cached aggregate accepted");
+ }
+ check(!JSON.stringify((await readScheduled({get:async()=>({...logged,signals:{...logged.signals,privateData:"PRIVATE-DATA"}})},now))).includes("PRIVATE-DATA"),"unapproved cache field exposed");
  check((await readScheduled(cache,now))?.databaseStatus==="responding","current scheduled evidence rejected");
  check(await readScheduled(cache,new Date("2026-11-27T03:05:00Z"))===null,"stale evidence accepted");
  check(await readScheduled(cache,new Date("2026-11-27T00:59:00Z"))===null,"future evidence accepted");
@@ -198,5 +206,6 @@ try{
  const integrated=await collectSystemHealth({prepare(sql){return {first:async()=>sql==="SELECT 1 AS ok"?{ok:1}:sql.startsWith("WITH recent AS")?invoiceDb.prepare(sql).get():sql.includes("erp_backup_runs")?{status:"success",completed_at:"2026-11-28T00:00:00Z"}:null,all:async()=>({results:[]})}}},async()=>({}),evidenceNow);
  assert.equal(integrated.invoiceStructure.sampled,200);
  assert.equal(integrated.backup.completedAt,null);
+ assert.equal(integrated.backup.status,"unknown");
  console.log("PASS bounded invoice structure: 200 latest rows, archived reference exception, non-numeric amounts, no reconciliation claim, malformed/failed evidence and future backup timestamp");
 }finally{invoiceDb.close()}

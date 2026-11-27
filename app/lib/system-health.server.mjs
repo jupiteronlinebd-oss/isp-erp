@@ -140,8 +140,9 @@ export async function collectSystemHealth(db,readStorage,now=new Date()){
     const row=await db.prepare("SELECT status,completed_at FROM erp_backup_runs ORDER BY id DESC LIMIT 1").first();
     if(!row){report.backup.status="no-records";return;}
     if(["queued","running","success","failed"].includes(row.status)){
-     report.backup.status=row.status;
      report.backup.completedAt=healthTimestamp(row.completed_at,now);
+     // A recorded success with no credible completion time is not verified success.
+     report.backup.status=row.status==="success"&&!report.backup.completedAt?"unknown":row.status;
     }
   }catch{}})(),
   (async()=>{try{
@@ -156,6 +157,31 @@ export async function collectSystemHealth(db,readStorage,now=new Date()){
  return report;
 }
 
+// Retain only bounded, validated aggregate evidence. No row IDs, logs,
+// credentials or customer details enter the existing hourly cache.
+function scheduledSignals(report){
+ const modules=report.moduleSchema;
+ const schemaReview=modules.some(x=>x.status==="schema-incomplete")?true:modules.every(x=>x.status==="schema-present")?false:null;
+ return {
+  schemaReview,
+  invoiceReview:report.invoiceStructure.status==="review-needed"?true:report.invoiceStructure.status==="no-sampled-anomalies"?false:null,
+  storageReview:report.storage.status==="recorded-warning"?true:report.storage.status==="recorded-below-threshold"?false:null,
+  logErrors:report.logs.sampled>0?report.logs.errors:null,
+  logSampled:report.logs.sampled>0?report.logs.sampled:null,
+  logFreshness:report.logs.freshness
+ };
+}
+function verifiedScheduledSignals(value){
+ if(!value||typeof value!=="object"||Array.isArray(value))return null;
+ const {schemaReview,invoiceReview,storageReview,logErrors,logSampled,logFreshness}=value;
+ if(![schemaReview,invoiceReview,storageReview].every(x=>x===null||typeof x==="boolean"))return null;
+ if(!["within-24h","older-than-24h","no-records","unknown"].includes(logFreshness))return null;
+ if(logSampled===null){
+  if(logErrors!==null||!["no-records","unknown"].includes(logFreshness))return null;
+ }else if(!Number.isSafeInteger(logSampled)||logSampled<1||logSampled>200||!Number.isSafeInteger(logErrors)||logErrors<0||logErrors>logSampled||logFreshness==="no-records")return null;
+ return {schemaReview,invoiceReview,storageReview,logErrors,logSampled,logFreshness};
+}
+
 export async function readScheduledSystemHealth(cache,now=new Date()){
  if(!cache||typeof cache.get!=="function")return null;
  try{
@@ -164,7 +190,7 @@ export async function readScheduledSystemHealth(cache,now=new Date()){
   const timestamp=Date.parse(value.checkedAt),age=now.getTime()-timestamp;
   if(!Number.isFinite(timestamp)||age<0||age>2*60*60*1000)return null;
   if(!["responding","failed","unknown"].includes(value?.database?.status))return null;
-  return {checkedAt:new Date(timestamp).toISOString(),databaseStatus:value.database.status};
+  return {checkedAt:new Date(timestamp).toISOString(),databaseStatus:value.database.status,signals:verifiedScheduledSignals(value.signals)};
  }catch{return null;}
 }
 
@@ -175,7 +201,7 @@ export async function runScheduledSystemHealth(env,readStorage,scheduledAt){
  // One bounded, non-business-data snapshot per hour; no customer IDs, raw log
  // messages, credentials, backup keys or other personal information are stored.
  try{
-  await env.CACHE.put("erp:system-health:latest:v1",JSON.stringify({schemaVersion:1,source:"hourly-cron",checkedAt:report.checkedAt,database:{status:report.database.status}}),{expirationTtl:10800});
+  await env.CACHE.put("erp:system-health:latest:v1",JSON.stringify({schemaVersion:1,source:"hourly-cron",checkedAt:report.checkedAt,database:{status:report.database.status},signals:verifiedScheduledSignals(scheduledSignals(report))}),{expirationTtl:10800});
   return {ran:true,stored:true,databaseStatus:report.database.status};
  }catch{return {ran:true,stored:false,databaseStatus:report.database.status};}
 }
