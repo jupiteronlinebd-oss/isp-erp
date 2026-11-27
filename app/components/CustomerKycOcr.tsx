@@ -2,7 +2,7 @@ import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerFieldMessage } from "./CustomerFieldIssues";
 import {useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
-import {parseKycText,detectKycDocumentType,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
+import {parseKycText,detectKycDocumentType,suggestKycProfile,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
 
 const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:10,padding:9,background:"#f8fafc",display:"grid",gap:7};
 const label:CSSProperties={display:"grid",gap:4,fontSize:12,color:"#334155",fontWeight:600};
@@ -48,6 +48,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  const [prepared,setPrepared]=useState(false);
  const [number,setNumber]=useState("");
  const [fields,setFields]=useState<KycFields>({});
+ const [profileSuggestion,setProfileSuggestion]=useState<ReturnType<typeof suggestKycProfile>>({});
  const [uploadedName,setUploadedName]=useState("");
  const ref=useRef<HTMLInputElement>(null); // The sole named file input submitted with the form.
  const cameraRef=useRef<HTMLInputElement>(null);
@@ -76,7 +77,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
   const original=e.target.files?.[0];if(!original)return;
   e.target.value=""; // Selecting the same image again must still trigger processing.
   if(ref.current)ref.current.value=""; // Never submit an older image after a failed replacement.
-  setPrepared(false);setFields({});setKind(null);setNumber("");setUploadedName("");setStatus("Preparing locally in your browser…");
+  setPrepared(false);setFields({});setProfileSuggestion({});setKind(null);setNumber("");setUploadedName("");setStatus("Preparing locally in your browser…");
   setBusy(true);onBusyChange?.(true);
   try{
    const compressed=await compressWebP(original);
@@ -127,6 +128,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     const extracted=parseKycText(ocrText,detected);setFields(extracted);
     if(confidence<55){setFields({});setStatus("Document detected, but OCR confidence is low. Review the image and enter details manually; no uncertain values were auto-filled.");return;}
     setNumber(extracted.kyc_document_number||"");
+    setProfileSuggestion(suggestKycProfile(ocrText,detected,confidence));
     // OCR fills empty profile fields. Existing values change only after explicit review.
     const count=applyScannedFields(extracted,false);
     setStatus(count>0||Object.keys(extracted).length>0
@@ -148,7 +150,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    {prepared?<label style={label}><span>Document Type (auto-detected; review before saving) <em className="client-required" aria-hidden="true">*</em></span>
     <select data-validation-field="kyc_document_type" aria-label="Review KYC document type" style={input} value={kind||""} required disabled={busy} onChange={e=>{
      const selected=types.find(type=>type.value===e.target.value)?.value||null;
-     setKind(selected);setFields({});setNumber("");
+     setKind(selected);setFields({});setProfileSuggestion({});setNumber("");
      setStatus(selected?"Document type selected manually. Review the image and enter its number and details before saving.":"Select the uploaded document's type before saving.");
     }}>
      <option value="">Select document type after reviewing the image</option>
@@ -172,6 +174,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    </label>:null}
    {uploadedName&&<div style={{fontSize:12,color:"#334155"}}>Uploaded document: {uploadedName} · {kind?types.find(t=>t.value===kind)?.label:"Type needs verification"}</div>}
    {(busy||status) && <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>}
+   {(profileSuggestion.gender||profileSuggestion.profile)&&<div role="status" style={{fontSize:12,color:"#334155"}}>{profileSuggestion.gender&&<div>লিঙ্গের পরামর্শ / Gender suggestion: <strong>{profileSuggestion.gender==="male"?"Male":"Female"}</strong></div>}{profileSuggestion.profile&&<div>প্রোফাইলের পরামর্শ / Profile suggestion: <strong>Corporate</strong></div>}<small>পরিচয়পত্রের লেখা থেকে। সেভ করার আগে মিলিয়ে নিন।</small></div>}
    {Object.keys(fields).length>0?<div style={{display:"grid",gap:9}}>
     <p style={{margin:0,fontSize:12,color:"#334155"}}>OCR candidates ready: {Object.keys(fields).map(x=>x.replaceAll("_"," ")).join(", ")}. Verify spelling, ID number, date of birth and address.</p>
     {allowUpdatingExisting?<button type="button" disabled={busy} style={{...pickerButton,background:"#fff",color:"#21465e",justifySelf:"start"}} onClick={()=>{
