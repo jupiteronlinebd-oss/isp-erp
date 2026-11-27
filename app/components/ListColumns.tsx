@@ -105,8 +105,30 @@ export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",
    const delta=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?120:1);
    changeZoom(-Math.sign(delta)*Math.min(25,Math.max(1,Math.round(Math.abs(delta)/4))));
   };
+  let pinchDistance=0;
+  const pinch=(event:TouchEvent)=>{
+   const [first,second]=Array.from(event.touches);
+   if(!first||!second){pinchDistance=0;return;}
+   if(event.cancelable)event.preventDefault();
+   const distance=Math.hypot(first.clientX-second.clientX,first.clientY-second.clientY);
+   if(pinchDistance>0&&distance>0){
+    const ratio=distance/pinchDistance;
+    setZoom(value=>Math.max(100,Math.min(400,value*ratio)));
+   }
+   pinchDistance=distance;
+  };
   target.addEventListener("wheel",wheel,{passive:false});
-  return()=>target.removeEventListener("wheel",wheel);
+  target.addEventListener("touchstart",pinch,{passive:false});
+  target.addEventListener("touchmove",pinch,{passive:false});
+  target.addEventListener("touchend",pinch);
+  target.addEventListener("touchcancel",pinch);
+  return()=>{
+   target.removeEventListener("wheel",wheel);
+   target.removeEventListener("touchstart",pinch);
+   target.removeEventListener("touchmove",pinch);
+   target.removeEventListener("touchend",pinch);
+   target.removeEventListener("touchcancel",pinch);
+  };
  },[open,previewFailed]);
  const close=()=>{dialog.current?.close();setOpen(false);trigger.current?.focus();};
  if(!permitted||unavailable)return <span className={className} data-customer-number={id} aria-hidden="true"><span>{fallback}</span>{children}</span>;
@@ -114,8 +136,8 @@ export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",
  return <><button ref={trigger} type="button" className={className+" roster-photo-trigger"} data-customer-number={id} aria-label={label+": "+(name||id)} aria-haspopup="dialog" title={label} onClick={()=>{setZoom(100);setPreviewFailed(false);setOpen(true);}}>
   <span aria-hidden="true">{fallback}</span><img src={src} loading="lazy" decoding="async" alt="" onError={()=>setUnavailable(true)}/>{children}</button>
   {open&&typeof document!=="undefined"&&createPortal(<dialog ref={dialog} className="roster-photo-dialog" aria-label={label} onClose={()=>{setOpen(false);trigger.current?.focus();}} onClick={event=>{if(event.target===event.currentTarget)close();}}>
-   <section><header><strong>{name||label}</strong><button type="button" autoFocus aria-label={bn?"বন্ধ করুন":"Close photo"} onClick={close}>×</button></header>
-   {previewFailed?<p role="status">{bn?"ছবি দেখা যাচ্ছে না।":"Photo is unavailable."}</p>:<><div ref={photo} className="roster-photo-stage"><img className="roster-photo-full" src={src} alt={label+(name?": "+name:"")} style={{transform:`scale(${zoom/100})`}} onError={()=>setPreviewFailed(true)}/></div><div className="roster-photo-controls" role="group" aria-label={bn?"ছবির জুম":"Photo zoom"}><button type="button" aria-label={bn?"ছোট করুন":"Zoom out"} onClick={()=>changeZoom(-25)} disabled={zoom<=100}>−</button><button type="button" aria-label={bn?"জুম রিসেট":"Reset zoom"} onClick={()=>setZoom(100)}>{zoom}%</button><button type="button" aria-label={bn?"বড় করুন":"Zoom in"} onClick={()=>changeZoom(25)} disabled={zoom>=400}>+</button></div></>}</section>
+   <section>
+   {previewFailed?<p role="status">{bn?"ছবি দেখা যাচ্ছে না।":"Photo is unavailable."}</p>:<><div ref={photo} className="roster-photo-stage" tabIndex={0} autoFocus aria-label={label+(name?": "+name:"")} onKeyDown={event=>{if(["+","=","-","0"].includes(event.key)){event.preventDefault();if(event.key==="0")setZoom(100);else changeZoom(event.key==="-"?-25:25);}}}><img className="roster-photo-full" src={src} alt={label+(name?": "+name:"")} style={{transform:`scale(${zoom/100})`}} onError={()=>setPreviewFailed(true)}/></div><div className="roster-photo-controls" role="group" aria-label={bn?"ছবির জুম":"Photo zoom"}><button type="button" aria-label={bn?"ছোট করুন":"Zoom out"} onClick={()=>changeZoom(-25)} disabled={zoom<=100}>−</button><button type="button" aria-label={bn?"জুম রিসেট":"Reset zoom"} onClick={()=>setZoom(100)}>{Math.round(zoom)}%</button><button type="button" aria-label={bn?"বড় করুন":"Zoom in"} onClick={()=>changeZoom(25)} disabled={zoom>=400}>+</button><button type="button" aria-label={bn?"বন্ধ করুন":"Close photo"} onClick={close}>×</button></div></>}</section>
   </dialog>,document.body)}</>;
 }
 
