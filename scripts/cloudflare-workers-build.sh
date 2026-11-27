@@ -124,6 +124,9 @@ node scripts/test-billing-status-action.mjs
 node scripts/test-connection-duration-clock.mjs
 node scripts/test-daily-billing-preflight.mjs
 node scripts/test-system-health.mjs
+# Existing synthetic backup workflow gates; never access production buckets.
+node scripts/test-backup-isolated.mjs
+node scripts/test-backup-d1-verify.mjs
 node scripts/test-btrc-ha-kit.mjs
 node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
