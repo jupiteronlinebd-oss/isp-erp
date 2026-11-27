@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import worker from "./worker.mjs";
-import {rehearseStageRelease,rehearseAutomaticStageUpdate,readStageProviderStatus} from "./releases.mjs";
+import {rehearseStageRelease,rehearseAutomaticStageUpdate,readStageProviderStatus,executeReservedCloudflareStageDeployment} from "./releases.mjs";
 const sqlite=new DatabaseSync(":memory:");
 sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
 class Statement{
@@ -458,5 +458,51 @@ const historyPage=await (await call("/system-update",{},rehearsalEnv)).text();
 assert.ok(historyPage.includes("Update / Rollback History"));assert.ok(historyPage.includes("uncertain"));assert.ok(historyPage.includes("auto-rolled-back"));assert.ok(historyPage.includes("Synthetic rehearsals only"));assert.ok(historyPage.includes("Provider read-only connection not configured."));
 assert.equal((await call("/system-update",{},rehearsalEnv,{})).status,403);
 console.log("PASS provider stage readback and history: scoped GET only, stale and split deployment denial, no secret rendering, Access guard");
+
+ // Real transport interface exercised with signed synthetic data and mock HTTP.
+ {
+ const tenant="isp-transport",worker="stage-transport-fixture",host=worker+".example.test",account="a".repeat(32),oldVersion=id(601),newVersion=id(602),oldDeployment=id(603),newDeployment=id(604);
+ sqlite.prepare("INSERT INTO saas_tenants(tenant_id,display_name,state) VALUES(?,?,'pending')").run(tenant,"Transport fixture");
+ sqlite.prepare("INSERT INTO saas_domains(hostname,tenant_id,verified_at_ms) VALUES(?,?,?)").run(host,tenant,Date.now());
+ sqlite.prepare("INSERT INTO saas_resource_assignments(kind,resource_id,tenant_id) VALUES('worker',?,?)").run(worker,tenant);
+ const bindings=[{name:"DB",type:"d1",id:"22222222-2222-2222-2222-222222222222"},{name:"CACHE",type:"kv_namespace",namespace_id:"b".repeat(32)},...["BACKUPS","BRAND_ASSETS","CUSTOMER_DOCUMENTS","MOBILE_APP_DOWNLOADS"].map((name,i)=>({name,type:"r2_bucket",bucket_name:worker+"-"+i}))];
+ for(const b of bindings){const kind=b.type==="d1"?"d1":b.type==="kv_namespace"?"kv":"r2";sqlite.prepare("INSERT INTO saas_resource_assignments(kind,resource_id,tenant_id) VALUES(?,?,?)").run(kind,b.id??b.namespace_id??b.bucket_name,tenant)}
+ const enc=new TextEncoder(),hash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+ const fp=await hash(enc.encode(JSON.stringify(bindings.map(b=>[b.name,b.type,b.id??b.namespace_id??b.bucket_name]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0))));
+ const objects={};const sign=async(path,obj,key)=>{const bytes=enc.encode(JSON.stringify(obj));objects[path+".json"]=bytes;objects[path+".sig"]=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,bytes))};
+ const instant=Math.floor(Date.now()/1000);
+ for(const [vid,release] of [[oldVersion,releaseB],[newVersion,featureRelease]])await sign("provider-versions/"+worker+"/"+vid,{product:"jupiterbd-erp-stage-version",schemaVersion:1,accountId:account,tenantId:tenant,workerName:worker,providerVersionId:vid,catalogDigest:featureCatalog,releaseVersion:release.version,sourceSha:release.sourceSha,artifactSha256:release.artifactSha256,storageFingerprint:fp,issuedAt:instant-1,expiresAt:instant+180},catalogKey.privateKey);
+ const transportEnv={...providerEnv,RELEASE_CF_STAGE_EXECUTION:"reserved-stage-only",RELEASE_CF_STAGE_WRITE_TOKEN:"fixture-stage-write-token",RELEASE_STAGE_EXECUTION_PUBLIC_JWK:JSON.stringify(await crypto.subtle.exportKey("jwk",otherKey.publicKey)),RELEASE_PREVIEW_TARGETS:JSON.stringify([featureTarget,{worker,origin:"https://"+host}]),RELEASE_CATALOG:{get:async name=>objects[name]?{size:objects[name].length,arrayBuffer:async()=>objects[name].slice().buffer}:changedPreview.e.RELEASE_CATALOG.get(name)}};
+ const review=sqlite.prepare("SELECT revision,receipt_digest,decision FROM saas_feature_preview_reviews WHERE catalog_digest=? AND version=? ORDER BY revision DESC LIMIT 1").get(featureCatalog,featureRelease.version);assert.equal(review.decision,"approved");
+ const evidence={bindingOwnershipVerified:true,backupVerified:true,targetHealthChecksPassed:true,recoveryControllerHealthy:true,artifactBytesVerified:true,credentialIsolationVerified:true,exclusiveWriterVerified:true,activeHealthChecksPassed:true,activeKnownGood:true,targetKnownGood:false,proofDigest:"9".repeat(64)};
+ const reserve=async n=>{const attemptId=id(n),revision=policyState().revision,actor="fixture-transport";
+ sqlite.prepare("INSERT INTO saas_stage_release_attempts(attempt_id,tenant_id,worker_name,operation,expected_deployment_id,target_worker_version_id,target_version,artifact_sha256,binding_fingerprint,catalog_digest,policy_revision,preview_revision,preview_digest,actor_subject,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(attemptId,tenant,worker,"update",oldDeployment,newVersion,featureRelease.version,featureRelease.artifactSha256,fp,featureCatalog,revision,review.revision,review.receipt_digest,actor,instant);
+ const permit={product:"jupiterbd-erp-stage-dispatch",schemaVersion:1,accountId:account,attemptId,tenantId:tenant,workerName:worker,operation:"update",trigger:"automatic",expectedDeploymentId:oldDeployment,activeProviderVersionId:oldVersion,targetProviderVersionId:newVersion,artifactSha256:featureRelease.artifactSha256,bindingFingerprint:fp,catalogDigest:featureCatalog,policyRevision:revision,previewRevision:review.revision,previewDigest:review.receipt_digest,actorSubject:actor,businessSchemaVersion:2,evidence,issuedAt:instant-1,expiresAt:instant+120};await sign("dispatch-permits/"+attemptId,permit,otherKey.privateKey);return permit;};
+ let deployed=false,posts=0,gets=0,pauseAt=0,wrongStorage=false,message=null;
+ const request=async(url,opt)=>{
+ assert.ok(url.startsWith("https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/"+worker+"/"));assert.equal(opt.redirect,"error");
+ if(opt.method==="POST"){posts++;assert.equal(opt.headers.Authorization,"Bearer "+transportEnv.RELEASE_CF_STAGE_WRITE_TOKEN);const b=JSON.parse(opt.body);assert.deepEqual(b.versions,[{version_id:newVersion,percentage:100}]);message=b.annotations["workers/message"];deployed=true;throw Error("fixture lost provider reply after dispatch")}
+ assert.equal(opt.method,"GET");assert.equal(opt.headers.Authorization,"Bearer "+transportEnv.RELEASE_CF_READ_TOKEN);
+ if(url.endsWith("/deployments")){if(++gets===pauseAt)assert.equal((await policyPost(policyForm(policyState().revision,0,1))).status,303);return new Response(JSON.stringify({success:true,result:{deployments:[{id:deployed?newDeployment:oldDeployment,versions:[{version_id:deployed?newVersion:oldVersion,percentage:100}],annotations:{"workers/message":message}}]}}))}
+ const vid=url.split("/").at(-1);return new Response(JSON.stringify({success:true,result:{id:vid,resources:{bindings:wrongStorage&&vid===newVersion?[{...bindings[0],id:"foreign-d1"},...bindings.slice(1)]:bindings}}}));};
+ const dispatch=(permit,e=transportEnv)=>executeReservedCloudflareStageDeployment(e,{attemptId:permit.attemptId},request,instant);
+ const first=await reserve(605);
+ assert.equal((await dispatch(first,{...transportEnv,RELEASE_CF_STAGE_EXECUTION:undefined})).reason,"stage-provider-execution-disabled");
+ assert.equal((await dispatch(first,{...transportEnv,RELEASE_STAGE_EXECUTION_PUBLIC_JWK:pinnedJwk})).reason,"independent-execution-key-required");
+ await sign("dispatch-permits/"+first.attemptId,{...first,tenantId:"isp-a"},otherKey.privateKey);assert.equal((await dispatch(first)).reason,"dispatch-permit-mismatch");
+ await sign("dispatch-permits/"+first.attemptId,first,otherKey.privateKey);
+ wrongStorage=true;assert.equal((await dispatch(first)).reason,"stage-storage-unverified");wrongStorage=false;
+ gets=0;pauseAt=3;const stopped=await dispatch(first);assert.equal(stopped.reason,"stage-dispatch-reconciliation-required");assert.equal(stopped.claimed,true);assert.equal(posts,0);
+ sqlite.prepare("INSERT INTO saas_stage_release_attempt_results(attempt_id,outcome,observed_deployment_id,recorded_at) VALUES(?,'cancelled',NULL,?)").run(first.attemptId,instant);
+ assert.equal((await policyPost(policyForm(policyState().revision,1,1))).status,303);pauseAt=0;gets=0;
+ const second=await reserve(606);const applied=await dispatch(second);
+ assert.equal(applied.ok,true);assert.equal(applied.providerDeploymentVerified,true);assert.equal(applied.healthVerified,false);assert.equal(applied.deployAllowed,false);assert.equal(posts,1);
+ assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_stage_provider_dispatches WHERE attempt_id=?").get(second.attemptId).n,1);
+ assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_stage_release_attempt_results WHERE attempt_id=?").get(second.attemptId).n,0);
+ assert.equal((await dispatch(second)).reason,"stage-reservation-unavailable");assert.equal(posts,1);
+ assert.throws(()=>sqlite.prepare("DELETE FROM saas_stage_provider_dispatches WHERE attempt_id=?").run(second.attemptId));
+ console.log("PASS reserved Cloudflare provider transport: independent signed permit, storage identity, pause after claim, exactly one POST, lost response readback and no health claim");
+ }
+
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");
