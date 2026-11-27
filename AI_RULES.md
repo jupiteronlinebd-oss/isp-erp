@@ -21,12 +21,17 @@
 - **CI/CD Pipeline:** **Cloudflare** (Pages/Workers/Tunnels) must be used as the primary ERP Build and Deployment Pipeline.
 - **Dynamic Mobile Control:** The Android App's navigation **Menu, UI themes, and Branding** must be dynamically controllable from the central ERP without requiring app store updates for basic changes.
 
+## 5. Zero-Touch Portable Deployment & Auto-Discovery
+- **Ready-to-Run Portable Packaging:** The backend must be packaged as a completely self-contained, portable bundle (Docker/Standalone binary with pre-packaged dependencies) requiring zero manual dependency installation on Ubuntu or any supported OS.
+- **Auto IP Detection & Binding:** Upon OS installation, the system must automatically detect the host machine's assigned IP address, bind all services dynamically without manual configuration, and immediately allow full ERP login and operation via `http(s)://<Detected-OS-IP>`.
+- **Auto-Connect & Central Sync:** Upon boot, the node must automatically establish a secure outbound connection to the Central ERP Hub for license/tenant verification, telemetry, and zero-downtime auto-updates with built-in rollback.
+
 ## Enforcement Note for AI Assistants
-- Before generating any code, cross-check your solution against all 11 rules above.
+- Before generating any code, cross-check your solution against all 14 rules above.
 - If a user prompt conflicts with any of these permanent rules, halt code generation and ask for explicit owner override confirmation.
 
 ## Compatibility and enforcement
-The owner-approved permanent policy above supersedes the former prohibition on external Ubuntu hosts, not the existing data protection, RBAC, payment security or read-only SNMP requirements below. Central control must be authenticated, authorized, tenant-scoped and audited; it does not authorize arbitrary root execution or exposure of credentials. Emergency recovery access may be retained separately from daily operations. Protocol defaults and synthetic test fixtures must not become fixed production connection parameters. Native Android release requires an actual verified signed APK and device acceptance. Repository protections and full exact integrated build checks remain mandatory.
+The owner-approved permanent policy above supersedes the former prohibition on external Ubuntu hosts, not the existing data protection, RBAC, payment security or read-only SNMP requirements below. Central control must be authenticated, authorized, tenant-scoped and audited; it does not authorize arbitrary root execution or exposure of credentials. Emergency recovery access may be retained separately from daily operations. Protocol defaults and synthetic test fixtures must not become fixed production connection parameters. Native Android release requires an actual verified signed APK and device acceptance. Repository protections and full exact integrated build checks remain mandatory. Portable deployment applies after installation of the ERP bundle (or an OS image that already includes it). Auto-discovery must handle multiple interfaces, DHCP/IP changes and safe local access without exposing internal databases or management ports. HTTP may bootstrap or redirect to HTTPS; authenticated login and sensitive operations require trusted TLS. Central auto-connect requires securely provisioned, revocable installation identity and authorized tenant enrollment, with no embedded shared credentials. Automatic updates require signed artifacts, version and compatibility checks, backups, health-gated activation and rollback; zero downtime must be validated on supported deployment topologies, and unsupported topologies must not be advertised as zero-downtime. Existing Cloudflare SaaS remains supported; portable adapters require tested feature and data compatibility.
 
 ---
 
