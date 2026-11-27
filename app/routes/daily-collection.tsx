@@ -523,9 +523,9 @@ function CollectionView({data}:{data:any}){
       .collection .collection-ledger .filters[data-phone-expanded="true"]{margin-top:6px}
       .collection .collection-swipe-hint{display:block;font-size:11px;margin:0 0 5px;color:#625471}
       .collection .stats .stat .muted:last-child{display:none}
-      .collection .collection-ledger .table-toolbar{flex-wrap:nowrap;align-items:center;gap:5px}
+      .collection .collection-ledger .table-toolbar{flex-wrap:wrap;align-items:center;gap:5px}
       .collection .collection-ledger .table-toolbar label{gap:3px}
-      .collection .collection-ledger .table-toolbar .list-search{display:grid;grid-template-columns:minmax(0,1fr) auto;flex:1;min-width:0}
+      .collection .collection-ledger .table-toolbar .list-search{display:grid;grid-template-columns:minmax(0,1fr) auto;flex:1 1 190px;min-width:min(100%,190px)}
       .collection .collection-ledger .table-toolbar .list-search input[type="search"]{min-width:0;width:100%;min-height:44px}
       .collection .collection-ledger .table-toolbar .list-search button{min-height:40px;padding-inline:8px;flex:0 0 auto}
       .collection .collection-ledger .tablewrap > table th,.collection .collection-ledger .tablewrap > table td{vertical-align:middle}
