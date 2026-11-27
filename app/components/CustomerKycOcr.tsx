@@ -573,13 +573,13 @@ export function CustomerContactCard({onBusyChange}:{onBusyChange:(busy:boolean)=
     {ready&&<button type="button" onClick={clear}>{t("Remove selected card")}</button>}
    </div>
    {photo&&<img src={photo} alt={t("Card preview")} style={{width:"100%",maxWidth:320,objectFit:"contain"}}/>}
-   {ready&&<>
+   {ready&&<div style={{display:"grid",gap:7}}>
     {([["name","Name"],["company","Company"],["title","Job title"],["phone","Phone number"],["email","Email"]] as const).map(([key,labelText])=><label style={label} key={key}>
      {t(labelText)}<input style={input} maxLength={key==="company"?150:key==="email"?190:100} value={fields[key]??""} onChange={e=>{setConfirmed(false);setFields({...fields,[key]:e.currentTarget.value});}}/>
     </label>)}
-    {confirmed&&<><input type="hidden" name="contact_card_company" value={fields.company??""}/><input type="hidden" name="contact_card_title" value={fields.title??""}/></>}
+    {confirmed&&<div hidden><input type="hidden" name="contact_card_company" value={fields.company??""}/><input type="hidden" name="contact_card_title" value={fields.title??""}/></div>}
     <button type="button" style={pickerButton} onClick={useDetails}>{t("Use reviewed details in empty fields")}</button>
-   </>}
+   </div>}
    {status&&<small role="status">{status}</small>}
   </div>
  </details>;
