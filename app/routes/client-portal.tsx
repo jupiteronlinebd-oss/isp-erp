@@ -4,16 +4,20 @@ import { useEffect, useState } from "react";
 import { redirect, useFetcher, useLoaderData, useRevalidator } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import { saveClientProfilePhoto } from "../lib/customer-documents.server";
 import { getClientSession } from "../lib/client-auth.server";
 
+type PortalEnv=AuthEnv&{CUSTOMER_DOCUMENTS?:R2Bucket};
+const profilePhotoView="?view=profile-photo";
+
 export async function loader({ request, context }: LoaderFunctionArgs) {
-  const env=context.cloudflare.env as AuthEnv;
+  const env=context.cloudflare.env as PortalEnv;
   const session=await getClientSession(env,request);
   if(!session) throw redirect("/client/login");
   const customer=await env.DB.prepare(`
     SELECT c.id,c.name,c.client_code,c.pppoe_username,c.phone,c.email,c.address,c.status,
       c.connection_date,c.created_at,c.monthly_bill,c.expire_date,c.billing_status,
-      c.client_type,c.reference_by,c.customer_photo_key,p.name AS package_name,p.display_on_profile
+      c.client_type,c.reference_by,CASE WHEN COALESCE(c.customer_photo_key,'')<>'' THEN 1 ELSE 0 END AS has_profile_photo,p.name AS package_name,p.display_on_profile
     FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? LIMIT 1
   `).bind(session.customerId).first<any>();
   if(!customer) throw redirect("/client/login");
@@ -58,10 +62,36 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 export async function action({request,context}:ActionFunctionArgs){
   const headers={"Cache-Control":"no-store"};
   if(request.method!=="POST"||!isSameOrigin(request))return Response.json({success:false,error:"Invalid request"},{status:403,headers});
-  const env=context.cloudflare.env as AuthEnv;
+  const env=context.cloudflare.env as PortalEnv;
   const session=await getClientSession(env,request);
   if(!session)return Response.json({success:false,error:"Customer login required"},{status:401,headers});
-  let form:FormData;try{form=await request.formData();}catch{return Response.json({success:false,error:"Invalid request body"},{status:400,headers});}
+  const photoUpload=new URL(request.url).searchParams.get("view")==="profile-photo";
+  let form:FormData;
+  try{
+    if(photoUpload){
+      const max=5*1024*1024+32768, reader=request.body?.getReader(),parts:Uint8Array[]=[];
+      if(!reader)return Response.json({success:false,error:"Choose a photo."},{status:400,headers});
+      let size=0;
+      for(;;){
+        const chunk=await reader.read();if(chunk.done)break;
+        size+=chunk.value.byteLength;
+        if(size>max){await reader.cancel().catch(()=>{});return Response.json({success:false,error:"Choose an image no larger than 5 MB."},{status:413,headers});}
+        parts.push(chunk.value);
+      }
+      const bytes=new Uint8Array(size);let offset=0;
+      for(const part of parts){bytes.set(part,offset);offset+=part.byteLength;}
+      form=await new Response(bytes,{headers:{"Content-Type":request.headers.get("Content-Type")||""}}).formData();
+    }else form=await request.formData();
+  }catch{return Response.json({success:false,error:"Invalid request body"},{status:400,headers});}
+  if(photoUpload){
+    const file=form.get("customer_photo");
+    if(form.get("intent")!=="profile-photo"||!(file instanceof File)||!file.size)return Response.json({success:false,error:"Choose a photo."},{status:400,headers});
+    if(!env.CUSTOMER_DOCUMENTS)return Response.json({success:false,error:"Photo storage is not available."},{status:503,headers});
+    try{
+      const saved=await saveClientProfilePhoto(env.DB,env.CUSTOMER_DOCUMENTS,session.customerId,file);
+      return Response.json({success:saved,revision:saved?Date.now():undefined},{status:saved?200:409,headers});
+    }catch{return Response.json({success:false,error:"Could not save the photo. Use a JPG, PNG or WebP up to 5 MB."},{status:400,headers});}
+  }
   if(form.get("intent")==="invoice-whatsapp-consent"){
     const choice=form.get("choice");
     if(choice!=="enable"&&choice!=="disable")return Response.json({success:false,error:"Invalid preference"},{status:400,headers});
@@ -85,6 +115,9 @@ export default function ClientPortalPage() {
 const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages,whatsappInvoiceConsent}=useLoaderData<typeof loader>();
   const chatFetcher=useFetcher<any>();
   const consentFetcher=useFetcher<{success:boolean}>();
+  const photoFetcher=useFetcher<{success:boolean;revision?:number;error?:string}>();
+  const [photoFailed,setPhotoFailed]=useState(false);
+  useEffect(()=>{setPhotoFailed(false);},[photoFetcher.data?.revision]);
   const revalidator=useRevalidator();
   const [drafts,setDrafts]=useState<Record<number,string>>({});
   const [busy,setBusy]=useState(false);
@@ -163,7 +196,13 @@ const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages,wha
       <aside style={{background:"#fff",border:"1px solid #dbe3eb",borderRadius:10,overflow:"hidden",boxShadow:"0 2px 8px #0f172a0d"}}>
         <div style={{height:76,background:"#21465e"}}/>
         <div style={{padding:"0 18px 18px",marginTop:-34}}>
-          <div style={{width:72,height:72,borderRadius:"50%",border:"3px solid #fff",background:"#e8eef3",display:"grid",placeItems:"center",fontSize:28,color:"#21465e",fontWeight:800}}>{String(customer.name||"C").trim().charAt(0).toUpperCase()}</div>
+          <div style={{width:72,height:72,borderRadius:"50%",border:"3px solid #fff",background:"#e8eef3",display:"grid",placeItems:"center",overflow:"hidden",fontSize:28,color:"#21465e",fontWeight:800}}>{Number(customer.has_profile_photo)===1&&!photoFailed?<img alt={language==="bn"?"প্রোফাইল ছবি":"Profile photo"} src={"/api/client/me"+profilePhotoView+(photoFetcher.data?.revision?"&v="+photoFetcher.data.revision:"")} style={{width:"100%",height:"100%",objectFit:"cover"}} onError={()=>setPhotoFailed(true)}/>:String(customer.name||"C").trim().charAt(0).toUpperCase()}</div>
+          <photoFetcher.Form method="post" action={"/client"+profilePhotoView} encType="multipart/form-data" style={{display:"grid",gap:5,marginTop:9}}>
+            <input type="hidden" name="intent" value="profile-photo"/>
+            <label style={{fontSize:12}}>{language==="bn"?"প্রোফাইল ছবি বদলান":"Change profile photo"}<input name="customer_photo" type="file" accept="image/jpeg,image/png,image/webp" required disabled={photoFetcher.state!=="idle"} style={{display:"block",maxWidth:"100%",fontSize:12}}/></label>
+            <button type="submit" disabled={photoFetcher.state!=="idle"}>{language==="bn"?"ছবি সেভ করুন":"Save photo"}</button>
+            {photoFetcher.data&&<small role="status">{photoFetcher.data.success?(language==="bn"?"ছবি সেভ হয়েছে।":"Photo saved."):(language==="bn"?"ছবি সেভ হয়নি। JPG, PNG বা WebP, সর্বোচ্চ ৫ এমবি দিন।":photoFetcher.data.error||"Could not save the photo.")}</small>}
+          </photoFetcher.Form>
           <h2 style={{fontSize:19,fontWeight:600,margin:"12px 0 4px"}}>{customer.name}</h2>
           <div style={{fontSize:12,color:"#64748b",marginBottom:14}}>{t("Customer Profile")}</div>
           {[["Client Code",customer.client_code],["Client ID / PPPoE",customer.pppoe_username],["Billing Status",customer.billing_status||customer.status],["Creation Date",customer.created_at]].map(([label,value])=><div key={label} style={{display:"flex",justifyContent:"space-between",gap:8,padding:"9px 0",borderTop:"1px solid #edf0f3",fontSize:12}}><b>{label}</b><span style={{textAlign:"right",overflowWrap:"anywhere"}}>{value?String(value).replace("T"," ").slice(0,19):"—"}</span></div>)}

@@ -38,3 +38,24 @@ export function nidBackHistoryStatement(db: D1Database, customerId: number, obje
   return db.prepare("INSERT INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) VALUES(?,'nid',?,?)")
     .bind(customerId, objectKey, staffId);
 }
+
+/** Replace the canonical private profile photo, never an identity document. */
+export async function saveClientProfilePhoto(db:D1Database,bucket:R2Bucket,customerId:number,file:File):Promise<boolean>{
+ if(!Number.isSafeInteger(customerId)||customerId<=0||!(file instanceof File)||!file.size)return false;
+ await validateCustomerImageUploads([file]);
+ const own=await db.prepare("SELECT customer_photo_key FROM customers WHERE id=?").bind(customerId).first<{customer_photo_key:string|null}>();
+ if(!own)return false;
+ const previous=own.customer_photo_key??null;
+ const key=`customers/${customerId}/${crypto.randomUUID()}-photo`;
+ await bucket.put(key,await file.arrayBuffer(),{httpMetadata:{contentType:file.type}});
+ const statements=[
+  db.prepare("UPDATE customers SET customer_photo_key=? WHERE id=? AND customer_photo_key IS ?").bind(key,customerId,previous),
+  db.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) SELECT id,'profile_photo_updated',? FROM customers WHERE id=? AND customer_photo_key=?").bind(JSON.stringify({actor:"customer"}),customerId,key),
+ ];
+ if(previous)statements.push(db.prepare("INSERT OR IGNORE INTO customer_document_history(customer_id,document_kind,object_key,replaced_by_staff_id) SELECT id,'photo',?,NULL FROM customers WHERE id=? AND customer_photo_key=?").bind(previous,customerId,key));
+ // An ambiguous database error may have committed. Do not delete a possibly referenced object.
+ const result=await db.batch(statements);
+ if(Number(result[0]?.meta?.changes||0)===1)return true;
+ await bucket.delete(key).catch(()=>{});
+ return false;
+}
