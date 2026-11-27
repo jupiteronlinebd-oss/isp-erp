@@ -41,14 +41,24 @@ assert.equal(parseKycText("Name: 01/02/2000","nid_old").name,undefined,"A date i
 assert.equal(parseKycText("Address: 12/3 Main Road","nid_old").permanent_address,"12/3 Main Road","A numeric house address must remain valid");
 assert.equal(parseKycText("Driving License No: 12/345678","driving_license").kyc_document_number,"12/345678","An ID containing a slash is not a DOB");
 
+
+const laminated="Government of the People's Republic of Bangladesh\nNational ID Card / জাতীয় পরিচয় পত্র\nName: SAMPLE CUSTOMER\nWatermark Date of Birth: 14 Aug 1990\n• ID NO: 8031564279 ;";
+assert.equal(detectKycDocumentType(laminated),"nid_old");
+assert.equal(detectKycDocumentType(laminated.replace(/^.*National ID Card.*\n/m,"")),"nid_old");
+assert.equal(detectKycDocumentType("Unrelated company\nID NO: 8031564279\nDate of Birth: 14 Aug 1990"),null);
+assert.deepEqual(parseKycText(laminated,"nid_old"),{name:"SAMPLE CUSTOMER",date_of_birth:"1990-08-14",nid_number:"8031564279"});
+assert.equal(parseKycText("Date of Birth: 31 Feb 2000","nid_old").date_of_birth,undefined);
+assert.equal(parseKycText("ID NO: 80315642790","nid_old").nid_number,undefined);
+assert.equal(parseKycText("ID NO: 80315642S9","nid_old").nid_number,undefined);
+
 // Execute the actual component's handlers with isolated hook, canvas and OCR
 // adapters. These fixtures do not send an image, read a client or require OCR assets.
 const adapterKey="__JUPITER_KYC_COMPONENT_TEST__";
 const dataUrl=code=>"data:text/javascript;base64,"+Buffer.from(code).toString("base64");
 const parserUrl=dataUrl(js);
-const reactUrl=dataUrl("export const useState=(...args)=>globalThis."+adapterKey+".instance.useState(...args);export const useRef=(...args)=>globalThis."+adapterKey+".instance.useRef(...args);");
+const reactUrl=dataUrl("export const useState=(...args)=>globalThis."+adapterKey+".instance.useState(...args);export const useEffect=()=>{};export const useRef=(...args)=>globalThis."+adapterKey+".instance.useRef(...args);");
 const jsxUrl=dataUrl("export const jsx=(type,props,key)=>({type,props:props||{},key});export const jsxs=jsx;");
-const ocrUrl=dataUrl("export const createWorker=(...args)=>globalThis."+adapterKey+".createWorker(...args);");
+const ocrUrl=dataUrl("export const PSM={SINGLE_BLOCK:'6',AUTO:'3'};export const createWorker=(...args)=>globalThis."+adapterKey+".createWorker(...args);");
 const componentSource=readFileSync("app/components/CustomerKycOcr.tsx","utf8");
 const compiled=ts.transpileModule(componentSource,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true});
 assert.equal(compiled.diagnostics?.length||0,0,"KYC component must transpile");
@@ -75,14 +85,14 @@ function elements(tree,predicate){
  return [...(predicate(tree)?[tree]:[]),...elements(tree.props?.children,predicate)];
 }
 const adapter={
- instance:null,results:[],recognitions:0,unavailable:false,
+ instance:null,results:[],recognitions:0,unavailable:false,portrait:false,angles:[],sizes:[],encodeBytes:[],
  async createWorker(){
   if(this.unavailable)throw Error("Fixture OCR unavailable");
-  return {recognize:async()=>{
+  return {setParameters:async()=>{},recognize:async()=>{
    adapter.recognitions++;
    const result=adapter.results.shift();
    if(result instanceof Error)throw result;
-   if(!result)throw Error("Unexpected OCR recognition");
+   if(!result)return {data:{text:"",confidence:0}};
    return {data:result};
   },terminate:async()=>{}};
  },
@@ -90,10 +100,14 @@ const adapter={
 const replacements={
  [adapterKey]:adapter,HTMLInputElement:Field,HTMLTextAreaElement:TextArea,
  DataTransfer:class {constructor(){this.files=[];this.items={add:file=>this.files.push(file)};}},
- createImageBitmap:async()=>({width:600,height:400,close(){}}),
+ createImageBitmap:async()=>({width:600,height:adapter.portrait?740:400,close(){}}),
  document:{createElement(tag){
   assert.equal(tag,"canvas");
-  return {width:0,height:0,getContext:()=>({fillRect(){},drawImage(){},translate(){},rotate(){}}),toBlob(callback){callback(new Blob(["fixture compressed image"],{type:"image/webp"}));}};
+  return {width:0,height:0,getContext:()=>({fillRect(){},drawImage(){},translate(){},rotate(angle){adapter.angles.push(angle);},save(){},restore(){}}),toBlob(callback){
+    adapter.sizes.push({width:this.width,height:this.height});
+    const size=adapter.encodeBytes.shift()??24;
+    callback(new Blob([new Uint8Array(size)],{type:"image/webp"}));
+   }};
  }},
 };
 const savedGlobals=new Map(Object.keys(replacements).map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
@@ -140,11 +154,11 @@ try{
   }
   named(name){return elements(this.tree,node=>node.props?.name===name)[0];}
   typeSelect(){return elements(this.tree,node=>node.type==="select"&&node.props["aria-label"]==="Review KYC document type")[0];}
-  async scan(results,{unavailable=false}={}){
-   adapter.results=[...results];adapter.recognitions=0;adapter.unavailable=unavailable;
+  async scan(results,{unavailable=false,portrait=false,sideCount=1,encodeBytes=[]}={}){
+   adapter.results=[...results];adapter.recognitions=0;adapter.unavailable=unavailable;adapter.portrait=portrait;adapter.angles=[];adapter.sizes=[];adapter.encodeBytes=[...encodeBytes];
    const done=new Promise(resolve=>{this.complete=resolve;});
    const upload=elements(this.tree,node=>node.props?.["aria-label"]==="Upload KYC document from gallery or files")[0];
-   upload.props.onChange({target:{files:[new File(["fixture original"],"scan.jpg",{type:"image/jpeg"})],value:"selected"}});
+   upload.props.onChange({target:{files:Array.from({length:sideCount},(_,index)=>new File(["fixture original"],"scan-"+index+".jpg",{type:"image/jpeg"})),value:"selected"}});
    await done;this.complete=null;this.render();
   }
   changeType(value){this.typeSelect().props.onChange({target:{value}});this.render();}
@@ -155,7 +169,7 @@ try{
   {text:"Unclassified text with high confidence",confidence:98},
   {text:"Passport\nPassport No: A12345678\nName: JOHN DOE\nDate of Birth: 01/02/2000",confidence:75},
  ]);
- assert.equal(adapter.recognitions,2,"A recognized rotation outranks an unclassified original even at lower confidence");
+ assert.equal(adapter.recognitions,2,"A recognized fallback outranks an unclassified original even at lower confidence");
  assert.equal(component.named("kyc_document_type").props.value,"passport");
  assert.equal(component.number(),"A12345678");
  assert.equal(component.profile.get("name").value,"JOHN DOE");
@@ -173,7 +187,7 @@ try{
  component.named("kyc_document_number").props.onChange({target:{value:"MANUAL-OLD"}});
  component.render();
  component.profile.get("name").value="";
- await component.scan(Array.from({length:4},()=>({text:"Passport\nPassport No: B98765432\nName: UNCERTAIN",confidence:40})));
+ await component.scan(Array.from({length:5},()=>({text:"Passport\nPassport No: B98765432\nName: UNCERTAIN",confidence:40})));
  assert.equal(component.number(),"","Low confidence must not retain or refill an earlier document number");
  assert.equal(component.profile.get("name").value,"","Low-confidence text must not populate profile fields");
  assert.equal(elements(component.tree,node=>node.type==="button"&&String(node.props.children).includes("Apply Reviewed")).length,0,"Low-confidence candidates cannot be applied through the review button");
@@ -194,15 +208,50 @@ try{
  component.changeType("tin_certificate");
  assert.equal(component.number(),"","Changing the reviewed type must clear the previous type's number");
 
- await component.scan(Array.from({length:4},()=>({text:"Still unclassified",confidence:85})));
+ await component.scan(Array.from({length:5},()=>({text:"Still unclassified",confidence:85})));
  assert.equal(component.named("kyc_document_type").props.value,"");
  assert.equal(component.named("kyc_document_image").props.ref.current.files.length,1,"Unclassified OCR must allow manual review without re-uploading");
  component.changeType("nid_old");
  assert.equal(component.named("kyc_document_type").props.value,"nid_old");
  assert.equal(component.named("kyc_document_number"),undefined,"NID continues using the existing form's NID field");
 
+ const imageFallback=new Component();
+ await imageFallback.scan([
+   {text:"",confidence:0},
+   {text:laminated,confidence:42},
+   {text:laminated,confidence:82},
+ ],{portrait:true});
+ assert.equal(adapter.recognitions,3,"The cropped front outranks a low-confidence whole image without requiring rotations");
+ assert.equal(imageFallback.named("kyc_document_type").props.value,"nid_old");
+ assert.equal(imageFallback.profile.get("nid_number").value,"8031564279");
+ assert.equal(imageFallback.profile.get("date_of_birth").reactValue,"1990-08-14");
+ const twoSides=new Component();
+ await twoSides.scan([
+   ...Array.from({length:2},()=>({text:"Blood Group: O+\nAddress: FIXTURE BACK\nIssue Date: 2020",confidence:80})),
+   {text:laminated,confidence:82},
+ ],{sideCount:2,encodeBytes:[180000,95000]});
+ assert.ok(adapter.sizes[0].height>adapter.sizes[0].width,"Saved output keeps both complete sides in one vertical image");
+ assert.equal(twoSides.named("kyc_document_image").props.ref.current.files[0].size,95000,"An oversized first encoding is recompressed under the existing storage limit");
+ assert.equal(twoSides.named("kyc_document_image").props.ref.current.files.length,1,"Two sides produce one private upload");
+ assert.equal(twoSides.named("kyc_document_type").props.value,"nid_old");
+ assert.equal(twoSides.profile.get("nid_number").value,"8031564279");
+ const upsideDown=new Component();
+ await upsideDown.scan([{text:"",confidence:0},{text:"",confidence:0},{text:laminated,confidence:82}]);
+ assert.equal(upsideDown.named("kyc_document_type").props.value,"nid_old");
+ assert.ok(adapter.angles.includes(Math.PI),"A confidently read upside-down image is rotated in its saved copy");
+ assert.equal(adapter.angles.at(-1),Math.PI,"Saved rotation matches the confident scan, not a less-readable input angle");
+ const wrongSides=new Component();
+ await wrongSides.scan([
+   {text:laminated,confidence:82},
+   {text:laminated.replace("8031564279","7402936185"),confidence:82},
+ ],{sideCount:2});
+ assert.equal(wrongSides.named("kyc_document_type").props.value,"","Conflicting scans require manual review");
+ assert.equal(wrongSides.profile.get("nid_number").value,"","Conflicting photos cannot fill the profile");
+ const overBudget=new Component();
+ await overBudget.scan([{text:laminated,confidence:82}],{encodeBytes:Array(20).fill(110000)});
+ assert.equal(overBudget.named("kyc_document_image").props.ref.current.files.length,0,"Unacceptable compression must not submit an oversized or stale write");
  const invalidConfidence=new Component();
- await invalidConfidence.scan(Array.from({length:4},()=>({text:"Passport\nName: NOT TRUSTWORTHY\nPassport No: C12345678",confidence:NaN})));
+ await invalidConfidence.scan(Array.from({length:5},()=>({text:"Passport\nName: NOT TRUSTWORTHY\nPassport No: C12345678",confidence:NaN})));
  assert.equal(invalidConfidence.profile.get("name").value,"");
  assert.equal(invalidConfidence.number(),"","Non-finite confidence must fail the auto-fill confidence gate");
 }finally{
