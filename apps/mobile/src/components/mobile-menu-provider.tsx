@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { AppState } from 'react-native';
 import { useAuth } from '@/auth/auth-context';
-import { apiRequest } from '@/lib/api';
+import { apiRequest, type MobileIdentity } from '@/lib/api';
 import { parseNativeMenu, type NativeMenuConfig } from '@/lib/mobile-menu';
 
 type MenuContextValue = { config:NativeMenuConfig|null; refresh():Promise<void> };
@@ -14,7 +14,10 @@ const Context=createContext<MenuContextValue|null>(null);
  */
 export function MobileMenuProvider({children}:PropsWithChildren) {
   const {identity}=useAuth();
-  const [config,setConfig]=useState<NativeMenuConfig|null>(null);
+  const [snapshot,setSnapshot]=useState<{owner:MobileIdentity;config:NativeMenuConfig}|null>(null);
+  // Gate during render, not just in an effect: a newly signed-in actor must
+  // never receive the preceding actor's published labels, even for one frame.
+  const config=snapshot && snapshot.owner===identity ? snapshot.config : null;
   const generation=useRef(0);
   const requestSequence=useRef(0);
   const refresh=useCallback(async()=>{
@@ -25,13 +28,13 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
       const response=await apiRequest('/api/mobile/menu');
       if(!response.ok)return;
       const next=parseNativeMenu(await response.json());
-      if(next && mine===generation.current && requestId===requestSequence.current)setConfig(next);
+      if(next && mine===generation.current && requestId===requestSequence.current)setSnapshot({owner:identity,config:next});
     } catch { /* Offline: retain this login's last verified menu only. */ }
   },[identity]);
   useEffect(()=>{
     generation.current++;
     requestSequence.current++;
-    setConfig(null);
+    setSnapshot(null);
     if(identity?.kind!=='staff')return;
     void refresh();
     const subscription=AppState.addEventListener('change',state=>{
