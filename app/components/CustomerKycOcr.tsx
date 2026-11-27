@@ -85,40 +85,67 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    const transfer=new DataTransfer();transfer.items.add(compressed);ref.current.files=transfer.files;
    setPrepared(true);setUploadedName(original.name);setStatus("Image compressed to "+Math.round(compressed.size/1024)+" KB. Reading Bangla and English locally…");
    try{
-    const {createWorker}=await import("tesseract.js");
-    const worker=await createWorker("eng+ben",1,{
+    const {createWorker,PSM}=await import("tesseract.js");
+    const worker=await createWorker(["eng","ben"],1,{
      workerPath:"/ocr/worker.min.js",langPath:"/ocr",corePath:"/ocr",workerBlobURL:false
     });
     let ocrText="";
     let detected:KycDocType|null=null;
-    let confidence=0;
+    let confidence=0, completeness=0;
+    const essentials=(fields:KycFields)=>Number(Boolean(fields.name))+Number(Boolean(fields.nid_number))+Number(Boolean(fields.date_of_birth));
+    const isNid=(type:KycDocType|null)=>type==="nid_smart"||type==="nid_old";
+    const ready=()=>detected&&confidence>=70&&(!isNid(detected)||completeness===3);
+    const consider=(result:{data:{text:string;confidence:number}})=>{
+     const text=result.data.text||"";
+     const type=detectKycDocumentType(text);
+     const score=Number.isFinite(Number(result.data.confidence))?Number(result.data.confidence):0;
+     if(!type)return;
+     const parts=isNid(type)?essentials(parseKycText(text,type)):0;
+     const moreComplete=type===detected&&isNid(type)&&parts!==completeness;
+     if(!detected||(score>=55&&confidence<55)
+      ||((score>=55)===(confidence>=55)&&(moreComplete?parts>completeness:score>confidence))){
+      ocrText=text;detected=type;confidence=score;completeness=parts;
+     }
+    };
     try{
-     // Prefer the original image; retry sideways/upside-down scans only when classification fails.
-     const first=await worker.recognize(original);
-     ocrText=first.data.text||"";
-     confidence=Number.isFinite(Number(first.data.confidence))?Number(first.data.confidence):0;
-     detected=detectKycDocumentType(ocrText);
-     if(!detected||confidence<55){
+     // Keep the unmodified original first; enhanced canvases never replace
+     // the separately compressed private upload.
+     consider(await worker.recognize(original));
+     if(!ready()){
       const bitmap=await createImageBitmap(original);
       try{
-       for(const angle of [180,90,270]){
+       const scale=Math.min(1.5,1800/Math.max(bitmap.width,bitmap.height));
+       const review=async(angle:number,topFraction=1)=>{
+        const sourceHeight=Math.max(1,Math.round(bitmap.height*topFraction));
+        const width=Math.max(1,Math.round(bitmap.width*scale));
+        const height=Math.max(1,Math.round(sourceHeight*scale));
         const sideways=angle===90||angle===270;
         const canvas=document.createElement("canvas");
-        canvas.width=sideways?bitmap.height:bitmap.width;
-        canvas.height=sideways?bitmap.width:bitmap.height;
+        canvas.width=sideways?height:width;canvas.height=sideways?width:height;
         const ctx=canvas.getContext("2d");
-        if(!ctx)break;
+        if(!ctx)return;
+        ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
         ctx.translate(canvas.width/2,canvas.height/2);
         ctx.rotate(angle*Math.PI/180);
-        ctx.drawImage(bitmap,-bitmap.width/2,-bitmap.height/2);
-        const rotated=await worker.recognize(canvas);
-        const candidate=rotated.data.text||"";
-        const candidateType=detectKycDocumentType(candidate);
-        const candidateConfidence=Number.isFinite(Number(rotated.data.confidence))?Number(rotated.data.confidence):0;
-        if(candidateType&&(!detected||candidateConfidence>confidence)){
-         ocrText=candidate;detected=candidateType;confidence=candidateConfidence;
+        ctx.filter="grayscale(1) contrast(1.25)";
+        ctx.drawImage(bitmap,0,0,bitmap.width,sourceHeight,-width/2,-height/2,width,height);
+        try{consider(await worker.recognize(canvas));}
+        finally{canvas.width=0;canvas.height=0;}
+       };
+       // A photo often includes both faces of a card and a barcode. A
+       // single-block scan recovers text the page autodetector skips.
+       await worker.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK});
+       await review(0);
+       if(!ready() && bitmap.height>=bitmap.width*1.08 && (!detected||isNid(detected))){
+        await review(0,.47);
+        if(!ready())await review(0,.55);
+       }
+       if(!ready()){
+        await worker.setParameters({tessedit_pageseg_mode:PSM.AUTO});
+        for(const angle of [180,90,270]){
+         await review(angle);
+         if(ready())break;
         }
-        if(detected&&confidence>=70)break;
        }
       }finally{bitmap.close();}
      }

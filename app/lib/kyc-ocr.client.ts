@@ -3,7 +3,7 @@ export type KycFields={name?:string;name_bn?:string;nid_number?:string;kyc_docum
 const digits:Record<string,string>={"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
 export const latinDigits=(s:string)=>s.replace(/[০-৯]/g,c=>digits[c]||c);
 export function detectKycDocumentType(raw:string):KycDocType|null {
- const text=latinDigits(raw).toLowerCase();
+ const text=latinDigits(raw.normalize("NFC")).toLowerCase().replace(/[\u200b\u200c\u200d\ufeff]/g,"").replace(/\s+/g," ");
  const rules:[KycDocType,RegExp][]=[
   ["birth_certificate",/birth (?:registration|certificate)|জন্ম\s*নিবন্ধন/],
   ["passport",/passport|পাসপোর্ট/],
@@ -12,9 +12,15 @@ export function detectKycDocumentType(raw:string):KycDocType|null {
   ["tin_certificate",/taxpayer identification|e-?tin|টিআইএন|টিন সার্টিফিকেট/],
   ["student_id",/student id|student card|শিক্ষার্থী পরিচয়পত্র|ছাত্র পরিচয়পত্র/],
   ["nid_smart",/smart national id|smart card|স্মার্ট জাতীয় পরিচয়পত্র/],
-  ["nid_old",/national id|national identity|জাতীয় পরিচয়পত্র|জাতীয় পরিচয়পত্র|nid no/]
+  ["nid_old",/national id|national identity|জাতীয় পরিচয়\s*পত্র|জাতীয় পরিচয়\s*পত্র|nid\s*(?:no\.?|number)/]
  ];
- return rules.find(([,pattern])=>pattern.test(text))?.[0]??null;
+ const labeled=rules.find(([,pattern])=>pattern.test(text))?.[0];
+ if(labeled)return labeled;
+ // A noisy title can disappear. Only use the plain NID fallback when
+ // the national authority AND two independent printed labels are present.
+ return /(?:republic of bangladesh|বাংলাদেশ সরকার)/u.test(text)
+   && /\bid\s+n[o0]\.?\s*[:：-]?\s*\d/u.test(text)
+   && /(?:date\s+of\s+birth|জন্ম\s*তারিখ)/u.test(text) ? "nid_old" : null;
 }
 export function parseKycText(raw:string,type:KycDocType):KycFields{
  const lines=raw.split(/\r?\n/).map(v=>latinDigits(v).replace(/[|]+/g," ").trim()).filter(Boolean);
@@ -56,12 +62,17 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
   [/^(?:trade licen[cs]e(?: no\.?| number)?|licen[cs]e no\.?)\s*[:：-]\s*([a-z0-9/-]{5,35})$/i,/^ট্রেড লাইসেন্স(?: নং| নম্বর)?\s*[:：-]\s*([a-z0-9/-]{5,35})$/i]:
   type==="tin_certificate"?
   [/^(?:e-?tin(?: no\.?| number)?|tin(?: no\.?| number)?|taxpayer identification (?:no\.?|number)|ই[- ]?টিআইএন(?: নম্বর)?|ই[- ]?টিন(?: নম্বর)?|টিআইএন(?: নম্বর)?|টিন(?: নম্বর)?)\s*[:：-]\s*([0-9 -]{10,18})$/i]:
-  [/^(?:nid(?: no\.?| number)?|national id(?: no\.?| number)?|পরিচয়পত্র নম্বর|জাতীয় পরিচয়পত্র নম্বর|আইডি নম্বর)\s*[:：-]\s*([0-9 -]{8,30})$/i];
- const num=matchLine(numPatterns,45).replace(/[\s-]/g,"");
- const dateRaw=matchLine([/^(?:date of birth|dob|জন্ম তারিখ|জন্মতারিখ|জন্ম তারিখ)\s*[:：-]\s*(.+)$/i],55);
+  [/\bID\s+N[O0]\.?\s*[:：ঃ-]?\s*((?:\d[ -]*){10,17})[\s;:.,]*$/i,/^(?:nid(?: no\.?| number)?|national id(?: no\.?| number)?|পরিচয়পত্র নম্বর|জাতীয় পরিচয়পত্র নম্বর|আইডি নম্বর)\s*[:：-]\s*([0-9 -]{8,30})$/i];
+ const num=matchLine(numPatterns,45,value=>!/^\d[\d -]*$/.test(value)||type!=="nid_smart"&&type!=="nid_old"||[10,13,17].includes(value.replace(/[ -]/g,"").length)).replace(/[\s-]/g,"");
+ const dateRaw=matchLine([/\b(?:date\s+of\s+birth|dob)\s*[:：ঃ-]?\s*(\d.+)$/i,/(?:জন্ম\s*তারিখ)\s*[:：ঃ-]?\s*(\d.+)$/u],55);
  const numericDate=latinDigits(dateRaw).replace(/[,.]/g,"/").trim();
+ const months=["january","february","march","april","may","june","july","august","september","october","november","december"];
+ const textual=dateRaw.match(/^(\d{1,2})[\s/-]+([a-z]{3,9})\.?[\s/-]+(\d{4})$/i);
+ const monthText=textual?.[2].toLowerCase();
+ const monthIndex=monthText?months.findIndex(month=>month===monthText||month.slice(0,3)===monthText):-1;
+ const normalizedDate=textual&&monthIndex>=0?textual[1]+"/"+(monthIndex+1)+"/"+textual[3]:numericDate;
  let dob="";
- const m=numericDate.match(/^(\d{1,4})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
+ const m=normalizedDate.match(/^(\d{1,4})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
  if(m){
    let y:number,mo:number,d:number;
    if(m[1].length===4){y=+m[1];mo=+m[2];d=+m[3];}
