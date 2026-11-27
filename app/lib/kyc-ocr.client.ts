@@ -84,3 +84,30 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
  return out;
 }
 
+
+/** Suggestions only. Read explicit standalone KYC labels, never a portrait,
+    personal name, title, or generic words in a business document. */
+export function suggestKycProfile(raw:string,type:KycDocType,confidence:number):{gender?:"male"|"female";profile?:"corporate"}{
+ if(!Number.isFinite(confidence)||confidence<70)return {};
+ const lines=raw.normalize("NFC").split(/\r?\n/).map(line=>line.trim());
+ const personal=["nid_smart","nid_old","passport","driving_license","birth_certificate","student_id"].includes(type);
+ const genderCandidates=new Set<string>();
+ let unresolvedGender=false;
+ let explicitCorporate=false, conflictingBusiness=false;
+ for(const line of lines){
+  if(personal){
+   const m=line.match(/^(?:sex|gender|লিঙ্গ)\s*[:：ঃ-]?\s+(male|female|m|f|পুরুষ|মহিলা|নারী)$/iu)
+     ??line.match(/^(?:sex|gender|লিঙ্গ)\s*[:：ঃ-]\s*(male|female|m|f|পুরুষ|মহিলা|নারী)$/iu);
+   if(m)genderCandidates.add(/^(?:male|m|পুরুষ)$/iu.test(m[1])?"male":"female");
+   else if(/^(?:sex|gender|লিঙ্গ)(?:\s*[:：ঃ-]|\s+\S)/iu.test(line))unresolvedGender=true;
+  }else{
+   const m=line.match(/^(?:entity type|business type|organization type|legal structure|প্রতিষ্ঠানের ধরন|ব্যবসার ধরন)\s*[:：ঃ-]\s*(\S.*)$/iu);
+   if(m){
+    if(/^(?:corporation|corporate|private limited company|public limited company|প্রাইভেট লিমিটেড কোম্পানি|পাবলিক লিমিটেড কোম্পানি)$/iu.test(m[1]))explicitCorporate=true;
+    else conflictingBusiness=true;
+   }
+  }
+ }
+ const gender=!unresolvedGender&&genderCandidates.size===1?[...genderCandidates][0] as "male"|"female":undefined;
+ return {...(gender?{gender}:{}),...(!personal&&explicitCorporate&&!conflictingBusiness?{profile:"corporate" as const}:{})};
+}
