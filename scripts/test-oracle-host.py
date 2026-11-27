@@ -464,6 +464,29 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(self.collect(), "collected")
         self.assertEqual(len(self.reads), 2)
 
+    def test_receipt_lookup_is_get_without_body_and_legacy_405_is_transient(self):
+        import urllib.parse
+        captured = []
+        expected = {"revision": "e"*64, "event_id": "a"*64,
+                    "source_timestamp": "2026-11-26T13:40:00.000Z", "payload_hash": "b"*64}
+        class Connection:
+            def request(self, method, path, **kwargs):
+                captured.append((method, path, kwargs))
+            def getresponse(self):
+                return SimpleNamespace(status=405)
+            def close(self):
+                pass
+        with self.assertRaises(OSError):
+            self.controller.measurement_receipt(self.config["endpoint"], 5, "f"*64,
+                                                expected, self.probe, connect=lambda *a, **k: Connection())
+        method, path, kwargs = captured[0]
+        self.assertEqual(method, "GET")
+        self.assertNotIn("body", kwargs)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        self.assertEqual(query["receipt_only"], ["1"])
+        self.assertEqual(query["router_id"], ["5"])
+        self.assertEqual(query["payload_hash"], [expected["payload_hash"]])
+
     def test_long_outage_uses_exact_receipt_not_expired_post(self):
         self.failure = "lost_ack"
         with self.assertRaises(OSError):

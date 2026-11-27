@@ -549,16 +549,16 @@ async function readOracleRouterExactReceipt(env:OracleSyncEnv,url:URL,row:Router
  const args=[oracleKey,regRaw,routerGrantKey(row.id),testRaw,routerCollectionKey(row.id),raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)];
  const result=await env.DB.batch([
   env.DB.prepare("SELECT "+guard+" AS authorized").bind(...args),
-  env.DB.prepare("SELECT metric_key,metric_value,metric_text FROM nms_metric_samples WHERE device_id=? AND entity_kind='device' AND entity_key=? AND source_timestamp=? AND agent_id IS NULL AND "+guard+" ORDER BY metric_key LIMIT 14").bind(c.device_id,"oracle-router:"+row.id,stamp,...args)
+  env.DB.prepare("SELECT metric_key,metric_value,metric_text,agent_id FROM nms_metric_samples WHERE device_id=? AND entity_kind='device' AND entity_key=? AND source_timestamp=? AND "+guard+" ORDER BY metric_key LIMIT 14").bind(c.device_id,"oracle-router:"+row.id,stamp,...args)
  ]);
  const authorized=(result[0]?.results?.[0] as {authorized?:number}|undefined)?.authorized;
  if(authorized===0)return noStore({success:false,error:"Measurement authorization changed"},409);
  if(authorized!==1)throw Error("Missing receipt authorization result");
- const rows=(result[1]?.results||[]) as {metric_key:string;metric_value:number|null;metric_text:string}[];
+ const rows=(result[1]?.results||[]) as {metric_key:string;metric_value:number|null;metric_text:string;agent_id:number|null}[];
  if(!rows.length)return noStore({success:false,error:"Exact receipt not retained"},404);
  const keys=oracleRouterMetricKeys(c),meta="oracle:v1:"+c.revision+":"+event+":"+hash;
  const values=new Map(rows.map(v=>[v.metric_key,v.metric_value]));
- if(rows.length!==keys.length||values.size!==keys.length||rows.some(v=>v.metric_text!==meta||!keys.includes(v.metric_key))||keys.some(k=>!values.has(k)))return noStore({success:false,error:"Conflicting retained receipt"},409);
+ if(rows.length!==keys.length||values.size!==keys.length||rows.some(v=>v.agent_id!==null||v.metric_text!==meta||!keys.includes(v.metric_key))||keys.some(k=>!values.has(k)))return noStore({success:false,error:"Conflicting retained receipt"},409);
  const metrics=keys.map(k=>({key:k,value:values.get(k)!}));
  if(await digestHex(JSON.stringify([c.revision,row.id,c.device_id,event,stamp,metrics]))!==hash)return noStore({success:false,error:"Conflicting retained receipt"},409);
  return noStore({success:true,router_id:row.id,device_id:c.device_id,revision:c.revision,event_id:event,source_timestamp:stamp,accepted_metrics:metrics.length,payload_hash:hash});
