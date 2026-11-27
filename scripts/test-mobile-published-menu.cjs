@@ -52,7 +52,11 @@ assert.equal(native.parseNativeMenu({...serverMenu,items:[{key:'customers',label
 // Unknown settings fields are not echoed into the native menu.
 assert.equal(native.parseNativeMenu({...serverMenu,success:false}),null);
 assert.equal(native.parseNativeMenu({...serverMenu,customNav:false}),null);
-assert.equal(native.visibleNativeMenu(staff,null).some(x=>x.key==='collection'),true);
+assert.deepEqual(Array.from(native.visibleNativeMenu(staff,null),x=>x.key),['customers','billing','collection','support']);
+assert.deepEqual(Array.from(native.visibleNativeMenu({...staff,permissions:['payments.view']},null),x=>x.key),['billing','collection']);
+// Legacy labels are localized by the existing screen dictionaries; a published
+// label is already language-specific and must not be translated a second time.
+assert.equal(native.menuLabel({key:'customers',label:{en:'Customers',bn:'Billing'}},'bn','Clients'),'Billing');
 assert.equal(native.visibleNativeMenu({...staff,permissions:[]},parsed).length,0);
 // Exercise the real provider render with synthetic hooks. Effects are not
 // flushed: this specifically covers the first render after an actor switch.
@@ -141,7 +145,14 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  const root=readFileSync('apps/mobile/src/app/_layout.tsx','utf8');
  assert.match(root,/<AuthProvider><MobileMenuProvider>/);
  assert.match(readFileSync('apps/mobile/src/components/mobile-menu-provider.tsx','utf8'),/60_000/);
- assert.match(readFileSync('apps/mobile/src/components/mobile-shell.tsx','utf8'),/shownTabs.filter/);
+ const shell=readFileSync('apps/mobile/src/components/mobile-shell.tsx','utf8');
+ assert.match(shell,/shownTabs.filter/);
+ assert.match(shell,/const drawerItems=config\?\.customNav \? menuItems : menuItems\.filter\(item=>item\.key!=='collection'\)/);
+ assert.match(shell,/config\?\.customNav && item \? menuLabel\(item,language,t\(fallback\)\) : t\(fallback\)/);
+ assert.match(shell,/accessibilityLabel=\{tabName\(tab\)\}/);
+ const home=readFileSync('apps/mobile/src/app/index.tsx','utf8');
+ assert.match(home,/menuConfig\?\.customNav \? menuLabel\(item,language,t\(fallback\)\) : t\(fallback\)/);
+ assert.match(home,/accessibilityLabel=\{item.label\} accessibilityHint/);
  assert.match(readFileSync('apps/mobile/src/app/index.tsx','utf8'),/visibleNativeMenu\(identity,menuConfig\)/);
  console.log('PASS published ERP mobile menu: order, hidden parents, UI capabilities, native allowlist, staff rights, unauthenticated/503 fail-closed and no public route.');
 })().catch(error=>{console.error(error);process.exitCode=1});
