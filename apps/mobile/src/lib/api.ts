@@ -5,7 +5,7 @@ export const ERP_ORIGIN = (process.env.EXPO_PUBLIC_ERP_ORIGIN || 'https://erp.ju
 const SESSION_KEY = 'jupiter-mobile-session-v1';
 export type ActorKind = 'staff' | 'client';
 export type MobileIdentity = { kind: ActorKind; name: string; role: string; permissions: string[]; customerCode?: string; staffId?: number };
-type StoredSession = { kind: ActorKind; token: string };
+type StoredSession = { kind: ActorKind; token: string; origin: string };
 
 /** Serialize native secure-storage operations. A delayed clear from an old
  * session must not erase a newer login token saved in the meantime. */
@@ -17,12 +17,15 @@ function secureStoreOperation<T>(operation: () => Promise<T>): Promise<T> {
 }
 async function readSession(): Promise<StoredSession | null> {
   if (Platform.OS === 'web') return null;
+  // A new build may point at a different authorized installation. Never
+  // infer the origin of an old unbound token or send it to that installation.
+  apiTarget('/api/mobile/session');
   return secureStoreOperation(async () => {
     const raw = await SecureStore.getItemAsync(SESSION_KEY);
     if (!raw) return null;
     try {
       const value = JSON.parse(raw) as StoredSession;
-      if ((value?.kind === 'staff' || value?.kind === 'client') && typeof value.token === 'string' && /^[0-9a-f]{64}$/i.test(value.token)) return value;
+      if (value?.origin === ERP_ORIGIN && (value?.kind === 'staff' || value?.kind === 'client') && typeof value.token === 'string' && /^[0-9a-f]{64}$/i.test(value.token)) return value;
       await SecureStore.deleteItemAsync(SESSION_KEY); return null;
     } catch { await SecureStore.deleteItemAsync(SESSION_KEY); return null; }
   });
@@ -63,6 +66,7 @@ export async function saveMobileSession(kind: ActorKind, token: unknown) {
   if (Platform.OS === 'web') return;
   if (kind !== 'staff' && kind !== 'client') throw new Error('ERP returned an invalid account type.');
   if (typeof token !== 'string' || !/^[0-9a-f]{64}$/i.test(token)) throw new Error('ERP did not establish a secure mobile session.');
-  await secureStoreOperation(() => SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token } satisfies StoredSession)));
+  apiTarget('/api/mobile/session');
+  await secureStoreOperation(() => SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token, origin: ERP_ORIGIN } satisfies StoredSession)));
 }
 export async function storedActorKind(): Promise<ActorKind | null> { return (await readSession())?.kind || null; }
