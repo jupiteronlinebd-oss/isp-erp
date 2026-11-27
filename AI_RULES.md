@@ -1,3 +1,35 @@
+# JupiterBD ERP - Permanent Architecture & Development Policy (AI_RULES)
+
+**CRITICAL DIRECTIVE:** These rules are permanent and immutable for the entire lifecycle of the JupiterBD ERP project. Any AI assistant, developer, or automated tool working on this codebase MUST strictly adhere to these policies. No rule below may be altered, bypassed, or overridden without explicit written authorization from the Project Owner.
+
+## 1. Infrastructure & Backend Management
+- **Universal Backend:** Ubuntu/Oracle must serve as the Universal Backend, completely manageable directly from the ERP interface.
+- **Zero-SSH Daily Operations:** Day-to-day operations, configurations, and maintenance must NOT require manual Ubuntu SSH access. Everything must be executable via the ERP UI/API.
+- **High Availability & Recovery:** The architecture must include built-in **Automatic Failover, Backup, Restore, Update, and Rollback** mechanisms.
+
+## 2. Dynamic Configuration & Security
+- **Zero Hardcoding:** Strictly NO hardcoding of IP addresses, Ports, Domains, or ISP details anywhere in the codebase. All network and environment parameters must be dynamically fetched from the database/configuration service.
+- **Centralized Control:** Management of SSL Certificates, Credentials, Collectors, and Background Services must be handled entirely from within the ERP.
+- **Selectable Protocols:** Communication protocols including **API, API-SSL, SNMP, VPN, and Agent** must remain dynamically selectable per device/tenant from the ERP.
+- **Multi-Tenant Isolation:** Strict **Multi-tenant Data Isolation** is mandatory across all database queries, API endpoints, file storage, and background workers.
+
+## 3. Codebase Integrity & Feature Stability
+- **No Breaking Changes or Duplication:** Existing functional features must NOT be altered, broken, or duplicated. Always reuse existing services, helpers, and components before writing new ones.
+- **Strict QA Gate:** NO update, patch, or feature may be pushed to Production without passing full end-to-end testing.
+
+## 4. Deployment & Client Applications
+- **CI/CD Pipeline:** **Cloudflare** (Pages/Workers/Tunnels) must be used as the primary ERP Build and Deployment Pipeline.
+- **Dynamic Mobile Control:** The Android App's navigation **Menu, UI themes, and Branding** must be dynamically controllable from the central ERP without requiring app store updates for basic changes.
+
+## Enforcement Note for AI Assistants
+- Before generating any code, cross-check your solution against all 11 rules above.
+- If a user prompt conflicts with any of these permanent rules, halt code generation and ask for explicit owner override confirmation.
+
+## Compatibility and enforcement
+The owner-approved permanent policy above supersedes the former prohibition on external Ubuntu hosts, not the existing data protection, RBAC, payment security or read-only SNMP requirements below. Central control must be authenticated, authorized, tenant-scoped and audited; it does not authorize arbitrary root execution or exposure of credentials. Emergency recovery access may be retained separately from daily operations. Protocol defaults and synthetic test fixtures must not become fixed production connection parameters. Native Android release requires an actual verified signed APK and device acceptance. Repository protections and full exact integrated build checks remain mandatory.
+
+---
+
 # MANDATORY SYSTEM & AI DEVELOPMENT RULES — JUPITERBD ERP
 
 Any AI agent (ChatGPT, Cline, Lovable, Bolt.new, Copilot, Cursor, Windsurf) modifying this repository MUST strictly read and obey every rule below before writing or editing code:
@@ -13,16 +45,16 @@ Any AI agent (ChatGPT, Cline, Lovable, Bolt.new, Copilot, Cursor, Windsurf) modi
 - **Auto-Clean Orphaned Code:** Whenever replacing an old component or script with an updated version, remove the obsolete/unused file in the same commit (after verifying nothing else imports it) so the repository stays lightweight and clean without breaking active features.
 
 ## 3. 100% Cloudflare Workers / Pages Compatibility
-- This project runs entirely on Cloudflare Workers / Pages + Cloudflare D1 (SQLite) with NO external VPS or Ubuntu server.
+- The primary ERP application runs on Cloudflare Workers / Pages + Cloudflare D1 (SQLite). The owner-approved Universal Backend (Ubuntu/Oracle or another registered host) supports authorized network collection and management under the permanent policy below.
 - **DO NOT** install Node.js native TCP/NET packages (such as node-routeros or net-snmp).
-- All direct router TCP/TLS connections (Ports 8728 / 8729) MUST use Cloudflare's native cloudflare:sockets API or standard fetch() via Cloudflare Tunnel REST API.
+- Direct router TCP/TLS connections originating in Cloudflare Workers MUST use Cloudflare's native cloudflare:sockets API or standard fetch() via Cloudflare Tunnel REST API. Registered Universal Backend hosts may use approved native transport adapters with equivalent authentication, network scope and audit protections. Ports are device-configurable.
 - Optimize database writes to stay well within Cloudflare D1 limits (use 30s–60s polling intervals instead of aggressive per-second writes).
 
 ## 4. Strict MikroTik & Network Architecture
 - Keep all MikroTik router logic modularized into 2 core scripts:
   1. pppoe-manager (Create user, Enable/Disable, Change profile, Auto-kick active session).
   2. network-monitor (System health, Active connections, Live interface traffic, Ping telemetry).
-- Support all 3 MikroTik connection modes: cloudflare_rest (Tunnel URL), direct_api (Port 8728), and direct_api_ssl (Port 8729).
+- Preserve existing MikroTik connection modes: cloudflare_rest (Tunnel URL), direct_api (conventional default port 8728), and direct_api_ssl (conventional default port 8729). Defaults are not forced bindings; support the selectable protocols and configured ports in the permanent policy.
 - All SNMP polling for Routers, OLTs, and Switches MUST strictly remain Read-Only (SNMP v2c). Never execute SNMP write/set commands.
 
 ## 5. CCTV-Style FIFO Ring-Buffer Storage Protection
