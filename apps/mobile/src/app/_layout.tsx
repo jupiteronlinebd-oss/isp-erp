@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Platform, View } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/auth/auth-context';
+import { MobileMenuProvider } from '@/components/mobile-menu-provider';
 import { MobileLanguageProvider } from '@/lib/mobile-language';
 import { StartupScreen } from '@/components/startup-screen';
 
@@ -24,12 +25,12 @@ export default function RootLayout() {
   const [starting, setStarting] = useState(true);
   const finishStartup = useCallback(() => setStarting(false), []);
   const webStartupGuard = Platform.OS === 'web' ? { inert: starting || undefined } : {};
-  return <MobileLanguageProvider><AuthProvider><PwaRegistration/><StatusBar style="dark"/>
+  return <MobileLanguageProvider><AuthProvider><MobileMenuProvider><PwaRegistration/><StatusBar style="dark"/>
     <View style={{ flex: 1, backgroundColor: '#F5F2FF' }}>
       <View {...webStartupGuard} style={{ flex: 1 }} pointerEvents={starting ? 'none' : 'auto'} aria-hidden={starting} accessibilityElementsHidden={starting} importantForAccessibility={starting ? 'no-hide-descendants' : 'auto'}>
         <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#f7f8fc' } }} />
       </View>
       {starting && <StartupScreen onFinished={finishStartup}/>}
     </View>
-  </AuthProvider></MobileLanguageProvider>;
+  </MobileMenuProvider></AuthProvider></MobileLanguageProvider>;
 }

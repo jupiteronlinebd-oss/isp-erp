@@ -1,13 +1,17 @@
 name: Validate Mobile App
 on:
   pull_request:
-    branches: [main, test/mobile-integrated-711-713-20261123]
+    branches: [main, test/mobile-integrated-711-713-20261123, test/mobile-main-integrated-20261126]
     paths:
       - 'apps/mobile/**'
       - '.github/workflows/validate-mobile.yml'
       - '.github/workflows/build-mobile-apk.yml'
       - '.github/workflows/build-mobile-apk-local.yml'
       - 'scripts/test-mobile-native-role-navigation.mjs'
+      - 'scripts/test-mobile-published-menu.cjs'
+      - 'app/lib/mobile-menu-projection.ts'
+      - 'app/routes/api.mobile.menu.ts'
+      - 'app/routes.ts'
       - 'scripts/test-mobile-auth-runtime.mjs'
       - 'scripts/test-mobile-storage-serial.mjs'
       - 'scripts/test-mobile-client-optional-data.mjs'
@@ -51,6 +55,11 @@ jobs:
         env:
           NODE_PATH: ${{ github.workspace }}/apps/mobile/node_modules
         run: node scripts/test-mobile-native-role-navigation.mjs
+      - name: Published ERP mobile menu authorization and navigation regression
+        working-directory: .
+        env:
+          NODE_PATH: ${{ github.workspace }}/apps/mobile/node_modules
+        run: node scripts/test-mobile-published-menu.cjs
       - name: Test APK verification failure gates
         run: node ../../scripts/test-mobile-apk-artifact.mjs
       - name: Validate Android JavaScript and assets (not an APK)

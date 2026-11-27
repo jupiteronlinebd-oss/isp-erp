@@ -11,6 +11,14 @@ Expo SDK 57 universal app (Android, iOS, and web/PWA) connected to the existing 
 - English/Bangla toggle on the sign-in and home screens.
 - Installable static PWA at `/mobile-app/`, linked from the staff ERP sidebar (for permissioned staff) and client portal/login. Android browsers offer an install prompt; iPhone/iPad users get Add to Home Screen instructions.
 
+## ERP-managed native menu (staged integration)
+
+The **existing** ERP **Settings → ERP Customizer → Navigation** is the source of menu order, bilingual labels and visibility. The staff-authenticated read-only `GET /api/mobile/menu` projects published routes onto an explicit allowlist of native screens. Hidden menu parents hide native children. Published `ui.resource.menu.*.view` capabilities, staff permissions, and the existing native action permission checks all remain enforced; a menu edit never grants API permissions or exposes arbitrary URLs.
+
+On the integrated Android candidate, allowed menu changes refresh on sign-in, app foreground and every 60 seconds while foregrounded. Empty/unconfigured published navigation retains the existing native defaults. For a configured ERP navigation, Home and Menu stay fixed in the bottom bar; the first three *permitted* published native destinations appear between them and the rest live in the drawer. Quick Actions follow the same published order. The presentation cache is reset when the signed-in actor changes. The app retains its last verified menu through transient configuration failures; it cannot obtain extra server privileges from that cache. Use the **existing** ERP Customizer draft/preview/publish approval process, not a second mobile menu table or unauthenticated configuration endpoint.
+
+This slice does **not** activate cross-ISP tenant selection, arbitrary new native screens, or Android OS/app-store branding changes; these require separate reviewed implementation and (for native changes) a signed app update. The new menu code is not a verified APK until exact-head CI and device acceptance succeed.
+
 ## Build
 
 From the repository root:
