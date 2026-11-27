@@ -67,12 +67,12 @@ export async function readReleasePolicy(db) {
 export async function saveReleasePolicy(db,form,actor) {
  const fields=["revision","auto_update","auto_rollback"];
  const raw=form.get("revision"),revision=Number(raw),update=form.get("auto_update"),rollback=form.get("auto_rollback");
- if(!safeIdentity(actor)||[...form.keys()].length!==fields.length||fields.some(k=>form.getAll(k).length!==1)||typeof raw!=="string"||!/^[1-9]\d*$/.test(raw)||!Number.isSafeInteger(revision)||revision>=Number.MAX_SAFE_INTEGER||!["0","1"].includes(update)||!["0","1"].includes(rollback))return {ok:false,status:400,reason:"invalid-policy"};
+ if(!safeIdentity(actor)||[...form.keys()].length!==fields.length||fields.some(k=>form.getAll(k).length!==1)||typeof raw!=="string"||!/^[1-9]\d*$/.test(raw)||!Number.isSafeInteger(revision)||String(revision)!==raw||revision>=Number.MAX_SAFE_INTEGER||!["0","1"].includes(update)||!["0","1"].includes(rollback))return {ok:false,status:400,reason:"invalid-policy"};
  try {
   const old=await readReleasePolicy(db);
   if(old.revision!==revision)return {ok:false,status:409,reason:"stale-policy"};
   if(old.autoUpdate===(update==="1")&&old.autoRollback===(rollback==="1"))return {ok:true,changed:false};
-  await db.batch([db.prepare("INSERT INTO saas_release_policy_revisions(revision,auto_update,auto_rollback,channel,actor_subject) VALUES((SELECT CASE WHEN MAX(revision)=? THEN ? ELSE NULL END FROM saas_release_policy_revisions),?,?,'stable',?)").bind(revision,revision+1,Number(update),Number(rollback),actor)]);
+  await db.batch([db.prepare("INSERT INTO saas_release_policy_revisions(revision,auto_update,auto_rollback,channel,actor_subject) VALUES((SELECT CASE WHEN MAX(revision)=? THEN ? ELSE 0 END FROM saas_release_policy_revisions),?,?,'stable',?)").bind(revision,revision+1,Number(update),Number(rollback),actor)]);
   return {ok:true,changed:true};
  }catch{return {ok:false,status:409,reason:"policy-conflict-or-unavailable"}}
 }

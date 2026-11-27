@@ -193,6 +193,10 @@ assert.equal(policyState().auto_update,1);
 assert.equal(policyState().auto_rollback,1);
 sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
 assert.equal(policyState().revision,4);
+// NULL on INTEGER PRIMARY KEY can allocate a new row. Stale CAS must abort, not insert.
+assert.throws(()=>sqlite.prepare("INSERT INTO saas_release_policy_revisions(revision,auto_update,auto_rollback,channel,actor_subject) VALUES((SELECT CASE WHEN MAX(revision)=? THEN ? ELSE 0 END FROM saas_release_policy_revisions),0,0,\'stable\',\'fixture\')").run(1,2));
+assert.equal(policyState().revision,4);
+assert.equal((await policyPost("revision=4%0A&auto_update=0&auto_rollback=0")).status,400);
 assert.throws(()=>sqlite.exec("UPDATE saas_release_policy_revisions SET auto_update=0"));
 assert.throws(()=>sqlite.exec("DELETE FROM saas_release_policy_revisions"));
 console.log("PASS stable automatic release preferences: default ON, authenticated changes, revision conflicts, immutable audit and no activation");
