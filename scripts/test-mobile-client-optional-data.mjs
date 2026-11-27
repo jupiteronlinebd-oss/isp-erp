@@ -2,6 +2,8 @@
 // Never needs a live D1 database, secrets, or production customer data.
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 
 const source = readFileSync("app/routes/api.mobile.client.tsx", "utf8");
 for (const [name, pattern] of [
@@ -21,3 +23,88 @@ for (const [name, pattern] of [
   if (name === "customer-scoped optional queries") assert(matches.length >= 4, "All optional queries must be customer-scoped");
 }
 console.log("Mobile client optional-data contract checks passed");
+
+const route = source;
+const modules = route.replace(/^import .*;\n/gm, '').replace(/export async function /g, 'async function ');
+const getClientSession = async (_env, request) => request.headers.get('X-Test-Session') ? { customerId: 42, name: 'Example', clientCode: 'X-42' } : null;
+const quietErrors = [];
+const loader = new Function('getClientSession', 'console', stripTypeScriptTypes(modules) + '\nreturn loader;')(getClientSession, { error: (...args) => quietErrors.push(args) });
+
+const tables = { invoices: 'invoices', tickets: 'tickets', bandwidth_usage: 'usage', network_pppoe_sessions: 'sessions' };
+const sections = Object.values(tables);
+async function getDashboard(results = {}, { session = true, customerFound = true } = {}) {
+  const seen = [];
+  const req = new Request('https://example.test/api/mobile/client', { headers: session ? { 'X-Test-Session': 'yes' } : {} });
+  const DB = { prepare(sql) {
+    const table = sql.match(/FROM (\w+)/)[1];
+    const section = tables[table];
+    const result = results[section];
+    seen.push(table);
+    if (result === 'prepare error') throw new Error('private prepare message');
+    assert.match(sql, /WHERE (?:c\.id|customer_id)=\?/);
+    return { bind(id) {
+      assert.equal(id, 42);
+      if (result === 'bind error') throw new Error('private bind message');
+      return { first: async () => customerFound ? { pppoe_username: 'test' } : null, all: async () => {
+        if (result === 'reject') throw new Error('private query message');
+        return result === 'unsuccessful' ? { success: false, results: [{ id: 'must-not-return' }] } : { success: true, results: result ?? [] };
+      } };
+    } };
+  } };
+  const response = await loader({ request: req, context: { cloudflare: { env: { DB } } } });
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  return { status: response.status, body: await response.json(), seen };
+}
+
+const healthy = await getDashboard();
+assert.equal(healthy.status, 200);
+assert.equal(healthy.body.customer.customerCode, 'X-42');
+for (const section of sections) {
+  assert.deepEqual(healthy.body[section], []);
+  for (const cause of ['prepare error', 'bind error', 'reject', 'unsuccessful']) {
+    const mixed = await getDashboard(Object.fromEntries(sections.map(key => [key, key === section ? cause : [{ id: key }]])));
+    assert.equal(mixed.status, 200);
+    assert.equal(mixed.body.customer.customerCode, 'X-42');
+    assert.deepEqual(mixed.body[section], []);
+    assert.doesNotMatch(JSON.stringify(mixed.body), /private|must-not-return|D1 query unsuccessful/);
+    for (const other of sections.filter(key => key !== section)) {
+      assert.deepEqual(mixed.body[other], [{ id: other }]);
+    }
+  }
+}
+assert.equal(quietErrors.length, sections.length * 4);
+const absentSession = await getDashboard({}, { session: false });
+assert.equal(absentSession.status, 401);
+assert.deepEqual(absentSession.seen, []);
+const missingCustomer = await getDashboard({}, { customerFound: false });
+assert.equal(missingCustomer.status, 404);
+assert.deepEqual(missingCustomer.seen, ['customers']);
+
+
+// Fixed UTC reference avoids a wall-clock race in the three-minute boundary case.
+const db = new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE customers(id, name, client_code, pppoe_username, status, billing_status, monthly_bill, expire_date, package_id);
+CREATE TABLE packages(id, name, speed_mbps, duration_days);
+CREATE TABLE customer_connection_state(customer_id, last_checked_at, connection_status, status_source, offline_since);
+INSERT INTO customers VALUES(42,'Example','42','fixture','active','paid',100,'2030-01-01',null);`);
+const query = route.match(/\x60\n(\s*SELECT c\.id[\s\S]*?LIMIT 1)\n\s*\x60/)[1].replaceAll("'now'", "'2026-11-27 01:00:00'");
+const cases = [
+  ['2026-11-27 00:59:50','online','online'],
+  ['2026-11-27 00:59:50','offline','offline'],
+  ['2026-11-27 00:57:00','online','online'],
+  ['2026-11-27T00:56:59Z','online','unknown'],
+  ['2026-11-27T00:59:50Z','offline','offline'],
+  ['2026-11-27 01:00:01','online','unknown'],
+  ['not a timestamp','offline','unknown'],
+  ['2026-11-27 00:59:50','invalid','unknown'],
+  [null,'online','unknown'],
+];
+for (const [timestamp, status, expected] of cases) {
+  db.exec('DELETE FROM customer_connection_state');
+  db.prepare("INSERT INTO customer_connection_state VALUES (42,?,?,'fixture',null)").run(timestamp,status);
+  assert.equal(db.prepare(query).get(42).connection_status,expected, String(timestamp)+' '+status);
+}
+db.exec('DELETE FROM customer_connection_state');
+assert.equal(db.prepare(query).get(42).connection_status,'unknown');
+db.close();
+console.log('Mobile customer reads: 16 isolated optional failures, session scope, and 10 SQLite freshness cases passed');
