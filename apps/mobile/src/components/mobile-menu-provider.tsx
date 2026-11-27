@@ -18,10 +18,13 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
   // Gate during render, not just in an effect: a newly signed-in actor must
   // never receive the preceding actor's published labels, even for one frame.
   const config=snapshot && snapshot.owner===identity ? snapshot.config : null;
+  const activeOwner=useRef<MobileIdentity|null>(null);
   const generation=useRef(0);
   const requestSequence=useRef(0);
   const refresh=useCallback(async()=>{
-    if(identity?.kind!=='staff')return;
+    // A completed dashboard request can invoke an old refresh closure after
+    // another login. Do not let it consume the new login's request sequence.
+    if(identity?.kind!=='staff' || activeOwner.current!==identity)return;
     const mine=generation.current;
     const requestId=++requestSequence.current;
     try {
@@ -35,6 +38,7 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
     generation.current++;
     requestSequence.current++;
     setSnapshot(null);
+    activeOwner.current=identity?.kind==='staff' ? identity : null;
     if(identity?.kind!=='staff')return;
     void refresh();
     const subscription=AppState.addEventListener('change',state=>{
@@ -43,7 +47,7 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
     const timer=setInterval(()=>{
       if(AppState.currentState==='active')void refresh();
     },60_000);
-    return ()=>{generation.current++;requestSequence.current++;subscription.remove();clearInterval(timer);};
+    return ()=>{activeOwner.current=null;generation.current++;requestSequence.current++;subscription.remove();clearInterval(timer);};
   },[identity,refresh]);
   return <Context.Provider value={{config,refresh}}>{children}</Context.Provider>;
 }
