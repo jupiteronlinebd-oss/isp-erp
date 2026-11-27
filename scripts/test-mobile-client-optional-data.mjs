@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 
 const source = readFileSync("app/routes/api.mobile.client.tsx", "utf8");
 for (const [name, pattern] of [
-  ["client authentication", /getClientSession\(env, request\)/],
+  ["client authentication", /getClientSession\(env, request, \{ throwOnError: true \}\)/],
   ["customer-scoped base query", /WHERE c\.id=\? LIMIT 1/],
   ["customer-scoped optional queries", /WHERE customer_id=\?/g],
   ["independent optional data failures", /Promise\.allSettled\(/],
@@ -219,4 +219,45 @@ console.log('Mobile cached customer connection: 16 freshness cases and presentat
     if(status===503){assert.equal(response.headers.get('Cache-Control'),'no-store');const raw=await response.text();assert.doesNotMatch(raw,/private storage/);if(path.startsWith('/api/'))assert.equal(JSON.parse(raw).retryable,true);}
   }
   console.log('Mobile identity outage regression: 13 cases passed');
+}
+
+
+// Revalidation after the worker gate must distinguish an outage from expiry.
+{
+  for (const [method, scenario, expected] of [
+    ['GET', 'outage', 503], ['GET', 'missing', 401],
+    ['POST', 'outage', 503], ['POST', 'missing', 401],
+    ['POST', 'valid', 201], ['POST', 'cross-origin', 403],
+  ]) {
+    const request = new Request('https://example.test/api/mobile/client', {
+      method, ...(method === 'POST' ? {body: JSON.stringify({subject:'Fixture', description:'Test', customer_id:999})} : {}),
+    });
+    let lookups = 0, writes = 0;
+    const DB = {prepare() { throw Error('Unexpected database read'); }};
+    const lookup = async (env, req, opts) => {
+      lookups++;
+      assert.equal(env.DB, DB);
+      assert.equal(req, request);
+      assert.deepEqual(opts, {throwOnError:true});
+      if (scenario === 'outage') throw Error('private storage failure');
+      return scenario === 'valid' ? {customerId:42, name:'Fixture', clientCode:'C42'} : null;
+    };
+    const create = async (db, input) => {
+      writes++;
+      assert.equal(db, DB);
+      assert.deepEqual(input,{customer_id:42, subject:'Fixture', description:'Test', priority:'medium'});
+      return {meta:{last_row_id:123}};
+    };
+    const handlers = new Function('getClientSession','isSameOrigin','createTicket',stripTypeScriptTypes(modules)+'\nreturn {loader,action};')(lookup,()=>scenario!=='cross-origin',create);
+    const response = await handlers[method==='GET'?'loader':'action']({request,context:{cloudflare:{env:{DB}}}});
+    const body = await response.json();
+    assert.equal(response.status,expected);
+    assert.equal(response.headers.get('Cache-Control'),'no-store');
+    assert.equal(lookups,scenario==='cross-origin'?0:1);
+    assert.equal(writes,expected===201?1:0);
+    assert.equal(body.success,expected===201);
+    if(expected===503){assert.equal(body.retryable,true);assert.doesNotMatch(JSON.stringify(body),/private storage/);}
+    if(expected===201) assert.equal(body.ticketId,123);
+  }
+  console.log('Mobile client route authorization: 6 outage, missing-session, CSRF and customer-scope cases passed');
 }
