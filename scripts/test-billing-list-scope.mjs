@@ -393,6 +393,17 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ClientNetw
     throw Error('Unexpected network renderer dependency: '+name);
   },
 });
+const frameComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BillingRosterFrame.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:frameComponents,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name==='react-router')return {Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
+    if(name.endsWith('.css'))return {};
+    throw Error('Unexpected roster frame dependency: '+name);
+  },
+});
+assert.equal(frameComponents.billingReferenceRoster,true,'Production route uses the canonical shared roster at every viewport');
 const listComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumns.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:listComponents,console,
@@ -424,6 +435,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
+    if(name.endsWith('/BillingRosterFrame'))return frameComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
     if(name.endsWith('/BillingRosterOnuCell'))return {BillingRosterOnuCell:()=>null};
@@ -485,6 +497,10 @@ assert.match(savedHeader,/data-menu-key="billing-settings"/,'Customization remai
 pageData=beforeHeaderData;
 console.log('PASS actual Billing header: primary actions, real export formats, one overflow for fresh and saved layouts, retained permissions/commands/labels/colors.');
 
+// Keep the prior ungrouped renderer's behavioral assertions as an explicit
+// compatibility test, then exercise the actual production shared mode below.
+// The real common header and GET search above were rendered in shared mode.
+frameComponents.billingReferenceRoster=false;
 pageData={...noBills,listView:headerView,rows:noBills.rows.filter(row=>row.id===1)};
 const noInvoiceHtml=renderToStaticMarkup(React.createElement(pageExports.default));
 assert.match(noInvoiceHtml,/All clients <b>6<\/b>/);
@@ -565,8 +581,41 @@ for(const row of groupedRows){
  assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row),'Duration is available inside the control disclosure, not another default row line');
  assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
 }
+console.log('PASS legacy Billing grouping compatibility: real loader rows, exact shared Action menu and secondary duration.');
+// Render the production shared table, with real loader records and real grouping.
+frameComponents.billingReferenceRoster=true;
+const canonicalData=pageData;
+const canonicalGroups=['code-pppoe','ref-contact','ref-package','ref-billing','ref-optical','ref-control','ref-status'];
+const canonicalTable=()=>renderToStaticMarkup(React.createElement(pageExports.default)).match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
+const cellGroups=html=>[...html.matchAll(/data-phone-field="([^"]+)"/g)].map(match=>match[1]);
+const canonical=canonicalTable(),canonicalHead=canonical.match(/<thead>[\s\S]*?<\/thead>/)[0];
+assert.deepEqual(cellGroups(canonicalHead),canonicalGroups,'Canonical Billing header is the seven shared groups');
+assert.equal((canonicalHead.match(/<th\b/g)||[]).length,8,'Selection plus seven authorized fields');
+const canonicalRows=canonical.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[];
+assert.equal(canonicalRows.length,pageData.rows.length);
+for(const row of canonicalRows){
+ assert.equal((row.match(/<td\b/g)||[]).length,8);
+ assert.deepEqual(cellGroups(row),canonicalGroups,'Every shared row matches its header');
+ assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
+ assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row));
+}
+pageData={...canonicalData,rows:canonicalData.rows.slice(0,1).map(row=>({...row,live_traffic:{live_pppoe_ip:'192.0.2.199',live_pppoe_ipv6:'2001:db8::199',ip_state:'stale'}}))};
+assert.doesNotMatch(canonicalTable(),/192\.0\.2\.199|2001:db8::199/,'Shared network fields cannot turn stale addresses into live links');
+pageData={...canonicalData,listView:{...canonicalData.listView,items:canonicalData.listView.items.filter(item=>!['c17','c18','c19'].includes(item.id))}};
+const deniedCanonical=canonicalTable(),deniedHead=deniedCanonical.match(/<thead>[\s\S]*?<\/thead>/)[0];
+assert.deepEqual(cellGroups(deniedHead),canonicalGroups.filter(key=>!['ref-optical','ref-control','ref-status'].includes(key)));
+for(const row of deniedCanonical.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[]){
+ assert.equal((row.match(/<td\b/g)||[]).length,(deniedHead.match(/<th\b/g)||[]).length,'Restricted rows match their own permitted header');
+ assert.doesNotMatch(row,/data-phone-field="ref-(?:optical|control|status)"|data-menu-key="client-remote-ip"/);
+}
+pageData={...noBills,listView:canonicalData.listView,rows:noBills.rows.filter(row=>row.id===1)};
+const unbilledCanonical=canonicalTable();
+assert.match(unbilledCanonical,/class="bl-payment-line is-unbilled">No Invoice/,'Shared mode retains the selected-month missing-invoice label');
+assert.match(unbilledCanonical,/data-list-col="phone_plan-fee"/,'Monthly tariff is a distinct projected field');
+pageData={...pageData,listView:{...pageData.listView,items:pageData.listView.items.filter(item=>item.id!=='c11')}};
+assert.doesNotMatch(canonicalTable(),/data-list-col="phone_plan-fee"/,'Denied monthly charge cannot appear in shared mode');
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
-console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
+console.log('PASS production shared Billing roster: real header and rows, permitted groups, exact actions, stale IP denial and restricted projection.');
 
 // New optional photo/receiver schema must not expose keys or the wrong collector.
 sqlite.exec("ALTER TABLE customers ADD COLUMN customer_photo_key TEXT; ALTER TABLE payments ADD COLUMN received_by INTEGER; UPDATE customers SET customer_photo_key='customers/test/photo' WHERE id=3; UPDATE payments SET received_by=110 WHERE id=3");

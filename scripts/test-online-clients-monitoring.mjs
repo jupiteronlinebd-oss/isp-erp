@@ -514,6 +514,13 @@ assert.ok(!restricted.includes('href="/network/accounting"'));
 assert.ok(!restricted.includes('role="switch"'),'Read-only staff never mount Internet command controls');
 assert.ok(!restricted.includes('class="billing-status-action"')&&!restricted.includes('Due ৳')&&!restricted.includes('Partial ৳'),'Financial visibility guard suppresses stale loader values too');
 assert.ok(!restricted.includes('class="ocm-expiry ')&&!restricted.includes('data-payment-method='),'Hidden financial group never reintroduces receipt or expiry metadata');
+const restrictedHead=restricted.match(/<thead>[\s\S]*?<\/thead>/)[0];
+const permittedGroupFields=markup=>[...markup.matchAll(/data-ocm-group-fields="([^"]+)"/g)].map(match=>match[1]);
+assert.doesNotMatch(restrictedHead,/data-phone-field="ref-billing"|data-ocm-group-fields="[^"]*\b(?:payment|payment-date|expiry|billing|control)\b/,'Denied billing and control metadata cannot create a header, including stale cached flags');
+for(const row of restricted.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||[]){
+ assert.deepEqual(permittedGroupFields(row),permittedGroupFields(restrictedHead),'Every restricted monitoring row matches its header projection');
+ assert.equal((row.match(/<td\b/g)||[]).length,(restrictedHead.match(/<th\b/g)||[]).length);
+}
 routeData={...previewData,canViewExpiry:false,canViewPaymentMetadata:false};
 const hiddenMetadata=renderPage();
 assert.ok(!hiddenMetadata.includes('class="ocm-expiry ')&&!hiddenMetadata.includes('data-payment-method='),'Individual metadata gates also protect stale browser loader fields');
