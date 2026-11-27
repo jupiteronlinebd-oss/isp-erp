@@ -126,6 +126,7 @@ node scripts/test-router-agent-upgrade.mjs
 node scripts/test-command-center-v3.mjs
 node scripts/test-release-sha-header.mjs
 node scripts/test-customer-audit-legacy.mjs
+node --experimental-strip-types scripts/test-customer-age.mjs
 node scripts/test-billing-pay-prefill.mjs
 node scripts/test-collection-pending-delete.cjs
 node scripts/test-bill-advance.mjs
