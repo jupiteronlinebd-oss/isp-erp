@@ -221,3 +221,16 @@ END;
 CREATE TRIGGER IF NOT EXISTS saas_stage_recovery_link_no_delete BEFORE DELETE ON saas_stage_release_recovery_links BEGIN
  SELECT RAISE(ABORT,'stage recovery links are immutable');
 END;
+
+-- Immutable one-time provider dispatch claim for the existing reserved attempt.
+CREATE TABLE IF NOT EXISTS saas_stage_provider_dispatches (
+ attempt_id TEXT PRIMARY KEY NOT NULL REFERENCES saas_stage_release_attempts(attempt_id) ON DELETE RESTRICT,
+ permit_digest TEXT NOT NULL CHECK(length(permit_digest)=64 AND permit_digest NOT GLOB '*[^a-f0-9]*'),
+ claimed_at INTEGER NOT NULL CHECK(typeof(claimed_at)='integer' AND claimed_at>=0)
+);
+CREATE TRIGGER IF NOT EXISTS saas_stage_provider_dispatch_no_update BEFORE UPDATE ON saas_stage_provider_dispatches BEGIN
+ SELECT RAISE(ABORT,'stage provider dispatches are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_stage_provider_dispatch_no_delete BEFORE DELETE ON saas_stage_provider_dispatches BEGIN
+ SELECT RAISE(ABORT,'stage provider dispatches are immutable');
+END;

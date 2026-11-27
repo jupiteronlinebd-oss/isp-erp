@@ -253,6 +253,77 @@ export async function readStageProviderStatus(env,request=fetch){
  }));
  return {configured:true,rows};
 }
+// Reserved real provider transport; not a route or cron handler. A separate
+// trusted authority must issue genuine short-lived evidence after independent
+// artifact, backup, health, credential and exclusive-writer verification.
+// Cloudflare does not provide a conditional deployment POST.
+export async function executeReservedCloudflareStageDeployment(env,{attemptId}={},request=fetch,now=Math.floor(Date.now()/1000)){
+ const deny=(reason,claimed=false)=>({ok:false,reason,claimed,deployAllowed:false,healthVerified:false});
+ const account=env?.RELEASE_CF_ACCOUNT_ID,readToken=env?.RELEASE_CF_READ_TOKEN,writeToken=env?.RELEASE_CF_STAGE_WRITE_TOKEN,db=env?.CONTROL_DB;
+ const token=v=>typeof v==="string"&&/^\S{16,512}$/.test(v),sha=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+ const keys=(v,k)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+ const clock=()=>Math.max(now,Math.floor(Date.now()/1000));
+ if(env?.RELEASE_CF_STAGE_EXECUTION!=="reserved-stage-only"||!providerUuid(attemptId)||!Number.isSafeInteger(now)||now<0||typeof account!=="string"||!/^[a-f0-9]{32}$/.test(account)||!token(readToken)||!token(writeToken)||readToken===writeToken||!db?.prepare||!env.RELEASE_CATALOG||!env.RELEASE_STAGE_EXECUTION_PUBLIC_JWK||!env.RELEASE_CATALOG_PUBLIC_JWK)return deny("stage-provider-execution-disabled");
+ let claimed=false;
+ try{
+  const row=await db.prepare("SELECT a.* FROM saas_stage_release_attempts a WHERE a.attempt_id=? AND NOT EXISTS(SELECT 1 FROM saas_stage_release_attempt_results r WHERE r.attempt_id=a.attempt_id) AND NOT EXISTS(SELECT 1 FROM saas_stage_provider_dispatches d WHERE d.attempt_id=a.attempt_id)").bind(attemptId).first();
+  if(!row||!providerStageSlug(row.worker_name)||!providerUuid(row.expected_deployment_id)||!providerUuid(row.target_worker_version_id)||!sha(row.binding_fingerprint)||!sha(row.artifact_sha256))return deny("stage-reservation-unavailable");
+  const worker=row.worker_name,tenant=row.tenant_id;
+  if(typeof env.RELEASE_PREVIEW_TARGETS!=="string"||env.RELEASE_PREVIEW_TARGETS.length>8192)return deny("stage-target-unavailable");
+  const targets=JSON.parse(env.RELEASE_PREVIEW_TARGETS),allowed=Array.isArray(targets)&&targets.filter(t=>t?.worker===worker);
+  if(!allowed||allowed.length!==1||!keys(allowed[0],["worker","origin"]))return deny("stage-target-unavailable");
+  const u=new URL(allowed[0].origin);
+  if(u.protocol!=="https:"||u.origin!==allowed[0].origin||u.port||!u.hostname.startsWith(worker+".")||u.hostname.endsWith(".workers.dev")||u.hostname.endsWith(".pages.dev")||u.origin===env.MASTER_ORIGIN)return deny("stage-target-unavailable");
+  const assignment=async()=>db.prepare("SELECT a.tenant_id FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND a.tenant_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL").bind(worker,tenant,u.hostname).first();
+  if((await assignment())?.tenant_id!==tenant)return deny("stage-assignment-unverified");
+  const [key,publisher]=await Promise.all([pinnedKey(env.RELEASE_STAGE_EXECUTION_PUBLIC_JWK),pinnedKey(env.RELEASE_CATALOG_PUBLIC_JWK)]);
+  if(key.fingerprint===publisher.fingerprint)return deny("independent-execution-key-required");
+  const path="dispatch-permits/"+attemptId;
+  const [payload,signature]=await Promise.all([readFixedObject(env.RELEASE_CATALOG,path+".json",16384),readFixedObject(env.RELEASE_CATALOG,path+".sig",64,64)]);
+  if(!await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},key.publicKey,signature,payload))return deny("dispatch-permit-signature-invalid");
+  const raw=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(payload),p=JSON.parse(raw);
+  const fields=["product","schemaVersion","accountId","attemptId","tenantId","workerName","operation","trigger","expectedDeploymentId","activeProviderVersionId","targetProviderVersionId","artifactSha256","bindingFingerprint","catalogDigest","policyRevision","previewRevision","previewDigest","actorSubject","businessSchemaVersion","evidence","issuedAt","expiresAt"];
+  const required=["bindingOwnershipVerified","backupVerified","targetHealthChecksPassed","recoveryControllerHealthy","artifactBytesVerified","credentialIsolationVerified","exclusiveWriterVerified"];
+  const evidenceKeys=[...required,"activeHealthChecksPassed","activeKnownGood","targetKnownGood","proofDigest"],e=p.evidence;
+  if(JSON.stringify(p)!==raw||!keys(p,fields)||p.product!=="jupiterbd-erp-stage-dispatch"||p.schemaVersion!==1||p.accountId!==account||p.attemptId!==attemptId||p.tenantId!==tenant||p.workerName!==worker||p.operation!==row.operation||!["manual","automatic"].includes(p.trigger)||p.expectedDeploymentId!==row.expected_deployment_id||p.targetProviderVersionId!==row.target_worker_version_id||!providerUuid(p.activeProviderVersionId)||p.activeProviderVersionId===p.targetProviderVersionId||p.artifactSha256!==row.artifact_sha256||p.bindingFingerprint!==row.binding_fingerprint||p.catalogDigest!==row.catalog_digest||p.policyRevision!==row.policy_revision||p.previewRevision!==row.preview_revision||p.previewDigest!==row.preview_digest||p.actorSubject!==row.actor_subject||!Number.isSafeInteger(p.businessSchemaVersion)||p.businessSchemaVersion<0||!keys(e,evidenceKeys)||!required.every(k=>e[k]===true)||!["activeHealthChecksPassed","activeKnownGood","targetKnownGood"].every(k=>typeof e[k]==="boolean")||!sha(e.proofDigest)||!Number.isSafeInteger(p.issuedAt)||!Number.isSafeInteger(p.expiresAt)||p.issuedAt<0||p.issuedAt>clock()||p.expiresAt<=clock()||p.expiresAt-p.issuedAt>300)return deny("dispatch-permit-mismatch");
+  const permitDigest=await digest(payload);
+  const provider=async(suffix,method="GET",body)=>{
+   const res=await request("https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/"+worker+"/"+suffix,{method,headers:{Authorization:"Bearer "+(method==="GET"?readToken:writeToken),Accept:"application/json",...(method==="POST"?{"Content-Type":"application/json"}:{})},redirect:"error",signal:AbortSignal.timeout(5000),...(body?{body:JSON.stringify(body)}:{})});
+   if(!res.ok)throw Error("provider-unavailable");const raw=await res.text();if(raw.length>1048576)throw Error("provider-response-too-large");const data=JSON.parse(raw);if(data.success!==true||!data.result)throw Error("provider-unavailable");return data.result;
+  };
+  const active=async()=>{const x=await provider("deployments"),list=Array.isArray(x)?x:x.deployments,d=Array.isArray(list)?list[0]:null;if(!providerUuid(d?.id)||!Array.isArray(d.versions)||d.versions.length!==1||d.versions[0].percentage!==100||!providerUuid(d.versions[0].version_id))throw Error("active-ambiguous");return {id:d.id,version:d.versions[0].version_id,message:d.annotations?.["workers/message"]}};
+  const matches=a=>a.id===p.expectedDeploymentId&&a.version===p.activeProviderVersionId;
+  const before=await active();if(!matches(before))return deny("stage-deployment-stale");
+  const storageRows=async()=>(await db.prepare("SELECT kind,resource_id FROM saas_resource_assignments WHERE tenant_id=? AND kind IN ('d1','kv','r2') ORDER BY kind,resource_id").bind(tenant).all()).results;
+  const [v0,v1,storage]=await Promise.all([provider("versions/"+p.activeProviderVersionId),provider("versions/"+p.targetProviderVersionId),storageRows()]);
+  const b0=v0.resources?.bindings,b1=v1.resources?.bindings;
+  if(v0.id!==p.activeProviderVersionId||v1.id!==p.targetProviderVersionId||stageStorageBindingState(b0,storage)!=="matched"||stageStorageBindingState(b1,storage)!=="matched")return deny("stage-storage-unverified");
+  const fp=async b=>digest(encode.encode(JSON.stringify(b.filter(x=>["d1","kv_namespace","r2_bucket"].includes(x.type)).map(x=>[x.name,x.type,x.type==="d1"?x.id:x.type==="kv_namespace"?x.namespace_id:x.bucket_name]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0))));
+  const config=b=>JSON.stringify(b.map(x=>[x.name,x.type,x.type==="plain_text"?x.text:null]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0));
+  if(await fp(b0)!==row.binding_fingerprint||await fp(b1)!==row.binding_fingerprint||config(b0)!==config(b1))return deny("stage-binding-changed");
+  const [oldRelease,newRelease]=await Promise.all([readSignedStageMapping(env,{accountId:account,tenantId:tenant,workerName:worker,providerVersionId:p.activeProviderVersionId},b0,clock()),readSignedStageMapping(env,{accountId:account,tenantId:tenant,workerName:worker,providerVersionId:p.targetProviderVersionId},b1,clock())]);
+  const catalog=await readReleaseCatalogState(db),policy=await readReleasePolicy(db);
+  if(!catalog||catalog.digest!==row.catalog_digest||catalog.expiresAt<=clock()||p.expiresAt>catalog.expiresAt||policy.revision!==row.policy_revision||(p.trigger==="automatic"&&row.operation==="update"&&!policy.autoUpdate)||!oldRelease||newRelease!==row.target_version)return deny("stage-release-evidence-stale");
+  const source=catalog.releases.find(r=>r.version===oldRelease),target=catalog.releases.find(r=>r.version===newRelease);
+  const reviewed=reviewCloudflareReleaseTransition({intent:{operation:row.operation,channel:"stable",tenantId:tenant,workerName:worker,expectedDeploymentId:row.expected_deployment_id,targetVersion:row.target_version,expectedArtifactSha256:row.artifact_sha256,plannedSchemaVersion:p.businessSchemaVersion},observed:{tenantId:tenant,workerName:worker,deploymentId:before.id,operationInProgress:false,bindingFingerprint:row.binding_fingerprint,schemaVersion:p.businessSchemaVersion,release:{...source,workerVersionId:p.activeProviderVersionId,knownGood:e.activeKnownGood}},target:{...target,tenantId:tenant,workerName:worker,workerVersionId:p.targetProviderVersionId,bindingFingerprint:row.binding_fingerprint,knownGood:e.targetKnownGood,approved:true,signatureVerified:true},evidence:e});
+  if(!reviewed.eligibleForReview)return deny("stage-transition-not-ready");
+  const preview=async()=>{if(row.operation!=="update")return true;const x=await readFeaturePreview(env,row.target_version,clock());return x.ok&&x.catalog.digest===row.catalog_digest&&x.revision===row.preview_revision&&x.receiptDigest===row.preview_digest&&x.decision==="approved"&&x.receipt.expiresAt>clock()};
+  if(!await preview())return deny("stage-preview-stale");
+  const claimSql="INSERT INTO saas_stage_provider_dispatches(attempt_id,permit_digest,claimed_at) SELECT a.attempt_id,?,? FROM saas_stage_release_attempts a WHERE a.attempt_id=? AND NOT EXISTS(SELECT 1 FROM saas_stage_release_attempt_results r WHERE r.attempt_id=a.attempt_id) AND NOT EXISTS(SELECT 1 FROM saas_stage_provider_dispatches d WHERE d.attempt_id=a.attempt_id) AND (SELECT digest FROM saas_release_catalog_admissions ORDER BY sequence DESC LIMIT 1)=a.catalog_digest AND (SELECT expires_at FROM saas_release_catalog_admissions WHERE digest=a.catalog_digest)>? AND EXISTS(SELECT 1 FROM saas_release_policy_revisions p WHERE p.revision=a.policy_revision AND p.revision=(SELECT MAX(revision) FROM saas_release_policy_revisions) AND (?<>'automatic' OR a.operation<>'update' OR p.auto_update=1)) AND EXISTS(SELECT 1 FROM saas_resource_assignments ra JOIN saas_tenants t ON t.tenant_id=ra.tenant_id JOIN saas_domains dm ON dm.tenant_id=ra.tenant_id WHERE ra.kind='worker' AND ra.resource_id=a.worker_name AND ra.tenant_id=a.tenant_id AND t.state='pending' AND dm.hostname=? AND dm.verified_at_ms IS NOT NULL) AND (a.operation='rollback' OR EXISTS(SELECT 1 FROM saas_feature_preview_reviews f WHERE f.catalog_digest=a.catalog_digest AND f.version=a.target_version AND f.revision=a.preview_revision AND f.receipt_digest=a.preview_digest AND f.decision='approved' AND f.revision=(SELECT MAX(revision) FROM saas_feature_preview_reviews WHERE catalog_digest=f.catalog_digest AND version=f.version))) AND NOT EXISTS(SELECT 1 FROM saas_stage_provider_dispatches dd JOIN saas_stage_release_attempts aa ON aa.attempt_id=dd.attempt_id LEFT JOIN saas_stage_release_attempt_results rr ON rr.attempt_id=aa.attempt_id WHERE aa.tenant_id=a.tenant_id AND (rr.outcome IS NULL OR rr.outcome='uncertain'))";
+  if(p.expiresAt<=clock()||JSON.stringify(storage)!==JSON.stringify(await storageRows())||!matches(await active()))return deny("stage-pre-dispatch-drift");
+  const claim=await db.prepare(claimSql).bind(permitDigest,clock(),attemptId,clock(),p.trigger,u.hostname).run();
+  if(Number(claim?.meta?.changes)!==1)return deny("stage-dispatch-claim-denied");
+  claimed=true;
+  const lastPolicy=await readReleasePolicy(db),lastCatalog=await readReleaseCatalogState(db);
+  if(lastPolicy.revision!==row.policy_revision||lastCatalog?.digest!==row.catalog_digest||lastCatalog.expiresAt<=clock()||p.expiresAt<=clock()||(p.trigger==="automatic"&&row.operation==="update"&&!lastPolicy.autoUpdate)||!await preview()||(await assignment())?.tenant_id!==tenant||JSON.stringify(storage)!==JSON.stringify(await storageRows())||!matches(await active()))return deny("stage-dispatch-reconciliation-required",true);
+  const message="JupiterBD reserved stage release "+attemptId;
+  let posted=null;try{posted=await provider("deployments","POST",{strategy:"percentage",versions:[{version_id:p.targetProviderVersionId,percentage:100}],annotations:{"workers/message":message}})}catch{/* read back once; never retry */}
+  let actual=null;try{actual=await active()}catch{}
+  if(!actual||actual.id===p.expectedDeploymentId||actual.version!==p.targetProviderVersionId||actual.message!==message||(posted&&posted.id!==actual.id))return deny("stage-dispatch-reconciliation-required",true);
+  return {ok:true,claimed:true,providerDeploymentVerified:true,deploymentId:actual.id,reason:"stage-provider-readback-verified-health-pending",deployAllowed:false,healthVerified:false};
+ }catch{return deny(claimed?"stage-dispatch-reconciliation-required":"stage-provider-preflight-unavailable",claimed)}
+}
+
 export async function readReleaseAttemptHistory(db){
  const r=await db.prepare("SELECT a.tenant_id,a.worker_name,a.operation,a.target_version,a.created_at,a.attempt_id,CASE WHEN r.outcome='uncertain' AND EXISTS(SELECT 1 FROM saas_stage_release_recovery_links l JOIN saas_stage_release_attempt_results rr ON rr.attempt_id=l.child_attempt_id WHERE l.parent_attempt_id=a.attempt_id AND rr.outcome='verified') THEN 'auto-rolled-back' ELSE r.outcome END AS outcome,r.observed_deployment_id FROM saas_stage_release_attempts a LEFT JOIN saas_stage_release_attempt_results r ON r.attempt_id=a.attempt_id ORDER BY a.created_at DESC,a.attempt_id DESC LIMIT 50").all();
  return r.results.map(x=>({tenantId:x.tenant_id,worker:x.worker_name,operation:x.operation,version:x.target_version,createdAt:x.created_at,attemptId:x.attempt_id,outcome:x.outcome||"outstanding",deploymentId:x.observed_deployment_id}));
