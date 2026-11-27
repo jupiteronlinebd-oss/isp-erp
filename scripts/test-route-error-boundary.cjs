@@ -802,6 +802,8 @@ void (async () => {
       if(name==='react/jsx-runtime')return require(name);
       if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
       if(name==='../components/UiText')return {};
+      if(name==='../lib/verified-customer-onu.server')return {VERIFIED_CUSTOMER_ONU_SQL:'1=0'};
+      if(name==='../lib/olt-live-pon.server')return {readLivePon:async(_db,_scope,deviceId)=>{assert.equal(deviceId,null);return {deviceId,pons:[],selectedPon:null,rows:[],hasMore:false,query:'',available:true};}};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);
