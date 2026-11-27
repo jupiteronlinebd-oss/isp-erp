@@ -296,14 +296,28 @@ def verify_oracle_attempt_reservation():
     blocked("UPDATE mikrotik_oracle_command_attempts SET command_id=1")
     blocked("DELETE FROM mikrotik_oracle_command_attempts")
     blocked("DELETE FROM mikrotik_agent_commands WHERE id=?", (owned[0],))
+    for change in ("status='pending'", "status='completed'", "status='failed'",
+                   "claimed_at=datetime('now')", "attempt_count=attempt_count+1",
+                   "force_password=1", "customer_id=2", "router_id=8"):
+        blocked("UPDATE mikrotik_agent_commands SET "+change+" WHERE id=?", (owned[0],))
+    blocked("INSERT OR REPLACE INTO mikrotik_agent_commands(id,router_id,customer_id,operation,status) VALUES(?,8,2,'sync','pending')", (owned[0],))
+    for router in (3,8):
+        assert db.execute("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(?,1,'sync','pending')", (router,)).rowcount==0
     db.execute("UPDATE mikrotik_oracle_command_attempts SET outcome='write_outcome_unconfirmed',outcome_at=datetime('now')")
     blocked("UPDATE mikrotik_oracle_command_attempts SET outcome='verified',outcome_at=datetime('now')")
-    # Even if a later legacy path closes the old row, the unresolved journal
-    # still prevents admitting another Oracle attempt on the remapped device.
-    db.execute("UPDATE mikrotik_agent_commands SET status='failed' WHERE id=?", (owned[0],))
+    blocked("UPDATE mikrotik_agent_commands SET status='failed' WHERE id=?", (owned[0],))
+    # The unresolved attempt also fences a new legacy enqueue after remap.
     db.execute("UPDATE customers SET mikrotik_router_id=8 WHERE id=1")
+    assert db.execute("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(8,1,'sync','pending')").rowcount==0
+    # Unrelated legacy commands remain writable. A mixed bulk enqueue must
+    # skip the unresolved Oracle customer but still enqueue another customer.
+    db.execute("INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status) VALUES(8,1,'sync','pending'),(8,2,'sync','pending')")
+    assert db.execute("SELECT COUNT(*) FROM mikrotik_agent_commands WHERE router_id=8 AND customer_id=1").fetchone()[0]==0
+    assert db.execute("SELECT COUNT(*) FROM mikrotik_agent_commands WHERE router_id=8 AND customer_id=2").fetchone()[0]==1
+    db.execute("DELETE FROM mikrotik_agent_commands WHERE router_id=8 AND customer_id=2")
     assert reserve(p0="f"*64,p1=8,p2=9,p10=8,p11=8,p21=8,p22=9)==0
     assert db.execute("SELECT * FROM mikrotik_agent_commands WHERE customer_id=2").fetchone()==legacy
+    assert db.execute("UPDATE mikrotik_agent_commands SET status='completed' WHERE customer_id=2").rowcount==1
     assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone()[0]==1
     print("PASS: draft Oracle atomic fresh queue admission, exact scope, immutable ownership, uncertain replay lock and legacy preservation")
 

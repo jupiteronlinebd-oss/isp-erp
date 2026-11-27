@@ -54,3 +54,35 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_outcome_immutable
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_attempt_retain
  BEFORE DELETE ON mikrotik_oracle_command_attempts
  BEGIN SELECT RAISE(ABORT,'Oracle attempt requires explicit reconciliation'); END;
+
+-- Fence legacy queue writers while the Oracle attempt owns the command.
+-- The authenticated terminal ACK transition is deliberately not enabled yet.
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_owned_queue_update
+ BEFORE UPDATE ON mikrotik_agent_commands
+ WHEN EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.command_id=OLD.id)
+ BEGIN SELECT RAISE(ABORT,'Oracle-owned queue row requires exact attempt ACK'); END;
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_owned_queue_delete
+ BEFORE DELETE ON mikrotik_agent_commands
+ WHEN EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.command_id=OLD.id)
+ BEGIN SELECT RAISE(ABORT,'Oracle-owned queue row requires reconciliation'); END;
+-- The only exception is the fresh reservation trigger's own insert, while
+-- its journal row has no command_id, inside the same SQLite statement.
+-- Ignore unrelated legacy enqueue attempts for an unresolved customer so
+-- a bulk legacy enqueue can still service other customers.
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_fence_new_queue
+ BEFORE INSERT ON mikrotik_agent_commands
+ WHEN EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.customer_id=NEW.customer_id AND (a.outcome IS NULL OR a.outcome='write_outcome_unconfirmed'))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.customer_id=NEW.customer_id AND a.router_id=NEW.router_id AND a.command_id IS NULL AND a.outcome IS NULL AND NEW.operation='sync' AND NEW.status='claimed' AND NEW.force_password=0 AND NEW.attempt_count=1 AND NEW.claimed_at IS NOT NULL)
+ BEGIN SELECT RAISE(IGNORE); END;
+-- Do not let an older legacy row reopen for the same unresolved customer,
+-- even if the customer's router mapping has changed.
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_fence_reopened_queue
+ BEFORE UPDATE ON mikrotik_agent_commands
+ WHEN NEW.status IN ('pending','claimed')
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.command_id=OLD.id)
+ AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.customer_id=NEW.customer_id AND (a.outcome IS NULL OR a.outcome='write_outcome_unconfirmed'))
+ BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_owned_queue_replace
+ BEFORE INSERT ON mikrotik_agent_commands
+ WHEN EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.command_id=NEW.id)
+ BEGIN SELECT RAISE(ABORT,'Oracle-owned queue row requires reconciliation'); END;
