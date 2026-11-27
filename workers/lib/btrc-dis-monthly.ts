@@ -1,3 +1,5 @@
+import { verifiedInvoiceVat } from "../../app/lib/billing-vat";
+
 type BtrcDisDb = {
   prepare(sql: string): {
     bind(...values: unknown[]): any;
@@ -33,6 +35,18 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
     .bind(month).all<{ report_month: string }>();
   if (exists.results?.length) return { created: false, reason: "already_exists", month };
 
+  // This is a new monthly snapshot, never a rewrite of existing reports.
+  // Optional tax metadata is absent on legacy installations until migration.
+  const invoiceColumns=(await db.prepare("PRAGMA table_info(invoices)").all<{name:string}>()).results||[];
+  const packageColumns=(await db.prepare("PRAGMA table_info(packages)").all<{name:string}>()).results||[];
+  const hasVat=["base_amount","vat_amount","vat_percent","vat_calc_type","vat_snapshot_at"].every(k=>invoiceColumns.some(c=>c.name===k));
+  const hasPackageVat=packageColumns.some(c=>c.name==="is_vat_enabled");
+  const taxRows=hasVat?(await db.prepare(`SELECT customer_id, COUNT(*) AS invoice_count,
+      MIN(amount) AS amount,MIN(base_amount) AS base_amount,MIN(vat_amount) AS vat_amount,
+      MIN(vat_percent) AS vat_percent,MIN(vat_calc_type) AS vat_calc_type,MIN(vat_snapshot_at) AS vat_snapshot_at
+      FROM invoices WHERE billing_period=? AND archived_at IS NULL AND lower(COALESCE(status,'')) NOT IN('cancelled','canceled','void')
+      GROUP BY customer_id HAVING COUNT(*)=1`).bind(month).all<Record<string,unknown>>()).results||[]:[];
+  const taxByCustomer=new Map(taxRows.map(r=>[Number(r.customer_id),verifiedInvoiceVat(r)]));
   const result = await db.prepare(`
     SELECT c.id AS customer_id,
       COALESCE(c.client_type,'') AS client_type,
@@ -52,6 +66,7 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
       COALESCE(c.mobile_number,c.phone,'') AS client_mobile,
       COALESCE(c.email,'') AS client_email,
       c.monthly_bill AS selling_price_bdt_excluding_vat,
+      ${hasPackageVat?"COALESCE(p.is_vat_enabled,0)":"0"} AS vat_policy_enabled,
       COUNT(s.id) AS session_count
     FROM customers c
     JOIN network_pppoe_sessions s ON s.customer_id=c.id
@@ -61,7 +76,9 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
     ORDER BY c.id
   `).bind(end, start).all<Record<string, unknown>>();
 
-  const rows = (result.results || []).map((r) => ({
+  const rows = (result.results || []).map((r) => {
+    const tax=taxByCustomer.get(Number(r.customer_id));
+    return ({
     client_username: String(r.client_username || ""),
     client_type: String(r.client_type || ""),
     client_mobile: String(r.client_mobile || ""),
@@ -69,9 +86,11 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
     bandwidth_allocation_mbps: r.bandwidth_allocation == null ? "" : Number(r.bandwidth_allocation),
     allocated_ip: String(r.allocated_ip || ""),
     activation_date: r.activation_date == null ? "" : String(r.activation_date).slice(0, 10),
-    selling_price_bdt_excluding_vat: r.selling_price_bdt_excluding_vat == null ? "" : Number(r.selling_price_bdt_excluding_vat),
+    selling_price_bdt_excluding_vat: tax?tax.baseAmount:Number(r.vat_policy_enabled)===1?"":r.selling_price_bdt_excluding_vat == null ? "" : Number(r.selling_price_bdt_excluding_vat),
+    selling_price_bdt_including_vat: tax?.totalPayable??null,
+    price_snapshot_source: tax?"verified_invoice_vat":Number(r.vat_policy_enabled)===1?"vat_unavailable":"legacy_monthly_bill",
     _session_count: Number(r.session_count || 0)
-  }));
+  });});
   if (!rows.length) return { created: false, reason: "no_session_data", month };
   const sessionCount = rows.reduce((sum, row) => sum + row._session_count, 0);
   const publicRows = rows.map(({ _session_count, ...row }) => row);
