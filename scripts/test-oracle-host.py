@@ -392,7 +392,8 @@ class MeasurementControllerTests(unittest.TestCase):
                       "collection_active": False, "erp_ingest_verified": False,
                       "credential": {"username": "fixture-reader", "password": "PRIVATE-PASSWORD"},
                       "ingest_token": "f"*64}
-        self.reads, self.sends = [], []
+        self.reads, self.sends, self.receipt_sends = [], [], []
+        self.committed_receipt = None
         self.failure = None
 
     def fetch(self, endpoint, token, query, probe):
@@ -422,13 +423,25 @@ class MeasurementControllerTests(unittest.TestCase):
             raise OSError("fixture outage")
         body = probe.strict_json(raw)
         ack = self.controller.measurement_ack(inv, self.descriptor, body, lambda: self.now)
+        if self.failure == "lost_ack":
+            self.committed_receipt = copy.deepcopy(ack)
+            raise OSError("fixture committed but lost ACK")
         if self.failure == "bad_ack":
             ack["device_id"] = 8
         return dict(reversed(list(ack.items())))
 
+    def receipt(self, endpoint, inv, token, expected, probe):
+        self.assertEqual(token, "f"*64)
+        self.receipt_sends.append(copy.deepcopy(expected))
+        if self.committed_receipt is None:
+            raise self.controller.MeasurementRejected("fixture receipt not retained")
+        self.assertEqual(expected, self.committed_receipt)
+        return copy.deepcopy(self.committed_receipt)
+
     def collect(self):
         return self.controller.collect_router(self.config, "d"*64, self.item, self.probe,
-                                              self.fetch, self.read, self.send, self.state, lambda: self.now)
+                                              self.fetch, self.read, self.send, self.state, lambda: self.now,
+                                              receipt_send=self.receipt)
 
     def test_exact_ack_and_restart_retry_without_new_poll(self):
         self.failure = "outage"
@@ -447,6 +460,21 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(self.collect(), "replayed")
         self.assertEqual(len(self.reads), 1)
         self.assertEqual(self.sends[0], self.sends[1])
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+        self.assertEqual(self.collect(), "collected")
+        self.assertEqual(len(self.reads), 2)
+
+    def test_long_outage_uses_exact_receipt_not_expired_post(self):
+        self.failure = "lost_ack"
+        with self.assertRaises(OSError):
+            self.collect()
+        self.now += self.controller.datetime.resolution * 660000000
+        self.failure = None
+        self.controller = load("oracle-host-controller")
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(self.receipt_sends, [self.committed_receipt])
         self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
         self.assertEqual(self.collect(), "collected")
         self.assertEqual(len(self.reads), 2)
@@ -535,6 +563,11 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(file.read_bytes(), saved)
         self.assertEqual(len(self.reads), 1)
         self.assertEqual(len(self.sends), 1)
+        self.assertEqual(len(self.receipt_sends), 1)
+        self.assertTrue(file.with_name(file.name + ".blocked").exists())
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.assertEqual(len(self.receipt_sends), 1)
 
     def test_terminal_grant_in_existing_host_cycle_and_opt_in(self):
         def manifest(endpoint, token, query, probe):
