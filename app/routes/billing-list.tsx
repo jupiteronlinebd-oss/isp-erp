@@ -318,6 +318,7 @@ function BillingMacLockMark({customerId,allowed,initial,state,t,bn}:{customerId:
         setFallback({mac:result.mac,seen_at:result.seen_at,confirmation:result.confirmation,expires:result.expires});setNotice("");setAddress(null);setSampled(true);return;
       }
       const reasons:Record<string,[string,string]>={
+        MAC_AGENT_NOT_READY:["এই রাউটার Router Agent দিয়ে চলছে। MAC Lock/Unlock সাপোর্ট প্রস্তুত নয়। কোনো পরিবর্তন হয়নি।","This router is connected through Router Agent. MAC Lock/Unlock is not available yet. Nothing changed."],
         NO_API_SSL:["এই রাউটারে সরাসরি API-SSL সক্রিয় নেই।","Direct API-SSL is not available for this router."],
         NO_ROUTER:["ক্লায়েন্টের MikroTik ম্যাপিং যাচাই করা যায়নি।","The assigned MikroTik could not be verified."],
         NO_ACTIVE_MAC:["লাইভ বা নিরাপদ শেষবারের MAC পাওয়া যায়নি।","No live or verified last-seen MAC was found."],
@@ -597,7 +598,7 @@ export default function BillingListPage(){
         {!phoneRoster&&<div className="bl-columns-control" title={t("Column Visibility")}><ListColumns list="billing" view={d.listView}/></div>}
       </div>
     </div>
-    {phoneRoster&&<div className="bl-phone-columns"><ListColumns phoneRoster list="billing" view={d.listView}/></div>}
+    {phoneRoster&&<div className="bl-phone-columns"><ListColumns phoneRoster list="billing" view={d.listView} billingOptical={d.canReadRosterOnus}/></div>}
     {expanded&&<Form id="billing-advanced-filters" className="bl-advanced-filters" method="get" action="/billing/list">
       <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/><input type="hidden" name="period" value={d.billingPeriod}/><input type="hidden" name="payment_method" value={d.f.method}/><input type="hidden" name="sort" value={d.sortKey}/><input type="hidden" name="dir" value={d.sortDirection}/>
       <div className="bl-fields">

@@ -553,6 +553,7 @@ async function handleBillingMac(env:Env,session:StaffSession,input:any,customerI
    const unique=await db.prepare("SELECT COUNT(*) n FROM customers WHERE archived_at IS NULL AND lower(trim(username))=lower(?)").bind(name).first<{n:number}>();
    if(Number(unique?.n)!==1)return fail("CUSTOMER_UNVERIFIED");
    const router=await db.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds,connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<{host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number;connection_mode:string|null}>();
+   if(router?.connection_mode==="router_agent")return fail("MAC_AGENT_NOT_READY");
    if(!router||router.connection_mode!=="api_ssl"||!routerHostIsPublic(router.host)||!Number.isInteger(router.port)||router.port<1||router.port>65535)return fail("NO_API_SSL");
    const password=await decryptRouterPassword(router.password_ciphertext,(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY);
    const channel=socket=connect({hostname:router.host,port:router.port},{secureTransport:"on",allowHalfOpen:false});

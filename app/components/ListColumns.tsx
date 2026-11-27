@@ -309,7 +309,8 @@ export function GroupedListCells({list,view,row,children,groups,phoneRoster=fals
   })}</>;
 }
 
-export function ListColumns({list,view,phoneRoster=false}:{list:ListName;view:ListView;phoneRoster?:boolean}) {
+const billingOpticalDisplayFields=[{id:"phone_olt",label:"OLT"},{id:"phone_vlan",label:"VLAN"},{id:"phone_pon",label:"PON Port / ONU"},{id:"phone_power",label:"Power"}];
+export function ListColumns({list,view,phoneRoster=false,billingOptical=false}:{list:ListName;view:ListView;phoneRoster?:boolean;billingOptical?:boolean}) {
   const {t}=useUiLanguage();
   const legacyKey="jupiter-list-columns:v4:"+list+":"+view.revision;
   const key=legacyKey+(phoneRoster?":phone":"");
@@ -319,10 +320,24 @@ export function ListColumns({list,view,phoneRoster=false}:{list:ListName;view:Li
     ...allowed.map(item=>({...item,label:item.label===columnNames[list][Number(item.id.slice(1))]?
       phoneRosterColumns[list][item.id]?.label??item.label:item.label})),
     ...phoneExtraColumns[list].filter(column=>allowed.some(item=>item.id===column.after))
-      .map(column=>({id:phoneColumnId(column.key),label:column.label,showByDefault:true}))
+      .map(column=>({id:phoneColumnId(column.key),label:column.label,showByDefault:true})),
+    ...(list==="billing"&&billingOptical&&allowed.some(item=>item.id==="c17")?billingOpticalDisplayFields:[])
   ]:allowed;
   const base=fields.filter(i=>i.showByDefault===false&&(!phoneRoster||!directPhoneFields.includes(i.id))).map(i=>i.id);
   const [hidden,setHidden]=useState(base);
+  const visibilityMenu=useRef<HTMLDetailsElement>(null);
+  const closeVisibility=()=>{
+   const menu=visibilityMenu.current;if(!menu)return;menu.open=false;menu.querySelector("summary")?.focus({preventScroll:true});
+  };
+  useEffect(()=>{
+   const dismiss=(event:Event)=>{
+    const menu=visibilityMenu.current;
+    if(menu?.open&&!event.composedPath().includes(menu))menu.open=false;
+   };
+   const types=["pointerdown","touchstart","click","focusin"];
+   for(const type of types)document.addEventListener(type,dismiss,{capture:true,passive:true});
+   return()=>{for(const type of types)document.removeEventListener(type,dismiss,true);};
+  },[]);
   useEffect(()=>{try{const value:unknown=JSON.parse(localStorage.getItem(key)||(phoneRoster?localStorage.getItem(legacyKey):null)||"null");setHidden(Array.isArray(value)?value.filter(v=>typeof v==="string"):base);}catch{setHidden(base);}},[key,legacyKey,phoneRoster]);
   function update(next:string[]){setHidden(next);try{localStorage.setItem(key,JSON.stringify(next));}catch{}}
   const hiddenFields=fields.filter(i=>hidden.includes(i.id));
@@ -331,12 +346,13 @@ export function ListColumns({list,view,phoneRoster=false}:{list:ListName;view:Li
   const groupScope=`.client-roster-table [data-roster-list="${list}"][data-roster-fields]`;
   const visibilityCss=[
     hiddenFields.map(i=>`[data-list-col="${i.id}"]{display:none!important}`).join("\n"),
+    list==="billing"&&billingOptical&&billingOpticalDisplayFields.every(field=>hidden.includes(field.id))?'.client-roster-table [data-optical-details]{display:none!important}':"",
     hiddenFields.map(i=>`.client-remote-username[data-remote-columns~="${i.id}"]>.client-remote-fallback{display:inline!important}`).join("\n"),
     hiddenSelector?`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`:"",
     `${groupScope}${visibleGroups?`:not(:is(${visibleGroups}))`:""}{display:none!important}`,
   ].filter(Boolean).join("\n");
-  return <details className="list-menu list-columns"><summary data-menu-key={list+"-columns"}>{t("Column Visibility")}</summary>
-    <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>update(base)}>{t("Reset")}</button></div>
+  return <details ref={visibilityMenu} className="list-menu list-columns" onKeyDown={event=>{if(event.key==="Escape"&&visibilityMenu.current?.open){event.preventDefault();event.stopPropagation();closeVisibility();}}}><summary data-menu-key={list+"-columns"}>{t("Column Visibility")}</summary>
+    <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>{update(base);closeVisibility();}}>{t("Reset")}</button><button type="button" onClick={closeVisibility}>{t("Done")}</button></div>
     <style>{visibilityCss}</style>
   </details>;
 }
