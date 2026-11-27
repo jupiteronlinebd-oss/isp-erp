@@ -3,14 +3,14 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {runInNewContext} = require('node:vm');
 const ts = require('typescript');
-function load(file, imports={}) {
+function load(file, imports={}, globals={}) {
  const code=ts.transpileModule(readFileSync(file,'utf8'), {fileName:file,
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
  const exports={};
  runInNewContext(code,{exports,require(id) {
   assert.ok(Object.hasOwn(imports,id),'Unmocked dependency '+id+' from '+file);
   return imports[id];
- },Response,Request,Headers,URL,URLSearchParams,console,Set,Map},{filename:file,timeout:5000});
+ },Response,Request,Headers,URL,URLSearchParams,console,Set,Map,...globals},{filename:file,timeout:5000});
  return exports;
 }
 const projector=load('app/lib/mobile-menu-projection.ts');
@@ -88,6 +88,46 @@ renderActor={kind:'client',role:'client',permissions:[]};
 assert.equal(currentMenu(),null,'Customer cannot render staff menu');
 renderActor=staff;renderSnapshot=null;
 assert.equal(currentMenu(),null,'No published snapshot yet');
+// Simulate committed effects across two authenticated actors. An older Home
+// dashboard request may complete after the new actor's first menu request.
+async function testStaleRefreshClosure(){
+ const second={...staff,staffId:6};
+ let identity=staff, snapshot=null, effect, cursor=0;
+ const refs=[], pending=[];
+ const module=load('apps/mobile/src/components/mobile-menu-provider.tsx',{
+  'react':{
+   createContext:()=>fakeContext,
+   useState:()=>[snapshot,value=>{snapshot=value;}],
+   useCallback:fn=>fn,
+   useEffect:fn=>{effect=fn;},
+   useRef:value=>{const index=cursor++;return refs[index]||(refs[index]={current:value});}
+  },
+  'react/jsx-runtime':{jsx:(type,props)=>({type,props})},
+  'react-native':{AppState:{currentState:'active',addEventListener:()=>({remove(){}})}},
+  '@/auth/auth-context':{useAuth:()=>({identity})},
+  '@/lib/api':{apiRequest:()=>new Promise(resolve=>pending.push(resolve))},
+  '@/lib/mobile-menu':native
+ },{setInterval:()=>1,clearInterval:()=>{}});
+ const render=()=>{cursor=0;return module.MobileMenuProvider({children:null}).props.value;};
+ const first=render(),cleanupFirst=effect();
+ assert.equal(pending.length,1);
+ cleanupFirst();
+ identity=second;
+ const next=render(),cleanupSecond=effect();
+ try{
+  assert.equal(pending.length,2);
+  await first.refresh();
+  assert.equal(pending.length,2,'Stale closure must not start a request or supersede current actor');
+  pending[1]({ok:true,json:async()=>({...serverMenu,revision:8})});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(snapshot.owner,second);
+  assert.equal(snapshot.config.revision,8);
+  pending[0]({ok:true,json:async()=>serverMenu});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(snapshot.owner,second,'Late result cannot overwrite current actor');
+  assert.equal(snapshot.config.revision,8);
+ }finally{cleanupSecond();}
+}
 const config={navigation:{items}};
 let actor=staff,failAuth=false,failPublished=false,revision=4,dbQueries=0;
 const fakeDb={prepare(sql){
@@ -110,6 +150,7 @@ const route=load('app/routes/api.mobile.menu.ts',{
 const request=new Request('https://erp.example.invalid/api/mobile/menu');
 const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
 (async()=>{
+ await testStaleRefreshClosure();
  let result=await route.loader({request,context});
  assert.equal(result.status,200);
  assert.equal(result.headers.get('Cache-Control'),'private, no-store');
