@@ -77,11 +77,24 @@ async function main(){
     put:async(key,value,options)=>{writes.push(key);assert.equal(options.expirationTtl,86400);shared.set(key,value);}};
   const tenantFixture=(tenantId,title)=>{
     let revision=1,configReads=0;
-    const db={prepare(query){return {first:async()=>{
-      if(query.includes("erp_ui_publication"))return {revision_id:revision};
-      if(query.includes("nms_connection_tenant"))return tenantId==null?null:{tenant_id:tenantId};
-      throw Error("unexpected query");
-    },bind(id){assert.equal(id,revision);return {first:async()=>{configReads++;return {config_json:JSON.stringify({...cfg,branding:{...cfg.branding,companyName:title+" "+id}})}};}}};}};
+    const db={
+      prepare(query){
+        return {
+          first:async()=>{
+            if(query.includes("erp_ui_publication"))return {revision_id:revision};
+            if(query.includes("nms_connection_tenant"))return tenantId==null?null:{tenant_id:tenantId};
+            throw Error("unexpected query");
+          },
+          bind(id){
+            assert.equal(id,revision);
+            return {first:async()=>{
+              configReads++;
+              return {config_json:JSON.stringify({...cfg,branding:{...cfg.branding,companyName:title+" "+id}})};
+            }};
+          }
+        };
+      }
+    };
     return {db,advance(){revision++;},reads:()=>configReads};
   };
   const a=tenantFixture("fixture-isp-a","ISP A"),b=tenantFixture("fixture-isp-b","ISP B"),unbound=tenantFixture(null,"Unbound");
