@@ -17,7 +17,159 @@ const db={prepare(query){
   return {bind(...values){args=values;return this},all(){return {results:stmt.all(...args)}},first(){return stmt.get(...args)},
     run(){return {meta:{changes:stmt.run(...args).changes}}}};
 },batch(stmts){sql.exec("BEGIN");try{const out=stmts.map(s=>s.run());sql.exec("COMMIT");return out;}catch(e){sql.exec("ROLLBACK");throw e;}}};
+async function testLivePon(){
+  const {readLivePon}=require("../app/lib/olt-live-pon.server.ts");
+  const {VERIFIED_CUSTOMER_ONU_SQL}=require("../app/lib/verified-customer-onu.server.ts");
+  const fixture=new DatabaseSync(":memory:");
+  fixture.exec(`
+   CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name,type,device_type,status,branch_id,pop_id);
+   CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
+   CREATE TABLE customers(id INTEGER PRIMARY KEY,name,username,archived_at,mikrotik_router_id,package_id);
+   CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id);
+   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active,branch_id,pop_id);
+   CREATE TABLE customer_network_devices(customer_id,router_id,status);
+   CREATE TABLE network_device_router_links(device_id,router_id,removed_at);
+   CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id,is_active);
+   CREATE TABLE network_ingest_device_map(device_id,router_id);
+   CREATE TABLE nms_olt_onus(id INTEGER PRIMARY KEY,olt_device_id,pon_port_key,onu_key,serial_number,learned_mac,status,rx_power_dbm,tx_power_dbm,last_seen_at);
+   CREATE TABLE nms_onu_pppoe_mappings(onu_id,customer_id,confidence,pppoe_username,caller_id_mac);
+   INSERT INTO network_devices VALUES(8,'OLT A','olt','olt','online',2,3),(9,'OLT B','olt','olt','online',4,3),(10,'Archive','olt','olt','archived',2,3);
+   INSERT INTO staff_branch_scopes VALUES(5,2,3);
+   INSERT INTO erp_mikrotik_routers VALUES(1,1,2,3),(2,1,4,3);
+   INSERT INTO customers VALUES(11,'Local client','local-user',NULL,1,NULL),(12,'Private other','foreign-user',NULL,2,NULL);
+   INSERT INTO nms_olt_onus VALUES
+    (1,8,'pon1','onu1','HWTC1','00:11:22:33:44:51','online',-19,2,strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minutes')),
+    (2,8,'pon1','onu2','HWTC2','00:11:22:33:44:52','los',-35,0,strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes')),
+    (3,8,'pon1','onu3','HWTC3','00:11:22:33:44:53','los',NULL,NULL,strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minutes')),
+    (4,8,'pon1','onu4','HWTC4','00:11:22:33:44:54','offline',-18,1,strftime('%Y-%m-%dT%H:%M:%fZ','now','+10 minutes')),
+    (5,9,'pon1','onu5','HWTC5','00:11:22:33:44:55','online',-15,1,strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minutes')),
+    (6,10,'pon1','onu6','HWTC6','00:11:22:33:44:56','online',-15,1,strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minutes'));
+   INSERT INTO nms_onu_pppoe_mappings VALUES(1,11,'manual','local-user',NULL),(3,12,'manual','foreign-user',NULL);
+  `);
+  const d1={prepare(query){const statement=fixture.prepare(query);return {bind(...args){return {all:async()=>({results:statement.all(...args)})};}};}};
+  const scope={staffId:5,allBranches:false,customerDetails:true};
+  const read=(device=8,pon="pon1",q="",actor=scope)=>readLivePon(d1,actor,device,pon,q,VERIFIED_CUSTOMER_ONU_SQL);
+  const result=await read();
+  assert.equal(result.pons[0].known,4);
+  assert.equal(result.pons[0].fresh,2);
+  assert.equal(result.pons[0].online,1);
+  assert.equal(result.pons[0].los,1);
+  assert.equal(result.pons[0].offline,0);
+  assert.equal(result.pons[0].avg_rx_dbm,-19);
+  assert.equal(result.rows.find(row=>row.id===2).status,"unknown");
+  assert.equal(result.rows.find(row=>row.id===2).rx_power_dbm,null);
+  assert.equal(result.rows.find(row=>row.id===3).customer_id,null);
+  assert.equal(result.rows.find(row=>row.id===1).pppoe_username,"local-user");
+  assert.equal((await read(8,"pon1","foreign-user")).rows.length,0);
+  assert.equal((await read(8,"pon1","local-user")).rows.length,1);
+  assert.equal((await read(8,"pon1","",{...scope,customerDetails:false})).rows.every(row=>row.customer_id===null),true);
+  assert.equal((await read(8,"pon1","local-user",{...scope,customerDetails:false})).rows.length,0);
+  assert.equal((await read(9)).pons.length,0);
+  assert.equal((await read(10)).pons.length,0);
+  assert.equal((await read(8,"unknown")).rows.length,0);
+  fixture.close();
+  console.log("PASS: fresh PON drilldown, stale/future exclusion, scoped verified subscriber mapping and permission-safe search");
+}
+async function testUnifiedSettings(){
+  const {unifiedPathSettings}=require("../app/lib/unified-device-path-settings.server.ts");
+  const f=new DatabaseSync(":memory:");
+  f.exec("PRAGMA foreign_keys=ON");
+  f.exec(`
+    CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
+    CREATE TABLE network_devices(id INTEGER PRIMARY KEY,type TEXT,device_type TEXT,status TEXT,branch_id INTEGER,pop_id INTEGER,mikrotik_router_id INTEGER);
+    CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+    CREATE TABLE nms_agent_registrations(id INTEGER PRIMARY KEY);
+    CREATE TABLE nms_audit_logs(actor_staff_id INTEGER,action TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
+    CREATE TABLE customers(id INTEGER PRIMARY KEY);
+    INSERT INTO erp_mikrotik_routers VALUES(1,2,3,1),(7,2,3,1);
+    INSERT INTO network_devices VALUES(8,'router','mikrotik','online',2,3,1),(9,'olt','olt','online',4,3,NULL),(7,'olt','olt','online',2,3,NULL),(18,'router','mikrotik','online',2,3,7),(19,'router','mikrotik','online',2,3,7);
+    INSERT INTO staff_branch_scopes VALUES(5,2,3);
+  `);
+  f.exec(readFileSync("migrations/0157_mikrotik_connection_mode_health.sql","utf8"));
+  for(const id of [1,7])for(const [mode,rank,endpoint] of [["direct_rest",1,"https://direct.example/rest"],["tunnel_rest",2,"https://tunnel.example/rest"],["outbound_agent",3,null]]){
+    f.prepare("INSERT INTO mikrotik_router_connection_modes(router_id,mode_key,enabled,priority,endpoint_url,rest_ciphertext) VALUES(?,?,1,?,?,?)").run(id,mode,rank,endpoint,"legacy-fixture-secret");
+  }
+  f.exec(readFileSync("migrations/2026-11-27-unified-device-path-settings.sql","utf8"));
+  f.exec("INSERT INTO nms_connection_tenant VALUES(1,'fixture-isp')");
+  let beforeBatch=null;
+  const db={prepare(sql){const stmt=f.prepare(sql);let args=[];return {bind(...v){args=v;return this;},first:async()=>stmt.get(...args)??null,all:async()=>({results:stmt.all(...args)}),run:async()=>({meta:{changes:stmt.run(...args).changes}})};},
+    async batch(stmts){if(beforeBatch){const fn=beforeBatch;beforeBatch=null;fn();}f.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());f.exec("COMMIT");return out;}catch(e){f.exec("ROLLBACK");throw e;}}};
+  const env={DB:db,NMS_CONNECTION_TENANT_ID:"fixture-isp"},staff={staffId:5,role:"staff",permissions:["network.nms.view","network.nms.devices.manage"]};
+  const call=(id,op,body)=>unifiedPathSettings(env,staff,id,op,body);
+  assert.equal((await unifiedPathSettings({...env,NMS_CONNECTION_TENANT_ID:"wrong-isp"},staff,8,"initialize")).status,503);
+  assert.equal((await call(9,"initialize")).status,404);
+  const loaded=await (await call(8,"initialize")).json();
+  assert.equal(loaded.paths.length,3);assert.equal(loaded.policy.unified_enabled,0);
+  assert.ok(loaded.paths.every(p=>p.is_enabled===0));assert.ok(!JSON.stringify(loaded).includes("legacy-fixture-secret"));
+  assert.equal((await (await call(8,"initialize")).json()).paths.length,3);
+  assert.equal((await (await call(7,"initialize")).json()).paths.length,0,"Same integer ID must not infer mapping");
+  assert.equal((await (await call(18,"initialize")).json()).paths.length,0,"Ambiguous mapping must not import");
+  const extra={expected_revision:loaded.policy.policy_revision,protocol:"snmp_v3",transport_via:"lan_collector",task_scope:"monitoring_only",endpoint:"192.168.1.2",endpoint_port:161};
+  const added=await (await call(8,"add",extra)).json();
+  assert.equal(added.paths.length,4);assert.equal(added.paths.at(-1).is_enabled,0);
+  assert.equal((await call(8,"add",extra)).status,409,"Stale config is rejected");
+  assert.equal((await call(8,"add",{...extra,expected_revision:added.policy.policy_revision,transport_via:"direct_public"})).status,400);
+  const save={expected_revision:added.policy.policy_revision,connection_mode:"auto",action_routing_mode:"split",path_order:added.paths.map(p=>p.id).reverse(),pinned_path_id:null,monitoring_path_id:null,provisioning_path_id:null};
+  assert.equal((await call(8,"save",{...save,connection_mode:"manual",pinned_path_id:added.paths[0].id})).status,400,"Disabled path may not be pinned");
+  assert.equal((await call(8,"save",{...save,path_order:[...save.path_order.slice(0,3),"foreign-path"]})).status,400);
+  const saved=await (await call(8,"save",save)).json();
+  assert.equal(saved.success,true);assert.deepEqual(saved.paths.map(p=>p.id),save.path_order);
+  assert.deepEqual(saved.paths.map(p=>p.priority),[1,2,3,4]);
+  assert.equal(saved.policy.action_routing_mode,"split");
+  assert.equal((await call(8,"save",save)).status,409);
+  // A previously verified config revision cannot authorize a new pin after
+  // failed identity/health checks. Use only synthetic device observations.
+  const direct=saved.paths.find(p=>p.transport_via==="direct_public"),snmp=saved.paths.find(p=>p.protocol==="snmp_v3");
+  const pin={...save,expected_revision:saved.policy.policy_revision,connection_mode:"manual",action_routing_mode:"auto",pinned_path_id:direct.id};
+  f.prepare("UPDATE device_connection_paths SET is_enabled=1,verified_revision=config_revision,last_check_status='online',observed_fingerprint='fixture-fingerprint' WHERE id=?").run(direct.id);
+  assert.equal((await call(8,"save",pin)).status,400,"No expected device identity yet");
+  f.exec("UPDATE nms_device_connection_policy SET expected_fingerprint='fixture-fingerprint' WHERE device_id=8");
+  for(const status of ["untested","degraded","offline","identity_mismatch","pending"]){
+    f.prepare("UPDATE device_connection_paths SET last_check_status=? WHERE id=?").run(status,direct.id);
+    assert.equal((await call(8,"save",pin)).status,400,"Failed or non-online status cannot pin");
+  }
+  f.prepare("UPDATE device_connection_paths SET last_check_status='online',observed_fingerprint='other-device' WHERE id=?").run(direct.id);
+  assert.equal((await call(8,"save",pin)).status,400,"Different observed identity cannot pin");
+  f.prepare("UPDATE device_connection_paths SET observed_fingerprint='fixture-fingerprint' WHERE id=?").run(direct.id);
+  beforeBatch=()=>f.prepare("UPDATE device_connection_paths SET last_check_status='offline' WHERE id=?").run(direct.id);
+  assert.equal((await call(8,"save",pin)).status,409,"Health changed during pin transaction");
+  f.prepare("UPDATE device_connection_paths SET last_check_status='online' WHERE id=?").run(direct.id);
+  beforeBatch=()=>f.prepare("UPDATE device_connection_paths SET observed_fingerprint='foreign-device' WHERE id=?").run(direct.id);
+  assert.equal((await call(8,"save",pin)).status,409,"Identity changed during pin transaction");
+  f.prepare("UPDATE device_connection_paths SET observed_fingerprint='fixture-fingerprint' WHERE id=?").run(direct.id);
+  const pinned=await (await call(8,"save",pin)).json();
+  assert.equal(pinned.success,true);assert.equal(pinned.policy.forced_connection_id,direct.id);
+  f.exec("INSERT INTO nms_agent_registrations VALUES(17);INSERT INTO collector_nodes(id,tenant_id,nms_agent_id,node_type,enabled,network_boundary_ref) VALUES('fixture-node','fixture-isp',17,'lan_collector',1,'fixture-boundary')");
+  f.prepare("UPDATE device_connection_paths SET is_enabled=1,collector_node_id='fixture-node',verified_revision=config_revision,last_check_status='online',observed_fingerprint='fixture-fingerprint' WHERE id=?").run(snmp.id);
+  const cap=f.prepare("INSERT INTO nms_connection_path_capabilities(tenant_id,device_id,path_id,config_revision,capability) SELECT tenant_id,device_id,id,config_revision,? FROM device_connection_paths WHERE id=?");
+  cap.run("identity",snmp.id);cap.run("pppoe_set_enabled",direct.id);
+  const split={...save,expected_revision:pinned.policy.policy_revision,connection_mode:"auto",action_routing_mode:"split_by_capability",monitoring_path_id:snmp.id,provisioning_path_id:direct.id};
+  // Even an incorrectly labelled plaintext or read-only path cannot become a write pin.
+  cap.run("pppoe_set_enabled",snmp.id);
+  f.prepare("UPDATE device_connection_paths SET task_scope='all' WHERE id=?").run(snmp.id);
+  for(const protocol of ["snmp_v3","telnet","binary_api"]){
+    f.prepare("UPDATE device_connection_paths SET protocol=? WHERE id=?").run(protocol,snmp.id);
+    assert.equal((await call(8,"save",{...split,monitoring_path_id:snmp.id,provisioning_path_id:snmp.id})).status,400);
+  }
+  f.prepare("UPDATE device_connection_paths SET protocol='snmp_v3' WHERE id=?").run(snmp.id);
+  beforeBatch=()=>f.prepare("UPDATE device_connection_paths SET last_check_status='identity_mismatch' WHERE id=?").run(snmp.id);
+  assert.equal((await call(8,"save",split)).status,409,"Monitoring pin identity lost during transaction");
+  f.prepare("UPDATE device_connection_paths SET last_check_status='online' WHERE id=?").run(snmp.id);
+  const splitSaved=await (await call(8,"save",split)).json();
+  assert.equal(splitSaved.success,true);assert.equal(splitSaved.policy.provisioning_path_id,direct.id);
+  assert.equal(splitSaved.policy.monitoring_path_id,snmp.id);
+  assert.equal(f.prepare("SELECT count(*) n FROM mikrotik_router_connection_modes WHERE enabled=1").get().n,6,"Legacy active paths unchanged");
+  assert.equal(f.prepare("SELECT count(*) n FROM nms_device_connection_policy WHERE unified_enabled<>0").get().n,0);
+  assert.equal(f.prepare("PRAGMA foreign_key_check").all().length,0);
+  const pathUi=readFileSync("app/routes/nms.tsx","utf8");
+  assert.ok(pathUi.includes('p.last_check_status==="online"&&p.identity_matches===1'));
+  assert.ok(pathUi.includes('["https_rest","api_ssl","ssh","netconf","outbound_agent"].includes(p.protocol)'));
+  assert.ok(pathUi.includes("disabled={!dirty||invalidSelection}"));
+  f.close();console.log("PASS: scoped review path import, 4+ ranks, health and identity pin guards, safe provisioning protocol pins and CAS races");
+}
 async function main(){
+  await testUnifiedSettings();
+  await testLivePon();
   sql.exec(`CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id,pop_id,is_active);
     CREATE TABLE network_devices(id INTEGER PRIMARY KEY,branch_id,pop_id,status);
     CREATE TABLE customers(id INTEGER PRIMARY KEY,username,protocol_type,archived_at,mikrotik_router_id,package_id);

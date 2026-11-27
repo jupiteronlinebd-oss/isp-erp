@@ -2,6 +2,8 @@ import { UiText } from "../components/UiText";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { readLivePon } from "../lib/olt-live-pon.server";
+import { VERIFIED_CUSTOMER_ONU_SQL } from "../lib/verified-customer-onu.server";
 
 type OltRow = {
   id:number; name:string; vendor:string|null; model:string|null;
@@ -56,10 +58,13 @@ export async function loader({context,request}:LoaderFunctionArgs){
     "AND (s.pop_id IS NULL OR s.pop_id=d.pop_id))) ORDER BY d.name LIMIT 500"
   ).bind(isAdmin?1:0,session.staffId).all<Pick<OltRow,"id"|"name"|"vendor"|"model"|"status"|"branch_name"|"pop_name">>();
   const registered=deviceResult.results||[];
+  const liveOltId=Number(url.searchParams.get("live_olt"));
+  const liveSelectedOlt=registered.find(d=>d.id===liveOltId)?.id??registered[0]?.id??null;
+  const liveView=await readLivePon(db,{staffId:session.staffId,allBranches:isAdmin,customerDetails:canCustomerDetails},liveSelectedOlt,url.searchParams.get("live_pon"),url.searchParams.get("live_q"),VERIFIED_CUSTOMER_ONU_SQL).catch(()=>({deviceId:liveSelectedOlt,pons:[],selectedPon:null,rows:[],hasMore:false,query:"",available:false}));
   if(!registered.length){
     return {olts:[] as OltRow[],pons:[] as PonRow[],customers:[] as CustomerRow[],
       totals:{total:0,online:0,down:0,los:0,unknown:0,liveOnline:null as number|null,liveTotal:null as number|null,pppoeOnline:null as number|null,pppoeChecked:0},
-      q,filter,canManage,canCustomerDetails,incidentPons:[] as PonRow[],incidentCount:0,hasMore:false,connectionNote:"No OLT registered in your permitted Branch / POP."};
+      q,filter,canManage,canCustomerDetails,liveView,incidentPons:[] as PonRow[],incidentCount:0,hasMore:false,connectionNote:"No OLT registered in your permitted Branch / POP."};
   }
   const ids=registered.map(d=>Number(d.id));
   const placeholders=ids.map(()=>"?").join(",");
@@ -164,7 +169,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   const rows=(await db.prepare(query).bind(...bindings).all<CustomerRow>()).results||[];
   const incidentAll=pons.filter(p=>asNumber(p.recorded_down)>=3).sort((a,b)=>asNumber(b.recorded_down)-asNumber(a.recorded_down));
   const incidentPons=incidentAll.slice(0,5);
-  return {olts,pons,customers:rows.slice(0,100),totals,q,filter,canManage,canCustomerDetails,incidentPons,incidentCount:incidentAll.length,
+  return {olts,pons,customers:rows.slice(0,100),totals,q,filter,canManage,canCustomerDetails,liveView,incidentPons,incidentCount:incidentAll.length,
     hasMore:rows.length>100,
     connectionNote:liveDevices.length?
       "Verified recent ONU connector samples are available for some OLTs. Other values are saved inventory / ONU records.":
@@ -188,7 +193,7 @@ const miniButton:React.CSSProperties={display:"inline-flex",alignItems:"center",
 const heading:React.CSSProperties={color:"#142e45",margin:"0 0 6px",fontSize:21};
 const subText:React.CSSProperties={color:"#66798a",fontSize:12,margin:0};
 export default function OltDashboard(){
-  const {olts,pons,customers,totals,q,filter,canManage,canCustomerDetails,incidentPons,incidentCount,hasMore,connectionNote}=useLoaderData<typeof loader>();
+  const {olts,pons,customers,totals,q,filter,canManage,canCustomerDetails,liveView,incidentPons,incidentCount,hasMore,connectionNote}=useLoaderData<typeof loader>();
   const revalidator=useRevalidator();
   const totalPons=pons.length;
   const connectorMissing=olts.filter(o=>o.monitoring_status==="Not configured").length;
@@ -274,6 +279,50 @@ export default function OltDashboard(){
         })}
         {!olts.length&&<div style={card}><UiText value={"No registered OLTs."} trailingSpace />{canManage?"Use OLT Settings to add a device.":"Ask an administrator to assign the relevant Branch / POP scope."}</div>}
       </div>
+    </section>
+    <section style={card} data-section-key="olt-live-pon">
+      <h2 style={heading}><UiText value="Live PON / ONU detail" /></h2>
+      <p style={subText}><UiText value="Existing authenticated NMS observations. Only readings from the last five minutes are live. An optical reading alone does not establish LOS." /></p>
+      <Form method="get" style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:12}}>
+        <input type="hidden" name="filter" value={filter}/><input type="hidden" name="q" value={q}/>
+        <label style={{flex:"1 1 220px",minWidth:0}}><UiText value="OLT" trailingSpace />
+          <select name="live_olt" defaultValue={String(liveView.deviceId??"")} style={{maxWidth:"100%"}}>
+            {olts.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+        </label><button type="submit" style={miniButton}><UiText value="View PON ports"/></button>
+      </Form>
+      {!liveView.available?<p role="status"><UiText value="Live ONU data temporarily unavailable."/></p>:!liveView.pons.length?<p><UiText value="No observed PON data for this OLT."/></p>:
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:9,marginTop:12}}>
+          {liveView.pons.map(p=><Link key={p.pon_port_key} aria-current={liveView.selectedPon===p.pon_port_key?"page":undefined}
+            to={"?"+new URLSearchParams({filter,q,live_olt:String(liveView.deviceId),live_pon:p.pon_port_key})}
+            style={{...miniButton,display:"grid",gap:5,whiteSpace:"normal",minWidth:0,borderColor:liveView.selectedPon===p.pon_port_key?"#2563eb":"#d7e1eb"}}>
+            <strong>{p.pon_port_key}</strong><span><UiText value="Online" trailingSpace/>{p.online} · <UiText value="LOS" trailingSpace/>{p.los}</span>
+            <small><UiText value="Fresh / known" trailingSpace/>{p.fresh}/{p.known} · <UiText value="Offline" trailingSpace/>{p.offline}</small>
+            <small><UiText value="Avg RX" trailingSpace/>{p.avg_rx_dbm==null?"—":Number(p.avg_rx_dbm).toFixed(2)+" dBm"}</small>
+          </Link>)}
+        </div>}
+      {liveView.selectedPon&&<div style={{marginTop:16}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+          <strong>{liveView.selectedPon}</strong>
+          <Link style={miniButton} to={"?"+new URLSearchParams({filter,q,live_olt:String(liveView.deviceId)})}><UiText value="Close"/></Link>
+        </div>
+        <Form method="get" style={{display:"flex",gap:8,flexWrap:"wrap",margin:"10px 0"}}>
+          {Object.entries({filter,q,live_olt:String(liveView.deviceId),live_pon:liveView.selectedPon}).map(([k,v])=><input key={k} type="hidden" name={k} value={v}/>)}
+          <input name="live_q" defaultValue={liveView.query} maxLength={80} aria-label="Search live ONU" placeholder={canCustomerDetails?"ONU / MAC / serial / PPPoE":"ONU / MAC / serial"} style={{flex:"1 1 180px",minWidth:0}}/>
+          <button type="submit" style={miniButton}><UiText value="Search"/></button>
+        </Form>
+        <div style={{overflowX:"auto"}}><table style={{width:"100%",minWidth:580,borderCollapse:"collapse",fontSize:12}}>
+          <thead><tr>{["ONU","MAC / SN","Status","RX / TX dBm","Last seen",...(canCustomerDetails?["Verified customer / PPPoE"]:[])].map(h=><th key={h} style={{padding:8,textAlign:"left"}}><UiText value={h}/></th>)}</tr></thead>
+          <tbody>{liveView.rows.map(o=><tr key={o.id} style={{borderTop:"1px solid #dbe5ee"}}>
+            <td style={{padding:8}}>{o.onu_key}</td><td style={{padding:8}}>{o.learned_mac||"—"}<div>{o.serial_number||"—"}</div></td>
+            <td style={{padding:8}}><span style={pill(!o.fresh?"gray":o.status==="online"?"green":isDown(o.status)?"red":"gray")}>{o.fresh?o.status:"Stale / unknown"}</span></td>
+            <td style={{padding:8}}>{o.rx_power_dbm??"—"} / {o.tx_power_dbm??"—"}</td><td style={{padding:8}}>{bdTime(o.last_seen_at)}</td>
+            {canCustomerDetails&&<td style={{padding:8}}>{o.customer_id?<Link to={"/customers/"+o.customer_id}>{o.customer_name||o.pppoe_username}</Link>:"—"}<div>{o.pppoe_username||""}</div></td>}
+          </tr>)}</tbody>
+        </table></div>
+        {!liveView.rows.length&&<p><UiText value="No matching ONU observations."/></p>}
+        {liveView.hasMore&&<p style={subText}><UiText value="Showing 100 records; narrow the search."/></p>}
+      </div>}
     </section>
     <section style={card}>
       <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}}>

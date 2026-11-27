@@ -1,6 +1,5 @@
 import { collectorDisplayText } from "../lib/collector-display";
 import { UiText } from "../components/UiText";
-import { collectorDisplayText } from "../lib/collector-display";
 import { useEffect, useRef, useState } from "react";
 
 type State={success:boolean;devices:any[];agents:any[];onus:any[];alerts:any[];splitters:any[];fiberRoutes:any[];auditLogs:any[];interfaces:any[];graph:any[];permissions:any;error?:string};
@@ -23,6 +22,7 @@ function NmsGisMap({splitters,devices,onus,alerts,fiberRoutes,canEdit,onSaveRout
 }
 
 function DeviceConnectionSettings({device,save}:{device:any;save:(body:any)=>Promise<boolean>}){
+ const [connectionView,setConnectionView]=useState<"active"|"review">("active");
  const [mode,setMode]=useState(String(device.connection_mode||"outbound_agent")),[version,setVersion]=useState(String(device.snmp_version||"v2c"));
  const [replaceCredential,setReplaceCredential]=useState(!device.snmp_version),[level,setLevel]=useState("authPriv"),[busy,setBusy]=useState(false);
  const field:React.CSSProperties={display:"grid",gap:5,fontSize:13};
@@ -34,8 +34,13 @@ function DeviceConnectionSettings({device,save}:{device:any;save:(body:any)=>Pro
   try{const ok=await save({operation:"save_device_settings",connection_edit:true,device_id:Number(device.id),management_host:String(data.get("management_host")||"").trim(),connection_mode:mode,snmp_version:version,snmp_port:Number(data.get("snmp_port")),snmp_credential:credential,polling_enabled:mode==="outbound_agent"&&data.get("polling_enabled")==="on"});if(ok){for(const input of element.querySelectorAll<HTMLInputElement>('input[type="password"]'))input.value="";setReplaceCredential(false);}}
   finally{setBusy(false);}
  }
- return <form data-section-key="nms-device-connection-settings" onSubmit={submit} style={{marginTop:16,padding:14,border:"1px solid #cbd5e1",borderRadius:10,display:"grid",gap:12}}>
+ return <section data-section-key="nms-device-connection-settings" style={{marginTop:16,padding:14,border:"1px solid currentColor",borderRadius:10,display:"grid",gap:12,minWidth:0}}>
   <h3 style={{margin:0}}><UiText value="Device Connection Settings"/> · {device.name}</h3>
+  <div role="group" aria-label="Connection settings view" style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+   <button type="button" disabled={busy} aria-pressed={connectionView==="active"} onClick={()=>setConnectionView("active")}><UiText value="Current connection"/></button>
+   <button type="button" disabled={busy} aria-pressed={connectionView==="review"} onClick={()=>setConnectionView("review")}><UiText value="Preview unified priorities"/></button>
+  </div>
+  {connectionView==="review"?<UnifiedPathSettings key={String(device.id)} deviceId={Number(device.id)} canManage={true}/>:<form onSubmit={submit} style={{display:"grid",gap:12,minWidth:0}}>
   <fieldset disabled={busy} style={{border:0,padding:0,margin:0,display:"grid",gap:12,gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))"}}>
    <label style={field}><UiText value="Connection Mode"/><select name="connection_mode" style={control} value={mode} onChange={e=>setMode(e.target.value)}><option value="outbound_agent">MikroTik Outbound Agent</option><option value="direct_snmp">Direct SNMP / DST-NAT (configuration)</option><option value="wireguard_snmp">Private IP / VPN (configuration)</option></select></label>
    <label style={field}><UiText value="Management IP / Host"/><input name="management_host" style={control} defaultValue={device.management_host||device.ip_address||""} maxLength={253} required/></label>
@@ -52,9 +57,62 @@ function DeviceConnectionSettings({device,save}:{device:any;save:(body:any)=>Pro
    <p style={{gridColumn:"1/-1",margin:0,fontSize:12,color:"#64748b"}}><UiText value="Changing host, protocol or credentials requires polling paused. Passwords are encrypted, never loaded into the form. Save does not verify a live SNMP connection or deploy a Network Collector configuration. Never expose SNMP v2c publicly."/></p>
    <div style={{gridColumn:"1/-1"}}><button type="submit" disabled={busy} style={{border:0,borderRadius:8,padding:"10px 18px",color:"#fff",background:"#1e415c",fontWeight:700}}><UiText value={busy?"Saving…":"Save Connection Settings"}/></button></div>
   </fieldset>
- </form>
+ </form>}
+ </section>
 }
 
+
+type UnifiedPathRow={id:string;priority:number;is_enabled:number;protocol:string;transport_via:string;task_scope:string;endpoint:string|null;endpoint_port:number|null;config_revision:number;verified_revision:number|null;last_check_status:string;identity_matches:number;capabilities:string[]};
+type UnifiedPolicyState={policy_revision:number;unified_enabled:number;failover_mode:"AUTO"|"MANUAL";forced_connection_id:string|null;action_routing_mode:"auto"|"split"|"split_by_capability";monitoring_path_id:string|null;provisioning_path_id:string|null};
+function UnifiedPathSettings({deviceId,canManage}:{deviceId:number;canManage:boolean}){
+ const [busy,setBusy]=useState(false),[error,setError]=useState(""),[loaded,setLoaded]=useState(false);
+ const [policy,setPolicy]=useState<UnifiedPolicyState|null>(null),[paths,setPaths]=useState<UnifiedPathRow[]>([]);
+ const [mode,setMode]=useState("auto"),[routing,setRouting]=useState("auto"),[pin,setPin]=useState(""),[monitor,setMonitor]=useState(""),[provision,setProvision]=useState("");
+ const [transport,setTransport]=useState("lan_collector"),[protocol,setProtocol]=useState("snmp_v3"),[task,setTask]=useState("monitoring_only"),[endpoint,setEndpoint]=useState(""),[port,setPort]=useState("");
+ const [dirty,setDirty]=useState(false);
+ const apply=(j:any)=>{setLoaded(true);setPolicy(j.policy??null);setPaths(j.paths||[]);setMode(j.policy?.failover_mode==="MANUAL"?"manual":"auto");setRouting(j.policy?.action_routing_mode||"auto");setPin(j.policy?.forced_connection_id||"");setMonitor(j.policy?.monitoring_path_id||"");setProvision(j.policy?.provisioning_path_id||"");setDirty(false);};
+ async function request(operation?:string,extra:Record<string,unknown>={}){
+  setBusy(true);setError("");
+  try{const r=await fetch(operation?"/api/nms":"/api/nms?view=connection_paths&device_id="+deviceId,operation?{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,device_id:deviceId,...extra})}:{cache:"no-store"});
+   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Configuration unavailable");apply(j);
+  }catch(e){setError(e instanceof Error?e.message:"Configuration unavailable");}finally{setBusy(false);}
+ }
+ useEffect(()=>{void request();},[deviceId]);
+ const locked=busy||!canManage||policy?.unified_enabled===1;
+ const eligible=paths.filter(p=>p.is_enabled===1&&p.verified_revision===p.config_revision&&p.last_check_status==="online"&&p.identity_matches===1);
+ const monitorPaths=eligible.filter(p=>p.task_scope!=="provisioning_only"&&p.capabilities.some(c=>["identity","pppoe_active","onu_optical"].includes(c)));
+ const provisionPaths=eligible.filter(p=>p.task_scope!=="monitoring_only"&&["https_rest","api_ssl","ssh","netconf","outbound_agent"].includes(p.protocol)&&p.capabilities.some(c=>["pppoe_create","pppoe_set_enabled","switch_port_set","onu_reboot"].includes(c)));
+ const invalidSelection=(mode==="manual"&&!eligible.some(p=>p.id===pin))||(routing==="split_by_capability"&&(!monitorPaths.some(p=>p.id===monitor)||!provisionPaths.some(p=>p.id===provision)||(mode==="manual"&&(pin!==monitor||pin!==provision))));
+ const choose=(current:string,set:(v:string)=>void,choices:UnifiedPathRow[],label:string)=><label style={{display:"grid",gap:4}}><UiText value={label}/><select value={current} onChange={e=>{set(e.target.value);setDirty(true)}}><option value=""><UiText value="Select verified enabled path"/></option>{choices.map(p=><option key={p.id} value={p.id}>#{p.priority} · {p.transport_via} / {p.protocol}</option>)}</select></label>;
+ function move(i:number,offset:number){const next=[...paths],n=i+offset;if(n<0||n>=next.length)return;[next[i],next[n]]=[next[n],next[i]];setPaths(next);setDirty(true);}
+ const protocols=transport==="direct_public"||transport==="cf_tunnel"?["https_rest"]:transport==="router_agent"?["outbound_agent"]:["api_ssl","binary_api","ssh","telnet","snmp_v1","snmp_v2c","snmp_v3","snmp_traps","netconf","tr069","https_rest"];
+ return <div data-section-key="nms-unified-connection-review" style={{display:"grid",gap:9,minWidth:0}}><small><UiText value="Review only. Legacy connections remain active. Imported and newly added candidates are disabled until the driver and identity are verified."/></small>
+   {error&&<p role="alert" style={{margin:0}}>{error}</p>}
+   {!loaded&&<button type="button" disabled={busy} onClick={()=>void request()}><UiText value={busy?"Loading…":"Retry"}/></button>}
+   {loaded&&!policy&&canManage&&<button type="button" disabled={busy} onClick={()=>void request("unified_path_initialize")}><UiText value="Initialize disabled candidates"/></button>}
+   {policy&&<fieldset disabled={locked} style={{display:"grid",gap:10,border:0,padding:0,margin:0,minWidth:0}}>
+    <label style={{display:"grid",gap:4}}><UiText value="Path selection"/><select value={mode} onChange={e=>{setMode(e.target.value);setPin("");setDirty(true)}}><option value="auto">Auto · priority failover</option><option value="manual" disabled={!eligible.length}>Manual · pinned path</option></select></label>
+    {mode==="manual"&&choose(pin,setPin,eligible,"Pinned path")}
+    <label style={{display:"grid",gap:4}}><UiText value="Task routing"/><select value={routing} onChange={e=>{setRouting(e.target.value);setMonitor("");setProvision("");setDirty(true)}}><option value="auto">Auto · unified</option><option value="split">Split by task</option><option value="split_by_capability" disabled={!monitorPaths.length||!provisionPaths.length}>Explicit protocol paths</option></select></label>
+    {routing==="split_by_capability"&&<>{choose(monitor,setMonitor,monitorPaths,"Monitoring path")}{choose(provision,setProvision,provisionPaths,"Provisioning path")}</>}
+    {paths.map((p,i)=><div key={p.id} style={{border:"1px solid currentColor",borderRadius:7,padding:8,display:"grid",gap:4,overflowWrap:"anywhere"}}>
+      <strong>#{i+1} · {collectorDisplayText(p.transport_via)} / {p.protocol}</strong><small>{p.task_scope} · {p.is_enabled?"Enabled":"Disabled"} · {p.last_check_status}</small>
+      {p.endpoint&&<small>{p.endpoint}{p.endpoint_port?":"+p.endpoint_port:""}</small>}
+      <div style={{display:"flex",gap:6}}><button type="button" disabled={i===0} onClick={()=>move(i,-1)} aria-label="Move path up">↑</button><button type="button" disabled={i===paths.length-1} onClick={()=>move(i,1)} aria-label="Move path down">↓</button></div>
+    </div>)}
+    {invalidSelection&&<small role="status"><UiText value="Select a currently online, identity-matched path or return to automatic routing."/></small>}
+    {canManage&&<button type="button" disabled={!dirty||invalidSelection} onClick={()=>void request("unified_path_save",{expected_revision:policy.policy_revision,connection_mode:mode,pinned_path_id:mode==="manual"?pin:null,action_routing_mode:routing,monitoring_path_id:routing==="split_by_capability"?monitor:null,provisioning_path_id:routing==="split_by_capability"?provision:null,path_order:paths.map(p=>p.id)})}><UiText value="Save review priorities"/></button>}
+    <details><summary><UiText value="Add disabled candidate"/></summary><div style={{display:"grid",gap:6,marginTop:8}}>
+     <label>Transport <select value={transport} onChange={e=>{const v=e.target.value;setTransport(v);setProtocol(v==="router_agent"?"outbound_agent":v==="direct_public"||v==="cf_tunnel"?"https_rest":"snmp_v3");setEndpoint("");setPort("");}}>{["direct_public","cf_tunnel","oracle_vpn","lan_collector","router_agent"].map(v=><option key={v} value={v}>{collectorDisplayText(v)}</option>)}</select></label>
+     <label>Protocol <select value={protocol} onChange={e=>setProtocol(e.target.value)}>{protocols.map(p=><option key={p}>{p}</option>)}</select></label>
+     <label>Task <select value={task} onChange={e=>setTask(e.target.value)}>{["all","monitoring_only","provisioning_only"].map(v=><option key={v}>{v}</option>)}</select></label>
+     {transport!=="router_agent"&&<><label>Endpoint <input value={endpoint} onChange={e=>setEndpoint(e.target.value)} maxLength={253} placeholder={transport==="direct_public"||transport==="cf_tunnel"?"https://device.example/rest":"Host / IP"}/></label><label>Port <input type="number" min={1} max={65535} value={port} onChange={e=>setPort(e.target.value)}/></label></>}
+     <button type="button" disabled={dirty||paths.length>=64} onClick={()=>void request("unified_path_add",{expected_revision:policy.policy_revision,transport_via:transport,protocol,task_scope:task,endpoint:endpoint||null,endpoint_port:port?Number(port):null})}><UiText value="Add candidate"/></button>
+     {dirty&&<small><UiText value="Save or reload priorities before adding."/></small>}
+    </div></details>
+   </fieldset>}
+ </div>;
+}
 
 function OracleConfigPermission({device,canManageHost,canManageGrant,canApprove}:{device:any;canManageHost:boolean;canManageGrant:boolean;canApprove:boolean}){
  const [status,setStatus]=useState<any>(null),[notice,setNotice]=useState(""),[key,setKey]=useState(""),[busy,setBusy]=useState(false);

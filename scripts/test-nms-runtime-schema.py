@@ -145,6 +145,15 @@ print("PASS: NMS migration is repeatable, route-compatible, constrained, and pre
 nms_ui=Path("app/routes/nms.tsx").read_text(encoding="utf-8")
 nms_api=Path("app/routes/api.nms.tsx").read_text(encoding="utf-8")
 assert 'data-section-key="nms-device-connection-settings"' in nms_ui
+# One settings entry; review and existing active editor cannot mount together.
+assert nms_ui.count('data-section-key="nms-device-connection-settings"') == 1
+assert nms_ui.count('<UnifiedPathSettings ') == 1
+assert 'connectionView==="review"?<UnifiedPathSettings' in nms_ui
+assert 'canManage={true}/>:<form onSubmit={submit}' in nms_ui
+assert 'useState<"active"|"review">("active")' in nms_ui
+assert 'data-section-key="nms-unified-connection-paths"' not in nms_ui
+assert 'selectedDevice&&!selectedIsMikroTik&&<DeviceConnectionSettings' in nms_ui
+
 assert 'name="auth_password" type="password"' in nms_ui
 assert 'name="privacy_password" type="password"' in nms_ui
 assert 'name="community" type="password"' in nms_ui
