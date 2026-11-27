@@ -1,3 +1,4 @@
+import {SearchableMultiPicker} from "./SearchableMultiPicker";
 import { createContext,useCallback,useContext,useEffect,useRef,useState,type ReactNode } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 
@@ -83,4 +84,13 @@ export function CustomerFieldIssues({issue,children}:{issue:Issue|null;children:
     const el=controlFor(event.target);
     if(el && errors[keyFor(el)] && el.validity.valid) update(keyFor(el),"");
   }}>{children}</div></Issues.Provider>;
+}
+
+export function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{initial?:string[];required:boolean;name:string;label:string;staff:string[];selectLabel:string}) {
+  const [selected,setSelected]=useState<string[]>(initial);
+  const {language}=useUiLanguage();
+  return <fieldset className="client-employees client-erp-picker"><legend>{label}{required&&<em className="client-required"> *</em>}</legend>
+   <SearchableMultiPicker name={name} label={label} placeholder={selectLabel} options={staff.map(value=>({value,label:value}))} values={selected} onChange={setSelected}
+    validationField={name} canAdd={values=>values.length<=10&&values.join("; ").length<=150} selectAll required={required} bn={language==="bn"}/>
+   <CustomerFieldMessage name={name} value={selected}/></fieldset>;
 }
