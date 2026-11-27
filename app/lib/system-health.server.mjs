@@ -1,0 +1,67 @@
+// Read-only operational probes. No business-data changes or raw-log exposure.
+export async function collectSystemHealth(db,readStorage,now=new Date()){
+ const checkedAt=now.toISOString();
+ const report={schemaVersion:1,checkedAt,database:{status:"unknown",latencyMs:null},logs:{status:"unknown",sampled:null,errors:null,warnings:null,truncated:false},backup:{status:"unknown",completedAt:null},storage:{status:"unknown",usagePercent:null}};
+ const safeCount=v=>Number.isSafeInteger(v)&&v>=0;
+ const t=Date.now();
+ try{
+  const row=await db.prepare("SELECT 1 AS ok").first();
+  if(row?.ok===1){report.database={status:"responding",latencyMs:Math.max(0,Date.now()-t)};}
+  else report.database.status="failed";
+ }catch{report.database.status="failed";}
+ if(report.database.status!=="responding")return report;
+ await Promise.all([
+  (async()=>{try{
+    const result=await db.prepare("SELECT level FROM system_logs ORDER BY id DESC LIMIT 201").all();
+    if(!Array.isArray(result?.results)||result.results.length>201)return;
+    const levels=result.results.slice(0,200).map(row=>typeof row.level==="string"?row.level.toLowerCase().trim():"");
+    const errors=levels.filter(l=>["error","critical","fatal"].includes(l)).length,warnings=levels.filter(l=>["warn","warning"].includes(l)).length;
+    report.logs={status:levels.length?"sampled":"no-records",sampled:levels.length,errors,warnings,truncated:result.results.length>200};
+  }catch{}})(),
+  (async()=>{try{
+    const row=await db.prepare("SELECT status,completed_at FROM erp_backup_runs ORDER BY id DESC LIMIT 1").first();
+    if(!row){report.backup.status="no-records";return;}
+    if(["queued","running","success","failed"].includes(row.status)){
+     report.backup.status=row.status;
+     const value=row.completed_at;
+     if(typeof value==="string"&&value.length<=32&&/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z?$/.test(value)){
+      const iso=value.replace(" ","T").replace(/Z?$/,"Z");
+      if(Number.isFinite(Date.parse(iso)))report.backup.completedAt=new Date(iso).toISOString();
+     }
+    }
+  }catch{}})(),
+  (async()=>{try{
+    const value=await readStorage(db);
+    const percent=value?.d1_usage_percent;
+    // Existing storage observations are not live Cloudflare measurements.
+    if(typeof percent==="number"&&Number.isFinite(percent)&&percent>=0&&safeCount(value.d1_bytes)&&safeCount(value.d1_quota_bytes)&&value.d1_quota_bytes>0&&Math.abs(percent-Math.round(value.d1_bytes/value.d1_quota_bytes*10000)/100)<0.001){
+     report.storage={status:percent>=80?"recorded-warning":"recorded-below-threshold",usagePercent:percent};
+    }
+  }catch{}})()
+ ]);
+ return report;
+}
+
+export async function readScheduledSystemHealth(cache,now=new Date()){
+ if(!cache||typeof cache.get!=="function")return null;
+ try{
+  const value=await cache.get("erp:system-health:latest:v1","json");
+  if(value?.schemaVersion!==1||value?.source!=="hourly-cron"||typeof value.checkedAt!=="string")return null;
+  const timestamp=Date.parse(value.checkedAt),age=now.getTime()-timestamp;
+  if(!Number.isFinite(timestamp)||age<0||age>2*60*60*1000)return null;
+  if(!["responding","failed","unknown"].includes(value?.database?.status))return null;
+  return {checkedAt:new Date(timestamp).toISOString(),databaseStatus:value.database.status};
+ }catch{return null;}
+}
+
+export async function runScheduledSystemHealth(env,readStorage,scheduledAt){
+ if(!(scheduledAt instanceof Date)||!Number.isFinite(scheduledAt.getTime())||scheduledAt.getUTCMinutes()!==0)return {ran:false,stored:false};
+ const report=await collectSystemHealth(env.DB,readStorage,scheduledAt);
+ if(!env.CACHE||typeof env.CACHE.put!=="function")return {ran:true,stored:false,databaseStatus:report.database.status};
+ // One bounded, non-business-data snapshot per hour; no customer IDs, raw log
+ // messages, credentials, backup keys or other personal information are stored.
+ try{
+  await env.CACHE.put("erp:system-health:latest:v1",JSON.stringify({schemaVersion:1,source:"hourly-cron",checkedAt:report.checkedAt,database:{status:report.database.status}}),{expirationTtl:10800});
+  return {ran:true,stored:true,databaseStatus:report.database.status};
+ }catch{return {ran:true,stored:false,databaseStatus:report.database.status};}
+}

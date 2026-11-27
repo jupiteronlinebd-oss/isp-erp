@@ -6,7 +6,8 @@ import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import { rollupNmsMetrics } from "./lib/nms-rollup";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
-import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
+import { runStorageGovernanceReadOnly, readStorageGovernance } from "../app/lib/storage-governance.server";
+import { runScheduledSystemHealth } from "../app/lib/system-health.server.mjs";
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
@@ -1654,6 +1655,12 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      // Reuse existing cron, one bounded read-only health sample each UTC hour.
+      if(new Date(event.scheduledTime).getUTCMinutes()===0){
+        ctx.waitUntil(runScheduledSystemHealth(env,readStorageGovernance,new Date(event.scheduledTime)).then(result=>{
+          if(!result.stored||result.databaseStatus==="failed")console.warn("ERP hourly health evidence incomplete",{stored:result.stored,databaseStatus:result.databaseStatus});
+        }).catch(()=>console.warn("ERP hourly health probe unavailable")));
+      }
       ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));
       try { await detectNmsDeviceOutages(env.DB); } catch (error) { console.error("Scheduled NMS outage detection failed", error); }
       try {
