@@ -445,14 +445,22 @@ def verify_oracle_attempt_reservation():
     auth_args=["a"*64,3,"b"*64,"e"*64,binding,"registration","reg"]
     assert db.execute(insert,["verified",*auth_args]).rowcount==0
     blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding.replace('"router_id":3','"router_id":8')))
+    authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
+    authorize_args=["a"*64,"e"*64,binding,"b"*64,"c"*64,"d"*64,"f"*64,"registration","reg","test","test","management","management","approval","approval"]
+    assert authorize.count("?")==len(authorize_args)
+    # Synthetic expired/future issuance, with all immutable triggers intact.
+    for offset in ("-3 minutes","+1 minute"):
+        db.execute("SAVEPOINT expired_delivery")
+        db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
+        db.execute("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json,issued_at) VALUES(?,?,?,datetime('now',?))",("a"*64,"e"*64,binding,offset))
+        assert db.execute(authorize,authorize_args).rowcount==0, offset
+        db.execute("ROLLBACK TO expired_delivery")
+        db.execute("RELEASE expired_delivery")
     db.execute("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
     assert db.execute(insert,["verified",*auth_args]).rowcount==0
     blocked("UPDATE mikrotik_oracle_command_delivery SET token_hash=?",("f"*64,))
     blocked("DELETE FROM mikrotik_oracle_command_delivery")
     blocked("INSERT OR REPLACE INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
-    authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
-    authorize_args=["a"*64,"e"*64,binding,"b"*64,"c"*64,"d"*64,"f"*64,"registration","reg","test","test","management","management","approval","approval"]
-    assert authorize.count("?")==len(authorize_args)
     assert db.execute(authorize,authorize_args).rowcount==0
     db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
     for index in range(len(authorize_args)):
@@ -501,16 +509,6 @@ def verify_oracle_attempt_reservation():
     assert db.execute(authorize,restaged).rowcount==0
     db.execute("ROLLBACK TO restage_snapshot")
     db.execute("RELEASE restage_snapshot")
-    # Expired/future delivery timestamps are rejected. The test fixture may
-    # insert a historical issuance directly, but runtime cannot alter it.
-    for offset in ("-3 minutes","+1 minute"):
-        db.execute("SAVEPOINT expired_delivery")
-        # A fresh fixture without the immutable delivery (roll back below).
-        db.execute("DROP TRIGGER trg_mikrotik_oracle_delivery_update")
-        db.execute("UPDATE mikrotik_oracle_command_delivery SET issued_at=datetime('now',?)",(offset,))
-        assert db.execute(authorize,authorize_args).rowcount==0, offset
-        db.execute("ROLLBACK TO expired_delivery")
-        db.execute("RELEASE expired_delivery")
     assert db.execute(authorize,authorize_args).rowcount==1
     assert db.execute(authorize,authorize_args).rowcount==0, "lost authorize response must not reissue permission"
     blocked("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
@@ -559,7 +557,7 @@ def verify_oracle_attempt_reservation():
     assert db.execute("SELECT COUNT(*) FROM mikrotik_agent_commands WHERE router_id=8 AND customer_id=1").fetchone()[0]==0
     assert db.execute("SELECT COUNT(*) FROM mikrotik_agent_commands WHERE router_id=8 AND customer_id=2").fetchone()[0]==1
     db.execute("DELETE FROM mikrotik_agent_commands WHERE router_id=8 AND customer_id=2")
-    assert reserve(p0="f"*64,p1=8,p2=9,p10=8,p11=8,p21=8,p22=9)==0
+    assert reserve(p0="f"*64,p1=8,p2=9,p11=8,p12=8,p22=8,p23=9)==0
     assert db.execute("SELECT * FROM mikrotik_agent_commands WHERE customer_id=2").fetchone()==legacy
     assert db.execute("UPDATE mikrotik_agent_commands SET status='completed' WHERE customer_id=2").rowcount==1
     assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone()[0]==1
