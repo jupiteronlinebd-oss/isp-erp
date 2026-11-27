@@ -52,8 +52,8 @@ assert.equal(native.parseNativeMenu({...serverMenu,items:[{key:'customers',label
 // Unknown settings fields are not echoed into the native menu.
 assert.equal(native.parseNativeMenu({...serverMenu,success:false}),null);
 assert.equal(native.parseNativeMenu({...serverMenu,customNav:false}),null);
-assert.deepEqual(Array.from(native.visibleNativeMenu(staff,null),x=>x.key),['customers','billing','collection','support']);
-assert.deepEqual(Array.from(native.visibleNativeMenu({...staff,permissions:['payments.view']},null),x=>x.key),['billing','collection']);
+assert.deepEqual(Array.from(native.visibleNativeMenu(staff,null),x=>x.key),['customers','billing','collection','support','reports']);
+assert.deepEqual(Array.from(native.visibleNativeMenu({...staff,permissions:['payments.view']},null),x=>x.key),['billing','reports','collection']);
 // Legacy labels are localized by the existing screen dictionaries; a published
 // label is already language-specific and must not be translated a second time.
 assert.equal(native.menuLabel({key:'customers',label:{en:'Customers',bn:'Billing'}},'bn','Clients'),'Billing');
