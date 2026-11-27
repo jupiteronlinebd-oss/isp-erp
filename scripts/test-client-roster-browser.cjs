@@ -735,13 +735,13 @@ async function main() {
         const crop=await photo.evaluate(button=>{const img=button.querySelector('img'),a=button.getBoundingClientRect(),b=img.getBoundingClientRect();return {w:a.width,h:a.height,iw:b.width,ih:b.height,dx:b.left-a.left,dy:b.top-a.top,fit:getComputedStyle(img).objectFit,radius:getComputedStyle(button).borderTopLeftRadius};});
         assert.ok(Math.abs(crop.w-crop.h)<1,'In-row photo trigger stays square');
         if(width>1100){
-          assert.equal(crop.w,32,'Readable desktop photo size');
+          assert.equal(crop.w,40,'Desktop photo is larger but remains round');
           const sizing=await page.locator('table.client-roster-table').first().evaluate(table=>{
             const size=el=>el?Number.parseFloat(getComputedStyle(el).fontSize):0;
             return {header:size(table.querySelector('th[data-phone-field="ref-contact"]')),name:size(table.querySelector('.roster-name')),
-              text:size(table.querySelector('.roster-phone-ref-line')),status:size(table.querySelector('button[data-presence-in-switch]>.bl-switch-presence'))};
+              text:size(table.querySelector('.roster-phone-ref-line')),weight:Number(getComputedStyle(table.querySelector('.roster-phone-ref-line')).fontWeight),status:size(table.querySelector('button[data-presence-in-switch]>.bl-switch-presence'))};
           });
-          assert.ok(sizing.header>=13&&sizing.name>=15&&sizing.text>=13&&sizing.status>=12,name+' desktop readability: '+JSON.stringify(sizing));
+          assert.ok(sizing.header>=13&&sizing.name>=15&&sizing.text>=13&&sizing.weight>=600&&sizing.status>=12,name+' desktop readability: '+JSON.stringify(sizing));
           await page.screenshot({path:path.join(output,`desktop-readable-${name}-${theme}.png`)});
         }else assert.ok(crop.w>=18&&crop.w<=32,'Phone photo remains compact');
         assert.ok(Math.abs(crop.iw-crop.w)<1&&Math.abs(crop.ih-crop.h)<1&&Math.abs(crop.dx)<1&&Math.abs(crop.dy)<1,'The image is anchored to its own avatar, not the entire identity cell');
@@ -1027,7 +1027,7 @@ async function main() {
           assert.ok(measured.mobileHeader.brandVisible&&measured.mobileHeader.brand==='JupiterBD');
           assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,'Company brand is not truncated to Jup…');
         }
-        if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= (width > 1100 ? 112 : 95), 'Readable roster rows remain bounded: '+JSON.stringify(measured.rowHeights));
+        if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= (width > 1100 ? 120 : 95), 'Readable roster rows remain bounded: '+JSON.stringify(measured.rowHeights));
         const palette=await paletteMetrics(page);
         if(theme==='light'){
           assert.equal(palette.reference,'true');assert.equal(palette.header,width<=600?'rgb(30, 41, 59)':'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
@@ -1139,7 +1139,7 @@ async function main() {
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Stamped Billing settings do not overflow the page');
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         if(width<500)assert.deepEqual(measured.groupOverflows,[]);
-        assert.ok(Math.max(...measured.rowHeights)<=(width>1100?112:95),'Billing row height stays bounded on desktop and compact on mobile: '+JSON.stringify(measured.rowHeights));
+        assert.ok(Math.max(...measured.rowHeights)<=(width>1100?120:95),'Billing row height stays bounded on desktop and compact on mobile: '+JSON.stringify(measured.rowHeights));
         if(composition.paymentHeight!==null)assert.ok(composition.paymentHeight<=72,'Billing details remain compact');
         const groups=await readGroups(table);
         if(denied)assert.deepEqual(groups,canonicalGroups.filter(g=>!['ref-optical','ref-control','ref-status'].includes(g)),'Denied Billing fields are omitted from the shared header');
@@ -1469,7 +1469,7 @@ async function main() {
         assert.equal(measured.rowCount,13);assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1);
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
-        assert.ok(Math.max(...measured.rowHeights)<=(width>1100?112:95),'Bengali saved-layout row height stays bounded: '+JSON.stringify(measured.rowHeights));
+        assert.ok(Math.max(...measured.rowHeights)<=(width>1100?120:95),'Bengali saved-layout row height stays bounded: '+JSON.stringify(measured.rowHeights));
         assert.equal(await table.locator('details[open]').count(),0,'Row diagnostics are closed initially, matching the video');
         assert.equal(await table.locator('tbody input[type="checkbox"]').count(),13,'All three list pages retain one selection control per customer');
         assert.deepEqual(await readGroups(table),canonicalGroups,'Both screen sizes use the same seven groups');
