@@ -438,7 +438,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
           {canFilterConnection&&<Link to={filterUrl({connection_status:"offline",payment_status:""})} aria-current={filters.connectionStatus==="offline"?"page":undefined}>{t("Offline")}</Link>}
           {filterPayments&&<Link to={filterUrl({payment_status:"unpaid",connection_status:""})} aria-current={filters.paymentStatus==="unpaid"?"page":undefined}>{t("Due")}</Link>}
         </div>
-        <ListColumns phoneRoster={phoneRoster} list="clients" view={listView}/>
+        {!phoneRoster&&<ListColumns list="clients" view={listView}/>}
       </nav>
       <div className="customer-card">
         <Form id="client-list-filters" key={selectionScope} method="get" action="/customers" style={{display:"grid",gap:12}}><input type="hidden" name="q" value={search}/><input type="hidden" name="limit" value={limit}/>
@@ -508,6 +508,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div></section>}
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
+      {phoneRoster&&<div className="roster-columns-dock"><ListColumns phoneRoster list="clients" view={listView}/></div>}
       <div className="customer-card">
         <Form reloadDocument method="get" action="/customers" role="search" className="roster-table-search" aria-label={t("Client List")} key={"search:"+selectionScope}>
           {Array.from(directoryParams(1).entries()).filter(([key])=>key!=="q"&&key!=="page").map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}

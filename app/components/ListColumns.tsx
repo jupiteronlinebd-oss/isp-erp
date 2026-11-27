@@ -325,19 +325,6 @@ export function ListColumns({list,view,phoneRoster=false,billingOptical=false}:{
   ]:allowed;
   const base=fields.filter(i=>i.showByDefault===false&&(!phoneRoster||!directPhoneFields.includes(i.id))).map(i=>i.id);
   const [hidden,setHidden]=useState(base);
-  const visibilityMenu=useRef<HTMLDetailsElement>(null);
-  const closeVisibility=()=>{
-   const menu=visibilityMenu.current;if(!menu)return;menu.open=false;menu.querySelector("summary")?.focus({preventScroll:true});
-  };
-  useEffect(()=>{
-   const dismiss=(event:Event)=>{
-    const menu=visibilityMenu.current;
-    if(menu?.open&&!event.composedPath().includes(menu))menu.open=false;
-   };
-   const types=["pointerdown","touchstart","click","focusin"];
-   for(const type of types)document.addEventListener(type,dismiss,{capture:true,passive:true});
-   return()=>{for(const type of types)document.removeEventListener(type,dismiss,true);};
-  },[]);
   useEffect(()=>{try{const value:unknown=JSON.parse(localStorage.getItem(key)||(phoneRoster?localStorage.getItem(legacyKey):null)||"null");setHidden(Array.isArray(value)?value.filter(v=>typeof v==="string"):base);}catch{setHidden(base);}},[key,legacyKey,phoneRoster]);
   function update(next:string[]){setHidden(next);try{localStorage.setItem(key,JSON.stringify(next));}catch{}}
   const hiddenFields=fields.filter(i=>hidden.includes(i.id));
@@ -351,10 +338,39 @@ export function ListColumns({list,view,phoneRoster=false,billingOptical=false}:{
     hiddenSelector?`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`:"",
     `${groupScope}${visibleGroups?`:not(:is(${visibleGroups}))`:""}{display:none!important}`,
   ].filter(Boolean).join("\n");
-  return <details ref={visibilityMenu} className="list-menu list-columns" onKeyDown={event=>{if(event.key==="Escape"&&visibilityMenu.current?.open){event.preventDefault();event.stopPropagation();closeVisibility();}}}><summary data-menu-key={list+"-columns"}>{t("Column Visibility")}</summary>
-    <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>{update(base);closeVisibility();}}>{t("Reset")}</button><button type="button" onClick={closeVisibility}>{t("Done")}</button></div>
-    <style>{visibilityCss}</style>
-  </details>;
+  return <RosterColumnsMenu menuKey={list+"-columns"} fields={fields} hidden={hidden}
+    onToggleField={(id,visible)=>update(visible?hidden.filter(key=>key!==id):[...hidden,id])}
+    onReset={()=>update(base)} rules={visibilityCss}/>;
+}
+
+export function RosterColumnsMenu({menuKey,fields,hidden,onToggleField,onReset,rules,className="",a11yLabel}:{
+ menuKey:string;fields:ReadonlyArray<{id:string;label:string}>;hidden:readonly string[];
+ onToggleField:(id:string,visible:boolean)=>void;onReset:()=>void;rules?:string;className?:string;a11yLabel?:string;
+}){
+ const {t}=useUiLanguage();
+  const visibilityMenu=useRef<HTMLDetailsElement>(null);
+  const closeVisibility=()=>{
+   const menu=visibilityMenu.current;if(!menu)return;menu.open=false;menu.querySelector("summary")?.focus({preventScroll:true});
+  };
+  useEffect(()=>{
+   const dismiss=(event:Event)=>{
+    const menu=visibilityMenu.current;
+    if(menu?.open&&!event.composedPath().includes(menu))menu.open=false;
+   };
+   const types=["pointerdown","touchstart","click","focusin"];
+   for(const type of types)document.addEventListener(type,dismiss,{capture:true,passive:true});
+   return()=>{for(const type of types)document.removeEventListener(type,dismiss,true);};
+  },[]);
+ return <details ref={visibilityMenu} className={`list-menu list-columns roster-columns-menu ${className}`.trim()}
+   onKeyDown={event=>{if(event.key==="Escape"&&visibilityMenu.current?.open){event.preventDefault();event.stopPropagation();closeVisibility();}}}>
+  <summary data-menu-key={menuKey} aria-label={a11yLabel}>{t("Column Visibility")}</summary>
+  <div className="list-column-options">
+   {fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={event=>onToggleField(i.id,event.currentTarget.checked)}/>{t(i.label)}</label>)}
+   <button type="button" onClick={()=>{onReset();closeVisibility();}}>{t("Reset")}</button>
+   <button type="button" onClick={closeVisibility}>{t("Done")}</button>
+  </div>
+  {rules&&<style>{rules}</style>}
+ </details>;
 }
 
 type ListActionDisclosureProps={
