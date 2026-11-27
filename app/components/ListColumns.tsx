@@ -88,20 +88,34 @@ export function useScopedRosterSelection(scopeKey:string,visibleIds:number[]){
 // Private customer photo, opened in an in-page native dialog (no navigation).
 export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",children}:{id:number;name?:string;hasPhoto?:boolean;className?:string;children?:ReactNode}){
  const {language}=useUiLanguage(),bn=language==="bn";
- const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null);
+ const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null),photo=useRef<HTMLDivElement>(null);
+ const [zoom,setZoom]=useState(100);
+ const changeZoom=(step:number)=>setZoom(value=>Math.max(100,Math.min(400,value+step)));
  const [open,setOpen]=useState(false),[unavailable,setUnavailable]=useState(false),[previewFailed,setPreviewFailed]=useState(false);
  const permitted=Boolean(hasPhoto&&Number.isSafeInteger(id)&&id>0),label=bn?"ক্লায়েন্টের ছবি":"Customer photo";
  const fallback=className.includes("roster-avatar")?(String(name||"?").trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join("").toUpperCase()||"?"):(Array.from(String(name||"?").trim())[0]||"?");
  useEffect(()=>{setUnavailable(false);setPreviewFailed(false);},[id,hasPhoto]);
  useEffect(()=>{if(open&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[open]);
+ useEffect(()=>{
+  const target=photo.current;
+  if(!open||previewFailed||!target)return;
+  const wheel=(event:WheelEvent)=>{
+   if(event.ctrlKey||event.metaKey||!event.deltaY)return;
+   event.preventDefault();
+   const delta=event.deltaY*(event.deltaMode===1?16:event.deltaMode===2?120:1);
+   changeZoom(-Math.sign(delta)*Math.min(25,Math.max(1,Math.round(Math.abs(delta)/4))));
+  };
+  target.addEventListener("wheel",wheel,{passive:false});
+  return()=>target.removeEventListener("wheel",wheel);
+ },[open,previewFailed]);
  const close=()=>{dialog.current?.close();setOpen(false);trigger.current?.focus();};
  if(!permitted||unavailable)return <span className={className} data-customer-number={id} aria-hidden="true"><span>{fallback}</span>{children}</span>;
  const src="/api/customer-documents/"+id+"/photo";
- return <><button ref={trigger} type="button" className={className+" roster-photo-trigger"} data-customer-number={id} aria-label={label+": "+(name||id)} aria-haspopup="dialog" title={label} onClick={()=>{setPreviewFailed(false);setOpen(true);}}>
+ return <><button ref={trigger} type="button" className={className+" roster-photo-trigger"} data-customer-number={id} aria-label={label+": "+(name||id)} aria-haspopup="dialog" title={label} onClick={()=>{setZoom(100);setPreviewFailed(false);setOpen(true);}}>
   <span aria-hidden="true">{fallback}</span><img src={src} loading="lazy" decoding="async" alt="" onError={()=>setUnavailable(true)}/>{children}</button>
   {open&&typeof document!=="undefined"&&createPortal(<dialog ref={dialog} className="roster-photo-dialog" aria-label={label} onClose={()=>{setOpen(false);trigger.current?.focus();}} onClick={event=>{if(event.target===event.currentTarget)close();}}>
    <section><header><strong>{name||label}</strong><button type="button" autoFocus aria-label={bn?"বন্ধ করুন":"Close photo"} onClick={close}>×</button></header>
-   {previewFailed?<p role="status">{bn?"ছবি দেখা যাচ্ছে না।":"Photo is unavailable."}</p>:<img className="roster-photo-full" src={src} alt={label+(name?": "+name:"")} onError={()=>setPreviewFailed(true)}/>}</section>
+   {previewFailed?<p role="status">{bn?"ছবি দেখা যাচ্ছে না।":"Photo is unavailable."}</p>:<><div ref={photo} className="roster-photo-stage"><img className="roster-photo-full" src={src} alt={label+(name?": "+name:"")} style={{transform:`scale(${zoom/100})`}} onError={()=>setPreviewFailed(true)}/></div><div className="roster-photo-controls" role="group" aria-label={bn?"ছবির জুম":"Photo zoom"}><button type="button" aria-label={bn?"ছোট করুন":"Zoom out"} onClick={()=>changeZoom(-25)} disabled={zoom<=100}>−</button><button type="button" aria-label={bn?"জুম রিসেট":"Reset zoom"} onClick={()=>setZoom(100)}>{zoom}%</button><button type="button" aria-label={bn?"বড় করুন":"Zoom in"} onClick={()=>changeZoom(25)} disabled={zoom>=400}>+</button></div></>}</section>
   </dialog>,document.body)}</>;
 }
 
@@ -144,7 +158,7 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       if(i!==identityFields[0])return null;
       const attrs={"data-phone-field":"code-pppoe","data-roster-list":list,"data-roster-fields":identityFields.map(f=>f.id).join(" ")};
       return row?<td key="phone-code-pppoe" {...attrs}><div className="roster-phone-id-stack">
-       {ordered.some(f=>f.id==="c2")&&(list==="billing"||Number(row.roster_has_photo)===1)&&<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>}
+       {ordered.some(f=>f.id==="c2")&&<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>}
        {identityFields.map(f=><div key={f.id} data-list-col={f.id} className={f.id==="c0"?"roster-phone-id-code":"roster-phone-id-ppp"}>{(cells[Number(f.id.slice(1))] as ReactElement<{children:ReactNode}> | undefined)?.props.children}</div>)}
        {list==="billing"&&ordered.some(f=>f.id==="c18")&&<div data-billing-sync-slot="" data-list-col="c18"/>}
       </div></td>:<th key="phone-code-pppoe" scope="col" {...attrs}>{t(i.id!=="c0"?"PPPoE / IP":identityFields.length===1?"Code":"Code & PPPoE")}</th>;
