@@ -25,6 +25,15 @@
   .jbd-command-bar .jbd-command-actions {flex-wrap:wrap;min-width:0;}
 }
 @media screen and (max-width:740px) {
+  /* Only opened native roster dialogs, never the anchored Action dropdown.
+     In the top layer, a fixed inset and auto margins center the dialog box
+     itself while its existing form/content layout remains intact. */
+  dialog[open]:is(.quick-collect-dialog,.cbs-dialog,.roster-action-dialog,.client-profile-drawer,.bl-mac-dialog) {
+    position:fixed;inset:0;margin:auto;box-sizing:border-box;
+    max-width:92vw;max-inline-size:92vw;
+    block-size:fit-content;min-block-size:0;max-block-size:calc(100dvh - 16px);
+    overflow:auto;overscroll-behavior:contain;
+  }
   .j-content :where(header,nav,footer):not(.jbd-command-bar) {flex-wrap:wrap;}
   :is(.j-content,.erp-public) :where(h1,h2,h3,legend,summary,label) {overflow-wrap:anywhere;}
   .j-content :where(form,header,nav) :where(button,a) {max-inline-size:100%;}

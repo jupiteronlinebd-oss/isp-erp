@@ -4,7 +4,7 @@ import type {WeeklyRoster} from "./hrm-weekly-off";
  * Batch-load inputs only for caller-authorized staff IDs.
  * No synthetic attendance rows are written, so device/source evidence and past payroll stay intact.
  */
-export async function loadAbsenceCalendars(db:D1Database,month:string,today:string,staff:ReadonlyArray<{id:number;hire_date?:string|null}>){
+export async function loadAbsenceCalendars(db:D1Database,month:string,today:string,staff:ReadonlyArray<{id:number;hire_date?:string|null}>,defaultWeeklyOffs?:readonly number[]){
  const result=new Map<number,ReturnType<typeof calculateAbsenceCalendar>>();
  if(!staff.length)return result;
  const ids=staff.map(s=>s.id),q=ids.map(()=>"?").join(",");
@@ -23,7 +23,7 @@ export async function loadAbsenceCalendars(db:D1Database,month:string,today:stri
   const history=(rosters.results||[]).filter(r=>r.staff_id===s.id);
   result.set(s.id,calculateAbsenceCalendar({
    month,today,hireDate:s.hire_date,
-   roster:history,
+   roster:history,defaultWeeklyOffs,
    attendance:(attendance.results||[]).filter(r=>r.staff_id===s.id),
    approvedLeaves:(leaves.results||[]).filter(r=>r.staff_id===s.id),
    reviews:(reviews.results||[]).filter(r=>r.staff_id===s.id),

@@ -105,6 +105,7 @@ export default [
   route("modules/hrm-weekly-offs", "routes/hrm-weekly-offs.tsx"),
   route("modules/hrm-attendance-history", "routes/hrm-attendance-history.tsx"),
   route("modules/hrm-my-attendance", "routes/hrm-my-attendance.tsx"),
+  route("modules/attendance", "routes/hrm-my-attendance.tsx", {id:"hrm-attendance-module"}),
   route("modules/hrm-my-payslips", "routes/hrm-my-payslips.tsx"),
   route("modules/hrm-payroll-payments", "routes/hrm-payroll-payments.tsx"),
   route("modules/hrm-final-settlements", "routes/hrm-final-settlements.tsx"),

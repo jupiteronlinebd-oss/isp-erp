@@ -2,29 +2,32 @@ import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "../lib/auth.server";
 import {monthlyWorkingDays,offOnDate,scheduledOffDates,rosterCoversMonth,type WeeklyRoster} from "../lib/hrm-weekly-off";
 import {loadAbsenceCalendars} from "../lib/hrm-absence-calendar.server";
+import {attendanceWorkDateSql,readHrmTimeZone} from "../lib/hrm-attendance-reconcile.server";
+import {hrmWorkDate} from "../lib/hrm-punch-state";
 const json=(d:unknown,status=200)=>Response.json(d,{status,headers:{"Cache-Control":"no-store"}});
 const admin=(s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
 const validMonth=(s:string)=>/^20\d{2}-(0[1-9]|1[0-2])$/.test(s);
 const validDate=(s:unknown):s is string=>typeof s==="string"&&/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)&&!Number.isNaN(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
-const todayDhaka=()=>new Date(Date.now()+6*3600000).toISOString().slice(0,10);
 const cell=(v:unknown)=>{const x=String(v??"");return '"'+(/^[\s]*[=+@-]/.test(x)?"'"+x:x).replaceAll('"','""')+'"';};
-export async function loader({request,context}:LoaderFunctionArgs){
+async function attendanceReport({request,context}:LoaderFunctionArgs){
+ if(!["GET","HEAD"].includes(request.method))return json({success:false,error:"Method not allowed"},405);
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return json({success:false,error:"Authentication required"},401);
+ const today=hrmWorkDate(Date.now(),await readHrmTimeZone(env.DB));
  const dashboardSelf=new URL(request.url).searchParams.get("scope")==="self";
  if(dashboardSelf){
   if(!admin(s)&&!hasPermission(s,"hrm.attendance.self")&&!hasPermission(s,"hrm.attendance.report"))return json({success:false,error:"Attendance view permission required"},403);
-  const monthSelf=new URL(request.url).searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
+  const monthSelf=new URL(request.url).searchParams.get("month")||today.slice(0,7);
   if(!validMonth(monthSelf))return json({success:false,error:"Invalid report month"},400);
   const {results}=await env.DB.prepare("SELECT date,status,work_hours,overtime_hours,break_minutes FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=?").bind(s.staffId,monthSelf).all<{date:string;status:string;work_hours:number;overtime_hours:number;break_minutes:number|null}>();
   const roster=await env.DB.prepare("SELECT staff_id,weekday,effective_from FROM hrm_weekly_off_roster WHERE staff_id=? AND effective_from<=? ORDER BY effective_from DESC").bind(s.staffId,monthSelf+"-31").all<WeeklyRoster>();
   const summary=(results||[]).reduce((v,r)=>({staff:1,present:v.present+Number(["present","late","half_day"].includes(String(r.status).toLowerCase())),absent:v.absent+Number(String(r.status).toLowerCase()==="absent"&&!offOnDate(r.date,roster.results||[])),late:v.late+Number(String(r.status).toLowerCase()==="late"),hours:v.hours+Number(r.work_hours||0),overtime:v.overtime+Number(r.overtime_hours||0),lunchMinutes:v.lunchMinutes+Number(r.break_minutes||0),lunchDays:v.lunchDays+Number(Number(r.break_minutes||0)>0)}),{staff:1,present:0,absent:0,late:0,hours:0,overtime:0,lunchMinutes:0,lunchDays:0});
   const staffInfo=await env.DB.prepare("SELECT id,hire_date FROM staff WHERE id=?").bind(s.staffId).first<{id:number;hire_date:string|null}>();
-  const calendar=(await loadAbsenceCalendars(env.DB,monthSelf,new Date(Date.now()+6*3600000).toISOString().slice(0,10),[{id:s.staffId,hire_date:staffInfo?.hire_date||null}])).get(s.staffId);
+  const calendar=(await loadAbsenceCalendars(env.DB,monthSelf,today,[{id:s.staffId,hire_date:staffInfo?.hire_date||null}])).get(s.staffId);
   return json({success:true,scope:"self",month:monthSelf,summary:{...summary,absent:calendar?.absentDates.length||0,unconfigured:calendar?.unconfiguredDates.length||0,unverified:calendar?.unverifiedDates.length||0},note:"Only past completed scheduled workdays can become automatically absent. Unconfigured rota and unverified days require HR review."});
  }
  if(!admin(s)&&!hasPermission(s,"hrm.attendance.report"))return json({success:false,error:"HR attendance report permission required"},403);
- const url=new URL(request.url),month=url.searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
+ const url=new URL(request.url),month=url.searchParams.get("month")||today.slice(0,7);
  if(!validMonth(month))return json({success:false,error:"Invalid report month"},400);
  const requestedStaff=url.searchParams.get("staff_id");
  if(requestedStaff!==null){
@@ -37,12 +40,12 @@ export async function loader({request,context}:LoaderFunctionArgs){
     WHERE member.staff_id=s.id AND viewer.staff_id=?))`).bind(staffId,admin(s)?1:0,s.staffId).first<{id:number;name:string;staff_username:string;department:string|null;hire_date:string|null}>();
   if(!authorized)return json({success:false,error:"Staff not found in your authorized scope"},404);
   const detail=await env.DB.prepare(`SELECT a.date,a.status,a.check_in,a.check_out,a.work_hours,a.overtime_hours,a.notes,a.break_minutes,
- (SELECT e.source FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND substr(e.occurred_at,1,10)=a.date AND e.punch_type='check_in' AND e.processing_status='processed' ORDER BY e.occurred_at ASC,e.id ASC LIMIT 1) AS check_in_source,
- (SELECT e.source FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND substr(e.occurred_at,1,10)=a.date AND e.punch_type='check_out' AND e.processing_status='processed' ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1) AS check_out_source,
- (SELECT e.occurred_at FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND substr(e.occurred_at,1,10)=a.date AND e.punch_type='break_start' AND e.processing_status='processed' ORDER BY e.occurred_at ASC,e.id ASC LIMIT 1) AS lunch_out,
- (SELECT e.occurred_at FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND substr(e.occurred_at,1,10)=a.date AND e.punch_type='break_end' AND e.processing_status='processed' ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1) AS lunch_in
+ (SELECT e.source FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND ${attendanceWorkDateSql("e.")}=a.date AND e.punch_type='check_in' AND e.processing_status='processed' ORDER BY julianday(e.occurred_at) ASC,e.id ASC LIMIT 1) AS check_in_source,
+ (SELECT e.source FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND ${attendanceWorkDateSql("e.")}=a.date AND e.punch_type='check_out' AND e.processing_status='processed' ORDER BY julianday(e.occurred_at) DESC,e.id DESC LIMIT 1) AS check_out_source,
+ (SELECT e.occurred_at FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND ${attendanceWorkDateSql("e.")}=a.date AND e.punch_type='break_start' AND e.processing_status='processed' ORDER BY julianday(e.occurred_at) ASC,e.id ASC LIMIT 1) AS lunch_out,
+ (SELECT e.occurred_at FROM hrm_attendance_events e WHERE e.staff_id=a.staff_id AND ${attendanceWorkDateSql("e.")}=a.date AND e.punch_type='break_end' AND e.processing_status='processed' ORDER BY julianday(e.occurred_at) DESC,e.id DESC LIMIT 1) AS lunch_in
  FROM employee_attendance a WHERE a.staff_id=? AND substr(a.date,1,7)=? ORDER BY a.date DESC LIMIT 31`).bind(staffId,month).all();
-  const calendar=(await loadAbsenceCalendars(env.DB,month,new Date(Date.now()+6*3600000).toISOString().slice(0,10),[{id:staffId,hire_date:authorized.hire_date}])).get(staffId);
+  const calendar=(await loadAbsenceCalendars(env.DB,month,today,[{id:staffId,hire_date:authorized.hire_date}])).get(staffId);
   const reviewMap=new Map((calendar?.reviewDecisions||[]).map(r=>[r.date,r]));
   const reviewedDetail=(detail.results||[]).map((r:any)=>{const review=reviewMap.get(String(r.date)),status=String(r.status||"").toLowerCase(),reviewable=!!review||["absent","unknown","missing","unverified","pending"].includes(status);return review?{...r,status:review.decision==="present"?"Present (HR reviewed)":"Absent (HR reviewed)",review_decision:review.decision,review_reason:review.reason,reviewed_by_name:review.reviewed_by_name,reviewed_at:review.reviewed_at,reviewable}: {...r,reviewable};});
   const virtual=(calendar?[
@@ -81,7 +84,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   env.DB.prepare("SELECT standard_work_hours FROM hrm_payroll_rules WHERE is_default=1 AND is_active=1 LIMIT 1").first<{standard_work_hours:number}>()
  ]);
  const standard=Math.max(1,Number(workRule?.standard_work_hours||8));
- const calendarMap=await loadAbsenceCalendars(env.DB,month,new Date(Date.now()+6*3600000).toISOString().slice(0,10),(results||[]).map(r=>({id:Number(r.staff_id),hire_date:r.hire_date||null})));
+ const calendarMap=await loadAbsenceCalendars(env.DB,month,today,(results||[]).map(r=>({id:Number(r.staff_id),hire_date:r.hire_date||null})));
  const scopedRows=(results||[]).map((r:any)=>{
   const history=(rosters.results||[]).filter(v=>v.staff_id===r.staff_id);
   const offDates=scheduledOffDates(month,history);
@@ -111,7 +114,7 @@ export async function action({request,context}:ActionFunctionArgs){
  let b:any;try{b=await request.json();}catch{return json({success:false,error:"Invalid JSON"},400);}
  if(b?.intent!=="review_day")return json({success:false,error:"Unknown attendance review action"},400);
  const staffId=Number(b.staff_id),date=b.work_date,decision=b.decision,reason=typeof b.reason==="string"?b.reason.trim():"";
- if(!Number.isSafeInteger(staffId)||staffId<1||!validDate(date)||date>=todayDhaka())return json({success:false,error:"Choose a completed past work date"},400);
+ if(!Number.isSafeInteger(staffId)||staffId<1||!validDate(date)||date>=hrmWorkDate(Date.now(),await readHrmTimeZone(env.DB)))return json({success:false,error:"Choose a completed past work date"},400);
  if(!["present","absent"].includes(decision))return json({success:false,error:"Choose Present or Absent"},400);
  if(reason.length<3||reason.length>500)return json({success:false,error:"HR review reason must be 3–500 characters"},400);
  const target=await env.DB.prepare(`SELECT s.id,s.hire_date FROM staff s WHERE s.id=? AND s.is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR member.pop_id=viewer.pop_id) WHERE member.staff_id=s.id AND viewer.staff_id=?))`).bind(staffId,admin(s)?1:0,s.staffId).first<{id:number;hire_date:string|null}>();
@@ -143,4 +146,8 @@ export async function action({request,context}:ActionFunctionArgs){
   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) VALUES(?,?,'hrm','attendance_day_review',?,?,?)").bind(s.staffId,prior?"hrm.attendance.review.updated":"hrm.attendance.review.created",String(staffId)+":"+date,prior?JSON.stringify(prior):null,JSON.stringify(after))
  ]);
  return json({success:true,message:decision==="present"?"HR review saved as Present; original attendance and punch evidence remain unchanged":"HR review saved as Absent; original attendance and punch evidence remain unchanged"});
+}
+
+export async function loader(args:LoaderFunctionArgs){
+ try{return await attendanceReport(args);}catch{return json({success:false,error:"Attendance report temporarily unavailable. Retry shortly.",retryable:true},503);}
 }

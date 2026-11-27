@@ -2,15 +2,18 @@ import type {LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
 import {loadAbsenceCalendars} from "../lib/hrm-absence-calendar.server";
 import {monthlyWorkingDays,scheduledOffDates,type WeeklyRoster} from "../lib/hrm-weekly-off";
+import {readHrmTimeZone} from "../lib/hrm-attendance-reconcile.server";
+import {hrmWorkDate} from "../lib/hrm-punch-state";
 const json=(v:unknown,status=200)=>Response.json(v,{status,headers:{"Cache-Control":"private, no-store"}});
 const validMonth=(value:string)=>/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(value);
-export async function loader({request,context}:LoaderFunctionArgs){
+async function readOverview({request,context}:LoaderFunctionArgs){
+ if(!["GET","HEAD"].includes(request.method))return json({success:false,error:"Method not allowed"},405);
  const env=context.cloudflare.env as AuthEnv;
- const s=await getStaffSession(env,request);
+ const s=await getStaffSession(env,request,false,{throwOnError:true});
  if(!s)return json({success:false,error:"Authentication required"},401);
  const isAdmin=s.role==="admin"||s.role==="super_admin";
  if(!isAdmin&&!hasPermission(s,"hrm.attendance.self"))return json({success:false,error:"Own attendance permission required"},403);
- const url=new URL(request.url),today=new Date(Date.now()+21600000).toISOString().slice(0,10),month=url.searchParams.get("month")||today.slice(0,7);
+ const timezone=await readHrmTimeZone(env.DB),url=new URL(request.url),today=hrmWorkDate(Date.now(),timezone),month=url.searchParams.get("month")||today.slice(0,7);
  if(!validMonth(month))return json({success:false,error:"Invalid month (YYYY-MM)"},400);
  const staffId=s.staffId; // NEVER accept staff_id from client; this endpoint is self-only.
  const canViewWeeklyOff=isAdmin||hasPermission(s,"hrm.weekly_off.self");
@@ -38,7 +41,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   work_hours:Number(days.get(date)?.work_hours||0),overtime_hours:Number(days.get(date)?.overtime_hours||0),
   break_minutes:Number(days.get(date)?.break_minutes||0)
  })).sort((a,b)=>b.date.localeCompare(a.date));
- return json({success:true,month,staff_id:staffId,staff_name:person.name,can_view_documents:isAdmin||hasPermission(s,"hrm.staff.documents.self.view"),
+ return json({success:true,month,timezone,current_day:today,staff_id:staffId,staff_name:person.name,can_view_documents:isAdmin||hasPermission(s,"hrm.staff.documents.self.view"),
   summary:{
    recorded_days:(attendance.results||[]).length,
    present_days:(attendance.results||[]).filter(d=>["present","late","half_day"].includes(String(d.status).toLowerCase())||Boolean(d.check_in)).length,
@@ -53,4 +56,11 @@ export async function loader({request,context}:LoaderFunctionArgs){
   can_view_salary:isAdmin||hasPermission(s,"hrm.payroll.payslip.self"),
   salary:salary?{id:salary.id,month:salary.month,net_salary:salary.net_salary,status:salary.status,paid_date:salary.paid_date}:null,
   note:"Self-service: strictly the signed-in staff member's own date, attendance, weekly off and published salary. No other employees or unpublished payroll drafts are accessible."});
+}
+
+export async function loader(args:LoaderFunctionArgs){
+ try{return await readOverview(args);}catch{return json({success:false,error:"My monthly attendance is temporarily unavailable. Retry shortly.",retryable:true},503);}
+}
+export async function action(){
+ return Response.json({success:false,error:"Method not allowed"},{status:405,headers:{Allow:"GET, HEAD","Cache-Control":"private, no-store"}});
 }

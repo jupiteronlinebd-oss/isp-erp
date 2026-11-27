@@ -13,8 +13,8 @@ export default function StaffSelfSummary({month}:{month:string}){
  const [data,setData]=useState<Overview|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(true);
  useEffect(()=>{
   let active=true;setLoading(true);
-  fetch("/api/hrm/my-overview?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"})
-   .then(async r=>{const j=await r.json() as Overview;if(!r.ok||!j.success)throw Error(j.error||"My attendance unavailable");return j;})
+  fetch("/api/hrm/my-overview?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}})
+   .then(async r=>{const contentType=r.headers.get("Content-Type")||"";const j=/^application\/json(?:;|$)/i.test(contentType)?await r.json().catch(()=>null) as Overview|null:null;if(!r.ok||!j?.success)throw Error(j?.error||(r.status===401?"Sign in again to view your attendance":"My attendance unavailable"));return j;})
    .then(j=>{if(active){setData(j);setError("");}})
    .catch(e=>{if(active){setError(String(e.message||e));setData(null);}})
    .finally(()=>{if(active)setLoading(false);});

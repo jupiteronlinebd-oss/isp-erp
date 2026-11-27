@@ -1482,7 +1482,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/modules/hrm-final-settlements" || path === "/api/hrm/final-settlements")
     return method==="GET"||method==="HEAD" ? "hrm.settlement.view" : "hrm.settlement.prepare";
   if (path === "/modules/hrm-my-payslips" || /^\/modules\/hrm-payslip\/\d+$/.test(path)) return "hrm.payroll.payslip.self";
-  if (path === "/api/hrm/attendance" || path === "/api/hrm/my-overview" || path === "/modules/hrm-my-attendance") return "hrm.attendance.self";
+  if (path === "/api/hrm/attendance" || path === "/api/hrm/my-overview" || path === "/modules/hrm-my-attendance" || path === "/modules/attendance") return "hrm.attendance.self";
   if (path === "/modules/events" || path === "/api/hrm/calendar") return method==="GET"||method==="HEAD" ? "hrm.calendar.view" : "hrm.calendar.manage";
   if (path === "/api/hrm/device-enrollment" || path === "/modules/hrm-device-enrollment") return "hrm.devices.enroll";
   if (path === "/api/hrm/events" || path === "/modules/hrm-attendance-history" || /^\/api\/hrm\/selfie\/\d+$/.test(path)) return "hrm.view";

@@ -105,6 +105,7 @@ setsid bash -Eeuo pipefail -c '
 mobile_pid=$!
 
 npm run test:hrm-weekly-off
+npm run test:hrm-attendance-payroll
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
 python3 scripts/test-customer-connection-queue.py
@@ -287,6 +288,7 @@ FONTCONFIG_EOF
   export FONTCONFIG_FILE="$browser_deps/fonts.conf"
   echo "Running mandatory Chromium visual regression with user-space libraries"
   node scripts/test-client-roster-browser.cjs
+  node scripts/test-mobile-roster-dialog-layout.cjs
 )
 npm run build
 node scripts/test-worker-navigation.mjs
