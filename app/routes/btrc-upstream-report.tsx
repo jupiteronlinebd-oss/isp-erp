@@ -1,7 +1,8 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { Form, useActionData, useLoaderData } from "react-router";
 import { useState } from "react";
-import { calculatePurchase, type VatMode } from "../lib/central-vat";
+import { calculatePurchase, type VatSettings } from "../lib/billing-vat";
+type VatMode = VatSettings["mode"];
 import {useUiLanguage} from "../lib/use-ui-language";
 import { getAdminSession, getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
@@ -26,9 +27,10 @@ export async function action({request,context}:ActionFunctionArgs){
   if(priceMode!=="auto"&&priceMode!=="manual")return {ok:false,message:"Invalid price mode."};
   if(!r.bandwidth_allocation||!r.unit_price||(priceMode==="manual"&&!r.buying_price))return {ok:false,message:"Buying price inputs required."};
   const vatMode=String(form.get("vat_mode")||"disabled") as VatMode;
-  const vatRate=vatMode==="disabled"?0:Number(form.get("vat_percent"));
+  const vatRateInput=vatMode==="disabled"?"0":String(form.get("vat_percent")??"").trim();
+  const vatRate=Number(vatRateInput);
   let amounts:ReturnType<typeof calculatePurchase>;
-  try { amounts=calculatePurchase(priceMode,Number(r.bandwidth_allocation),Number(r.unit_price),priceMode==="manual"?Number(r.buying_price):undefined,{mode:vatMode,rate:vatRate}); r.buying_price=String(amounts.public_package_price); } catch { return {ok:false,message:"Invalid buying price or VAT."}; }
+  try { amounts=calculatePurchase(priceMode,r.bandwidth_allocation,r.unit_price,priceMode==="manual"?r.buying_price:undefined,{mode:vatMode,rate:vatRateInput}); r.buying_price=String(amounts.public_package_price); } catch { return {ok:false,message:"Invalid buying price or VAT."}; }
   if(!validate(r))return {ok:false,message:"তথ্য যাচাই করুন: তারিখ, মাস, অপারেটর এবং সংখ্যার মান সঠিক হতে হবে।"};
   await env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(r.operator_type,r.operator_name,Number(r.bandwidth_allocation),Number(r.unit_price),r.bw_distribution_point,r.activation_date,r.from_date,r.to_date,Number(r.buying_price),r.report_month,(session as any).userId??null,priceMode,vatMode,vatRate,Math.round(amounts.base_amount*100),Math.round(amounts.vat_amount*100),Math.round(amounts.total_amount*100)).run();
   return {ok:true,message:"Upstream record সংরক্ষণ হয়েছে।"};
@@ -61,8 +63,8 @@ export default function BtrcUpstreamReport(){
  const [priceMode,setPriceMode]=useState<"auto"|"manual">("auto");
  const [bandwidth,setBandwidth]=useState("");const [unitPrice,setUnitPrice]=useState("");
  const [vatMode,setVatMode]=useState<VatMode>("disabled");const [vatRate,setVatRate]=useState("5");const [manualPrice,setManualPrice]=useState("");
- let vatPreview:ReturnType<typeof calculatePurchase>|null=null;try{if(bandwidth&&unitPrice&&(priceMode==="auto"||manualPrice))vatPreview=calculatePurchase(priceMode,Number(bandwidth),Number(unitPrice),priceMode==="manual"?Number(manualPrice):undefined,{mode:vatMode,rate:Number(vatRate)});}catch{}
- let autoPrice="";try {if(bandwidth&&unitPrice)autoPrice=calculatePurchase("auto",Number(bandwidth),Number(unitPrice),undefined,{mode:"disabled",rate:0}).total_amount.toFixed(2);}catch{}
+ let vatPreview:ReturnType<typeof calculatePurchase>|null=null;try{if(bandwidth&&unitPrice&&(priceMode==="auto"||manualPrice))vatPreview=calculatePurchase(priceMode,bandwidth,unitPrice,priceMode==="manual"?manualPrice:undefined,{mode:vatMode,rate:vatMode==="disabled"?"0":vatRate});}catch{}
+ let autoPrice="";try {if(bandwidth&&unitPrice)autoPrice=calculatePurchase("auto",bandwidth,unitPrice,undefined,{mode:"disabled",rate:0}).total_amount.toFixed(2);}catch{}
  const d=useLoaderData<typeof loader>();const result=useActionData<typeof action>();
  const displayResultMessage=(message:string)=>{
   const imported=/^(\d+)টি row import হয়েছে; (\d+)টি invalid row বাদ গেছে।$/.exec(message);

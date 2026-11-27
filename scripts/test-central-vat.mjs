@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { calculateVat, calculatePurchase, resolveVat } from "../app/lib/central-vat.ts";
+import { calculateVat, calculatePurchase, resolveVat } from "../app/lib/billing-vat.ts";
 assert.deepEqual(calculateVat(300,{mode:"included",rate:5}),{public_package_price:300,base_amount:285.71,vat_amount:14.29,total_amount:300});
 assert.deepEqual(calculateVat(300,{mode:"excluded",rate:5}),{public_package_price:300,base_amount:300,vat_amount:15,total_amount:315});
 assert.equal(calculateVat(300,{mode:"disabled",rate:5}).total_amount,300);
@@ -10,4 +10,7 @@ assert.throws(()=>resolveVat("manual",{mode:"included",rate:5}));
 assert.throws(()=>calculateVat(-1,{mode:"excluded",rate:5}));
 assert.throws(()=>calculateVat(300,{mode:"included",rate:NaN}));
 assert.throws(()=>calculatePurchase("manual",641,160,undefined,{mode:"disabled",rate:0}));
-console.log("Central VAT regression cases passed");
+assert.equal(calculatePurchase("auto","0.29","0.5",undefined,{mode:"disabled",rate:0}).total_amount,0.15);
+assert.throws(()=>calculatePurchase("auto","1.001",160,undefined,{mode:"disabled",rate:0}));
+assert.throws(()=>calculateVat(300,{mode:"included",rate:100.01}));
+console.log("Central VAT regression cases passed (13 assertions)");
