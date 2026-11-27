@@ -101,3 +101,7 @@ The existing provider readback accepts an explicit null origin in RELEASE_PREVIE
 
 ### Consistent registry reads and activation prerequisites
 The existing Configure page reads all pending settings, revision snapshot, domain and resource counts in one SQLite statement. Materialized license/grants/limits are compared to the immutable saved revision; incomplete or drifted settings never appear ready. Its existing atomic save rejects catalog membership changes at the first batch statement, before writes. The page displays explicit registry prerequisites, always leaving independent resource/credential/runtime acceptance pending; registered references are not provider ownership evidence. There is no activation endpoint or new registry, and no production or device writes. Existing revision/audit tables remain canonical.
+
+### Universal PayBill and Bangla QR boundaries
+
+The central platform continues to use the existing payments entitlement and per-tenant business resource assignment. Provider credentials, inquiry/settlement state and acquirer QR material belong in each tenant's business vault, never CONTROL_DB or a shared central merchant secret store. The existing Payment Hub's mock/synthetic foundation is described in `docs/PAYMENT_GATEWAY_REQUIREMENTS.md`. No central live charge, callback activation or production payment is authorized by a draft; maintain the existing signed release and isolated staging gates. No live API keys are required for implementation or mock tests.

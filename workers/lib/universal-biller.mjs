@@ -1,0 +1,101 @@
+// Provider catalog and isolated synthetic Biller adapter. No network or live settlement.
+// Provider field maps are fixture contracts, NOT undocumented merchant API specifications.
+export const BILLER_PROVIDERS=Object.freeze([
+ 'BKASH_PAYBILL','NAGAD_PAYBILL','ROCKET_PAYBILL','UPAY_PAYBILL','TAP_PAYBILL',
+ 'EKPAY_PAYBILL','SSL_COMMERZ_PAYBILL','SHURJOPAY_PAYBILL',
+ 'NEXUSPAY_PAYBILL','CITYTOUCH_PAYBILL','BRAC_ASTHA_PAYBILL','EBL_SKYBANKING_PAYBILL',
+ 'CELLFIN_PAYBILL','MTB_SMART_BANKING_PAYBILL','BBPS_PAYBILL','CUSTOM_BILLER'
+]);
+export const BANGLA_QR_PROVIDERS=Object.freeze(['BANGLA_QR_SSL_COMMERZ','BANGLA_QR_CITY_BANK','BANGLA_QR_BRAC_BANK','BANGLA_QR_EBL','BANGLA_QR_DBBL','BANGLA_QR_MTB','BANGLA_QR_CUSTOM']);
+const enc=new TextEncoder();
+const safeId=s=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(s);
+const validAmount=n=>Number.isSafeInteger(n)&&n>0&&n<=9999999999;
+const own=(o,k)=>o!==null&&typeof o==='object'&&Object.hasOwn(o,k);
+const names=['customerCode','invoiceId','orderId','merchantId','trxId','amountMinor','currency','status'];
+export function validateBillerMapping(mapping){
+ if(!mapping||!['json','xml'].includes(mapping.format)||!mapping.fields||Object.keys(mapping.fields).length!==names.length)throw Error('Invalid Biller mapping');
+ const paths=names.map(k=>mapping.fields[k]);
+ if(paths.some(p=>typeof p!=='string'||p.length>120||!p.split('.').every(k=>/^[A-Za-z_][A-Za-z0-9_-]{0,39}$/.test(k)&&!['__proto__','prototype','constructor'].includes(k)))||new Set(paths).size!==paths.length)throw Error('Invalid Biller field paths');
+ return mapping;
+}
+// Strict subset: scalar XML elements only, no attributes, DTD, entity expansion,
+// namespaces, mixed text, repeated names or executable mapping expressions.
+function parseScalarXml(raw){
+ const root=Object.create(null),stack=[{obj:root,name:null}];let pos=0;
+ while(pos<raw.length){
+  const rest=raw.slice(pos),ws=/^\s+/.exec(rest);if(ws){pos+=ws[0].length;continue;}
+  const close=/^<\/([A-Za-z_][A-Za-z0-9_-]{0,39})>/.exec(rest);
+  if(close){if(stack.length<2||stack.at(-1).name!==close[1])throw Error('Invalid XML close');stack.pop();pos+=close[0].length;continue;}
+  const tag=/^<([A-Za-z_][A-Za-z0-9_-]{0,39})>/.exec(rest);
+  if(!tag||stack.length>8||['__proto__','constructor','prototype'].includes(tag[1]))throw Error('Unsupported XML');
+  const parent=stack.at(-1).obj;if(own(parent,tag[1]))throw Error('Duplicate XML field');pos+=tag[0].length;
+  const text=/^([^<>&]*)(<\/([A-Za-z_][A-Za-z0-9_-]{0,39})>)/.exec(raw.slice(pos));
+  if(text&&text[3]===tag[1]){parent[tag[1]]=text[1].trim();pos+=text[0].length;continue;}
+  const obj=Object.create(null);parent[tag[1]]=obj;stack.push({obj,name:tag[1]});
+ }
+ if(stack.length!==1||Object.keys(root).length!==1)throw Error('Invalid XML document');return root;
+}
+export function decodeBillerPayload(raw,mapping,operation){
+ validateBillerMapping(mapping);if(typeof raw!=='string'||enc.encode(raw).length>16384||!['fetch-bill','pay-bill'].includes(operation))throw Error('Invalid Biller request');
+ const root=mapping.format==='json'?JSON.parse(raw):parseScalarXml(raw);
+ const out=Object.create(null);
+ for(const k of names){let v=root;for(const segment of mapping.fields[k].split('.')){v=own(v,segment)?v[segment]:undefined;}out[k]=v;}
+ if(!safeId(out.customerCode)||!safeId(out.merchantId))throw Error('Invalid inquiry identity');
+ if(operation==='pay-bill'){
+  if(typeof out.amountMinor==='string'&&/^[1-9][0-9]{0,9}$/.test(out.amountMinor))out.amountMinor=Number(out.amountMinor);
+  if(!safeId(out.invoiceId)||!safeId(out.orderId)||!safeId(out.trxId)||!validAmount(out.amountMinor)||out.currency!=='BDT'||out.status!=='success')throw Error('Invalid settlement fields');
+ }
+ return out;
+}
+export const MOCK_JSON_MAPPING=Object.freeze({format:'json',fields:Object.freeze(Object.fromEntries(names.map(n=>[n,n])))});
+// HMAC-SHA256 protocol is only for isolated mocks/custom sandbox development.
+// Live merchant algorithms and independent verification must follow provider contracts.
+function mockMessage(scope,operation,ts,nonce,raw){return enc.encode(JSON.stringify(['erp-biller-mock-v1',scope.tenantId,scope.provider,scope.accountRef,operation,ts,nonce,raw]));}
+function assertMockScope(scope){if(!scope||scope.environment!=='sandbox'||scope.synthetic!==true||!safeId(scope.tenantId)||!safeId(scope.accountRef)||!BILLER_PROVIDERS.includes(scope.provider)&&!BANGLA_QR_PROVIDERS.includes(scope.provider))throw Error('Synthetic sandbox only');}
+async function hmac(secret,usage){if(!(secret instanceof Uint8Array)||secret.length<32)throw Error('Invalid synthetic signing key');return crypto.subtle.importKey('raw',secret,{name:'HMAC',hash:'SHA-256'},false,[usage]);}
+export async function signMockBiller(scope,secret,operation,ts,nonce,raw){assertMockScope(scope);return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',await hmac(secret,'sign'),mockMessage(scope,operation,ts,nonce,raw))),b=>b.toString(16).padStart(2,'0')).join('');}
+export async function verifyMockBiller(scope,secret,operation,raw,{timestamp,nonce,signature,sourceIp,allowedIps=[],now=Date.now()}={}){
+ assertMockScope(scope);if(!['fetch-bill','pay-bill'].includes(operation)||typeof raw!=='string'||enc.encode(raw).length>16384||!Number.isSafeInteger(timestamp)||!Number.isSafeInteger(now)||Math.abs(now-timestamp)>300000||!safeId(nonce)||typeof signature!=='string'||!/^[a-f0-9]{64}$/.test(signature)||!Array.isArray(allowedIps)||(allowedIps.length&&!allowedIps.includes(sourceIp)))throw Error('Unauthorized mock request');
+ const sig=Uint8Array.from(signature.match(/../g),s=>parseInt(s,16));
+ if(!await crypto.subtle.verify('HMAC',await hmac(secret,'verify'),sig,mockMessage(scope,operation,timestamp,nonce,raw)))throw Error('Unauthorized mock request');
+}
+// The injected fixture store must never refer to the production DB or device queue.
+// settleOnce must atomically lock provider trxId and the exact verified invoice/order;
+// fixture effects prove only the sandbox contract, not the existing live ledger/ACK.
+export function createMockBiller({scope,secret,merchantId,mapping=MOCK_JSON_MAPPING,store,verifyProvider}){
+ assertMockScope(scope);if(!safeId(merchantId)||!store||typeof verifyProvider!=='function')throw Error('Invalid mock adapter');
+ return async function handle(operation,raw,auth){
+  await verifyMockBiller(scope,secret,operation,raw,auth);
+  const request=decodeBillerPayload(raw,mapping,operation);
+  if(request.merchantId!==merchantId)throw Error('Merchant mismatch');
+  if(!await store.consumeNonce(scope,auth.nonce))throw Error('Replay');
+  if(operation==='fetch-bill')return store.fetchBill(scope,request.customerCode);
+  const verified=await verifyProvider(scope,request.orderId,request.trxId);
+  if(!verified||verified.tenantId!==scope.tenantId||verified.provider!==scope.provider||verified.accountRef!==scope.accountRef||names.some(k=>verified[k]!==request[k]))throw Error('Independent provider verification mismatch');
+  return store.settleOnce(scope,request);
+ };
+}
+// EMV Merchant-Presented TLV. Conservative ASCII subset avoids ambiguous byte/character lengths.
+export function crc16Ccitt(text){let crc=0xffff;for(const b of enc.encode(text)){crc^=b<<8;for(let i=0;i<8;i++)crc=((crc<<1)^((crc&0x8000)?0x1021:0))&0xffff;}return crc.toString(16).toUpperCase().padStart(4,'0');}
+function tlv(tag,value){if(!/^\d{2}$/.test(tag)||typeof value!=='string'||! /^[\x20-\x7e]{1,99}$/.test(value))throw Error('Unsupported EMV TLV value');return tag+String(value.length).padStart(2,'0')+value;}
+function parseTlv(raw){const tags=new Map();for(let p=0;p<raw.length;){const tag=raw.slice(p,p+2),len=raw.slice(p+2,p+4);if(!/^\d{2}$/.test(tag)||!/^\d{2}$/.test(len)||+len===0||p+4+Number(len)>raw.length||tags.has(tag))throw Error('Invalid or duplicate TLV');const v=raw.slice(p+4,p+4+Number(len));tlv(tag,v);tags.set(tag,v);p+=4+Number(len);}return tags;}
+function encodeTlv(tags){return [...tags].map(([tag,v])=>tlv(tag,v)).join('');}
+export function readBanglaQr(payload){
+ if(typeof payload!=='string'||payload.length>512||!payload.startsWith('000201')||! /6304[0-9A-F]{4}$/.test(payload)||crc16Ccitt(payload.slice(0,-4))!==payload.slice(-4))throw Error('Invalid EMV CRC or format');
+ const tags=parseTlv(payload);if([...tags.keys()].at(-1)!=='63'||tags.get('00')!=='01'||!['11','12'].includes(tags.get('01'))||tags.get('53')!=='050'||tags.get('58')!=='BD'||!/^\d{4}$/.test(tags.get('52')||'')||!tags.get('59')||tags.get('59').length>25||!tags.get('60')||tags.get('60').length>15||['55','56','57'].some(k=>tags.has(k)))throw Error('Unsupported Bangladesh merchant profile');
+ const accounts=[...tags].filter(([k])=>+k>=2&&+k<=51);if(!accounts.length)throw Error('Acquirer account template required');
+ for(const [k,v] of accounts)if(+k>=26&&!parseTlv(v).has('00'))throw Error('Merchant template GUI missing');
+ if(tags.has('62'))parseTlv(tags.get('62'));
+ if(tags.get('01')==='11'&&tags.has('54')||tags.get('01')==='12'&&!/^(?:0|[1-9]\d{0,7})\.\d{2}$/.test(tags.get('54')||'')||tags.get('54')==='0.00')throw Error('Invalid QR amount');
+ return tags;
+}
+// Use an acquirer-issued STATIC template; never infer the routing sub-tags from BIN/MID.
+// The approved dynamic profile must support 54 and 62/01. CRC is not payment proof.
+export function buildBanglaQr(template,{amountMinor,invoiceReference,dynamicAllowed=false}={}){
+ const tags=readBanglaQr(template);if(tags.get('01')!=='11')throw Error('Static acquirer template required');
+ if(amountMinor===undefined&&invoiceReference===undefined)return template;
+ if(dynamicAllowed!==true||!validAmount(amountMinor)||typeof invoiceReference!=='string'||! /^[A-Za-z0-9][A-Za-z0-9._/-]{0,24}$/.test(invoiceReference))throw Error('Unapproved dynamic invoice QR');
+ const extra=parseTlv(tags.get('62')||'');if(extra.has('01')&&extra.get('01')!==invoiceReference)throw Error('Acquirer bill reference cannot be overwritten');extra.set('01',invoiceReference);
+ tags.delete('63');tags.set('01','12');tags.set('54',`${Math.floor(amountMinor/100)}.${String(amountMinor%100).padStart(2,'0')}`);tags.set('62',encodeTlv(new Map([...extra].sort(([a],[b])=>a.localeCompare(b)))));
+ const ordered=new Map([...tags].sort(([a],[b])=>a.localeCompare(b)));const prefix=encodeTlv(ordered)+'6304';const result=prefix+crc16Ccitt(prefix);readBanglaQr(result);return result;
+}
