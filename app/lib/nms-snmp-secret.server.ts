@@ -611,7 +611,7 @@ async function oracleManagementAck(request:Request,env:OracleSyncEnv,url:URL,reg
  const query=url.searchParams,keys=["collector","router_id","management_ack"];
  if([...query.keys()].length!==keys.length||keys.some(k=>query.getAll(k).length!==1)||query.get("collector")!=="oracle-router"||query.get("management_ack")!=="1")return noStore({success:false,error:"Exact management ACK selector required"},400);
  if(request.method!=="POST")return noStore({success:false,error:"POST required"},405);
- if(!/^application\\/json(?:;|$)/i.test(request.headers.get("Content-Type")||""))return noStore({success:false,error:"JSON required"},415);
+ if((request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return noStore({success:false,error:"JSON required"},415);
  const token=request.headers.get("X-Oracle-Attempt-Token");
  if(!token||!hashPattern.test(token))return noStore({success:false,error:"Attempt authorization required"},403);
  const parsed=await readOracleRouterJson(request,4096);

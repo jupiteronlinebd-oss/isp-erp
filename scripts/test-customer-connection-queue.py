@@ -395,7 +395,7 @@ def verify_oracle_attempt_reservation():
     guard = re.search(r"const oracleManagementReceiptGuard=\x60(.*?)\x60;",source,re.S).group(1)
     insert = re.search(r"const oracleManagementReceiptInsert=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
     read = re.search(r"const oracleManagementReceiptRead=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
-    binding=json.dumps({"endpoint":"https://fixture.invalid/api/nms/oracle-sync","router_id":3,"telemetry_router_id":7,"command_id":owned[0],"customer_id":1,"control_version":6,"attempt":"a"*64,"revision":"c"*64,"path":{"ip":"192.0.2.9","port":2208,"transport":"api-ssl","access_mode":"dst_nat","tls_server_name":"fixture.invalid","serial":"FIXTURE1"}},separators=(",",":"))
+    binding=json.dumps({"endpoint":"https://fixture.invalid/api/nms/oracle-sync","router_id":3,"telemetry_router_id":7,"command_id":owned[0],"customer_id":1,"control_version":6,"attempt":"a"*64,"revision":"c"*64,"path":{"ip":"10.0.0.5","port":2208,"transport":"api-ssl","access_mode":"private","tls_server_name":"fixture.invalid","serial":"FIXTURE1"}},separators=(",",":"))
     auth_args=["a"*64,3,"b"*64,"e"*64,binding,"registration","reg"]
     assert db.execute(insert,["verified",*auth_args]).rowcount==0
     blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding.replace('"router_id":3','"router_id":8')))
