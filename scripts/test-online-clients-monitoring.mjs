@@ -34,6 +34,9 @@ function load(file){
         Link:({children,to,...props})=>React.createElement('a',{...props,href:to},children),
         redirect:location=>new Response(null,{status:302,headers:{Location:location}}),
         useLoaderData:()=>routeData,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
+        // Standalone route fixtures deliberately have no parent outlet. Match
+        // React Router's null-context contract; the route handles that case.
+        useOutletContext:()=>null,
       };
       if(specifier.endsWith('/auth.server'))return {getStaffSession:async(_env,_request,touch,options)=>{
         authCalls.push([touch,options?.throwOnError]);
