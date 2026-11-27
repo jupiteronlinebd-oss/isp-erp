@@ -163,3 +163,60 @@ assert.match(native,/connectionStatus === 'online' \? styles\.onlineDot/);
 assert.match(native,/connectionStatus==='offline'\?/);
 assert.match(native,/!connectionStatus\?<Text style=\{styles\.muted\}/);
 console.log('Mobile cached customer connection: 16 freshness cases and presentation guards passed');
+
+
+// Identity verification must distinguish temporary storage failures from expiry.
+{
+  const staff = {staffId: 11, name: 'Staff fixture', email: 'fixture@example.test', role: 'staff', permissions: ['customers.view']};
+  const client = {customerId: 42, name: 'Client fixture', clientCode: 'C42'};
+  const env = {};
+  const context = {cloudflare: {env}};
+  const request = new Request('https://example.test/api/mobile/session');
+  for (const [file, name, session, payload] of [
+    ['api.mobile.session.tsx', 'getStaffSession', staff, {success: true, user: {staffId:11, name:staff.name, email:staff.email, role:staff.role}, permissions:staff.permissions}],
+    ['api.client.me.tsx', 'getClientSession', client, {success:true, customer:{name:client.name, customerCode:client.clientCode}}],
+  ]) {
+    const source = readFileSync('app/routes/'+file, 'utf8').replace(/^import .*;\n/gm, '').replace('export async function', 'async function');
+    for (const scenario of ['valid', 'missing', 'outage']) {
+      let called = 0;
+      const lookup = async (...args) => {
+        called++;
+        assert.equal(args[0], env);
+        assert.equal(args[1], request);
+        assert.deepEqual(args.at(-1), {throwOnError:true});
+        if (name === 'getStaffSession') assert.equal(args[2], false);
+        if (scenario === 'outage') throw Error('private storage failure');
+        return scenario === 'valid' ? session : null;
+      };
+      const loader = new Function(name, stripTypeScriptTypes(source) + '\nreturn loader;')(lookup);
+      const response = await loader({request, context});
+      assert.equal(called, 1);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      const body = await response.json();
+      assert.equal(response.status, scenario === 'valid' ? 200 : scenario === 'missing' ? 401 : 503);
+      if (scenario === 'valid') assert.deepEqual(body, payload);
+      else { assert.equal(body.success, false); assert.equal(body.retryable, scenario === 'outage' ? true : undefined); assert.doesNotMatch(JSON.stringify(body), /private storage/); }
+    }
+  }
+  const worker = readFileSync('workers/app.ts','utf8');
+  const start = worker.indexOf('    if (isClientOnlyPath) {');
+  const end = worker.indexOf('    } else if (!publicPaths.has(page)', start);
+  assert(start >= 0 && end > start, 'Client authorization gate missing');
+  const block = worker.slice(start,end+5);
+  const runGate = new Function('getClientSession','securityHeaders','signInRedirect','isSameOrigin',stripTypeScriptTypes('async function gate(env, request, path, page, isClientOnlyPath) {\n'+block+'\nreturn null;\n}')+'\nreturn gate;');
+  for (const [scenario,path,method,sameOrigin,status] of [
+    ['outage','/api/client/me','GET',true,503], ['outage','/client','GET',true,503],
+    ['missing','/api/client/me','GET',true,401], ['missing','/client','GET',true,302],
+    ['valid','/api/client/me','GET',true,null], ['valid','/api/mobile/client','POST',false,403],
+    ['valid','/api/mobile/client','POST',true,null],
+  ]) {
+    const req = new Request('https://example.test'+path, {method});
+    let calls = 0;
+    const gate = runGate(async (e,r,opts)=>{calls++;assert.equal(e,env);assert.equal(r,req);assert.deepEqual(opts,{throwOnError:true});if(scenario==='outage')throw Error('private storage failure');return scenario==='valid'?client:null;}, r=>r, ()=>new Response(null,{status:302}), ()=>sameOrigin);
+    const response = await gate(env,req,path,path,true);
+    assert.equal(calls,1);
+    assert.equal(response?.status ?? null,status);
+    if(status===503){assert.equal(response.headers.get('Cache-Control'),'no-store');const raw=await response.text();assert.doesNotMatch(raw,/private storage/);if(path.startsWith('/api/'))assert.equal(JSON.parse(raw).retryable,true);}
+  }
+  console.log('Mobile identity outage regression: 13 cases passed');
+}
