@@ -147,6 +147,7 @@ node scripts/test-backup-d1-export.mjs
 node scripts/test-backup-isolated.mjs
 node scripts/test-backup-d1-verify.mjs
 node scripts/test-btrc-ha-kit.mjs
+node scripts/test-dnsb-collector-policy.mjs
 node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
 node --experimental-sqlite --experimental-strip-types scripts/test-activation-invoices.mjs
