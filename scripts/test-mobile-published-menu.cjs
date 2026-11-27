@@ -166,6 +166,19 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  result=await route.loader({request,context});
  body=await result.json();
  assert.deepEqual(Array.from(body.items,x=>x.key),['customers','billing','collection','support']);
+ // Payment-only staff retain the existing native combined Billing entry.
+ // Collection still requires its separately managed UI capability.
+ actor={...staff,permissions:['payments.view']};
+ result=await route.loader({request,context});
+ body=await result.json();
+ assert.deepEqual(Array.from(body.items,x=>x.key),['billing']);
+ const paymentOnlyMenu=native.parseNativeMenu(body);
+ assert.ok(paymentOnlyMenu);
+ assert.deepEqual(Array.from(native.visibleNativeMenu(actor,paymentOnlyMenu),x=>x.key),['billing']);
+ actor={...staff,permissions:['payments.view','ui.resource.menu.collect.view']};
+ result=await route.loader({request,context});
+ body=await result.json();
+ assert.deepEqual(Array.from(body.items,x=>x.key),['billing','collection']);
  actor={...staff,permissions:['customers.view']};
  result=await route.loader({request,context});
  body=await result.json();

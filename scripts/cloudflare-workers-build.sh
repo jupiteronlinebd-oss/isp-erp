@@ -87,6 +87,10 @@ echo "Starting independent mobile dependency, lint, typecheck and web export: $r
 setsid bash -Eeuo pipefail -c '
   release_sha="$1"
   npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
+  export NODE_PATH="$PWD/apps/mobile/node_modules${NODE_PATH:+:$NODE_PATH}"
+  node scripts/test-mobile-auth-runtime.mjs
+  node scripts/test-mobile-storage-serial.mjs
+  node scripts/test-mobile-native-role-navigation.mjs
   npm run lint --prefix apps/mobile
   npm run typecheck --prefix apps/mobile
   # Reuse the existing mobile validation helper exactly once, after npm ci.
@@ -171,9 +175,6 @@ node scripts/test-tenant-business-boundaries.mjs
 node scripts/test-tenant-installation-preflight.mjs
 node scripts/test-tenant-stage-config.mjs
 node scripts/test-mobile-client-optional-data.mjs
-node scripts/test-mobile-auth-runtime.mjs
-node scripts/test-mobile-storage-serial.mjs
-node scripts/test-mobile-native-role-navigation.mjs
 node apps/control-plane/test-entitlements.mjs
 python3 apps/control-plane/test_registry.py
 node apps/control-plane/test-worker.mjs
