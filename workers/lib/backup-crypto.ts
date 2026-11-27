@@ -7,6 +7,8 @@
  * Never log plaintext, the encryption secret or derived keys.
  */
 const encoder = new TextEncoder();
+const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
+const ENVELOPE_BYTES = 12 + 16;
 
 export type BackupObjectReceipt = {
   key: string;
@@ -56,7 +58,7 @@ export async function writeVerifiedBackupChunk(
   if (!key.startsWith("backups/" + runId + "/") || key.includes("..") || key.length > 900) {
     throw new Error("Invalid backup object path");
   }
-  if (plain.byteLength === 0 || plain.byteLength > 4 * 1024 * 1024) {
+  if (plain.byteLength === 0 || plain.byteLength > MAX_CHUNK_BYTES) {
     throw new Error("Backup chunk must be between 1 byte and 4 MiB");
   }
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -68,12 +70,17 @@ export async function writeVerifiedBackupChunk(
   packed.set(iv);
   packed.set(encrypted, iv.length);
   const digest = await sha256(packed);
-  await bucket.put(key, packed, {
+  // Atomic create-only write: never replace an already admitted chunk or
+  // manifest, even when two writers race or a previous response was lost.
+  const created = await bucket.put(key, packed, {
+    onlyIf: new Headers({ "If-None-Match": "*" }),
     httpMetadata: { contentType: "application/octet-stream" },
     customMetadata: { format: "jupiterbd-backup-chunk-v1", sha256: digest },
   });
+  if (!created) throw new Error("Backup object already exists; reconcile without overwriting");
   const stored = await bucket.get(key);
   if (!stored) throw new Error("Encrypted backup object could not be read back");
+  if (stored.size !== packed.byteLength) throw new Error("Encrypted backup object integrity verification failed");
   const storedBytes = new Uint8Array(await stored.arrayBuffer());
   if (storedBytes.byteLength !== packed.byteLength || await sha256(storedBytes) !== digest) {
     throw new Error("Encrypted backup object integrity verification failed");
@@ -89,11 +96,22 @@ export async function decryptVerifiedBackupChunk(
   runId: string,
   receipt: BackupObjectReceipt,
 ): Promise<Uint8Array> {
-  if (!receipt.key.startsWith("backups/" + runId + "/") || receipt.key.includes("..")) {
+  if (!/^[a-zA-Z0-9_-]{8,128}$/.test(runId) || !receipt ||
+      typeof receipt.key !== "string" || !receipt.key.startsWith("backups/" + runId + "/") ||
+      receipt.key.includes("..") || receipt.key.length > 900) {
     throw new Error("Invalid backup receipt path");
+  }
+  if (receipt.format !== "jupiterbd-backup-chunk-v1" ||
+      !Number.isSafeInteger(receipt.plaintextBytes) || receipt.plaintextBytes < 1 ||
+      receipt.plaintextBytes > MAX_CHUNK_BYTES ||
+      receipt.ciphertextBytes !== receipt.plaintextBytes + ENVELOPE_BYTES ||
+      typeof receipt.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(receipt.sha256)) {
+    throw new Error("Invalid backup receipt envelope");
   }
   const object = await bucket.get(receipt.key);
   if (!object) throw new Error("Backup object missing");
+  // Check bounded object metadata before allocating its full body.
+  if (object.size !== receipt.ciphertextBytes) throw new Error("Backup ciphertext integrity verification failed");
   const packed = new Uint8Array(await object.arrayBuffer());
   if (packed.byteLength !== receipt.ciphertextBytes || await sha256(packed) !== receipt.sha256) {
     throw new Error("Backup ciphertext integrity verification failed");
