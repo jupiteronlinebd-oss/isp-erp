@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {createHmac,webcrypto} from "node:crypto";
+import {DatabaseSync} from "node:sqlite";
+import vm from "node:vm";
+import ts from "typescript";
+const compile=(file,resolve=()=>null)=>{
+ const exports={};
+ const source=readFileSync(file,"utf8"),result=ts.transpileModule(source,{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}});
+ assert.equal(result.diagnostics.length,0,file);
+ vm.runInNewContext(result.outputText,{exports,require:resolve,URL,Date,AbortSignal,Response,Request,TextEncoder,TextDecoder,crypto:webcrypto,fetch:()=>{throw Error("Unexpected real network");}});
+ return exports;
+};
+const status=compile("app/lib/invoice-delivery.ts"), wa=compile("app/lib/invoice-whatsapp.server.ts",()=>status);
+const db=new DatabaseSync(":memory:");
+db.exec(`
+CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number TEXT,customer_id INT,amount REAL,due_date TEXT,status TEXT,archived_at TEXT,billing_run_id TEXT,created_at TEXT DEFAULT(datetime('now')));
+CREATE TABLE customers(id INTEGER PRIMARY KEY,mobile_number TEXT,phone TEXT,archived_at TEXT);
+CREATE TABLE activation_invoice_coverage(invoice_id INT,customer_id INT);
+CREATE TABLE invoice_generation_runs(run_id TEXT,source TEXT);
+CREATE TABLE customer_notification_consent(customer_id INTEGER PRIMARY KEY,whatsapp_opt_in INTEGER NOT NULL DEFAULT 0,sms_opt_in INTEGER NOT NULL DEFAULT 0,updated_at TEXT);
+INSERT INTO customers VALUES(1,NULL,'01700000000',NULL),(2,'01800000000',NULL,NULL);
+INSERT INTO invoices(id,invoice_number,customer_id,amount,status,billing_run_id) VALUES(98,'OLD',1,525,'unpaid','base');
+INSERT INTO invoice_generation_runs VALUES('base','scheduled');
+`);
+db.exec(readFileSync("migrations/2026-11-27_invoice_whatsapp_delivery.sql","utf8"));
+db.exec("INSERT INTO invoices(id,invoice_number,customer_id,amount,status,billing_run_id) VALUES(1,'DEMO-001',1,525,'unpaid','next'),(2,'DEMO-002',1,525,'unpaid','manual'),(3,'DEMO-003',2,525,'unpaid',NULL)");
+db.exec("INSERT INTO invoice_generation_runs VALUES('next','scheduled'),('manual','manual'); INSERT INTO activation_invoice_coverage VALUES(3,2),(1,1);");
+assert.deepEqual(db.prepare("SELECT invoice_id FROM invoice_whatsapp_delivery ORDER BY invoice_id").all().map(x=>x.invoice_id),[1,3]);
+const adapter={prepare(sql){function ps(args){return {bind:(...args)=>ps(args),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>({meta:{changes:Number(db.prepare(sql).run(...args).changes)}})};}return ps([]);}};
+const config={accessToken:"synthetic-token",phoneNumberId:"123456789",graphVersion:"v25.0",appSecret:"synthetic-app-signing-secret",verifyToken:"synthetic-dedicated-verify-token",liveFrom:new Date(Date.now()-120000).toISOString().replace(/\.\d+Z$/,"Z")};
+const env={DB:adapter,WHATSAPP_INVOICE_API:JSON.stringify(config)};
+assert.equal((await wa.invoiceWhatsappPreference(adapter,1)).optedIn,false);
+assert.equal(await wa.saveInvoiceWhatsappPreference(adapter,1,true),true);
+assert.equal((await wa.invoiceWhatsappPreference(adapter,1)).optedIn,true);
+assert.equal((await wa.invoiceWhatsappPreference(adapter,2)).optedIn,false);
+assert.equal(db.prepare("SELECT whatsapp_opt_in FROM customer_notification_consent WHERE customer_id=1").get().whatsapp_opt_in,0);
+const fixture={invoice_id:1,invoice_number:"DEMO-001",amount:525,due_date:"2026-12-20",phone:"01700000000",consent_phone:"8801700000000",created_at:new Date().toISOString().replace(/\.\d+Z$/,"Z"),invoice_current:1,customer_current:1,notes:"PRIVATE-NEVER-SEND",last_error:"INTERNAL-NEVER-SEND"};
+let sends=0;
+const call=async(endpoint,options)=>{
+ sends++;assert.equal(endpoint,"https://graph.facebook.com/v25.0/123456789/messages");
+ const body=JSON.parse(options.body);
+ assert.equal(body.to,"8801700000000");
+ assert.equal(body.template.name,"jupiterbd_invoice_ready");
+ assert.equal(body.template.components[0].parameters[3].text,"https://erp.jupiterbd.net/client/login");
+ assert.doesNotMatch(options.body,/PRIVATE|INTERNAL|synthetic-token/);
+ return Response.json({messages:[{id:"wamid.fixture-delivery"}]});
+};
+for(const [params,reason] of [[{consent_phone:null},"no_consent"],[{phone:"01900000000"},"no_consent"],[{invoice_current:0},"unavailable_invoice"],[{created_at:"2025-01-01 00:00:00"},"before_activation"]])assert.equal((await wa.sendInvoiceWhatsapp(env,{...fixture,...params},call)).reason,reason);
+assert.equal((await wa.sendInvoiceWhatsapp({DB:adapter},fixture,call)).reason,"provider_setup");
+assert.equal(sends,0);
+assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,call)).status,"sent");assert.equal(sends,1);
+assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,async()=>new Response(null,{status:500}))).status,"unknown");
+assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,async()=>new Response(null,{status:400}))).reason,"provider_template");
+assert.equal(await wa.saveInvoiceWhatsappPreference(adapter,1,false),true);
+assert.equal((await wa.invoiceWhatsappPreference(adapter,1)).optedIn,false);
+const url="https://erp.example.invalid/api/whatsapp/invoice-webhook";
+assert.equal(await (await wa.invoiceWhatsappWebhook(new Request(url+"?hub.mode=subscribe&hub.challenge=42&hub.verify_token="+config.verifyToken),env)).text(),"42");
+assert.equal((await wa.invoiceWhatsappWebhook(new Request(url,{method:"POST",body:"{}"}),env)).status,403);
+db.exec("UPDATE invoice_whatsapp_delivery SET status='sent',provider_message_id='wamid.fixture-delivery' WHERE invoice_id=1");
+const at=Math.floor(Date.now()/1000);
+const webhook=async(state,timestamp,phone=config.phoneNumberId)=>{
+ const body=JSON.stringify({object:"whatsapp_business_account",entry:[{changes:[{field:"messages",value:{metadata:{phone_number_id:phone},statuses:[{id:"wamid.fixture-delivery",status:state,timestamp,errors:[{message:"PRIVATE ERROR"}]}]}}]}]});
+ return wa.invoiceWhatsappWebhook(new Request(url,{method:"POST",body,headers:{"x-hub-signature-256":"sha256="+createHmac("sha256",config.appSecret).update(body).digest("hex")}}),env);
+};
+assert.equal((await webhook("failed",at,"999999999")).status,204);
+assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"sent");
+assert.equal((await webhook("failed",at)).status,204);
+assert.equal(db.prepare("SELECT reason FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().reason,"delivery_failed");
+assert.equal((await webhook("sent",at-1)).status,204);
+assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"failed");
+await webhook("delivered",at+1);await webhook("read",at+2);await webhook("failed",at+3);
+assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"read");
+for(const f of ["app/routes/billing.tsx","app/routes/client-portal.tsx","workers/app.ts"]){
+ const ast=ts.createSourceFile(f,readFileSync(f,"utf8"),ts.ScriptTarget.Latest,true,f.endsWith("tsx")?ts.ScriptKind.TSX:ts.ScriptKind.TS);
+ assert.equal(ast.parseDiagnostics.length,0);
+}
+console.log("PASS: no backfill or manual enqueue, opt-in/off scoped and phone-bound, private fields excluded, signed and out-of-order delivery tracking, safe reason codes.");

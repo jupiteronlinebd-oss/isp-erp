@@ -1,3 +1,4 @@
+import {invoiceWhatsappPreference,saveInvoiceWhatsappPreference} from "../lib/invoice-whatsapp.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
 import { redirect, useFetcher, useLoaderData, useRevalidator } from "react-router";
@@ -51,7 +52,8 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
       WHERE m.customer_id=? AND t.customer_id=? AND lower(t.status) IN ('open','in_progress','pending')
       ORDER BY m.created_at DESC,m.id DESC LIMIT 300`,[session.customerId,session.customerId]),
   ]);
-  return {customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
+  const whatsappInvoiceConsent=await invoiceWhatsappPreference(env.DB,session.customerId).catch(()=>({available:false,phoneSuffix:null,optedIn:false}));
+  return {customer,audit,whatsappInvoiceConsent,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
 }
 export async function action({request,context}:ActionFunctionArgs){
   const headers={"Cache-Control":"no-store"};
@@ -60,6 +62,12 @@ export async function action({request,context}:ActionFunctionArgs){
   const session=await getClientSession(env,request);
   if(!session)return Response.json({success:false,error:"Customer login required"},{status:401,headers});
   let form:FormData;try{form=await request.formData();}catch{return Response.json({success:false,error:"Invalid request body"},{status:400,headers});}
+  if(form.get("intent")==="invoice-whatsapp-consent"){
+    const choice=form.get("choice");
+    if(choice!=="enable"&&choice!=="disable")return Response.json({success:false,error:"Invalid preference"},{status:400,headers});
+    const saved=await saveInvoiceWhatsappPreference(env.DB,session.customerId,choice==="enable").catch(()=>false);
+    return Response.json({success:saved},{status:saved?200:409,headers});
+  }
   const ticketId=Number(form.get("ticket_id"));
   const message=String(form.get("message")||"").trim();
   if(form.get("intent")!=="reply"||!Number.isSafeInteger(ticketId)||ticketId<=0||!message||message.length>2000)return Response.json({success:false,error:"Enter a reply under 2,000 characters"},{status:400,headers});
@@ -73,9 +81,10 @@ export async function action({request,context}:ActionFunctionArgs){
   return Response.json({success:true,message:"Your reply was added to the ticket"},{headers});
 }
 export default function ClientPortalPage() {
-    const { t } = useUiLanguage();
-const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=useLoaderData<typeof loader>();
+    const { t, language } = useUiLanguage();
+const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages,whatsappInvoiceConsent}=useLoaderData<typeof loader>();
   const chatFetcher=useFetcher<any>();
+  const consentFetcher=useFetcher<{success:boolean}>();
   const revalidator=useRevalidator();
   const [drafts,setDrafts]=useState<Record<number,string>>({});
   const [busy,setBusy]=useState(false);
@@ -137,6 +146,19 @@ const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=us
       <div><h1 style={{fontSize:24,margin:0}}>{t("Customer Portal")}</h1><p style={{color:"#64748b"}}>Welcome, {customer.name}</p></div>
       <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><a href="/mobile-app/android.apk" style={{padding:"9px 14px",borderRadius:6,background:"#e8f3f8",color:"#21465e",fontWeight:700,textDecoration:"none"}}>{t("Download Android App")}</a><button onClick={logout} disabled={busy} style={{padding:"9px 14px",border:0,borderRadius:6,background:"#21465e",color:"#fff"}}>{busy?"Please wait…":"Logout"}</button></div>
     </header>
+    {whatsappInvoiceConsent.available&&<section aria-label="WhatsApp invoice notices" style={{border:"1px solid #dbe3eb",padding:12,borderRadius:8,marginTop:12}}>
+      <strong>{language==="bn"?"WhatsApp-এ নতুন বিলের খবর":"New invoice notices on WhatsApp"}</strong>
+      <p>{whatsappInvoiceConsent.phoneSuffix
+       ?(language==="bn"?"নম্বরের শেষ চার অঙ্ক: ":"Number ending in: ")+whatsappInvoiceConsent.phoneSuffix
+       :(language==="bn"?"অ্যাকাউন্টে সঠিক মোবাইল নম্বর নেই।":"Your account does not have a valid mobile number.")}</p>
+      <consentFetcher.Form method="post">
+        <input type="hidden" name="intent" value="invoice-whatsapp-consent"/>
+        <button type="submit" name="choice" value={whatsappInvoiceConsent.optedIn?"disable":"enable"} disabled={consentFetcher.state!=="idle"||(!whatsappInvoiceConsent.phoneSuffix&&!whatsappInvoiceConsent.optedIn)}>
+          {whatsappInvoiceConsent.optedIn?(language==="bn"?"WhatsApp বিল বন্ধ করুন":"Stop WhatsApp invoice notices"):(language==="bn"?"এই নম্বরে WhatsApp বিল চাই":"Allow WhatsApp invoice notices on this number")}
+        </button>
+      </consentFetcher.Form>
+      {consentFetcher.data&&<p role="status">{consentFetcher.data.success?(language==="bn"?"পছন্দ সেভ হয়েছে।":"Preference saved."):(language==="bn"?"সেভ হয়নি, আবার চেষ্টা করুন।":"Could not save. Please try again.")}</p>}
+    </section>}
     <section style={{marginTop:18,display:"grid",gridTemplateColumns:"minmax(220px,300px) minmax(0,1fr)",gap:16,alignItems:"start"}}>
       <aside style={{background:"#fff",border:"1px solid #dbe3eb",borderRadius:10,overflow:"hidden",boxShadow:"0 2px 8px #0f172a0d"}}>
         <div style={{height:76,background:"#21465e"}}/>
@@ -207,3 +229,4 @@ const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=us
     </section>
   </main>;
 }
+
