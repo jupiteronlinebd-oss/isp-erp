@@ -39,14 +39,14 @@ export async function generateMonthlyBtrcDisReport(db: BtrcDisDb, month: string)
   // Optional tax metadata is absent on legacy installations until migration.
   const invoiceColumns=(await db.prepare("PRAGMA table_info(invoices)").all<{name:string}>()).results||[];
   const packageColumns=(await db.prepare("PRAGMA table_info(packages)").all<{name:string}>()).results||[];
-  const hasVat=["base_amount","vat_amount","vat_percent","vat_calc_type","vat_snapshot_at"].every(k=>invoiceColumns.some(c=>c.name===k));
+  const hasVat=["base_amount","vat_amount","vat_percent","vat_calc_type","vat_snapshot_at","vat_snapshot_source"].every(k=>invoiceColumns.some(c=>c.name===k));
   const hasPackageVat=packageColumns.some(c=>c.name==="is_vat_enabled");
   const taxRows=hasVat?(await db.prepare(`SELECT customer_id, COUNT(*) AS invoice_count,
       MIN(amount) AS amount,MIN(base_amount) AS base_amount,MIN(vat_amount) AS vat_amount,
-      MIN(vat_percent) AS vat_percent,MIN(vat_calc_type) AS vat_calc_type,MIN(vat_snapshot_at) AS vat_snapshot_at
+      MIN(vat_percent) AS vat_percent,MIN(vat_calc_type) AS vat_calc_type,MIN(vat_snapshot_at) AS vat_snapshot_at,MIN(vat_snapshot_source) AS vat_snapshot_source
       FROM invoices WHERE billing_period=? AND archived_at IS NULL AND lower(COALESCE(status,'')) NOT IN('cancelled','canceled','void')
       GROUP BY customer_id HAVING COUNT(*)=1`).bind(month).all<Record<string,unknown>>()).results||[]:[];
-  const taxByCustomer=new Map(taxRows.map(r=>[Number(r.customer_id),verifiedInvoiceVat(r)]));
+  const taxByCustomer=new Map(taxRows.map(r=>[Number(r.customer_id),r.vat_snapshot_source==='recurring_tariff'?verifiedInvoiceVat(r):null]));
   const result = await db.prepare(`
     SELECT c.id AS customer_id,
       COALESCE(c.client_type,'') AS client_type,
