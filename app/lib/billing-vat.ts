@@ -1,0 +1,38 @@
+/** Money calculation only; no automatic invoice or payment mutations.
+ * The caller supplies the configured tax rate, not an asserted statutory rate.
+ * Integer poisha and basis points make the rounded components sum exactly.
+ */
+export type VatMode="included"|"excluded";
+function scaled(value:unknown,max:number){
+ if(typeof value!=="number"&&typeof value!=="string")throw Error("INVALID_DECIMAL");
+ const text=String(value);
+ if(!/^(?:0|[1-9]\d{0,10})(?:\.\d{1,2})?$/.test(text))throw Error("INVALID_DECIMAL");
+ const [whole,frac=""]=text.split(".");
+ const out=Number(whole)*100+Number(frac.padEnd(2,"0"));
+ if(!Number.isSafeInteger(out)||out>max)throw Error("INVALID_DECIMAL");
+ return out;
+}
+const money=(poisha:bigint)=>Number(poisha)/100;
+const divRound=(num:bigint,den:bigint)=>(num*2n+den)/(2n*den);
+export function computePackageVat(packagePrice:number|string,isVatEnabled:boolean,vatCalcType:VatMode,vatPercent:number|string){
+ if(typeof isVatEnabled!=="boolean"||!["included","excluded"].includes(vatCalcType))throw Error("INVALID_VAT_MODE");
+ const price=BigInt(scaled(packagePrice,100000000000)),rate=BigInt(scaled(vatPercent,10000));
+ let base=price,vat=0n;
+ if(isVatEnabled&&rate>0n){
+  if(vatCalcType==="included"){base=divRound(price*10000n,10000n+rate);vat=price-base;}
+  else vat=divRound(price*rate,10000n);
+ }
+ return {publicPrice:money(price),baseAmount:money(base),vatAmount:money(vat),totalPayable:money(base+vat)};
+}
+export function verifiedInvoiceVat(row:Record<string,unknown>){
+ try{
+  if(typeof row.vat_snapshot_at!=="string"||!Number.isFinite(Date.parse(row.vat_snapshot_at)))return null;
+  if(!["off","included","excluded"].includes(String(row.vat_calc_type)))return null;
+  const base=scaled(row.base_amount,100000000000),vat=scaled(row.vat_amount,100000000000),gross=scaled(row.amount,200000000000),rate=scaled(row.vat_percent,10000);
+  if(base+vat!==gross)return null;
+  if(row.vat_calc_type==="off"&&(rate!==0||vat!==0))return null;
+  const expected=computePackageVat(row.vat_calc_type==="included"?gross/100:base/100,row.vat_calc_type!=="off",row.vat_calc_type==="included"?"included":"excluded",rate/100);
+  if(expected.baseAmount!==base/100||expected.vatAmount!==vat/100||expected.totalPayable!==gross/100)return null;
+  return {baseAmount:base/100,vatAmount:vat/100,totalPayable:gross/100};
+ }catch{return null;}
+}
