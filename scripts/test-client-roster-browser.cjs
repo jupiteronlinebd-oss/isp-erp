@@ -692,6 +692,47 @@ async function main() {
         console.log('PASS phone table',name,width,theme);
       }finally{await page.close();}
     }
+    // Use an entirely synthetic image served by the isolated browser fixture.
+    // Opening a photo must never navigate or trigger the row's action/checkbox.
+    for(const name of ['customers','billing','monitoring'])for(const theme of ['light','dark']){
+      const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
+      try{
+        await page.route('**/*',route=>{
+          const url=new URL(route.request().url());
+          if(url.origin!==origin)return route.abort();
+          if(/^\/api\/customer-documents\/\d+\/photo$/.test(url.pathname))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="500" height="400"><rect width="500" height="400" fill="#dde5f0"/><circle cx="250" cy="200" r="100" fill="#264b7c"/></svg>'});
+          if(['/customers','/billing/list','/network/online-clients'].includes(url.pathname))return route.fulfill({contentType:'text/html',body:'<!doctype html><title>Native GET fixture</title>'});
+          return route.continue();
+        });
+        await page.goto(origin+'/?page='+name+'&theme='+theme+'&scenario=phone-density&photos=demo');
+        const photo=page.locator('button.roster-photo-trigger').first();
+        await photo.waitFor({state:'visible'});
+        await photo.locator('img').evaluate(image=>image.decode());
+        const locationBefore=page.url();
+        const pageCount=page.context().pages().length;
+        await photo.click();
+        const dialog=page.locator('dialog.roster-photo-dialog[open]');
+        await dialog.waitFor({state:'visible'});
+        const full=dialog.locator('img.roster-photo-full');
+        await full.evaluate(image=>image.decode());
+        assert.ok((await full.boundingBox()).width>(await photo.boundingBox()).width*3,'Photo preview is substantially larger than thumbnail');
+        assert.equal(page.url(),locationBefore);assert.equal(page.context().pages().length,pageCount,'No page or tab opens');
+        await dialog.getByRole('button',{name:'Close photo'}).click();
+        await dialog.waitFor({state:'detached'});
+        assert.equal(page.url(),locationBefore);
+        assert.equal(await photo.evaluate(element=>document.activeElement===element),true,'Focus returns to the thumbnail');
+        const searchForm=page.locator('form.roster-table-search');
+        const search=searchForm.locator('input[type="search"]');
+        await search.fill('Fixture client');
+        const routePath=name==='customers'?'/customers':name==='billing'?'/billing/list':'/network/online-clients';
+        const requestPromise=page.waitForRequest(request=>new URL(request.url()).pathname===routePath&&request.isNavigationRequest());
+        await searchForm.locator('button[type="submit"]').click();
+        const request=await requestPromise;
+        assert.equal(request.method(),'GET');assert.equal(new URL(request.url()).searchParams.get('q'),'Fixture client');
+        assert.equal(new URL(request.url()).searchParams.has('page'),false,'Search begins from the first page');
+        console.log('PASS same-page photo and native search',name,theme);
+      }finally{await page.close();}
+    }
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
     for(const width of [1536,390,980])for(const theme of ['light','dark']){
@@ -850,7 +891,7 @@ async function main() {
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);
-        assert.equal(await page.locator('.ocm-reference-panel input[name="q"]').count(),1);
+        assert.equal(await page.locator('.ocm-reference-panel input[type="search"][name="q"]').count(),1);
         await page.locator('.ocm-reference-panel .ocm-column-menu summary').click();
         const menu=page.locator('.ocm-reference-panel .ocm-column-menu');
         await menu.getByLabel('Switch Port',{exact:true}).uncheck();
@@ -909,6 +950,9 @@ async function main() {
         assert.deepEqual(errors, [], 'Actual application render must not throw');
         assert.equal(measured.theme, theme);
         assert.equal(measured.searches, 1, 'Exactly one visible directory search');
+        assert.equal(await page.locator('form.roster-table-search input[type="search"]').count(),1);
+        assert.equal(await page.locator('form.roster-table-search button[type="submit"]').count(),1);
+        assert.ok(await page.locator('form.roster-table-search').evaluate(el=>Boolean(el.nextElementSibling?.querySelector('table.client-roster-table'))),'Search sits immediately above its roster table');
         assert.equal(measured.tableCount, 1, 'One responsive roster');
         assert.equal(measured.rowCount, 5);
         assert.equal(measured.controlCount, 5, 'Exactly one connection control per customer');

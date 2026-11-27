@@ -65,6 +65,7 @@ INSERT INTO invoice_notification_queue VALUES(100,'email','failed','Email provid
 const route=load("app/routes/billing.tsx",{
  "./unused":null,
  "../lib/invoice-delivery":delivery,
+ "../lib/invoice-whatsapp.server":{parseInvoiceWhatsappConfig:()=>null},
  "../lib/activation-invoice-writer.server":{activationInvoiceSchemaReady:async()=>false,combinedActivationSchemaReady:async()=>false},
  "../lib/activation-billing-review.server":{manualInvoiceCreationDisabled:async()=>true},
  "../lib/customer-branch-scope.server":{STAFF_CUSTOMER_SCOPE_SQL:"1=1"},

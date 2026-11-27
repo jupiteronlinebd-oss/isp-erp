@@ -1,7 +1,7 @@
 import { useRosterPhoneTable } from "../lib/use-roster-phone-table";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
-import { ListColumns, ListActions, GroupedListCells, RosterSyncToolbar, useRosterStatusSync, type ListGroup } from "../components/ListColumns";
+import { ListColumns, ListActions, GroupedListCells, RosterSyncToolbar, useRosterStatusSync, useScopedRosterSelection, RosterCustomerPhoto, type ListGroup } from "../components/ListColumns";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff, readListLayout } from "../lib/list-layout.server";
 const customerRemainingDays = (value: string | null | undefined): string => {
@@ -53,7 +53,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const scopeArgs = adminScope ? [] : [session.staffId];
   const url = new URL(request.url);
 
-  const search = url.searchParams.get("q") || "";
+  const search = (url.searchParams.get("q") || "").trim().slice(0,100);
   const requestedStatus = (url.searchParams.get("status") || "").toLowerCase();
   const status = ["active", "inactive", "left", "blocked", "deactivated", "waiver"].includes(requestedStatus) ? requestedStatus : "";
   const uiTable=await tableSettings(db,"clients");
@@ -100,9 +100,17 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db, customerRows.map((row: any) => Number(row.id)),
     { staffId: session.staffId, allBranches: adminScope }, false, Date.now(), true,
   ) : null;
+  // Resolve only photo availability for already authorized rows, never return R2 keys.
+  const photoIds=new Set<number>();
+  if(mayReadColumn("Customer Name")&&customerRows.length){
+    try{
+      const photos=await db.prepare("SELECT c.id FROM customers c WHERE c.archived_at IS NULL AND c.customer_photo_key LIKE 'customers/%' AND c.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"+scopeSql).bind(JSON.stringify(customerRows.map(row=>Number(row.id))),...scopeArgs).all<{id:number}>();
+      for(const photo of photos.results||[])photoIds.add(Number(photo.id));
+    }catch{/* Older schema or unavailable document metadata: show initials. */}
+  }
   const data = customerRows.map((row: any) => {
     const observation = observations?.observations.get(Number(row.id));
-    return { ...row, live_traffic: observation ? {
+    return { ...row, roster_has_photo:photoIds.has(Number(row.id))?1:0, live_traffic: observation ? {
       live_pppoe_ip: observation.ip_state==="live"?observation.live_pppoe_ip:null, ip_state:observation.ip_state,
       download_bps: observation.download_bps, upload_bps: observation.upload_bps,
       sampled_at: observation.rate_sampled_at, is_fresh: Boolean(observation.rate_sampled_at),
@@ -236,7 +244,9 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const mayCollect = Boolean(canPay && canViewPayments && receiveAction);
   const sourceFieldVisible = (id: string) => listView.items.some(item => item.id === id && item.place === "column");
   const canShowNetworkDetails = canNetworkDetails && sourceFieldVisible("c18") && sourceFieldVisible("c19");
-  const [selected, setSelected] = useState<number[]>([]);
+  const pageIds = data.map((customer: any) => Number(customer.id));
+  const selectionScope=JSON.stringify([search,status,page,limit,sort,direction,filters]);
+  const [selected,setSelected]=useScopedRosterSelection(selectionScope,canSelect?pageIds:[]);
   const [bulkOpen,setBulkOpen]=useState(false);
   const [bulkAction, setBulkAction] = useState("set-status");
   const [bulkValue, setBulkValue] = useState("inactive");
@@ -248,7 +258,6 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const [bulkMessage, setBulkMessage] = useState("");
   const [bulkDistrict, setBulkDistrict] = useState("");
   const [bulkUpazila, setBulkUpazila] = useState("");
-  const pageIds = data.map((customer: any) => Number(customer.id));
   const pageSelectableIds = pageIds.slice(0, 100);
   const allSelected = pageSelectableIds.length > 0 && pageSelectableIds.every((id: number) => selected.includes(id));
   const toggleCustomerSelection = (id: number, checked: boolean) => {
@@ -421,7 +430,6 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=unknown" title={t("Unverified or stale")}><span className="roster-kpi-icon" aria-hidden="true">?</span><span><strong>{stats.presence.available?stats.presence.unknown?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Unknown / Stale Clients")}</small></span></Link>}
       </section>
       <nav className="roster-filterbar" aria-label={t("Client filters")}>
-        <div className="list-search"><input data-list-search form="client-list-filters" aria-label={t("Search")} type="search" name="q" defaultValue={search} placeholder={t("Search name, code, PPPoE, mobile…")} /><button type="submit" form="client-list-filters">{t("Search")}</button></div>
         <select aria-label={t("Area")} value={filters.zone} onChange={e=>navigate(filterUrl({zone:e.target.value,sub_zone:"",box:""}))}><option value="">{t("All areas")}</option>{filterOptions.zones.map((z:any)=><option key={z.id} value={z.id}>{z.name}</option>)}</select>
         <select aria-label={t("Package")} value={filters.packageId} onChange={e=>navigate(filterUrl({package:e.target.value}))}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
         <div className="roster-tabs">
@@ -433,7 +441,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         <ListColumns phoneRoster={phoneRoster} list="clients" view={listView}/>
       </nav>
       <div className="customer-card">
-        <Form id="client-list-filters" method="get" action="/customers" style={{display:"grid",gap:12}}>
+        <Form id="client-list-filters" key={selectionScope} method="get" action="/customers" style={{display:"grid",gap:12}}><input type="hidden" name="q" value={search}/><input type="hidden" name="limit" value={limit}/>
           <details className="list-filters">
             <summary style={{cursor:"pointer",color:"#21465e",fontWeight:700,fontSize:13}}>{t("Advanced Filters")}</summary>
                   <nav className="client-quick-filters" aria-label={t("Quick client filters")}>
@@ -501,6 +509,10 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
       {bulkMessage&&<p role="status" className="customer-muted">{bulkMessage}</p>}
 
       <div className="customer-card">
+        <Form reloadDocument method="get" action="/customers" role="search" className="roster-table-search" aria-label={t("Client List")} key={"search:"+selectionScope}>
+          {Array.from(directoryParams(1).entries()).filter(([key])=>key!=="q"&&key!=="page").map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}
+          <input data-list-search type="search" name="q" maxLength={100} aria-label={t("Search")} defaultValue={search} placeholder={t("Search name, code, PPPoE, mobile…")}/><button type="submit">{t("Search")}</button>
+        </Form>
         <div className="customer-table-wrap client-roster-wrap roster-phone-table" tabIndex={phoneRoster?0:undefined} role="region" aria-label={t("Customer List")}>
           <table id="customer-list-table" className="customer-table client-roster-table">
             <thead>
@@ -545,7 +557,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td><CopyClientValue label={t("Code")} value={customer.client_code} showLabel={!phoneRoster}/>{phoneRoster&&canShowNetworkDetails&&<div data-list-col="c18" className="roster-phone-code-bw"><div data-list-col="c19" className={"roster-traffic "+(customer.connection_status==="online"&&customer.live_traffic?.is_fresh?"is-fresh":"")} title={customer.live_traffic?.sampled_at||t("Waiting for fresh samples from this active PPPoE session")}>↓ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.download_bps):"—"} · ↑ {customer.connection_status==="online"&&customer.live_traffic?.is_fresh?formatTrafficRate(customer.live_traffic.upload_bps):"—"}{!(customer.connection_status==="online"&&customer.live_traffic?.is_fresh)&&<small> · {t("no fresh sample")}</small>}</div></div>}</td>
                     <td><CopyClientValue label="PPP" value={customer.username} showLabel={!phoneRoster} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/>{phoneRoster&&sourceFieldVisible("c20")&&<span className="roster-phone-presence-dot" data-list-col="c20" data-tone={customer.connection_status} title={localizedKnownStatus(customer.connection_status||"unknown")}/>}
                     {phoneRoster&&canSync&&listView.items.some(item=>item.id==="sync")&&<button type="button" className="roster-phone-row-sync" data-menu-key="client-sync-row" disabled={statusSyncBusy} title={t("Sync Clients & Servers")} aria-label={t("Sync Clients & Servers")+": "+(customer.client_code||customer.name||customer.id)} onClick={()=>void syncSelected([Number(customer.id)])}>⟳</button>}</td>
-                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{!phoneRoster&&canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
+                    <td><div className="roster-identity"><RosterCustomerPhoto id={Number(customer.id)} name={customer.name} hasPhoto={!phoneRoster&&Number(customer.roster_has_photo)===1}>{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</RosterCustomerPhoto><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{!phoneRoster&&canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{whatsAppUrl(customer.mobile_number||customer.phone||"")&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)!} target="_blank" rel="noopener noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
                     <td>{customer.client_type||"—"}</td>

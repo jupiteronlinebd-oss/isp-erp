@@ -407,6 +407,10 @@ async function currentRouterCollection(env:OracleSyncEnv,row:RouterLink,reg:Regi
  const c=routerCollectionGrant(raw);
  return c&&reg&&g&&c.generation===reg.generation&&c.binding===routerBinding(row)&&c.test_revision===g.revision&&protectedRouterTest(g,reg,row)&&await collectionDeviceMatches(env.DB,row,c.device_id)?c:null;
 }
+function oracleRouterMetricKeys(c:RouterCollectionGrant){
+ return ["cpu_load_percent","memory_total_bytes","memory_free_bytes","active_pppoe_sessions","rx_bps","tx_bps","sample_seconds",
+  ...(c.ping_enabled?["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"].map(field=>"ping_1.1.1.1_"+field):[])];
+}
 // Read back only the latest complete, exact event of the current grant. A
 // recent receipt is evidence of ERP ingest, not proof that the host is still
 // running. Do not mix with agent telemetry or another revision's history.
@@ -426,8 +430,7 @@ async function readOracleRouterMeasurement(env:OracleSyncEnv,row:RouterLink,c:Ro
  if(!Number.isFinite(time)||new Date(time).toISOString()!==stamp||time>Date.now()+60000||typeof meta!=="string"||!meta.startsWith(prefix))return invalid;
  const parts=meta.slice(prefix.length).split(":");
  if(parts.length!==2||!parts.every(part=>hashPattern.test(part)))return invalid;
- const keys=["cpu_load_percent","memory_total_bytes","memory_free_bytes","active_pppoe_sessions","rx_bps","tx_bps","sample_seconds",
-  ...(c.ping_enabled?["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"].map(field=>"ping_1.1.1.1_"+field):[])];
+ const keys=oracleRouterMetricKeys(c);
  const latest=rows.filter(r=>r.source_timestamp===stamp);
  if(latest.length!==keys.length||latest.some(r=>r.metric_text!==meta||!keys.includes(r.metric_key)))return invalid;
  const values=new Map(latest.map(r=>[r.metric_key,r.metric_value]));
@@ -534,8 +537,36 @@ function normalizeOracleRouterMeasurement(b:any,c:RouterCollectionGrant){
 // Existing NMS table, separate reserved source, atomic revision/device guard.
 // The batch receipt identifies exact retained metric rows, never live customer
 // sessions, alerts, another collector or an Oracle host service activation.
+// A lost acknowledgement may outlive the ingest freshness window. This GET
+// verifies an already-retained exact event without inserting, updating, or
+// making the old observation fresh. A superseded/revoked grant cannot read it.
+async function readOracleRouterExactReceipt(env:OracleSyncEnv,url:URL,row:RouterLink,c:RouterCollectionGrant,regRaw:string,testRaw:string,raw:string){
+ const q=url.searchParams,allowed=["collector","router_id","measurements","receipt_only","revision","event_id","source_timestamp","payload_hash"];
+ if([...q.keys()].length!==allowed.length||allowed.some(k=>q.getAll(k).length!==1)||q.get("revision")!==c.revision)return noStore({success:false,error:"Exact receipt required"},400);
+ const event=q.get("event_id")||"",stamp=q.get("source_timestamp")||"",hash=q.get("payload_hash")||"",ms=Date.parse(stamp);
+ if(!hashPattern.test(event)||!hashPattern.test(hash)||!Number.isFinite(ms)||new Date(ms).toISOString()!==stamp||ms>Date.now()+60_000)return noStore({success:false,error:"Invalid receipt identity"},400);
+ const guard="("+[registrationSnapshotSQL,registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL,routerCollectionDeviceSQL].join(" AND ")+")";
+ const args=[oracleKey,regRaw,routerGrantKey(row.id),testRaw,routerCollectionKey(row.id),raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)];
+ const result=await env.DB.batch([
+  env.DB.prepare("SELECT "+guard+" AS authorized").bind(...args),
+  env.DB.prepare("SELECT metric_key,metric_value,metric_text,agent_id FROM nms_metric_samples WHERE device_id=? AND entity_kind='device' AND entity_key=? AND source_timestamp=? AND "+guard+" ORDER BY metric_key LIMIT 14").bind(c.device_id,"oracle-router:"+row.id,stamp,...args)
+ ]);
+ const authorized=(result[0]?.results?.[0] as {authorized?:number}|undefined)?.authorized;
+ if(authorized===0)return noStore({success:false,error:"Measurement authorization changed"},409);
+ if(authorized!==1)throw Error("Missing receipt authorization result");
+ const rows=(result[1]?.results||[]) as {metric_key:string;metric_value:number|null;metric_text:string;agent_id:number|null}[];
+ if(!rows.length)return noStore({success:false,error:"Exact receipt not retained"},404);
+ const keys=oracleRouterMetricKeys(c),meta="oracle:v1:"+c.revision+":"+event+":"+hash;
+ const values=new Map(rows.map(v=>[v.metric_key,v.metric_value]));
+ if(rows.length!==keys.length||values.size!==keys.length||rows.some(v=>v.agent_id!==null||v.metric_text!==meta||!keys.includes(v.metric_key))||keys.some(k=>!values.has(k)))return noStore({success:false,error:"Conflicting retained receipt"},409);
+ const metrics=keys.map(k=>({key:k,value:values.get(k)!}));
+ if(await digestHex(JSON.stringify([c.revision,row.id,c.device_id,event,stamp,metrics]))!==hash)return noStore({success:false,error:"Conflicting retained receipt"},409);
+ return noStore({success:true,router_id:row.id,device_id:c.device_id,revision:c.revision,event_id:event,source_timestamp:stamp,accepted_metrics:metrics.length,payload_hash:hash});
+}
 async function ingestOracleRouterMeasurement(request:Request,env:OracleSyncEnv,url:URL){
- if(request.method!=="POST")return noStore({success:false,error:"POST required"},405);
+ const receiptOnly=url.searchParams.get("receipt_only")==="1";
+ if(url.searchParams.has("receipt_only")&&!receiptOnly)return noStore({success:false,error:"Invalid receipt selector"},400);
+ if(request.method!==(receiptOnly?"GET":"POST"))return noStore({success:false,error:receiptOnly?"GET required":"POST required"},405);
  const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
  if(!token)return noStore({success:false,error:"Invalid measurement credential"},401);
  const id=Number(url.searchParams.get("router_id"));
@@ -545,6 +576,7 @@ async function ingestOracleRouterMeasurement(request:Request,env:OracleSyncEnv,u
   const c=row?await currentRouterCollection(env,row,reg,g,raw):null;
   if(!c||!row||regRaw===null||testRaw===null||raw===null)return noStore({success:false,error:"Measurement authorization unavailable"},403);
   if(!safeSecretEqual(token,await oracleRouterMeasurementToken(env.NID_ENCRYPTION_KEY,c,row)))return noStore({success:false,error:"Invalid measurement credential"},401);
+  if(receiptOnly)return await readOracleRouterExactReceipt(env,url,row,c,regRaw,testRaw,raw);
   if(!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))return noStore({success:false,error:"JSON required"},415);
   const parsed=await readOracleRouterJson(request,4096);
   if(!parsed.ok)return noStore({success:false,error:parsed.large?"Measurement too large":"Invalid measurement JSON"},parsed.large?413:400);

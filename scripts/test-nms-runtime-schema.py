@@ -852,6 +852,18 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  beforeBatch=()=>put(collectKey,{revoked:true});assert.equal((await send()).status,409);assert.equal(count(),0);db.prepare("UPDATE settings SET value=? WHERE key=?").run(stored,collectKey);
  const first=await send();assert.equal(first.status,200);const receipt=await first.json();assert.equal(receipt.accepted_metrics,13);assert.equal(receipt.event_id,sample.event_id);assert.equal(count(),13);
  assert.deepEqual(await (await send()).json(),receipt);assert.equal(count(),13);
+ const exactQuery=(overrides={})=>"measurements=1&receipt_only=1&"+new URLSearchParams({revision:receipt.revision,event_id:receipt.event_id,source_timestamp:receipt.source_timestamp,payload_hash:receipt.payload_hash,...overrides});
+ const lookup=(overrides={},token=cfg.ingest_token)=>machine(exactQuery(overrides),token);
+ assert.deepEqual(await (await lookup()).json(),receipt);
+ assert.equal((await lookup({},host)).status,401);
+ assert.equal((await lookup({payload_hash:"0".repeat(64)})).status,409);
+ db.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,agent_id) VALUES(7,'device','oracle-router:3','foreign_extra',1,'foreign',?,9)").run(sample.source_timestamp);
+ assert.equal((await lookup()).status,409);
+ db.prepare("DELETE FROM nms_metric_samples WHERE metric_key='foreign_extra'").run();
+ assert.equal((await lookup({source_timestamp:new Date(Date.now()-12*60000).toISOString()})).status,404);
+ assert.equal((await machine(exactQuery(),cfg.ingest_token,sample)).status,405);
+ beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await lookup()).status,409);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
+ assert.equal(count(),13);
  assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:2501}})).status,409);assert.equal(count(),13);
  assert.equal(db.prepare("SELECT metric_value FROM nms_metric_samples WHERE entity_key='oracle-router:3' AND metric_key='rx_bps'").get().metric_value,2500);
  observed=await readback();assert.equal(observed.measurement_state,"fresh");assert.equal(observed.erp_ingest_verified,true);assert.equal(observed.collection_active,false);
@@ -870,8 +882,8 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  db.prepare("UPDATE nms_metric_samples SET metric_text=? WHERE metric_key='rx_bps'").run("foreign-source");
  observed=await readback();assert.equal(observed.measurement_state,"invalid");assert.equal(observed.erp_ingest_verified,false);
  db.prepare("UPDATE nms_metric_samples SET metric_text=? WHERE metric_key='rx_bps'").run(existingMeta);
- const now=Date.now;try{Date.now=()=>now()+11*60000;observed=await readback();assert.equal(observed.measurement_state,"stale");assert.equal(observed.erp_ingest_verified,false)}finally{Date.now=now}
- assert.equal((await admin("oracle_router_collection_revoke")).status,200);assert.equal((await send()).status,403);assert.equal(count(),13);
+ const now=Date.now;try{Date.now=()=>now()+11*60000;observed=await readback();assert.equal(observed.measurement_state,"stale");assert.equal(observed.erp_ingest_verified,false);assert.equal((await send()).status,422);assert.deepEqual(await (await lookup()).json(),receipt);assert.equal(count(),13)}finally{Date.now=now}
+ assert.equal((await admin("oracle_router_collection_revoke")).status,200);assert.equal((await send()).status,403);assert.equal((await lookup()).status,403);assert.equal(count(),13);
  observed=await readback();assert.equal(observed.measurement_state,"unavailable");assert.equal(observed.last_measurement,undefined);
  console.log("Protected Oracle read-only metric authorization, exact receipts, transactional revoke/scope races and replay passed");
 })().catch(e=>{console.error(e);process.exitCode=1});

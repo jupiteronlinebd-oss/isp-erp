@@ -180,7 +180,7 @@ def wire_bytes(value):
                       allow_nan=False).encode("ascii")
 
 
-def measurement_ack(inv, descriptor, body, clock=None):
+def measurement_ack(inv, descriptor, body, clock=None, *, allow_stale=False):
     fields = ("cpu_load_percent", "memory_total_bytes", "memory_free_bytes",
               "active_pppoe_sessions", "rx_bps", "tx_bps", "sample_seconds")
     ping_fields = ("sent", "received", "packet_loss_percent",
@@ -200,7 +200,7 @@ def measurement_ack(inv, descriptor, body, clock=None):
     measured_at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     now = clock() if clock else datetime.now(timezone.utc)
     age = (now - measured_at).total_seconds()
-    if not -60 <= age <= 9 * 60:
+    if age < -60 or (not allow_stale and age > 9 * 60):
         raise ValueError("pending observation outside delivery window; retained")
     m = body["measured"]
     def number(v, lo, hi, integer=False):
@@ -267,6 +267,34 @@ def measurement_post(endpoint, inv, token, payload, probe, connect=http.client.H
             raise OSError("measurement receiver temporarily unavailable")
         if response.status != 200:
             raise MeasurementRejected("measurement delivery rejected")
+        raw = response.read(MEASUREMENT_LIMIT + 1)
+        if len(raw) > MEASUREMENT_LIMIT:
+            raise MeasurementRejected("invalid measurement receipt")
+        try:
+            return probe.strict_json(raw)
+        except (ValueError, UnicodeError):
+            raise MeasurementRejected("invalid measurement receipt") from None
+    finally:
+        conn.close()
+
+
+def measurement_receipt(endpoint, inv, token, expected, probe, connect=http.client.HTTPSConnection):
+    # GET cannot write to a legacy or current receiver. Never POST an expired
+    # observation, even if the receiver's clock or version differs.
+    url = probe.sync_endpoint(endpoint)
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        raise ValueError("device-scoped measurement credential required")
+    query = {"collector": "oracle-router", "router_id": inv, "measurements": 1, "receipt_only": 1,
+             **{k: expected[k] for k in ("revision", "event_id", "source_timestamp", "payload_hash")}}
+    conn = connect(url.hostname, port=url.port or 443, timeout=20)
+    try:
+        conn.request("GET", url.path + "?" + urlencode(query),
+                     headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+        response = conn.getresponse()
+        if response.status in (405, 408, 429) or 500 <= response.status <= 599:
+            raise OSError("exact receipt lookup temporarily unavailable")
+        if response.status != 200:
+            raise MeasurementRejected("exact receipt not verified; pending observation retained")
         raw = response.read(MEASUREMENT_LIMIT + 1)
         if len(raw) > MEASUREMENT_LIMIT:
             raise MeasurementRejected("invalid measurement receipt")
@@ -360,7 +388,7 @@ def recover_pending(fd, name, binding, descriptor, probe, clock):
     record, inode = stage
     if set(record) != {"binding", "body"} or record["binding"] != binding:
         raise ValueError("staged observation scope changed; retained")
-    measurement_ack(binding["router_id"], descriptor, record["body"], clock)
+    measurement_ack(binding["router_id"], descriptor, record["body"], clock, allow_stale=True)
     if current is not None:
         if current[1] != inode:
             raise ValueError("different staged and pending observations; retained")
@@ -381,7 +409,7 @@ def recover_pending(fd, name, binding, descriptor, probe, clock):
     return read_pending(fd, name, probe)
 
 
-def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock):
+def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, receipt_send=measurement_receipt):
     # A marker, including an interrupted marker publication, stops all replay.
     for marker in (name + ".blocked", name + ".blocked.staging"):
         try:
@@ -396,9 +424,14 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock):
     if set(record) != {"binding", "body"} or record["binding"] != binding:
         raise ValueError("pending observation scope changed; retained")
     body = record["body"]
-    expected = measurement_ack(binding["router_id"], descriptor, body, clock)
+    now = clock() if clock else datetime.now(timezone.utc)
+    expected = measurement_ack(binding["router_id"], descriptor, body, lambda: now, allow_stale=True)
+    age = (now - datetime.fromisoformat(body["source_timestamp"].replace("Z", "+00:00"))).total_seconds()
     try:
-        ack = send(binding["endpoint"], binding["router_id"], token, wire_bytes(body), probe)
+        if age > 9 * 60:
+            ack = receipt_send(binding["endpoint"], binding["router_id"], token, expected, probe)
+        else:
+            ack = send(binding["endpoint"], binding["router_id"], token, wire_bytes(body), probe)
         # Object key order is not part of the receipt contract. Types and
         # every receipt value are exact (bool is not an integer here).
         if (not isinstance(ack, dict) or set(ack) != set(expected)
@@ -416,7 +449,7 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock):
 
 
 def collect_router(config, token, item, probe, fetch, run, send=measurement_post,
-                   state_root=STATE_ROOT, clock=None):
+                   state_root=STATE_ROOT, clock=None, receipt_send=measurement_receipt):
     descriptor = item.get("collection")
     if (config.get("allow_router_collection") is not True
             or item.get("result") != "passed"
@@ -460,7 +493,7 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
                "device_id": descriptor["device_id"], "revision": descriptor["revision"]}
     name = hashlib.sha256(wire_bytes([config["endpoint"], inv])).hexdigest() + ".json"
     with measurement_directory(state_root) as fd:
-        if deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock):
+        if deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send):
             return "replayed"
         result = run(r, ip, ca, descriptor["ping_enabled"], measure=True, credential=credential)
         if (result.get("api_authenticated") is not True
@@ -475,7 +508,7 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
             body["ping"] = result.get("ping")
         measurement_ack(inv, descriptor, body, clock)
         persist_pending(fd, name, {"binding": binding, "body": body})
-        if not deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock):
+        if not deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send):
             raise ValueError("pending observation missing")
         return "collected"
 

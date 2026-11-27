@@ -148,9 +148,10 @@ python3 scripts/test-pop-financial-scope.py
 python3 scripts/test-customer-due-kpi.py
 node --experimental-vm-modules scripts/test-customer-billing-settings.mjs
 node scripts/test-invoice-editor.mjs
-node scripts/test-invoice-delivery-status.mjs
 node scripts/test-pay-linked-invoice-scope.mjs
 node scripts/test-approved-payment-receipt.mjs
+node scripts/test-invoice-delivery-status.mjs
+node scripts/test-invoice-whatsapp.mjs
 python3 scripts/test-daily-collection-branch-scope.py
 node scripts/test-nms-ingest-body.mjs
 python3 scripts/test-nms-runtime-schema.py
