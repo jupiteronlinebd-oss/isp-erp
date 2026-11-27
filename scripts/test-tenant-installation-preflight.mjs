@@ -21,7 +21,8 @@ function runTests(validate, assert) {
   bad(m=>m.tenants[1].databaseId="","invalid identifier");
   bad(m=>m.tenants[1].cacheNamespaceId="","invalid identifier");
   bad(m=>m.tenants[1].paymentSecret="DO-NOT-LOG","unexpected field");
-  bad(m=>m.schemaVersion=2,"unsupported version");
+  bad(m=>m.schemaVersion=3,"unsupported version");
+  bad(m=>m.schemaVersion=2,"unsupported provider");
   bad(m=>m.tenants=[],"nonempty array");
   bad(m=>m.tenants[1]=null,"expected object");
   assert(!validate(null).ok,"null manifest accepted");count++;
@@ -30,6 +31,43 @@ function runTests(validate, assert) {
   return count;
 }
 console.log(`Tenant installation preflight: ${runTests(validateInstallationManifest,assert.ok)} checks passed`);
+
+function runPortableManifestTests(validate,assert){
+  const uuid=n=>String(n).padStart(8,"0")+"-1111-4111-8111-111111111111";
+  const local=(n,arch="arm64")=>({provider:"self_hosted",installationId:uuid(n),tenantId:"local-"+n,credentialScope:"local-scope-"+n,whiteLabelAppId:"test.local.node"+n,hostId:uuid(n+100),os:"ubuntu",architecture:arch,endpoint:{scheme:"https",host:"192.168.1.10",port:8443},storage:{sqliteId:uuid(n+200),kvId:uuid(n+300),objects:{CUSTOMER_DOCUMENTS:uuid(n+400),BRAND_ASSETS:uuid(n+500),BACKUPS:uuid(n+600),MOBILE_APP_DOWNLOADS:uuid(n+700)}}});
+  const cloud={provider:"cloudflare",installationId:uuid(3),tenantId:"cloud-a",workerName:"erp-a",domains:["erp.a.example.test"],databaseId:uuid(4),cacheNamespaceId:"1".repeat(32),buckets:{CUSTOMER_DOCUMENTS:"a-documents",BRAND_ASSETS:"a-documents",BACKUPS:"a-backups",MOBILE_APP_DOWNLOADS:"a-mobile"},credentialScope:"cloud-scope",whiteLabelAppId:"test.cloud.a"};
+  const make=()=>JSON.parse(JSON.stringify({schemaVersion:2,tenants:[local(1),local(2,"amd64"),cloud]}));
+  let count=0;
+  const good=m=>{const r=validate(m);assert(r.ok&&r.deployAllowed===false,"portable declaration rejected: "+r.errors.join(", "));count++;};
+  const bad=(edit,expected)=>{const m=make();edit(m);const r=validate(m);assert(!r.ok&&r.deployAllowed===false&&r.errors.some(e=>e.includes(expected)),"missing portable rejection: "+expected+" "+r.errors.join(", "));count++;};
+  good(make());
+  const one=make();one.tenants=one.tenants.slice(0,1);good(one);
+  const cf=make();cf.tenants=cf.tenants.slice(2);good(cf);
+  const dns=make();dns.tenants[0].endpoint.host="erp.local.example.test";dns.tenants[0].endpoint.port=443;good(dns);
+  for(const [key,kind] of [["installationId","installation"],["hostId","host"],["tenantId","tenant"],["credentialScope","credential scope"],["whiteLabelAppId","Android application ID"]])bad(m=>m.tenants[1][key]=m.tenants[0][key],"duplicate "+kind);
+  for(const key of ["installationId","tenantId","credentialScope","whiteLabelAppId"])bad(m=>m.tenants[2][key]=m.tenants[0][key],"duplicate");
+  bad(m=>m.tenants[0].endpoint.host=m.tenants[2].domains[0],"duplicate hostname");
+  bad(m=>{m.tenants[0].endpoint.host="203.0.113.5";m.tenants[1].endpoint.host="203.0.113.5"},"duplicate public endpoint");
+  bad(m=>m.tenants[1].storage.kvId=m.tenants[0].storage.sqliteId,"duplicate local storage");
+  bad(m=>m.tenants[1].storage.objects.BACKUPS=m.tenants[1].storage.objects.CUSTOMER_DOCUMENTS,"duplicate local storage");
+  bad(m=>m.tenants[0].storage.sqliteId="/var/lib/erp/database.sqlite","invalid identifier");
+  bad(m=>m.tenants[0].storage.objects.BACKUPS="00000000-0000-0000-0000-000000000000","invalid identifier");
+  bad(m=>delete m.tenants[0].storage.objects.BACKUPS,"invalid identifier");
+  bad(m=>m.tenants[0].databaseId=uuid(900),"unexpected field");
+  bad(m=>m.tenants[2].storage=m.tenants[0].storage,"unexpected field");
+  bad(m=>m.tenants[2].cacheNamespaceId="not-valid","invalid identifier");
+  bad(m=>m.tenants[0].architecture="armv7","unsupported architecture");
+  bad(m=>m.tenants[0].os="windows","unsupported operating system");
+  bad(m=>m.tenants[0].endpoint.scheme="http","trusted TLS required");
+  for(const port of [0,65536,1.5,"443"])bad(m=>m.tenants[0].endpoint.port=port,"invalid port");
+  for(const host of ["http://192.168.1.1","192.168.001.1","0.0.0.0","224.0.0.1","erp.example.test:443","ERP.example.test","*.example.test","localhost","erp.example.test\n"])bad(m=>m.tenants[0].endpoint.host=host,"canonical DNS or IPv4");
+  bad(m=>m.tenants[0].provider="collector","unsupported provider");
+  bad(m=>m.tenants[0].credentialScope="private\n","invalid identifier");
+  bad(m=>m.tenants[0].storage.secret="DO-NOT-LOG","unexpected field");
+  const sensitive=make();sensitive.tenants[0].storage.secret="DO-NOT-LOG";assert(!JSON.stringify(validate(sensitive)).includes("DO-NOT-LOG"),"secret leaked");count++;
+  return count;
+}
+console.log("Portable installation declaration checks passed:",runPortableManifestTests(validateInstallationManifest,assert.ok));
 
 function runReleaseTransitionTests(review,compare,assert){
   const A="11111111-1111-1111-1111-111111111111",B="22222222-2222-2222-2222-222222222222",C="33333333-3333-3333-3333-333333333333",binding="a".repeat(64);

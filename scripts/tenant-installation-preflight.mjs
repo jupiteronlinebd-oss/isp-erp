@@ -2,6 +2,7 @@
 // resource ownership, TLS, deployed bindings, secret isolation or request security.
 // Never include credentials or customer records in the manifest.
 export function validateInstallationManifest(manifest) {
+  if (manifest?.schemaVersion === 2) return validatePortableInstallationManifest(manifest);
   const errors = [];
   const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
   const check = (condition, path, reason) => { if (!condition) errors.push(`${path}: ${reason}`); return condition; };
@@ -63,6 +64,73 @@ export function validateInstallationManifest(manifest) {
     }
   }
   return {ok:errors.length===0, errors};
+}
+
+// Schema v2 adds an explicit provider and immutable installation identity.
+// Local storage IDs are opaque declared resource identities, not D1 IDs,
+// paths, passwords or proof that storage is private. No host operations occur.
+function validatePortableInstallationManifest(manifest) {
+  const errors=[], object=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+  const check=(ok,path,reason)=>{if(!ok)errors.push(path+": "+reason);return ok;};
+  const exact=(v,keys,p)=>{if(!check(object(v),p,"expected object"))return false;
+    for(const k of Object.keys(v))if(!keys.includes(k))errors.push(p+": unexpected field");return true;};
+  const match=(v,re)=>typeof v==="string"&&re.exec(v)?.[0]===v;
+  const slug=v=>match(v,/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+  const uuid=v=>match(v,/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)&&v!=="00000000-0000-0000-0000-000000000000";
+  const appId=v=>typeof v==="string"&&v.length<=150&&match(v,/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/);
+  const dns=v=>typeof v==="string"&&v.length<=253&&v.includes(".")&&/[a-z]/.test(v.split(".").at(-1))&&v.split(".").every(slug);
+  const ipv4=v=>typeof v==="string"&&v.split(".").length===4&&v.split(".").every(x=>match(x,/^(0|[1-9][0-9]{0,2})$/)&&Number(x)<=255)&&Number(v.split(".")[0])>0&&Number(v.split(".")[0])<224;
+  const privateIp=v=>{if(!ipv4(v))return false;const [a,b]=v.split(".").map(Number);return a===10||a===127||(a===172&&b>=16&&b<=31)||(a===192&&b===168);};
+  const done=()=>({ok:errors.length===0,deployAllowed:false,errors});
+  if(!exact(manifest,["schemaVersion","tenants"],"manifest"))return done();
+  if(!check(Array.isArray(manifest.tenants)&&manifest.tenants.length>0,"tenants","expected nonempty array"))return done();
+  const shared=["provider","installationId","tenantId","credentialScope","whiteLabelAppId"];
+  const cf=["workerName","domains","databaseId","cacheNamespaceId","buckets"];
+  const local=["hostId","os","architecture","endpoint","storage"];
+  const objectKeys=["CUSTOMER_DOCUMENTS","BRAND_ASSETS","BACKUPS","MOBILE_APP_DOWNLOADS"];
+  const assignments=new Set(),cloudflare=[];
+  const claim=(kind,v,p)=>{const key=kind+":"+v;if(assignments.has(key))errors.push(p+": duplicate "+kind+" assignment");else assignments.add(key);};
+  const field=(v,valid,kind,p)=>{if(check(valid(v),p,"invalid identifier"))claim(kind,v,p);};
+  for(const [i,t] of manifest.tenants.entries()){
+    const p="tenants["+i+"]";
+    if(!check(object(t),p,"expected object"))continue;
+    if(!check(t.provider==="cloudflare"||t.provider==="self_hosted",p+".provider","unsupported provider"))continue;
+    exact(t,[...shared,...(t.provider==="cloudflare"?cf:local)],p);
+    field(t.installationId,uuid,"installation",p+".installationId");
+    field(t.tenantId,slug,"tenant",p+".tenantId");
+    field(t.credentialScope,slug,"credential scope",p+".credentialScope");
+    if(t.whiteLabelAppId!==undefined)field(t.whiteLabelAppId,appId,"Android application ID",p+".whiteLabelAppId");
+    if(t.provider==="cloudflare"){
+      const {provider,installationId,...legacy}=t;
+      cloudflare.push({legacy,p});
+      if(Array.isArray(t.domains))for(const d of t.domains)if(dns(d))claim("hostname",d,p+".domains");
+      continue;
+    }
+    field(t.hostId,uuid,"host",p+".hostId");
+    check(t.os==="ubuntu",p+".os","unsupported operating system");
+    check(["arm64","amd64"].includes(t.architecture),p+".architecture","unsupported architecture");
+    if(exact(t.endpoint,["scheme","host","port"],p+".endpoint")){
+      const {scheme,host,port}=t.endpoint;
+      check(scheme==="https",p+".endpoint.scheme","trusted TLS required");
+      check(Number.isSafeInteger(port)&&port>=1&&port<=65535,p+".endpoint.port","invalid port");
+      if(check(dns(host)||ipv4(host),p+".endpoint.host","expected canonical DNS or IPv4")){
+        if(dns(host))claim("hostname",host,p+".endpoint.host");
+        else if(!privateIp(host))claim("public endpoint",host+":"+port,p+".endpoint.host");
+      }
+    }
+    if(exact(t.storage,["sqliteId","kvId","objects"],p+".storage")){
+      field(t.storage.sqliteId,uuid,"local storage",p+".storage.sqliteId");
+      field(t.storage.kvId,uuid,"local storage",p+".storage.kvId");
+      if(exact(t.storage.objects,objectKeys,p+".storage.objects"))for(const k of objectKeys)field(t.storage.objects[k],uuid,"local storage",p+".storage.objects."+k);
+    }
+  }
+  // Reuse the existing exact Cloudflare validation, rather than introducing
+  // another D1/KV/R2 validation rule set. IDs cannot replace local storage.
+  if(cloudflare.length){
+    const legacy=validateInstallationManifest({schemaVersion:1,tenants:cloudflare.map(x=>x.legacy)});
+    for(const e of legacy.errors)errors.push(e.replace(/^tenants\[(\d+)\]/,(_,i)=>cloudflare[Number(i)].p));
+  }
+  return done();
 }
 
 // Central release review (Issue #819): offline declarations, not provider evidence.
