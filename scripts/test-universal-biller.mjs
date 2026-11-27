@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
+import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
 let passed=0;const eq=(a,b)=>{assert.deepEqual(a,b);passed++;};const rejects=async f=>{await assert.rejects(f);passed++;};const throws=f=>{assert.throws(f);passed++;};
 // Fake data only; no production credentials, real provider calls or PPPoE commands.
 const key=randomBytes(32),now=1800000000000;
@@ -15,4 +15,21 @@ for(const provider of [...BILLER_PROVIDERS,...BANGLA_QR_PROVIDERS])await run(pro
 throws(()=>createMockBiller({scope:{tenantId:'fixture-a',provider:'BKASH_PAYBILL',accountRef:'fixture',environment:'live',synthetic:true}}));
 const xmlMapping={format:'xml',fields:Object.fromEntries(Object.keys(MOCK_JSON_MAPPING.fields).map(k=>[k,'bill.'+k]))};const xml='<bill>'+Object.entries(base).map(([k,v])=>`<${k}>${v}</${k}>`).join('')+'</bill>';eq({...decodeBillerPayload(xml,xmlMapping,'pay-bill')},base);throws(()=>decodeBillerPayload('<!DOCTYPE bill>'+xml,xmlMapping,'pay-bill'));throws(()=>decodeBillerPayload(xml.replace('</bill>','<trxId>other</trxId></bill>'),xmlMapping,'pay-bill'));throws(()=>validateBillerMapping({...xmlMapping,fields:{...xmlMapping.fields,trxId:'__proto__.x'}}));
 eq(crc16Ccitt('123456789'),'29B1');const tlv=(t,v)=>t+String(v.length).padStart(2,'0')+v;const template=tlv('00','01')+tlv('01','11')+tlv('26',tlv('00','fixture.invalid')+tlv('01','FAKE-MID'))+tlv('52','4816')+tlv('53','050')+tlv('58','BD')+tlv('59','DEMO ISP')+tlv('60','DHAKA')+tlv('62',tlv('07','DEMO-TERM'))+'6304';const staticQr=template+crc16Ccitt(template);eq(buildBanglaQr(staticQr),staticQr);const qr=buildBanglaQr(staticQr,{amountMinor:60001,invoiceReference:'INV-1',dynamicAllowed:true});const tags=readBanglaQr(qr);eq(tags.get('01'),'12');eq(tags.get('54'),'600.01');eq(tags.get('26'),readBanglaQr(staticQr).get('26'));eq(tags.get('62'),'0105INV-10709DEMO-TERM');throws(()=>readBanglaQr(qr.slice(0,-1)+(qr.endsWith('0')?'1':'0')));throws(()=>buildBanglaQr(staticQr,{amountMinor:60001,invoiceReference:'INV-1'}));throws(()=>buildBanglaQr(staticQr,{amountMinor:-1,invoiceReference:'INV-1',dynamicAllowed:true}));throws(()=>buildBanglaQr(staticQr,{amountMinor:1,invoiceReference:'x'.repeat(26),dynamicAllowed:true}));throws(()=>buildBanglaQr(qr));
+
+ // SSLCommerz response fixtures use the documented validation fields, not the
+ // callback body. Only an independently injected mock query may supply them.
+ const sslScope={tenantId:'fixture-a',provider:'SSL_COMMERZ_PAYBILL',accountRef:'fixture-account',environment:'sandbox',synthetic:true};
+ const sslOrder={...base,tenantId:sslScope.tenantId,provider:sslScope.provider,accountRef:sslScope.accountRef};
+ const sslReceipt={status:'VALID',tran_id:base.orderId,val_id:'VAL-1',bank_tran_id:base.trxId,amount:'600.00',currency:'BDT',risk_level:'0',currency_type:'BDT',currency_amount:'600.00',APIConnect:'DONE',card_no:'SYNTHETIC'};
+ const sslVerify=(receipt=sslReceipt,overrides={})=>verifyMockSslcommerzOrder({scope:sslScope,expected:sslOrder,validationId:'VAL-1',queryValidation:async(scope,id)=>{eq(scope,sslScope);eq(id,'VAL-1');return receipt;},...overrides});
+ eq(await sslVerify(),sslOrder);
+ eq(await sslVerify({...sslReceipt,status:'VALIDATED',risk_level:0}),sslOrder);
+ for(const changes of [{status:'FAILED'},{status:'CANCEL'},{status:'INVALID_TRANSACTION'},{risk_level:'1'},{risk_level:undefined},{tran_id:'OTHER'},{val_id:'OTHER'},{bank_tran_id:'OTHER'},{amount:'599.99'},{amount:'6e2'},{amount:600},{amount:'600.001'},{currency:'USD'},{currency_type:'USD'},{currency_amount:'599.99'},{APIConnect:'FAILED'}])await rejects(()=>sslVerify({...sslReceipt,...changes}));
+ await rejects(()=>sslVerify(sslReceipt,{scope:{...sslScope,environment:'live'}}));
+ await rejects(()=>sslVerify(sslReceipt,{expected:{...sslOrder,tenantId:'fixture-b'}}));
+ await rejects(()=>sslVerify(sslReceipt,{expected:{...sslOrder,accountRef:'other-account'}}));
+ await rejects(()=>sslVerify(sslReceipt,{queryValidation:async()=>{throw Error('synthetic timeout');}}));
+ const sslMutable={...sslOrder};const sslResult=await sslVerify(sslReceipt,{expected:sslMutable,queryValidation:async()=>{sslMutable.amountMinor=1;sslMutable.customerCode='OTHER';return sslReceipt;}});
+ eq(sslResult,sslOrder);eq(Object.hasOwn(sslResult,'card_no'),false);
+
 console.log(`PASS ${passed} mock Biller, QR and negative assertions; no provider, live ledger or real device ACK verified`);

@@ -99,3 +99,33 @@ export function buildBanglaQr(template,{amountMinor,invoiceReference,dynamicAllo
  tags.delete('63');tags.set('01','12');tags.set('54',`${Math.floor(amountMinor/100)}.${String(amountMinor%100).padStart(2,'0')}`);tags.set('62',encodeTlv(new Map([...extra].sort(([a],[b])=>a.localeCompare(b)))));
  const ordered=new Map([...tags].sort(([a],[b])=>a.localeCompare(b)));const prefix=encodeTlv(ordered)+'6304';const result=prefix+crc16Ccitt(prefix);readBanglaQr(result);return result;
 }
+
+// SSLCOMMERZ v4 Order Validation response contract, synthetic adapter only.
+// https://developer.sslcommerz.com/doc/v4/
+// The query callback represents an independently authenticated server-side
+// validation request with the selected sandbox merchant, never an IPN body.
+// No network transport, credential retrieval, ledger or activation occurs here.
+export async function verifyMockSslcommerzOrder({scope,expected,validationId,queryValidation}){
+ assertMockScope(scope);
+ if(scope.provider!=='SSL_COMMERZ_PAYBILL'||typeof queryValidation!=='function'||!safeId(validationId)||validationId.length>50||
+    !expected||expected.tenantId!==scope.tenantId||expected.provider!==scope.provider||expected.accountRef!==scope.accountRef||
+    !['customerCode','invoiceId','orderId','merchantId','trxId'].every(k=>safeId(expected[k]))||
+    expected.orderId.length>30||expected.trxId.length>80||!validAmount(expected.amountMinor)||expected.currency!=='BDT')throw Error('Invalid synthetic SSLCommerz order');
+ // Snapshot immutable expected fields before awaiting the independent query.
+ const order=Object.freeze(Object.fromEntries(['tenantId','provider','accountRef','customerCode','invoiceId','orderId','merchantId','trxId','amountMinor','currency'].map(k=>[k,expected[k]])));
+ const context=Object.freeze({tenantId:order.tenantId,provider:order.provider,accountRef:order.accountRef,environment:'sandbox',synthetic:true});
+ const receipt=await queryValidation(context,validationId);
+ // Strict decimal strings prevent floating point, exponent and rounding errors.
+ const minor=v=>typeof v==='string'&&/^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$/.test(v)?Number(v.replace('.','')):NaN;
+ if(!receipt||!['VALID','VALIDATED'].includes(receipt.status)||receipt.tran_id!==order.orderId||
+    receipt.val_id!==validationId||receipt.bank_tran_id!==order.trxId||
+    receipt.currency!=='BDT'||minor(receipt.amount)!==order.amountMinor||
+    (receipt.risk_level!=='0'&&receipt.risk_level!==0)||
+    (own(receipt,'currency_type')&&receipt.currency_type!=='BDT')||
+    (own(receipt,'currency_amount')&&minor(receipt.currency_amount)!==order.amountMinor)||
+    (own(receipt,'APIConnect')&&receipt.APIConnect!=='DONE'))throw Error('SSLCommerz validation mismatch or review required');
+ // The provider response does not attest ERP customer/invoice or installation.
+ // These are copied only from the stored expected order. Do not return card
+ // data, raw responses, credentials or a claim of a live financial settlement.
+ return {...order,status:'success'};
+}
