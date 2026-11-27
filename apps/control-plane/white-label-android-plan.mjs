@@ -41,3 +41,33 @@ export function planWhiteLabelAndroid({installationManifest,preview,existingExpo
  }
  return {schemaVersion:1,sourceSha:expectedSourceSha,plans};
 }
+
+
+/**
+ * Preview-only Universal App directory. DNS/TLS and asset ownership MUST be
+ * independently attested before a record is marked verified. A tenant's claim
+ * or a manifest declaration is not proof. No sessions or network requests here.
+ */
+export function planUniversalAppDirectory({installationManifest,verifiedTenants,expectedSourceSha}={}) {
+ if(!validateInstallationManifest(installationManifest).ok)throw Error("Invalid installation registry");
+ if(!hex(expectedSourceSha,40)||!Array.isArray(verifiedTenants))throw Error("Reviewed source and verified tenant list required");
+ const allowed=new Map(installationManifest.tenants.map(t=>[t.tenantId,t]));
+ const entries=[],ids=new Set(),hosts=new Set();
+ const label=value=>typeof value==="string"&&value===value.trim()&&value.length>0&&value.length<=80&&
+   !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value);
+ for(const row of verifiedTenants){
+  if(!exact(row,["tenantId","hostname","name","logoAssetId","primaryColor","verified","active"]))throw Error("Invalid Universal App directory fields");
+  const tenant=allowed.get(row.tenantId);
+  if(!tenant||row.verified!==true||row.active!==true||!tenant.domains.includes(row.hostname))throw Error("Unverified, suspended or foreign ISP");
+  if(!label(row.name)||!/^#[0-9a-fA-F]{6}$/.test(row.primaryColor)||
+     typeof row.logoAssetId!=="string"||!/^[a-z0-9][a-z0-9_-]{0,95}$/.test(row.logoAssetId))
+    throw Error("Invalid ISP branding");
+  if(ids.has(row.tenantId)||hosts.has(row.hostname))throw Error("Duplicate ISP directory entry");
+  ids.add(row.tenantId);hosts.add(row.hostname);
+  // Only stable asset IDs: tenant-controlled arbitrary image URLs are rejected.
+  entries.push({tenantId:row.tenantId,name:row.name,origin:"https://"+row.hostname,
+    logoAssetId:row.logoAssetId,primaryColor:row.primaryColor});
+ }
+ return {schemaVersion:1,sourceSha:expectedSourceSha,releaseAllowed:false,
+   mode:"universal-directory-preview",entries:entries.sort((a,b)=>a.tenantId.localeCompare(b.tenantId))};
+}
