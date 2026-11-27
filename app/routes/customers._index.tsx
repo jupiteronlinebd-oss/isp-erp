@@ -395,7 +395,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const syncAll = async () => {if(!bulkBusy&&navigation.state==="idle")await rosterSync.run();};
 
   return (
-    <div className="customers-page" data-roster-switch-parity={phoneRoster?true:undefined}>
+    <div className="customers-page" data-roster-billing-look="" data-roster-switch-parity={phoneRoster?true:undefined}>
 
 
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>

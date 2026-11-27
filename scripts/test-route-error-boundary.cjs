@@ -87,10 +87,13 @@ console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 
 // Render the real shell and CustomerSearch. The outlet represents a page-owned
 // GET form; global navigation must neither add a second launcher nor remove it.
 const link = ({to, children, end, ...props}) => React.createElement('a', {...props, href:to}, children);
-const searchModule = {};
+const searchModule = {}, erpSearchShared = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/erp-search.shared.ts','utf8'),{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+}).outputText,{exports:erpSearchShared});
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSearch.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
-}).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link}:require(name)});
+}).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link}:name.endsWith('erp-search.shared')?erpSearchShared:require(name)});
 const networkNavModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
@@ -140,14 +143,14 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     throw Error('Unexpected shell dependency: '+name);
   },
 });
-for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],true],['staff',['customers.view'],true],['staff',['*'],true],['staff',['billing.view'],false],['staff',['customers.list'],false],[null,[],false]]) {
+for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],true],['staff',['customers.view'],true],['staff',['*'],true],['staff',['billing.view'],true],['staff',['customers.list'],false],[null,[],false]]) {
   shellData={ui:null,brand:null,appearance:null,stats:null,subscription:null,sessionRole:role,sessionPermissions:permissions,assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
   for(const pathname of ['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients','/customers/42','/support','/','/login']) {
     shellPath=pathname;
     const html=renderToStaticMarkup(React.createElement(shell.default));
     const customerForms=Array.from(html.matchAll(/<form\b[^>]*action="\/customers"[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
     const localDirectory=['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients'].includes(pathname);
-    assert.equal(customerForms.length,allowed&&!localDirectory&&!['/','/login'].includes(pathname)?1:0,'Header search respects access; directories keep only their page-owned search');
+    assert.equal(customerForms.length,allowed&&!localDirectory&&pathname!=='/login'&&(pathname!=='/'||permissions.includes('billing.view'))?1:0,'Header search respects access; directories keep only their page-owned search');
     for(const form of customerForms) {
       assert.match(form,/method="get"/);
       assert.equal((form.match(/name="q"/g)||[]).length,1);
@@ -155,6 +158,7 @@ for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],tru
     }
     assert.ok(html.includes(renderToStaticMarkup(localSearch)),'The page-owned local search stays intact');
     assert.doesNotMatch(html,/page-global-launch|page-global-dialog/);
+    assert.equal((html.match(/<dialog[^>]*class="j-global-search"/g)||[]).length,allowed&&pathname!=='/login'?1:0,'The ERP result panel is present only for permitted signed-in sessions');
   }
 }
 assert.equal(apiCalls,0);

@@ -89,7 +89,14 @@ async function checkMenus(page, name, label) {
       await settleLayout(page);
       const before=await row.evaluate(element=>element.getBoundingClientRect().height);
       await menu.locator('summary').click();
-      await assertMenuBounds(page,menu.locator(':scope > .roster-menu-panel'),'Action menu');
+      const actionPanel=menu.locator(':scope > .roster-menu-panel');
+      await assertMenuBounds(page,actionPanel,'Action menu');
+      const anchorRoom=await menu.locator('summary').evaluate(trigger=>{
+        const viewport=window.visualViewport;
+        return (viewport?.offsetTop??0)+(viewport?.height??innerHeight)-12-trigger.getBoundingClientRect().bottom-6;
+      });
+      if(anchorRoom>=58)assert.equal(await actionPanel.getAttribute('data-placement'),'below','A scrollable Action list opens directly beneath its row whenever one complete item fits');
+      assert.ok((await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.getBoundingClientRect().height))).every(height=>height>=44),'Action items keep 44px touch targets while scrolling');
       assert.deepEqual(await menu.locator('[data-roster-action]').evaluateAll(items=>items.map(item=>item.dataset.rosterAction)),referenceActions,'All three pages expose the same eight canonical actions in the reference order');
       for(const action of referenceActions)assert.equal(await menu.locator(`[data-roster-action="${action}"]`).isVisible(),true,action+' is visible in the open shared Action menu');
       assert.equal(await menu.locator('[data-roster-action="extend-date"]').getAttribute('aria-haspopup'),'dialog','Expiry now opens the scoped billing settings dialog');
@@ -191,18 +198,31 @@ async function checkVisibility(page, name) {
   await columns.locator('summary').click();
   const server=columns.getByLabel('Server',{exact:true});
   await server.uncheck();await settleLayout(page);
-  const compactBilling=name==='billing'&&page.viewportSize().width<=600;
-  const network=compactBilling?'[data-phone-field="ref-optical"]':'[data-roster-group="network"]';
+  const compact=page.viewportSize().width<=600;
+  const compactBilling=name==='billing'&&compact;
+  const compactClient=name==='customers'&&compact;
+  const network=compact?'[data-phone-field="ref-optical"]':'[data-roster-group="network"]';
   const groups=page.locator('table.client-roster-table '+network);
   assert.equal(await groups.count(),6,'The same permitted header and five network fields remain mounted');
-  assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Hiding the last visible source hides the whole group');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),0,'Nested optical source markers honor Server visibility');
   assert.equal(await page.locator('.client-traffic-sparkline:visible').count(),0,'Nested traffic source markers honor Server visibility');
   assert.equal(await page.locator('a[data-menu-key="client-remote-ip"]:visible').count(),0,'Hiding the network source also hides derived remote-IP links');
   assert.equal(await page.locator('.client-remote-fallback:visible').first().innerText(),'rafiq1081','The PPPoE username remains readable when its network source is hidden');
+  // The compact Client presentation puts separately controlled serial and
+  // last-seen fields beside Server. Hide only those that were on, and
+  // preserve their distinct defaults when restoring the group.
+  const otherNetworkLabels=[];
+  if(compactClient){
+    for(const label of ['Device MAC / Serial','M.Status / Last Seen']){
+      const setting=columns.getByLabel(label,{exact:true});
+      if(await setting.count()&&await setting.isChecked()){otherNetworkLabels.push(label);await setting.uncheck();}
+    }
+  }
+  assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Hiding every member hides the whole group');
   await page.reload();await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
   assert.equal(await page.locator('table.client-roster-table '+network+':visible').count(),0,'Saved visibility survives a reload');
   await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('Server',{exact:true}).check();
+  for(const label of otherNetworkLabels)await columns.getByLabel(label,{exact:true}).check();
   await page.locator('.list-columns>summary').click();await settleLayout(page);
   assert.equal(await page.locator('table.client-roster-table tbody '+network+':visible').count(),5,'Restoring a source field restores every group');
   assert.equal(await page.locator('button[data-menu-key="client-optical-details"]:visible').count(),compactBilling?0:5,'Compact Billing keeps optical details inline without a network read trigger');
@@ -1172,7 +1192,7 @@ async function main() {
           assert.equal(projected.network,false);assert.equal(projected.finance,false);
           assert.equal(measured.controlCount,0,'Restoration does not restore denied source controls');
           assert.equal(measured.billingStatusCount,0,'Restoration does not bypass denied billing fields');
-          assert.equal(await table.locator('[data-roster-group="network"]').count(),0);
+          assert.equal(await table.locator(width<=600?'[data-phone-field="ref-optical"] [data-list-col="'+(name==='billing'?'c17':'c18')+'"]':'[data-roster-group="network"]').count(),0);
           assert.equal(await table.locator('a[data-menu-key="client-remote-ip"]').count(),0);
           assert.equal(await table.locator('[data-menu-key="client-optical-details"]').count(),0);
           assert.doesNotMatch(await table.innerText(),/JOS-R5|100\.64\.1\.|2001:db8/);
@@ -1181,7 +1201,7 @@ async function main() {
         }else{
           assert.equal(projected.network,true);assert.equal(projected.finance,true);
           assert.equal(measured.controlCount,5,'All five permitted controls are restored despite legacy hiding');
-          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator(name==='billing'&&width<=600?'tbody [data-phone-field="ref-optical"]:visible':'tbody [data-roster-group="network"]:visible').count(),5);
+          assert.equal(measured.billingStatusCount,5);assert.equal(await table.locator(width<=600?'tbody [data-phone-field="ref-optical"]:visible':'tbody [data-roster-group="network"]:visible').count(),5);
           await checkRemoteIpLinks(page);
           if(layout==='legacy'){
             await checkMenus(page,name,label);
@@ -1432,7 +1452,7 @@ async function main() {
         assert.equal(await table.locator('details[open]').count(),0,'Row diagnostics are closed initially, matching the video');
         assert.equal(await table.locator('tbody input[type="checkbox"]').count(),13,'All three list pages retain one selection control per customer');
         if(width<=600){
-          for(const field of ['code-pppoe',name==='billing'?'ref-contact':'name'])assert.equal(await table.locator('thead [data-phone-field="'+field+'"]').count(),1);
+          for(const field of ['code-pppoe','ref-contact'])assert.equal(await table.locator('thead [data-phone-field="'+field+'"]').count(),1);
           const controls=table.locator('tbody>tr').first().locator('[role="switch"],.billing-status-button,.list-row-actions>summary');
           assert.ok((await controls.evaluateAll(items=>items.map(e=>e.getBoundingClientRect().height))).every(height=>height>=44));
         }else assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight desktop groups appear on all three pages');
