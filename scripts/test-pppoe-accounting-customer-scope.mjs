@@ -321,4 +321,36 @@ for (const failure of ["schema", "usage"]) {
     assert.deepEqual(f.rows("network_pppoe_usage_samples"), []);
   } finally { f.sqlite.close(); }
 }
+// A full legacy batch must perform one scoped customer read and one
+// latest-counter read. Keep duplicate input slots and SQL case semantics.
+{
+  const f = fixture();
+  try {
+    for (let i=1;i<=16;i++) f.customer(i,"batch-"+i,27);
+    f.customer(17,"Äbc",27); f.customer(18,"äbc",27);
+    f.customer(19,"amb",27); f.customer(20," AMB ",null,{packageId:11});
+    f.customer(21,"foreign",28);
+    const firstTime=new Date(Date.now()-120000).toISOString();
+    const laterTime=new Date(Date.parse(firstTime)+60000).toISOString();
+    const batch=Array.from({length:14},(_,i)=>record(" BATCH-"+(i+1)+" ","s-"+(i+1)))
+      .concat([record("batch-1","s-extra"),record("Äbc","upper"),record("äbc","lower"),record("AMB","ambiguous"),record("foreign","foreign"),record("absent","missing")]);
+    assert.equal(batch.length,20);
+    let response=await ingest(f,batch,{timestamp:firstTime});
+    assert.equal(response.status,200);assert.equal(response.body.accepted,17);
+    assert.equal(f.statements.filter(sql=>sql.includes("requested_keys AS")).length,1);
+    assert.equal(f.statements.filter(sql=>sql.includes("WITH requested(session_id)")).length,1);
+    assert.equal(f.rows("network_pppoe_sessions").find(row=>row.session_id==="s-extra").customer_id,1);
+    assert.equal(f.rows("network_pppoe_sessions").find(row=>row.session_id==="upper").customer_id,17);
+    assert.equal(f.rows("network_pppoe_sessions").find(row=>row.session_id==="lower").customer_id,18);
+    assert.equal(f.rows("network_pppoe_sessions").some(row=>["ambiguous","foreign","missing"].includes(row.session_id)),false);
+    f.statements.length=0;
+    response=await ingest(f,batch.map(row=>({...row,upload_bytes_total:350,download_bytes_total:1000})),{eventId:"test-batch-next",timestamp:laterTime});
+    assert.equal(response.body.accepted,17);
+    assert.equal(f.statements.filter(sql=>sql.includes("requested_keys AS")).length,1);
+    assert.equal(f.statements.filter(sql=>sql.includes("WITH requested(session_id)")).length,1);
+    const nextSamples=f.rows("network_pppoe_usage_samples").filter(row=>row.sampled_at===laterTime);
+    assert.equal(nextSamples.length,17);
+    assert.ok(nextSamples.every(row=>row.upload_bytes_delta===150&&row.download_bytes_delta===200));
+  } finally { f.sqlite.close(); }
+}
 console.log("PASS PPPoE accounting: shipped schema, optional IPv6 variants, successive samples, atomic failures, authenticated router, shared username, foreign rejection, package mapping, ambiguity and disabled sources");

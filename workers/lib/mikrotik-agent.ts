@@ -778,6 +778,7 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
   if (Number(limit?.request_count || 0) > 1200) return Response.json({ success: false, error: "Accounting rate limit exceeded." }, { status: 429, headers: { ...headers, "Retry-After": "60" } });
 
   const normalized: any[] = [];
+  const validated: any[] = [];
   let unmatchedCustomerCount = 0;
   for (const row of records) {
     const username = String(row?.pppoe_username || "").trim().slice(0, 128);
@@ -805,28 +806,57 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
     const ipv6AddressRaw = String(row?.ipv6_address || "").trim();
     const ipv6Address = isGlobalIpv6Address(ipv6AddressRaw) ? ipv6AddressRaw.toLowerCase() : null;
     const callerId = String(row?.caller_id || "").trim().slice(0, 64) || null;
-    // RouterOS PPP usernames are case-insensitive in the active-session feed.
-    // Use the same effective router mapping as the authenticated active-session
-    // poll. A username may be reused on another router; it is never a global
-    // customer identity. Ambiguous matches on this router still fail closed.
-    const customerRows = await env.DB.prepare(`SELECT c.id,c.client_code
-      FROM customers c LEFT JOIN packages p ON p.id=c.package_id
-      WHERE lower(trim(c.username))=lower(trim(?))
-        AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?
-        AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL
-      ORDER BY c.id LIMIT 2`).bind(username, identity.routerId).all<any>();
-    if (customerRows.results?.length !== 1) { unmatchedCustomerCount++; continue; }
-    const customer = customerRows.results[0];
-    const previous = Number(settings.usage_enabled) === 1
-      ? await env.DB.prepare("SELECT upload_bytes_total,download_bytes_total,sampled_at FROM network_pppoe_usage_samples WHERE router_id=? AND session_id=? ORDER BY sampled_at DESC,id DESC LIMIT 1").bind(networkRouterId, sessionId).first<any>()
-      : null;
+    validated.push({ username, sessionId, upload, download, remoteIp, ipv6Prefix, ipv6Address, callerId, sessionUptimeSeconds, sessionStartedAt });
+  }
+
+  // One bounded lookup, preserving SQLite's case/trim semantics and exact
+  // per-router eligibility. Deduplicate lookup keys, not incoming records.
+  const customerBySlot = new Map<number, any>();
+  if (validated.length) {
+    const placeholders = validated.map((_, i) => "(" + i + ",?)").join(",");
+    const matches = await env.DB.prepare(`WITH requested(slot,username) AS (VALUES ${placeholders}),
+      requested_keys AS (SELECT DISTINCT lower(trim(username)) AS username FROM requested),
+      eligible AS (SELECT lower(trim(c.username)) AS username,MIN(c.id) AS customer_id,COUNT(*) AS match_count
+        FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+        WHERE lower(trim(c.username)) IN (SELECT username FROM requested_keys)
+          AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?
+          AND lower(COALESCE(c.protocol_type,''))='pppoe' AND c.archived_at IS NULL
+        GROUP BY lower(trim(c.username)))
+      SELECT r.slot,c.id,c.client_code FROM requested r JOIN eligible e ON e.username=lower(trim(r.username)) AND e.match_count=1
+        JOIN customers c ON c.id=e.customer_id ORDER BY r.slot`)
+      .bind(...validated.map(row => row.username),identity.routerId).all<any>();
+    if (!Array.isArray(matches.results) || matches.success === false) throw Error("Accounting customer lookup unavailable");
+    for (const match of matches.results) customerBySlot.set(Number(match.slot), match);
+  }
+  const matched = validated.flatMap((row, i) => {
+    const customer = customerBySlot.get(i);
+    if (!customer) { unmatchedCustomerCount++; return []; }
+    return [{...row, customer}];
+  });
+
+  // Preserve the indexed latest-sample lookup, router isolation and counter
+  // ordering. One read per batch, without replay or alternate accounting.
+  const previousBySession = new Map<string, any>();
+  if (Number(settings.usage_enabled) === 1 && matched.length) {
+    const sessionIds = [...new Set<string>(matched.map(row => row.sessionId))];
+    const placeholders = sessionIds.map(() => "(?)").join(",");
+    const previous = await env.DB.prepare(`WITH requested(session_id) AS (VALUES ${placeholders})
+      SELECT r.session_id,s.upload_bytes_total,s.download_bytes_total,s.sampled_at
+      FROM requested r JOIN network_pppoe_usage_samples s ON s.id=(
+        SELECT p.id FROM network_pppoe_usage_samples p WHERE p.router_id=? AND p.session_id=r.session_id
+        ORDER BY p.sampled_at DESC,p.id DESC LIMIT 1)`).bind(...sessionIds,networkRouterId).all<any>();
+    if (!Array.isArray(previous.results) || previous.success === false) throw Error("Accounting previous counters unavailable");
+    for (const row of previous.results) previousBySession.set(row.session_id,row);
+  }
+  for (const row of matched) {
+    const previous = previousBySession.get(row.sessionId);
     if (previous && timestampMs <= Date.parse(String(previous.sampled_at))) {
       console.warn("MikroTik PPPoE accounting rejected", { routerId: identity.routerId, networkRouterId, stage: "out_of_order", status: 409 });
       return Response.json({ success: false, error: "Out-of-order PPPoE session counters were rejected." }, { status: 409, headers });
     }
-    const upDelta = previous && upload >= Number(previous.upload_bytes_total) ? upload - Number(previous.upload_bytes_total) : upload;
-    const downDelta = previous && download >= Number(previous.download_bytes_total) ? download - Number(previous.download_bytes_total) : download;
-    normalized.push({ username, sessionId, upload, download, remoteIp, ipv6Prefix, ipv6Address, callerId, customer, upDelta, downDelta, sessionUptimeSeconds, sessionStartedAt });
+    const upDelta = previous && row.upload >= Number(previous.upload_bytes_total) ? row.upload - Number(previous.upload_bytes_total) : row.upload;
+    const downDelta = previous && row.download >= Number(previous.download_bytes_total) ? row.download - Number(previous.download_bytes_total) : row.download;
+    normalized.push({...row,upDelta,downDelta});
   }
 
   const duplicate = await env.DB.prepare("SELECT 1 FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(networkRouterId, eventId).first();
