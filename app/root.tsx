@@ -11,7 +11,7 @@ import {ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { PageHelp } from "./components/PageHelp";
-import { CustomerSearch } from "./components/CustomerSearch";
+import { CustomerSearch, ErpSearchPanel } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
@@ -172,6 +172,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-nav a:hover{background:#fbedf8;color:#941b81}.j-nav a.active{background:#f7e8f3;color:#941b81;box-shadow:inset 3px 0 #941b81}.j-nav details{margin:3px 0}.j-nav summary{display:flex;align-items:center;gap:10px;padding:10px;border-radius:4px;color:#173047;font-size:13px;font-weight:600;cursor:pointer;list-style:none}.j-nav summary::-webkit-details-marker{display:none}.j-nav summary:hover{background:#e5e9ec;color:#173047}.j-nav .j-subnav{padding:3px 0 5px 24px}.j-nav .j-subnav a{font-size:12.5px;padding:8px 12px;margin:2px 0;border-radius:7px}
           .j-nav-icon{width:20px;text-align:center;font-size:15px}.j-side-foot{padding:14px 12px;border-top:1px solid #d6dce0;font-size:11px;color:#72808d}
           .j-main{min-width:0;flex:1;border:0;box-shadow:none;outline:0}.j-topbar{height:62px;min-height:62px;box-sizing:border-box;background:#12344a;color:#fff;border-bottom:3px solid #079bd3;display:flex;align-items:center;justify-content:flex-start;padding:0 14px;gap:10px}
+          .j-global-search{position:fixed;inset:0;margin:auto;width:min(650px,calc(100vw - 24px));max-height:min(84dvh,680px);border:1px solid var(--line,#cbd5e1);border-radius:16px;padding:0;background:var(--card,#fff);color:var(--ink,#142437);box-shadow:0 20px 60px #0f172a66}
+          .j-global-search::backdrop{background:#0b14298f}.j-global-surface{padding:16px}.j-global-surface header,.j-global-surface form{display:flex;align-items:center;gap:8px;margin-bottom:8px}.j-global-surface header{justify-content:space-between}.j-global-surface h2{font-size:20px;margin:0}.j-global-surface h3{font-size:14px;margin:14px 0 5px}.j-global-surface button{min-height:40px;border:1px solid var(--line,#cbd5e1);border-radius:7px;background:var(--card,#fff);color:inherit;cursor:pointer;padding:0 12px}.j-global-surface form input{width:100%;min-width:0;min-height:44px;padding:0 10px;border:1px solid var(--line,#cbd5e1);border-radius:8px;background:var(--card,#fff);color:inherit;font-size:16px}.j-global-local{display:inline-block;margin:3px 0;padding:7px 2px;color:inherit;text-decoration:underline}.j-global-results ul{list-style:none;padding:0;margin:0}.j-global-results li a{min-height:42px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;padding:7px 8px;border:1px solid var(--line,#cbd5e1);border-radius:7px;margin:4px 0;text-decoration:none;color:inherit}.j-global-results li a:hover,.j-global-results li a:focus-visible{outline:2px solid var(--accent,#3174e0);outline-offset:-2px}.j-global-results li a span{font-size:12px}.j-global-category,.j-global-more{margin-top:5px}.j-global-visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.j-global-search:focus-visible{outline:2px solid var(--accent,#3174e0)}
+          .j-shell[data-theme="dark"] .j-global-search{background:#101c2d;color:#e7effc}.j-shell[data-theme="dark"] .j-global-surface button,.j-shell[data-theme="dark"] .j-global-surface input{background:#17283d;color:#e7effc}
           .j-menu-toggle{display:none;width:40px;height:40px;border:1px solid var(--line);border-radius:10px;background:#fff;color:#24324b;font-size:21px;cursor:pointer;align-items:center;justify-content:center;flex-shrink:0}.j-sidebar-backdrop{display:none}\n          .j-top-search-wrap{position:relative;flex:0 1 230px;width:min(230px,20vw);min-width:125px}.j-top-search{display:flex;align-items:center;background:white;border-radius:18px;overflow:hidden;width:100%}.j-search-results{position:absolute;top:calc(100% + 7px);left:0;width:min(360px,88vw);max-height:360px;overflow:auto;background:#fff;color:#24364a;border:1px solid #d8e0e7;border-radius:8px;box-shadow:0 10px 28px #07142c33;z-index:1200}.j-search-state{padding:12px 14px;color:#718096;font-size:13px}.j-search-result{display:block;padding:10px 14px;border-bottom:1px solid #edf0f3}.j-search-result:hover,.j-search-all:hover{background:#f2f6f9}.j-search-result strong{display:block;font-size:13px;color:#1e415c}.j-search-result small{display:block;font-size:11px;color:#718096;margin-top:3px}.j-search-all{display:block;padding:10px 14px;color:#147da7;font-size:12px;font-weight:700}.j-top-search input{min-width:0;flex:1;border:0;outline:0;padding:8px 12px;font-size:13px;color:#24364a}.j-top-search button{border:0;background:white;color:#1e415c;font-size:19px;padding:0 9px;cursor:pointer}.j-top-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto;min-width:0}.j-language-toggle{border:1px solid #ffffff55;background:#ffffff14;color:#fff;border-radius:7px;padding:7px 10px;font-size:11px;font-weight:700;white-space:nowrap;cursor:pointer}.j-language-toggle:hover{background:#ffffff28}.j-invoice-message{font-size:12px;font-weight:700;white-space:nowrap}.j-top-alert,.j-next-bill{background:#ffc400;color:#182531;border-radius:18px;padding:7px 10px;font-size:11px;font-weight:700;white-space:nowrap}.j-top-link{color:#fff;background:#ffffff12;border-radius:5px;padding:8px 9px;font-size:11px;font-weight:700;white-space:nowrap}.j-top-icon{position:relative;width:29px;height:29px;display:grid;place-items:center;border-radius:50%;background:#ffffff14;color:#fff;font-size:14px}.j-top-icon small{position:absolute;right:-3px;top:-4px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:#101820;color:white;font-size:9px;text-align:center;line-height:13px}.j-top-title{font-weight:700;font-size:14px;color:#fff}.j-top-sub{font-size:12px;color:#cfdae2;margin-top:3px}.j-live{display:flex;align-items:center;gap:7px;color:#e4f4ed;font-size:12px;font-weight:700;background:#ffffff12;padding:8px 11px;border-radius:5px}
           .j-live-dot{width:7px;height:7px;border-radius:50%;background:#20b879;box-shadow:0 0 0 3px #20b87922}
           .j-avatar{width:36px;height:36px;border-radius:12px;background:#eaf0ff;color:#275bd4;display:grid;place-items:center;font-weight:800}.j-mobile-logout{display:none}.j-mobile-logout button{width:100%;border:1px solid #d5dee8;background:#fff;color:#173047;border-radius:8px;padding:12px 14px;font-weight:700;text-align:left;cursor:pointer}
@@ -288,33 +291,24 @@ export default function App() {
     void import("./lib/readable-ink").then(({watchReadableInk})=>{if(!disposed)stop=watchReadableInk(root);});
     return ()=>{disposed=true;stop?.();};
   },[erpTheme,location.pathname]);
-  const canSearchCustomers = sessionRole === "admin" || sessionRole === "super_admin"
-    || sessionPermissions.includes("*") || sessionPermissions.includes("customers.view");
-  // These directories own the single, scoped search form for their results.
+  const canSearchERP = sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("*")
+    || ["customers.view","billing.view","payments.view","hrm.staff.view","network.mikrotik.view","network.olt.view","network.switch.view"].some(p=>sessionPermissions.includes(p));
+  const dashboardHasSearch=sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view");
   const hasDirectorySearch = ["/customers", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
+  const hasInlineErpSearch = hasDirectorySearch;
   // Publishing a menu or table layout does not itself select custom colours.
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
   const selectedPreset = ui && (ui.theme.presets.find(preset=>preset.key===ui.theme.activePreset)||ui.theme.presets[0]);
   const shippedPreset = selectedPreset && defaultUi().theme.presets.find(preset=>preset.key===selectedPreset.key);
   const hasReferencePalette = hasDirectorySearch && (!ui || Boolean(selectedPreset && shippedPreset &&
     Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase())));
-  useEffect(()=>{
-    const focusSearch=(event:KeyboardEvent)=>{
-      if(event.defaultPrevented||event.altKey||!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=="k")return;
-      const selector=hasDirectorySearch
-        ? '[data-list-search], .list-search input[type="search"], .ocm-filter-form input[name="q"]'
-        : '.j-top-search input[name="q"]';
-      const input=document.querySelector<HTMLInputElement>(selector);
-      if(!input)return;
-      event.preventDefault();input.focus();input.select();
-    };
-    document.addEventListener("keydown",focusSearch);
-    return()=>document.removeEventListener("keydown",focusSearch);
-  },[hasDirectorySearch,location.pathname]);
+  const standardMonitoring=location.pathname.replace(/\/$/,"")==="/network/online-clients"&&new URLSearchParams(location.search).get("view")!=="network";
+  const networkNavigation=<NetworkManagementNav role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>;
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
   if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (
     <div className="j-shell" data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+      {canSearchERP&&<ErpSearchPanel key={location.pathname} lang={uiLanguage} pathname={location.pathname}/>}
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
@@ -459,7 +453,7 @@ export default function App() {
           
           <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
           {hasDirectorySearch&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
-          {canSearchCustomers && location.pathname!=="/" && !hasDirectorySearch && <CustomerSearch key={location.pathname} t={t}/>}
+          {canSearchERP && !hasInlineErpSearch && (location.pathname!=="/" || !dashboardHasSearch) && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
             <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
               if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);
@@ -496,8 +490,8 @@ export default function App() {
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
         <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
-          <NetworkManagementNav role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
-          <Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
+          {!standardMonitoring&&networkNavigation}
+          <Outlet context={{ stats, dashboardTitle, roleLabel, rosterNetworkNavigation:standardMonitoring?networkNavigation:undefined }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
     </div>
   );

@@ -91,6 +91,7 @@ node scripts/test-network-inventory-ssr.cjs
 node scripts/test-network-location.cjs
 node scripts/test-ipam-router-map.cjs
 node scripts/test-route-error-boundary.cjs
+node scripts/test-erp-search-scope.mjs
 node --experimental-vm-modules scripts/test-record-archive-scope.mjs
 node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
 node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs

@@ -4,6 +4,7 @@ export default [
   index("routes/_index.tsx"),
   route("my-profile","routes/my-profile.tsx"),
   route("api/my-profile","routes/api.my-profile.tsx"),
+  route("api/erp-search","routes/api.erp-search.ts"),
   route("api/erp-appearance","routes/api.erp-appearance.tsx"),
   route("customers", "routes/customers._index.tsx"),
   route("billing", "routes/billing.tsx"),
