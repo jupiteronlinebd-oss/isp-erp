@@ -30,6 +30,7 @@ async function load(file){
 }
 for(const [file,names] of [
   ['app/lib/language-preference.ts',['requestLanguage']],
+  ['app/lib/pop-display-labels.server.ts',['readPopDisplayLabels','noPopLabels']],
   ['app/lib/dashboard-layout.ts',['defaultDashboardLayout','readDashboardLayout','isDashboardLayout','layoutKey']],
   ['app/lib/software-subscription.ts',['readSoftwareSubscription','subscriptionKey','validSubscription']],
   ['app/lib/db.ts',['getDashboardStats','getTickets']],
@@ -257,6 +258,19 @@ failedQuery='SELECT value FROM settings WHERE key=?';
 const missingAppearance=await layoutCall();
 assert.equal(missingAppearance.appearance,null,'Appearance lookup failure must not break authorized page layout');
 assert.equal(missingAppearance.sessionRole,'manager','Appearance failure must not clear the authenticated session');
+failedQuery='';
+// Exercise the real display-label reader used by the extracted root loader.
+// Labels are presentation only; malformed values and outages retain defaults.
+assert.deepEqual(plain((await layoutCall()).popLabels),plain(context.noPopLabels));
+const insertLabel=sqlite.prepare("INSERT INTO settings(key,value) VALUES(?,?)");
+insertLabel.run("pop_label","  Fixture POP  ");
+insertLabel.run("master_pop_label","<invalid>");
+insertLabel.run("sub_pop_label","Fixture Sub");
+assert.deepEqual(plain((await layoutCall()).popLabels),{pop:"Fixture POP",master:null,sub:"Fixture Sub"});
+failedQuery="SELECT key,value FROM settings WHERE key IN";
+const missingLabels=await layoutCall();
+assert.deepEqual(plain(missingLabels.popLabels),plain(context.noPopLabels));
+assert.equal(missingLabels.sessionRole,"manager");
 failedQuery='';
 const noSession=await context.getDashboardStats(env.DB,null);
 assert.equal(noSession.customers,0);assert.equal(noSession.devices,0);assert.equal(noSession.staff,0);
