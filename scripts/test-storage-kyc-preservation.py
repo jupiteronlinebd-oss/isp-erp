@@ -54,13 +54,18 @@ assert "newKycObjectKey" in edit
 assert "customer_kyc_extended_documents" in edit
 assert "bucket.delete(String(key))" not in edit
 viewer=read("app/routes/api.customer-kyc-document.$documentId.ts")
-assert "customers.nid.view" in viewer and "customer.kyc.document.view" in viewer
-assert "Cache-Control" in viewer and "private, no-store" in viewer
-assert ".delete(" not in viewer
 extra_viewer=read("app/routes/api.customer-kyc-extra-document.$documentId.ts")
-assert "customers.nid.view" in extra_viewer and "customer.kyc.document.view" in extra_viewer
-assert "customer_kyc_extended_documents" in extra_viewer
-assert ".delete(" not in extra_viewer
+assert 'servePrivateKycScan(env,request,params.documentId,"standard")' in viewer
+assert 'servePrivateKycScan(env,request,params.documentId,"extended")' in extra_viewer
+documents=read("app/lib/customer-documents.server.ts")
+scan_viewer=documents.split("export async function servePrivateKycScan",1)[1].split("export async function getLatestNidBackDocument",1)[0]
+assert "customers.view" in scan_viewer and "customers.nid.view" in scan_viewer
+assert "STAFF_CUSTOMER_SCOPE_SQL" in scan_viewer and "d.is_archived=0" in scan_viewer
+assert "customer_kyc_extended_documents" in documents
+assert "Cache-Control" in scan_viewer and "private, no-store" in scan_viewer
+assert scan_viewer.index("customer.kyc.document.view") < scan_viewer.index("CUSTOMER_DOCUMENTS.get")
+assert "if(!audit.success)" in scan_viewer
+assert ".delete(" not in viewer + extra_viewer + scan_viewer
 routes=read("app/routes.ts")
 assert "api/customer-kyc-extra-documents/:documentId" in routes
 workflow=read(".github/workflows/deploy.yml")
