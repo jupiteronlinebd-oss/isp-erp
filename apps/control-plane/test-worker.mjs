@@ -339,6 +339,12 @@ const policyRace={...adapter,async observe(q){const result=await adapter.observe
 assert.equal((await automatic(306,rehearsalEnv,policyRace)).ok,false);
 assert.equal(attempts(),0);assert.equal(applyCalls,0);
 assert.equal((await policyPost(policyForm(policyState().revision,1,1))).status,303);
+let afterLockObservations=0;
+const afterLockPause={...adapter,async observe(q){const result=await adapter.observe(q);if(++afterLockObservations===3)assert.equal((await policyPost(policyForm(policyState().revision,0,1))).status,303);return result}};
+assert.equal((await automatic(308,rehearsalEnv,afterLockPause)).ok,false);
+assert.equal(applyCalls,0);
+assert.equal(sqlite.prepare("SELECT outcome FROM saas_stage_release_attempt_results WHERE attempt_id=?").get(id(308)).outcome,"cancelled");
+assert.equal((await policyPost(policyForm(policyState().revision,1,1))).status,303);
 // Lost provider response is resolved by exact readback, never repeated.
 loseResponse=true;
 const up=await automatic(38);assert.equal(up.ok,true);assert.equal(up.deployAllowed,false);assert.equal(applyCalls,1);

@@ -347,14 +347,20 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter,t
   if(p.plannedSchemaVersion!==observed.schemaVersion)throw Error("rehearsal-schema-change-forbidden");
   const transition=reviewCloudflareReleaseTransition({intent:p,observed,target:{...release,signatureVerified:true},evidence});
   if(!transition.eligibleForReview)throw Error("transition-not-ready");
-  let previewRevision=0,previewDigest=null;
+  let previewRevision=0,previewDigest=null,previewExpiresAt=null;
   if(p.operation==="update"){
    // Until trusted patch classification exists, require exact owner review
    // for every update, even if the desired automatic preference is ON.
-   const preview=await readFeaturePreview(env,p.targetVersion,checkedAt);
+   const preview=await readFeaturePreview(env,p.targetVersion,Math.max(checkedAt,Math.floor(Date.now()/1000)));
    if(!preview.ok||preview.decision!=="approved"||preview.receiptDigest!==p.previewReceiptDigest||preview.revision!==p.previewRevision)throw Error("preview-approval-required");
-   previewRevision=preview.revision;previewDigest=preview.receiptDigest;
+   previewRevision=preview.revision;previewDigest=preview.receiptDigest;previewExpiresAt=preview.receipt.expiresAt;
   }
+  // Provider observation and signature verification may await external work.
+  // Recheck durable policy, catalog and preview after those awaits. A pause
+  // committed during the final observation must stop this dispatch.
+  const latest=await db.prepare("SELECT p.revision,p.auto_update,p.auto_rollback,c.digest,c.expires_at,(SELECT revision FROM saas_feature_preview_reviews WHERE catalog_digest=c.digest AND version=? ORDER BY revision DESC LIMIT 1) AS preview_revision,(SELECT receipt_digest FROM saas_feature_preview_reviews WHERE catalog_digest=c.digest AND version=? ORDER BY revision DESC LIMIT 1) AS preview_digest,(SELECT decision FROM saas_feature_preview_reviews WHERE catalog_digest=c.digest AND version=? ORDER BY revision DESC LIMIT 1) AS preview_decision FROM saas_release_policy_revisions p CROSS JOIN saas_release_catalog_admissions c WHERE p.revision=(SELECT MAX(revision) FROM saas_release_policy_revisions) AND c.sequence=(SELECT MAX(sequence) FROM saas_release_catalog_admissions)").bind(p.targetVersion,p.targetVersion,p.targetVersion).first();
+  const finalTime=Math.max(checkedAt,Math.floor(Date.now()/1000));
+  if(!latest||latest.revision!==p.policyRevision||latest.digest!==p.catalogDigest||latest.expires_at<=finalTime||(trigger==="automatic"&&p.operation==="update"&&latest.auto_update!==1)||(p.operation==="update"&&(latest.preview_revision!==previewRevision||latest.preview_digest!==previewDigest||latest.preview_decision!=="approved"||previewExpiresAt<=finalTime)))throw Error("release-evidence-changed-before-dispatch");
   return {observed,release,evidence,policy,hostname:url.hostname,previewRevision,previewDigest};
  }
 
