@@ -733,7 +733,17 @@ async function main() {
         await photo.waitFor({state:'visible'});
         await photo.locator('img').evaluate(image=>image.decode());
         const crop=await photo.evaluate(button=>{const img=button.querySelector('img'),a=button.getBoundingClientRect(),b=img.getBoundingClientRect();return {w:a.width,h:a.height,iw:b.width,ih:b.height,dx:b.left-a.left,dy:b.top-a.top,fit:getComputedStyle(img).objectFit,radius:getComputedStyle(button).borderTopLeftRadius};});
-        assert.ok(crop.w>=18&&crop.w<=32&&Math.abs(crop.w-crop.h)<1,'In-row photo trigger is a small square');
+        assert.ok(Math.abs(crop.w-crop.h)<1,'In-row photo trigger stays square');
+        if(width>1100){
+          assert.equal(crop.w,32,'Readable desktop photo size');
+          const sizing=await page.locator('table.client-roster-table').first().evaluate(table=>{
+            const size=el=>el?Number.parseFloat(getComputedStyle(el).fontSize):0;
+            return {header:size(table.querySelector('th[data-phone-field="ref-contact"]')),name:size(table.querySelector('.roster-name')),
+              text:size(table.querySelector('.roster-phone-ref-line')),status:size(table.querySelector('button[data-presence-in-switch]>.bl-switch-presence'))};
+          });
+          assert.ok(sizing.header>=13&&sizing.name>=15&&sizing.text>=13&&sizing.status>=12,name+' desktop readability: '+JSON.stringify(sizing));
+          await page.screenshot({path:path.join(output,`desktop-readable-${name}-${theme}.png`)});
+        }else assert.ok(crop.w>=18&&crop.w<=32,'Phone photo remains compact');
         assert.ok(Math.abs(crop.iw-crop.w)<1&&Math.abs(crop.ih-crop.h)<1&&Math.abs(crop.dx)<1&&Math.abs(crop.dy)<1,'The image is anchored to its own avatar, not the entire identity cell');
         assert.equal(crop.radius,'50%');assert.equal(crop.fit,'cover');
         const locationBefore=page.url();
