@@ -169,3 +169,32 @@ export async function verifyMockShurjopayOrder({scope,expected,providerOrderId,q
  // not attested by this public response. Never expose raw card or payer data.
  return {...order,status:'success'};
 }
+
+// Stripe direct-account test-mode contract: retrieve PaymentIntent with
+// latest_charge expanded, using the exact stored account and intent.
+// https://docs.stripe.com/api/payment_intents/object
+// https://docs.stripe.com/api/charges/object
+// The injected query must attest the independently selected account identity;
+// neither a browser return nor webhook supplies financial proof. No transport here.
+export async function verifyMockStripeOrder({scope,expected,queryIntent}){
+ if(!scope||scope.provider!=='stripe'||scope.environment!=='sandbox'||scope.synthetic!==true||
+    !safeId(scope.tenantId)||!safeId(scope.accountRef)||typeof queryIntent!=='function'||
+    !expected||expected.tenantId!==scope.tenantId||expected.provider!==scope.provider||expected.accountRef!==scope.accountRef||
+    !['customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId'].every(k=>safeId(expected[k]))||
+    !/^acct_[A-Za-z0-9]+$/.test(expected.merchantId)||!/^pi_[A-Za-z0-9]+$/.test(expected.providerOrderId)||
+    !/^ch_[A-Za-z0-9]+$/.test(expected.trxId)||!validAmount(expected.amountMinor)||expected.amountMinor>99999999||expected.currency!=='BDT')throw Error('Invalid synthetic Stripe order');
+ const order=Object.freeze(Object.fromEntries(['tenantId','provider','accountRef','customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId','amountMinor','currency'].map(k=>[k,expected[k]])));
+ const context=Object.freeze({tenantId:order.tenantId,provider:order.provider,accountRef:order.accountRef,environment:'sandbox',synthetic:true});
+ const result=await queryIntent(context,order.merchantId,order.providerOrderId);
+ const p=result?.intent,c=p?.latest_charge;
+ if(result?.accountId!==order.merchantId||!p||p.object!=='payment_intent'||p.id!==order.providerOrderId||
+    p.livemode!==false||p.status!=='succeeded'||p.currency!=='bdt'||p.amount!==order.amountMinor||
+    p.amount_received!==order.amountMinor||p.amount_capturable!==0||p.metadata?.erp_order_id!==order.orderId||
+    p.review!==null||p.transfer_data!==null||p.on_behalf_of!==null||
+    !c||c.object!=='charge'||c.id!==order.trxId||c.payment_intent!==order.providerOrderId||
+    c.livemode!==false||c.status!=='succeeded'||c.currency!=='bdt'||c.amount!==order.amountMinor||
+    c.amount_captured!==order.amountMinor||c.amount_refunded!==0||c.paid!==true||c.captured!==true||
+    c.refunded!==false||c.disputed!==false||c.review!==null||c.transfer_data!==null||c.on_behalf_of!==null)throw Error('Stripe verification mismatch or review required');
+ // No raw payment object, customer data, client secret or claim of settlement.
+ return {...order,status:'success'};
+}

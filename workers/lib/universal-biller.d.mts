@@ -13,3 +13,7 @@ export function verifyMockSslcommerzOrder(args:{scope:SyntheticSslcommerzScope;e
 export type SyntheticShurjopayScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"SHURJOPAY_PAYBILL"};
 export type SyntheticShurjopayOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"SHURJOPAY_PAYBILL";providerOrderId:string};
 export function verifyMockShurjopayOrder(args:{scope:SyntheticShurjopayScope;expected:SyntheticShurjopayOrder;providerOrderId:string;queryVerification:(scope:SyntheticShurjopayScope,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticShurjopayOrder&{status:"success"}>;
+
+export type SyntheticStripeScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"stripe"};
+export type SyntheticStripeOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"stripe";providerOrderId:string};
+export function verifyMockStripeOrder(args:{scope:SyntheticStripeScope;expected:SyntheticStripeOrder;queryIntent:(scope:SyntheticStripeScope,merchantId:string,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticStripeOrder&{status:"success"}>;

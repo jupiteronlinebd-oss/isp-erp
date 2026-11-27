@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
+import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,verifyMockStripeOrder,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
 let passed=0;const eq=(a,b)=>{assert.deepEqual(a,b);passed++;};const rejects=async f=>{await assert.rejects(f);passed++;};const throws=f=>{assert.throws(f);passed++;};
 // Fake data only; no production credentials, real provider calls or PPPoE commands.
 const key=randomBytes(32),now=1800000000000;
@@ -49,5 +49,20 @@ eq(crc16Ccitt('123456789'),'29B1');const tlv=(t,v)=>t+String(v.length).padStart(
  await rejects(()=>spVerify([spReceipt],{providerOrderId:'OTHER'}));await rejects(()=>spVerify([spReceipt],{queryVerification:async()=>{throw Error('synthetic timeout');}}));
  const spMutable={...spOrder};const spResult=await spVerify([spReceipt],{expected:spMutable,queryVerification:async()=>{spMutable.providerOrderId='OTHER';spMutable.amountMinor=1;return [spReceipt];}});
  eq(spResult,spOrder);eq(Object.hasOwn(spResult,'card_number'),false);
+
+
+ // Stripe direct merchant account, test mode, expanded Charge. Custom
+ // erp_order_id is an ERP-generated checkout metadata contract, not a provider ID.
+ const stripeScope={tenantId:'fixture-a',provider:'stripe',accountRef:'fixture-account',environment:'sandbox',synthetic:true};
+ const stripeOrder={...base,tenantId:stripeScope.tenantId,provider:stripeScope.provider,accountRef:stripeScope.accountRef,merchantId:'acct_fixture',providerOrderId:'pi_fixture',trxId:'ch_fixture'};
+ const stripeCharge={object:'charge',id:'ch_fixture',payment_intent:'pi_fixture',livemode:false,status:'succeeded',currency:'bdt',amount:60000,amount_captured:60000,amount_refunded:0,paid:true,captured:true,refunded:false,disputed:false,review:null,transfer_data:null,on_behalf_of:null,billing_details:{email:'synthetic@example.invalid'}};
+ const stripeIntent={object:'payment_intent',id:'pi_fixture',livemode:false,status:'succeeded',currency:'bdt',amount:60000,amount_received:60000,amount_capturable:0,metadata:{erp_order_id:base.orderId},review:null,transfer_data:null,on_behalf_of:null,latest_charge:stripeCharge,client_secret:'synthetic-not-a-key'};
+ const stripeResult={accountId:'acct_fixture',intent:stripeIntent};
+ const stripeVerify=(receipt=stripeResult,overrides={})=>verifyMockStripeOrder({scope:stripeScope,expected:stripeOrder,queryIntent:async(scope,account,id)=>{eq(scope,stripeScope);eq(account,'acct_fixture');eq(id,'pi_fixture');return receipt;},...overrides});
+ const stripeVerified=await stripeVerify();eq(stripeVerified,stripeOrder);eq(Object.hasOwn(stripeVerified,'client_secret'),false);eq(Object.hasOwn(stripeVerified,'billing_details'),false);
+ for(const changes of [{object:'charge'},{id:'pi_other'},{livemode:true},{livemode:undefined},{status:'processing'},{status:'requires_capture'},{currency:'usd'},{amount:59999},{amount:'60000'},{amount_received:59999},{amount_capturable:1},{metadata:{erp_order_id:'OTHER'}},{metadata:null},{review:'prv_fixture'},{transfer_data:{destination:'acct_other'}},{on_behalf_of:'acct_other'},{latest_charge:'ch_fixture'},{latest_charge:null}])await rejects(()=>stripeVerify({...stripeResult,intent:{...stripeIntent,...changes}}));
+ for(const changes of [{object:'payment_intent'},{id:'ch_other'},{payment_intent:'pi_other'},{livemode:true},{status:'failed'},{currency:'usd'},{amount:59999},{amount_captured:59999},{amount_refunded:1},{paid:false},{captured:false},{refunded:true},{disputed:true},{disputed:undefined},{review:'prv_fixture'},{transfer_data:{destination:'acct_other'}},{on_behalf_of:'acct_other'}])await rejects(()=>stripeVerify({...stripeResult,intent:{...stripeIntent,latest_charge:{...stripeCharge,...changes}}}));
+ await rejects(()=>stripeVerify({...stripeResult,accountId:'acct_other'}));await rejects(()=>stripeVerify(null));await rejects(()=>stripeVerify(stripeResult,{scope:{...stripeScope,environment:'live'}}));await rejects(()=>stripeVerify(stripeResult,{scope:{...stripeScope,synthetic:false}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,tenantId:'other'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,accountRef:'other'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,merchantId:'wrong'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,providerOrderId:'wrong'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,currency:'USD'}}));await rejects(()=>stripeVerify(stripeResult,{queryIntent:async()=>{throw Error('synthetic timeout');}}));
+ const mutableStripeOrder={...stripeOrder};const immutableStripeResult=await stripeVerify(stripeResult,{expected:mutableStripeOrder,queryIntent:async()=>{mutableStripeOrder.amountMinor=1;mutableStripeOrder.providerOrderId='pi_other';return stripeResult;}});eq(immutableStripeResult,stripeOrder);
 
 console.log(`PASS ${passed} mock Biller, QR and negative assertions; no provider, live ledger or real device ACK verified`);
