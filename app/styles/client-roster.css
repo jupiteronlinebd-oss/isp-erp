@@ -1161,7 +1161,11 @@
 .roster-photo-dialog header{display:flex;align-items:center;justify-content:space-between;gap:10px;color:#fff}
 .roster-photo-dialog header strong{font-size:15px;overflow-wrap:anywhere}
 .roster-photo-dialog header button{min-width:40px;height:40px;border:1px solid #728198;border-radius:8px;background:#26384e;color:#fff;font-size:24px;cursor:pointer}
-.roster-photo-dialog .roster-photo-full{display:block;width:100%;max-height:calc(100dvh - 115px);object-fit:contain;border-radius:6px;background:#0f172a}
+.roster-photo-stage{position:relative;width:min(100%,460px,max(120px,calc(100dvh - 172px)));aspect-ratio:1;justify-self:center;border-radius:50%;overflow:hidden;background:#0d1827}
+.roster-photo-dialog .roster-photo-full{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;transform-origin:center}
+.roster-photo-controls{display:flex;justify-content:center;gap:8px}
+.roster-photo-controls button{min-width:44px;min-height:44px;padding:4px 10px;border:1px solid #728198;border-radius:8px;background:#26384e;color:#fff;font:inherit;font-weight:750;cursor:pointer}
+.roster-photo-controls button:disabled{opacity:.52;cursor:default}
 @media screen and (max-width:1200px){.j-shell .j-content .roster-phone-id-stack:has(.bl-code-avatar){padding-inline-start:25px}}
 
 /* A single search control, immediately above the table. Filter controls stay above it. */
@@ -1175,3 +1179,25 @@
 .j-shell .j-content .ocm-filter-form.roster-top-filters .ocm-quick-filters{grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr))!important;grid-column:1/-1}
 .j-shell .j-content .ocm-filter-form.roster-top-filters .ocm-quick-filters>.ocm-field{grid-column:auto!important;grid-row:auto!important;min-width:0}
 @media print{.roster-table-search{display:none!important}}
+
+/* Match Billing's visual treatment across the other standard rosters.
+   Leave their columns, permission projection and horizontal touch scroll intact. */
+.j-shell .j-content :is(.customers-page,.ocm-page:not(.ocm-reference-panel)) .roster-phone-table{
+ --phone-table-head:#26384e;--phone-table-head-ink:#fff;
+ --phone-table-alt:#f6f8fb
+}
+.j-shell[data-theme="dark"] .j-content :is(.customers-page,.ocm-page:not(.ocm-reference-panel)) .roster-phone-table{
+ --phone-table-head:#253950;--phone-table-alt:#243344
+}
+@media screen and (max-width:600px){
+ .j-shell[data-theme] .j-content :is(.customers-page,.ocm-page:not(.ocm-reference-panel)) .roster-phone-table{--phone-table-head:#1e293b}
+}
+@media screen and (min-width:1201px){
+ .j-shell .j-content :is(.customers-page,.bl-page,.ocm-page:not(.ocm-reference-panel)) .roster-phone-table .client-roster-table tbody>tr:nth-child(even)>td{
+  background:color-mix(in srgb,var(--roster-paper),#648dbb 9%)
+ }
+ .j-shell .j-content :is(.customers-page,.bl-page,.ocm-page:not(.ocm-reference-panel)) .roster-phone-table .client-roster-table thead>tr>th{
+  background:#172a46!important;color:#fff!important;border-bottom:2px solid #66829f!important;font-weight:750
+ }
+ .j-shell .j-content :is(.customers-page,.bl-page,.ocm-page:not(.ocm-reference-panel)) .roster-phone-table .client-roster-table thead>tr>th :is(a,button,summary){color:inherit}
+}
