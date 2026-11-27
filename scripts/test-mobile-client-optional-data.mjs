@@ -126,3 +126,40 @@ for (const section of sections) {
   assert.ok(native.includes("!sectionAvailable(data,'"+section+"')?<SectionUnavailable/>"),section+' UI must handle unavailable data');
 }
 console.log('Mobile optional section availability compatibility and presentation checks passed');
+
+// Use the actual native status helper to test UTC interpretation and local cache expiry.
+const freshnessSource = native.match(/function freshConnection\(customer:[\s\S]*?\n\}/)[0];
+const freshConnection = new Function(stripTypeScriptTypes(freshnessSource) + '\nreturn freshConnection;')();
+const now = Date.parse('2026-11-27T01:00:00Z');
+for (const [status, timestamp, expected] of [
+  ['online','2026-11-27 00:59:50','online'],
+  ['offline','2026-11-27T00:59:50Z','offline'],
+  ['online','2026-11-27T06:59:50+06:00','online'],
+  ['online','2026-11-27 00:57:00','online'],
+  ['online','2026-11-27T00:56:59.999Z',undefined],
+  ['offline','2026-11-27 00:56:59',undefined],
+  ['online','2026-11-27T01:00:00Z','online'],
+  ['online','2026-11-27T01:00:00.001Z',undefined],
+  ['online','invalid',undefined],
+  ['offline',null,undefined],
+  ['unknown','2026-11-27 00:59:50',undefined],
+  ['invalid','2026-11-27 00:59:50',undefined],
+  ['online','2026-11-27',undefined],
+]) {
+  assert.equal(freshConnection({liveStatus:status,statusCheckedAt:timestamp},now),expected,String(timestamp)+' '+status);
+}
+assert.equal(freshConnection(undefined,now),undefined);
+const cached = {liveStatus:'online',statusCheckedAt:'2026-11-27T00:59:50Z'};
+assert.equal(freshConnection(cached,now+170_000),'online');
+assert.equal(freshConnection(cached,now+170_001),undefined);
+assert.match(native,/const connectionStatus = freshConnection\(data\?\.customer, now\)/);
+assert.match(native,/AppState\.addEventListener\('change'/);
+assert.match(native,/if \(state === 'active'\) setNow\(Date\.now\(\)\)/);
+assert.match(native,/connectionStatus \? setInterval\(\(\) => setNow\(Date\.now\(\)\), 1000\)/);
+assert.match(native,/subscription\.remove\(\)/);
+assert.match(native,/clearInterval\(timer\)/);
+assert.match(native,/<StatusBadge value=\{connectionStatus\}/);
+assert.match(native,/connectionStatus === 'online' \? styles\.onlineDot/);
+assert.match(native,/connectionStatus==='offline'\?/);
+assert.match(native,/!connectionStatus\?<Text style=\{styles\.muted\}/);
+console.log('Mobile cached customer connection: 16 freshness cases and presentation guards passed');
