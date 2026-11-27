@@ -19,5 +19,15 @@ function run(filters=f,admin=false){const q=logQuery(filters,admin,7,51,0);retur
 const rows=run();assert.equal(rows.length,3);assert.equal(rows[0].id,4);assert.equal(rows[1].mac,null);assert.equal(rows[0].mac,"AA:BB:CC:DD:EE:FF");assert.equal(run(f,true).length,4);
 assert.equal(run({...f,mac:"aa:bb:cc:dd:ee:ff"}).length,2);assert.equal(run({...f,nat_port:"60000"}).length,3);assert.equal(run({...f,router_id:"2"}).length,0);assert.equal(run({...f,user:"' OR 1=1 --"}).length,0);
 const nat=run({...f,source:"nat"});assert.equal(nat.length,1);assert.equal(rowCells(nat[0])[10],60000);assert.equal(rowCells(nat[0])[6],0);assert.equal(rowCells(nat[0])[0],"2026-11-01 04:36:30");
+// Add the existing schema's customer associations to this legacy fixture.
+db.exec("ALTER TABLE network_pppoe_sessions ADD COLUMN customer_id INTEGER; ALTER TABLE network_flow_records ADD COLUMN customer_id INTEGER; ALTER TABLE network_nat_mappings ADD COLUMN customer_id INTEGER;");
+db.exec("UPDATE network_pppoe_sessions SET customer_id=10 WHERE router_id=1; UPDATE network_flow_records SET customer_id=10 WHERE id IN(1,2,3); UPDATE network_flow_records SET customer_id=20 WHERE id=4; UPDATE network_nat_mappings SET customer_id=10 WHERE id=1;");
+assert.deepEqual(run({...f,customer_id:"10"}).map(x=>x.id),[1],"Same historical router, username, IP, time and customer ID are required");
+assert.equal(run({...f,customer_id:"20"}).length,0,"A mismatched customer association is not verified");
+assert.equal(run({...f,customer_id:"10",router_id:"2"}).length,0,"Different router scope remains denied");
+assert.equal(run({...f,source:"nat",customer_id:"10"}).length,1);
+assert.throws(()=>parseLogFilters(new URLSearchParams({customer_id:"1 OR 1=1"})));
+assert.throws(()=>parseLogFilters(new URLSearchParams({customer_id:"9007199254740992"})));
+assert.equal(parseLogFilters(new URLSearchParams({customer_id:"10"})).customer_id,"10");
 assert.equal(LOG_HEADERS.length,11);assert.match(logCsv([{...rows[0],username:"=1+1"}]),/"'=1\+1"/);assert.equal(logCsv(rows).split("\r\n").length,4);
 db.close();console.log("PASS Cloud IP log projection: 11 columns, Dhaka bounds, scoped routers, verified session evidence, distinct records, port 0 and safe CSV.");
