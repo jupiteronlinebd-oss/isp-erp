@@ -65,3 +65,38 @@ await assert.rejects(()=>decryptVerifiedBackupChunk({get:async()=>({
 })},secret,run,receipt),/integrity/);
 assert.equal(reads,beforeReads,"oversized object metadata must fail before reading the body");
 console.log("PASS: backup create-only collision/race, preserved original receipt, invalid envelope and oversized body fail closed; synthetic R2 only.");
+
+// Exercise existing archive/page/restore modules together on a separate SQLite
+// destination; real production backup activation is not implied.
+const modules = {};
+for (const name of ["backup-crypto", "backup-d1-export", "backup-d1-encrypted-pages", "backup-manifest", "backup-d1-verify", "backup-restore-isolated"]) {
+  const input=readFileSync(new URL("../workers/lib/"+name+".ts",import.meta.url),"utf8");
+  let output=ts.transpileModule(input,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+  output=output.replace(/from "\.\/([^"]+)"/g,(_,dep)=>{if(!modules[dep])throw Error("Unexpected runtime dependency "+dep);return "from "+JSON.stringify(modules[dep])});
+  modules[name]="data:text/javascript;base64,"+Buffer.from(output).toString("base64");
+}
+const {exportEncryptedD1Page,readVerifiedD1Page}=await import(modules["backup-d1-encrypted-pages"]);
+const {writeBackupManifest}=await import(modules["backup-manifest"]);
+const {restoreVerifiedFixtureTable}=await import(modules["backup-restore-isolated"]);
+const {DatabaseSync}=await import("node:sqlite");
+const sourceDb=new DatabaseSync(":memory:"),targetDb=new DatabaseSync(":memory:");
+for(const d of [sourceDb,targetDb])d.exec("CREATE TABLE synthetic_recovery(id INTEGER PRIMARY KEY, label TEXT NOT NULL, amount INTEGER NOT NULL)");
+sourceDb.exec("INSERT INTO synthetic_recovery VALUES(1,'A',300),(2,'B',500)");
+const asD1=db=>{
+ const prepare=(sql,args=[])=>({bind(...p){return prepare(sql,p)},first:async()=>db.prepare(sql).get(...args)??null,all:async()=>({results:db.prepare(sql).all(...args)}),run:()=>db.prepare(sql).run(...args)});
+ return {prepare,async batch(statements){db.exec("BEGIN");try{const r=statements.map(s=>s.run());db.exec("COMMIT");return r}catch(e){db.exec("ROLLBACK");throw e}}};
+};
+const fixtureRun="isolated_table_fixture_001",fixtureTable="synthetic_recovery";
+const a=await exportEncryptedD1Page(asD1(sourceDb),bucket,secret,fixtureRun,fixtureTable,0,1);
+const b=await exportEncryptedD1Page(asD1(sourceDb),bucket,secret,fixtureRun,fixtureTable,1,1);
+const manifest=await writeBackupManifest(bucket,secret,{version:1,runId:fixtureRun,createdAt:new Date().toISOString(),database:[a.receipt,b.receipt],documents:[],tableCount:1,documentCount:0});
+await assert.rejects(()=>readVerifiedD1Page(bucket,secret,fixtureRun,b.receipt,fixtureTable,0),/identity mismatch/);
+await assert.rejects(()=>restoreVerifiedFixtureTable(asD1(targetDb),bucket,secret,fixtureRun,manifest,{mode:"live",table:fixtureTable,expectedRows:2}),/synthetic fixture/);
+await assert.rejects(()=>restoreVerifiedFixtureTable(asD1(targetDb),bucket,secret,fixtureRun,manifest,{mode:"synthetic-only",table:fixtureTable,expectedRows:1}),/row count/);
+assert.equal(targetDb.prepare("SELECT count(*) n FROM synthetic_recovery").get().n,0);
+const result=await restoreVerifiedFixtureTable(asD1(targetDb),bucket,secret,fixtureRun,manifest,{mode:"synthetic-only",table:fixtureTable,expectedRows:2});
+assert.equal(result.verifiedRows,2);assert.equal(result.fixtureOnly,true);assert.equal(result.documentsRestored,false);
+assert.deepEqual(targetDb.prepare("SELECT * FROM synthetic_recovery ORDER BY id").all(),sourceDb.prepare("SELECT * FROM synthetic_recovery ORDER BY id").all());
+await assert.rejects(()=>restoreVerifiedFixtureTable(asD1(targetDb),bucket,secret,fixtureRun,manifest,{mode:"synthetic-only",table:fixtureTable,expectedRows:2}),/must be empty/);
+sourceDb.close();targetDb.close();
+console.log("PASS authenticated encrypted D1 page chain, bounded fixture-only isolated restore, exact row readback and nonempty destination denial");
