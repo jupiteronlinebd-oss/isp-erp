@@ -6,7 +6,8 @@ import ts from 'typescript';
 const schema = fs.readFileSync(new URL('../migrations/2026-11-28-pop-finance.sql',import.meta.url),'utf8');
 const sqlFile = (p)=>fs.readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const transpile=(source)=>ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-const requires=(id)=>id==='./hrm-attendance-reconcile.server'?{readHrmTimeZone:async()=> 'Asia/Dhaka'}:punch;
+let testZone='Asia/Dhaka';
+const requires=(id)=>id==='./hrm-attendance-reconcile.server'?{readHrmTimeZone:async()=>testZone}:punch;
 const punch={};
 vm.runInNewContext(transpile(sqlFile('app/lib/hrm-punch-state.ts')),{exports:punch});
 const service={};
@@ -137,3 +138,69 @@ assert.equal(native.prepare('SELECT COUNT(*) n FROM pop_tariff_adjustments').get
 assert.equal(native.prepare('SELECT COUNT(*) n FROM payments').get().n,6,'payments not mutated by POP allocator');
 assert.equal(native.prepare('SELECT COUNT(*) n FROM invoices').get().n,1,'invoices not mutated by POP allocator');
 console.log('POP hierarchy, wallet/credit, proration, verified instant/manual/daily schedule, reserve, tenant isolation and data preservation PASS');
+
+// Exercise the real candidate-selection SQL, not a mocked result list.
+const Q=fixture();
+Q.native.exec("UPDATE pop_settlement_rules SET mode='scheduled',cadence='monthly',enabled_at='2026-11-01 00:00:00'");
+for(let id=1;id<=300;id++) {
+ providerEvidence(Q.native,id,{at:'2026-11-02 00:00:00'});
+ assert.equal(await service.recordPostedPopPayment(Q.db,id),true);
+}
+Q.native.exec("UPDATE pop_settlement_rules SET cadence='daily'");
+for(let id=301;id<=353;id++) {
+ providerEvidence(Q.native,id,{at:'2026-11-27 17:59:59'});
+ assert.equal(await service.recordPostedPopPayment(Q.db,id),true);
+}
+Q.native.exec(`UPDATE pop_payment_allocations SET created_at='2026-11-27 17:59:59';
+ INSERT INTO finance_ledger_entries VALUES('out',50,'customer_payment','payment','301');
+ UPDATE payment_settlements SET invoice_id=999 WHERE id=302;`);
+const tick=Date.parse('2026-11-27T18:00:00Z');
+assert.equal((await service.runDuePopSettlements(Q.db,tick-1000)).settled,0);
+assert.equal((await service.runDuePopSettlements(Q.db,tick)).settled,50);
+assert.equal(Q.native.prepare("SELECT COUNT(*) n FROM pop_payment_allocations WHERE cadence='monthly' AND status='pending'").get().n,300);
+assert.equal(Q.native.prepare("SELECT COUNT(*) n FROM pop_payment_allocations WHERE payment_settlement_id IN (301,302) AND status='pending'").get().n,2);
+assert.equal((await service.runDuePopSettlements(Q.db,tick+1000)).settled,1);
+assert.equal((await service.runDuePopSettlements(Q.db,tick+2000)).settled,0);
+assert.equal((await service.runDuePopSettlements(Q.db,Date.parse('2026-11-30T18:00:00Z'))).settled,50,'monthly eligible at tenant month start');
+
+const R=fixture();
+R.native.exec("UPDATE pop_settlement_rules SET mode='instant',enabled_at='2026-11-27 00:00:00',hold_bps=2500");
+providerEvidence(R.native,1);
+assert.equal(await service.recordPostedPopPayment(R.db,1),true);
+R.native.exec("UPDATE pop_settlement_rules SET mode='manual'");
+providerEvidence(R.native,2);
+assert.equal(await service.recordPostedPopPayment(R.db,2),true);
+R.native.exec("UPDATE pop_settlement_rules SET mode='scheduled'");
+providerEvidence(R.native,3);
+assert.equal(await service.recordPostedPopPayment(R.db,3),true);
+R.native.exec("UPDATE pop_payment_allocations SET created_at='2026-11-27 17:59:00' WHERE payment_settlement_id=3; UPDATE pop_settlement_rules SET mode='disabled',enabled_at=NULL");
+assert.equal(await service.resolvePopAllocation(R.db,1,1,1,'release'),false);
+assert.equal(await service.resolvePopAllocation(R.db,1,2,1,'approve'),false);
+assert.equal((await service.runDuePopSettlements(R.db,tick)).settled,0);
+R.native.exec("UPDATE pop_settlement_rules SET mode='manual',enabled_at='2026-11-28 00:00:00'");
+providerEvidence(R.native,4);
+assert.equal(await service.recordPostedPopPayment(R.db,4),false,'pre-enable unallocated payment must not backfill');
+assert.equal(await service.resolvePopAllocation(R.db,1,1,1,'release'),true);
+assert.equal(await service.resolvePopAllocation(R.db,1,2,1,'approve'),true);
+assert.equal((await service.runDuePopSettlements(R.db,Date.parse('2026-11-28T00:05:00Z'))).settled,1);
+assert.equal((await service.runDuePopSettlements(R.db,Date.parse('2026-11-28T00:06:00Z'))).ingested,0);
+assert.equal(R.native.prepare('SELECT COUNT(*) n FROM payments').get().n,4);
+assert.equal(R.native.prepare('SELECT COUNT(*) n FROM invoices').get().n,1);
+console.log('POP mixed cadence batch, reversed/mismatched payments, Dhaka midnight, pause and resume without backfill PASS');
+
+// In New York, November 1 starts at 04:00Z and the first Monday starts
+// at 05:00Z after the fall DST transition; neither is a fixed-offset guess.
+testZone='America/New_York';
+const D=fixture();
+D.native.exec("UPDATE pop_settlement_rules SET mode='scheduled',cadence='monthly',enabled_at='2026-10-01 00:00:00'");
+providerEvidence(D.native,1,{at:'2026-11-01 03:59:59'});
+assert.equal(await service.recordPostedPopPayment(D.db,1),true);
+D.native.exec("UPDATE pop_settlement_rules SET cadence='weekly'");
+providerEvidence(D.native,2,{at:'2026-11-02 04:59:59'});
+assert.equal(await service.recordPostedPopPayment(D.db,2),true);
+D.native.exec("UPDATE pop_payment_allocations SET created_at='2026-11-01 03:59:59' WHERE payment_settlement_id=1; UPDATE pop_payment_allocations SET created_at='2026-11-02 04:59:59' WHERE payment_settlement_id=2");
+assert.equal((await service.runDuePopSettlements(D.db,Date.parse('2026-11-01T03:59:59Z'))).settled,0);
+assert.equal((await service.runDuePopSettlements(D.db,Date.parse('2026-11-01T04:00:00Z'))).settled,1);
+assert.equal((await service.runDuePopSettlements(D.db,Date.parse('2026-11-02T04:59:59Z'))).settled,0);
+assert.equal((await service.runDuePopSettlements(D.db,Date.parse('2026-11-02T05:00:00Z'))).settled,1);
+console.log('POP time-zone monthly and weekly boundaries across DST PASS');

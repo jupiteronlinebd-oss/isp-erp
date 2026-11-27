@@ -171,6 +171,7 @@ export default function PaymentSettings(){
     {(["pop_label","master_pop_label","sub_pop_label"] as const).map((key,i)=><label key={key}>{["POP label","Master POP label","Sub-POP label"][i]} <input name={key} maxLength={40} defaultValue={data.popLabels?.[key]} placeholder={["POP","Master POP","Sub-POP"][i]} disabled={!data.canEdit}/></label>)}
     {data.canEdit&&<button>Save POP Settlement Rules</button>}
    </Form>:<p role="status">POP settlement configuration is not enabled in this installation.</p>}
+   {data.popRules&&<p>Disabled pauses new allocations, approvals, scheduled processing and reserve releases. Re-enabling resumes accepted allocations under their original terms. Payments posted while disabled are not backfilled.</p>}
    {data.canEdit&&<Link to="/pop/settlement">Review allocations, manual approvals and reserves</Link>}
   </section>
   <nav aria-label="Payment gateway settings" style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:16}}>{([{id:"gateways",label:"Gateway Settings"},{id:"paybill",label:"PayBill & Bangla QR"},{id:"webhooks",label:"Webhook & API"}] as const).map(tab=><button key={tab.id} type="button" onClick={()=>setActiveTab(tab.id)} aria-pressed={activeTab===tab.id} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"10px 14px",background:activeTab===tab.id?"#1e3a5f":"#fff",color:activeTab===tab.id?"#fff":"#1e293b",fontWeight:700}}>{tab.label}</button>)}</nav>

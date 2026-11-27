@@ -45,7 +45,7 @@ const verifiedSource=`s.verified_at IS NOT NULL AND length(trim(s.transaction_id
  AND (s.gateway IN ('bkash','nagad') OR lower(s.verification_source) LIKE 'provider-server-verify:paybill:%'
       OR lower(s.verification_source) LIKE 'provider-server-verify:bangla-qr:%')
  AND s.status IN ('auto_settled','manual_settled') AND py.payment_status='completed'
- AND s.pop_id IS NOT NULL AND s.branch_id IS NOT NULL AND s.approved_at>=cfg.enabled_at AND cfg.mode<>'disabled'
+ AND s.pop_id IS NOT NULL AND s.branch_id IS NOT NULL AND julianday(s.approved_at) IS NOT NULL
  AND py.amount>0 AND COALESCE(py.advance_amount,0)=0 AND ROUND(py.amount*100)=ROUND(s.amount*100)
  AND c.archived_at IS NULL AND i.archived_at IS NULL AND lower(i.status) NOT IN ('cancelled','canceled','void')
  AND EXISTS (SELECT 1 FROM finance_ledger_entries l WHERE l.reference_type='payment'
@@ -53,6 +53,11 @@ const verifiedSource=`s.verified_at IS NOT NULL AND length(trim(s.transaction_id
   AND ROUND(l.amount*100)=ROUND(py.amount*100))
  AND NOT EXISTS(SELECT 1 FROM finance_ledger_entries l WHERE l.reference_type='payment'
   AND l.reference_id=CAST(py.id AS TEXT) AND l.direction='out')`;
+
+// The enable date gates only new intake. Existing obligations keep their
+// original terms and can resume after a temporary pause.
+const intakeEnabled=`cfg.id=1 AND cfg.mode<>'disabled'
+ AND julianday(s.approved_at)>=julianday(cfg.enabled_at)`;
 
 export async function recordPostedPopPayment(db:D1Database,paymentId:number){
  // Bind only the internal canonical payment ID. No API accepts third-party amounts, rates or POP IDs here.
@@ -70,7 +75,7 @@ export async function recordPostedPopPayment(db:D1Database,paymentId:number){
     AND t.customer_mrp_minor>0 AND t.pop_rate_minor>=t.admin_buy_minor AND t.created_at<=s.approved_at
     AND COALESCE(t.effective_from,'0000-01-01')<=substr(i.created_at,1,10)
     AND COALESCE(t.effective_to,'9999-12-31')>=substr(i.created_at,1,10)
-   WHERE s.payment_id=? AND ${verifiedSource}
+   WHERE s.payment_id=? AND ${intakeEnabled} AND ${verifiedSource}
   ), split AS (
    SELECT *,CAST(ROUND(CAST(gross AS REAL)*buy/mrp) AS INTEGER) admin_part,
     CAST(ROUND(CAST(gross AS REAL)*rate/mrp) AS INTEGER) company_part
@@ -90,11 +95,34 @@ export function scheduledPopDue(day:string,createdDay:string,cadence:PopRules["c
  const monday=(value:string)=>{const d=new Date(value+"T00:00:00Z");return d.getTime()-((d.getUTCDay()+6)%7)*86400000;};
  return monday(day)>monday(createdDay);
 }
-const stillPosted=`EXISTS(SELECT 1 FROM payment_settlements s JOIN payments py ON py.id=s.payment_id
+// Find the real UTC start of a civil period rather than assuming a fixed
+// offset. A clock shift at midnight may move the first instant of the date.
+function startOfPopDay(day:string,zone:string){
+ const pivot=Date.parse(day+"T00:00:00Z")/1000;
+ let low=pivot-172800,high=pivot+172800;
+ while(high-low>1){
+  const mid=Math.floor((low+high)/2);
+  if(hrmWorkDate(mid*1000,zone)<day)low=mid;else high=mid;
+ }
+ return new Date(high*1000).toISOString();
+}
+function popCadenceCutoffs(day:string,zone:string){
+ const monday=new Date(day+"T00:00:00Z");
+ monday.setUTCDate(monday.getUTCDate()-((monday.getUTCDay()+6)%7));
+ return [day,monday.toISOString().slice(0,10),day.slice(0,7)+"-01"].map(value=>startOfPopDay(value,zone));
+}
+const dueCadence=`julianday(s.approved_at)<CASE pop_payment_allocations.cadence
+  WHEN 'daily' THEN julianday(?) WHEN 'weekly' THEN julianday(?) WHEN 'monthly' THEN julianday(?) END`;
+const postedCheck=(scheduled=false)=>`EXISTS(SELECT 1 FROM payment_settlements s
+  JOIN payments py ON py.id=s.payment_id AND py.customer_id=s.customer_id AND py.invoice_id=s.invoice_id
   JOIN invoices i ON i.id=s.invoice_id AND i.customer_id=py.customer_id JOIN customers c ON c.id=py.customer_id
   CROSS JOIN pop_settlement_rules cfg
   WHERE s.id=pop_payment_allocations.payment_settlement_id AND s.pop_id=pop_payment_allocations.pop_id
-  AND s.branch_id=pop_payment_allocations.branch_id AND ${verifiedSource})`;
+  AND s.branch_id=pop_payment_allocations.branch_id AND cfg.id=1 AND cfg.mode<>'disabled'
+  AND ROUND(py.amount*100)=pop_payment_allocations.gross_minor AND ${verifiedSource}
+  ${scheduled?`AND ${dueCadence}`:""})`;
+const stillPosted=postedCheck();
+const stillPostedAndDue=postedCheck(true);
 export async function runDuePopSettlements(db:D1Database,now=Date.now()){
  const settings=await readPopRules(db);
  if(!settings||settings.mode==="disabled")return {ingested:0,settled:0};
@@ -103,21 +131,24 @@ export async function runDuePopSettlements(db:D1Database,now=Date.now()){
  const candidates=(await db.prepare(`SELECT s.payment_id FROM payment_settlements s JOIN payments py ON py.id=s.payment_id
  JOIN customers c ON c.id=py.customer_id JOIN invoices i ON i.id=py.invoice_id AND i.customer_id=c.id
  CROSS JOIN pop_settlement_rules cfg
- WHERE ${verifiedSource} AND NOT EXISTS(SELECT 1 FROM pop_payment_allocations a WHERE a.payment_settlement_id=s.id)
+ WHERE ${intakeEnabled} AND ${verifiedSource} AND NOT EXISTS(SELECT 1 FROM pop_payment_allocations a WHERE a.payment_settlement_id=s.id)
  AND 1=(SELECT COUNT(*) FROM pop_tariffs t WHERE t.pop_id=s.pop_id AND t.package_id=i.package_id AND t.status='active'
     AND t.customer_mrp_minor>0 AND t.pop_rate_minor>=t.admin_buy_minor AND t.created_at<=s.approved_at
     AND COALESCE(t.effective_from,'0000-01-01')<=substr(i.created_at,1,10) AND COALESCE(t.effective_to,'9999-12-31')>=substr(i.created_at,1,10))
  ORDER BY s.id LIMIT 30`).all<{payment_id:number}>()).results||[];
  for(const p of candidates)if(await recordPostedPopPayment(db,p.payment_id))ingested++;
- const zone=await readHrmTimeZone(db),day=hrmWorkDate(now,zone);
- const rows=(await db.prepare(`SELECT a.payment_settlement_id,s.approved_at,a.cadence FROM pop_payment_allocations a
- JOIN payment_settlements s ON s.id=a.payment_settlement_id
- WHERE a.status='pending' AND a.mode='scheduled' AND a.created_at<=datetime(?)
- ORDER BY s.approved_at LIMIT 300`).bind(new Date(now).toISOString()).all<{payment_settlement_id:number;approved_at:string;cadence:PopRules["cadence"]}>()).results||[];
- const due=rows.filter(p=>{const timestamp=Date.parse(p.approved_at.replace(" ","T")+(p.approved_at.endsWith("Z")?"":"Z"));return Number.isFinite(timestamp)&&scheduledPopDue(day,hrmWorkDate(timestamp,zone),p.cadence);}).slice(0,50);
+ const zone=await readHrmTimeZone(db),day=hrmWorkDate(now,zone),cutoffs=popCadenceCutoffs(day,zone);
+ const instant=new Date(now).toISOString();
+ const due=(await db.prepare(`SELECT pop_payment_allocations.payment_settlement_id
+ FROM pop_payment_allocations JOIN payment_settlements s ON s.id=pop_payment_allocations.payment_settlement_id
+ WHERE pop_payment_allocations.status='pending' AND pop_payment_allocations.mode='scheduled'
+ AND pop_payment_allocations.created_at<=datetime(?) AND ${stillPostedAndDue}
+ ORDER BY julianday(s.approved_at),pop_payment_allocations.payment_settlement_id LIMIT 50`)
+  .bind(instant,...cutoffs).all<{payment_settlement_id:number}>()).results||[];
  if(due.length){
   const result=await db.batch(due.map(v=>db.prepare(`UPDATE pop_payment_allocations SET status='settled',settled_at=datetime(?)
-   WHERE payment_settlement_id=? AND status='pending' AND mode='scheduled' AND ${stillPosted}`).bind(new Date(now).toISOString(),v.payment_settlement_id)));
+   WHERE payment_settlement_id=? AND status='pending' AND mode='scheduled'
+   AND created_at<=datetime(?) AND ${stillPostedAndDue}`).bind(instant,v.payment_settlement_id,instant,...cutoffs)));
   settled=result.reduce((n,r)=>n+Number(r.meta?.changes||0),0);
  }
  return {ingested,settled};
