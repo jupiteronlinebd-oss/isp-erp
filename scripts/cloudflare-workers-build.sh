@@ -130,6 +130,7 @@ node scripts/test-connection-duration-clock.mjs
 node scripts/test-daily-billing-preflight.mjs
 node scripts/test-system-health.mjs
 # Existing synthetic backup workflow gates; never access production buckets.
+node scripts/test-backup-d1-export.mjs
 node scripts/test-backup-isolated.mjs
 node scripts/test-backup-d1-verify.mjs
 node scripts/test-btrc-ha-kit.mjs
