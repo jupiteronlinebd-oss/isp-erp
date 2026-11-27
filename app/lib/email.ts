@@ -1,4 +1,4 @@
-import { monthlyInvoicePortalUrl } from "./invoice-delivery";
+import { invoiceNoticeDetails, monthlyInvoicePortalUrl, type InvoiceNoticeFinance } from "./invoice-delivery";
 export interface InvoiceEmailInput {
   to: string;
   customerName: string;
@@ -60,7 +60,7 @@ export async function sendInvoiceEmail(
 /** Send a monthly billing notice without exposing a bearer invoice token in the queue. */
 export async function sendMonthlyBillingEmail(
   env: EmailEnv,
-  input: Omit<InvoiceEmailInput, "invoiceUrl"> & { status?: string }
+  input: Pick<InvoiceEmailInput, "to"|"customerName"|"invoiceNumber"> & InvoiceNoticeFinance
 ): Promise<{ success: boolean; error?: string }> {
   const apiKey = env.RESEND_API_KEY?.trim();
   const fromEmail = env.INVOICE_FROM_EMAIL?.trim();
@@ -71,11 +71,10 @@ export async function sendMonthlyBillingEmail(
   );
   const safeName = escapeHtml(input.customerName);
   const safeInvoice = escapeHtml(input.invoiceNumber);
-  const paid = input.status === "paid";
-  const paymentLine = paid ? "Payment status: Paid. No payment is required." : `Due date: ${input.dueDate || "Please check your customer portal"}`;
-  const amount = new Intl.NumberFormat("en-BD", { style: "currency", currency: "BDT" }).format(input.amount);
+  const details = invoiceNoticeDetails(input);
+  const paid = details.status === "Paid";
   const portalUrl = monthlyInvoicePortalUrl(env.PUBLIC_APP_URL);
-  const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#172033;line-height:1.6"><div style="max-width:600px;margin:auto;padding:24px"><h2 style="color:#087e9e">JUPITER ONLINE SERVICES</h2><p>Dear ${safeName},</p><p>${paid ? "Your paid internet service invoice is ready to view." : "Your monthly internet service invoice is ready to view."}</p><p><b>Invoice:</b> ${safeInvoice}<br><b>Invoice amount:</b> ${escapeHtml(amount)}<br>${escapeHtml(paymentLine)}</p><p>Sign in to the customer self-care portal to ${paid ? "view your invoice" : "review your billing details and payment options"}: <a href="${portalUrl}">${portalUrl}</a></p><p style="color:#64748b;font-size:12px">If this message reached you in error, contact Jupiter Online Services.</p></div></body></html>`;
+  const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#172033;line-height:1.6"><div style="max-width:600px;margin:auto;padding:24px"><h2 style="color:#087e9e">JUPITER ONLINE SERVICES</h2><p>Dear ${safeName},</p><p>${paid ? "Your paid internet service invoice is ready to view." : "Your monthly internet service invoice is ready to view."}</p><p><b>Invoice:</b> ${safeInvoice}<br>${details.lines.map(escapeHtml).join("<br>")}</p><p>Sign in to the customer self-care portal to ${paid ? "view your invoice" : "review your billing details and payment options"}: <a href="${portalUrl}">${portalUrl}</a></p><p style="color:#64748b;font-size:12px">If this message reached you in error, contact Jupiter Online Services.</p></div></body></html>`;
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -85,7 +84,7 @@ export async function sendMonthlyBillingEmail(
         to: [input.to],
         subject: `JupiterBD ${paid ? "paid invoice" : "monthly invoice"} ${input.invoiceNumber}`,
         html,
-        text: `Dear ${input.customerName}, invoice ${input.invoiceNumber} for BDT ${input.amount.toFixed(2)} is ready. ${paymentLine} Sign in: ${portalUrl}`
+        text: `Dear ${input.customerName}, invoice ${input.invoiceNumber} is ready.\n${details.lines.join("\n")}\nSign in: ${portalUrl}`
       })
     });
     if (!response.ok) return { success: false, error: `Email provider HTTP ${response.status}` };

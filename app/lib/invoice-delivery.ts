@@ -82,3 +82,27 @@ export function monthlyInvoicePortalUrl(configured?:string):string {
   } catch {/* A malformed optional setting uses the known ERP login. */}
   return "https://erp.jupiterbd.net/client/login";
 }
+
+/** The same invoice-only settlement arithmetic as the printed invoice.
+ * paidMinor/discountMinor are completed entries rounded individually to poisha. */
+export type InvoiceNoticeFinance = {
+  status?: string; period?: string|null; amount: number;
+  paidMinor?: number; discountMinor?: number; dueDate: string|null;
+};
+export function invoiceNoticeDetails(invoice:InvoiceNoticeFinance) {
+  const amount=Math.round((Number(invoice.amount)||0)*100);
+  const paid=Number(invoice.paidMinor)||0, discount=Number(invoice.discountMinor)||0;
+  const status=invoice.status==="paid"?"Paid":invoice.status==="partial"?"Partial":invoice.status==="overdue"?"Overdue":"Due";
+  const due=status==="Paid"?0:Math.max(0,amount-paid-discount);
+  const bdt=(minor:number)=>"BDT "+(minor/100).toFixed(2);
+  const lines=[
+    "Status: "+status,
+    ...(invoice.period?["Bill month: "+invoice.period]:[]),
+    "Invoice amount: "+bdt(amount),
+    "Paid: "+bdt(paid),
+    ...(discount>0?["Discount: "+bdt(discount)]:[]),
+    "Balance due: "+bdt(due),
+    ...(status==="Paid"?["No payment required."]:due>0&&invoice.dueDate?["Due date: "+invoice.dueDate]:[]),
+  ];
+  return {status,lines};
+}
