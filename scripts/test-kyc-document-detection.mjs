@@ -4,7 +4,7 @@ import ts from "typescript";
 
 const source=readFileSync("app/lib/kyc-ocr.client.ts","utf8");
 const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {detectKycDocumentType,parseKycText}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+const {detectKycDocumentType,parseKycText,readNidBackAddress}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
 
 assert.equal(detectKycDocumentType("Smart National ID"),"nid_smart");
 assert.equal(detectKycDocumentType("Birth Registration Number"),"birth_certificate");
@@ -42,15 +42,18 @@ assert.equal(parseKycText("Address: 12/3 Main Road","nid_old").permanent_address
 assert.equal(parseKycText("Driving License No: 12/345678","driving_license").kyc_document_number,"12/345678","An ID containing a slash is not a DOB");
 
 
-const laminated="Government of the People's Republic of Bangladesh\nNational ID Card / জাতীয় পরিচয় পত্র\nName: SAMPLE CUSTOMER\nWatermark Date of Birth: 14 Aug 1990\n• ID NO: 8031564279 ;";
+const laminated="পিতাঃ নমুনা পিতা\nমাতা: নমুনা মাতা\nGovernment of the People's Republic of Bangladesh\nNational ID Card / জাতীয় পরিচয় পত্র\nName: SAMPLE CUSTOMER\nWatermark Date of Birth: 14 Aug 1990\n• ID NO: 8031564279 ;";
 assert.equal(detectKycDocumentType(laminated),"nid_old");
 assert.equal(detectKycDocumentType(laminated.replace(/^.*National ID Card.*\n/m,"")),"nid_old");
 assert.equal(detectKycDocumentType("Unrelated company\nID NO: 8031564279\nDate of Birth: 14 Aug 1990"),null);
-assert.deepEqual(parseKycText(laminated,"nid_old"),{name:"SAMPLE CUSTOMER",date_of_birth:"1990-08-14",nid_number:"8031564279"});
+assert.deepEqual(parseKycText(laminated,"nid_old"),{name:"SAMPLE CUSTOMER",date_of_birth:"1990-08-14",nid_number:"8031564279",father_name:"নমুনা পিতা",mother_name:"নমুনা মাতা"});
 assert.equal(parseKycText("Date of Birth: 31 Feb 2000","nid_old").date_of_birth,undefined);
 assert.equal(parseKycText("ID NO: 80315642790","nid_old").nid_number,undefined);
 assert.equal(parseKycText("ID NO: 80315642S9","nid_old").nid_number,undefined);
 
+const printedBack="Blood Group: O+\nঠিকানাঃ নমুনা রোড,\nডাকঘর: নমুনা - ১২০০\nপ্রদানের তারিখ: 2020";
+assert.equal(readNidBackAddress(printedBack),"নমুনা রোড, ডাকঘর: নমুনা - 1200");
+assert.equal(readNidBackAddress("Address: some unlabeled photo"),"");
 // Execute the actual component's handlers with isolated hook, canvas and OCR
 // adapters. These fixtures do not send an image, read a client or require OCR assets.
 const adapterKey="__JUPITER_KYC_COMPONENT_TEST__";
@@ -117,7 +120,7 @@ try{
  class Component {
   constructor(){
    this.hooks=[];this.cursor=0;this.complete=null;
-   this.profile=new Map(["name","name_bn","date_of_birth","nid_number"].map(name=>[name,new Field()]));
+   this.profile=new Map(["name","name_bn","date_of_birth","nid_number","father_name","mother_name","permanent_address"].map(name=>[name,new Field()]));
    // React installs an instance setter which tracks direct assignments. Its
    // onChange sees an external update only when the native prototype setter is
    // used before dispatch, as confirmed separately against actual React DOM.
@@ -220,14 +223,18 @@ try{
    {text:"",confidence:0},
    {text:laminated,confidence:42},
    {text:laminated,confidence:82},
+   {text:printedBack,confidence:78},
  ],{portrait:true});
- assert.equal(adapter.recognitions,3,"The cropped front outranks a low-confidence whole image without requiring rotations");
+ assert.equal(adapter.recognitions,4,"The cropped front plus back address check outranks a low-confidence whole image without requiring rotations");
  assert.equal(imageFallback.named("kyc_document_type").props.value,"nid_old");
  assert.equal(imageFallback.profile.get("nid_number").value,"8031564279");
  assert.equal(imageFallback.profile.get("date_of_birth").reactValue,"1990-08-14");
+ assert.equal(imageFallback.profile.get("father_name").value,"নমুনা পিতা");
+ assert.equal(imageFallback.profile.get("mother_name").value,"নমুনা মাতা");
+ assert.equal(imageFallback.profile.get("permanent_address").value,"নমুনা রোড, ডাকঘর: নমুনা - 1200");
  const twoSides=new Component();
  await twoSides.scan([
-   ...Array.from({length:2},()=>({text:"Blood Group: O+\nAddress: FIXTURE BACK\nIssue Date: 2020",confidence:80})),
+   ...Array.from({length:2},()=>({text:printedBack,confidence:80})),
    {text:laminated,confidence:82},
  ],{sideCount:2,encodeBytes:[180000,95000]});
  assert.ok(adapter.sizes[0].height>adapter.sizes[0].width,"Saved output keeps both complete sides in one vertical image");
@@ -235,11 +242,19 @@ try{
  assert.equal(twoSides.named("kyc_document_image").props.ref.current.files.length,1,"Two sides produce one private upload");
  assert.equal(twoSides.named("kyc_document_type").props.value,"nid_old");
  assert.equal(twoSides.profile.get("nid_number").value,"8031564279");
+ assert.equal(twoSides.profile.get("permanent_address").value,"নমুনা রোড, ডাকঘর: নমুনা - 1200");
  const upsideDown=new Component();
  await upsideDown.scan([{text:"",confidence:0},{text:"",confidence:0},{text:laminated,confidence:82}]);
  assert.equal(upsideDown.named("kyc_document_type").props.value,"nid_old");
  assert.ok(adapter.angles.includes(Math.PI),"A confidently read upside-down image is rotated in its saved copy");
  assert.equal(adapter.angles.at(-1),Math.PI,"Saved rotation matches the confident scan, not a less-readable input angle");
+ const wrongParentSource=new Component();
+ const clean=laminated.replace(/^.*(?:পিতা|মাতা).*\n/gm,"");
+ await wrongParentSource.scan([
+   {text:clean,confidence:93},
+   {text:laminated.replace("8031564279","7402936185"),confidence:56},
+ ]);
+ assert.equal(wrongParentSource.profile.get("father_name").value,"","A parent name from a conflicting ID read must not be applied");
  const wrongSides=new Component();
  await wrongSides.scan([
    {text:laminated,confidence:82},

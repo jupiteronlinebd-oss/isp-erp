@@ -2,7 +2,7 @@ import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerFieldMessage } from "./CustomerFieldIssues";
 import {useEffect,useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
-import {parseKycText,detectKycDocumentType,suggestKycProfile,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
+import {parseKycText,detectKycDocumentType,suggestKycProfile,readNidBackAddress,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
 
 const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:10,padding:9,background:"#f8fafc",display:"grid",gap:7};
 const label:CSSProperties={display:"grid",gap:4,fontSize:12,color:"#334155",fontWeight:600};
@@ -159,6 +159,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    const complete=(item:Result)=>Number(Boolean(item.fields.name))+Number(Boolean(item.fields.nid_number))+Number(Boolean(item.fields.date_of_birth));
    const results:Result[]=[];
    let ocrUnavailable=false;
+   const backCandidates=new Map<number,{text:string;confidence:number}>();
    try{
     const {createWorker,PSM}=await import("tesseract.js");
     worker=await createWorker("eng+ben",1,{
@@ -168,19 +169,23 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     for(let i=0;i<originals.length&&live.current;i++){
      const original=originals[i];
      let best=empty(),orientation=empty();
-     const ready=()=>best.type&&best.confidence>=70&&(!isNid(best.type)||complete(best)===3);
+     const parentCandidates:KycFields[]=[];
+     const ready=()=>best.type&&best.confidence>=70&&(!isNid(best.type)||(complete(best)===3&&Boolean(best.fields.father_name)&&Boolean(best.fields.mother_name)));
      const consider=(data:{text:string;confidence:number},angle:number,enhance:boolean)=>{
       const text=data.text||"";
       const type=detectKycDocumentType(text);
       const confidence=Number.isFinite(Number(data.confidence))?Number(data.confidence):0;
       const fields=type?parseKycText(text,type):{};
       const item:Result={text,type,confidence,angle,enhance,fields};
+      const back=confidence>=55?readNidBackAddress(text):"";
+      if(back&&confidence>(backCandidates.get(i)?.confidence??0))backCandidates.set(i,{text:back,confidence});
       // For a back-only image, orient from printed labels; never infer ID type
       // or identity details from the picture, aspect ratio, or barcode alone.
       const readableBack=/(?:blood\s*group|রক্তের\s*গ্রুপ)/iu.test(text)
         && /(?:address|ঠিকানা|issue\s*date|প্রদানের\s*তারিখ|issuing\s*authority)/iu.test(text);
       if(confidence>=55&&(type||readableBack)&&confidence>orientation.confidence)orientation=item;
       if(!type)return;
+      if(isNid(type)&&confidence>=55&&(fields.father_name||fields.mother_name)&&(fields.nid_number||(fields.date_of_birth&&(fields.name||fields.name_bn))))parentCandidates.push(fields);
       const moreComplete=type===best.type&&isNid(type)&&complete(item)!==complete(best);
       if(!best.type||(confidence>=55&&best.confidence<55)||
         ((confidence>=55)===(best.confidence>=55)&&(moreComplete?complete(item)>complete(best):confidence>best.confidence)))best=item;
@@ -203,6 +208,21 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
       };
       const recognize=async(canvas:HTMLCanvasElement,angle:number,enhance:boolean,rectangle?:{left:number;top:number;width:number;height:number})=>{
        if(live.current)consider((await reader.recognize(canvas,rectangle?{rectangle}:undefined)).data,angle,enhance);
+      };
+      const scanAddressSide=async(angle:number)=>{
+       if(originals.length!==1||!isNid(best.type)||backCandidates.has(i))return;
+       const region=makeCanvas(angle,true);if(!region)return;
+       try{
+        if(region.height>=region.width*1.08){
+         const top=Math.round(region.height*.45);
+         await recognize(region,angle,true,{left:0,top,width:region.width,height:region.height-top});
+         if(!backCandidates.has(i))await recognize(region,angle,true,{left:0,top:0,width:region.width,height:region.height-top});
+        }else if(region.width>=region.height*1.95){
+         const left=Math.round(region.width*.45);
+         await recognize(region,angle,true,{left,top:0,width:region.width-left,height:region.height});
+         if(!backCandidates.has(i))await recognize(region,angle,true,{left:0,top:0,width:region.width-left,height:region.height});
+        }
+       }finally{region.width=0;region.height=0;}
       };
       // Existing original-file fast path for normal photos; large images are downsampled before OCR.
       await reader.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK});
@@ -238,10 +258,25 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
         }finally{canvas.width=0;canvas.height=0;}
        }
       }
+      await scanAddressSide(best.angle);
      }finally{bitmap.close();}
      // Never rotate a saved image based only on uncertain OCR.
      const aligned=best.confidence>=55?best:orientation;
-     results.push({...best,angle:aligned.angle,enhance:aligned.enhance});
+     const fields={...best.fields};
+     if(isNid(best.type)&&best.confidence>=55){
+      const matching=parentCandidates.filter(candidate=>{
+       if(candidate.nid_number&&fields.nid_number&&candidate.nid_number!==fields.nid_number)return false;
+       if(candidate.date_of_birth&&fields.date_of_birth&&candidate.date_of_birth!==fields.date_of_birth)return false;
+       return Boolean((candidate.nid_number&&fields.nid_number===candidate.nid_number)
+        ||(candidate.date_of_birth&&fields.date_of_birth===candidate.date_of_birth
+          &&((candidate.name&&candidate.name===fields.name)||(candidate.name_bn&&candidate.name_bn===fields.name_bn))));
+      });
+      for(const key of ["father_name","mother_name"] as const){
+       const options=[...new Set(matching.map(candidate=>candidate[key]).filter((v):v is string=>Boolean(v)))];
+       if(!fields[key]&&options.length===1)fields[key]=options[0];
+      }
+     }
+     results.push({...best,fields,angle:aligned.angle,enhance:aligned.enhance});
     }
    }catch{ocrUnavailable=true;results.length=0;}
    finally{if(worker)try{await worker.terminate();}catch{/* close the local reader */}}
@@ -270,7 +305,12 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    if(conflict){setStatus("The two images appear to contain different document details. No fields were filled. Check both images before saving.");return;}
    if(!detected){setStatus("Automatic document detection was inconclusive. Review the preview and select its document type. If the text is blurred, retake a sharp photo. No OCR values were applied.");return;}
    if(best.confidence<55){setStatus("Document detected, but the text is not clear enough. Review the preview or retake a sharp photo; no uncertain values were filled.");return;}
-   const extracted=best.fields;setFields(extracted);
+   const extracted={...best.fields};
+   if(isNid(detected)&&!extracted.permanent_address){
+    const options=[...new Set([...backCandidates.values()].map(candidate=>candidate.text))];
+    if(options.length===1)extracted.permanent_address=options[0];
+   }
+   setFields(extracted);
    setNumber(extracted.kyc_document_number||"");
    setProfileSuggestion(suggestKycProfile(best.text,detected,best.confidence));
    const count=applyScannedFields(extracted,false);
