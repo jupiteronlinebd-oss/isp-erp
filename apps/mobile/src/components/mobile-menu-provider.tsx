@@ -17,6 +17,9 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
   const [snapshot,setSnapshot]=useState<{owner:MobileIdentity;config:NativeMenuConfig}|null>(null);
   // Gate during render, not just in an effect: a newly signed-in actor must
   // never receive the preceding actor's published labels, even for one frame.
+  // Reset on an identity transition during render, so even a reused identity
+  // object after sign-out cannot resurrect a previously published menu.
+  if(snapshot && snapshot.owner!==identity)setSnapshot(null);
   const config=snapshot && snapshot.owner===identity ? snapshot.config : null;
   const activeOwner=useRef<MobileIdentity|null>(null);
   const generation=useRef(0);
@@ -37,7 +40,6 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
   useEffect(()=>{
     generation.current++;
     requestSequence.current++;
-    setSnapshot(null);
     activeOwner.current=identity?.kind==='staff' ? identity : null;
     if(identity?.kind!=='staff')return;
     void refresh();
