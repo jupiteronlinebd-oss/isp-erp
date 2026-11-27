@@ -88,6 +88,11 @@ setsid bash -Eeuo pipefail -c '
   npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
   npm run lint --prefix apps/mobile
   npm run typecheck --prefix apps/mobile
+  # Validate actual Android JS/assets without credentials or APK signing.
+  # Isolate output from web assets and never package it into the Worker.
+  android_validation="$(mktemp -d)"
+  trap "rm -rf -- \"$android_validation\"" EXIT
+  (cd apps/mobile && CI=1 EXPO_NO_TELEMETRY=1 npx expo export --platform android --output-dir "$android_validation")
   # Never package a cached/stale Expo export after a failed build.
   rm -rf -- apps/mobile/dist
   npm run build:web --prefix apps/mobile

@@ -261,3 +261,25 @@ console.log('Mobile cached customer connection: 16 freshness cases and presentat
   }
   console.log('Mobile client route authorization: 6 outage, missing-session, CSRF and customer-scope cases passed');
 }
+
+// Private profile-photo support from the newer live ERP must survive mobile
+// session-outage fixes without revealing a customer-selected ID or object key.
+{
+ const source=readFileSync('app/routes/api.client.me.tsx','utf8').replace(/^import .*;\n/gm,'').replace('export async function','async function');
+ for(const [scenario,status] of [['valid',200],['missing',401],['outage',503],['no-key',404],['missing-object',404],['unsafe-mime',404]]){
+  let reads=0,objects=0;
+  const request=new Request('https://example.test/api/client/me?view=profile-photo&customerId=999');
+  const session={customerId:42,name:'Synthetic',clientCode:'C42'};
+  const env={DB:{prepare(sql){reads++;assert.equal(sql,'SELECT customer_photo_key FROM customers WHERE id=?');return {bind(id){assert.equal(id,42);return {first:async()=>({customer_photo_key:scenario==='no-key'?null:'synthetic/42'})}}}}},CUSTOMER_DOCUMENTS:{async get(key){objects++;assert.equal(key,'synthetic/42');return scenario==='missing-object'?null:{body:'fixture',httpMetadata:{contentType:scenario==='unsafe-mime'?'text/html':'image/png'}}}}};
+  const loader=new Function('getClientSession',stripTypeScriptTypes(source)+'\nreturn loader;')(async(e,r,options)=>{assert.equal(e,env);assert.equal(r,request);assert.deepEqual(options,{throwOnError:true});if(scenario==='outage')throw Error('private fixture error');return scenario==='missing'?null:session;});
+  const response=await loader({request,context:{cloudflare:{env}}});
+  assert.equal(response.status,status);
+  assert.equal(reads,!['missing','outage'].includes(scenario)?1:0);
+  assert.equal(objects,!['missing','outage','no-key'].includes(scenario)?1:0);
+  assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(response.headers.get('X-Content-Type-Options'),'nosniff');
+  assert.equal(response.headers.get('Cross-Origin-Resource-Policy'),'same-origin');
+  if(status===200){assert.equal(response.headers.get('Content-Type'),'image/png');assert.equal(await response.text(),'fixture');}else assert.equal(await response.text(),'');
+ }
+ console.log('PASS private customer profile-photo session/ownership and MIME guards: 6 cases');
+}
