@@ -719,7 +719,12 @@ async function main() {
         await full.evaluate(image=>image.decode());
         assert.ok((await full.boundingBox()).width>(await photo.boundingBox()).width*3,'Photo preview is substantially larger than thumbnail');
         assert.equal(page.url(),locationBefore);assert.equal(page.context().pages().length,pageCount,'No page or tab opens');
-        await dialog.getByRole('button',{name:'Close photo'}).click();
+        assert.equal(await dialog.evaluate(node=>{const css=getComputedStyle(node);return css.backgroundColor==='rgba(0, 0, 0, 0)'&&css.borderTopWidth==='0px';}),true,'The photo overlay is frameless');
+        const stage=dialog.locator('.roster-photo-stage');
+        await stage.focus();
+        await page.keyboard.press('+');
+        assert.equal(await full.evaluate(image=>image.style.transform),'scale(1.25)','The photo can be zoomed from the keyboard');
+        await page.keyboard.press('Escape');
         await dialog.waitFor({state:'detached'});
         assert.equal(page.url(),locationBefore);
         assert.equal(await photo.evaluate(element=>document.activeElement===element),true,'Focus returns to the thumbnail');
