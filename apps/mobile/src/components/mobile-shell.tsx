@@ -6,14 +6,18 @@ import { StatusBar } from 'expo-status-bar';
 import { useAuth } from '@/auth/auth-context';
 import { STAFF_MODULES, canOpenStaffModule, hasStaffPermission, type StaffModuleKey } from '@/lib/staff-modules';
 import { useMobileLanguage } from '@/lib/mobile-language';
+import { useMobileMenu } from './mobile-menu-provider';
+import { menuLabel, visibleNativeMenu, type NativeMenuKey } from '@/lib/mobile-menu';
 import { BrandLogo } from './brand';
 import { AppIcon, type AppIconName } from './app-icon';
 
-type Tab = 'home' | 'billing' | 'collection' | 'support' | 'more';
+type Tab = 'home' | NativeMenuKey | 'more';
 const bn: Record<string, string> = { Home:'হোম', Billing:'বিলিং', Collection:'আদায়', Support:'সাপোর্ট', Menu:'মেনু', Account:'অ্যাকাউন্ট', 'Sign out':'লগ আউট', 'Close menu':'মেনু বন্ধ করুন', Clients:'গ্রাহক', 'Billing & collections':'বিলিং ও আদায়', 'Support tickets':'সাপোর্ট টিকিট', 'Network monitoring':'নেটওয়ার্ক মনিটরিং', 'Attendance & field work':'হাজিরা ও মাঠের কাজ', 'Branch / POP':'ব্রাঞ্চ / পপ', Reports:'রিপোর্ট', 'BTRC Reports':'বিটিআরসি রিপোর্ট', 'OLT Monitoring':'ওএলটি মনিটরিং', 'Network Accounting':'নেটওয়ার্ক অ্যাকাউন্টিং', 'Payment Settings':'পেমেন্ট সেটিংস' };
 export function MobileShell({ title, subtitle, activeTab = 'more', children }: PropsWithChildren<{ title: string; subtitle?: string; activeTab?: Tab }>) {
   const { identity, logout } = useAuth();
   const { language, setLanguage } = useMobileLanguage();
+  const {config} = useMobileMenu();
+  const menuItems=visibleNativeMenu(identity,config);
   const [menuOpen, setMenuOpen] = useState(false);
   const t = (label: string) => language === 'bn' ? bn[label] || label : label;
   const navigate = (key: StaffModuleKey, tab?: string) => {
@@ -32,6 +36,22 @@ export function MobileShell({ title, subtitle, activeTab = 'more', children }: P
     { key: 'support', title: 'Support', icon: 'support', show: canOpenStaffModule(identity, STAFF_MODULES.find(item => item.key === 'support')!), action: () => navigate('support') },
     { key: 'more', title: 'Menu', icon: 'menu', show: true, action: () => setMenuOpen(true) },
   ];
+  const shownTabs = config?.customNav ? [
+    tabs[0],
+    ...menuItems.slice(0,3).map(item=>({
+      key:item.key as Tab,
+      title:menuLabel(item,language,STAFF_MODULES.find(x=>x.key===item.key)?.label||'Collection'),
+      icon:item.key as AppIconName,
+      show:true,
+      action:()=>item.key==='collection'?navigate('billing','payments'):
+        item.key==='billing'?navigate('billing','invoices'):navigate(item.key as StaffModuleKey)
+    })),
+    tabs[4]
+  ] : tabs;
+  const menuName=(key:NativeMenuKey,fallback:string)=>{
+    const item=menuItems.find(x=>x.key===key);
+    return item?menuLabel(item,language,fallback):fallback;
+  };
   return <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
     <StatusBar style="light" />
     <View style={styles.header}>
@@ -40,7 +60,7 @@ export function MobileShell({ title, subtitle, activeTab = 'more', children }: P
       <Pressable onPress={() => setLanguage(language === 'en' ? 'bn' : 'en')} accessibilityRole="button" accessibilityLabel={language === 'en' ? 'বাংলা ভাষা' : 'English language'} style={styles.language}><Text style={styles.languageText}>{language === 'en' ? 'বাংলা' : 'EN'}</Text></Pressable>
     </View>
     <View style={styles.content}>{children}</View>
-    <SafeAreaView edges={['bottom']} style={styles.bottomSafe}><View style={styles.bottomBar}>{tabs.filter(tab => tab.show).map(tab => <Pressable key={tab.key} onPress={tab.action} accessibilityRole="tab" accessibilityState={{ selected: activeTab === tab.key }} accessibilityLabel={t(tab.title)} style={[styles.tab, activeTab === tab.key && styles.activeTab]}><AppIcon name={tab.icon} color={activeTab === tab.key ? '#315c91' : '#69788b'} size={24}/><Text numberOfLines={1} style={[styles.tabLabel, activeTab === tab.key && styles.activeLabel]}>{t(tab.title)}</Text></Pressable>)}</View></SafeAreaView>
+    <SafeAreaView edges={['bottom']} style={styles.bottomSafe}><View style={styles.bottomBar}>{shownTabs.filter(tab => tab.show).map(tab => <Pressable key={tab.key} onPress={tab.action} accessibilityRole="tab" accessibilityState={{ selected: activeTab === tab.key }} accessibilityLabel={t(tab.title)} style={[styles.tab, activeTab === tab.key && styles.activeTab]}><AppIcon name={tab.icon} color={activeTab === tab.key ? '#315c91' : '#69788b'} size={24}/><Text numberOfLines={1} style={[styles.tabLabel, activeTab === tab.key && styles.activeLabel]}>{t(tab.title)}</Text></Pressable>)}</View></SafeAreaView>
     <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
       <View style={styles.modalRoot}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Close menu')} onPress={() => setMenuOpen(false)} style={styles.backdrop}/>
@@ -49,7 +69,7 @@ export function MobileShell({ title, subtitle, activeTab = 'more', children }: P
           <View style={styles.identity}><Text numberOfLines={2} style={styles.name}>{identity?.name}</Text><Text style={styles.role}>{identity?.role}</Text></View>
           <ScrollView contentContainerStyle={styles.menuList}>
             <Pressable onPress={() => { setMenuOpen(false); router.replace('/'); }} style={styles.menuItem}><AppIcon name="home"/><Text style={styles.menuText}>{t('Home')}</Text></Pressable>
-            {STAFF_MODULES.filter(item => canOpenStaffModule(identity, item)).map(item => <Pressable key={item.key} onPress={() => navigate(item.key)} accessibilityRole="button" style={styles.menuItem}><AppIcon name={item.key}/><Text style={styles.menuText}>{t(item.label)}</Text><AppIcon name="arrow" size={17}/></Pressable>)}
+            {menuItems.map(item => <Pressable key={item.key} onPress={() => item.key === 'collection' ? navigate('billing','payments') : navigate(item.key as StaffModuleKey)} accessibilityRole="button" style={styles.menuItem}><AppIcon name={item.key}/><Text style={styles.menuText}>{menuName(item.key,STAFF_MODULES.find(x=>x.key===item.key)?.label||'Collection')}</Text><AppIcon name="arrow" size={17}/></Pressable>)}
             <Pressable onPress={() => { setMenuOpen(false); router.push('/account'); }} accessibilityRole="button" style={styles.menuItem}><AppIcon name="person"/><Text style={styles.menuText}>{t('Account')}</Text><AppIcon name="arrow" size={17}/></Pressable>
           </ScrollView>
           <Pressable onPress={() => { setMenuOpen(false); void logout().finally(() => router.replace('/')); }} accessibilityRole="button" style={styles.signout}><AppIcon name="logout" color="#ba3343"/><Text style={styles.signoutText}>{t('Sign out')}</Text></Pressable>
