@@ -1,4 +1,4 @@
-import {readReleaseCatalogState,refreshReleaseCatalog,releaseCatalogPage,readReleasePolicy,saveReleasePolicy,readFeaturePreview,saveFeaturePreviewReview,featurePreviewPage} from "./releases.mjs";
+import {readReleaseCatalogState,refreshReleaseCatalog,releaseCatalogPage,readReleasePolicy,saveReleasePolicy,readFeaturePreview,saveFeaturePreviewReview,featurePreviewPage,readStageProviderStatus,readReleaseAttemptHistory} from "./releases.mjs";
 // Standalone control-plane Worker. Never bind the ERP DB/CACHE or deploy via the ERP workflow.
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const EMAIL=/^[^\s@]+@[^\s@]+$/;
@@ -163,7 +163,8 @@ export default {
    try{
     const state=await readReleaseCatalogState(db);
     const policy=await readReleasePolicy(db);
-    return reply(releaseCatalogPage(state,!!env.RELEASE_CATALOG&&!!env.RELEASE_CATALOG_PUBLIC_JWK,esc,policy),200,{"Content-Type":"text/html; charset=utf-8"});
+    const [provider,history]=await Promise.all([readStageProviderStatus(env),readReleaseAttemptHistory(db)]);
+    return reply(releaseCatalogPage(state,!!env.RELEASE_CATALOG&&!!env.RELEASE_CATALOG_PUBLIC_JWK,esc,policy,Math.floor(Date.now()/1000),provider,history),200,{"Content-Type":"text/html; charset=utf-8"});
    }catch{return reply("Release registry unavailable",503)}
   }
   if(url.pathname==="/system-update/catalog"&&request.method==="POST"){

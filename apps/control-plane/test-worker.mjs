@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import worker from "./worker.mjs";
-import {rehearseStageRelease} from "./releases.mjs";
+import {rehearseStageRelease,readStageProviderStatus} from "./releases.mjs";
 const sqlite=new DatabaseSync(":memory:");
 sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
 class Statement{
@@ -321,5 +321,23 @@ sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
 assert.equal((await invoke(44,makeIntent("rollback",releaseB.version))).ok,false);
 assert.equal(applyCalls,3);
 console.log("PASS synthetic stage provider rehearsal: exact approval/catalog/policy and assignment, durable per-tenant lock, lost response readback, compatible rollback, stale dispatch cancellation, uncertain outcome blocks replay, immutable journal; no real provider");
+// Read-only stage provider observation uses the existing verified assignment; never dispatches.
+const providerEnv={...rehearsalEnv,RELEASE_CF_ACCOUNT_ID:"a".repeat(32),RELEASE_CF_READ_TOKEN:"fixture-read-token-only"};
+let providerCalls=[],providerDrift=false,providerSplit=false;
+const providerFetch=async(url,opt)=>{
+ providerCalls.push(url);assert.ok(url.startsWith("https://api.cloudflare.com/client/v4/accounts/"+"a".repeat(32)+"/workers/scripts/"+featureTarget.worker+"/"));
+ assert.equal(opt.method,"GET");assert.equal(opt.redirect,"error");
+ const data=url.endsWith("/deployments")?{deployments:[{id:providerDrift&&providerCalls.length===3?id(998):id(90),versions:[{version_id:id(91),percentage:providerSplit?50:100}]}]}:{id:id(91),number:42,resources:{bindings:[{type:"secret_text",text:"do-not-render"}]}};
+ return new Response(JSON.stringify({success:true,result:data}));
+};
+let provider=await readStageProviderStatus(providerEnv,providerFetch);
+assert.equal(provider.rows[0].number,42);assert.equal(provider.rows[0].tenantId,"isp-b");assert.equal(providerCalls.length,3);assert.ok(!JSON.stringify(provider).includes("do-not-render"));
+providerCalls=[];providerDrift=true;assert.equal((await readStageProviderStatus(providerEnv,providerFetch)).rows[0].state,"unavailable");
+providerDrift=false;providerCalls=[];providerSplit=true;assert.equal((await readStageProviderStatus(providerEnv,providerFetch)).rows[0].state,"unavailable");assert.equal(providerCalls.length,1);
+providerCalls=[];assert.equal((await readStageProviderStatus({...providerEnv,RELEASE_PREVIEW_TARGETS:JSON.stringify([{worker:"isp-erp",origin:"https://isp-erp.example.test"}])},providerFetch)).configured,false);assert.equal(providerCalls.length,0);
+const historyPage=await (await call("/system-update",{},rehearsalEnv)).text();
+assert.ok(historyPage.includes("Update / Rollback History"));assert.ok(historyPage.includes("uncertain"));assert.ok(historyPage.includes("Synthetic rehearsals only"));assert.ok(historyPage.includes("Provider read-only connection not configured."));
+assert.equal((await call("/system-update",{},rehearsalEnv,{})).status,403);
+console.log("PASS provider stage readback and history: scoped GET only, stale and split deployment denial, no secret rendering, Access guard");
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");

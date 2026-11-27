@@ -141,11 +141,72 @@ export function featurePreviewPage(state,escape){
  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Feature preview review</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{max-width:850px;margin:24px auto;padding:16px}section{border:1px solid currentColor;border-radius:10px;padding:16px;margin:16px 0}button,select{font:inherit;padding:8px}a{overflow-wrap:anywhere}label{display:block;margin:12px 0}</style></head><body><a href="/system-update">Back to System Update</a><h1>Feature Preview · '+escape(p.version)+'</h1><section><h2>What is changing</h2><p>'+escape(p.summary)+'</p><ul>'+p.changedModules.map(m=>'<li>'+escape(m)+'</li>').join("")+'</ul><p>Source: '+escape(p.sourceSha)+'</p><p>Artifact: '+escape(p.artifactSha256)+'</p><p>Signed stage descriptor: '+escape(p.previewDeploymentId)+'</p><p><a target="_blank" rel="noopener noreferrer" href="'+escape(p.previewOrigin)+'/">Open isolated stage preview</a></p><p>The signed descriptor is not independent proof of stage isolation or live health. Verify the preview before approving this exact artifact.</p></section><section><h2>Owner review</h2><p>Decision: '+escape(state.decision||"Awaiting review")+'</p><form method="post" action="/system-update/preview"><input type="hidden" name="version" value="'+escape(p.version)+'"><input type="hidden" name="catalog_digest" value="'+escape(state.catalog.digest)+'"><input type="hidden" name="receipt_digest" value="'+escape(state.receiptDigest)+'"><input type="hidden" name="revision" value="'+escape(state.revision)+'"><label><input type="checkbox" name="confirmation" value="reviewed" required> I reviewed the exact preview and understand that this records a decision only.</label><label>Decision <select name="decision"><option value="rejected">Reject / request changes</option><option value="approved">Approve feature preview</option></select></label><button type="submit">Save review decision</button></form><p>Update execution remains unavailable until the independent provider controller, staging and rollback are verified.</p></section></body></html>';
 }
 
-export function releaseCatalogPage(state,configured,escape,policy,now=Math.floor(Date.now()/1000)) {
+
+const providerStageSlug=v=>typeof v==="string"&&/^stage-[a-z0-9](?:[a-z0-9-]{0,55}[a-z0-9])?$/.test(v);
+const providerUuid=v=>typeof v==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
+// Read-only provider inventory. No browser-selected account, Worker or API URL.
+// The independently provisioned credential must have Workers Scripts Read only.
+export async function readStageProviderStatus(env,request=fetch){
+ const account=env.RELEASE_CF_ACCOUNT_ID,token=env.RELEASE_CF_READ_TOKEN;
+ if(typeof account!=="string"||!/^[a-f0-9]{32}$/.test(account)||typeof token!=="string"||!/^\S{16,512}$/.test(token))return {configured:false,rows:[]};
+ let targets;
+ try{
+  if(typeof env.RELEASE_PREVIEW_TARGETS!=="string"||env.RELEASE_PREVIEW_TARGETS.length>8192)throw Error("targets");
+  targets=JSON.parse(env.RELEASE_PREVIEW_TARGETS);
+  if(!Array.isArray(targets)||targets.length<1||targets.length>8||new Set(targets.map(t=>t?.worker)).size!==targets.length)throw Error("targets");
+  for(const t of targets){
+   if(!t||Object.keys(t).length!==2||!providerStageSlug(t.worker)||typeof t.origin!=="string")throw Error("target");
+   const u=new URL(t.origin);
+   if(u.protocol!=="https:"||u.origin!==t.origin||u.port||u.username||u.password||!u.hostname.startsWith(t.worker+".")||u.hostname.endsWith(".workers.dev")||u.hostname.endsWith(".pages.dev")||u.origin===env.MASTER_ORIGIN)throw Error("origin");
+  }
+ }catch{return {configured:false,rows:[]}}
+ async function get(path){
+  const response=await request("https://api.cloudflare.com/client/v4/accounts/"+account+"/workers/scripts/"+path,{method:"GET",headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(5000)});
+  if(!response.ok)throw Error("provider");
+  const raw=await response.text();
+  if(raw.length>1048576)throw Error("provider");
+  const data=JSON.parse(raw);
+  if(data.success!==true||!data.result)throw Error("provider");
+  return data.result;
+ }
+ const single=result=>{
+  const list=Array.isArray(result)?result:result.deployments;
+  const d=Array.isArray(list)?list[0]:null;
+  if(!providerUuid(d?.id)||!Array.isArray(d.versions)||d.versions.length!==1||d.versions[0].percentage!==100||!providerUuid(d.versions[0].version_id))throw Error("not-single-version");
+  return {deploymentId:d.id,versionId:d.versions[0].version_id};
+ };
+ const rows=await Promise.all(targets.map(async t=>{
+  const unavailable={worker:t.worker,state:"unavailable"};
+  try{
+   const assignment=async()=>env.CONTROL_DB.prepare("SELECT a.tenant_id FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL").bind(t.worker,new URL(t.origin).hostname).first();
+   const a=await assignment();
+   if(!a?.tenant_id)return unavailable;
+   const before=single(await get(t.worker+"/deployments"));
+   const v=await get(t.worker+"/versions/"+before.versionId);
+   const after=single(await get(t.worker+"/deployments"));
+   const again=await assignment();
+   if(again?.tenant_id!==a.tenant_id||before.deploymentId!==after.deploymentId||before.versionId!==after.versionId||v.id!==before.versionId||!Number.isSafeInteger(v.number)||v.number<1)throw Error("stale");
+   return {worker:t.worker,tenantId:a.tenant_id,state:"observed",...before,number:v.number};
+  }catch{return unavailable}
+ }));
+ return {configured:true,rows};
+}
+export async function readReleaseAttemptHistory(db){
+ const r=await db.prepare("SELECT a.tenant_id,a.worker_name,a.operation,a.target_version,a.created_at,a.attempt_id,r.outcome,r.observed_deployment_id FROM saas_stage_release_attempts a LEFT JOIN saas_stage_release_attempt_results r ON r.attempt_id=a.attempt_id ORDER BY a.created_at DESC,a.attempt_id DESC LIMIT 50").all();
+ return r.results.map(x=>({tenantId:x.tenant_id,worker:x.worker_name,operation:x.operation,version:x.target_version,createdAt:x.created_at,attemptId:x.attempt_id,outcome:x.outcome||"outstanding",deploymentId:x.observed_deployment_id}));
+}
+function providerAndHistorySection(provider,history,escape){
+ const cell=v=>"<td>"+escape(v)+"</td>";
+ const rows=(provider?.rows||[]).map(r=>"<tr>"+cell(r.worker)+cell(r.tenantId||"—")+cell(r.state==="observed"?"Cloudflare version "+r.number:"Unavailable / changed")+cell(r.versionId||"—")+cell(r.deploymentId||"—")+"</tr>").join("");
+ const attempts=(history||[]).map(a=>"<tr>"+cell(a.tenantId)+cell(a.worker)+cell(a.operation)+cell(a.version)+cell(a.outcome)+cell(Number.isSafeInteger(a.createdAt)&&a.createdAt>=0&&a.createdAt<8640000000000?new Date(a.createdAt*1000).toISOString():"Unknown")+cell(a.attemptId)+cell(a.deploymentId||"—")+"</tr>").join("");
+ return '<section><h2>Current Cloudflare stage versions</h2><p>'+escape(provider?.configured?"Read-only provider observation. Not a product version mapping, health, backup, or deployment authorization.":"Provider read-only connection not configured.")+'</p><div class="table"><table><thead><tr><th>Stage worker</th><th>ISP</th><th>Provider version</th><th>Version ID</th><th>Deployment ID</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5">No stage readback available.</td></tr>')+'</tbody></table></div></section><section><h2>Update / Rollback History</h2><p>Synthetic rehearsals only. Outstanding or uncertain attempts remain locked; no production deployment or automatic recovery is implied.</p><div class="table"><table><thead><tr><th>ISP</th><th>Worker</th><th>Operation</th><th>Target release</th><th>Outcome</th><th>UTC time</th><th>Attempt ID</th><th>Deployment ID</th></tr></thead><tbody>'+(attempts||'<tr><td colspan="8">No rehearsal records.</td></tr>')+'</tbody></table></div></section>';
+}
+
+export function releaseCatalogPage(state,configured,escape,policy,now=Math.floor(Date.now()/1000),provider=null,history=[]) {
  const expired=!!state&&state.expiresAt<=now;
  const releases=state?[...state.releases].sort((a,b)=>compareProductReleaseVersions(b.version,a.version)??0):[];
  const rows=releases.map(r=>'<tr><td>'+escape(r.version)+'</td><td>'+escape(r.securityBlocked?"Security blocked":expired?"Catalog expired":"Catalog verified; deployment not approved")+'</td><td>'+escape(r.sourceSha.slice(0,12))+'</td><td>'+escape(r.schemaMin)+' – '+escape(r.schemaMax)+'</td><td>'+(!expired&&!r.securityBlocked?'<a href="/system-update/preview?version='+encodeURIComponent(r.version)+'">Preview &amp; review</a>':'Unavailable')+'</td></tr>').join("");
- return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>System Update &amp; Recovery</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1050px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin:16px 0}button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:#2357a1;color:white}button:disabled{opacity:.55}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:10px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}a{display:inline-block;padding:8px}h1{margin:0}</style></head><body><header><h1>System Update &amp; Recovery</h1>Independent Master Admin</header><main><a href="/">Back to ISP registry</a><section><h2>Release catalog</h2><p>'+escape(state?"Verified catalog sequence "+state.sequence+(expired?" — expired":""):"No verified release catalog")+'</p><p>Current installed version: not yet connected to provider readback.</p><form method="post" action="/system-update/catalog"><input type="hidden" name="action" value="refresh"><button'+(configured?'':' disabled')+'>Check for Update</button></form><p>Update and rollback remain unavailable until the independently verified deployment controller and recovery tests are complete. Refresh does not change any ISP deployment or data.</p></section>'+releasePolicySection(policy,escape)+'<section><h2>Signed release versions</h2><div class="table"><table><thead><tr><th>Version</th><th>Status</th><th>Source</th><th>Schema range</th><th>Feature review</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5">No verified releases.</td></tr>')+'</tbody></table></div></section></main></body></html>';
+ return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>System Update &amp; Recovery</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1050px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin:16px 0}button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:#2357a1;color:white}button:disabled{opacity:.55}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:10px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}a{display:inline-block;padding:8px}h1{margin:0}</style></head><body><header><h1>System Update &amp; Recovery</h1>Independent Master Admin</header><main><a href="/">Back to ISP registry</a><section><h2>Release catalog</h2><p>'+escape(state?"Verified catalog sequence "+state.sequence+(expired?" — expired":""):"No verified release catalog")+'</p><p>Latest signed stable release: '+escape(!expired?(releases.find(r=>!r.securityBlocked&&/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(r.version))?.version||"Unavailable"):"Unavailable (expired catalog)") +'</p><form method="post" action="/system-update/catalog"><input type="hidden" name="action" value="refresh"><button'+(configured?'':' disabled')+'>Check for Update</button></form><p>Update and rollback remain unavailable until the independently verified deployment controller and recovery tests are complete. Refresh does not change any ISP deployment or data.</p></section>'+releasePolicySection(policy,escape)+'<section><h2>Signed release versions</h2><div class="table"><table><thead><tr><th>Version</th><th>Status</th><th>Source</th><th>Schema range</th><th>Feature review</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5">No verified releases.</td></tr>')+'</tbody></table></div></section>'+providerAndHistorySection(provider,history,escape)+'</main></body></html>';
 }
 
 
