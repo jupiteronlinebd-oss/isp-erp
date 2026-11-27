@@ -1,0 +1,69 @@
+type Channel = "sms" | "email";
+type Stored = { status?: string; reason?: string };
+type View = { label: string; reason?: string };
+const safeReasons: Record<string, string> = {
+  missing_phone:"Customer phone is missing or invalid",
+  missing_email:"Customer email is missing or invalid",
+  unavailable_invoice:"Invoice or customer is no longer eligible",
+  provider_setup:"Messaging provider is not configured",
+  provider_auth:"Provider rejected authentication or permissions",
+  provider_rejected:"Provider rejected the request",
+  provider_limit:"Provider rate limit reached",
+  uncertain:"Connection failed or provider outcome could not be verified",
+  disabled:"Automatic sending is off for this channel",
+};
+export function invoiceDeliveryView(channel: Channel, raw: string | null, autoEnabled: boolean|null, hasContact: boolean, providerConfigured: boolean): View {
+  let row:Stored|null = null;
+  if(raw)try {
+    const value=JSON.parse(raw);
+    if(value && typeof value==="object")row=value;
+  }catch{/* Invalid historical records are not exposed. */}
+  if(!row?.status){
+    if(!hasContact)return {label:"Not queued",reason:safeReasons[channel==="email"?"missing_email":"missing_phone"]};
+    return {label:"Not queued",reason:autoEnabled===false?"Automatic sending is currently off":!providerConfigured?safeReasons.provider_setup:"No dispatch was recorded for this invoice"};
+  }
+  if(row.status==="sent")return {label:"Accepted by provider"};
+  if(row.status==="queued")return {label:"Queued",...(!providerConfigured?{reason:safeReasons.provider_setup}:{})};
+  if(row.status==="sending")return {label:"Sending"};
+  const rawReason=typeof row.reason==="string"?row.reason.toLowerCase():"";
+  const code=Object.hasOwn(safeReasons,rawReason)?rawReason
+    : /(?:no gateway|not configured)/.test(rawReason)?"provider_setup"
+    : /(?:email|phone) missing/.test(rawReason)?(channel==="email"?"missing_email":"missing_phone")
+    : /(?:http|provider) (?:401|403)\b/.test(rawReason)?"provider_auth"
+    : /(?:http|provider) 429\b/.test(rawReason)?"provider_limit"
+    : /(?:timeout|timed out|network|fetch failed|unavailable)/.test(rawReason)?"uncertain"
+    : row.status==="not_configured"?"provider_setup"
+    : row.status==="unknown"?"uncertain":"provider_rejected";
+  const label=row.status==="skipped"?"Not sent":row.status==="not_configured"?"Not configured":row.status==="unknown"?"Unconfirmed":row.status==="failed"?"Failed":"Not sent";
+  return {label,reason:safeReasons[code]};
+}
+
+export const invoiceDeliveryBangla: Record<string,string> = {
+  "Not queued":"পাঠানোর জন্য যোগ হয়নি",
+  "Accepted by provider":"পাঠানোর সেবা গ্রহণ করেছে",
+  "Queued":"পাঠানোর অপেক্ষায়",
+  "Sending":"পাঠানো হচ্ছে",
+  "Not sent":"পাঠানো হয়নি",
+  "Not configured":"সংযোগ সেট করা নেই",
+  "Unconfirmed":"নিশ্চিত নয়",
+  "Failed":"পাঠানো ব্যর্থ",
+  "Customer phone is missing or invalid":"গ্রাহকের ফোন নম্বর নেই বা ভুল",
+  "Customer email is missing or invalid":"গ্রাহকের ইমেইল নেই বা ভুল",
+  "Automatic sending is currently off":"অটো পাঠানো বর্তমানে বন্ধ",
+  "No dispatch was recorded for this invoice":"এই ইনভয়েস পাঠানোর রেকর্ড নেই",
+  "Messaging provider is not configured":"পাঠানোর সেবা সংযুক্ত নয়",
+  "Provider rejected authentication or permissions":"পাঠানোর সেবায় প্রবেশের অনুমতি পাওয়া যায়নি",
+  "Provider rejected the request":"পাঠানোর সেবা অনুরোধ গ্রহণ করেনি",
+  "Provider rate limit reached":"পাঠানোর সেবার সীমা পেরিয়েছে",
+  "Connection failed or provider outcome could not be verified":"সংযোগ ব্যর্থ বা পাঠানো নিশ্চিত করা যায়নি",
+};
+
+/** Only the authenticated customer portal goes in automated messages. */
+export function monthlyInvoicePortalUrl(configured?:string):string {
+  try {
+    const url=new URL(configured?.trim()||"https://erp.jupiterbd.net");
+    if(url.protocol==="https:"&&!url.username&&!url.password)
+      return new URL("/client/login",url).toString();
+  } catch {/* A malformed optional setting uses the known ERP login. */}
+  return "https://erp.jupiterbd.net/client/login";
+}
