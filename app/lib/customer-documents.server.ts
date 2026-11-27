@@ -1,3 +1,58 @@
+import { getStaffSession, hasPermission, type AuthEnv } from "./auth.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+
+const KYC_SCAN_TABLES = { standard: "customer_kyc_documents", extended: "customer_kyc_extended_documents" } as const;
+type KycScanSource = keyof typeof KYC_SCAN_TABLES;
+type NidKycScan = { id: number; created_at: string; source: KycScanSource };
+
+export async function getLatestNidKycScan(db: D1Database, customerId: number): Promise<NidKycScan | null> {
+  // No image or storage key is sent to the profile. A scan may contain either
+  // side or both; the original intake doesn't record a dependable side.
+  const scans = await Promise.allSettled((Object.keys(KYC_SCAN_TABLES) as KycScanSource[]).map(async source => {
+    const row = await db.prepare(`SELECT id,created_at FROM ${KYC_SCAN_TABLES[source]} WHERE customer_id=? AND is_archived=0 AND document_type IN ('nid_old','nid_smart') AND object_key GLOB 'customers/kyc/*' ORDER BY created_at DESC,id DESC LIMIT 1`)
+      .bind(customerId).first<Omit<NidKycScan,"source">>();
+    return row ? {...row,source} : null;
+  }));
+  const rows = scans.flatMap(scan=>scan.status==="fulfilled"&&scan.value?[scan.value]:[]);
+  rows.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at))||b.id-a.id||a.source.localeCompare(b.source));
+  if (!rows.length && scans.some(scan=>scan.status==="rejected")) throw new Error("KYC scan status unavailable.");
+  return rows[0]??null;
+}
+
+export async function servePrivateKycScan(env: Env & AuthEnv & {CUSTOMER_DOCUMENTS?:R2Bucket}, request: Request, rawDocumentId: string | undefined, source: KycScanSource) {
+  if(request.method!=="GET") throw new Response("Method not allowed",{status:405});
+  const documentId=Number(rawDocumentId);
+  if(!Number.isSafeInteger(documentId)||documentId<=0) throw new Response("Document not found",{status:404});
+  const actor=await getStaffSession(env,request);
+  if(!actor) throw new Response("Authentication required",{status:401});
+  if(!hasPermission(actor,"customers.view")||!hasPermission(actor,"customers.nid.view")) throw new Response("KYC view permission required",{status:403});
+  const admin=actor.role==="admin"||actor.role==="super_admin";
+  const doc=await (async()=>{
+    try {
+      const query=env.DB.prepare(`SELECT d.id,d.customer_id,d.object_key,d.document_type FROM ${KYC_SCAN_TABLES[source]} d JOIN customers c ON c.id=d.customer_id WHERE d.id=? AND d.is_archived=0 AND c.archived_at IS NULL`+(admin?"":` AND ${STAFF_CUSTOMER_SCOPE_SQL}`));
+      return await (admin?query.bind(documentId):query.bind(documentId,actor.staffId)).first<{id:number;customer_id:number;object_key:string;document_type:string}>();
+    } catch { throw new Response("KYC document storage unavailable",{status:503}); }
+  })();
+  if(!doc?.object_key?.startsWith("customers/kyc/")) throw new Response("Document not found",{status:404});
+  if(!env.CUSTOMER_DOCUMENTS) throw new Response("Private document storage unavailable",{status:503});
+  // No document bytes leave private storage when auditing is unavailable.
+  try {
+    const audit=await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+      .bind(actor.staffId,"customer.kyc.document.view","customers","customer",String(doc.customer_id),
+        JSON.stringify({document_id:doc.id,document_type:doc.document_type,source})).run();
+    if(!audit.success) throw new Error("KYC access was not audited.");
+  } catch { throw new Response("Document access audit is unavailable",{status:503}); }
+  const object=await env.CUSTOMER_DOCUMENTS.get(doc.object_key);
+  if(!object) throw new Response("Document was not found in private storage",{status:404});
+  return new Response(object.body,{headers:{
+    "Content-Type":"image/webp",
+    "Content-Disposition":`inline; filename="customer-kyc-${doc.id}.webp"`,
+    "Cache-Control":"private, no-store",
+    "X-Content-Type-Options":"nosniff",
+    "Referrer-Policy":"no-referrer"
+  }});
+}
+
 /**
  * The original customers.nid_photo_key remains the current front/legacy image.
  * NID backs reuse the existing append-only document history, with the valid

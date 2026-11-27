@@ -13,7 +13,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { decryptNid, maskNid } from "../lib/nid-encryption.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
-import { getLatestNidBackDocument } from "../lib/customer-documents.server";
+import { getLatestNidBackDocument, getLatestNidKycScan } from "../lib/customer-documents.server";
 import { buildTrafficSeries, parseTrafficTimestamp, trafficPointX } from "../lib/traffic-graph";
 import { loadClientNetworkObservations } from "../lib/online-client-monitoring.server";
 import { invoiceCustomerDue } from "../lib/invoice-editor.server";
@@ -114,9 +114,15 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  if(!canViewInvoices&&!canViewPayments){for(const key of ["monthly_bill","balance","advance","due","received"])delete customer[key];}
  let nidBackAvailable=false;
  let nidBackUnavailable=false;
+ let nidKycScan: Awaited<ReturnType<typeof getLatestNidKycScan>> = null;
+ let nidKycUnavailable=false;
  if(canViewNid){
   try { nidBackAvailable=Boolean(await getLatestNidBackDocument(db,id)); }
   catch { nidBackUnavailable=true; }
+  if(url.searchParams.get("tab")==="personal"){
+   try { nidKycScan=await getLatestNidKycScan(db,id); }
+   catch { nidKycUnavailable=true; }
+  }
  }
  // Secondary customer tabs must never prevent the core profile from opening.
  // Missing optional tables/columns are logged and shown as empty sections until migrated.
@@ -254,7 +260,7 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
    .bind(id).first<any>().catch(() => null);
  const customData:Record<string,string>=JSON.parse(customer.custom_form_data||"{}");
  const extraRows=Object.keys(customData).length?(await readEntryLayout(db)).fields.filter(f=>f.kind!=="standard" && customData[f.id]!==undefined).map(f=>[f.label,customData[f.id]] as [string,string]):[];
- return {canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
+ return {canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,nidKycScan,nidKycUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
 const money=(v:any)=>v==null||v===""?"—":"৳"+Number(v).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -341,7 +347,7 @@ function CustomerTrafficGraph({samples,customer}:{samples:CustomerTrafficSample[
 
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
-const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,nidKycScan,nidKycUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const navigation=useNavigation();
  const [params,setParams]=useSearchParams();
@@ -524,7 +530,10 @@ const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,pa
  {active==="devices"&&<>{section("Connected Devices",<><p className="cp-muted">{t("Devices reported for this customer. Check Last Seen for freshness.")}</p><Table headers={["Device Name","Device MAC Address","IP Address","Device Type","Ownership","Brand/Vendor","Model","Serial Number","PPPoE Username","Connection Status","Source","Last Seen"]} rows={deviceRows} empty="No verified connected device has been discovered yet. Device data will appear when PPPoE/DHCP/ARP or OLT discovery integration is enabled."/></>)}{section("Device Change History",<Table headers={["Date","Event","Previous MAC","Current MAC","Source"]} rows={deviceHistoryRows} empty="No device history is recorded. History appears after a new device is discovered or changed."/>)}</>}
  {active==="network"&&<>{section("Network & Product Information",info([["Zone",c.zone_name||c.zone],["Sub Zone",c.sub_zone_name||c.sub_zone],["Box",c.box_name],["Server",c.server_name],["Protocol",c.protocol_type],["Connection",c.connection_type],["Device Type",c.device_type],["Vendor",c.vendor],["Device Serial",c.device_serial],["Fiber Code",c.fiber_code],["Core Number",c.core_number],["Core Color",c.core_color],["Cable Requirement (m)",c.cable_requirement_m],["Latitude",c.latitude],["Longitude",c.longitude]]))}<p className="cp-muted">{t("Live ONU/MikroTik status will appear after the router and OLT integrations are connected.")}</p></>}
  {active==="personal" && extraRows.length>0 && section("Custom fields",info(extraRows))}
- {active==="personal"&&<>{section("Personal Information",info([["Name",c.name],["নাম (বাংলা)",c.name_bn],["Phone",c.phone],["Mobile",c.mobile_number],["Email",c.email],["Gender",c.gender],["Date of Birth",c.date_of_birth],["NID",c.nid_number],["Registration Form",c.registration_form_no],["Occupation",c.occupation],["Father",c.father_name],["Mother",c.mother_name],["District",c.district],["Upazila",c.upazila],["Present Address",c.present_address||c.address],["Permanent Address",c.permanent_address],["Road",c.road_number],["House",c.house_number],["Special Note",c.special_note]]))}{section("Customer Documents",<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:14}}>{([["photo","Customer Photo",Boolean(c.customer_photo_key)],["nid","NID Front",Boolean(c.nid_photo_key)],["nid-back","NID Back",nidBackAvailable]] as const).map(([kind,label,key])=><div key={kind}><strong style={{display:"block",marginBottom:8}}>{label}</strong>{kind!=="photo"&&!canViewSensitiveDocuments?<p className="cp-muted">{t("NID view permission required.")}</p>:kind==="nid-back"&&nidBackUnavailable?<p className="cp-muted">{t("Saved back image status is unavailable. Try again later.")}</p>:key?<a href={`/api/customer-documents/${c.id}/${kind}`} target="_blank" rel="noopener noreferrer"><img src={`/api/customer-documents/${c.id}/${kind}`} alt={label} loading="lazy" style={{width:"100%",maxWidth:260,maxHeight:260,objectFit:"contain",border:"1px solid #dfe5eb",borderRadius:8}}/></a>:<p className="cp-muted">Not uploaded.</p>}</div>)}</div>)}</>}
+ {active==="personal"&&<>{section("Personal Information",info([["Name",c.name],["নাম (বাংলা)",c.name_bn],["Phone",c.phone],["Mobile",c.mobile_number],["Email",c.email],["Gender",c.gender],["Date of Birth",c.date_of_birth],["NID",c.nid_number],["Registration Form",c.registration_form_no],["Occupation",c.occupation],["Father",c.father_name],["Mother",c.mother_name],["District",c.district],["Upazila",c.upazila],["Present Address",c.present_address||c.address],["Permanent Address",c.permanent_address],["Road",c.road_number],["House",c.house_number],["Special Note",c.special_note]]))}{section("Customer Documents",<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:14}}>{([["photo","Customer Photo",Boolean(c.customer_photo_key)],["nid","NID Front",Boolean(c.nid_photo_key)],["nid-back","NID Back",nidBackAvailable]] as const).map(([kind,label,key])=><div key={kind}><strong style={{display:"block",marginBottom:8}}>{label}</strong>{kind!=="photo"&&!canViewSensitiveDocuments?<p className="cp-muted">{t("NID view permission required.")}</p>:kind==="nid-back"&&nidBackUnavailable?<p className="cp-muted">{t("Saved back image status is unavailable. Try again later.")}</p>:key?<a href={`/api/customer-documents/${c.id}/${kind}`} target="_blank" rel="noopener noreferrer"><img src={`/api/customer-documents/${c.id}/${kind}`} alt={label} loading="lazy" style={{width:"100%",maxWidth:260,maxHeight:260,objectFit:"contain",border:"1px solid #dfe5eb",borderRadius:8}}/></a>:<p className="cp-muted">{kind!=="photo"&&nidKycScan?t("No separate image. See saved NID scan below."):t("Not uploaded.")}</p>}</div>)}
+ {canViewSensitiveDocuments&&nidKycScan&&<div style={{gridColumn:"1 / -1"}}><strong style={{display:"block",marginBottom:8}}>{t("Saved NID scan (Smart KYC)")}</strong><a href={nidKycScan.source==="extended"?`/api/customer-kyc-extra-documents/${nidKycScan.id}`:`/api/customer-kyc-documents/${nidKycScan.id}`} target="_blank" rel="noopener noreferrer">{t("View protected scan")}</a></div>}
+ {canViewSensitiveDocuments&&!nidKycScan&&nidKycUnavailable&&<p className="cp-muted" style={{gridColumn:"1 / -1"}}>{t("Saved KYC scan status is unavailable. Try again later.")}</p>}
+ </div>)}</>}
  {["invoices","payments","tickets","remarks","messages","changelog","statuslog","sales","usage"].includes(active)&&<form method="get" style={{display:"flex",flexWrap:"wrap",alignItems:"end",gap:10,marginBottom:16,padding:12,background:"#f4f7fb",borderRadius:8}}>
  <input type="hidden" name="tab" value={active}/>
  {active==="invoices"&&<><input type="hidden" name="invoice_status" value={invoiceStatusFilter}/><input type="hidden" name="invoice_q" value={params.get("invoice_q")||""}/></>}

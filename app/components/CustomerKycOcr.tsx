@@ -463,7 +463,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     <input ref={cameraRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Take KYC document photo"/>
     <input ref={uploadRef} type="file" multiple accept="image/jpeg,image/png,image/webp" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e)} aria-label="Upload KYC document from gallery or files"/>
     <input ref={backRef} type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} disabled={busy} onChange={e=>void changeFile(e,true)} aria-label="Add second side of KYC document"/>
-    <small>{t("Select one photo or both sides. Photos are processed on this device before saving. Profile Photo is for a portrait only; use the private document fields for IDs.")}</small>
+    <small>{t("Upload one side or both, check the filled details, then save the client.")}</small>
     <input ref={ref} name="kyc_document_image" type="file" accept="image/jpeg,image/png,image/webp" style={{display:"none"}} tabIndex={-1} aria-hidden="true"/>
    </div>
    <CustomerFieldMessage name="kyc_document_image" value={prepared}/>
