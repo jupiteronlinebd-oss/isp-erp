@@ -67,3 +67,59 @@ export async function detectNmsDeviceOutages(db:D1Database):Promise<void>{
  const targetDevices=(await db.prepare("SELECT DISTINCT d.id,d.name,d.branch_id,d.pop_id,COALESCE(i.last_sample_at,'') last_sample_at FROM network_devices d JOIN nms_device_settings s ON s.device_id=d.id JOIN nms_agent_device_map m ON m.device_id=d.id JOIN nms_agent_registrations a ON a.id=m.agent_id AND a.is_active=1 AND a.agent_name='jos-erp-telemetry-heartbeat' LEFT JOIN (SELECT device_id,MAX(last_sample_at) last_sample_at FROM nms_discovered_interfaces GROUP BY device_id) i ON i.device_id=d.id WHERE s.connection_mode='outbound_agent' AND s.polling_enabled=1 AND s.snmp_credential_ciphertext IS NOT NULL").all<any>()).results||[];
  for(const device of targetDevices){const rule=rules.find((r:any)=>(r.branch_id==null||Number(r.branch_id)===Number(device.branch_id))&&(r.pop_id==null||Number(r.pop_id)===Number(device.pop_id)));if(!rule)continue;const minutes=Math.min(60,Math.max(1,Number(rule.threshold)||3)),stale=!device.last_sample_at||Date.parse(String(device.last_sample_at))<Date.now()-minutes*60_000,message=`${device.name}: assigned SNMP telemetry has not reported in over ${minutes} minutes.`;if(stale){await upsert(db,rule.id,Number(device.id),null,null,"critical",message);}else await db.prepare("UPDATE nms_alert_events SET resolved_at=datetime('now') WHERE rule_id=? AND device_id=? AND entity_kind IS NULL AND message LIKE '%assigned SNMP telemetry has not reported%' AND resolved_at IS NULL").bind(rule.id,device.id).run();}
 }
+
+
+// DNSB-LOG shares the NMS alert lifecycle. This pure transition planner does
+// not send notifications or assert delivery. Its caller must atomically
+// persist the returned state and deduplicated channel intents before dispatch.
+import type {CollectorAlertChannel,StoredCollectorPolicy} from "../../app/lib/dnsb-collector-policy";
+export type CollectorAlertCondition="collector_down"|"log_stop"|"disk_critical";
+export type CollectorAlertEvidence={
+ tenantId:string;revision:number;slot:number;verified:boolean;healthy:boolean;checkedAt:number;
+ expectsLogs:boolean;expectSince:number|null;lastDurableLogAt:number|null;diskUsedPercent:number|null;
+};
+type Incident={active:boolean;sequence:number;lastNoticeAt:number|null};
+export type CollectorAlertState={tenantId:string;revision:number;slot:number;evaluatedAt:number;incidents:Record<CollectorAlertCondition,Incident>};
+export type CollectorAlertIntent={eventId:string;tenantId:string;revision:number;slot:number;condition:CollectorAlertCondition;transition:"opened"|"reminder"|"recovered";channel:CollectorAlertChannel};
+const collectorConditions:CollectorAlertCondition[]=["collector_down","log_stop","disk_critical"];
+const validTime=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
+export function planCollectorAlerts(config:StoredCollectorPolicy,evidence:CollectorAlertEvidence,previous:CollectorAlertState|null,now:number):{state:CollectorAlertState|null;intents:CollectorAlertIntent[]}{
+ const policy=config.policy.alerts;
+ if(!policy?.enabled)return {state:previous,intents:[]};
+ const slot=config.policy.slots.find(s=>s.slot===evidence.slot&&s.requested);
+ if(!slot||!evidence.verified||evidence.tenantId!==config.tenantId||evidence.revision!==config.revision||config.revision<1||!validTime(now)||!validTime(evidence.checkedAt)||evidence.checkedAt>now)return {state:previous,intents:[]};
+ if(previous&&(previous.tenantId!==config.tenantId||previous.revision!==config.revision||previous.slot!==slot.slot||!validTime(previous.evaluatedAt)||previous.evaluatedAt>=now))return {state:previous,intents:[]};
+ const fresh=now-evidence.checkedAt<=policy.heartbeatMinutes*60000;
+ const observed:Record<CollectorAlertCondition,boolean|null>={collector_down:!fresh||!evidence.healthy,log_stop:null,disk_critical:null};
+ // Old/missing observations can never establish recovery. Silence is only
+ // meaningful for a stream explicitly expected to be producing receipts.
+ if(fresh&&evidence.healthy){
+  if(evidence.expectsLogs&&validTime(evidence.expectSince)&&evidence.expectSince<=evidence.checkedAt){
+   if(evidence.lastDurableLogAt===null||(validTime(evidence.lastDurableLogAt)&&evidence.lastDurableLogAt<=evidence.checkedAt)){
+    const anchor=Math.max(evidence.expectSince,evidence.lastDurableLogAt??0);
+    observed.log_stop=now-anchor>=policy.logSilenceMinutes*60000;
+   }
+  }
+  if(typeof evidence.diskUsedPercent==="number"&&Number.isFinite(evidence.diskUsedPercent)&&evidence.diskUsedPercent>=0&&evidence.diskUsedPercent<=100)observed.disk_critical=evidence.diskUsedPercent>=90;
+ }
+ const incidents={} as CollectorAlertState["incidents"];
+ const intents:CollectorAlertIntent[]=[];
+ const channels=(Object.keys(policy.channels) as CollectorAlertChannel[]).filter(c=>policy.channels[c]===true);
+ for(const condition of collectorConditions){
+  const prior=previous?.incidents[condition]??{active:false,sequence:0,lastNoticeAt:null};
+  if(typeof prior.active!=="boolean"||!Number.isSafeInteger(prior.sequence)||prior.sequence<0||prior.sequence>=Number.MAX_SAFE_INTEGER||(prior.lastNoticeAt!==null&&(!validTime(prior.lastNoticeAt)||prior.lastNoticeAt>now)))throw Error("Invalid collector alert state");
+  const conditionNow=observed[condition];
+  let transition:CollectorAlertIntent["transition"]|null=null;
+  if(conditionNow===true){
+   if(!prior.active)transition="opened";
+   else if(prior.lastNoticeAt===null||now-prior.lastNoticeAt>=policy.cooldownMinutes*60000)transition="reminder";
+  }else if(conditionNow===false&&prior.active)transition="recovered";
+  const next:Incident={active:conditionNow===null?prior.active:conditionNow,sequence:prior.sequence+(transition?1:0),lastNoticeAt:transition?now:prior.lastNoticeAt};
+  incidents[condition]=next;
+  if(transition)for(const channel of channels){
+   const eventId=[config.tenantId,config.revision,slot.slot,condition,next.sequence,channel].join(":");
+   intents.push({eventId,tenantId:config.tenantId,revision:config.revision,slot:slot.slot,condition,transition,channel});
+  }
+ }
+ return {state:{tenantId:config.tenantId,revision:config.revision,slot:slot.slot,evaluatedAt:now,incidents},intents};
+}

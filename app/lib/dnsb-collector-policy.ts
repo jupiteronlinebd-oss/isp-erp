@@ -7,7 +7,10 @@ export const COLLECTOR_MODES=["auto","manual","mirror"] as const;
 export type CollectorProtocol=typeof COLLECTOR_PROTOCOLS[number];
 export type CollectorMode=typeof COLLECTOR_MODES[number];
 export type CollectorSlot={slot:number;priority:number;name:string;kind:"managed"|"external";host:string;port:number|null;protocol:CollectorProtocol;username:string;requested:boolean};
-export type CollectorPolicy={mode:CollectorMode;manualSlot:number;slots:CollectorSlot[]};
+export const COLLECTOR_ALERT_CHANNELS=["whatsapp","sms","email","android_push","dashboard","telegram","webhook"] as const;
+export type CollectorAlertChannel=typeof COLLECTOR_ALERT_CHANNELS[number];
+export type CollectorAlertPolicy={enabled:boolean;channels:Record<CollectorAlertChannel,boolean>;cooldownMinutes:number;heartbeatMinutes:number;logSilenceMinutes:number};
+export type CollectorPolicy={mode:CollectorMode;manualSlot:number;slots:CollectorSlot[];alerts?:CollectorAlertPolicy};
 type Envelope={format:"dnsb-vault-v1";iv:string;ciphertext:string};
 export type StoredCollectorPolicy={schema:2;tenantId:string;revision:number;policy:CollectorPolicy;credentials:Record<string,Envelope>};
 export type CollectorReceipt={tenantId:string;revision:number;slot:number;verified:boolean;healthy:boolean;checkedAt:number};
@@ -21,8 +24,17 @@ const format="dnsb-vault-v1";
 const encoder=new TextEncoder();
 const hex=(v:Uint8Array)=>Array.from(v,x=>x.toString(16).padStart(2,"0")).join("");
 const bytes=(s:string)=>Uint8Array.from(s.match(/../g)??[],x=>parseInt(x,16));
+export function defaultCollectorAlerts():CollectorAlertPolicy{
+ return {enabled:false,channels:{whatsapp:false,sms:false,email:false,android_push:false,dashboard:false,telegram:false,webhook:false},cooldownMinutes:30,heartbeatMinutes:3,logSilenceMinutes:15};
+}
+export function parseCollectorAlerts(input:unknown):CollectorAlertPolicy{
+ const a=object(input),channels=object(a.channels);
+ const minute=(v:unknown):v is number=>typeof v==="number"&&Number.isInteger(v)&&v>=1&&v<=1440;
+ if(!exact(a,["enabled","channels","cooldownMinutes","heartbeatMinutes","logSilenceMinutes"])||typeof a.enabled!=="boolean"||!exact(channels,[...COLLECTOR_ALERT_CHANNELS])||Object.values(channels).some(v=>typeof v!=="boolean")||!minute(a.cooldownMinutes)||!minute(a.heartbeatMinutes)||!minute(a.logSilenceMinutes))return invalid();
+ return {enabled:a.enabled,channels:Object.fromEntries(COLLECTOR_ALERT_CHANNELS.map(k=>[k,channels[k]])) as CollectorAlertPolicy["channels"],cooldownMinutes:a.cooldownMinutes,heartbeatMinutes:a.heartbeatMinutes,logSilenceMinutes:a.logSilenceMinutes};
+}
 export function defaultCollectorPolicy():CollectorPolicy{
- return {mode:"auto",manualSlot:1,slots:Array.from({length:4},(_,i)=>({slot:i+1,priority:i+1,name:"Collector "+(i+1),kind:i===0?"managed":"external",host:"",port:null,protocol:"rest_api",username:"",requested:false}))};
+ return {mode:"auto",manualSlot:1,alerts:defaultCollectorAlerts(),slots:Array.from({length:4},(_,i)=>({slot:i+1,priority:i+1,name:"Collector "+(i+1),kind:i===0?"managed":"external",host:"",port:null,protocol:"rest_api",username:"",requested:false}))};
 }
 function validHost(host:string):boolean{
  if(!host)return true;
@@ -34,7 +46,7 @@ function validHost(host:string):boolean{
 }
 export function parseCollectorPolicy(input:unknown):CollectorPolicy{
  const p=object(input);
- if(!exact(p,["mode","manualSlot","slots"])||!COLLECTOR_MODES.includes(p.mode as CollectorMode)||!slotNumber(p.manualSlot)||!Array.isArray(p.slots)||p.slots.length!==4)return invalid();
+ if(!(exact(p,["mode","manualSlot","slots"])||exact(p,["mode","manualSlot","slots","alerts"]))||!COLLECTOR_MODES.includes(p.mode as CollectorMode)||!slotNumber(p.manualSlot)||!Array.isArray(p.slots)||p.slots.length!==4)return invalid();
  const slots=p.slots.map(raw=>{
   const s=object(raw);
   if(!exact(s,["slot","priority","name","kind","host","port","protocol","username","requested"])||!slotNumber(s.slot)||!slotNumber(s.priority)||!string(s.name,80)||!String(s.name).trim()||!["managed","external"].includes(String(s.kind))||!string(s.host,253)||!validHost(String(s.host).trim())||(s.port!==null&&(typeof s.port!=="number"||!Number.isInteger(s.port)||s.port<1||s.port>65535))||!COLLECTOR_PROTOCOLS.includes(s.protocol as CollectorProtocol)||!string(s.username,100)||typeof s.requested!=="boolean")return invalid();
@@ -44,7 +56,7 @@ export function parseCollectorPolicy(input:unknown):CollectorPolicy{
  if(new Set(slots.map(s=>s.slot)).size!==4||new Set(slots.map(s=>s.priority)).size!==4)return invalid();
  const targets=slots.filter(s=>s.requested).map(s=>JSON.stringify([s.host,s.port,s.protocol]));
  if(new Set(targets).size!==targets.length)return invalid();
- return {mode:p.mode as CollectorMode,manualSlot:p.manualSlot,slots};
+ return {mode:p.mode as CollectorMode,manualSlot:p.manualSlot,slots,alerts:Object.hasOwn(p,"alerts")?parseCollectorAlerts(p.alerts):defaultCollectorAlerts()};
 }
 function scope(tenant:string,slot:CollectorSlot){
  if(!validTenant(tenant)||!slotNumber(slot.slot)||!slot.host||slot.port===null||["syslog_udp","syslog_tcp"].includes(slot.protocol))return invalid();

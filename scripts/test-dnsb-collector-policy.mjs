@@ -49,3 +49,43 @@ await assert.rejects(()=>m.nextCollectorPolicy(next,"fixture-b",policy,{},root))
 assert.throws(()=>m.readCollectorPolicy(next,"fixture-b"));
 assert.deepEqual(m.readCollectorPolicy(next,tenantId),next);
 console.log("PASS four slots, auto failover/failback, manual pin, partial mirror, stale and cross-tenant evidence, encrypted vault, endpoint revision/replacement and masked projection");
+
+
+// Shared NMS alert transition planning, with a synthetic authenticated
+// observation. This tests intents, not delivery or provider credentials.
+const {planCollectorAlerts}=await import(url(compile("../workers/lib/nms-alerts.ts")));
+const alertPolicy={...policy,alerts:{...m.defaultCollectorAlerts(),enabled:true,channels:{whatsapp:true,sms:true,email:true,android_push:true,dashboard:true,telegram:true,webhook:true},heartbeatMinutes:1,logSilenceMinutes:1,cooldownMinutes:10}};
+const alertConfig={...state,policy:alertPolicy};
+const at=1000000,healthy={tenantId,revision:1,slot:1,verified:true,healthy:true,checkedAt:at,expectsLogs:true,expectSince:at-1000,lastDurableLogAt:at-1000,diskUsedPercent:89};
+const baseline=planCollectorAlerts(alertConfig,healthy,null,at);
+assert.equal(baseline.intents.length,0);
+const down={...healthy,healthy:false,checkedAt:at+1000};
+const opened=planCollectorAlerts(alertConfig,down,baseline.state,at+1000);
+assert.equal(opened.intents.length,7);
+assert.ok(opened.intents.every(i=>i.transition==="opened"&&i.condition==="collector_down"));
+assert.equal(new Set(opened.intents.map(i=>i.eventId)).size,7);
+assert.deepEqual(planCollectorAlerts(alertConfig,down,baseline.state,at+1000).intents,opened.intents,"same transaction retry plans identical per-channel IDs");
+const repeat=planCollectorAlerts(alertConfig,{...down,checkedAt:at+2000},opened.state,at+2000);
+assert.equal(repeat.intents.length,0);
+assert.equal(planCollectorAlerts(alertConfig,{...down,checkedAt:at+601000},repeat.state,at+601000).intents.filter(i=>i.transition==="reminder").length,7);
+const recovered=planCollectorAlerts(alertConfig,{...healthy,checkedAt:at+3000,lastDurableLogAt:at+3000},repeat.state,at+3000);
+assert.equal(recovered.intents.length,7);
+assert.ok(recovered.intents.every(i=>i.transition==="recovered"));
+assert.equal(planCollectorAlerts(alertConfig,healthy,recovered.state,at+2000).intents.length,0);
+const stale=planCollectorAlerts(alertConfig,healthy,baseline.state,at+61000);
+assert.equal(stale.intents.filter(i=>i.condition==="collector_down").length,7);
+const diskAndSilence=planCollectorAlerts(alertConfig,{...healthy,checkedAt:at+61000,diskUsedPercent:90},baseline.state,at+61000);
+assert.equal(diskAndSilence.intents.length,14);
+assert.ok(diskAndSilence.intents.some(i=>i.condition==="disk_critical"));
+assert.ok(diskAndSilence.intents.some(i=>i.condition==="log_stop"));
+const unknown=planCollectorAlerts(alertConfig,{...healthy,checkedAt:at+62000,diskUsedPercent:null,expectsLogs:false},diskAndSilence.state,at+62000);
+assert.equal(unknown.intents.length,0);assert.ok(unknown.state.incidents.log_stop.active&&unknown.state.incidents.disk_critical.active);
+const good=planCollectorAlerts(alertConfig,{...healthy,checkedAt:at+63000,lastDurableLogAt:at+63000,diskUsedPercent:89},unknown.state,at+63000);
+assert.equal(good.intents.filter(i=>i.transition==="recovered").length,14);
+for(const spoof of [{...down,tenantId:"fixture-b"},{...down,revision:0},{...down,verified:false},{...down,checkedAt:at+2000}])assert.equal(planCollectorAlerts(alertConfig,spoof,baseline.state,at+1000).intents.length,0);
+const limited={...alertConfig,policy:{...alertPolicy,alerts:{...alertPolicy.alerts,channels:{...m.defaultCollectorAlerts().channels,sms:true}}}};
+assert.deepEqual(planCollectorAlerts(limited,down,baseline.state,at+1000).intents.map(i=>i.channel),["sms"]);
+assert.equal(planCollectorAlerts({...alertConfig,policy:{...alertPolicy,alerts:m.defaultCollectorAlerts()}},down,baseline.state,at+1000).intents.length,0);
+assert.throws(()=>m.parseCollectorAlerts({...alertPolicy.alerts,cooldownMinutes:0}));
+assert.throws(()=>m.parseCollectorAlerts({...alertPolicy.alerts,channels:{...alertPolicy.alerts.channels,google_drive:true}}));
+console.log("PASS collector outage/log silence/90% disk transition, cooldown, recovery, channel toggles, duplicate intent identity and tenant/revision evidence");

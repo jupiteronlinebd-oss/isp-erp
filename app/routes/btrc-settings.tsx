@@ -1,5 +1,5 @@
 import { collectorDisplayText } from "../lib/collector-display";
-import {COLLECTOR_PROTOCOLS,COLLECTOR_MODES,type CollectorPolicy,type CollectorSlot} from "../lib/dnsb-collector-policy";
+import {COLLECTOR_PROTOCOLS,COLLECTOR_MODES,COLLECTOR_ALERT_CHANNELS,defaultCollectorAlerts,type CollectorAlertChannel,type CollectorAlertPolicy,type CollectorPolicy,type CollectorSlot} from "../lib/dnsb-collector-policy";
 import { useEffect, useState } from "react";
 import { useLoaderData } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -169,6 +169,7 @@ function LegacyDNSBCollectorDraft(){
 type SlotDraftView={revision:number;policy:CollectorPolicy;configuredSlots:number[]};
 const protocolName:Record<CollectorSlot["protocol"],string>={syslog_udp:"Syslog UDP",syslog_tcp:"Syslog TCP",syslog_tls:"Syslog TLS",rest_api:"REST API",mysql:"MySQL",postgresql:"PostgreSQL"};
 const modeName:Record<CollectorPolicy["mode"],string>={auto:"Auto-Failover Chain",manual:"Manual Active Pinning",mirror:"Dual / Mirror Backup"};
+const alertChannelName:Record<CollectorAlertChannel,string>={whatsapp:"WhatsApp",sms:"SMS",email:"Email",android_push:"Android app push",dashboard:"ERP dashboard banner",telegram:"Telegram",webhook:"Custom webhook"};
 function DNSBCollectorDraft(){
  const [view,setView]=useState<SlotDraftView|null>(null),[legacy,setLegacy]=useState(false),[secrets,setSecrets]=useState<Record<string,string>>({}),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const load=()=>{setBusy(true);setNotice("");setSecrets({});fetch("/api/dnsb-collectors?view=slots",{cache:"no-store",credentials:"same-origin"}).then(async r=>{
@@ -178,6 +179,9 @@ function DNSBCollectorDraft(){
  }).catch(()=>setNotice("Collector settings unavailable; no changes made.")).finally(()=>setBusy(false));};
  useEffect(()=>{load()},[]);
  const setPolicy=(patch:Partial<CollectorPolicy>)=>setView(old=>old?{...old,policy:{...old.policy,...patch}}:old);
+ const alerts=view?.policy.alerts??defaultCollectorAlerts();
+ const setAlerts=(patch:Partial<CollectorAlertPolicy>)=>setPolicy({alerts:{...alerts,...patch}});
+
  const edit=(id:number,patch:Partial<CollectorSlot>)=>setView(old=>old?{...old,policy:{...old.policy,slots:old.policy.slots.map(s=>s.slot===id?{...s,...patch}:s)}}:old);
  const priority=(id:number,rank:number)=>setView(old=>{
   if(!old)return old;const selected=old.policy.slots.find(s=>s.slot===id),other=old.policy.slots.find(s=>s.priority===rank);
@@ -216,6 +220,17 @@ function DNSBCollectorDraft(){
      <button type="button" disabled title="Verified host transport and sync runner not yet connected">Test Connection &amp; Sync</button>
     </fieldset>)}
    </div>
+   <fieldset disabled={busy} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:12,marginTop:12}}>
+    <legend>Downtime, log-stop &amp; recovery alerts</legend>
+    <label style={label}><input type="checkbox" checked={alerts.enabled} onChange={e=>setAlerts({enabled:e.target.checked})}/> Request collector alerts (draft only)</label>
+    <div style={{display:"flex",gap:12,flexWrap:"wrap"}}>
+      {COLLECTOR_ALERT_CHANNELS.map(channel=><label key={channel} style={label}><input type="checkbox" checked={alerts.channels[channel]} onChange={e=>setAlerts({channels:{...alerts.channels,[channel]:e.target.checked}})}/> {alertChannelName[channel]}</label>)}
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:12}}>
+      {([["cooldownMinutes","Alert cooldown (minutes)"],["heartbeatMinutes","Heartbeat timeout (minutes)"],["logSilenceMinutes","Expected log silence (minutes)"]] as const).map(([key,title])=><label key={key} style={label}>{title}<input style={input} type="number" min={1} max={1440} value={alerts[key]} onChange={e=>setAlerts({[key]:Number(e.target.value)})}/></label>)}
+    </div>
+    <p>Disk critical alert at 90%; existing earlier storage warnings stay unchanged. Recovery requires fresh verified evidence. Channels use existing approved provider settings; delivery is not active from this draft.</p>
+   </fieldset>
    <p>Plain Syslog transports cannot confirm durable storage. Connection tests require an approved host, secure transport and verified source mapping. No credentials are sent to the control plane.</p>
    <button type="button" disabled={busy} onClick={save}>Save Collector Draft</button>{" "}<button type="button" disabled={busy} onClick={load}>Reload</button>
   </>}
