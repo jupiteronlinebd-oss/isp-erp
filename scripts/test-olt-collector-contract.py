@@ -562,7 +562,7 @@ print("OLT receiver exact replay and atomic conflict regression passed")
 # Existing collectors: opt-in bounded durable queue, synthetic outage/restart.
 subprocess.run(["node", "--input-type=module", "-e", r"""
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,readdir,rm,stat} from 'node:fs/promises';
+import {mkdtemp,readFile,readdir,rm,stat,rename,link,writeFile,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createOracleSnmpSpool,legacySnmpTokenRequired,submitSnmpPoll} from './scripts/snmp-collector-delivery.mjs';
@@ -635,6 +635,38 @@ try{
  assert.deepEqual(await readdir(dir),[]);
 
  assert.ok(guardChecks>=6);
+ // Reboot between file fsync and publication recovers the exact stage, and
+ // reboot after linking but before stage cleanup preserves exactly one poll.
+ for(const linked of [false,true]){
+   offline=true;calls=[];
+   await assert.rejects(restarted.submit(batches),/transport failed/);
+   const [pendingName]=await readdir(dir);
+   const pending=join(dir,pendingName),stage=pending+".staging";
+   const original=await readFile(pending,"utf8");
+   if(linked)await link(pending,stage);else await rename(pending,stage);
+   offline=false;calls=[];
+   const rebooted=await createOracleSnmpSpool(dir,sync,'switch',token,opt);
+   assert.equal(await rebooted.drain(),true);
+   assert.deepEqual(calls,JSON.parse(original).batches.map(x=>JSON.stringify(x)));
+   assert.deepEqual(await readdir(dir),[]);
+ }
+ // An incomplete or conflicting stage must block collection, preserve bytes
+ // and perform zero uploads, including after a collector process restart.
+ offline=true;await assert.rejects(restarted.submit(batches),/transport failed/);
+ const [pendingName]=await readdir(dir);
+ const pending=join(dir,pendingName),stage=pending+".staging";
+ const original=await readFile(pending,"utf8");
+ await rename(pending,stage);await writeFile(stage,"{");
+ offline=false;calls=[];
+ await assert.rejects(restarted.drain());
+ await assert.rejects(restarted.submit(batches),e=>e.code==="EEXIST");
+ assert.equal(await readFile(stage,"utf8"),"{");assert.deepEqual(calls,[]);
+ await writeFile(stage,original);
+ await writeFile(pending,original,{mode:0o600});
+ await assert.rejects(restarted.drain(),/Conflicting Oracle staged and pending/);
+ assert.equal(await readFile(stage,"utf8"),original);
+ assert.equal(await readFile(pending,"utf8"),original);assert.deepEqual(calls,[]);
+ await unlink(stage);await restarted.drain();
  // Loss of the grant/config transport after measurement still preserves bytes.
  allowed=false;calls=[];
  await assert.rejects(restarted.submit(batches),/grant denied/);
