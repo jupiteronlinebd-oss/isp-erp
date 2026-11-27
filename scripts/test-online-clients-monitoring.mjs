@@ -30,10 +30,10 @@ function load(file){
       if(specifier==='react')return {...React,useEffect:fn=>effects.push(fn)};
       if(specifier==='react/jsx-runtime'||specifier==='react-dom')return require(specifier);
       if(specifier==='react-router')return {
-        Form:({children,...props})=>React.createElement('form',props,children),
+        Form:({children,reloadDocument,...props})=>React.createElement('form',props,children),
         Link:({children,to,...props})=>React.createElement('a',{...props,href:to},children),
         redirect:location=>new Response(null,{status:302,headers:{Location:location}}),
-        useLoaderData:()=>routeData,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
+        useLoaderData:()=>routeData,useOutletContext:()=>null,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
       };
       if(specifier.endsWith('/auth.server'))return {getStaffSession:async(_env,_request,touch,options)=>{
         authCalls.push([touch,options?.throwOnError]);
@@ -436,43 +436,44 @@ const pageHtml=renderPage();
 const responsiveRows=pageHtml.match(/<tr data-client-id="[^"]+"[\s\S]*?<\/tr>/g)||[];
 assert.equal(responsiveRows.length,previewData.clients.length,'One mounted row per customer across viewport sizes');
 const headers=pageHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
-assert.equal((headers.match(/<th\b/g)||[]).length,9,'Monitoring uses the same nine-column authorized roster');
-assert.deepEqual([...headers.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
+assert.equal((headers.match(/<th\b/g)||[]).length,8,'Selection and seven authorized Billing-style field groups');
+assert.deepEqual([...headers.matchAll(/data-phone-field="([^"]+)"/g)].map(match=>match[1]),['code-pppoe','ref-contact','ref-package','ref-billing','ref-optical','ref-control','ref-status']);
 for(const client of previewData.clients){
   const row=responsiveRows.find(html=>html.includes('data-client-id="'+client.id+'"'));
-  assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="ocm-status"'),'Identity and status in the same responsive row');
-  assert.ok(row.includes('data-roster-group="package"')&&row.includes('Live PPPoE IP'),'Current network data stays in the responsive row');
+  assert.ok(row.includes('data-ocm-phone-identity')&&row.includes('class="ocm-status"'),'Identity and status in the same responsive row');
+  assert.ok(row.includes('data-phone-field="ref-package"')&&row.includes('Live PPPoE IP'),'Current network data stays in the responsive row');
   assert.equal((row.match(/class="ocm-rate"/g)||[]).length,1,'Download and upload share one compact row');
   assert.ok(row.includes('title="Download"')&&row.includes('title="Upload"')&&row.includes('class="ocm-traffic-meta"'),'Both named rate directions, freshness and graph remain available');
   assert.ok(row.includes('href="/customers/'+client.id+'?tab=monitoring#customer-profile-monitoring"'),'Existing profile monitoring entry point');
   assert.ok(row.includes('class="ocm-details"'),'Secondary fields remain available');
-  const networkCell=row.match(/<td[^>]*data-roster-group="network"[\s\S]*?<\/td>/)[0];
-  const actionsCell=row.match(/<td[^>]*data-roster-group="actions"[\s\S]*?<\/td>/)[0];
+  const networkCell=row.match(/<td[^>]*data-phone-field="ref-optical"[\s\S]*?<\/td>/)[0];
+  const actionsCell=row.match(/<td[^>]*data-phone-field="ref-status"[\s\S]*?<\/td>/)[0];
   assert.ok(networkCell.includes('class="ocm-details"')&&networkCell.includes('client-monitoring-profile'),'Original Monitoring deep link and diagnostics move into Network Details');
   assert.ok(!actionsCell.includes('class="ocm-details"')&&!actionsCell.includes('ocm-monitor-link'),'Action cell no longer uses the legacy standalone links');
   assert.deepEqual([...actionsCell.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit'],'Actual shared action renderer supplies exactly the reference eight entries');
   assert.equal((row.match(/role="switch"/g)||[]).length,1,'One permission-gated Internet switch per customer');
   assert.equal((row.match(/class="billing-status-action"/g)||[]).length,1,'One shared Paid/Due/Partial action beside the existing switch');
   assert.ok(row.includes('billing-status-button '+client.payment_status),'Real ledger status controls the shared button');
-  assert.ok(row.indexOf('class="billing-status-action"')<row.indexOf('class="ocm-status"'),'Actual connection status follows the payment button');
+  assert.ok(row.indexOf('data-phone-field="ref-control"')<row.indexOf('data-phone-field="ref-status"'),'Connection control precedes Status & Action');
   assert.ok(!row.includes('Receive Bill'),'No duplicate receive button');
 }
-assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes('Due ৳300'),'Pending payment remains Due in the actual SSR');
-assert.ok(responsiveRows.find(row=>row.includes('data-client-id="1"')).includes('Partial ৳250'),'Completed collection and discount reduce the rendered due');
-assert.ok(responsiveRows.find(row=>row.includes('data-client-id="4"')).includes('✓ Paid'),'Approved settlement renders the shared Paid menu');
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).replace(/<[^>]+>/g,' ').match(/Due\s+৳300/),'Pending payment remains Due in the actual SSR');
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="1"')).replace(/<[^>]+>/g,' ').match(/Partial\s+৳250/),'Completed collection and discount reduce the rendered due');
+assert.ok(responsiveRows.find(row=>row.includes('data-client-id="4"')).includes('billing-paid-text'),'Approved settlement renders the shared Paid menu');
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="5"')).includes('No invoice'),'Missing bill stays distinct from Paid');
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="1"')).includes('data-payment-method="nagad"'),'Payment group uses only the actual completed receipt method');
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes('class="ocm-expiry expired" title="2000-01-01"'),'Expiry data comes from the permitted customer field');
 assert.ok(!pageHtml.includes('ocm-cards'),'No hidden duplicate mobile markup');
 const rosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');
 assert.match(rosterCss,/@media\(max-width:1200px\)/,'Card layout starts before desktop controls become cramped');
-assert.match(rosterCss,/\.client-roster-table tbody>tr\{[^}]*display:grid/,'One table becomes cards at phone width');
+assert.match(pageHtml,/data-billing-roster="monitoring"/,'Standard Monitoring uses the shared Billing roster at all widths');
+assert.match(rosterCss,/roster-phone-table/,'Shared table instead of mobile cards');
 assert.match(pageHtml,/@media\(max-width:600px\)[\s\S]*?\.ocm-stats\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
-assert.match(pageHtml,/<details class="ocm-advanced">/,'Advanced filters initially collapsed');
+assert.match(pageHtml,/aria-expanded="false" aria-controls="monitoring-advanced-filters"/,'Advanced filters initially collapsed');
 assert.match(pageHtml,/<details class="ocm-source"[^>]*><summary>/,'Technical data notes initially collapsed');
-assert.ok(pageHtml.indexOf('class="roster-table-search"')>pageHtml.indexOf('class="ocm-advanced"'),'Search comes after advanced filters and above table');
+assert.ok(pageHtml.indexOf('class="roster-table-search"')>pageHtml.indexOf('aria-controls="monitoring-advanced-filters"'),'Search comes after advanced filters and above table');
 assert.equal((pageHtml.match(/type="search"/g)||[]).length,1,'One visible monitoring search field');
-assert.ok(pageHtml.indexOf('name="status"')<pageHtml.indexOf('class="ocm-advanced"'),'Status stays in the primary filter row');
+assert.ok(pageHtml.indexOf('name="status"')<pageHtml.indexOf('aria-controls="monitoring-advanced-filters"'),'Status stays in the primary filter row');
 assert.ok(!pageHtml.includes('min-width:1450px'),'Old oversized roster table removed');
 assert.ok(!pageHtml.includes('portal.jupiterbd.net'),'No unrelated implementation details in the workflow');
 
@@ -480,8 +481,8 @@ assert.ok(!pageHtml.includes('portal.jupiterbd.net'),'No unrelated implementatio
 // when selecting a status tile or moving to another results page.
 routeData={...previewData,f:{...previewData.f,q:'shared',server:'North server',zone:'1',status:'online'}};
 const filtered=renderPage();
-assert.ok(filtered.includes('<details class="ocm-advanced">'),'Applied filters remain compact until the user opens their settings');
-assert.ok(filtered.indexOf('name="server"')<filtered.indexOf('class="ocm-advanced"')&&filtered.indexOf('name="zone"')<filtered.indexOf('class="ocm-advanced"'),'Server and zone move to the primary toolbar');
+assert.ok(filtered.includes('aria-expanded="false" aria-controls="monitoring-advanced-filters"'),'Applied filters remain compact until the user opens their settings');
+assert.ok(filtered.indexOf('name="server"')<filtered.indexOf('aria-controls="monitoring-advanced-filters"')&&filtered.indexOf('name="zone"')<filtered.indexOf('aria-controls="monitoring-advanced-filters"'),'Server and zone move to the primary toolbar');
 assert.ok(filtered.includes('class="ocm-active-filters"'));
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;zone=1&amp;status=offline&amp;page=1"'));
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;status=online&amp;zone=1"'),'Remove server filter preserves query and status');
@@ -491,11 +492,11 @@ assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=N
 // never appear twice in a single submission.
 const monitoringForms=Array.from(filtered.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g),m=>m[0]);
 const searchForm=monitoringForms.find(form=>form.includes('class="roster-table-search"'));
-const filterForm=monitoringForms.find(form=>form.includes('roster-top-filters'));
+const filterForm=monitoringForms.find(form=>form.includes('class="bl-main-filters"'));
 assert.ok(searchForm&&filterForm,'Independent search and filter forms exist');
 for(const key of ['q','status','server','zone','protocol','sub_zone','box','connection_type','olt']){
  const pattern=new RegExp('name="'+key+'"','g');
- assert.equal((filterForm.match(pattern)||[]).length,1,'One retained filter-form value for '+key);
+ assert.equal((filterForm.match(pattern)||[]).length,['q','status','server','zone','protocol'].includes(key)?1:0,'One retained filter-form value for '+key);
  assert.equal((searchForm.match(pattern)||[]).length,['q','status','server','zone'].includes(key)?1:0,'Search retains active filters exactly once: '+key);
 }
 assert.match(searchForm,/name="q"[^>]*value="shared"/);
@@ -516,7 +517,7 @@ assert.ok(!restricted.includes('class="ocm-expiry ')&&!restricted.includes('data
 routeData={...previewData,canViewExpiry:false,canViewPaymentMetadata:false};
 const hiddenMetadata=renderPage();
 assert.ok(!hiddenMetadata.includes('class="ocm-expiry ')&&!hiddenMetadata.includes('data-payment-method='),'Individual metadata gates also protect stale browser loader fields');
-assert.ok(hiddenMetadata.includes('Partial ৳250'),'Authorized balances remain available when metadata is denied');
+assert.ok(hiddenMetadata.replace(/<[^>]+>/g,' ').match(/Partial\s+৳250/),'Authorized balances remain available when metadata is denied');
 routeData={...previewData,canPay:false,canViewPayments:false,canEditPayment:false};
 const billingOnly=renderPage(),dueOnly=billingOnly.match(/<tr data-client-id="3"[\s\S]*?<\/tr>/)[0];
 assert.match(dueOnly,/class="billing-status-button unpaid"[^>]*disabled=""/,'Billing read access does not grant payment collection');

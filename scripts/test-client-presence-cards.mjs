@@ -44,15 +44,18 @@ db.close();
 const dashboard = readFileSync(new URL("../app/routes/_index.tsx", import.meta.url), "utf8");
 const directory = readFileSync(new URL("../app/routes/customers._index.tsx", import.meta.url), "utf8");
 const customerQueries = readFileSync(new URL("../app/lib/db.ts", import.meta.url), "utf8");
-for (const page of [dashboard, directory]) {
-  assert.match(page, /getCustomerPresenceCounts\(db(?:,\s*session)?\)/);
-  for (const label of ["Online Clients", "Offline Clients", "Unknown / Stale Clients"]) {
-    assert.ok(page.includes(label), "missing client presence card: " + label);
-  }
-  for (const filter of ["online", "offline", "unknown"]) {
-    assert.ok(page.includes("connection_status=" + filter), "missing clickable filter " + filter);
-  }
+const rosterFrame=readFileSync(new URL("../app/components/BillingRosterFrame.tsx",import.meta.url),"utf8");
+for (const page of [dashboard, directory]) assert.match(page, /getCustomerPresenceCounts\(db(?:,\s*session)?\)/);
+for (const label of ["Online Clients", "Offline Clients", "Unknown / Stale Clients"]) {
+  assert.ok(dashboard.includes(label), "missing dashboard presence card: " + label);
+  assert.ok(rosterFrame.includes(label), "missing shared roster presence card: " + label);
 }
+for (const filter of ["online", "offline", "unknown"]) {
+  assert.ok(dashboard.includes("connection_status=" + filter), "missing clickable dashboard filter " + filter);
+  assert.match(rosterFrame,new RegExp('"' + filter + '","' + filter + '"'));
+}
+assert.match(rosterFrame,/to=\{href\(state\)\}/);
+assert.match(directory,/href=\{state=>filterUrl\(\{connection_status:state\}\)\}/);
 assert.match(dashboard, /presence:readCustomers\?presence:/, "dashboard must not leak unauthorized customer totals");
 // A hidden card is not a security boundary: loader JSON must redact every
 // cross-module aggregate, including new stats added to the central helper.
@@ -92,10 +95,8 @@ assert.match(dashboard, /\.\.\.visibleCards,/);
 assert.match(dashboard, /primaryCards\.filter\(/);
 assert.ok(dashboard.includes("Customize Cards") && dashboard.includes("Show All"));
 assert.ok(!dashboard.includes("visibleFinanceCards.slice(0,8)"), "do not cap authorized finance cards");
-assert.match(directory, /stats\.presence\.available\?stats\.presence\.online/);
-assert.match(directory, /stats\.presence\.available\?stats\.presence\.offline/);
-assert.match(directory, /stats\.presence\.available\?stats\.presence\.unknown/);
 const matched = customerQueries.match(/datetime\(ccs\.last_checked_at\)<=datetime\('now','\+1 minute'\)/g) || [];
+assert.match(directory, /counts=\{stats\.presence\.available\?stats\.presence:\{\}\}/);
+assert.match(rosterFrame,/counts\[key\]\?\.toLocaleString/);
 assert.equal(matched.length, 2, "Client List filters and status must match card freshness");
 console.log("PASS client Online / Offline / Unknown cards: fresh observations only, archive exclusion, RBAC, filters");
-
