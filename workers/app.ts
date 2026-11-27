@@ -376,6 +376,26 @@ function networkLatestPingSql(routerMarks:string):string {
  JOIN network_ingest_routers r ON r.id=p.router_id WHERE k.target_key IS NOT NULL ORDER BY p.router_id,p.target_key`;
 }
 
+// When the additive received-at index is available, merge at most 100
+// candidates per permitted router. The global top 100 cannot contain a row
+// ranked below 100 within its own router. Legacy schema keeps the exact
+// original query; no migration or history deletion runs at request time.
+function networkPingHistorySql(routerCount:number,indexed:boolean):string {
+ if(!Number.isSafeInteger(routerCount)||routerCount<1)throw Error("Invalid ping history scope");
+ if(!indexed||routerCount>80){
+  const routerMarks=Array.from({length:routerCount},()=>"?").join(",");
+  return "SELECT p.*,r.name AS router_name FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.router_id IN ("+routerMarks+") ORDER BY p.received_at DESC,p.id DESC LIMIT 100";
+ }
+ const candidates=Array.from({length:routerCount},()=>"SELECT id FROM (SELECT id FROM network_router_ping_samples INDEXED BY idx_network_router_ping_received_scope WHERE router_id=? ORDER BY received_at DESC,id DESC LIMIT 100)").join(" UNION ALL ");
+ return "WITH candidates AS ("+candidates+") SELECT p.*,r.name AS router_name FROM candidates c JOIN network_router_ping_samples p ON p.id=c.id JOIN network_ingest_routers r ON r.id=p.router_id ORDER BY p.received_at DESC,p.id DESC LIMIT 100";
+}
+async function loadNetworkPingHistory(db:D1Database,visibleRouterIds:number[]){
+ const ids=[...new Set(visibleRouterIds)];
+ if(!ids.length)return {results:[] as any[]};
+ const index=ids.length<=80?await db.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='network_router_ping_samples' AND name='idx_network_router_ping_received_scope'").first<{name:string}>():null;
+ return db.prepare(networkPingHistorySql(ids.length,index?.name==="idx_network_router_ping_received_scope")).bind(...ids).all<any>();
+}
+
 async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
   const admin=networkIsAdmin(session);
@@ -405,7 +425,7 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
     env.DB.prepare("WITH recent AS (SELECT t.* FROM network_traffic_samples t WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') UNION ALL SELECT p.* FROM network_traffic_samples p WHERE p.router_id IN ("+routerMarks+") AND p.id IN (SELECT (SELECT p2.id FROM network_traffic_samples p2 WHERE p2.router_id=t.router_id AND p2.interface_name=t.interface_name AND julianday(p2.source_timestamp)<julianday('now','-24 hours') ORDER BY p2.source_timestamp DESC,p2.id DESC LIMIT 1) FROM network_traffic_samples t WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') GROUP BY t.router_id,t.interface_name)),traffic_with_previous AS (SELECT recent.*,LAG(source_timestamp) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_source_timestamp,LAG(rx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_rx_bps,LAG(tx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_tx_bps,ROW_NUMBER() OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM recent) SELECT t.id,t.router_id,r.name AS router_name,t.interface_name,t.rx_bps,t.tx_bps,t.source_timestamp,t.received_at,t.previous_source_timestamp,t.previous_rx_bps,t.previous_tx_bps,CASE WHEN t.previous_source_timestamp IS NOT NULL AND julianday(t.source_timestamp)>julianday(t.previous_source_timestamp) THEN ROUND((julianday(t.source_timestamp)-julianday(t.previous_source_timestamp))*86400,3) ELSE NULL END AS elapsed_seconds FROM traffic_with_previous t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') AND t.sample_rank<=2881 ORDER BY t.source_timestamp DESC,t.id DESC").bind(...visibleRouterIds,...visibleRouterIds,...visibleRouterIds,...visibleRouterIds).all<any>(),
     env.DB.prepare("SELECT t.*,r.name AS router_name FROM network_router_telemetry t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") ORDER BY t.received_at DESC").bind(...visibleRouterIds).all<any>(),
     env.DB.prepare(networkLatestPingSql(routerMarks)).bind(...visibleRouterIds).all<any>(),
-    env.DB.prepare("SELECT p.*,r.name AS router_name FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.router_id IN ("+routerMarks+") ORDER BY p.received_at DESC,p.id DESC LIMIT 100").bind(...visibleRouterIds).all<any>(),
+    loadNetworkPingHistory(env.DB,visibleRouterIds),
     env.DB.prepare("SELECT s.*,r.name AS router_name FROM network_router_link_state s JOIN network_ingest_routers r ON r.id=s.router_id WHERE s.router_id IN ("+routerMarks+") ORDER BY r.name,s.interface_name").bind(...visibleRouterIds).all<any>(),
     env.DB.prepare("SELECT e.*,r.name AS router_name FROM network_router_link_events e JOIN network_ingest_routers r ON r.id=e.router_id WHERE e.router_id IN ("+routerMarks+") ORDER BY e.source_timestamp DESC LIMIT 100").bind(...visibleRouterIds).all<any>()
   ]):[{results:[]},{results:[]},{results:[]},{results:[]},{results:[]},{results:[]},{results:[]}];
