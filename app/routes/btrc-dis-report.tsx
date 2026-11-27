@@ -5,7 +5,14 @@ import { generateMonthlyBtrcDisReport } from "../../workers/lib/btrc-dis-monthly
 import { getAdminSession, getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 const HEADERS = ["Sl","Month","Year","Client's Username","Client Type","Client Mobile No.","Client Address","Bandwidth Allocation (Mbps)","Allocated IP","Activation Date","Selling Price BDT (Excluding VAT)"] as const;
-type Row = Record<(typeof HEADERS)[number], string | number>;
+const inclusiveHeader="Selling Price BDT (Including VAT)";
+type VatOption="without_vat"|"with_vat";
+type Row = Record<string, string | number>;
+function reportHeaders(option:VatOption){return option==="with_vat"?[...HEADERS.slice(0,-1),inclusiveHeader]:[...HEADERS];}
+function verifiedInclusivePrice(r:Record<string,unknown>){
+ const v=r.selling_price_bdt_including_vat;
+ return r.price_snapshot_source==="verified_invoice_vat"&&typeof v==="number"&&Number.isFinite(v)&&v>=0?v:"";
+}
 function csvCell(value: unknown) {
   let text = String(value ?? "");
   if (/^[\s]*[=+@-]/.test(text)) text = "'" + text;
@@ -33,7 +40,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const result = await generateMonthlyBtrcDisReport(env.DB, month);
   return redirect("/reports/btrc-dis?test=" + encodeURIComponent(result.created ? "created" : result.reason || "unchanged") + (result.created || result.reason === "already_exists" ? "&month=" + encodeURIComponent(month) : ""));
 }
-function snapshotRows(value: string, month: string): Row[] {
+export function snapshotRows(value: string, month: string, option:VatOption="without_vat"): Row[] {
   const parsed: unknown = JSON.parse(value);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid snapshot format");
   const data = parsed as { rows?: unknown };
@@ -51,7 +58,7 @@ function snapshotRows(value: string, month: string): Row[] {
     "Bandwidth Allocation (Mbps)": r.bandwidth_allocation_mbps == null ? "" : Number(r.bandwidth_allocation_mbps),
     "Allocated IP": String(r.allocated_ip || ""),
     "Activation Date": (() => { const value=String(r.activation_date || "").slice(0,10); const match=/^(\d{4})-(\d{2})-(\d{2})$/.exec(value); return match ? `${match[3]}-${match[2]}-${match[1]}` : value; })(),
-    "Selling Price BDT (Excluding VAT)": r.selling_price_bdt_excluding_vat == null ? "" : Number(r.selling_price_bdt_excluding_vat)
+    [option==="with_vat"?inclusiveHeader:HEADERS[10]]: option==="with_vat"?verifiedInclusivePrice(r):r.selling_price_bdt_excluding_vat == null||r.selling_price_bdt_excluding_vat==="" ? "" : Number(r.selling_price_bdt_excluding_vat)
   }));
 }
 export async function loader({request,context}:LoaderFunctionArgs) {
@@ -62,6 +69,12 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   if(!hasPermission(session,"btrc.dis.view")) throw new Response("Forbidden",{status:403});
   const url=new URL(request.url);
   const month=(url.searchParams.get("month")||"").trim();
+  const requestedVat=url.searchParams.get("vat_option")||"without_vat";
+  if(requestedVat!=="with_vat"&&requestedVat!=="without_vat")throw new Response("Invalid VAT option",{status:400});
+  const vatOption:VatOption=requestedVat;
+  const canViewVat=hasPermission(session,"billing.vat.view");
+  if(vatOption==="with_vat"&&!canViewVat)throw new Response("Forbidden",{status:403});
+  const headers=reportHeaders(vatOption);
   if(month&&!validMonth(month)) throw new Response("Invalid report month",{status:400});
   const {results:months=[]}=await env.DB.prepare("SELECT report_month,subscriber_count,session_count,generated_at,status FROM btrc_dis_monthly_reports ORDER BY report_month DESC LIMIT 60").all<{report_month:string;subscriber_count:number;session_count:number;generated_at:string;status:string}>();
   if(url.searchParams.get("format")==="csv") {
@@ -70,10 +83,13 @@ export async function loader({request,context}:LoaderFunctionArgs) {
     const snapshot=await env.DB.prepare("SELECT report_json FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string}>();
     if(!snapshot) throw new Response("Monthly BTRC report not found.",{status:404});
     let rows:Row[];
-    try { rows=snapshotRows(snapshot.report_json,month); }
+    try { rows=snapshotRows(snapshot.report_json,month,vatOption); }
     catch { throw new Response("Saved BTRC report data is invalid.",{status:500}); }
-    const csv=[HEADERS.map(csvCell).join(","),...rows.map(row=>HEADERS.map(h=>csvCell(row[h])).join(","))].join("\r\n");
-    return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+'.csv"',"Cache-Control":"no-store"}});
+    // The regulatory default remains the legacy 11-column export. Never
+    // substitute the monthly tariff or zero for absent VAT-inclusive evidence.
+    if(vatOption==="with_vat"&&rows.some(row=>row[inclusiveHeader]===""))throw new Response("VAT-inclusive CSV unavailable: saved snapshot has missing verified VAT prices.",{status:409});
+    const csv=[headers.map(csvCell).join(","),...rows.map(row=>headers.map(h=>csvCell(row[h])).join(","))].join("\r\n");
+    return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-DIS-'+month+(vatOption==="with_vat"?"-With-VAT":"")+'.csv"',"Cache-Control":"no-store"}});
   }
   let rows:Row[]=[];
   let generatedAt:string|null=null;
@@ -81,24 +97,25 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   if(month) {
     const snapshot=await env.DB.prepare("SELECT report_json,generated_at,session_count FROM btrc_dis_monthly_reports WHERE report_month=?").bind(month).first<{report_json:string;generated_at:string;session_count:number}>();
     if(!snapshot) throw new Response("Monthly BTRC report not found.",{status:404});
-    try { rows=snapshotRows(snapshot.report_json,month); } catch { throw new Response("Saved BTRC report data is invalid.",{status:500}); }
+    try { rows=snapshotRows(snapshot.report_json,month,vatOption); } catch { throw new Response("Saved BTRC report data is invalid.",{status:500}); }
     generatedAt=snapshot.generated_at;
     sessionCount=Number(snapshot.session_count||0);
   }
-  return {month,months,rows,generatedAt,sessionCount,headers:[...HEADERS],canExport:hasPermission(session,"btrc.dis.export"),manualMonth:previousCompleteBdMonth(),manualStatus:(url.searchParams.get("test")||"").slice(0,50)};
+  return {month,months,rows,generatedAt,sessionCount,headers,vatOption,canViewVat,vatMissing:vatOption==="with_vat"?rows.filter(r=>r[inclusiveHeader]==="").length:0,canExport:hasPermission(session,"btrc.dis.export"),manualMonth:previousCompleteBdMonth(),manualStatus:(url.searchParams.get("test")||"").slice(0,50)};
 }
 export default function BtrcDisReport() {
   const {t}=useUiLanguage();
   const d=useLoaderData<typeof loader>();
-  const download="/reports/btrc-dis?month="+encodeURIComponent(d.month)+"&format=csv";
+  const download="/reports/btrc-dis?month="+encodeURIComponent(d.month)+"&format=csv&vat_option="+encodeURIComponent(d.vatOption);
   return <main style={{maxWidth:1400,margin:"0 auto",padding:20,display:"grid",gap:14,color:"#173047"}}>
     <header style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
       <div><small>{t("JupiterBD ERP / BTRC")}</small><h1 style={{margin:"6px 0"}}>{t("BTRC Monthly DIS Report")}</h1><small>{t("Automatic monthly snapshot · Excel-compatible CSV · 11 columns")}</small></div>
-      {d.month&&d.canExport?<a href={download} style={primary}>{t("Download CSV")}</a>:null}
+      {d.month&&d.canExport&&d.vatMissing===0?<a href={download} style={primary}>{t("Download CSV")}</a>:null}
     </header>
     <section style={panel}>
       <form method="get" style={{display:"flex",gap:10,alignItems:"end",flexWrap:"wrap"}}>
         <label style={lab}>{t("Saved monthly report")}<select name="month" defaultValue={d.month} style={field}><option value="">{t("Select month")}</option>{d.months.map(x=><option key={x.report_month} value={x.report_month}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")} {t("clients")}</option>)}</select></label>
+        {d.canViewVat&&<label style={lab}>{t("Price option")}<select name="vat_option" defaultValue={d.vatOption} style={field}><option value="without_vat">{t("Excluding VAT")}</option><option value="with_vat">{t("Including VAT")}</option></select></label>}
         <button style={primary}>{t("View Report")}</button>
       </form>
       {d.canExport?<Form method="post" style={{marginTop:12,display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}><input type="hidden" name="month" value={d.manualMonth}/><button type="submit" style={primary}>{t("Generate previous month")} ({d.manualMonth})</button><small>{t("Admin only · previous completed Bangladesh month · existing snapshot is preserved")}</small></Form>:null}
@@ -108,6 +125,7 @@ export default function BtrcDisReport() {
         <div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:8}}>{d.months.map(x=><a key={x.report_month} href={"/reports/btrc-dis?month="+encodeURIComponent(x.report_month)} style={link}>{x.report_month} · {Number(x.subscriber_count).toLocaleString("en-BD")}</a>)}</div>
       </div>
     </section>
+    {d.vatMissing>0&&<p role="status">{d.vatMissing} {t("records lack verified VAT amounts. Inclusive CSV is unavailable; original snapshot is unchanged.")}</p>}
     {d.month?<><aside style={{padding:12,border:"1px solid #b9dfcf",borderRadius:9,background:"#f0fdf4",fontSize:12,color:"#176044"}}><b>{d.month}</b> · {d.rows.length.toLocaleString("en-BD")} {t("unique clients")} · {d.sessionCount.toLocaleString("en-BD")} {t("qualifying PPPoE sessions")} · {t("generated")} {d.generatedAt?new Date(d.generatedAt).toLocaleString("en-BD",{timeZone:"Asia/Dhaka"}):t("time unavailable")} {t("Bangladesh time.")} {t("Included clients had at least one recorded PPPoE session overlapping any part of the month.")}</aside>
     <section style={panel}><div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><b>{t("CSV Preview")}</b><small>{d.rows.length.toLocaleString("en-BD")} {t("records")} · 11 {t("columns")}</small></div><div style={{overflow:"auto",maxHeight:650,marginTop:10}}><table style={{borderCollapse:"collapse",minWidth:1250,width:"100%",fontSize:11}}><thead style={{position:"sticky",top:0,background:"#24465d",color:"#fff"}}><tr>{d.headers.map(h=><th key={h} style={{padding:8,textAlign:"left",whiteSpace:"nowrap"}}>{t(h)}</th>)}</tr></thead><tbody>{d.rows.map((r,i)=><tr key={i} style={{background:i%2?"#f8fafc":"#fff"}}>{d.headers.map(h=><td key={h} style={{padding:7,borderBottom:"1px solid #e8edf2",whiteSpace:"nowrap"}}>{r[h]===""?"—":String(r[h])}</td>)}</tr>)}{!d.rows.length?<tr><td colSpan={11} style={{padding:18}}>{t("No qualifying subscribers were recorded for this month.")}</td></tr>:null}</tbody></table></div></section></>:<section style={panel}>{t("When a monthly report is generated automatically, the saved month will appear here. Open a report to download its CSV.")}</section>}
     <small style={{color:"#718096"}}>{t("Snapshot retention")}: 1,825 {t("days")} (5 {t("years")}). {t("CSV contains the exact 11 supplied columns. Historical client/package/IP fields use the values available when the monthly snapshot is generated; they are not reconstructed from historical profile changes.")}</small>
