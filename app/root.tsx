@@ -6,13 +6,13 @@ import {imageUrl,routeKey,loginIdentity,defaultUi} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
-import { NetworkManagementNav, isNetworkManagementPath, visibleNetworkSections } from "./components/NetworkManagementNav";
+import { NetworkManagementNav, isNetworkManagementPath, visibleNetworkSections, canOpenNetworkSettings, isCentralNetworkSettingsPath, networkSettingsDestination } from "./components/NetworkManagementNav";
 import {ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { PageHelp } from "./components/PageHelp";
 import { CustomerSearch } from "./components/CustomerSearch";
-import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
+import { Links, Meta, Outlet, Scripts, ScrollRestoration, Link, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
 import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
@@ -190,7 +190,10 @@ export default function App() {
   const location = useLocation();
   const networkSections=visibleNetworkSections(sessionRole,sessionPermissions);
   const networkHome=networkSections[0]?.links[0]?.to;
-  const networkWorkspaceActive=isNetworkManagementPath(location.pathname);
+  const centralNetworkSettingsActive=isCentralNetworkSettingsPath(location.pathname,location.search);
+  const networkWorkspaceActive=isNetworkManagementPath(location.pathname)&&!centralNetworkSettingsActive;
+  const canAccessNetworkSettings=canOpenNetworkSettings(sessionRole,sessionPermissions);
+  const canAccessBackup=sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("backup.view");
   useEffect(()=>{if(!brand)return;
     const favicon=document.querySelector<HTMLLinkElement>("link[rel=icon]")||document.head.appendChild(document.createElement("link"));
     favicon.rel="icon";favicon.href=imageUrl(brand.faviconMode,brand.faviconAsset,"/jupiter-logo.svg")||"data:,";
@@ -351,7 +354,7 @@ export default function App() {
                   </div>
                 </details>
               ) : item.label === "Network" ? (
-                networkHome?<NavLink key={item.to} to={networkWorkspaceActive?location.pathname:networkHome} end><span className="j-nav-icon" aria-hidden="true">{item.icon}</span>{uiLanguage==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</NavLink>:null
+                networkHome?<Link key={item.to} to={networkWorkspaceActive?location.pathname+location.search+location.hash:networkHome} className={networkWorkspaceActive?"active":undefined} aria-current={networkWorkspaceActive?"page":undefined}><span className="j-nav-icon" aria-hidden="true">{item.icon}</span>{uiLanguage==="bn"?"নেটওয়ার্কিং":"Networking"}</Link>:null
               ) : item.children ? (
                 <details
                   key={item.to}
@@ -430,9 +433,13 @@ export default function App() {
               ))}
             </section>
           ))}
-          {(sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("backup.view")) && <section className="j-nav-group">
+          {(canAccessNetworkSettings||canAccessBackup)&&<section className="j-nav-group">
             <div className="j-nav-label">SYSTEM</div>
-            <NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>
+            {canAccessNetworkSettings&&<details className="j-nav-parent" open={centralNetworkSettingsActive}>
+              <summary data-menu-key="central-management"><span className="j-nav-icon" aria-hidden="true">⚙</span>{uiLanguage==="bn"?"সেন্ট্রাল ম্যানেজমেন্ট":"Central Management"}<span style={{marginLeft:"auto"}}>⌄</span></summary>
+              <div className="j-subnav"><Link data-menu-key="central-network-management" to={networkSettingsDestination} className={centralNetworkSettingsActive?"active":undefined} aria-current={centralNetworkSettingsActive?"page":undefined}><span className="j-nav-icon" aria-hidden="true">◦</span>{uiLanguage==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</Link></div>
+            </details>}
+            {canAccessBackup&&<NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>}
           </section>}
           {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">JOS AI</div>

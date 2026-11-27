@@ -931,3 +931,32 @@ const load=(query="")=>mod.exports.loader({request:new Request("https://erp.exam
  console.log("NMS operational/management view permission and response separation passed");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """],check=True)
+
+# Central Management uses the one canonical NMS configuration workspace.
+root_nav=(ROOT/"app/root.tsx").read_text(encoding="utf-8")
+network_nav=(ROOT/"app/components/NetworkManagementNav.tsx").read_text(encoding="utf-8")
+assert root_nav.count('data-menu-key="central-network-management"') == 1
+assert 'canAccessNetworkSettings&&<details' in root_nav
+assert 'networkWorkspaceActive=isNetworkManagementPath(location.pathname)&&!centralNetworkSettingsActive' in root_nav
+assert 'pathname,search))return null' in network_nav
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript");
+const nav=fs.readFileSync("app/components/NetworkManagementNav.tsx","utf8");
+const helpers=nav.slice(nav.indexOf("export function canOpenNetworkSettings"),nav.indexOf("export function visibleNetworkSections"));
+const m={exports:{}};new Function("module","exports",ts.transpileModule(helpers,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(m,m.exports);
+const {canOpenNetworkSettings,isCentralNetworkSettingsPath,networkSettingsDestination}=m.exports;
+const source=fs.readFileSync("app/routes/api.nms.tsx","utf8");
+const policy=source.slice(source.indexOf("const admin="),source.indexOf("function operationalFields"));
+const apiGate=new Function("hasPermission",ts.transpileModule(policy+"\nreturn networkSetupAllowed;",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)((s,p)=>s.permissions.includes("*")||s.permissions.includes(p));
+const permissions=["network.nms.view","network.nms.devices.manage","network.nms.snmp.manage","network.nms.alerts.manage","network.nms.audit.view","network.nms.oracle.grants.manage","network.nms.oracle.collection.approve","network.nms.topology.manage","network.nms.graphs.view","*"];
+for(const role of ["admin","super_admin","staff"])for(let mask=0;mask<(1<<permissions.length);mask++){
+ const selected=permissions.filter((_,i)=>(mask&(1<<i))!==0);
+ assert.equal(canOpenNetworkSettings(role,selected),apiGate({role,permissions:selected}),role+":"+selected.join(","));
+}
+assert.equal(canOpenNetworkSettings(null,["*"]),false);
+assert.equal(networkSettingsDestination,"/network/nms?view=network_management");
+assert.equal(isCentralNetworkSettingsPath("/network/nms","?view=network_management&device_id=8"),true);
+assert.equal(isCentralNetworkSettingsPath("/network/nms","?view=operations"),false);
+assert.equal(isCentralNetworkSettingsPath("/network","?view=network_management"),false);
+console.log("Central network management navigation permission parity and canonical link passed");
+"""],check=True)
