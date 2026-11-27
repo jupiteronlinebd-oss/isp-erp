@@ -8,13 +8,13 @@ import './test-mobile-storage-serial.mjs';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const read = path => readFileSync(path, 'utf8');
-function loadTs(path, imports = {}) {
+function loadTs(path, imports = {}, globals = {}) {
   const js = ts.transpileModule(read(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
   vm.runInNewContext(js, { exports, require: id => {
     if (Object.hasOwn(imports, id)) return imports[id];
     throw new Error(`Unexpected runtime dependency: ${id}`);
-  }, Response, Request, Headers, URL, URLSearchParams, console, setTimeout, clearTimeout });
+  }, Response, Request, Headers, URL, URLSearchParams, console, setTimeout, clearTimeout, AbortController, ...globals });
   return exports;
 }
 const source = read('apps/mobile/src/app/index.tsx');
@@ -52,6 +52,33 @@ for(const isWeb of [false,true]){
 }
 assert.equal(await recovery.requestStaffRecovery('user@example.com',{origin:recoveryOrigin,isWeb:false,send:async()=>{throw new Error('network');}}),'instructions');
 assert.equal(recoveryCalls.length,2);
+
+ // Simulated clocks and hung fetch: no real delay or network activity.
+{
+  let timeout, cleared = 0, delay, sent = 0, requestSignal;
+  const bounded = loadTs('apps/mobile/src/lib/staff-recovery.ts', {}, {
+    setTimeout: (cb, ms) => { timeout = cb; delay = ms; return 123; },
+    clearTimeout: id => { assert.equal(id, 123); cleared++; },
+  });
+  const hung = (_url, init) => { sent++; requestSignal = init.signal; return new Promise(() => {}); };
+  const first = bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,send:hung});
+  assert.equal(delay, 15000);
+  assert.equal(sent, 1);
+  timeout();
+  assert.equal(await first, 'instructions');
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(cleared, 1);
+  const outside = new AbortController();
+  const second = bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,signal:outside.signal,send:hung});
+  outside.abort();
+  assert.equal(await second, 'instructions');
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(cleared, 2);
+  assert.equal(await bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,signal:outside.signal,send:hung}), 'instructions');
+  assert.equal(sent, 2);
+  assert.equal(await bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:true,send:async()=>Response.json({success:true})}), 'instructions');
+  assert.equal(cleared, 3);
+}
 const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
 const sessionPolicy = loadTs('apps/mobile/src/auth/staff-session-policy.ts');
 for (const [status, body, expected] of [
