@@ -69,7 +69,7 @@ export function validateInstallationManifest(manifest) {
 function parseProductReleaseVersion(v) {
   if(typeof v!=="string"||v.length>64)return null;
   const m=/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.([1-9]\d*))?$/.exec(v);
-  if(!m)return null;
+  if(!m||m[0]!==v)return null;
   const parts=m.slice(1,4).map(Number),beta=m[4]===undefined?null:Number(m[4]);
   return parts.every(Number.isSafeInteger)&&(beta===null||Number.isSafeInteger(beta))?{parts,beta}:null;
 }
@@ -117,4 +117,35 @@ export function reviewCloudflareReleaseTransition(input) {
     check(planned===current,"rollback-must-not-revert-data-schema");
   }
   return {eligibleForReview:errors.length===0,deployAllowed:false,errors};
+}
+
+// Signed product catalog verification. The controller must supply a pinned public
+// key and durable anti-replay state; this is not a deployment authorization.
+export async function verifySignedReleaseCatalog({payload,signature,publicKey,now,previous}={}) {
+  const deny=reason=>({ok:false,reason,deployAllowed:false});
+  const integer=v=>Number.isSafeInteger(v)&&v>=0;
+  const hex=(v,n)=>typeof v==="string"&&v.length===n&&/^[a-f0-9]+$/.test(v);
+  const exact=(v,keys)=>v!==null&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+  if(!integer(now)||!exact(previous,["sequence","digest"])||!integer(previous.sequence)||
+    (previous.sequence===0?previous.digest!==null:!hex(previous.digest,64)))return deny("invalid-trusted-state");
+  if(!(payload instanceof Uint8Array)||payload.length===0||payload.length>262144||!(signature instanceof Uint8Array)||signature.length!==64)return deny("invalid-envelope");
+  if(publicKey?.type!=="public"||publicKey.algorithm?.name!=="ECDSA"||publicKey.algorithm?.namedCurve!=="P-256"||!publicKey.usages?.includes("verify"))return deny("invalid-trusted-key");
+  // Copy before the first await: the checked bytes must be the parsed bytes.
+  const bytes=new Uint8Array(payload),sig=new Uint8Array(signature);
+  try {
+    if(!await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},publicKey,sig,bytes))return deny("signature-invalid");
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+    const raw=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),catalog=JSON.parse(raw);
+    if(JSON.stringify(catalog)!==raw||!exact(catalog,["product","schemaVersion","sequence","issuedAt","expiresAt","releases"])||catalog.product!=="jupiterbd-erp"||catalog.schemaVersion!==1||!integer(catalog.sequence)||catalog.sequence===0)return deny("invalid-catalog");
+    if(catalog.sequence<previous.sequence||(catalog.sequence===previous.sequence&&digest!==previous.digest))return deny("catalog-replay-or-conflict");
+    if(!integer(catalog.issuedAt)||!integer(catalog.expiresAt)||catalog.issuedAt>now||catalog.expiresAt<=now||catalog.expiresAt-catalog.issuedAt>604800)return deny("catalog-time-invalid");
+    if(!Array.isArray(catalog.releases)||catalog.releases.length===0||catalog.releases.length>256)return deny("invalid-releases");
+    const versions=new Set();
+    for(const release of catalog.releases){
+      if(!exact(release,["version","sourceSha","artifactSha256","schemaMin","schemaMax","securityBlocked"])||!parseProductReleaseVersion(release.version)||!hex(release.sourceSha,40)||!hex(release.artifactSha256,64)||!integer(release.schemaMin)||!integer(release.schemaMax)||release.schemaMin>release.schemaMax||typeof release.securityBlocked!=="boolean"||versions.has(release.version))return deny("invalid-release");
+      versions.add(release.version);Object.freeze(release);
+    }
+    Object.freeze(catalog.releases);Object.freeze(catalog);
+    return {ok:true,catalog,digest,deployAllowed:false};
+  } catch {return deny("catalog-verification-failed");}
 }
