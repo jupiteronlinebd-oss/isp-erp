@@ -9,19 +9,20 @@ const source = readFileSync('apps/mobile/src/lib/api.ts', 'utf8');
 const compiled = ts.transpileModule(source, { fileName: 'apps/mobile/src/lib/api.ts', compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const KEY = 'jupiter-mobile-session-v1';
 const A = 'a'.repeat(64), B = 'b'.repeat(64);
-let saved = null, deletes = 0, releaseOldDelete;
+let saved = null, deletes = 0, reads = 0, releaseOldDelete;
 let oldDeleteStarted;
 const pendingOldDelete = new Promise(resolve => { oldDeleteStarted = resolve; });
 const blockedOldDelete = new Promise(resolve => { releaseOldDelete = resolve; });
-const requests = [];
+const requests = [], destinations = [];
+function load(origin) {
 const exports = {};
 vm.runInNewContext(compiled, {
-  exports, process: { env: {} }, URL, Headers, FormData, Response, console,
-  fetch: async (_url, init) => { requests.push(init.headers.get('Authorization')); return Response.json({ success: true }); },
+  exports, process: { env: { EXPO_PUBLIC_ERP_ORIGIN: origin } }, URL, Headers, FormData, Response, console,
+  fetch: async (url, init) => { requests.push(init.headers.get('Authorization')); destinations.push({url, redirect:init.redirect}); return Response.json({ success: true }); },
   require(id) {
     if (id === 'react-native') return { Platform: { OS: 'android' } };
     if (id === 'expo-secure-store') return {
-      getItemAsync: async key => { assert.equal(key, KEY); return saved; },
+      getItemAsync: async key => { assert.equal(key, KEY); reads++; return saved; },
       setItemAsync: async (key, value) => { assert.equal(key, KEY); saved = value; },
       deleteItemAsync: async key => {
         assert.equal(key, KEY);
@@ -32,7 +33,9 @@ vm.runInNewContext(compiled, {
     throw Error('Unexpected module ' + id);
   },
 }, { filename: 'apps/mobile/src/lib/api.ts' });
-const api = exports;
+return exports;
+}
+const api = load('https://erp.example.test');
 await api.saveMobileSession('staff', A);
 const staleRevocationClear = api.clearMobileSession();
 await pendingOldDelete;
@@ -47,3 +50,22 @@ assert.deepEqual(JSON.parse(saved), { kind: 'staff', token: B }, 'Slow stale del
 assert.deepEqual(requests, ['Bearer ' + B], 'A request behind mutations must read the new token');
 assert.equal(await api.storedActorKind(), 'staff');
 console.log('PASS mobile SecureStore operations preserve fresh sessions across slow old-token deletion');
+
+// No invalid destination may read the stored token or make a network request.
+const beforeReads = reads, beforeRequests = requests.length;
+for (const path of ['https://evil.example.test/api/mobile/session', '//evil.example.test/api/mobile/session', '@evil.example.test/api/mobile/session', '/api/../login', '/api/%2e%2e/login', '/api/%2f%2fevil.example.test', '/api//mobile/session', '/api/\\evil.example.test', '/api/mobile/session#fragment', '/api/mobile/session\n', '/api/mobile/session?x=\u0000']) {
+  await assert.rejects(api.apiRequest(path), /Invalid ERP API path/);
+}
+for (const origin of ['http://erp.example.test', 'https://operator:password@erp.example.test', 'https://erp.example.test/tenant', 'https://erp.example.test?redirect=other', 'https://erp.example.test#fragment', 'https://erp.example.test:65536', 'https://erp.example.test:0', 'https://erp.example.test\\@evil.example.test', 'https://erp.example.test\n']) {
+  await assert.rejects(load(origin).apiRequest('/api/mobile/session'), /ERP API requires a configured HTTPS origin/);
+}
+assert.equal(reads, beforeReads, 'Reject destination before reading SecureStore');
+assert.equal(requests.length, beforeRequests, 'Reject destination before network');
+await api.apiRequest('/api/customers?q=%2F%2Fexample.test%23name&page=1', { redirect:'follow' });
+assert.deepEqual(destinations.at(-1), { url:'https://erp.example.test/api/customers?q=%2F%2Fexample.test%23name&page=1', redirect:'error' });
+assert.equal(requests.at(-1), 'Bearer ' + B);
+await load('https://erp.example.test:8443').apiRequest('/api/mobile/session');
+assert.equal(destinations.at(-1).url, 'https://erp.example.test:8443/api/mobile/session');
+await load('https://[2001:db8::1]:8443').apiRequest('/api/mobile/session');
+assert.equal(destinations.at(-1).url, 'https://[2001:db8::1]:8443/api/mobile/session');
+console.log('PASS configured HTTPS API boundary, 20 invalid destination cases, pre-token rejection and forced redirect policy; no real network');

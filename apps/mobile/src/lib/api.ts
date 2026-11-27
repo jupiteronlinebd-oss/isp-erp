@@ -30,7 +30,24 @@ async function readSession(): Promise<StoredSession | null> {
 export async function clearMobileSession() {
   if (Platform.OS !== 'web') await secureStoreOperation(() => SecureStore.deleteItemAsync(SESSION_KEY));
 }
+/** Only the build-configured ERP origin is trusted here. Tenant registration
+ * must separately authorize any future runtime origin before storing sessions.
+ * Validate before reading SecureStore or sending credentials. */
+function apiTarget(path: string): string {
+  if (typeof path !== 'string' || !/^\/api\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\?.*)?$/.test(path) || /[\u0000-\u001f\u007f\\#]/.test(path)) {
+    throw new Error('Invalid ERP API path.');
+  }
+  // React Native's built-in URL implementation does not expose every WHATWG
+  // property on all supported versions. Validate the authority without relying
+  // on those getters; the transport still validates the actual host and TLS.
+  const origin = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]*:[0-9a-f:.]+\])(?::([0-9]{1,5}))?$/i.exec(ERP_ORIGIN);
+  if (!origin || origin[0] !== ERP_ORIGIN || (origin[1] && (Number(origin[1]) < 1 || Number(origin[1]) > 65535))) {
+    throw new Error('ERP API requires a configured HTTPS origin.');
+  }
+  return `${ERP_ORIGIN}${path}`;
+}
 export async function apiRequest(path: string, init: RequestInit = {}) {
+  const target = apiTarget(path);
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (Platform.OS !== 'web') {
@@ -39,7 +56,8 @@ export async function apiRequest(path: string, init: RequestInit = {}) {
     const session=await readSession();
     if (session) headers.set('Authorization', `Bearer ${session.token}`);
   }
-  return fetch(`${ERP_ORIGIN}${path}`, { ...init, headers, credentials: 'include', cache: 'no-store' });
+  // Require direct responses; actual native redirect handling also needs device QA.
+  return fetch(target, { ...init, headers, credentials: 'include', redirect: 'error', cache: 'no-store' });
 }
 export async function saveMobileSession(kind: ActorKind, token: unknown) {
   if (Platform.OS === 'web') return;
