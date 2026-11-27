@@ -280,7 +280,7 @@ console.log('PASS Billing field permissions: real row projection, financial alia
 // The existing scoped observation batch is the sole Remote IP source. Neither a
 // stale sample nor a saved allocation may masquerade as the current remote IP.
 principal=actor(100,['billing.view','customers.view','network.nms.view']);
-networkSamples=new Map([[1,{live_pppoe_ip:'192.0.2.1',ip_state:'live',allocated_ip:'198.51.100.1',download_bps:123,upload_bps:45,rate_sampled_at:timestamp,rate_history:[]}],
+networkSamples=new Map([[1,{live_pppoe_ip:'192.0.2.1',live_pppoe_ipv6:'2001:db8::1',ip_state:'live',allocated_ip:'198.51.100.1',download_bps:123,upload_bps:45,rate_sampled_at:timestamp,rate_history:[]}],
  [3,{live_pppoe_ip:'192.0.2.3',ip_state:'stale',allocated_ip:'198.51.100.3'}],
  [9,{live_pppoe_ip:null,ip_state:'waiting',allocated_ip:'198.51.100.9'}]]);
 const liveIpData=await call();
@@ -407,10 +407,21 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
     if(name.endsWith('/BillingStatusAction'))return {};
-    if(name.endsWith('/BillingRosterOnuCell'))return {BillingRosterOnuCell:()=>null};
+    if(name.endsWith('/BillingRosterOnuCell'))return {BillingRosterOnuCell:()=>React.createElement('span',{'data-optical-cell-fixture':true})};
     if(name.endsWith('/use-roster-phone-table'))return {useRosterPhoneTable:()=>false};
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
     throw Error('Unexpected action renderer dependency: '+name);
+  },
+});
+
+const rosterFrame={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BillingRosterFrame.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:rosterFrame,
+  require(name){
+    if(name==='react/jsx-runtime')return require(name);
+    if(name==='react-router')return {Link:({to,children,...props})=>React.createElement('a',{...props,href:to},children)};
+    if(name.endsWith('.css'))return {};
+    throw Error('Unexpected shared roster renderer dependency: '+name);
   },
 });
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
@@ -421,12 +432,13 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
     if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
     if(name.endsWith('/ListColumns'))return {...listComponents,ListColumns:props=>renderActualGroups?React.createElement(listComponents.ListColumns,props):null,ListCells:({children})=>children,GroupedListCells:props=>renderActualGroups?React.createElement(listComponents.GroupedListCells,props):props.children};
+    if(name.endsWith('/BillingRosterFrame'))return rosterFrame;
     if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
-    if(name.endsWith('/BillingRosterOnuCell'))return {BillingRosterOnuCell:()=>null};
+    if(name.endsWith('/BillingRosterOnuCell'))return {BillingRosterOnuCell:()=>React.createElement('span',{'data-optical-cell-fixture':true})};
     if(name.endsWith('/use-roster-phone-table'))return {useRosterPhoneTable:()=>false};
     if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus,details})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
@@ -491,9 +503,11 @@ assert.match(noInvoiceHtml,/All clients <b>6<\/b>/);
 assert.match(noInvoiceHtml,/data-menu-key="billing-billed-month"[^>]*>Billed this month <b>0<\/b>/);
 assert.match(noInvoiceHtml,/data-menu-key="billing-no-invoice"[^>]*>No Invoice <b>6<\/b>/);
 assert.match(noInvoiceHtml,/<span title="No invoice for Dec 2099" class="bl-payment-line is-unbilled">No Invoice<\/span>/,'Compact row label keeps the exact selected-month context');
-assert.match(noInvoiceHtml,/<small class="bl-package-charge" data-list-col="c11" title="Monthly package charge" aria-label="Monthly package charge: ৳1,001">Package: ৳1,001<\/small>/,'Configured charge stays distinct and accessible without repeating a long label in every row');
+renderActualGroups=true;
+assert.match(renderToStaticMarkup(React.createElement(pageExports.default)),/<div data-list-col="phone_plan-fee"[^>]*><small>Monthly Bill: <\/small><span[^>]*>৳1,001<\/span>/,'Configured monthly charge has its own labeled line');
 pageData={...pageData,listView:{...headerView,items:headerView.items.filter(item=>item.id!=='c11')}};
-assert.doesNotMatch(renderToStaticMarkup(React.createElement(pageExports.default)),/<small class="bl-package-charge"/,'A denied Monthly Bill field cannot reappear under the payment group');
+assert.doesNotMatch(renderToStaticMarkup(React.createElement(pageExports.default)),/data-list-col="phone_plan-fee"/,'A denied Monthly Bill field cannot reappear under the payment group');
+renderActualGroups=false;
 pageData={...pageData,canFilterPayment:false};
 assert.doesNotMatch(renderToStaticMarkup(React.createElement(pageExports.default)),/data-menu-key="billing-(?:billed-month|no-invoice)"/,'Invoice status counts retain their payment-field gate');
 pageData=beforeHeaderData;
@@ -504,48 +518,44 @@ console.log('PASS Billing invoice coverage labels: all customers versus billed/m
 const originalPageData=pageData;
 const presenceFields=[{id:'c17',place:'column',label:'Server'},{id:'c18',place:'column',label:'M.Status / Last Seen'}];
 const presenceHtml=(row={},items=presenceFields,allowed=true)=>{
-  pageData={...originalPageData,canNetworkDetails:allowed,listView:{...originalPageData.listView,items},rows:[{...originalPageData.rows[0],connection_status:'online',last_checked_at:new Date().toISOString(),billing_status:'active',expire_date:'2099-01-01',live_traffic:{live_pppoe_ip:'192.0.2.1',ip_state:'live'},...row}]};
+  pageData={...originalPageData,canNetworkDetails:allowed,listView:{...originalPageData.listView,items},rows:[{...originalPageData.rows[0],connection_status:'online',last_checked_at:new Date().toISOString(),billing_status:'active',expire_date:'2099-01-01',live_traffic:{live_pppoe_ip:'192.0.2.1',live_pppoe_ipv6:'2001:db8::1',ip_state:'live'},...row}]};
   return renderToStaticMarkup(React.createElement(pageExports.default));
 };
 const onlineHtml=presenceHtml();
-assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18"/);
-assert.match(onlineHtml,/<small class="bl-observed-status is-online" data-list-col="c18">Online<\/small>/);
+assert.match(onlineHtml,/<span class="roster-phone-presence-dot" data-list-col="c18" data-tone="online"/);
 assert.match(onlineHtml,/data-observed-control="online"/);assert.match(onlineHtml,/data-observed-duration="online"/);
-assert.equal((onlineHtml.match(/data-network-mode="optical"/g)||[]).length,1,'Optical detail trigger is rendered once');
-assert.match(onlineHtml,/<div data-list-col="c17"><div data-list-col="c18"><div class="bl-live-rates">/,'Traffic under Package retains both original source-field visibility hooks');
+assert.match(onlineHtml,/<div data-list-col="c17" class="roster-phone-code-bw"><div data-list-col="c18"><div class="bl-live-rates">/,'Traffic retains both source-field visibility hooks');
 assert.match(onlineHtml,/<span class="bl-expiry is-future">2099-01-01/);
-assert.match(onlineHtml,/<span class="bl-pppoe">PPP: <span class="client-remote-username" data-remote-columns="c17 c18"><span class="client-remote-fallback">client1<\/span><span data-list-col="c17"><span data-list-col="c18"><a class="client-remote-ip-link" data-menu-key="client-remote-ip" data-ip-state="live" href="http:\/\/192\.0\.2\.1\/" target="_blank" rel="noopener noreferrer"[^>]*>client1<\/a>/,'PPPoE username opens the fresh Remote IP with both original source visibility hooks');
-assert.doesNotMatch(onlineHtml,/class="bl-remote-ip"|>192\.0\.2\.1</,'No separate IP field or raw IP label remains');
+assert.match(onlineHtml,/<span class="bl-pppoe"><span class="client-remote-username" data-remote-columns="c17 c18"><span class="client-remote-fallback">client1<\/span><span data-list-col="c17"><span data-list-col="c18"><a class="client-remote-ip-link" data-menu-key="client-remote-ip" data-ip-state="live" href="http:\/\/192\.0\.2\.1\/" target="_blank" rel="noopener noreferrer"[^>]*>client1<\/a>/,'PPPoE username opens the fresh Remote IP with both original source visibility hooks');
+assert.match(onlineHtml,/<span>IPv4: <\/span><a[^>]+href="http:\/\/192\.0\.2\.1\/"/);
+assert.match(onlineHtml,/<span>IPv6: <\/span><a[^>]+href="http:\/\/\[2001:db8::1\]\/"/);
+assert.doesNotMatch(onlineHtml,/class="bl-remote-ip"/,'No legacy standalone Remote IP line');
 assert.match(onlineHtml,/<\/span><button[^>]*aria-label="Copy PPPoE username"/,'Copy stays a separate action outside the remote IP anchor');
-const staleIpHtml=presenceHtml({live_traffic:{live_pppoe_ip:'192.0.2.199',ip_state:'stale',allocated_ip:'198.51.100.199'}});
-assert.doesNotMatch(staleIpHtml,/192\.0\.2\.199|198\.51\.100\.199|data-menu-key="client-remote-ip"/,'Stale and allocated addresses never replace a live remote IP');
+const staleIpHtml=presenceHtml({live_traffic:{live_pppoe_ip:'192.0.2.199',live_pppoe_ipv6:'2001:db8::199',ip_state:'stale',allocated_ip:'198.51.100.199'}});
+assert.doesNotMatch(staleIpHtml,/192\.0\.2\.199|198\.51\.100\.199|2001:db8::199|data-menu-key="client-remote-ip"/,'Stale and allocated addresses never replace a live remote IP');
 assert.match(staleIpHtml,/data-ip-state="stale"[^>]*>client1<\/span>/,'Unavailable Remote IP retains the plain PPPoE username');
 const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01'});
-assert.match(offlineHtml,/<span class="roster-presence-dot offline"/);
-assert.match(offlineHtml,/<small class="bl-observed-status is-offline" data-list-col="c18">Offline<\/small>/);
+assert.match(offlineHtml,/<span class="roster-phone-presence-dot" data-list-col="c18" data-tone="offline"/);
 assert.match(offlineHtml,/data-observed-control="offline"/);assert.match(offlineHtml,/data-observed-duration="offline"/);
 assert.match(offlineHtml,/<span class="bl-expiry is-expired">2000-01-01 · Expired/);
 for(const last_checked_at of ['',new Date(Date.now()-360_000).toISOString(),new Date(Date.now()+60_000).toISOString()]){
   const unknownHtml=presenceHtml({last_checked_at});
-  assert.match(unknownHtml,/<small class="bl-observed-status is-unknown" data-list-col="c18">Unknown<\/small>/);
-  assert.doesNotMatch(unknownHtml,/<span class="roster-presence-dot online"/);
+  assert.match(unknownHtml,/<span class="roster-phone-presence-dot" data-list-col="c18" data-tone="unknown"/);
+  assert.doesNotMatch(unknownHtml,/<span class="roster-phone-presence-dot" data-list-col="c18" data-tone="online"/);
   assert.match(unknownHtml,/data-observed-control="unknown"/);assert.match(unknownHtml,/data-observed-duration="unknown"/);
 }
 const redactedPresenceHtml=presenceHtml({},presenceFields.filter(field=>field.id!=='c18'));
-assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|bl-observed-status)/,'Denied M.Status prevents duplicated state disclosure');
-assert.doesNotMatch(redactedPresenceHtml,/data-network-mode=/,'Denied M.Status also prevents moved network triggers');
+assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-(?:phone-)?presence-dot|bl-observed-status)/,'Denied M.Status prevents duplicated state disclosure');
 assert.doesNotMatch(redactedPresenceHtml,/data-menu-key="client-remote-ip"/,'Denied M.Status suppresses the duplicate Remote IP presentation');
-assert.match(redactedPresenceHtml,/<span class="bl-pppoe">PPP: client1<\/span>/,'Denied network fields preserve the permitted plain PPPoE username');
-assert.doesNotMatch(presenceHtml({},presenceFields.filter(field=>field.id!=='c17')),/data-network-mode=/,'Denied Server prevents moved network triggers');
+assert.match(redactedPresenceHtml,/<span class="bl-pppoe">client1<\/span>/,'Denied network fields preserve the permitted plain PPPoE username');
 assert.doesNotMatch(presenceHtml({},presenceFields.filter(field=>field.id!=='c17')),/data-menu-key="client-remote-ip"/,'Denied Server also suppresses Remote IP');
-assert.doesNotMatch(presenceHtml({},presenceFields,false),/data-network-mode=/,'NMS permission remains required for optical and traffic details');
 assert.doesNotMatch(presenceHtml({},presenceFields,false),/data-menu-key="client-remote-ip"/,'NMS permission remains required for Remote IP');
 const brandedHtml=presenceHtml({mobile_number:'01712345678',period_payment_method:'bkash',period_last_payment:'2026-11-01'});
 assert.match(brandedHtml,/<a class="bl-whatsapp"[^>]*href="https:\/\/wa\.me\/8801712345678"[^>]*aria-label="Open WhatsApp"><svg[^>]*data-brand="whatsapp"/,'Real WhatsApp logo remains on the existing normalized contact link');
-assert.match(brandedHtml,/data-payment-method="bkash"><svg[^>]*data-brand="bkash"/,'Recorded bKash method renders the shared logo badge');
+assert.match(brandedHtml,/data-payment-method="bkash"[^>]*><svg[^>]*data-brand="bkash"/,'Recorded bKash method renders the shared logo badge');
 assert.doesNotMatch(presenceHtml({period_payment_method:null}),/data-payment-method=/,'Missing payment methods never acquire a fabricated brand');
 pageData=originalPageData;
-console.log('PASS Billing presence/expiry rendering: fresh observed state, stale/future unknown, denied-field guards, single optical trigger, and semantic expiry pills.');
+console.log('PASS Billing presence/expiry rendering: fresh observed state, stale/future unknown, denied-field guards, dual-stack fresh IP, and semantic expiry pills.');
 
 // Render the actual shared grouping against the real scoped loader's rows.
 // A passing flat-cell mock must not hide a missing/reordered roster column.
@@ -553,20 +563,27 @@ const savedRenderingActor=principal,savedRenderingLayout=context.readListLayout;
 context.readListLayout=async()=>listLayoutModule.normalizeRosterLayout('billing',{revision:7,items:listLayoutModule.initialItems('billing')});
 principal=actor(1,['*'],'admin');pageData=await call('?limit=100');renderActualGroups=true;
 const groupedHtml=renderToStaticMarkup(React.createElement(pageExports.default));
+const savedGroupedData=pageData;
+for(const permission of [true,false]){
+  pageData={...savedGroupedData,canReadRosterOnus:permission};
+  const opticalHtml=renderToStaticMarkup(React.createElement(pageExports.default));
+  assert.equal((opticalHtml.match(/data-optical-cell-fixture="true"/g)||[]).length,permission?pageData.rows.length:0,'Only authorized rows get one optical element');
+}
+pageData=savedGroupedData;
 const rosterHtml=groupedHtml.match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
 const rosterHead=rosterHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
-assert.equal((rosterHead.match(/<th\b/g)||[]).length,9,'Actual Billing renderer supplies nine columns for authorized staff');
-assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
-assert.ok(rosterHead.includes('Package &amp; Live Bandwidth'));
+assert.equal((rosterHead.match(/<th\b/g)||[]).length,8,'One selection plus seven shared Billing columns');
+assert.deepEqual([...rosterHead.matchAll(/data-phone-field="([^"]+)"/g)].map(match=>match[1]),['code-pppoe','ref-contact','ref-package','ref-billing','ref-optical','ref-control','ref-status']);
+assert.ok(rosterHead.includes('Package &amp; Expiry'));
 const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[];
 assert.equal(groupedRows.length,pageData.rows.length);
 for(const row of groupedRows){
- assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');
+ assert.equal((row.match(/<td\b/g)||[]).length,8,'Same grouped fields in every actual row');
  assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row),'Duration is available inside the control disclosure, not another default row line');
  assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
 }
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
-console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
+console.log('PASS actual Billing grouping: one selection and seven shared reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
 
 // New optional photo/receiver schema must not expose keys or the wrong collector.
 sqlite.exec("ALTER TABLE customers ADD COLUMN customer_photo_key TEXT; ALTER TABLE payments ADD COLUMN received_by INTEGER; UPDATE customers SET customer_photo_key='customers/test/photo' WHERE id=3; UPDATE payments SET received_by=110 WHERE id=3");
@@ -600,4 +617,5 @@ await assert.rejects(call(), /Fixture scoped read failure/);
 assert.ok(executed.slice(failedBefore).every(sql => sql.includes('visible_billing_customers')), 'Scope failures must never retry an unscoped fallback');
 sqlite.close();
 console.log('PASS billing-list loader: Branch/POP rows, pagination, financial cards, options, wildcard role boundaries, all-target audit scope and fail-closed reads; admin totals preserved.');
+
 

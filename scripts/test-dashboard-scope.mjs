@@ -419,7 +419,7 @@ assert.equal(JSON.parse(storedAppearance().value).revision,nextAppearance.revisi
   const supportSource=fs.readFileSync('app/routes/support.tsx','utf8');
   const declaration=supportSource.slice(supportSource.indexOf('export async function loader'),supportSource.indexOf('export async function action'));
   let supportPrincipal=null,supportOutage=true,supportReads=0,supportLookups=0;
-  const supportContext=vm.createContext({Response,console,getStaffSession:async(_env,_request,touch,options)=>{
+  const supportContext=vm.createContext({Response,URL,console,getStaffSession:async(_env,_request,touch,options)=>{
    supportLookups++;
    assert.equal(touch,false);
    assert.equal(options?.throwOnError,true);
