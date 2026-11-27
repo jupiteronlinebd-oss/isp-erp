@@ -276,7 +276,32 @@ export function releaseCatalogPage(state,configured,escape,policy,now=Math.floor
 // a Worker route, cron, provider token, real deployment binding or live tenant.
 // A future provider adapter must prove the same conditional-write and readback
 // contract independently. The caller never receives production authorization.
-export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}={},now=Math.floor(Date.now()/1000)){
+// Server-side automatic selection reuses the same existing isolated release
+// journal and executor as manual rehearsal. It never accepts a browser plan,
+// bypasses preview approval or dispatches a real Cloudflare operation.
+export async function rehearseAutomaticStageUpdate(env,{attemptId,tenantId,workerName,actor,adapter}={},now=Math.floor(Date.now()/1000)){
+ const deny=reason=>({ok:false,reason,deployAllowed:false});
+ if(env?.STAGE_RELEASE_REHEARSAL!=="synthetic-only"||adapter?.mode!=="synthetic"||!["observe","apply","readback"].every(k=>typeof adapter[k]==="function")||!providerUuid(attemptId)||!providerStageSlug(workerName)||typeof tenantId!=="string"||!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(tenantId)||!safeIdentity(actor)||!Number.isSafeInteger(now)||now<0)return deny("automatic-rehearsal-disabled");
+ try{
+  const [policy,catalog]=await Promise.all([readReleasePolicy(env.CONTROL_DB),readReleaseCatalogState(env.CONTROL_DB)]);
+  if(!policy.autoUpdate)return deny("automatic-update-off");
+  if(!catalog||catalog.expiresAt<=now)return deny("automatic-catalog-unavailable");
+  // Require the newest nonblocked stable release. Do not silently fall back to
+  // an older preview-approved release when the newest awaits owner review.
+  const target=catalog.releases.filter(r=>r.securityBlocked===false&&/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(r.version)).sort((a,b)=>compareProductReleaseVersions(b.version,a.version)??0)[0];
+  if(!target)return deny("automatic-no-stable-release");
+  const observation=structuredClone(await adapter.observe({tenantId,workerName,operation:"update",targetVersion:target.version}));
+  const active=observation?.observed;
+  if(active?.tenantId!==tenantId||active?.workerName!==workerName||!providerUuid(active.deploymentId)||!Number.isSafeInteger(active.schemaVersion)||active.schemaVersion<0||active.operationInProgress!==false)return deny("automatic-stage-unavailable");
+  if(compareProductReleaseVersions(target.version,active.release?.version)!==1)return deny("automatic-no-newer-stable-release");
+  const preview=await readFeaturePreview(env,target.version,Math.max(now,Math.floor(Date.now()/1000)));
+  if(!preview.ok||preview.catalog.digest!==catalog.digest||preview.decision!=="approved"||!Number.isSafeInteger(preview.revision)||preview.revision<1)return deny("automatic-preview-approval-required");
+  const intent={tenantId,workerName,operation:"update",channel:"stable",expectedDeploymentId:active.deploymentId,targetVersion:target.version,expectedArtifactSha256:target.artifactSha256,plannedSchemaVersion:active.schemaVersion,catalogDigest:catalog.digest,policyRevision:policy.revision,previewRevision:preview.revision,previewReceiptDigest:preview.receiptDigest};
+  return rehearseStageRelease(env,{attemptId,intent,actor,adapter,trigger:"automatic"},Math.max(now,Math.floor(Date.now()/1000)));
+ }catch{return deny("automatic-preflight-unavailable")}
+}
+
+export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter,trigger="manual"}={},now=Math.floor(Date.now()/1000)){
  const deny=reason=>({ok:false,reason,deployAllowed:false});
  const uuid=v=>typeof v==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
  const hex64=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -285,7 +310,7 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}=
  if(env?.STAGE_RELEASE_REHEARSAL!=="synthetic-only"||adapter?.mode!=="synthetic"||!db?.batch||!["observe","apply","readback"].every(k=>typeof adapter[k]==="function")||!uuid(attemptId)||!safeIdentity(actor)||!Number.isSafeInteger(now)||now<0)return deny("rehearsal-disabled");
  let plan;
  try{plan=structuredClone(intent)}catch{return deny("invalid-intent")}
- if(!plan||!slug(plan.tenantId)||!slug(plan.workerName)||!plan.workerName.startsWith("stage-")||!uuid(plan.expectedDeploymentId)||!hex64(plan.catalogDigest)||!Number.isSafeInteger(plan.policyRevision)||plan.policyRevision<1||plan.channel!=="stable"||!["update","rollback"].includes(plan.operation))return deny("invalid-intent");
+ if(!["manual","automatic"].includes(trigger)||!plan||(trigger==="automatic"&&plan.operation!=="update")||!slug(plan.tenantId)||!slug(plan.workerName)||!plan.workerName.startsWith("stage-")||!uuid(plan.expectedDeploymentId)||!hex64(plan.catalogDigest)||!Number.isSafeInteger(plan.policyRevision)||plan.policyRevision<1||plan.channel!=="stable"||!["update","rollback"].includes(plan.operation))return deny("invalid-intent");
  const scope={tenantId:plan.tenantId,workerName:plan.workerName};
  let reservation=false,dispatched=false;
  const record=async(status,observedId=null)=>{
@@ -295,6 +320,7 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}=
   }catch{return false}
  };
  async function inspect(p=plan){
+  const checkedAt=Math.max(now,Math.floor(Date.now()/1000));
   const targets=JSON.parse(env.RELEASE_PREVIEW_TARGETS||"[]");
   const target=Array.isArray(targets)&&targets.find(t=>t?.worker===scope.workerName);
   if(!target||typeof target.origin!=="string")throw Error("stage-not-allowlisted");
@@ -303,14 +329,14 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}=
   const assignment=await db.prepare("SELECT a.tenant_id FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND a.tenant_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL").bind(scope.workerName,scope.tenantId,url.hostname).first();
   if(!assignment)throw Error("stage-assignment-unverified");
   const [catalog,policy,admission]=await Promise.all([readReleaseCatalogState(db),readReleasePolicy(db),db.prepare("SELECT signature_hex FROM saas_release_catalog_admissions WHERE digest=?").bind(p.catalogDigest).first()]);
-  if(!catalog||catalog.digest!==p.catalogDigest||catalog.expiresAt<=now||policy.revision!==p.policyRevision||!admission||!/^([a-f0-9]{2}){64}$/.test(admission.signature_hex))throw Error("stale-release-evidence");
+  if(!catalog||catalog.digest!==p.catalogDigest||catalog.expiresAt<=checkedAt||policy.revision!==p.policyRevision||(trigger==="automatic"&&p.operation==="update"&&!policy.autoUpdate)||!admission||!/^([a-f0-9]{2}){64}$/.test(admission.signature_hex))throw Error("stale-release-evidence");
   const key=await pinnedKey(env.RELEASE_CATALOG_PUBLIC_JWK);
   if(key.fingerprint!==catalog.keyFingerprint)throw Error("catalog-key-mismatch");
   // Verify the original admitted bytes, including key order, rather than a
   // reserialized reconstruction (catalog producers may order fields differently).
   const row=await db.prepare("SELECT payload_json FROM saas_release_catalog_admissions WHERE digest=?").bind(p.catalogDigest).first();
   if(!row)throw Error("catalog-missing");
-  const signed=await verifySignedReleaseCatalog({payload:encode.encode(row.payload_json),signature:Uint8Array.from(admission.signature_hex.match(/../g),v=>parseInt(v,16)),publicKey:key.publicKey,now,previous:{sequence:catalog.sequence,digest:catalog.digest}});
+  const signed=await verifySignedReleaseCatalog({payload:encode.encode(row.payload_json),signature:Uint8Array.from(admission.signature_hex.match(/../g),v=>parseInt(v,16)),publicKey:key.publicKey,now:checkedAt,previous:{sequence:catalog.sequence,digest:catalog.digest}});
   if(!signed.ok)throw Error("signed-catalog-invalid");
   // Synthetic observations must pass the same existing transition review.
   const observedPlan=structuredClone(await adapter.observe({...scope,operation:p.operation,targetVersion:p.targetVersion}));
@@ -325,7 +351,7 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}=
   if(p.operation==="update"){
    // Until trusted patch classification exists, require exact owner review
    // for every update, even if the desired automatic preference is ON.
-   const preview=await readFeaturePreview(env,p.targetVersion,now);
+   const preview=await readFeaturePreview(env,p.targetVersion,checkedAt);
    if(!preview.ok||preview.decision!=="approved"||preview.receiptDigest!==p.previewReceiptDigest||preview.revision!==p.previewRevision)throw Error("preview-approval-required");
    previewRevision=preview.revision;previewDigest=preview.receiptDigest;
   }
@@ -383,7 +409,7 @@ export async function rehearseStageRelease(env,{attemptId,intent,actor,adapter}=
  try{
   const first=await inspect();
   const reserve="INSERT INTO saas_stage_release_attempts(attempt_id,tenant_id,worker_name,operation,expected_deployment_id,target_worker_version_id,target_version,artifact_sha256,binding_fingerprint,catalog_digest,policy_revision,preview_revision,preview_digest,actor_subject,created_at) VALUES((SELECT CASE WHEN (SELECT digest FROM saas_release_catalog_admissions ORDER BY sequence DESC LIMIT 1)=? AND (SELECT expires_at FROM saas_release_catalog_admissions WHERE digest=?)>? AND (SELECT MAX(revision) FROM saas_release_policy_revisions)=? AND EXISTS(SELECT 1 FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND a.tenant_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL) AND (?='rollback' OR EXISTS(SELECT 1 FROM saas_feature_preview_reviews p WHERE p.catalog_digest=? AND p.version=? AND p.revision=? AND p.receipt_digest=? AND p.decision='approved' AND p.revision=(SELECT MAX(revision) FROM saas_feature_preview_reviews WHERE catalog_digest=p.catalog_digest AND version=p.version))) AND NOT EXISTS(SELECT 1 FROM saas_stage_release_attempts a LEFT JOIN saas_stage_release_attempt_results r ON r.attempt_id=a.attempt_id WHERE a.tenant_id=? AND (r.outcome IS NULL OR (r.outcome='uncertain' AND NOT EXISTS(SELECT 1 FROM saas_stage_release_recovery_links l JOIN saas_stage_release_attempt_results rr ON rr.attempt_id=l.child_attempt_id WHERE l.parent_attempt_id=a.attempt_id AND rr.outcome='verified')))) THEN ? ELSE NULL END),?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-  await db.batch([db.prepare(reserve).bind(plan.catalogDigest,plan.catalogDigest,now,plan.policyRevision,scope.workerName,scope.tenantId,first.hostname,plan.operation,plan.catalogDigest,plan.targetVersion,first.previewRevision,first.previewDigest,scope.tenantId,attemptId,scope.tenantId,scope.workerName,plan.operation,plan.expectedDeploymentId,first.release.workerVersionId,plan.targetVersion,plan.expectedArtifactSha256,first.observed.bindingFingerprint,plan.catalogDigest,plan.policyRevision,first.previewRevision,first.previewDigest,actor,now)]);
+  await db.batch([db.prepare(reserve).bind(plan.catalogDigest,plan.catalogDigest,Math.max(now,Math.floor(Date.now()/1000)),plan.policyRevision,scope.workerName,scope.tenantId,first.hostname,plan.operation,plan.catalogDigest,plan.targetVersion,first.previewRevision,first.previewDigest,scope.tenantId,attemptId,scope.tenantId,scope.workerName,plan.operation,plan.expectedDeploymentId,first.release.workerVersionId,plan.targetVersion,plan.expectedArtifactSha256,first.observed.bindingFingerprint,plan.catalogDigest,plan.policyRevision,first.previewRevision,first.previewDigest,actor,now)]);
   reservation=true;
   const second=await inspect();
   if(second.observed.deploymentId!==first.observed.deploymentId||second.observed.release.workerVersionId!==first.observed.release.workerVersionId||second.observed.bindingFingerprint!==first.observed.bindingFingerprint||second.release.workerVersionId!==first.release.workerVersionId||second.previewRevision!==first.previewRevision||second.previewDigest!==first.previewDigest)throw Error("stage-observation-changed");

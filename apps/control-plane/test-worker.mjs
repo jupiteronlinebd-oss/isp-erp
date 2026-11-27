@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import worker from "./worker.mjs";
-import {rehearseStageRelease,readStageProviderStatus} from "./releases.mjs";
+import {rehearseStageRelease,rehearseAutomaticStageUpdate,readStageProviderStatus} from "./releases.mjs";
 const sqlite=new DatabaseSync(":memory:");
 sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
 class Statement{
@@ -324,12 +324,29 @@ assert.equal((await invoke(35,{...makeIntent(),previewRevision:3})).ok,false);
 assert.equal((await invoke(36,{...makeIntent(),expectedDeploymentId:id(999)})).ok,false);
 assert.equal((await invoke(37,{...makeIntent(),plannedSchemaVersion:3})).ok,false);
 assert.equal(attempts(),0);assert.equal(applyCalls,0);
+
+const automatic=(n,e=rehearsalEnv,a=adapter,overrides={})=>rehearseAutomaticStageUpdate(e,{attemptId:id(n),...scope,actor:"fixture-automatic",adapter:a,...overrides},catalogNow);
+assert.equal((await automatic(301,changedPreview.e)).reason,"automatic-rehearsal-disabled");
+assert.equal((await automatic(302,rehearsalEnv,adapter,{workerName:"isp-erp"})).reason,"automatic-rehearsal-disabled");
+assert.equal((await policyPost(policyForm(policyState().revision,0,1))).status,303);
+assert.equal((await automatic(303)).reason,"automatic-update-off");
+assert.equal((await rehearseStageRelease(rehearsalEnv,{attemptId:id(304),intent:makeIntent(),actor:"fixture-automatic",adapter,trigger:"automatic"},catalogNow)).ok,false);
+assert.equal(attempts(),0);assert.equal(applyCalls,0);
+assert.equal((await policyPost(policyForm(policyState().revision,1,1))).status,303);
+assert.equal((await automatic(305,{...rehearsalEnv,RELEASE_CATALOG:{get:async()=>null}})).reason,"automatic-preview-approval-required");
+let changedPolicy=false;
+const policyRace={...adapter,async observe(q){const result=await adapter.observe(q);if(!changedPolicy){changedPolicy=true;assert.equal((await policyPost(policyForm(policyState().revision,0,1))).status,303)}return result}};
+assert.equal((await automatic(306,rehearsalEnv,policyRace)).ok,false);
+assert.equal(attempts(),0);assert.equal(applyCalls,0);
+assert.equal((await policyPost(policyForm(policyState().revision,1,1))).status,303);
 // Lost provider response is resolved by exact readback, never repeated.
 loseResponse=true;
-const up=await invoke(38);assert.equal(up.ok,true);assert.equal(up.deployAllowed,false);assert.equal(applyCalls,1);
+const up=await automatic(38);assert.equal(up.ok,true);assert.equal(up.deployAllowed,false);assert.equal(applyCalls,1);
 assert.equal(activeRelease.version,featureRelease.version);
+assert.equal((await automatic(307)).reason,"automatic-no-newer-stable-release");assert.equal(applyCalls,1);
 assert.equal(sqlite.prepare("SELECT outcome FROM saas_stage_release_attempt_results WHERE attempt_id=?").get(id(38)).outcome,"verified");
 loseResponse=false;
+console.log("PASS automatic stage selection: ON/OFF, newest stable, missing review, stale policy, exact journal and no duplicate update");
 // A reviewed compatible previous version can be rehearsed without schema restore.
 const down=await invoke(39,makeIntent("rollback",releaseB.version));assert.equal(down.ok,true);assert.equal(applyCalls,2);
 assert.equal(activeRelease.version,releaseB.version);
