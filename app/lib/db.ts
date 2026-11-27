@@ -67,24 +67,23 @@ export async function getCustomersPaginated(
   conditions.push(scope.sql);
   searchParams.push(...scope.args);
   if (term) {
-    const pattern = `%${term}%`;
     conditions.push(`(
-      c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.client_code LIKE ? OR
-      c.username LIKE ? OR c.mobile_number LIKE ? OR c.address LIKE ? OR
-      c.present_address LIKE ? OR c.permanent_address LIKE ? OR c.district LIKE ? OR
-      c.upazila LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR
-      c.registration_form_no LIKE ? OR c.nid_number LIKE ? OR c.server_name LIKE ? OR
-      c.protocol_type LIKE ? OR c.connection_type LIKE ? OR c.client_type LIKE ? OR
-      c.client_profile LIKE ? OR c.mikrotik_profile LIKE ? OR c.reference_by LIKE ? OR c.assigned_to LIKE ? OR
-      EXISTS (SELECT 1 FROM packages sp WHERE sp.id = c.package_id AND sp.name LIKE ?) OR
+      instr(lower(COALESCE(CAST(c.name AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.phone AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.email AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.client_code AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.username AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.mobile_number AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.address AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.present_address AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.permanent_address AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.district AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.upazila AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.fiber_code AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.device_serial AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.registration_form_no AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.nid_number AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.server_name AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.protocol_type AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.connection_type AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.client_type AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.client_profile AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.mikrotik_profile AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.reference_by AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.assigned_to AS TEXT),'')), lower(?)) > 0 OR
+      EXISTS (SELECT 1 FROM packages sp WHERE sp.id = c.package_id AND instr(lower(COALESCE(CAST(sp.name AS TEXT),'')), lower(?)) > 0) OR
       EXISTS (
         SELECT 1 FROM config_options sb
         LEFT JOIN config_options ssz ON ssz.id = sb.parent_id
         LEFT JOIN config_options sz ON sz.id = ssz.parent_id
-        WHERE sb.id = c.box_id AND (sb.name LIKE ? OR ssz.name LIKE ? OR sz.name LIKE ?)
+        WHERE sb.id = c.box_id AND (instr(lower(COALESCE(CAST(sb.name AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(ssz.name AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(sz.name AS TEXT),'')), lower(?)) > 0)
       )
     )`);
-    searchParams.push(...Array(27).fill(pattern));
+    searchParams.push(...Array(27).fill(term));
   }
   if (safeStatus) { conditions.push("lower(trim(COALESCE(c.status,''))) = ?"); searchParams.push(safeStatus); }
 

@@ -171,6 +171,30 @@ for (const query of ['?q=Client%202', '?server=server-2', '?zone=1002', '?sub_zo
   assert.equal(data.rows.length, 0);
   assert.deepEqual(plain(data.summary), expectedSummary(north), 'Cards remain the scoped overall summary');
 }
+const longBangla='নমুনা পরীক্ষামূলক গ্রাহক অনুসন্ধান';
+assert.ok(Buffer.byteLength(longBangla, 'utf8') > 50);
+const setFixtureName=sqlite.prepare('UPDATE customers SET name=? WHERE id=?');
+const originalNames=sqlite.prepare('SELECT id,name FROM customers WHERE id IN (1,2,3)').all();
+setFixtureName.run(longBangla+' %_A',1);
+setFixtureName.run(longBangla+' %_A',2);
+setFixtureName.run(longBangla+' XYB',3);
+const byName=term=>call('?q='+encodeURIComponent(term));
+assert.deepEqual(sortedIds((await byName(longBangla)).rows),[1,3]);
+assert.deepEqual(sortedIds((await byName('%_a')).rows),[1]);
+// Also run the production Client List query against the same Branch/POP fixture.
+for (const column of ['present_address','permanent_address','district','upazila','registration_form_no','nid_number','mikrotik_profile','reference_by','balance','connection_date','updated_at']) {
+  sqlite.exec('ALTER TABLE customers ADD COLUMN '+column+' TEXT');
+}
+const customerDbSource=fs.readFileSync('app/lib/db.ts','utf8');
+const scopeCode=customerDbSource.slice(customerDbSource.indexOf('const customerReadScope'),customerDbSource.indexOf('export async function getCustomers('));
+const directoryCode=customerDbSource.slice(customerDbSource.indexOf('export async function getCustomersPaginated'),customerDbSource.indexOf('/** Insert a customer'));
+vm.runInContext(stripTypeScriptTypes(scopeCode+directoryCode,{mode:'strip'}).replace('export async function','async function')+'\nglobalThis.directory= getCustomersPaginated;',context);
+for (const [term, ids] of [[longBangla,[1,3]],['%_a',[1]],['%_b',[]]]) {
+  const result=await context.directory(env.DB,term,1,20,'',{},'default','desc',principal);
+  assert.deepEqual(sortedIds(result.data),ids);
+  assert.equal(result.pagination.total,ids.length);
+}
+for(const row of originalNames) setFixtureName.run(row.name,row.id);
 const paid = await call('?payment_status=paid&sort=username&dir=asc&page=999');
 assert.deepEqual(sortedIds(paid.rows), [3]); assert.equal(paid.page, 1);
 assert.deepEqual(sortedIds((await call('?payment_status=due')).rows), north.filter(id => id !== 3));

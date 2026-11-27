@@ -91,13 +91,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const canSearchNetwork=hasPermission(session,"network.nms.view")&&(adminScope||hasPermission(session,"customers.view"))&&networkFieldVisible("Server")&&networkFieldVisible("M.Status / Last Seen");
   let networkSearchAvailable=false;
   if(f.q){
-    const pattern="%"+f.q+"%",terms:string[]=[];
+    const terms:string[]=[];
+    const contains=(column:string)=>`instr(lower(COALESCE(CAST(${column} AS TEXT),'')), lower(?)) > 0`;
     for(const [label,columns] of [["Customer Code",["c.client_code"]],["ID / PPPoE",["c.username"]],["Customer Name",["c.name","c.email"]],["Mobile Number",["c.phone","c.mobile_number"]],["Package",["p.name"]],["Zone",["b.name","sz.name","z.name"]]] as Array<[string,string[]]>){
       if(!readable(label))continue;
-      for(const column of columns){terms.push(column+" LIKE ?");args.push(pattern);}
+      for(const column of columns){terms.push(contains(column));args.push(f.q);}
     }
     if(canSearchNetwork){
-      for(const column of ["c.fiber_code","c.device_serial","c.server_name"]){terms.push(column+" LIKE ?");args.push(pattern);}
+      for(const column of ["c.fiber_code","c.device_serial","c.server_name"]){terms.push(contains(column));args.push(f.q);}
       const normalized=f.q.replace(/[:\-\s]/g,"").toUpperCase();
       const macTerm=/^[0-9A-F]{4,12}$/.test(normalized)?"%"+normalized+"%":null;
       if(macTerm){terms.push("replace(replace(replace(upper(c.device_serial),':',''),'-',''),' ','') LIKE ?");args.push(macTerm);}
@@ -118,9 +119,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       }catch{networkSearchAvailable=false;}
       if(networkSearchAvailable){
         terms.push(`EXISTS(SELECT 1 ${mappingFrom} WHERE ${VERIFIED_CUSTOMER_ONU_SQL}
-          AND (d.name LIKE ? OR o.onu_key LIKE ? OR (o.pon_port_key||'/'||o.onu_key) LIKE ? OR o.serial_number LIKE ? OR o.learned_mac LIKE ?
+          AND (${["d.name","o.onu_key","(o.pon_port_key||'/'||o.onu_key)","o.serial_number","o.learned_mac"].map(contains).join(" OR ")}
             ${macTerm?"OR replace(replace(replace(upper(o.learned_mac),':',''),'-',''),' ','') LIKE ?":""}))`);
-        args.push(adminScope?1:0,session.staffId,...Array(5).fill(pattern),...(macTerm?[macTerm]:[]));
+        args.push(adminScope?1:0,session.staffId,...Array(5).fill(f.q),...(macTerm?[macTerm]:[]));
       }
     }
     where.push(terms.length?"("+terms.join(" OR ")+")":"0");

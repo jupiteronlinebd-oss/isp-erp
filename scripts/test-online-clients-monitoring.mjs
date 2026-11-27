@@ -181,6 +181,17 @@ for(const [staff,expected] of [[100,[3,1]],[101,[4,3,1]],[200,[2]],[900,[]]]){
 }
 principal=actor(100);
 assert.equal((await call('?q=Foreign')).matching,0);
+const longBangla='নমুনা পরীক্ষামূলক গ্রাহক অনুসন্ধান';
+assert.ok(Buffer.byteLength(longBangla, 'utf8') > 50);
+const setFixtureName=sqlite.prepare('UPDATE customers SET name=? WHERE id=?');
+const originalNames=sqlite.prepare('SELECT id,name FROM customers WHERE id IN (1,2,3)').all();
+setFixtureName.run(longBangla+' %_A',1);
+setFixtureName.run(longBangla+' %_A',2);
+setFixtureName.run(longBangla+' XYB',3);
+const byName=term=>call('?q='+encodeURIComponent(term));
+assert.deepEqual(plain((await byName(longBangla)).clients.map(row=>row.id)),[3,1]);
+assert.deepEqual(plain((await byName('%_a')).clients.map(row=>row.id)),[1]);
+for(const row of originalNames) setFixtureName.run(row.name,row.id);
 await assert.rejects(call('?olt=20'),error=>error.status===403);
 principal=actor(100,'staff',['customers.view','network.olt.view']);
 await assert.rejects(call('?olt=20'),error=>error.status===403);
