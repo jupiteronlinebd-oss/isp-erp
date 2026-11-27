@@ -106,7 +106,7 @@ reads=0;assert.equal(await gate(jwtRequest(validToken),env,{}),null);assert.equa
 for(const p of [{iss:"https://other.cloudflareaccess.com"},{aud:["b".repeat(64)]},{exp:t-1},{nbf:t+100},{iat:t+100},{type:"org"},{sub:""},{email:"other@example.test"},{service_token_status:true}]){
  reads=0;assert.equal((await gate(jwtRequest(await jwt({...claims,...p})),env,{}))?.status,403);assert.equal(reads,0);
 }
-const [h,p,sig]=validToken.split(".");
+const [h,,sig]=validToken.split(".");
 const forged=h+"."+enc({...claims,sub:"forged-reviewer"})+"."+sig;
 reads=0;assert.equal((await gate(jwtRequest(forged),env,{}))?.status,403);assert.equal(reads,0);
 assert.equal((await gate(jwtRequest(await jwt(claims,{alg:"none",typ:"JWT",kid:"fixture-key"})),env,{}))?.status,403);
