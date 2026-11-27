@@ -406,7 +406,7 @@ const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
  AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>?)
  AND NOT EXISTS(SELECT 1 FROM customers other WHERE other.id<>c.id AND lower(trim(other.username))=lower(trim(c.username)))
  AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands q WHERE q.customer_id=c.id AND q.status IN ('pending','claimed'))
- AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.customer_id=c.id AND (a.outcome IS NULL OR a.outcome='write_outcome_unconfirmed'))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.customer_id=c.id AND (a.control_version=ctrl.version OR a.outcome IS NULL OR a.outcome='write_outcome_unconfirmed'))
  AND EXISTS(SELECT 1 FROM mikrotik_dispatch_locks l WHERE l.customer_id=c.id AND l.token=? AND l.expires_at>datetime('now'))
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)

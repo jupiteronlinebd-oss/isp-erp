@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS mikrotik_oracle_command_attempts (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_mikrotik_oracle_unresolved_customer
  ON mikrotik_oracle_command_attempts(customer_id)
  WHERE outcome IS NULL OR outcome='write_outcome_unconfirmed';
+-- A terminal receipt is not permission to repeat the same operator intent.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mikrotik_oracle_customer_version
+ ON mikrotik_oracle_command_attempts(customer_id,control_version);
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_fresh_admission
  BEFORE INSERT ON mikrotik_oracle_command_attempts
  WHEN NEW.command_id IS NOT NULL OR NEW.outcome IS NOT NULL OR
@@ -55,11 +58,64 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_attempt_retain
  BEFORE DELETE ON mikrotik_oracle_command_attempts
  BEGIN SELECT RAISE(ABORT,'Oracle attempt requires explicit reconciliation'); END;
 
--- Fence legacy queue writers while the Oracle attempt owns the command.
--- The authenticated terminal ACK transition is deliberately not enabled yet.
+-- An immutable, credential-free receipt for the existing owned queue row.
+-- Only a future authenticated exact-attempt ACK handler may insert it.
+CREATE TABLE IF NOT EXISTS mikrotik_oracle_command_receipts (
+ attempt TEXT PRIMARY KEY NOT NULL REFERENCES mikrotik_oracle_command_attempts(attempt) ON DELETE RESTRICT,
+ command_id INTEGER NOT NULL UNIQUE,
+ customer_id INTEGER NOT NULL,
+ router_id INTEGER NOT NULL,
+ telemetry_router_id INTEGER NOT NULL,
+ control_version INTEGER NOT NULL,
+ generation TEXT NOT NULL,
+ revision TEXT NOT NULL,
+ test_revision TEXT NOT NULL,
+ outcome TEXT NOT NULL CHECK(outcome IN ('verified','rejected_before_write','write_outcome_unconfirmed')),
+ recorded_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_receipt_validate
+ BEFORE INSERT ON mikrotik_oracle_command_receipts
+ WHEN EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts WHERE attempt=NEW.attempt OR command_id=NEW.command_id)
+ OR NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a JOIN mikrotik_agent_commands q ON q.id=a.command_id
+ WHERE a.attempt=NEW.attempt AND a.command_id=NEW.command_id AND a.customer_id=NEW.customer_id
+ AND a.router_id=NEW.router_id AND a.telemetry_router_id=NEW.telemetry_router_id AND a.control_version=NEW.control_version
+ AND a.generation=NEW.generation AND a.revision=NEW.revision AND a.test_revision=NEW.test_revision
+ AND a.outcome IS NULL AND q.customer_id=a.customer_id AND q.router_id=a.router_id AND q.status='claimed')
+ BEGIN SELECT RAISE(ABORT,'Oracle receipt requires exact unresolved attempt'); END;
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_receipt_update
+ BEFORE UPDATE ON mikrotik_oracle_command_receipts
+ BEGIN SELECT RAISE(ABORT,'Oracle receipt is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_receipt_delete
+ BEFORE DELETE ON mikrotik_oracle_command_receipts
+ BEGIN SELECT RAISE(ABORT,'Oracle receipt is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_outcome_requires_receipt
+ BEFORE UPDATE OF outcome,outcome_at ON mikrotik_oracle_command_attempts
+ WHEN NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=OLD.attempt AND r.outcome=NEW.outcome AND r.recorded_at=NEW.outcome_at)
+ BEGIN SELECT RAISE(ABORT,'Oracle outcome requires exact receipt'); END;
+-- Receipt insertion, immutable outcome and terminal queue state commit in one
+-- SQLite statement. Unknown write outcomes remain permanently fenced.
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_receipt_commit
+ AFTER INSERT ON mikrotik_oracle_command_receipts
+ BEGIN
+ UPDATE mikrotik_oracle_command_attempts SET outcome=NEW.outcome,outcome_at=NEW.recorded_at WHERE attempt=NEW.attempt AND outcome IS NULL;
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'Oracle outcome transition failed') END;
+ UPDATE mikrotik_agent_commands SET status=CASE WHEN NEW.outcome='verified' THEN 'completed' ELSE 'failed' END,
+ completed_at=NEW.recorded_at,last_error=CASE WHEN NEW.outcome='verified' THEN NULL ELSE NEW.outcome END
+ WHERE id=NEW.command_id AND status='claimed';
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'Oracle queue transition failed') END;
+ END;
+
+-- A legacy writer can never perform the terminal transition: the receipt
+-- and outcome exist together only inside the receipt insertion statement.
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_owned_queue_update
  BEFORE UPDATE ON mikrotik_agent_commands
  WHEN EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a WHERE a.command_id=OLD.id)
+ AND NOT (OLD.status='claimed' AND NEW.id=OLD.id AND NEW.customer_id=OLD.customer_id AND NEW.router_id=OLD.router_id
+ AND NEW.operation=OLD.operation AND NEW.force_password IS OLD.force_password AND NEW.claimed_at IS OLD.claimed_at AND NEW.attempt_count=OLD.attempt_count
+ AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r JOIN mikrotik_oracle_command_attempts a ON a.attempt=r.attempt
+ WHERE r.command_id=OLD.id AND a.outcome=r.outcome AND a.outcome_at=r.recorded_at
+ AND NEW.status=CASE WHEN r.outcome='verified' THEN 'completed' ELSE 'failed' END
+ AND NEW.completed_at=r.recorded_at AND NEW.last_error IS CASE WHEN r.outcome='verified' THEN NULL ELSE r.outcome END))
  BEGIN SELECT RAISE(ABORT,'Oracle-owned queue row requires exact attempt ACK'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_owned_queue_delete
  BEFORE DELETE ON mikrotik_agent_commands
