@@ -9,7 +9,8 @@ import { projectVisibleMobileMenu, type MobileMenuKey } from "../lib/mobile-menu
 // No second settings table, client-supplied role, tenant selector, or write API.
 const grants: Record<MobileMenuKey, readonly string[]> = {
   customers: ["customers.view"],
-  billing: ["billing.view"],
+  // Match the native combined invoice/collection module permission contract.
+  billing: ["billing.view", "payments.view"],
   collection: ["payments.view"],
   support: ["customers.view"],
   network: ["network.nms.view"],
