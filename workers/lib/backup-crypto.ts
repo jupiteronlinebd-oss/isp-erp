@@ -33,13 +33,13 @@ async function sha256(data: Uint8Array): Promise<string> {
   return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
 }
 
-async function objectKey(secret: string, runId: string, key: string, usage: KeyUsage[]): Promise<CryptoKey> {
+/** Domain-separated HKDF primitive; callers must supply a trusted context and purpose-specific root. */
+export async function deriveScopedAesGcmKey(secret: string, domain: string, context: Uint8Array, usage: KeyUsage[]): Promise<CryptoKey> {
   const root = await crypto.subtle.importKey("raw", parseKey(secret), "HKDF", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: encoder.encode("jupiterbd:backup:v1"),
-      info: encoder.encode(JSON.stringify([runId, key])) },
-    root, { name: "AES-GCM", length: 256 }, false, usage
-  );
+  return crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:encoder.encode(domain),info:context},root,{name:"AES-GCM",length:256},false,usage);
+}
+async function objectKey(secret: string, runId: string, key: string, usage: KeyUsage[]): Promise<CryptoKey> {
+  return deriveScopedAesGcmKey(secret,"jupiterbd:backup:v1",encoder.encode(JSON.stringify([runId,key])),usage);
 }
 
 function aad(runId: string, key: string): Uint8Array {
