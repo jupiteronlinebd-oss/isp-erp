@@ -622,8 +622,7 @@ function normalizeOracleManagementAck(b:any){
 // Final pre-write gate for the existing immutable delivery proof.
 // Not exposed until credential verification, exclusive legacy drain and
 // delivery issuance are wired. Lost response must never authorize replay.
-const oracleManagementAuthorizeSQL=`UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')
- WHERE attempt=? AND token_hash=? AND binding_json=? AND authorized_at IS NULL
+const oracleManagementAuthorizationGuard=`attempt=? AND token_hash=? AND binding_json=?
  AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a
  JOIN mikrotik_agent_commands q ON q.id=a.command_id
  JOIN customer_connection_control ctrl ON ctrl.customer_id=a.customer_id
@@ -652,12 +651,18 @@ const oracleManagementAuthorizeSQL=`UPDATE mikrotik_oracle_command_delivery SET 
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND ${oracleCurrentActorSQL})`;
-// Server-side prewrite authorization helper. It intentionally has no public
-// issuer/route until exclusive legacy drain and verified protected credential
-// proof are available. Its input is the already server-normalized binding;
-// only a successful one-shot update can produce a permit. Never retry a
-// missing/ambiguous authorize response as a write.
-async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullable<ReturnType<typeof normalizeOracleManagementAck>>["binding"],attemptToken:string,regRaw:string,reg:Registration){
+const oracleManagementAuthorizeSQL=`UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now') WHERE ${oracleManagementAuthorizationGuard} AND authorized_at IS NULL`;
+const oracleManagementCheckSQL=`SELECT 1 AS allowed FROM mikrotik_oracle_command_delivery WHERE ${oracleManagementAuthorizationGuard}
+ AND (authorized_at IS NULL OR (datetime(authorized_at)>datetime('now','-45 seconds')
+ AND datetime(authorized_at)<=datetime('now') AND datetime(authorized_at)>=datetime(issued_at)))`;
+// Server-side current claim check and one-shot prewrite authorization.
+// The check shares every live scope/grant/queue predicate with the consume
+// and never extends, creates or reissues a permit. The 45-second ceiling
+// mirrors the existing bounded host RouterOS I/O budget; the host also uses
+// a monotonic deadline beginning before the consume request. No public
+// issuer/route until exclusive legacy drain and verified credential proof.
+async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullable<ReturnType<typeof normalizeOracleManagementAck>>["binding"],attemptToken:string,regRaw:string,reg:Registration,mode:"check"|"consume"){
+ if(mode!=="check"&&mode!=="consume")return false;
  if(!hashPattern.test(attemptToken))return false;
  const row=await linkedOracleRouter(env.DB,binding.router_id);
  if(!row||row.telemetry_router_id!==binding.telemetry_router_id)return false;
@@ -672,8 +677,10 @@ async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullabl
  if(p.ip!==g.host||p.port!==g.port||p.transport!==g.transport||p.access_mode!==g.access_mode||
     p.tls_server_name!==(g.tls_server_name??null)||p.serial!==g.expected_routerboard_serial)return false;
  const snapshotHash=await oracleManagementSnapshotHash(regRaw,testRaw,managementRaw,approvalRaw);
- const result=await env.DB.prepare(oracleManagementAuthorizeSQL).bind(binding.attempt,await digestHex(attemptToken),JSON.stringify(binding),
-  reg.generation,m.revision,g.revision,snapshotHash,oracleKey,regRaw,testKey,testRaw,managementKey,managementRaw,approvalKey,approvalRaw).run();
+ const statement=env.DB.prepare(mode==="check"?oracleManagementCheckSQL:oracleManagementAuthorizeSQL).bind(binding.attempt,await digestHex(attemptToken),JSON.stringify(binding),
+  reg.generation,m.revision,g.revision,snapshotHash,oracleKey,regRaw,testKey,testRaw,managementKey,managementRaw,approvalKey,approvalRaw);
+ if(mode==="check")return (await statement.first<{allowed:number}>())?.allowed===1;
+ const result=await statement.run();
  return Number(result.meta?.changes)===1;
 }
 const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=? AND d.authorized_at IS NOT NULL

@@ -445,15 +445,18 @@ def verify_oracle_attempt_reservation():
     auth_args=["a"*64,3,"b"*64,"e"*64,binding,"registration","reg"]
     assert db.execute(insert,["verified",*auth_args]).rowcount==0
     blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding.replace('"router_id":3','"router_id":8')))
-    authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
+    current_guard = re.search(r"const oracleManagementAuthorizationGuard=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
+    authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementAuthorizationGuard}",current_guard)
+    check = re.search(r"const oracleManagementCheckSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementAuthorizationGuard}",current_guard)
     authorize_args=["a"*64,"e"*64,binding,"b"*64,"c"*64,"d"*64,"f"*64,"registration","reg","test","test","management","management","approval","approval"]
-    assert authorize.count("?")==len(authorize_args)
+    assert authorize.count("?")==check.count("?")==len(authorize_args)
     # Synthetic expired/future issuance, with all immutable triggers intact.
     for offset in ("-3 minutes","+1 minute"):
         db.execute("SAVEPOINT expired_delivery")
         db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
         db.execute("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json,issued_at) VALUES(?,?,?,datetime('now',?))",("a"*64,"e"*64,binding,offset))
         assert db.execute(authorize,authorize_args).rowcount==0, offset
+        assert db.execute(check,authorize_args).fetchone() is None, offset
         db.execute("ROLLBACK TO expired_delivery")
         db.execute("RELEASE expired_delivery")
     db.execute("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
@@ -463,10 +466,13 @@ def verify_oracle_attempt_reservation():
     blocked("INSERT OR REPLACE INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
     assert db.execute(authorize,authorize_args).rowcount==0
     db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
+    assert db.execute(check,authorize_args).fetchone()==(1,)
+    assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==(None,)
     for index in range(len(authorize_args)):
         wrong=authorize_args.copy()
         wrong[index]="wrong"
         assert db.execute(authorize,wrong).rowcount==0
+        assert db.execute(check,wrong).fetchone() is None
     for change in (
         "UPDATE settings SET value='revoked' WHERE key='approval'",
         "UPDATE settings SET value='changed' WHERE key='test'",
@@ -495,6 +501,7 @@ def verify_oracle_attempt_reservation():
         db.execute("SAVEPOINT prewrite_change")
         db.execute(change)
         assert db.execute(authorize,authorize_args).rowcount==0, change
+        assert db.execute(check,authorize_args).fetchone() is None, change
         assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==(None,)
         db.execute("ROLLBACK TO prewrite_change")
         db.execute("RELEASE prewrite_change")
@@ -511,6 +518,16 @@ def verify_oracle_attempt_reservation():
     db.execute("RELEASE restage_snapshot")
     assert db.execute(authorize,authorize_args).rowcount==1
     assert db.execute(authorize,authorize_args).rowcount==0, "lost authorize response must not reissue permission"
+    saved_permit=db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()
+    assert saved_permit[0] is not None
+    assert db.execute(check,authorize_args).fetchone()==(1,)
+    assert db.execute(check,authorize_args).fetchone()==(1,)
+    assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==saved_permit
+    db.execute("SAVEPOINT revoked_after_permit")
+    db.execute("UPDATE settings SET value='revoked' WHERE key='approval'")
+    assert db.execute(check,authorize_args).fetchone() is None
+    db.execute("ROLLBACK TO revoked_after_permit")
+    db.execute("RELEASE revoked_after_permit")
     blocked("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
     for index in range(len(auth_args)):
         wrong=auth_args.copy()
@@ -519,6 +536,7 @@ def verify_oracle_attempt_reservation():
         assert db.execute(read,wrong).fetchone() is None
     assert db.execute(insert,["verified",*auth_args]).rowcount==1
     assert db.execute(read,auth_args).fetchone()==("verified",)
+    assert db.execute(check,authorize_args).fetchone() is None
     assert db.execute(insert,["verified",*auth_args]).rowcount==0
     assert db.execute(insert,["write_outcome_unconfirmed",*auth_args]).rowcount==0
     assert db.execute(read,auth_args).fetchone()==("verified",)
