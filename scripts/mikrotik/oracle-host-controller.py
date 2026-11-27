@@ -7,6 +7,7 @@ only in memory by the existing read-only probe; this does not enable monitoring.
 import argparse
 import http.client
 import hashlib
+import fcntl
 import math
 import secrets
 from contextlib import contextmanager
@@ -501,6 +502,13 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         return type(decision) is dict and canonical(decision) == canonical(binding)
 
     with measurement_directory(state_root, "router-management") as fd:
+        # Another controller must not interpret an in-flight intent as a
+        # crashed write. Lock the existing private directory, nonblocking.
+        # Closing fd releases the lock even on process failure.
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("management journal busy; retry receipt later") from exc
         for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging"):
             try:
                 os.stat(stage, dir_fd=fd, follow_symlinks=False)

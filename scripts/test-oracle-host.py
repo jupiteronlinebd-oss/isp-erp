@@ -703,6 +703,38 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.executions, [])
         self.assertEqual(self.acks, [])
 
+    def test_concurrent_controller_does_not_report_false_uncertainty(self):
+        original = self.probe.execute_pppoe_sync
+
+        def concurrent(router, ip, ca, credential, command, authorize):
+            # Intent already fsynced, but first write has not finished.
+            with self.assertRaisesRegex(ValueError, "management journal busy"):
+                self.run_claim()
+            self.assertEqual(self.acks, [])
+            return original(router, ip, ca, credential, command, authorize)
+
+        self.probe.execute_pppoe_sync = concurrent
+        self.assertEqual(self.run_claim()["outcome"], "verified")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 1)
+        self.assertEqual(self.run_claim()["outcome"], "verified")
+        self.assertEqual(len(self.acks), 1)
+        self.assert_no_secret()
+
+    def test_concurrent_ack_recovery_does_not_publish_second_receipt(self):
+        original = self.ack
+
+        def concurrent_ack(record):
+            with self.assertRaisesRegex(ValueError, "management journal busy"):
+                self.run_claim()
+            return original(record)
+
+        self.ack = concurrent_ack
+        self.assertEqual(self.run_claim()["outcome"], "verified")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 1)
+        self.assert_no_secret()
+
     def test_mismatched_ack_never_reexecutes(self):
         self.bad_ack = True
         with self.assertRaises(ValueError):
