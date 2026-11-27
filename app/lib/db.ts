@@ -289,7 +289,14 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=?`;
   const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
   const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
-  const result=extensions.length?(await db.batch([statement,...extensions]))[0]:await statement.run();
+  const result=await (async()=>{
+    try{return extensions.length?(await db.batch([statement,...extensions]))[0]:await statement.run();}
+    catch(error){
+      if(error instanceof Error&&error.message.includes("POP wallet has insufficient"))
+        throw new CustomerFieldError("package_id","POP wallet has insufficient balance, or this package has no effective POP tariff.");
+      throw error;
+    }
+  })();
   if (layoutRevision !== undefined && !result.meta.changes) {
     throw new CustomerFieldError("", "The form settings changed. Review the updated fields and save again.");
   }

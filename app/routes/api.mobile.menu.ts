@@ -1,3 +1,4 @@
+import { noPopLabels, readPopDisplayLabels } from "../lib/pop-display-labels.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission } from "../lib/auth.server";
 import { published, type UiEnv } from "../lib/ui-settings.server";
@@ -33,10 +34,10 @@ export async function loader({request, context}: LoaderFunctionArgs) {
   catch { return Response.json({success:false,error:"Session verification temporarily unavailable",retryable:true},{status:503,headers}); }
   if (!staff) return Response.json({success:false,error:"Authentication required"},{status:401,headers});
   try {
-    const snapshot = await published(env.DB, env.CACHE);
+    const [snapshot,popLabels]=await Promise.all([published(env.DB,env.CACHE),readPopDisplayLabels(env.DB).catch(()=>noPopLabels)]);
     if (snapshot.revision) validateUi(snapshot.config);
     const customNav = snapshot.config.navigation.items.length > 0;
-    if (!customNav) return Response.json({success:true,revision:snapshot.revision,customNav:false,items:[]},{headers});
+    if (!customNav) return Response.json({success:true,revision:snapshot.revision,customNav:false,items:[],popLabels},{headers});
     // Honor published menu-specific UI capability grants, exactly as the
     // existing ERP staff projection does, before applying native API rights.
     const rows = await env.DB.prepare(
@@ -50,7 +51,7 @@ export async function loader({request, context}: LoaderFunctionArgs) {
       key => (!adminOnly.has(key) || administrator) &&
         (key !== "collection" && administrator || grants[key].some(permission => hasPermission(staff,permission)))
     );
-    return Response.json({success:true,revision:snapshot.revision,customNav:true,items},{headers});
+    return Response.json({success:true,revision:snapshot.revision,customNav:true,items,popLabels},{headers});
   } catch {
     // Configuration outages cannot weaken auth or reveal the private settings
     // document. Clients retain only their previously verified presentation.

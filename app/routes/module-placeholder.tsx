@@ -1,4 +1,4 @@
-import { useSearchParams } from "react-router";
+import { redirect, useSearchParams } from "react-router";
 import { collectorDisplayText } from "../lib/collector-display";
 import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
 import OracleSetupCard, { OracleRouterCollectionPanel, OracleRouterManagementPanel } from "../components/OracleSetupCard";
@@ -30,6 +30,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const env=context.cloudflare.env as AuthEnv,db=env.DB;
  const session=await getStaffSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
+ if(params.module==="bandwidth-buy")return redirect("/reports/btrc-upstream");
  const isAdmin=session.role==="admin"||session.role==="super_admin";
 
  if(params.module==="mikrotik"||params.module==="olts"||params.module==="switches"){

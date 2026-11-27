@@ -20,6 +20,7 @@ const nativeRouteKeys: Record<string, MobileMenuKey> = {
   "modules-hr-payroll": "hrm",
   "modules-hrm-my-attendance": "hrm",
   "branches": "branches",
+  "pop-list": "branches",
   "modules-reports": "reports",
   "reports-btrc-dis": "btrc",
   "modules-olts": "olt",

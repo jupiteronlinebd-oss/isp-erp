@@ -133,6 +133,7 @@ async function testStaleRefreshClosure(){
 const config={navigation:{items}};
 let actor=staff,failAuth=false,failPublished=false,revision=4,dbQueries=0;
 const fakeDb={prepare(sql){
+ if(sql.includes("FROM settings"))return{all:async()=>({results:[{key:"pop_label",value:"Regional Hub"},{key:"master_pop_label",value:"Parent Hub"},{key:"sub_pop_label",value:"Child Hub"}]})};
  assert.match(sql,/erp_ui_capabilities/);dbQueries++;
  return{all:async()=>({results:[{permission_key:'ui.resource.menu.collect.view'}]})};
 }};
@@ -147,7 +148,8 @@ const route=load('app/routes/api.mobile.menu.ts',{
  },
  '../lib/ui-contract':{validateUi:()=>{}},
  '../lib/ui-catalog':{capability},
- '../lib/mobile-menu-projection':projector
+ '../lib/mobile-menu-projection':projector,
+ '../lib/pop-display-labels.server':load('app/lib/pop-display-labels.server.ts')
 });
 const request=new Request('https://erp.example.invalid/api/mobile/menu');
 const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
@@ -159,9 +161,22 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  assert.equal(result.headers.get('Vary'),'Authorization, Cookie');
  let body=await result.json();
  assert.equal(body.customNav,true);
+ assert.deepEqual(body.popLabels,{pop:"Regional Hub",master:"Parent Hub",sub:"Child Hub"});
+ const popConfig=native.parseNativeMenu(body);
+ assert.equal(native.branchPopTitle(popConfig,x=>x),"Branches / Regional Hub");
+ assert.equal(native.popTitle(popConfig,"sub",x=>x),"Child Hub");
+ const isolated=await route.loader({request,context:{cloudflare:{env:{DB:{prepare(sql){
+  if(sql.includes("FROM settings"))return {all:async()=>({results:[{key:"pop_label",value:"Different ISP POP"}]})};
+  return {all:async()=>({results:[]})};
+ }},CACHE:{}}}}});
+ const iso=await isolated.json();
+ assert.equal(iso.popLabels.pop,"Different ISP POP");
+ assert.equal(iso.popLabels.master,null);
+ assert.equal((await (await route.loader({request,context})).json()).popLabels.pop,"Regional Hub");
+
  assert.deepEqual(Array.from(body.items,x=>x.key),['customers','billing','support']);
  // Server's menu capability blocks collection despite payment access.
- assert.equal(dbQueries,1);
+ assert.equal(dbQueries,2);
  actor={...staff,permissions:['customers.view','billing.view','payments.view','ui.resource.menu.collect.view']};
  result=await route.loader({request,context});
  body=await result.json();
@@ -207,7 +222,7 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  assert.match(shell,/config\?\.customNav && item \? menuLabel\(item,language,t\(fallback\)\) : t\(fallback\)/);
  assert.match(shell,/accessibilityLabel=\{tabName\(tab\)\}/);
  const home=readFileSync('apps/mobile/src/app/index.tsx','utf8');
- assert.match(home,/menuConfig\?\.customNav \? menuLabel\(item,language,t\(fallback\)\) : t\(fallback\)/);
+ assert.match(home,/menuConfig\?\.customNav \? menuLabel\(item,language,fallbackLabel\) : fallbackLabel/);
  assert.match(home,/accessibilityLabel=\{item.label\} accessibilityHint/);
  assert.match(readFileSync('apps/mobile/src/app/index.tsx','utf8'),/visibleNativeMenu\(identity,menuConfig\)/);
  console.log('PASS published ERP mobile menu: order, hidden parents, UI capabilities, native allowlist, staff rights, unauthenticated/503 fail-closed and no public route.');

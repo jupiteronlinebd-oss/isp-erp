@@ -1,3 +1,9 @@
+import { handlePopBandwidthPool } from "./lib/pop-bandwidth-pool";
+import { runDuePopSettlements } from "../app/lib/pop-finance.server";
+import { runWholesaleMonthlyBilling } from "../app/lib/wholesale-bandwidth.server";
+import { evaluateUpstreamVendorAlerts } from "../app/lib/upstream-vendor-directory.server";
+import { readHrmTimeZone } from "../app/lib/hrm-attendance-reconcile.server";
+import { hrmWorkDate } from "../app/lib/hrm-punch-state";
 import { handleMfsSmsIngest } from "./lib/mfs-sms-ingest";
 import { dispatchInvoiceWhatsapp, invoiceWhatsappWebhook } from "../app/lib/invoice-whatsapp.server";
 import { invoiceNoticeDetails, monthlyInvoicePortalUrl } from "../app/lib/invoice-delivery";
@@ -1004,6 +1010,29 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  return Response.json({success:true,accepted:records.length,event_type:type},{headers});
 }
 
+// Reuse the existing RouterOS API-SSL framing; this adapter accepts
+// only the fixed operations needed for a verified POP pool.
+async function withNativePopPoolRouter<T>(env:Env,session:StaffSession,routerId:number,run:(command:(words:string[])=>Promise<Record<string,string>[]>)=>Promise<T>):Promise<T>{
+ const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds,connection_mode,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1")
+  .bind(routerId).first<{host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number;connection_mode:string|null;branch_id:number|null;pop_id:number|null}>();
+ if(!router||router.connection_mode!=="api_ssl"||!routerHostIsPublic(router.host)||!Number.isInteger(router.port)||router.port<1||router.port>65535
+    ||!await networkBranchPopAllowed(env.DB,session,router.branch_id,router.pop_id))throw new Error("Stored API-SSL router is unavailable for this POP.");
+ const password=await decryptRouterPassword(router.password_ciphertext,(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY);
+ const socket=connect({hostname:router.host,port:router.port},{secureTransport:"on",allowHalfOpen:false});
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  const task=async()=>{
+   const reader=new RouterSentenceReader(socket.readable.getReader()),writer=socket.writable.getWriter();
+   await routerCommand(writer,reader,["/login","=name="+router.username,"=password="+password]);
+   const paths=new Set(["/queue/simple/print","/queue/simple/add","/queue/simple/set","/queue/type/print","/ip/firewall/filter/print"]);
+   return run(words=>{
+    if(!paths.has(words[0]))return Promise.reject(new Error("Unsupported operation in the POP queue adapter."));
+    return routerCommand(writer,reader,words);
+   });
+  };
+  return await Promise.race([task(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("POP queue operation timed out; verify read-back before retrying.")),Math.max(5,Math.min(30,Number(router.timeout_seconds)||10))*1000);})]);
+ }finally{if(timer)clearTimeout(timer);try{await socket.close();}catch{}}
+}
 async function fetchRouterPppProfiles(env:Env,routerId:number):Promise<Record<string,string>[]>{
  const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
  const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
@@ -1460,6 +1489,9 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/reports/btrc-ip-log" || path === "/reports/btrc-ip-log.data" || path === "/reports/btrc-ip-log.csv" || path === "/reports/btrc-ip-log.xlsx" || path === "/reports/btrc-ip-log.print") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   const staffPage=path.replace(/\.data$/,"");
+  if(staffPage==="/modules/bandwidth-sale")return method==="GET"||method==="HEAD"?"billing.view":"billing.create_invoice";
+  if(staffPage==="/modules/bandwidth-buy"||/^\/reports\/btrc-upstream\/vendor-file\/[1-9]\d*\/(logo|contract)$/.test(staffPage))return "btrc.upstream.view";
+  if(staffPage==="/api/network/pop-bandwidth-pool")return method==="GET"||method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage";
   if(staffPage==="/customers/scheduler")return method==="GET"||method==="HEAD"?"customers.view":"customers.update";
   if(staffPage==="/api/sms-send")return method==="GET"||method==="HEAD"?"customers.view":"billing.create_invoice";
   if(staffPage==="/api/billing-notifications")return "billing.create_invoice";
@@ -1885,6 +1917,11 @@ export default {
     if (path === "/api/customer-connection-control") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleStaffConnectionControl(request,env,staffSession)); }
      if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/pppoe-agents") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePppoeAgentSetup(request,env,staffSession)); }
+    if(path==="/api/network/pop-bandwidth-pool"){
+      const actor=await getStaffSession(env as AuthEnv,request);
+      if(!actor)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401}));
+      return securityHeaders(await handlePopBandwidthPool(request,env,actor,(routerId,run)=>withNativePopPoolRouter(env,actor,routerId,run)));
+    }
     if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
     if (path === "/api/mikrotik/sync-selected-clients") { try{const staffSession=await getStaffSession(env as AuthEnv,request,false,{throwOnError:true}); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession));}catch(error){console.error("Client sync request failed",{message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Client sync service is temporarily unavailable.",retryable:true},{status:503,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
@@ -1935,6 +1972,14 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      // Scope is the current ERP tenant's DB. Opt-in/accounting guards live in
+      // the existing services; one failure must not block other scheduled work.
+      ctx.waitUntil(runDuePopSettlements(env.DB,event.scheduledTime).catch(()=>console.error("Scheduled POP allocation unavailable")));
+      ctx.waitUntil(evaluateUpstreamVendorAlerts(env.DB,event.scheduledTime).catch(()=>console.error("Scheduled upstream observation unavailable")));
+      if(new Date(event.scheduledTime).getUTCMinutes()===0){
+        ctx.waitUntil(readHrmTimeZone(env.DB).then(zone=>runWholesaleMonthlyBilling(env.DB,hrmWorkDate(event.scheduledTime,zone)))
+          .catch(()=>console.error("Scheduled wholesale billing unavailable")));
+      }
       // Reuse existing cron, one bounded read-only health sample each UTC hour.
       if(new Date(event.scheduledTime).getUTCMinutes()===0){
         ctx.waitUntil(runScheduledSystemHealth(env,readStorageGovernance,new Date(event.scheduledTime)).then(result=>{

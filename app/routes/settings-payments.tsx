@@ -1,3 +1,5 @@
+import { noPopLabels, readPopDisplayLabels, validPopDisplayLabel } from "../lib/pop-display-labels.server";
+import {readPopRules,type PopRules} from "../lib/pop-finance.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {Form,Link,useActionData,useLoaderData} from "react-router";
@@ -22,7 +24,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
   "SELECT gateway,settlement_mode,updated_at FROM payment_gateway_settlement_modes ORDER BY gateway"
  ).all<{gateway:string;settlement_mode:string;updated_at:string}>()).results||[];
  const [branches,pops,scopes,merchants]=await Promise.all([env.DB.prepare("SELECT id,name,branch_code FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string;branch_code:string}>(),env.DB.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' AND branch_id IS NOT NULL ORDER BY name").all<{id:number;name:string;branch_id:number}>(),env.DB.prepare("SELECT provider,branch_id,pop_id,portal,enabled FROM payment_gateway_scopes ORDER BY branch_id,pop_id").all<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>(),env.DB.prepare("SELECT id,provider,account_name,branch_id,pop_id,environment,status,created_at FROM payment_merchant_accounts ORDER BY id DESC LIMIT 100").all<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>()]);
- return response({success:true,modes,branches:branches.results||[],pops:pops.results||[],scopes:scopes.results||[],merchants:merchants.results||[],
+ const [popRules,popLabels]=await Promise.all([readPopRules(env.DB).catch(()=>null),readPopDisplayLabels(env.DB).catch(()=>noPopLabels)]);
+ return response({success:true,popRules,popLabels:{pop_label:popLabels.pop,master_pop_label:popLabels.master,sub_pop_label:popLabels.sub},modes,branches:branches.results||[],pops:pops.results||[],scopes:scopes.results||[],merchants:merchants.results||[],
   credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
   canEdit:hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
   note:"Auto applies only after server-to-server merchant verification; it never trusts a redirect or customer-entered TrxID."});
@@ -36,6 +39,25 @@ export async function action({context,request}:ActionFunctionArgs){
   return response({success:false,error:"Admin settlement settings permission required"},403);
  const form=await request.formData();
  const intent=String(form.get("intent")||"settlement");
+ if(intent==="pop_rules"){
+  const mode=String(form.get("pop_mode")||""),cadence=String(form.get("pop_cadence")||"");
+  const hold=String(form.get("pop_hold_percent")||"");const holdBps=Math.round(Number(hold)*100);
+  const names=["pop_label","master_pop_label","sub_pop_label"] as const;
+  const values=names.map(key=>String(form.get(key)||"").trim());
+  if(!["disabled","instant","scheduled","manual"].includes(mode)||!["daily","weekly","monthly"].includes(cadence)||
+   !/^\d{1,3}(?:\.\d{1,2})?$/.test(hold)||holdBps>10000||values.some(v=>v!==""&&!validPopDisplayLabel(v)))
+   return response({success:false,error:"Enter valid mode, cadence, hold percent (0–100) and labels (up to 40 characters)."},400);
+  const previous=await readPopRules(env.DB).catch(()=>null);
+  if(!previous)return response({success:false,error:"POP finance migration not available."},503);
+  await env.DB.batch([
+   env.DB.prepare(`UPDATE pop_settlement_rules SET enabled_at=CASE WHEN ?='disabled' THEN NULL WHEN mode='disabled' THEN datetime('now') ELSE enabled_at END,
+    mode=?,cadence=?,hold_bps=?,updated_by=?,updated_at=datetime('now') WHERE id=1`).bind(mode,mode,cadence,holdBps,s.staffId),
+   ...names.map((key,i)=>env.DB.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(key,values[i])),
+   env.DB.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json)
+    VALUES(?,'pop.settlement.rules','pop','settings','1',?,?)`).bind(s.staffId,JSON.stringify(previous),JSON.stringify({mode,cadence,holdBps,labels:values})),
+  ]);
+  return response({success:true,message:"POP settlement rules saved. No payment was moved or sent."});
+ }
  if(intent==="merchant") {
   const provider=String(form.get("provider")||"");const accountName=String(form.get("account_name")||"").trim();const merchantId=String(form.get("merchant_id")||"").trim();
   const branch=Number(form.get("branch_id"));const rawPop=String(form.get("pop_id")||"");const pop=rawPop?Number(rawPop):null;
@@ -121,7 +143,7 @@ export default function PaymentSettings(){
  const [scopeBranch,setScopeBranch]=useState("");
  const [merchantBranch,setMerchantBranch]=useState("");
  const [merchantProvider,setMerchantProvider]=useState<string>("bkash");
- const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;error?:string;note:string};
+ const data=useLoaderData<typeof loader>() as {success:boolean;popRules:PopRules|null;popLabels:Record<string,string>;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  return <main style={{maxWidth:1050,margin:"0 auto",color:"#192a3d"}}>
@@ -138,6 +160,19 @@ export default function PaymentSettings(){
   </section>
   {actionData?.message&&<p role="status" style={{color:"#166534"}}>{actionData.message}</p>}
   {actionData?.error&&<p role="alert" style={{color:"#b42318"}}>{actionData.error}</p>}
+  <section id="pop-settlement-rules" style={{border:"1px solid #cbd5e1",padding:16,borderRadius:12,marginBottom:16}}>
+   <h2>{data.popLabels?.pop_label||"POP"} Settlement Rules</h2>
+   <p>Internal company/commission allocation only, after independently verified payment posting. No bank transfer or new gateway activation.</p>
+   {data.popRules?<Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}>
+    <input type="hidden" name="intent" value="pop_rules"/>
+    <label>Mode <select name="pop_mode" defaultValue={data.popRules.mode} disabled={!data.canEdit}><option value="disabled">Disabled</option><option value="instant">Instant</option><option value="scheduled">Scheduled</option><option value="manual">Manual Approval Required</option></select></label>
+    <label>Scheduled cadence <select name="pop_cadence" defaultValue={data.popRules.cadence} disabled={!data.canEdit}><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label>
+    <label>Commission hold % <input type="number" name="pop_hold_percent" min="0" max="100" step=".01" defaultValue={data.popRules.hold_bps/100} required disabled={!data.canEdit}/></label>
+    {(["pop_label","master_pop_label","sub_pop_label"] as const).map((key,i)=><label key={key}>{["POP label","Master POP label","Sub-POP label"][i]} <input name={key} maxLength={40} defaultValue={data.popLabels?.[key]} placeholder={["POP","Master POP","Sub-POP"][i]} disabled={!data.canEdit}/></label>)}
+    {data.canEdit&&<button>Save POP Settlement Rules</button>}
+   </Form>:<p role="status">POP settlement configuration is not enabled in this installation.</p>}
+   {data.canEdit&&<Link to="/pop/settlement">Review allocations, manual approvals and reserves</Link>}
+  </section>
   <nav aria-label="Payment gateway settings" style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:16}}>{([{id:"gateways",label:"Gateway Settings"},{id:"paybill",label:"PayBill & Bangla QR"},{id:"webhooks",label:"Webhook & API"}] as const).map(tab=><button key={tab.id} type="button" onClick={()=>setActiveTab(tab.id)} aria-pressed={activeTab===tab.id} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:"10px 14px",background:activeTab===tab.id?"#1e3a5f":"#fff",color:activeTab===tab.id?"#fff":"#1e293b",fontWeight:700}}>{tab.label}</button>)}</nav>
   {activeTab==="paybill"&&<section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{marginTop:0}}>Universal PayBill &amp; Bangla QR Hub</h2><p>Provider drafts, synthetic tests and existing Branch/POP visibility settings share this Payment Hub. No live API keys are required to develop or test.</p><label htmlFor="paybill-provider" style={{display:"block",fontWeight:700,marginBottom:8}}>Select PayBill Provider</label><select id="paybill-provider" value={selectedPaybill} onChange={e=>setSelectedPaybill(e.target.value)} style={{width:"100%",maxWidth:480,padding:12,border:"1px solid #cbd5e1",borderRadius:8}}>{paybillProviders.map(provider=><option key={provider} value={provider}>{provider}</option>)}</select><h3>{selectedPaybill}</h3><p>Use the encrypted Merchant API Accounts form below to save an inactive Sandbox or Live draft. Customer-code inquiry, settlement and QR display remain disabled until the provider contract and independently verified callback/settlement adapter are approved.</p><button type="button" onClick={()=>setMerchantProvider(selectedPaybill)}>Select this provider in credential form</button><p role="status" style={{color:"#92400e"}}>Inquiry URL / Payment Webhook URL: not activated. Existing PayBill/webhook flows remain unchanged.</p></section>}
   {activeTab==="webhooks"&&<section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}><h2 style={{marginTop:0}}>Webhook & REST API</h2><p>Existing webhook URLs and secrets are preserved. New provider endpoints, signatures, callback verification and sandbox/live credentials must be verified with official merchant documentation before activation.</p><p style={{color:"#92400e"}}>Live gateway configuration is locked until provider verification is complete.</p></section>}

@@ -1,3 +1,4 @@
+import {preparePopPackageChange} from "../lib/pop-finance.server";
 import { FirstBillActivationReview } from "../components/FirstBillActivationReview";
 import { billableCustomer } from "../lib/activation-invoice-plan";
 import { activationReviewSettings,checkActivationBill } from "../lib/activation-billing-review.server";
@@ -296,6 +297,13 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     monthlyBill = manualMonthlyBill;
   }
 
+  let popPackageChange:Awaited<ReturnType<typeof preparePopPackageChange>>=null;
+  if(packageId!==Number(current.package_id||0)){
+   try{popPackageChange=await preparePopPackageChange(db,{id,package_id:Number(current.package_id)||null,mikrotik_router_id:Number(current.mikrotik_router_id)||null},packageId,nextRouterId,editorSession.staffId);}
+   catch(error){return {error:error instanceof Error?error.message:"Unable to verify existing POP tariff."};}
+   if(popPackageChange)monthlyBill=popPackageChange.monthlyBill;
+  }
+
   let activationDraft: ReturnType<typeof checkActivationBill>|null=null;
   let reactivation: Awaited<ReturnType<typeof latestActivationCoverage>>=null;
   let activationSettings: Awaited<ReturnType<typeof activationReviewSettings>>=null;
@@ -469,10 +477,13 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const recheckScope=billingTransition && editorSession.role!=="admin" && editorSession.role!=="super_admin";
   const activationGuard=billingTransition ? `AND c.archived_at IS NULL AND c.status IS ? AND c.billing_status IS ? AND c.monthly_bill IS ? ${recheckScope?`AND ${STAFF_CUSTOMER_SCOPE_SQL}`:""}`:"";
   const activationGuardArgs=billingTransition?[current.status,current.billing_status,current.monthly_bill,...(recheckScope?[editorSession.staffId]:[])]:[];
+  const popChangeGuard=popPackageChange?" AND changes()=1 AND c.package_id IS ? AND c.mikrotik_router_id IS ?":"";
+  const popChangeArgs=popPackageChange?[Number(current.package_id)||null,Number(current.mikrotik_router_id)||null]:[];
   try {
-    await db.batch([
-    db.prepare(`UPDATE customers AS c SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE c.id=? ${activationGuard}`)
-      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id,...activationGuardArgs),
+    const batchResult=await db.batch([
+    ...(popPackageChange?[popPackageChange.statement(activationGuard,activationGuardArgs)]:[]),
+    db.prepare(`UPDATE customers AS c SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE c.id=? ${activationGuard}${popChangeGuard}`)
+      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id,...activationGuardArgs,...popChangeArgs),
     ...(reactivation ? resumeActivationStatements(db,id,reactivation.invoice_id):[]),
     ...(activationDraft && activationSettings ? activationInvoiceStatements(db,{id,package_id:packageId,monthly_bill:monthlyBill},activationDraft,activationSettings.dueDay,{sms:false,email:false},reactivation?.invoice_id??null,true):[]),
     ...(customTable==="customer_entry_values"?[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(?,json_patch('{}',?)) ON CONFLICT(id) DO UPDATE SET custom_form_data=json_patch(COALESCE(customer_entry_values.custom_form_data,'{}'),?)").bind(id,JSON.stringify(customPatch),JSON.stringify(customPatch))]:customTable==="customers"?[db.prepare("UPDATE customers SET custom_form_data=json_patch(COALESCE(custom_form_data,'{}'),?) WHERE id=?").bind(JSON.stringify(customPatch),id)]:[]),
@@ -502,7 +513,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
         .bind(editorSession.staffId,"customer.kyc.document.added","customers","customer",String(id),JSON.stringify({document_type:kycKind,size_bytes:kycFile.size,document_number_encrypted:Boolean(kycNumberCiphertext),object_retained:true}))
     ]:[])
     ]);
-  } catch {
+    if(popPackageChange&&!batchResult[1]?.meta?.changes)return {error:"POP package or tariff changed. Reload the profile and review before retrying."};
+  } catch (error) {
+    if(error instanceof Error&&error.message.includes("POP wallet"))return {error:"POP wallet balance is insufficient, or its package tariff is missing."};
     // A network error may arrive after D1 committed. Keep all new private
     // objects until the result is known; never delete a potentially saved NID.
     return { error: "Customer changes could not be confirmed. Reload the saved profile before retrying; existing documents have been kept." };

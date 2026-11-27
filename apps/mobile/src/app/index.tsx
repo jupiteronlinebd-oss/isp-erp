@@ -9,7 +9,7 @@ import { STAFF_MODULES as sections, canOpenStaffModule, hasStaffPermission, isSt
 import { dashboardNumber, emptyDashboard, invoiceStatusCounts, loadStaffDashboard } from '@/lib/staff-dashboard';
 import { useMobileLanguage } from '@/lib/mobile-language';
 import { useMobileMenu } from '@/components/mobile-menu-provider';
-import { menuLabel, visibleNativeMenu } from '@/lib/mobile-menu';
+import { branchPopTitle, menuLabel, visibleNativeMenu } from '@/lib/mobile-menu';
 import { AppIcon, type AppIconName } from '@/components/app-icon';
 import { BrandLogo } from '@/components/brand';
 import { MobileShell } from '@/components/mobile-shell';
@@ -106,7 +106,8 @@ export default function HomeScreen() {
       const module=sections.find(section=>section.key===item.key);
       if(!module || !canOpenStaffModule(identity,module))continue;
       const fallback=module.key==='hrm'?'Attendance':module.key==='billing'?'Billing':module.key==='support'?'Support':module.key==='network'?'Network':module.label;
-      shortcuts.push({id:module.key,label:menuConfig?.customNav ? menuLabel(item,language,t(fallback)) : t(fallback),icon:module.key,
+      const fallbackLabel=module.key==='branches'?branchPopTitle(menuConfig,t):t(fallback);
+      shortcuts.push({id:module.key,label:menuConfig?.customNav ? menuLabel(item,language,fallbackLabel) : fallbackLabel,icon:module.key,
         action:()=>openModule(module.key)});
     }
     const cards = [

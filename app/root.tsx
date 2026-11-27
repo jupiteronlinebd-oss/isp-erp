@@ -1,3 +1,4 @@
+import { noPopLabels, readPopDisplayLabels } from "./lib/pop-display-labels.server";
 import {useUiLanguage} from "./lib/use-ui-language";
 import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
@@ -58,19 +59,19 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   }
   const brand=uiSnapshot?{...uiSnapshot.config.branding,address:"",helpline:"",publicTheme:uiSnapshot.config.theme}:null;
   if (["/login","/forgot-password","/client/register","/client/login"].includes(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
-    return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+    return { language,ui:null,brand,popLabels:noPopLabels,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
   // Fail closed on session-store/DB outages without falsely declaring logout.
   // An actually missing or revoked session still returns null as before.
   const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
     .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
-  if (!session) return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  if (!session) return { language,ui:null,brand,popLabels:noPopLabels,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
   const canViewSubscription = hasPermission(session, "settings.subscription.view") || hasPermission(session, "settings.subscription.manage");
-  const [stats, subscription, photo, assignedRoles,appearance] = await Promise.all([
+  const [stats, subscription, photo, assignedRoles,appearance,popLabels] = await Promise.all([
     readBilling||readSupport?getDashboardStats(env.DB,session,{customers:false,invoices:readBilling,payments:false,support:readSupport,network:false,staff:false}).catch(() => null):Promise.resolve(null),
     canViewSubscription ? readSoftwareSubscription(env.DB).catch(() => null) : Promise.resolve(null),
     permittedStaffDocumentAction(session,session.staffId,"view")
@@ -86,11 +87,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row=>{
       if(!row)return null;
       try {const value:unknown=JSON.parse(row.value);return validAppearance(value)?value:null;} catch {return null;}
-    }).catch(() => null)
+    }).catch(() => null),
+    readPopDisplayLabels(env.DB).catch(()=>noPopLabels)
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { language,ui:uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  return { language,ui:uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,appearance,popLabels, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
@@ -188,7 +190,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
-  const { ui,brand,appearance, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  const { ui,brand,appearance, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName,popLabels } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null,popLabels:{pop:null,master:null,sub:null}, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   useCustomerUpdates(Boolean(sessionRole));
   const location = useLocation();
   const networkSections=visibleNetworkSections(sessionRole,sessionPermissions);
@@ -412,7 +414,7 @@ export default function App() {
                         return true;
                       }).map((nested) => <NavLink key={nested.to} to={nested.to} end={child.to==="/modules/mikrotik"}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
-                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
+                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{child.to.startsWith("/pop/")&&popLabels?.pop?t(child.label).replace(/POP/gi,()=>popLabels.pop??"POP"):t(child.label)}</NavLink>)}</div>
                 </details>
               ) : (
                 item.to === "/" ? (

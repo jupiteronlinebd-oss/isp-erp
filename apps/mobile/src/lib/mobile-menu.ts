@@ -4,7 +4,19 @@ import type { StaffModuleKey } from './staff-modules';
 
 export type NativeMenuKey = StaffModuleKey | 'collection';
 export type NativeMenuItem = { key: NativeMenuKey; label: {en:string;bn:string} };
-export type NativeMenuConfig = {revision:number;customNav:boolean;items:NativeMenuItem[]};
+export type NativePopLabels={pop:string|null;master:string|null;sub:string|null};
+export type NativeMenuConfig = {revision:number;customNav:boolean;items:NativeMenuItem[];popLabels?:NativePopLabels};
+function parsedPopLabel(v:unknown):string|null {
+ if(typeof v!=="string")return null;
+ const label=v.trim();
+ return label.length>0&&label.length<=40&&!/[\u0000-\u001f\u007f<>]/.test(label)?label:null;
+}
+export function popTitle(config:NativeMenuConfig|null,kind:"pop"|"master"|"sub",t:(label:string)=>string):string {
+ return config?.popLabels?.[kind]??t(kind==="master"?"Master POP":kind==="sub"?"Sub-POP":"POP");
+}
+export function branchPopTitle(config:NativeMenuConfig|null,t:(label:string)=>string):string {
+ return config?.popLabels?.pop ? t("Branches")+" / "+popTitle(config,"pop",t) : t("Branch / POP");
+}
 const known = new Set<string>([...STAFF_MODULES.map(item=>item.key), 'collection']);
 
 export function parseNativeMenu(value:unknown):NativeMenuConfig | null {
@@ -25,7 +37,10 @@ export function parseNativeMenu(value:unknown):NativeMenuConfig | null {
     seen.add(item.key);items.push({key:item.key as NativeMenuKey,label:{en:label.en,bn:label.bn}});
   }
   if(!v.customNav && items.length)return null;
-  return {revision:v.revision as number,customNav:v.customNav,items};
+  const raw=v.popLabels;
+  const settings=raw&&typeof raw==="object"&&!Array.isArray(raw)?raw as Record<string,unknown>:null;
+  const popLabels=settings?{pop:parsedPopLabel(settings.pop),master:parsedPopLabel(settings.master),sub:parsedPopLabel(settings.sub)}:undefined;
+  return {revision:v.revision as number,customNav:v.customNav,items,...(popLabels?{popLabels}:{})};
 }
 function canOpen(identity:MobileIdentity|null,key:NativeMenuKey){
   if(key==='collection')return hasStaffPermission(identity,'payments.view');

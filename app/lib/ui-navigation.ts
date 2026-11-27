@@ -65,21 +65,20 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/network/online-clients", catalogIndex:3, label: "Online Clients Monitoring" }
     ] },
     { to: "/branches", label: "Branch Management", icon: "▥", children: [
-      {to:"/pop/list",label:"Branch"},
-      {to:"/pop/package",label:"Branch Package"},
-      {to:"/pop/tariff-config",label:"Branch Tariff Config"},
-      {to:"/pop/add",label:"Add Branch"},
-      {to:"/pop/list",label:"Branch List"},
-      {to:"/pop/funding",label:"Branch Funding"},
-      {to:"/pop/payments",label:"Client PGW Payments"},
-      {to:"/pop/settlement",label:"PGW Transaction Settlement"},
-      {to:"/pop/notice",label:"Branch Notice"}
+      {to:"/pop/package",catalogIndex:1,label:"POP Package"},
+      {to:"/pop/tariff-config",catalogIndex:2,label:"POP Tariff Matrix"},
+      {to:"/pop/add",catalogIndex:3,label:"Add POP"},
+      {to:"/pop/list",catalogIndex:4,label:"POP List"},
+      {to:"/pop/funding",catalogIndex:5,label:"POP Wallet & Ledger"},
+      {to:"/pop/payments",catalogIndex:6,label:"Client PGW Payments"},
+      {to:"/pop/settlement",catalogIndex:7,label:"PGW Transaction Settlement"},
+      {to:"/pop/notice",catalogIndex:8,label:"POP Notice"}
     ] },
     { to: "/support", label: "Support & Ticketing", icon: "✉", children: [
       { to: "/modules/tasks", label: "Task Management" }
     ] },
     { to: "/modules/bandwidth-buy", label: "Bandwidth Management", icon: "⇅", children: [
-      { to: "/modules/bandwidth-buy", label: "Bandwidth Buy" },
+      { to: "/reports/btrc-upstream", label: "Bandwidth Buy & Upstream Vendors" },
       { to: "/modules/bandwidth-sale", label: "Bandwidth Sale" }
     ] },
     { to: "/modules/inventory", label: "Inventory", icon: "▦", children: [

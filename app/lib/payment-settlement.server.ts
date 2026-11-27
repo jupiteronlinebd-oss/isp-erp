@@ -6,6 +6,7 @@
  * accept unverified callbacks. No private router/PPPoE action is performed.
  */
 import {hasPermission,type StaffSession} from "./auth.server";
+import {recordPostedPopPayment} from "./pop-finance.server";
 import {linkedCustomerRouter} from "./customer-connection.server";
 
 import {SETTLEMENT_GATEWAYS,type SettlementGateway,type SettlementMode} from "./payment-settlement.constants";
@@ -154,6 +155,11 @@ async function approveOrReject(
   const result=await db.batch(statements);
   if(Number(result[1]?.meta?.changes||0)!==1||Number(result[4]?.meta?.changes||0)!==1)
    throw new SettlementError("Concurrent settlement changed; review ledger before retrying",409);
+  // Optional internal POP allocation is downstream of the completed payment. Never
+  // abort or retry the verified payment because the POP migration/rules are unavailable.
+  if(scope.pop_id && existing?.verified_at && existing.verification_source){
+   try{await recordPostedPopPayment(db,p.id);}catch{ /* Bounded scheduled recovery handles missed records. */ }
+  }
   return {payment_id:p.id,status:settlementStatus,customer_id:p.customer_id,
    service_restore:"Not automatically enabled: an authenticated billing-origin suspension and live router ACK must be verified before changing PPPoE state."};
  }

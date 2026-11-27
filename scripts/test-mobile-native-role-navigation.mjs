@@ -205,6 +205,7 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
   '@/lib/staff-modules': modules,
   '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': {},
+  '@/components/mobile-menu-provider': {}, '@/lib/mobile-menu':loadTs('apps/mobile/src/lib/mobile-menu.ts',{'./staff-modules':modules}),
 });
 // Core staff lists must distinguish a real empty result from a corrupt response.
 for (const endpoint of ['/api/customers?q=fixture', '/api/invoices', '/api/tickets', '/api/payments?page=2']) {

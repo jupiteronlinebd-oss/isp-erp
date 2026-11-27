@@ -106,6 +106,10 @@ mobile_pid=$!
 
 npm run test:hrm-weekly-off
 npm run test:hrm-attendance-payroll
+node --experimental-sqlite scripts/test-wholesale-bandwidth.mjs
+node --experimental-sqlite scripts/test-upstream-vendor-directory.mjs
+node --experimental-sqlite scripts/test-pop-finance.mjs
+node --experimental-sqlite scripts/test-pop-bandwidth-pool.mjs
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
 python3 scripts/test-customer-connection-queue.py
