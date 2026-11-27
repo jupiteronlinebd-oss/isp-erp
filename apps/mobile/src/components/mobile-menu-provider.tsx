@@ -16,18 +16,21 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
   const {identity}=useAuth();
   const [config,setConfig]=useState<NativeMenuConfig|null>(null);
   const generation=useRef(0);
+  const requestSequence=useRef(0);
   const refresh=useCallback(async()=>{
     if(identity?.kind!=='staff')return;
     const mine=generation.current;
+    const requestId=++requestSequence.current;
     try {
       const response=await apiRequest('/api/mobile/menu');
       if(!response.ok)return;
       const next=parseNativeMenu(await response.json());
-      if(next && mine===generation.current)setConfig(next);
+      if(next && mine===generation.current && requestId===requestSequence.current)setConfig(next);
     } catch { /* Offline: retain this login's last verified menu only. */ }
   },[identity]);
   useEffect(()=>{
     generation.current++;
+    requestSequence.current++;
     setConfig(null);
     if(identity?.kind!=='staff')return;
     void refresh();
@@ -37,7 +40,7 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
     const timer=setInterval(()=>{
       if(AppState.currentState==='active')void refresh();
     },60_000);
-    return ()=>{generation.current++;subscription.remove();clearInterval(timer);};
+    return ()=>{generation.current++;requestSequence.current++;subscription.remove();clearInterval(timer);};
   },[identity,refresh]);
   return <Context.Provider value={{config,refresh}}>{children}</Context.Provider>;
 }
