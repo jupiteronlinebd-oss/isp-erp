@@ -62,7 +62,7 @@ function DeviceConnectionSettings({device,save}:{device:any;save:(body:any)=>Pro
 }
 
 
-type UnifiedPathRow={id:string;priority:number;is_enabled:number;protocol:string;transport_via:string;task_scope:string;endpoint:string|null;endpoint_port:number|null;config_revision:number;verified_revision:number|null;last_check_status:string;capabilities:string[]};
+type UnifiedPathRow={id:string;priority:number;is_enabled:number;protocol:string;transport_via:string;task_scope:string;endpoint:string|null;endpoint_port:number|null;config_revision:number;verified_revision:number|null;last_check_status:string;identity_matches:number;capabilities:string[]};
 type UnifiedPolicyState={policy_revision:number;unified_enabled:number;failover_mode:"AUTO"|"MANUAL";forced_connection_id:string|null;action_routing_mode:"auto"|"split"|"split_by_capability";monitoring_path_id:string|null;provisioning_path_id:string|null};
 function UnifiedPathSettings({deviceId,canManage}:{deviceId:number;canManage:boolean}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[loaded,setLoaded]=useState(false);
@@ -79,9 +79,10 @@ function UnifiedPathSettings({deviceId,canManage}:{deviceId:number;canManage:boo
  }
  useEffect(()=>{void request();},[deviceId]);
  const locked=busy||!canManage||policy?.unified_enabled===1;
- const eligible=paths.filter(p=>p.is_enabled===1&&p.verified_revision===p.config_revision);
+ const eligible=paths.filter(p=>p.is_enabled===1&&p.verified_revision===p.config_revision&&p.last_check_status==="online"&&p.identity_matches===1);
  const monitorPaths=eligible.filter(p=>p.task_scope!=="provisioning_only"&&p.capabilities.some(c=>["identity","pppoe_active","onu_optical"].includes(c)));
- const provisionPaths=eligible.filter(p=>p.task_scope!=="monitoring_only"&&!p.protocol.startsWith("snmp_")&&p.capabilities.some(c=>["pppoe_create","pppoe_set_enabled","switch_port_set","onu_reboot"].includes(c)));
+ const provisionPaths=eligible.filter(p=>p.task_scope!=="monitoring_only"&&["https_rest","api_ssl","ssh","netconf","outbound_agent"].includes(p.protocol)&&p.capabilities.some(c=>["pppoe_create","pppoe_set_enabled","switch_port_set","onu_reboot"].includes(c)));
+ const invalidSelection=(mode==="manual"&&!eligible.some(p=>p.id===pin))||(routing==="split_by_capability"&&(!monitorPaths.some(p=>p.id===monitor)||!provisionPaths.some(p=>p.id===provision)||(mode==="manual"&&(pin!==monitor||pin!==provision))));
  const choose=(current:string,set:(v:string)=>void,choices:UnifiedPathRow[],label:string)=><label style={{display:"grid",gap:4}}><UiText value={label}/><select value={current} onChange={e=>{set(e.target.value);setDirty(true)}}><option value=""><UiText value="Select verified enabled path"/></option>{choices.map(p=><option key={p.id} value={p.id}>#{p.priority} · {p.transport_via} / {p.protocol}</option>)}</select></label>;
  function move(i:number,offset:number){const next=[...paths],n=i+offset;if(n<0||n>=next.length)return;[next[i],next[n]]=[next[n],next[i]];setPaths(next);setDirty(true);}
  const protocols=transport==="direct_public"||transport==="cf_tunnel"?["https_rest"]:transport==="router_agent"?["outbound_agent"]:["api_ssl","binary_api","ssh","telnet","snmp_v1","snmp_v2c","snmp_v3","snmp_traps","netconf","tr069","https_rest"];
@@ -99,7 +100,8 @@ function UnifiedPathSettings({deviceId,canManage}:{deviceId:number;canManage:boo
       {p.endpoint&&<small>{p.endpoint}{p.endpoint_port?":"+p.endpoint_port:""}</small>}
       <div style={{display:"flex",gap:6}}><button type="button" disabled={i===0} onClick={()=>move(i,-1)} aria-label="Move path up">↑</button><button type="button" disabled={i===paths.length-1} onClick={()=>move(i,1)} aria-label="Move path down">↓</button></div>
     </div>)}
-    {canManage&&<button type="button" disabled={!dirty} onClick={()=>void request("unified_path_save",{expected_revision:policy.policy_revision,connection_mode:mode,pinned_path_id:mode==="manual"?pin:null,action_routing_mode:routing,monitoring_path_id:routing==="split_by_capability"?monitor:null,provisioning_path_id:routing==="split_by_capability"?provision:null,path_order:paths.map(p=>p.id)})}><UiText value="Save review priorities"/></button>}
+    {invalidSelection&&<small role="status"><UiText value="Select a currently online, identity-matched path or return to automatic routing."/></small>}
+    {canManage&&<button type="button" disabled={!dirty||invalidSelection} onClick={()=>void request("unified_path_save",{expected_revision:policy.policy_revision,connection_mode:mode,pinned_path_id:mode==="manual"?pin:null,action_routing_mode:routing,monitoring_path_id:routing==="split_by_capability"?monitor:null,provisioning_path_id:routing==="split_by_capability"?provision:null,path_order:paths.map(p=>p.id)})}><UiText value="Save review priorities"/></button>}
     <details><summary><UiText value="Add disabled candidate"/></summary><div style={{display:"grid",gap:6,marginTop:8}}>
      <label>Transport <select value={transport} onChange={e=>{const v=e.target.value;setTransport(v);setProtocol(v==="router_agent"?"outbound_agent":v==="direct_public"||v==="cf_tunnel"?"https_rest":"snmp_v3");setEndpoint("");setPort("");}}>{["direct_public","cf_tunnel","oracle_vpn","lan_collector","router_agent"].map(v=><option key={v} value={v}>{collectorDisplayText(v)}</option>)}</select></label>
      <label>Protocol <select value={protocol} onChange={e=>setProtocol(e.target.value)}>{protocols.map(p=><option key={p}>{p}</option>)}</select></label>

@@ -161,7 +161,11 @@ async function testUnifiedSettings(){
   assert.equal(f.prepare("SELECT count(*) n FROM mikrotik_router_connection_modes WHERE enabled=1").get().n,6,"Legacy active paths unchanged");
   assert.equal(f.prepare("SELECT count(*) n FROM nms_device_connection_policy WHERE unified_enabled<>0").get().n,0);
   assert.equal(f.prepare("PRAGMA foreign_key_check").all().length,0);
-  f.close();console.log("PASS: scoped review path import, 4+ ranks, stale settings and disabled pin rejection");
+  const pathUi=readFileSync("app/routes/nms.tsx","utf8");
+  assert.ok(pathUi.includes('p.last_check_status==="online"&&p.identity_matches===1'));
+  assert.ok(pathUi.includes('["https_rest","api_ssl","ssh","netconf","outbound_agent"].includes(p.protocol)'));
+  assert.ok(pathUi.includes("disabled={!dirty||invalidSelection}"));
+  f.close();console.log("PASS: scoped review path import, 4+ ranks, health and identity pin guards, safe provisioning protocol pins and CAS races");
 }
 async function main(){
   await testUnifiedSettings();
