@@ -134,6 +134,15 @@ function statement(sql,args=[]){
   return {bind(...values){return statement(sql,values);},async all(){return {results:execute()};},async first(){return execute()[0]||null;}};
 }
 const db={prepare:statement};
+const {loadLatestRosterPayments}=load('app/lib/roster-latest-payment.server.ts');
+const sharedReceipts=await loadLatestRosterPayments(db,[1,2,3],{staffId:100,allBranches:false});
+assert.equal(sharedReceipts.get(1)?.payment_method,'nagad');
+assert.equal(sharedReceipts.has(2),false,'A foreign customer ID is filtered at the shared receipt query');
+assert.equal(sharedReceipts.has(3),false,'A pending receipt never supplies a badge');
+const beforeEmpty=queries.length;
+assert.equal((await loadLatestRosterPayments(db,[],{staffId:100,allBranches:false})).size,0);
+assert.equal(queries.length,beforeEmpty,'No extra receipt query for an empty result page');
+queries=[];
 const actor=(staffId,role='staff',permissions=['customers.view'])=>({staffId,role,permissions});
 const call=(query='')=>route.loader({context:{cloudflare:{env:{DB:db}}},request:new Request('https://erp.example.invalid/network/online-clients'+query)});
 const read=(ids=[1],allBranches=true)=>loadClientNetworkObservations(db,ids,{staffId:100,allBranches},allBranches,now);
@@ -472,7 +481,11 @@ assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).replace(/
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="1"')).replace(/<[^>]+>/g,' ').match(/Partial\s+৳250/),'Completed collection and discount reduce the rendered due');
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="4"')).includes('billing-paid-text'),'Approved settlement renders the shared Paid menu');
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="5"')).includes('No invoice'),'Missing bill stays distinct from Paid');
-assert.ok(responsiveRows.find(row=>row.includes('data-client-id="1"')).includes('data-payment-method="nagad"'),'Payment group uses only the actual completed receipt method');
+const nagadBadge=responsiveRows.find(row=>row.includes('data-client-id="1"')).match(/<span[^>]*data-payment-method="nagad"[^>]*>[\s\S]*?<\/span>/)?.[0];
+assert.match(nagadBadge,/payment-method-icon-only/,'Monitoring uses the same icon-only badge as Billing');
+assert.match(nagadBadge,/role="img" aria-label="Nagad"/,'The name remains accessible');
+assert.match(nagadBadge,/data-brand="nagad"/);
+assert.doesNotMatch(nagadBadge,/>Nagad</,'No redundant visible brand name');
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes('class="ocm-expiry expired" title="2000-01-01"'),'Expiry data comes from the permitted customer field');
 assert.ok(!pageHtml.includes('ocm-cards'),'No hidden duplicate mobile markup');
 const rosterCss=fs.readFileSync('app/styles/client-roster.css','utf8');

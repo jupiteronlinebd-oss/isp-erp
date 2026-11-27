@@ -19,7 +19,8 @@ const customerRemainingDays = (value: string | null | undefined): string => {
 import { ConnectionDuration } from "../components/connection-duration";
 import { CustomerConnectionControl } from "../components/customer-connection-control";
 import { ClientNetworkDetails, ClientRemoteIpLink, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
-import { BrandIcon } from "../components/BrandIcon";
+import { loadLatestRosterPayments } from "../lib/roster-latest-payment.server";
+import { BrandIcon, PaymentMethodBadge } from "../components/BrandIcon";
 import { BillingStatusAction } from "../components/BillingStatusAction";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -108,9 +109,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       for(const photo of photos.results||[])photoIds.add(Number(photo.id));
     }catch{/* Older schema or unavailable document metadata: show initials. */}
   }
+  const canReadReceiptMethod=filterPayments&&hasPermission(session,"payments.view")&&mayReadColumn("Payment Date");
+  const receipts=canReadReceiptMethod?await loadLatestRosterPayments(db,customerRows.map(row=>Number(row.id)),{staffId:session.staffId,allBranches:adminScope}).catch(()=>null):null;
   const data = customerRows.map((row: any) => {
     const observation = observations?.observations.get(Number(row.id));
-    return { ...row, roster_has_photo:photoIds.has(Number(row.id))?1:0, live_traffic: observation ? {
+    const receipt=receipts?.get(Number(row.id));
+    return { ...row, ...(receipt?.payment_method?{roster_receipt_method:receipt.payment_method,roster_receipt_date:receipt.payment_date}:{}), roster_has_photo:photoIds.has(Number(row.id))?1:0, live_traffic: observation ? {
       live_pppoe_ip: observation.ip_state==="live"?observation.live_pppoe_ip:null, ip_state:observation.ip_state,
       download_bps: observation.download_bps, upload_bps: observation.upload_bps,
       sampled_at: observation.rate_sampled_at, is_fresh: Boolean(observation.rate_sampled_at),
@@ -572,7 +576,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td title={t("VAT is not tracked in the customer ledger")}>—</td>
                     <td><span className={Number(customer.due)>0?"roster-due":"roster-paid"}>{money(customer.due)}</span></td>
                     <td>{money(customer.advance)}</td>
-                    <td>{customer.last_payment||"—"}</td>
+                    <td>{canViewPayments&&customer.roster_receipt_method?<span className="bl-payment-meta"><PaymentMethodBadge method={customer.roster_receipt_method} iconOnly/>{customer.roster_receipt_date||"—"}</span>:customer.last_payment||"—"}</td>
                     <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span>{phoneRoster&&sourceFieldVisible("c2")&&canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
                     <td><span className={"roster-presence "+String(customer.connection_status||"unknown")}>{localizedKnownStatus(customer.connection_status||"unknown")}</span></td>

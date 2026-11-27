@@ -61,8 +61,8 @@ function moduleFor(filename) {
   let original = fs.readFileSync(absolute,'utf8');
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,9,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server|roster-latest-payment.server)";/.test(line));
+    assert.equal(imports.length,10,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
@@ -153,6 +153,7 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
   const directory=await customerPage.loader(args('/customers?limit=50'));
   assert.deepEqual(ids(directory.data),expected,'HTML directory loader must share API row scope');
   assert.equal(directory.total,expected.length,'HTML directory total scope');
+  assert.ok(directory.data.every(row=>row.roster_receipt_method==='cash'&&row.roster_receipt_date===today),'Authorized scoped rows use their own real receipt method');
   for(const counter of ['active','due','newThisMonth'])assert.equal(directory.stats[counter],expected.length,'HTML directory '+counter+' KPI scope');
   assert.equal(directory.stats.presence.total,expected.length,'HTML directory presence scope');
   for(const [key,prefix] of [['servers','router-'],['protocols','protocol-'],['profiles','profile-'],['clientTypes','type-'],['connectionTypes','connection-']]) {
@@ -195,6 +196,11 @@ for(const id of ['c13','c15']){
   await assert.rejects(customerPage.loader(args('/customers?payment_status=paid')),error=>error.status===403);
   if(id==='c15')await assert.rejects(customerPage.loader(args('/customers?sort=due')),error=>error.status===403);
 }
+setDeniedClientColumn('c17');
+assert.ok((await customerPage.loader(args('/customers'))).data.every(row=>!('roster_receipt_method' in row)&&!('roster_receipt_date' in row)),'Denied Payment Date suppresses method and date metadata');
+principal=actor(100,'manager',permissions.filter(grant=>grant!=='payments.view'));
+assert.ok((await customerPage.loader(args('/customers'))).data.every(row=>!('roster_receipt_method' in row)&&!('roster_receipt_date' in row)),'Billing view alone cannot reveal the new receipt metadata');
+principal=actor();
 setDeniedClientColumn('c18');
 const deniedServer=await customerPage.loader(args('/customers'));
 assert.equal(deniedServer.canFilterServer,false);assert.equal(deniedServer.filterOptions.servers.length,0);
