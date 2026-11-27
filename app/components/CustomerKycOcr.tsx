@@ -155,7 +155,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    setPrepared(false);setKind(null);setNumber("");setUploadedName("");setSideCount(0);setTurns(0);
   }
   setFields({});setProfileSuggestion({});
-  setStatus("Preparing locally in your browser…");
+  setStatus(t("Starting scanner…"));
   scanLock.current=true;setBusy(true);onBusyChange?.(true);
   let worker:Awaited<ReturnType<typeof import("tesseract.js").createWorker>>|undefined;
   try{
@@ -176,7 +176,10 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     const reader=worker;
     for(let i=0;i<originals.length&&live.current;i++){
      const original=originals[i];
+     setStatus(t("Reading image")+(originals.length>1?" "+(i+1)+"/"+originals.length:"")+"…");
      let best=empty(),orientation=empty();
+     const checkedBack=new Set<number>();
+     const foundIdentity=()=>isNid(best.type)&&best.confidence>=70&&complete(best)===3;
      const parentCandidates:KycFields[]=[];
      const ready=()=>registrationScore>=70
        ||(best.type&&best.confidence>=70&&(!isNid(best.type)||(complete(best)===3&&Boolean(best.fields.father_name)&&Boolean(best.fields.mother_name))));
@@ -223,7 +226,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
        if(live.current)consider((await reader.recognize(canvas,rectangle?{rectangle}:undefined)).data,angle,enhance);
       };
       const scanAddressSide=async(angle:number)=>{
-       if(originals.length!==1||!isNid(best.type)||backCandidates.has(i))return;
+       if(originals.length!==1||!isNid(best.type)||backCandidates.has(i)||checkedBack.has(angle))return;
        const region=makeCanvas(angle,true);if(!region)return;
        try{
         if(region.height>=region.width*1.08){
@@ -264,10 +267,14 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
            if(ready()||scans>=12)break;
            const span=Math.round(extent*amount),from=Math.round((extent-span)*(offset?1:0));
            await recognize(canvas,angle,true,vertical?{left:0,top:from,width,height:span}:{left:from,top:0,width:span,height});
+           if(offset&&amount===.55&&backCandidates.has(i))checkedBack.add(angle);
            scans++;
           }
          }
-         if(ready()||(originals.length===2&&!best.type&&orientation.confidence>=70))break;
+         // Once readable core information identifies the page and its angle,
+         // don't repeat the whole OCR pass at other angles for missing text.
+         // Both regions at the verified angle still get checked for helpful labels.
+         if(ready()||foundIdentity()||(originals.length===2&&!best.type&&orientation.confidence>=70))break;
         }finally{canvas.width=0;canvas.height=0;}
        }
       }
@@ -294,6 +301,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    }catch{ocrUnavailable=true;results.length=0;}
    finally{if(worker)try{await worker.terminate();}catch{/* close the local reader */}}
    if(!ref.current||!live.current)return;
+   setStatus(t("Preparing photos to save…"));
    const paired=originals.map((file,index)=>({file,angle:results[index]?.angle??0,enhance:results[index]?.enhance??false}));
    const qualified=results.filter(item=>item.type&&item.confidence>=55);
    const sorted=qualified.map((item,index)=>({item,index})).sort((a,b)=>complete(b.item)-complete(a.item)||b.item.confidence-a.item.confidence);
@@ -467,7 +475,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     <summary>{t("Review prepared image")} · {sideCount===2?t("Both sides"):t("One image")}{turns>0?" · "+t("Rotated to read"):""}</summary>
     <img src={previewUrl} alt={t("Prepared document, check that the text is clear")} style={{display:"block",maxWidth:"100%",maxHeight:680,objectFit:"contain",marginTop:6}}/>
    </details>}
-   {(busy||status) && <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{busy?"Processing…":status}</p>}
+   {(busy||status) && <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{status||t("Processing…")}</p>}
    {(profileSuggestion.gender||profileSuggestion.profile)&&<div role="status" style={{fontSize:12,color:"#334155"}}>{profileSuggestion.gender&&<div>লিঙ্গের পরামর্শ / Gender suggestion: <strong>{profileSuggestion.gender==="male"?"Male":"Female"}</strong></div>}{profileSuggestion.profile&&<div>প্রোফাইলের পরামর্শ / Profile suggestion: <strong>Corporate</strong></div>}<small>পরিচয়পত্রের লেখা থেকে। সেভ করার আগে মিলিয়ে নিন।</small></div>}
    {Object.keys(fields).length>0?<div style={{display:"grid",gap:9}}>
     <p style={{margin:0,fontSize:12,color:"#334155"}}>OCR candidates ready: {Object.keys(fields).map(x=>x.replaceAll("_"," ")).join(", ")}. Verify spelling, ID number, date of birth and address.</p>

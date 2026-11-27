@@ -267,6 +267,11 @@ try{
  assert.equal(upsideDown.named("kyc_document_type").props.value,"nid_old");
  assert.ok(adapter.angles.includes(Math.PI),"A confidently read upside-down image is rotated in its saved copy");
  assert.equal(adapter.angles.at(-1),Math.PI,"Saved rotation matches the confident scan, not a less-readable input angle");
+ const limitedRepeat=new Component();
+ const clearCore=laminated.replace(/^.*(?:পিতা|মাতা).*\n/gm,"");
+ await limitedRepeat.scan([{text:clearCore,confidence:93},{text:clearCore,confidence:92}]);
+ assert.equal(adapter.recognitions,2,"Once the core ID and orientation are clear, do not scan three more full orientations for absent labels");
+ assert.equal(limitedRepeat.profile.get("nid_number").value,"8031564279");
  const wrongParentSource=new Component();
  const clean=laminated.replace(/^.*(?:পিতা|মাতা).*\n/gm,"");
  await wrongParentSource.scan([
