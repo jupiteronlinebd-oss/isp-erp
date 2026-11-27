@@ -454,6 +454,23 @@ reportedBindings=[...fixtureStorage,{name:"KEY",type:"secret_text",text:"do-not-
 providerCalls=[];providerDrift=true;assert.equal((await readStageProviderStatus(providerEnv,providerFetch)).rows[0].state,"unavailable");
 providerDrift=false;providerCalls=[];providerSplit=true;assert.equal((await readStageProviderStatus(providerEnv,providerFetch)).rows[0].state,"unavailable");assert.equal(providerCalls.length,1);
 providerCalls=[];assert.equal((await readStageProviderStatus({...providerEnv,RELEASE_PREVIEW_TARGETS:JSON.stringify([{worker:"isp-erp",origin:"https://isp-erp.example.test"}])},providerFetch)).configured,false);assert.equal(providerCalls.length,0);
+
+ // A null origin is explicit read-only inventory, not a verified preview host.
+ const privateWorker="stage-private-fixture",privateTenant="isp-private-fixture";
+ sqlite.prepare("INSERT INTO saas_tenants(tenant_id,display_name,state) VALUES(?,?,'pending')").run(privateTenant,"Private inventory fixture");
+ sqlite.prepare("INSERT INTO saas_resource_assignments(kind,resource_id,tenant_id) VALUES('worker',?,?)").run(privateWorker,privateTenant);
+ const privateBindings=fixtureStorage.map(b=>b.type==="d1"?{...b,id:"99999999-9999-9999-9999-999999999999"}:b.type==="kv_namespace"?{...b,namespace_id:"9".repeat(32)}:{...b,bucket_name:privateWorker+"-"+b.name.toLowerCase().replaceAll("_","-")});
+ for(const b of privateBindings)sqlite.prepare("INSERT INTO saas_resource_assignments(kind,resource_id,tenant_id) VALUES(?,?,?)").run(b.type==="d1"?"d1":b.type==="kv_namespace"?"kv":"r2",b.id??b.namespace_id??b.bucket_name,privateTenant);
+ let privateCalls=0;
+ const privateFetch=async(url,opt)=>{privateCalls++;assert.equal(opt.method,"GET");assert.ok(url.includes("/workers/scripts/"+privateWorker+"/"));return new Response(JSON.stringify({success:true,result:url.endsWith("/deployments")?{deployments:[{id:id(980),versions:[{version_id:id(981),percentage:100}]}]}:{id:id(981),number:1,resources:{bindings:privateBindings}}}))};
+ const privateEnv={...providerEnv,RELEASE_PREVIEW_TARGETS:JSON.stringify([{worker:privateWorker,origin:null}])};
+ const inventory=await readStageProviderStatus(privateEnv,privateFetch);
+ assert.equal(inventory.rows[0].domainVerified,false);assert.equal(inventory.rows[0].storageBindings,"matched");assert.equal(inventory.rows[0].mappedRelease,null);assert.equal(privateCalls,3);
+ sqlite.prepare("INSERT INTO saas_domains(hostname,tenant_id,verified_at_ms) VALUES(?,?,?)").run(privateWorker+".example.test",privateTenant,Date.now());
+ assert.equal((await readStageProviderStatus(privateEnv,privateFetch)).rows[0].state,"unavailable");assert.equal(privateCalls,3);
+ assert.equal((await readStageProviderStatus({...privateEnv,RELEASE_PREVIEW_TARGETS:JSON.stringify([{worker:"isp-erp",origin:null}])},privateFetch)).configured,false);
+ console.log("PASS private inventory: no domain verification or signed preview claimed");
+
 const historyPage=await (await call("/system-update",{},rehearsalEnv)).text();
 assert.ok(historyPage.includes("Update / Rollback History"));assert.ok(historyPage.includes("uncertain"));assert.ok(historyPage.includes("auto-rolled-back"));assert.ok(historyPage.includes("Synthetic rehearsals only"));assert.ok(historyPage.includes("Provider read-only connection not configured."));
 assert.equal((await call("/system-update",{},rehearsalEnv,{})).status,403);

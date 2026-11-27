@@ -213,7 +213,9 @@ export async function readStageProviderStatus(env,request=fetch){
   targets=JSON.parse(env.RELEASE_PREVIEW_TARGETS);
   if(!Array.isArray(targets)||targets.length<1||targets.length>8||new Set(targets.map(t=>t?.worker)).size!==targets.length)throw Error("targets");
   for(const t of targets){
-   if(!t||Object.keys(t).length!==2||!providerStageSlug(t.worker)||typeof t.origin!=="string")throw Error("target");
+   if(!t||Object.keys(t).length!==2||!Object.hasOwn(t,"origin")||!providerStageSlug(t.worker)||(t.origin!==null&&typeof t.origin!=="string"))throw Error("target");
+   // Null origin explicitly permits read-only inventory, never preview or execution.
+   if(t.origin===null)continue;
    const u=new URL(t.origin);
    if(u.protocol!=="https:"||u.origin!==t.origin||u.port||u.username||u.password||!u.hostname.startsWith(t.worker+".")||u.hostname.endsWith(".workers.dev")||u.hostname.endsWith(".pages.dev")||u.origin===env.MASTER_ORIGIN)throw Error("origin");
   }
@@ -236,7 +238,10 @@ export async function readStageProviderStatus(env,request=fetch){
  const rows=await Promise.all(targets.map(async t=>{
   const unavailable={worker:t.worker,state:"unavailable"};
   try{
-   const assignment=async()=>env.CONTROL_DB.prepare("SELECT a.tenant_id FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL").bind(t.worker,new URL(t.origin).hostname).first();
+   const privateInventory=t.origin===null;
+   const assignment=async()=>privateInventory
+    ?env.CONTROL_DB.prepare("SELECT a.tenant_id FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND t.state='pending' AND NOT EXISTS(SELECT 1 FROM saas_domains d WHERE d.tenant_id=t.tenant_id AND d.verified_at_ms IS NOT NULL)").bind(t.worker).first()
+    :env.CONTROL_DB.prepare("SELECT a.tenant_id FROM saas_resource_assignments a JOIN saas_tenants t ON t.tenant_id=a.tenant_id JOIN saas_domains d ON d.tenant_id=a.tenant_id WHERE a.kind='worker' AND a.resource_id=? AND t.state='pending' AND d.hostname=? AND d.verified_at_ms IS NOT NULL").bind(t.worker,new URL(t.origin).hostname).first();
    const a=await assignment();
    if(!a?.tenant_id)return unavailable;
    const before=single(await get(t.worker+"/deployments"));
@@ -244,12 +249,12 @@ export async function readStageProviderStatus(env,request=fetch){
    const storageAssignments=async()=>env.CONTROL_DB.prepare("SELECT kind,resource_id FROM saas_resource_assignments WHERE tenant_id=? AND kind IN ('d1','kv','r2') ORDER BY kind,resource_id").bind(a.tenant_id).all();
    const firstStorage=(await storageAssignments()).results;
    const storageBindings=stageStorageBindingState(v.resources?.bindings,firstStorage);
-   const mappedRelease=storageBindings==="matched"?await readSignedStageMapping(env,{accountId:account,tenantId:a.tenant_id,workerName:t.worker,providerVersionId:before.versionId},v.resources.bindings):null;
+   const mappedRelease=!privateInventory&&storageBindings==="matched"?await readSignedStageMapping(env,{accountId:account,tenantId:a.tenant_id,workerName:t.worker,providerVersionId:before.versionId},v.resources.bindings):null;
    const after=single(await get(t.worker+"/deployments"));
    const again=await assignment();
    const lastStorage=(await storageAssignments()).results;
    if(again?.tenant_id!==a.tenant_id||before.deploymentId!==after.deploymentId||before.versionId!==after.versionId||v.id!==before.versionId||!Number.isSafeInteger(v.number)||v.number<1||JSON.stringify(firstStorage)!==JSON.stringify(lastStorage))throw Error("stale");
-   return {worker:t.worker,tenantId:a.tenant_id,state:"observed",...before,number:v.number,storageBindings,mappedRelease};
+   return {worker:t.worker,tenantId:a.tenant_id,state:"observed",...before,number:v.number,storageBindings,mappedRelease,domainVerified:!privateInventory};
   }catch{return unavailable}
  }));
  return {configured:true,rows};
@@ -333,7 +338,7 @@ export async function readReleaseAttemptHistory(db){
 }
 function providerAndHistorySection(provider,history,escape){
  const cell=v=>"<td>"+escape(v)+"</td>";
- const rows=(provider?.rows||[]).map(r=>"<tr>"+cell(r.worker)+cell(r.tenantId||"—")+cell(r.state==="observed"?"Cloudflare version "+r.number:"Unavailable / changed")+cell(r.versionId||"—")+cell(r.deploymentId||"—")+cell(r.storageBindings==="matched"?"Registry matched":"Not verified")+cell(r.mappedRelease?"Signed mapping: "+r.mappedRelease:"Not verified")+"</tr>").join("");
+ const rows=(provider?.rows||[]).map(r=>"<tr>"+cell(r.worker)+cell(r.tenantId||"—")+cell(r.state==="observed"?"Cloudflare version "+r.number:"Unavailable / changed")+cell(r.versionId||"—")+cell(r.deploymentId||"—")+cell(r.storageBindings==="matched"?"Registry matched":"Not verified")+cell(r.domainVerified===false?"Private inventory — domain unverified":r.mappedRelease?"Signed mapping: "+r.mappedRelease:"Not verified")+"</tr>").join("");
  const attempts=(history||[]).map(a=>"<tr>"+cell(a.tenantId)+cell(a.worker)+cell(a.operation)+cell(a.version)+cell(a.outcome)+cell(Number.isSafeInteger(a.createdAt)&&a.createdAt>=0&&a.createdAt<8640000000000?new Date(a.createdAt*1000).toISOString():"Unknown")+cell(a.attemptId)+cell(a.deploymentId||"—")+"</tr>").join("");
  return '<section><h2>Current Cloudflare stage versions</h2><p>'+escape(provider?.configured?"Read-only provider observation, storage registry comparison and signed publisher mapping. Not independent proof of code bytes, credential isolation, health, backup, or deployment authorization.":"Provider read-only connection not configured.")+'</p><div class="table"><table><thead><tr><th>Stage worker</th><th>ISP</th><th>Provider version</th><th>Version ID</th><th>Deployment ID</th><th>Storage bindings</th><th>Signed release mapping</th></tr></thead><tbody>'+(rows||'<tr><td colspan="7">No stage readback available.</td></tr>')+'</tbody></table></div></section><section><h2>Update / Rollback History</h2><p>Synthetic rehearsals only. Outstanding or unresolved uncertain attempts remain locked. A verified synthetic recovery is shown separately; production automatic recovery remains inactive.</p><div class="table"><table><thead><tr><th>ISP</th><th>Worker</th><th>Operation</th><th>Target release</th><th>Outcome</th><th>UTC time</th><th>Attempt ID</th><th>Deployment ID</th></tr></thead><tbody>'+(attempts||'<tr><td colspan="8">No rehearsal records.</td></tr>')+'</tbody></table></div></section>';
 }
