@@ -516,7 +516,7 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
 # device-scoped, attempt-specific durable claim and authorization callback.
 # Never use this as an arbitrary RouterOS API proxy or retry an uncertain write.
 def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
-                       consume_authorization, dial=socket.create_connection,
+                       consume_authorization, state_only=True, dial=socket.create_connection,
                        tls_context=ssl.create_default_context, permit_clock=time.monotonic):
     attempted = False
     base = {}
@@ -548,8 +548,12 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
         warning = field(command["profile_warning"], 240)
         enabled, force = command["enabled"], command["force_password"]
         if (command["service"] != "pppoe" or type(enabled) is not bool or
-                type(force) is not bool or (force and not password)):
+                type(force) is not bool or (force and not password) or type(state_only) is not bool):
             raise ValueError("invalid PPPoE command")
+        # The current ERP approval is pppoe_state only. Provisioning, profile
+        # and password changes require a separate future capability grant.
+        if state_only and (force or password or profile or warning):
+            raise ValueError("state-only capability cannot provision or change credentials/profile")
         if r.get("allow_pppoe_changes") is not True:
             raise ValueError("local PPPoE management not enabled")
         serial = expected_serial(r)
@@ -643,6 +647,8 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
                     return ids
                 desired_disabled = "no" if enabled else "yes"
                 initial = lookup()
+                if state_only and (initial is None or initial["service"] != "pppoe"):
+                    raise ValueError("state-only capability requires existing exact PPPoE secret")
                 kick = not enabled
                 if initial is None:
                     if not password or not profile:

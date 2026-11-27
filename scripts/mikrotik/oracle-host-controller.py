@@ -540,7 +540,7 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
             try:
                 observed = probe.execute_pppoe_sync(
                     router, ip, ca, credential, command, authorized,
-                    consume_authorization=consume_once)
+                    consume_authorization=consume_once, state_only=True)
                 outcome = observed.get("outcome")
                 if (outcome not in outcomes or observed.get("id") != command["id"]
                         or type(observed.get("id")) is not int
