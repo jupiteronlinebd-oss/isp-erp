@@ -9,3 +9,7 @@ export function crc16Ccitt(text:string):string;
 export type SyntheticSslcommerzScope={tenantId:string;provider:"SSL_COMMERZ_PAYBILL";accountRef:string;environment:"sandbox";synthetic:true};
 export type SyntheticSslcommerzOrder=Pick<SyntheticSslcommerzScope,"tenantId"|"provider"|"accountRef">&{customerCode:string;invoiceId:string;orderId:string;merchantId:string;trxId:string;amountMinor:number;currency:"BDT"};
 export function verifyMockSslcommerzOrder(args:{scope:SyntheticSslcommerzScope;expected:SyntheticSslcommerzOrder;validationId:string;queryValidation:(scope:SyntheticSslcommerzScope,validationId:string)=>Promise<unknown>}):Promise<SyntheticSslcommerzOrder&{status:"success"}>;
+
+export type SyntheticShurjopayScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"SHURJOPAY_PAYBILL"};
+export type SyntheticShurjopayOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"SHURJOPAY_PAYBILL";providerOrderId:string};
+export function verifyMockShurjopayOrder(args:{scope:SyntheticShurjopayScope;expected:SyntheticShurjopayOrder;providerOrderId:string;queryVerification:(scope:SyntheticShurjopayScope,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticShurjopayOrder&{status:"success"}>;

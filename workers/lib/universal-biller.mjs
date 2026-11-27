@@ -129,3 +129,43 @@ export async function verifyMockSslcommerzOrder({scope,expected,validationId,que
  // data, raw responses, credentials or a claim of a live financial settlement.
  return {...order,status:'success'};
 }
+
+// shurjoPay verification response contract. Synthetic, no transport or settlement.
+// The provider payment ID must already be stored from authenticated checkout;
+// a browser return or IPN cannot select another order to verify.
+// https://shurjopay.com.bd/frontend-developers/direct-integration-with-api
+export async function verifyMockShurjopayOrder({scope,expected,providerOrderId,queryVerification}){
+ assertMockScope(scope);
+ if(scope.provider!=='SHURJOPAY_PAYBILL'||typeof queryVerification!=='function'||
+    !expected||expected.tenantId!==scope.tenantId||expected.provider!==scope.provider||expected.accountRef!==scope.accountRef||
+    !['customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId'].every(k=>safeId(expected[k]))||
+    !safeId(providerOrderId)||providerOrderId!==expected.providerOrderId||expected.trxId==='0'||
+    !validAmount(expected.amountMinor)||expected.currency!=='BDT')throw Error('Invalid synthetic shurjoPay order');
+ const order=Object.freeze(Object.fromEntries(['tenantId','provider','accountRef','customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId','amountMinor','currency'].map(k=>[k,expected[k]])));
+ const context=Object.freeze({tenantId:order.tenantId,provider:order.provider,accountRef:order.accountRef,environment:'sandbox',synthetic:true});
+ const result=await queryVerification(context,order.providerOrderId);
+ if(!Array.isArray(result)||result.length!==1||!result[0]||typeof result[0]!=='object'||Array.isArray(result[0]))throw Error('Ambiguous shurjoPay verification');
+ const receipt=result[0];
+ // The public sample uses four decimal places; no rounding, discounts,
+ // currency conversion, partial payments or non-zero sub-poisha are admitted.
+ const minor=v=>{
+  const s=typeof v==='number'&&Number.isFinite(v)?String(v):v;
+  if(typeof s!=='string'||!/^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2}0{0,2})?$/.test(s))return NaN;
+  const [whole,fraction='']=s.split('.');
+  return Number(whole)*100+Number(fraction.padEnd(2,'0').slice(0,2));
+ };
+ const received=own(receipt,'received_amount')?minor(receipt.received_amount):minor(receipt.recived_amount);
+ if((receipt.sp_code!==1000&&receipt.sp_code!=='1000')||
+    receipt.order_id!==order.providerOrderId||receipt.customer_order_id!==order.orderId||
+    receipt.bank_trx_id!==order.trxId||receipt.currency!=='BDT'||
+    minor(receipt.amount)!==order.amountMinor||minor(receipt.payable_amount)!==order.amountMinor||received!==order.amountMinor||
+    (own(receipt,'received_amount')&&own(receipt,'recived_amount')&&minor(receipt.recived_amount)!==received)||
+    (own(receipt,'discount_amount')&&minor(receipt.discount_amount)!==0)||
+    (own(receipt,'disc_percent')&&minor(receipt.disc_percent)!==0)||
+    (own(receipt,'usd_amt')&&minor(receipt.usd_amt)!==0)||
+    (own(receipt,'bank_status')&&!['Success','Successful'].includes(receipt.bank_status))||
+    (own(receipt,'transaction_status')&&!['Success','Successful','Completed'].includes(receipt.transaction_status)))throw Error('shurjoPay verification mismatch or review required');
+ // Store/account identity is supplied by the independently scoped mock query,
+ // not attested by this public response. Never expose raw card or payer data.
+ return {...order,status:'success'};
+}

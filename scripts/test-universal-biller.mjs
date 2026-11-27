@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
+import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
 let passed=0;const eq=(a,b)=>{assert.deepEqual(a,b);passed++;};const rejects=async f=>{await assert.rejects(f);passed++;};const throws=f=>{assert.throws(f);passed++;};
 // Fake data only; no production credentials, real provider calls or PPPoE commands.
 const key=randomBytes(32),now=1800000000000;
@@ -31,5 +31,23 @@ eq(crc16Ccitt('123456789'),'29B1');const tlv=(t,v)=>t+String(v.length).padStart(
  await rejects(()=>sslVerify(sslReceipt,{queryValidation:async()=>{throw Error('synthetic timeout');}}));
  const sslMutable={...sslOrder};const sslResult=await sslVerify(sslReceipt,{expected:sslMutable,queryValidation:async()=>{sslMutable.amountMinor=1;sslMutable.customerCode='OTHER';return sslReceipt;}});
  eq(sslResult,sslOrder);eq(Object.hasOwn(sslResult,'card_no'),false);
+
+
+ // shurjoPay documented verification array and conservative synthetic success fixture.
+ const spScope={tenantId:'fixture-a',provider:'SHURJOPAY_PAYBILL',accountRef:'fixture-account',environment:'sandbox',synthetic:true};
+ const spOrder={...base,tenantId:spScope.tenantId,provider:spScope.provider,accountRef:spScope.accountRef,providerOrderId:'SP-1'};
+ const spReceipt={sp_code:'1000',order_id:'SP-1',customer_order_id:base.orderId,bank_trx_id:base.trxId,currency:'BDT',amount:'600.0000',payable_amount:'600.0000',recived_amount:'600.0000',discount_amount:'0.0000',disc_percent:0,usd_amt:'0.0000',bank_status:'Success',transaction_status:'Completed',card_number:'SYNTHETIC'};
+ const spVerify=(receipt=[spReceipt],overrides={})=>verifyMockShurjopayOrder({scope:spScope,expected:spOrder,providerOrderId:'SP-1',queryVerification:async(scope,id)=>{eq(scope,spScope);eq(id,'SP-1');return receipt;},...overrides});
+ eq(await spVerify(),spOrder);
+ eq(await spVerify([{...spReceipt,sp_code:1000,amount:600,payable_amount:'600',received_amount:'600.00'}]),spOrder);
+ for(const changes of [{sp_code:'1001'},{sp_code:1002},{sp_code:undefined},{order_id:'OTHER'},{customer_order_id:'OTHER'},{bank_trx_id:'0'},{bank_trx_id:'OTHER'},{currency:'USD'},{amount:'599.99'},{amount:'600.0001'},{amount:'6e2'},{payable_amount:'599.00'},{recived_amount:'0.0000'},{received_amount:'599.99'},{discount_amount:'1.00'},{disc_percent:1},{usd_amt:'1.00'},{bank_status:'Cancel'},{transaction_status:'Cancelled'}])await rejects(()=>spVerify([{...spReceipt,...changes}]));
+ const {recived_amount,...spCorrectSpelling}=spReceipt;
+ eq(await spVerify([{...spCorrectSpelling,received_amount:'600.00'}]),spOrder);
+ await rejects(()=>spVerify([spCorrectSpelling]));await rejects(()=>spVerify([]));await rejects(()=>spVerify([spReceipt,spReceipt]));await rejects(()=>spVerify(spReceipt));await rejects(()=>spVerify([null]));
+ await rejects(()=>spVerify([spReceipt],{scope:{...spScope,environment:'live'}}));await rejects(()=>spVerify([spReceipt],{scope:{...spScope,synthetic:false}}));
+ await rejects(()=>spVerify([spReceipt],{expected:{...spOrder,tenantId:'other'}}));await rejects(()=>spVerify([spReceipt],{expected:{...spOrder,accountRef:'other'}}));
+ await rejects(()=>spVerify([spReceipt],{providerOrderId:'OTHER'}));await rejects(()=>spVerify([spReceipt],{queryVerification:async()=>{throw Error('synthetic timeout');}}));
+ const spMutable={...spOrder};const spResult=await spVerify([spReceipt],{expected:spMutable,queryVerification:async()=>{spMutable.providerOrderId='OTHER';spMutable.amountMinor=1;return [spReceipt];}});
+ eq(spResult,spOrder);eq(Object.hasOwn(spResult,'card_number'),false);
 
 console.log(`PASS ${passed} mock Biller, QR and negative assertions; no provider, live ledger or real device ACK verified`);
