@@ -113,3 +113,22 @@ END;
 CREATE TRIGGER IF NOT EXISTS saas_release_artifact_no_delete BEFORE DELETE ON saas_release_artifact_registry BEGIN
  SELECT RAISE(ABORT,'release artifacts are immutable');
 END;
+
+-- Global desired automatic-release policy. This is NOT a provider execution
+-- permission. No tenant business database is touched by this control schema.
+CREATE TABLE IF NOT EXISTS saas_release_policy_revisions (
+ revision INTEGER PRIMARY KEY NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+ auto_update INTEGER NOT NULL CHECK(typeof(auto_update)='integer' AND auto_update IN (0,1)),
+ auto_rollback INTEGER NOT NULL CHECK(typeof(auto_rollback)='integer' AND auto_rollback IN (0,1)),
+ channel TEXT NOT NULL CHECK(channel='stable'),
+ actor_subject TEXT NOT NULL CHECK(length(trim(actor_subject)) BETWEEN 1 AND 256),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT OR IGNORE INTO saas_release_policy_revisions(revision,auto_update,auto_rollback,channel,actor_subject)
+ VALUES(1,1,1,'stable','initial-owner-approved-default');
+CREATE TRIGGER IF NOT EXISTS saas_release_policy_no_update BEFORE UPDATE ON saas_release_policy_revisions BEGIN
+ SELECT RAISE(ABORT,'release policy revisions are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_release_policy_no_delete BEFORE DELETE ON saas_release_policy_revisions BEGIN
+ SELECT RAISE(ABORT,'release policy revisions are immutable');
+END;

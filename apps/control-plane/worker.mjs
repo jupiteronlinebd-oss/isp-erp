@@ -1,4 +1,4 @@
-import {readReleaseCatalogState,refreshReleaseCatalog,releaseCatalogPage} from "./releases.mjs";
+import {readReleaseCatalogState,refreshReleaseCatalog,releaseCatalogPage,readReleasePolicy,saveReleasePolicy} from "./releases.mjs";
 // Standalone control-plane Worker. Never bind the ERP DB/CACHE or deploy via the ERP workflow.
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const EMAIL=/^[^\s@]+@[^\s@]+$/;
@@ -162,7 +162,8 @@ export default {
   if(url.pathname==="/system-update"&&request.method==="GET"){
    try{
     const state=await readReleaseCatalogState(db);
-    return reply(releaseCatalogPage(state,!!env.RELEASE_CATALOG&&!!env.RELEASE_CATALOG_PUBLIC_JWK,esc),200,{"Content-Type":"text/html; charset=utf-8"});
+    const policy=await readReleasePolicy(db);
+    return reply(releaseCatalogPage(state,!!env.RELEASE_CATALOG&&!!env.RELEASE_CATALOG_PUBLIC_JWK,esc,policy),200,{"Content-Type":"text/html; charset=utf-8"});
    }catch{return reply("Release registry unavailable",503)}
   }
   if(url.pathname==="/system-update/catalog"&&request.method==="POST"){
@@ -172,7 +173,14 @@ export default {
    const result=await refreshReleaseCatalog(env,"access-email:"+actor);
    return result.ok?reply("Catalog verified; no deployment performed",303,{Location:"/system-update"}):reply("Catalog refresh refused: "+result.reason,result.status);
   }
-  if(["/","/api/tenants","/tenants","/tenants/configure","/system-update","/system-update/catalog"].includes(url.pathname))return reply("Method not allowed",405);
+
+  if(url.pathname==="/system-update/policy"&&request.method==="POST"){
+   if(request.headers.get("Origin")!==origin)return reply("Forbidden",403);
+   let form;try{form=await readBoundedForm(request,512)}catch{return reply("Invalid release policy",400)}
+   const result=await saveReleasePolicy(db,form,"access-email:"+actor);
+   return result.ok?reply("Policy saved; deployment not activated",303,{Location:"/system-update"}):reply("Policy refused: "+result.reason,result.status);
+  }
+  if(["/","/api/tenants","/tenants","/tenants/configure","/system-update","/system-update/catalog","/system-update/policy"].includes(url.pathname))return reply("Method not allowed",405);
   return reply("Not found",404);
  }
 };

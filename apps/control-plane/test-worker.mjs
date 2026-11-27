@@ -162,5 +162,40 @@ assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_resource_assignments").
 assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_tenants WHERE state='active'").get().n,0);
 console.log("PASS independent Master Admin signed catalog admission, replay/key/identity checks, transactional conflict and read-only release UI");
 
+
+// Owner-approved default ON is a desired policy, not an effective activation.
+const policyState=()=>sqlite.prepare("SELECT revision,auto_update,auto_rollback,channel FROM saas_release_policy_revisions ORDER BY revision DESC LIMIT 1").get();
+const policyForm=(revision,update,rollback)=>new URLSearchParams({revision:String(revision),auto_update:String(update),auto_rollback:String(rollback)});
+const policyPost=(body,headers={Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},context=ctx)=>call("/system-update/policy",{method:"POST",headers,body},env,context);
+assert.equal(policyState().auto_update,1);
+assert.equal(policyState().auto_rollback,1);
+assert.equal(policyState().channel,"stable");
+const autoPage=await (await call("/system-update")).text();
+assert.ok(autoPage.includes("Auto Update: ON requested"));
+assert.ok(autoPage.includes("Auto Rollback: ON requested"));
+assert.ok(autoPage.includes("Effective automatic deployment: NOT ACTIVE"));
+assert.equal((await policyPost(policyForm(1,0,0),undefined,{})).status,403);
+assert.equal((await policyPost(policyForm(1,0,0),{Origin:"https://tenant.example.test","Content-Type":"application/x-www-form-urlencoded"})).status,403);
+for(const body of ["revision=1&auto_update=1&auto_rollback=true","revision=1&auto_update=0&auto_rollback=0&channel=beta","revision=1&auto_update=0&auto_update=1&auto_rollback=0","revision=01&auto_update=0&auto_rollback=0"]){
+ assert.equal((await policyPost(body)).status,400);
+}
+assert.equal((await policyPost(policyForm(1,0,1))).status,303);
+assert.equal(policyState().revision,2);
+assert.equal(policyState().auto_update,0);
+assert.equal((await policyPost(policyForm(1,1,1))).status,409);
+assert.equal((await policyPost(policyForm(2,0,1))).status,303);
+assert.equal(policyState().revision,2);
+const simultaneous=await Promise.all([policyPost(policyForm(2,1,0)),policyPost(policyForm(2,0,0))]);
+assert.deepEqual(simultaneous.map(x=>x.status).sort(),[303,409]);
+assert.equal(policyState().revision,3);
+assert.equal((await policyPost(policyForm(3,1,1))).status,303);
+assert.equal(policyState().auto_update,1);
+assert.equal(policyState().auto_rollback,1);
+sqlite.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
+assert.equal(policyState().revision,4);
+assert.throws(()=>sqlite.exec("UPDATE saas_release_policy_revisions SET auto_update=0"));
+assert.throws(()=>sqlite.exec("DELETE FROM saas_release_policy_revisions"));
+console.log("PASS stable automatic release preferences: default ON, authenticated changes, revision conflicts, immutable audit and no activation");
+
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");
