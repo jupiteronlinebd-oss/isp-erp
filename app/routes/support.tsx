@@ -11,8 +11,11 @@ export async function loader({context,request}:LoaderFunctionArgs){
  catch{throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});}
  if(!session||!["admin","super_admin"].includes(session.role))throw new Response("Administrator access required",{status:403});
  const db=env.DB;
+ const exactTicket=Number(new URL(request.url).searchParams.get("ticket_id"));
+ const ticketId=Number.isSafeInteger(exactTicket)&&exactTicket>0?exactTicket:null;
+ const ticketQuery=db.prepare(`SELECT t.id,t.ticket_number,t.customer_id,t.subject,t.description,t.priority,t.status,t.assigned_to,t.created_at,t.updated_at,c.name AS customer_name,c.phone AS customer_phone FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id ${ticketId?"WHERE t.id=?":""} ORDER BY CASE t.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END, CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,t.created_at DESC LIMIT 200`);
  const [tickets,customers]=await Promise.all([
-  db.prepare(`SELECT t.id,t.ticket_number,t.customer_id,t.subject,t.description,t.priority,t.status,t.assigned_to,t.created_at,t.updated_at,c.name AS customer_name,c.phone AS customer_phone FROM tickets t LEFT JOIN customers c ON c.id=t.customer_id ORDER BY CASE t.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END, CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,t.created_at DESC LIMIT 200`).all(),
+  (ticketId?ticketQuery.bind(ticketId):ticketQuery).all(),
   db.prepare("SELECT id,name,phone FROM customers WHERE status != 'left' ORDER BY name LIMIT 500").all()
  ]);
  const staff = await db.prepare("SELECT id,name,role FROM staff WHERE is_active = 1 ORDER BY name LIMIT 200").all();

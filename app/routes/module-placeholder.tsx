@@ -1,3 +1,4 @@
+import { useSearchParams } from "react-router";
 import { collectorDisplayText } from "../lib/collector-display";
 import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
 import OracleSetupCard from "../components/OracleSetupCard";
@@ -30,6 +31,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const session=await getStaffSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
  const isAdmin=session.role==="admin"||session.role==="super_admin";
+
  if(params.module==="mikrotik"||params.module==="olts"||params.module==="switches"){
   // Scoped data read errors must not masquerade as an empty inventory or
   // grant write access while Branch/POP scope information is unavailable.
@@ -154,6 +156,8 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const savedRouters=routerAccessDenied?[]:routerRows.source===routers?routerRows.rows:routers;
   const [requestedRegistration,setRequestedRegistration]=useState<RegistrationRequest|null>(null);
   const [routerView,setRouterView]=useState<"all"|"active"|"archived"|"hidden">("all");
+  const [assignedSearchParams]=useSearchParams();
+  const routerFocusParam=assignedSearchParams.get("router_id");
   const [routerSearch,setRouterSearch]=useState("");
   const [registrationTransport,setRegistrationTransport]=useState<"api-ssl"|"api"|"https-agent">("api-ssl");
   const [sslRoute,setSslRoute]=useState<"direct"|"oracle">("direct");
@@ -367,8 +371,10 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
   const standalone=routerAccessDenied||routerLoadError?[]:routerRows.source===routers?routerRows.standalone:standaloneTelemetry;
   const linkedTelemetryIds=new Set(savedRouters.map(r=>r.telemetry_router_id));
   const unlinked=(standalone??[]).filter(r=>r.mikrotik_router_id===null&&!linkedTelemetryIds.has(r.id));
-  const visibleTelemetry=unlinked.filter(r=>(routerView==="all"||(routerView==="active"?r.is_active===1:routerView==="archived"&&r.is_active!==1))&&matchesSearch(r.name,r.id));
-  const visibleInventory=savedRouters.filter(r=>inCurrentTab(r)&&matchesSearch(r.name,r.reported_metadata?.identity,r.id,r.host,r.port,r.oracle_test?.host,r.oracle_test?.port,r.username,r.branch_name,r.pop_name));
+  const targetRouterId=Number(routerFocusParam);
+  const focused=Number.isSafeInteger(targetRouterId)&&targetRouterId>0;
+  const visibleTelemetry=unlinked.filter(r=>!focused&&(routerView==="all"||(routerView==="active"?r.is_active===1:routerView==="archived"&&r.is_active!==1))&&matchesSearch(r.name,r.id));
+  const visibleInventory=savedRouters.filter(r=>inCurrentTab(r)&&(!focused||r.id===targetRouterId)&&matchesSearch(r.name,r.reported_metadata?.identity,r.id,r.host,r.port,r.oracle_test?.host,r.oracle_test?.port,r.username,r.branch_name,r.pop_name));
   const selectedCollectionRouter=collectionTarget && (collectionTarget.kind==="inventory"?visibleInventory:visibleTelemetry).find(r=>r.id===collectionTarget.id&&r.is_active===1);
   const settingsTelemetryId=selectedCollectionRouter && collectionTarget && !routerLoadError && !routerAccessDenied
     ? collectionTarget.kind==="telemetry"?collectionTarget.id:visibleInventory.find(r=>r.id===collectionTarget.id)?.telemetry_router_id : null;
