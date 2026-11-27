@@ -70,6 +70,25 @@ for (const text of ["Monthly Expenses", "Unavailable", "Expense module is planne
 }
 
 assert.ok(routes.includes('route("billing/list", "routes/billing-list.tsx")'), "Billing List route exists");
+const bottomNavs=[];
+visit(dashboardAst,node=>{
+  if(!ts.isJsxElement(node)||node.openingElement.tagName.getText(dashboardAst)!=="nav")return;
+  const name=node.openingElement.attributes.properties.find(a=>ts.isJsxAttribute(a)&&a.name.getText(dashboardAst)==="className");
+  if(name?.initializer&&ts.isStringLiteral(name.initializer)&&name.initializer.text==="jbd-bottom-nav")bottomNavs.push(node);
+});
+assert.equal(bottomNavs.length,1,"One dashboard mobile navigation bar");
+const mobileBillingItems=bottomNavs[0].children.filter(child=>ts.isJsxExpression(child)&&child.getText(dashboardAst).includes('tr("Billing")'));
+assert.equal(mobileBillingItems.length,1,"One Billing shortcut in the dashboard mobile bar");
+const shortcut=ts.transpileModule("("+mobileBillingItems[0].expression.getText(dashboardAst)+")",{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React},
+}).outputText;
+for(const [isSuperUser,permissions,visible] of [[true,[],true],[false,["billing.view"],true],[false,[],false],[false,["payments.view"],false]]){
+  const item=vm.runInNewContext(shortcut,{isSuperUser,allowedCards:new Set(permissions),Link:"link",tr:value=>value,
+    React:{createElement:(_tag,props)=>props}});
+  if(visible)assert.equal(item?.to,"/billing/list","The mobile Billing shortcut opens Billing List, not Invoice Records");
+  else assert.equal(item,false,"The Billing shortcut stays hidden without billing access");
+}
+
 assert.ok(routes.includes('route("support", "routes/support.tsx")'), "Support route exists");
 const topLayout=readFileSync("app/lib/dashboard-layout.ts","utf8");
 for (const [,target] of topLayout.matchAll(/to:"([^"]+)"/g)) assert.ok(matchesRegisteredRoute(target),target+" is registered");
