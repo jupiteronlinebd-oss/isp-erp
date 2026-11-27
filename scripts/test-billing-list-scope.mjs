@@ -417,6 +417,16 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ClientNetw
     throw Error('Unexpected network renderer dependency: '+name);
   },
 });
+const imagePreviewComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerImagePreview.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:imagePreviewComponents,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime'||name==='react-dom')return require(name);
+    if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
+    if(name.endsWith('.css'))return {};
+    throw Error('Unexpected image preview dependency: '+name);
+  },
+});
 const listComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumns.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:listComponents,console,
@@ -433,6 +443,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/BillingStatusAction'))return {};
     if(name.endsWith('/BillingRosterOnuCell'))return {BillingRosterOnuCell:()=>React.createElement('span',{'data-optical-cell-fixture':true})};
     if(name.endsWith('/use-roster-phone-table'))return {useRosterPhoneTable:()=>false};
+    if(name==='./CustomerImagePreview')return imagePreviewComponents;
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
     throw Error('Unexpected action renderer dependency: '+name);
   },
