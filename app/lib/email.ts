@@ -1,3 +1,4 @@
+import { monthlyInvoicePortalUrl } from "./invoice-delivery";
 export interface InvoiceEmailInput {
   to: string;
   customerName: string;
@@ -72,8 +73,7 @@ export async function sendMonthlyBillingEmail(
   const safeInvoice = escapeHtml(input.invoiceNumber);
   const safeDue = escapeHtml(input.dueDate || "Please check your customer portal");
   const amount = new Intl.NumberFormat("en-BD", { style: "currency", currency: "BDT" }).format(input.amount);
-  const publicAppUrl = (env.PUBLIC_APP_URL || "https://portal.jupiterbd.net").trim().replace(/\/+$/, "");
-  const portalUrl = `${publicAppUrl}/client/login`;
+  const portalUrl = monthlyInvoicePortalUrl(env.PUBLIC_APP_URL);
   const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#172033;line-height:1.6"><div style="max-width:600px;margin:auto;padding:24px"><h2 style="color:#087e9e">JUPITER ONLINE SERVICES</h2><p>Dear ${safeName},</p><p>Your monthly internet service invoice has been generated.</p><p><b>Invoice:</b> ${safeInvoice}<br><b>Amount:</b> ${escapeHtml(amount)}<br><b>Due date:</b> ${safeDue}</p><p>Sign in to the customer self-care portal to review your billing details and payment options: <a href="${portalUrl}">${portalUrl}</a></p><p style="color:#64748b;font-size:12px">If this message reached you in error, contact Jupiter Online Services.</p></div></body></html>`;
   try {
     const response = await fetch("https://api.resend.com/emails", {
@@ -87,10 +87,11 @@ export async function sendMonthlyBillingEmail(
         text: `Dear ${input.customerName}, monthly invoice ${input.invoiceNumber} for BDT ${input.amount.toFixed(2)} has been generated. Due: ${input.dueDate || "Please check your customer portal"}. Sign in: ${portalUrl}`
       })
     });
-    if (!response.ok) return { success: false, error: `Email provider HTTP ${response.status}: ${(await response.text()).slice(0, 500)}` };
+    if (!response.ok) return { success: false, error: `Email provider HTTP ${response.status}` };
     return { success: true };
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : "Email request failed" };
   }
 }
+
 
