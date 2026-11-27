@@ -114,7 +114,7 @@ export async function restoreVerifiedFixtureTable(
   const quote = (id: string) => '"' + id + '"';
   const verified = await verifyBackupManifest(backups, secret, runId, manifestReceipt);
   const manifest = verified.manifest;
-  if (manifest.tableCount !== 1 || manifest.database.length < 1 || manifest.database.length > 20) {
+  if (manifest.nativeSnapshot!==undefined || manifest.tableCount !== 1 || manifest.database.length < 1 || manifest.database.length > 20) {
     throw new Error("Fixture restore requires one complete bounded table");
   }
   // Validate the complete authenticated chain before any insert.

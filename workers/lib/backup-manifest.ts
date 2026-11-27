@@ -1,5 +1,6 @@
 import { decryptVerifiedBackupChunk, writeVerifiedBackupChunk, type BackupObjectReceipt } from "./backup-crypto";
 import { validateChunkedDocumentReceipt, type ChunkedDocumentReceipt } from "./backup-large-documents";
+import { validateNativeD1Snapshot, type NativeD1Snapshot } from "./backup-d1-encrypted-pages";
 
 /**
  * An encrypted, authenticated inventory for a single backup run.
@@ -10,6 +11,7 @@ export type BackupManifest = {
   runId: string;
   createdAt: string;
   database: BackupObjectReceipt[];
+  nativeSnapshot?: NativeD1Snapshot;
   documents: BackupObjectReceipt[];
   documentCount: number;
   // Optional for compatibility with legacy flat single-chunk manifests.
@@ -48,6 +50,15 @@ async function validateManifest(manifest: BackupManifest): Promise<void> {
     seen.add(receipt.key);
   }
   if (manifest.database.length < 1) throw new Error("Incomplete backup manifest inventory");
+  if(manifest.nativeSnapshot!==undefined){
+    validateNativeD1Snapshot(manifest.nativeSnapshot,manifest.runId);
+    const chunks=manifest.nativeSnapshot.chunks;
+    if(chunks.length!==manifest.database.length||chunks.some((c,i)=>{
+      const d=manifest.database[i];
+      return c.key!==d.key||c.sha256!==d.sha256||c.format!==d.format||
+        c.plaintextBytes!==d.plaintextBytes||c.ciphertextBytes!==d.ciphertextBytes;
+    }))throw new Error("Native snapshot manifest inventory mismatch");
+  }
   if (manifest.documentInventory === undefined) {
     if (manifest.documents.length !== manifest.documentCount) throw new Error("Incomplete backup manifest inventory");
     return;
