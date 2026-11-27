@@ -201,5 +201,58 @@ assert.throws(()=>sqlite.exec("UPDATE saas_release_policy_revisions SET auto_upd
 assert.throws(()=>sqlite.exec("DELETE FROM saas_release_policy_revisions"));
 console.log("PASS stable automatic release preferences: default ON, authenticated changes, revision conflicts, immutable audit and no activation");
 
+
+// Exact-artifact signed preview and owner review; no activation.
+const featureRelease=catalogRecord("v1.1.0","f");
+const featureEnv=await catalogEnvironment(makeCatalog(5,[releaseA,releaseB,featureRelease]));
+assert.equal((await refresh(featureEnv)).status,303);
+const featureCatalog=sqlite.prepare("SELECT digest FROM saas_release_catalog_admissions ORDER BY sequence DESC LIMIT 1").get().digest;
+const featureTarget={worker:"stage-erp-a",origin:"https://stage-erp-a.example.test"};
+const featureReceipt={product:"jupiterbd-erp-feature-preview",schemaVersion:1,catalogDigest:featureCatalog,version:featureRelease.version,sourceSha:featureRelease.sourceSha,artifactSha256:featureRelease.artifactSha256,previewWorker:featureTarget.worker,previewOrigin:featureTarget.origin,previewDeploymentId:"11111111-1111-1111-1111-111111111111",issuedAt:catalogNow-10,expiresAt:catalogNow+1200,changedModules:["Billing","Client list"],summary:"Feature <review>"};
+const previewFixture=async(receipt=featureReceipt,key=catalogKey.privateKey,targets=[featureTarget])=>{
+ const payload=new TextEncoder().encode(JSON.stringify(receipt)),signature=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,payload));
+ const id=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",payload)),b=>b.toString(16).padStart(2,"0")).join("");
+ const path="previews/"+featureRelease.artifactSha256;
+ const objects={[path+".json"]:payload,[path+".sig"]:signature};
+ return {id,e:{...featureEnv,RELEASE_PREVIEW_TARGETS:JSON.stringify(targets),RELEASE_CATALOG:{get:async name=>objects[name]?{size:objects[name].length,arrayBuffer:async()=>objects[name].slice().buffer}:null}}};
+};
+const f1=await previewFixture();
+const previewPath="/system-update/preview?version="+encodeURIComponent(featureRelease.version);
+const previewPost=(f,revision=0,decision="approved",headers={Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},context=ctx,confirm="reviewed")=>call("/system-update/preview",{method:"POST",headers,body:new URLSearchParams({version:featureRelease.version,catalog_digest:featureCatalog,receipt_digest:f.id,revision:String(revision),decision,confirmation:confirm})},f.e,context);
+const previewCount=()=>sqlite.prepare("SELECT count(*) AS n FROM saas_feature_preview_reviews").get().n;
+assert.equal((await call(previewPath,{},f1.e,{})).status,403);
+assert.equal((await call(previewPath,{},featureEnv)).status,503);
+assert.equal((await call(previewPath,{},f1.e)).status,200);
+const previewHtml=await (await call(previewPath,{},f1.e)).text();
+assert.ok(previewHtml.includes("https://stage-erp-a.example.test/"));
+assert.ok(previewHtml.includes("Feature &lt;review&gt;"));
+assert.ok(previewHtml.includes("records a decision only"));
+assert.equal((await previewPost(f1,0,"approved",{Origin:"https://tenant.example.test","Content-Type":"application/x-www-form-urlencoded"})).status,403);
+assert.equal((await previewPost(f1,0,"approved",undefined,{})).status,403);
+assert.equal((await previewPost(f1,0,"approved",undefined,ctx,"")).status,400);
+assert.equal((await previewPost(f1)).status,303);
+assert.equal(previewCount(),1);
+assert.equal((await previewPost(f1)).status,409);
+assert.equal((await previewPost(f1,1,"rejected")).status,303);
+assert.equal(previewCount(),2);
+assert.ok((await (await call(previewPath,{},f1.e)).text()).includes("Decision: rejected"));
+const changedPreview=await previewFixture({...featureReceipt,previewDeploymentId:"22222222-2222-2222-2222-222222222222"});
+assert.ok((await (await call(previewPath,{},changedPreview.e)).text()).includes("Awaiting review"));
+assert.equal((await previewPost({...changedPreview,id:f1.id},2)).status,409);
+const badSigner=await previewFixture(featureReceipt,otherKey.privateKey);
+assert.equal((await call(previewPath,{},badSigner.e)).status,409);
+const unsafe=await previewFixture({...featureReceipt,previewOrigin:"https://erp.jupiterbd.net"},catalogKey.privateKey,[{worker:featureTarget.worker,origin:"https://erp.jupiterbd.net"}]);
+assert.equal((await call(previewPath,{},unsafe.e)).status,409);
+const foreign=await previewFixture({...featureReceipt,catalogDigest:"0".repeat(64)});
+assert.equal((await call(previewPath,{},foreign.e)).status,409);
+const stale=await previewFixture({...featureReceipt,expiresAt:catalogNow-1});
+assert.equal((await call(previewPath,{},stale.e)).status,409);
+const double=await Promise.all([previewPost(changedPreview,2,"approved"),previewPost(changedPreview,2,"rejected")]);
+assert.deepEqual(double.map(x=>x.status).sort(),[303,409]);
+assert.equal(previewCount(),3);
+assert.throws(()=>sqlite.exec("DELETE FROM saas_feature_preview_reviews"));
+assert.throws(()=>sqlite.exec("UPDATE saas_feature_preview_reviews SET decision='approved'"));
+console.log("PASS feature preview review: signed exact-artifact receipt, safe origin, authenticated immutable decision, stale/concurrent denial; no deployment");
+
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");

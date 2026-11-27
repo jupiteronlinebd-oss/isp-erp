@@ -1,4 +1,4 @@
-import {readReleaseCatalogState,refreshReleaseCatalog,releaseCatalogPage,readReleasePolicy,saveReleasePolicy} from "./releases.mjs";
+import {readReleaseCatalogState,refreshReleaseCatalog,releaseCatalogPage,readReleasePolicy,saveReleasePolicy,readFeaturePreview,saveFeaturePreviewReview,featurePreviewPage} from "./releases.mjs";
 // Standalone control-plane Worker. Never bind the ERP DB/CACHE or deploy via the ERP workflow.
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const EMAIL=/^[^\s@]+@[^\s@]+$/;
@@ -180,7 +180,20 @@ export default {
    const result=await saveReleasePolicy(db,form,"access-email:"+actor);
    return result.ok?reply("Policy saved; deployment not activated",303,{Location:"/system-update"}):reply("Policy refused: "+result.reason,result.status);
   }
-  if(["/","/api/tenants","/tenants","/tenants/configure","/system-update","/system-update/catalog","/system-update/policy"].includes(url.pathname))return reply("Method not allowed",405);
+
+  if(url.pathname==="/system-update/preview"&&request.method==="GET"){
+   const version=url.searchParams.get("version");
+   if([...url.searchParams.keys()].length!==1||url.searchParams.getAll("version").length!==1)return reply("Invalid preview selection",400);
+   const state=await readFeaturePreview(env,version);
+   return state.ok?reply(featurePreviewPage(state,esc),200,{"Content-Type":"text/html; charset=utf-8"}):reply("Preview unavailable: "+state.reason,state.status);
+  }
+  if(url.pathname==="/system-update/preview"&&request.method==="POST"){
+   if(request.headers.get("Origin")!==origin)return reply("Forbidden",403);
+   let form;try{form=await readBoundedForm(request,1024)}catch{return reply("Invalid preview review",400)}
+   const result=await saveFeaturePreviewReview(env,form,"access-email:"+actor);
+   return result.ok?reply("Preview decision saved; no deployment performed",303,{Location:"/system-update/preview?version="+encodeURIComponent(form.get("version"))}):reply("Preview review refused: "+result.reason,result.status);
+  }
+  if(["/","/api/tenants","/tenants","/tenants/configure","/system-update","/system-update/catalog","/system-update/policy","/system-update/preview"].includes(url.pathname))return reply("Method not allowed",405);
   return reply("Not found",404);
  }
 };

@@ -132,3 +132,23 @@ END;
 CREATE TRIGGER IF NOT EXISTS saas_release_policy_no_delete BEFORE DELETE ON saas_release_policy_revisions BEGIN
  SELECT RAISE(ABORT,'release policy revisions are immutable');
 END;
+
+-- Exact-artifact feature review decisions; not deployment permission.
+CREATE TABLE IF NOT EXISTS saas_feature_preview_reviews (
+ catalog_digest TEXT NOT NULL REFERENCES saas_release_catalog_admissions(digest) ON DELETE RESTRICT,
+ version TEXT NOT NULL REFERENCES saas_release_artifact_registry(version) ON DELETE RESTRICT,
+ revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+ receipt_digest TEXT NOT NULL CHECK(length(receipt_digest)=64 AND receipt_digest NOT GLOB '*[^a-f0-9]*'),
+ receipt_json TEXT NOT NULL CHECK(json_valid(receipt_json) AND length(receipt_json)<=16384),
+ signature_hex TEXT NOT NULL CHECK(length(signature_hex)=128 AND signature_hex NOT GLOB '*[^a-f0-9]*'),
+ decision TEXT NOT NULL CHECK(decision IN ('approved','rejected')),
+ actor_subject TEXT NOT NULL CHECK(length(trim(actor_subject)) BETWEEN 1 AND 256),
+ reviewed_at INTEGER NOT NULL CHECK(typeof(reviewed_at)='integer' AND reviewed_at>=0),
+ PRIMARY KEY(catalog_digest,version,revision)
+);
+CREATE TRIGGER IF NOT EXISTS saas_feature_preview_no_update BEFORE UPDATE ON saas_feature_preview_reviews BEGIN
+ SELECT RAISE(ABORT,'preview decisions are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_feature_preview_no_delete BEFORE DELETE ON saas_feature_preview_reviews BEGIN
+ SELECT RAISE(ABORT,'preview decisions are immutable');
+END;
