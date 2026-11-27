@@ -587,10 +587,10 @@ function normalizeOracleManagementAck(b:any){
  typeof p.ip!=="string"||!ipv4Mode(p.ip)||!boundedNumber(p.port,1,65535,true)||!["api","api-ssl"].includes(p.transport)||
  !["private","dst_nat"].includes(p.access_mode)||ipv4Mode(p.ip)!==p.access_mode||
  (p.access_mode==="dst_nat"&&p.transport!=="api-ssl")||
- !(p.tls_server_name===null||(typeof p.tls_server_name==="string"&&p.tls_server_name.length>0&&p.tls_server_name.length<=253))||
+ !(p.tls_server_name===null||(p.transport==="api-ssl"&&typeof p.tls_server_name==="string"&&optionalTlsServerName(p.tls_server_name)===p.tls_server_name))||
  !routerSerial(p.serial)||q.id!==v.command_id||q.control_version!==v.control_version||
  !["verified","rejected_before_write","write_outcome_unconfirmed"].includes(q.outcome)||q.success!==(q.outcome==="verified"))return null;
- try{const endpoint=new URL(v.endpoint);if(endpoint.protocol!=="https:"||endpoint.username||endpoint.password||endpoint.hash)return null;}catch{return null}
+ try{const endpoint=new URL(v.endpoint);if(/\s/.test(v.endpoint)||endpoint.protocol!=="https:"||!endpoint.hostname||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||endpoint.pathname!=="/api/nms/agent-config")return null;}catch{return null}
  // Fixed order, typed primitive fields only. The issuance handler must store
  // this same serialization from the server-verified immutable claim.
  const binding={endpoint:v.endpoint,router_id:v.router_id,telemetry_router_id:v.telemetry_router_id,command_id:v.command_id,customer_id:v.customer_id,control_version:v.control_version,attempt:v.attempt,revision:v.revision,path:{ip:p.ip,port:p.port,transport:p.transport,access_mode:p.access_mode,tls_server_name:p.tls_server_name,serial:p.serial}};
