@@ -4,12 +4,19 @@ import ts from "typescript";
 
 const source=readFileSync("app/lib/kyc-ocr.client.ts","utf8");
 const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {detectKycDocumentType,parseKycText,readNidBackAddress,parseRegistrationPhoto}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+const {detectKycDocumentType,parseKycText,readNidSubtype,readNidBackAddress,parseRegistrationPhoto}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
 
 assert.equal(detectKycDocumentType("Smart National ID"),"nid_smart");
 assert.equal(detectKycDocumentType("Birth Registration Number"),"birth_certificate");
 assert.equal(detectKycDocumentType("Passport No: A12345678"),"passport");
 assert.equal(detectKycDocumentType("unreadable text"),null);
+const smartSample="Government of the People's Republic of Bangladesh\nNational ID Card\nনাম\nনমুনা গ্রাহক\nName\nSAMPLE PERSON\nপিতা\nনমুনা পিতা\nমাতা\nনমুনা মাতা\nDate of Birth 21 Jan 1985\nNID No. 123 456 7890\nI<BGD1234567890<43<<<<<<<<<<<<<<<";
+assert.equal(detectKycDocumentType(smartSample),"nid_smart","Printed Smart-card MRZ must outrank generic National ID title");
+assert.equal(readNidSubtype("National ID Card\nNID No. 123 456 7890"),null,"Generic NID text is not enough to call it Old");
+assert.equal(readNidSubtype("Random BGD barcode 1234567890"),null);
+assert.deepEqual(parseKycText(smartSample,"nid_smart"),{name:"SAMPLE PERSON",name_bn:"নমুনা গ্রাহক",father_name:"নমুনা পিতা",mother_name:"নমুনা মাতা",date_of_birth:"1985-01-21",nid_number:"1234567890"});
+assert.equal(parseKycText("Name\nDate of Birth\n01/01/2000", "nid_smart").name,undefined);
+assert.equal(parseKycText("Name\nSAMPLE PERSON\nName\nOTHER PERSON", "nid_smart").name,undefined);
 const data=parseKycText("Name: JOHN DOE\nনাম (বাংলা): জন ডো\nDate of Birth: 01/02/2000\nFather's Name: TEST FATHER","nid_old");
 assert.equal(data.name,"JOHN DOE");
 assert.equal(data.name_bn,"জন ডো");
@@ -186,6 +193,21 @@ try{
   changeType(value){this.typeSelect().props.onChange({target:{value}});this.render();}
   number(){return this.named("kyc_document_number")?.props.value;}
  }
+ const upgradedSmart=new Component();
+ upgradedSmart.profile.get("name").value="EXISTING CUSTOMER";
+ await upgradedSmart.scan([{text:smartSample,confidence:85}]);
+ assert.equal(upgradedSmart.named("kyc_document_type").props.value,"nid_smart");
+ assert.equal(upgradedSmart.profile.get("name").value,"EXISTING CUSTOMER","Review must not replace an existing client's name automatically");
+ const useName=elements(upgradedSmart.tree,node=>node.type==="button"&&node.props.children==="Use this name")[0];
+ assert.ok(useName,"An extracted name has a targeted review action");
+ useName.props.onClick();
+ assert.equal(upgradedSmart.profile.get("name").value,"SAMPLE PERSON");
+ const unknownNid=new Component();
+ await unknownNid.scan([{text:smartSample.replace(/\nI<BGD.*$/,""),confidence:85}]);
+ assert.equal(unknownNid.named("kyc_document_type").props.value,"","There must be no guessed Old type when only generic ID labels are readable");
+ assert.equal(unknownNid.profile.get("name").value,"SAMPLE PERSON","Subtype ambiguity must not discard confident printed fields");
+ assert.match(componentSource,/Scanning document.*scanStep/,"Scanner must show the stage in progress");
+ assert.match(componentSource,/<progress aria-label=/,"Ongoing scans must have an obvious visual progress indicator");
  const component=new Component();
  await component.scan([
   {text:"Unclassified text with high confidence",confidence:98},

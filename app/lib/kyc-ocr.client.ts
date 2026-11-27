@@ -2,6 +2,20 @@ export type KycDocType="nid_smart"|"nid_old"|"birth_certificate"|"passport"|"dri
 export type KycFields={name?:string;name_bn?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string;registration_form_no?:string};
 const digits:Record<string,string>={"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
 export const latinDigits=(s:string)=>s.replace(/[০-৯]/g,c=>digits[c]||c);
+/** Resolve NID subtype from printed evidence only. The generic National ID
+ * heading appears on both designs and is not enough to label it as old. */
+export function readNidSubtype(raw:string):"nid_smart"|"nid_old"|null {
+ const text=latinDigits(raw.normalize("NFC")).replace(/[\u200b\u200c\u200d\ufeff]/g,"");
+ // A TD1-style Bangladesh MRZ first row needs a document number and repeated
+ // filler; an arbitrary barcode, the letters BGD, or a bare ID number is not evidence.
+ const mrz=text.split(/\r?\n/).some(line=>/^[I1]\s*[<«]\s*BGD\s*[0-9]{8,13}(?:\s*[0-9<«]){2,18}(?:\s*[<«]){3,}\s*$/i.test(line.trim()));
+ if(mrz||/\bsmart\s+(?:national\s+id|nid|card)\b|স্মার্ট\s*জাতী[য়য়]\s*পরিচ[য়য়]\s*পত্র/iu.test(text))return "nid_smart";
+ if(/\bold\s+(?:national\s+id|nid)\b|পুরোনো\s*(?:জাতী[য়য়]\s*পরিচ[য়য়]\s*পত্র|এনআইডি)/iu.test(text))return "nid_old";
+ if(/national\s+(?:id|identity)|republic\s+of\s+bangladesh|জাতী[য়য়]\s*পরিচ[য়য়]\s*পত্র/iu.test(text)
+   && /^\s*[•·]?\s*ID\s+N[O0]\.?\s*[:：-]\s*[\d -]{10,24}\s*[;.,]?\s*$/im.test(text))return "nid_old";
+ return null;
+}
+
 export function detectKycDocumentType(raw:string):KycDocType|null {
  const text=latinDigits(raw.normalize("NFC")).toLowerCase().replace(/[\u200b\u200c\u200d\ufeff]/g,"").replace(/\s+/g," ");
  const rules:[KycDocType,RegExp][]=[
@@ -15,6 +29,10 @@ export function detectKycDocumentType(raw:string):KycDocType|null {
   ["nid_old",/national id|national identity|জাতীয় পরিচয়\s*পত্র|জাতীয় পরিচয়\s*পত্র|nid\s*(?:no\.?|number)/]
  ];
  const labeled=rules.find(([,pattern])=>pattern.test(text))?.[0];
+ // An explicit, structured Smart NID marker is stronger than a generic
+ // National ID heading, but cannot replace an independently detected other type.
+ const confirmed=readNidSubtype(raw);
+ if(confirmed&&(!labeled||labeled==="nid_old"||labeled==="nid_smart"))return confirmed;
  if(labeled)return labeled;
  // A noisy title can disappear. Only use the plain NID fallback when
  // the national authority AND two independent printed labels are present.
@@ -67,11 +85,21 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
  // Dates are invalid person names, but are valid DOBs, addresses and some IDs.
  // Select each language independently so a Bangla-first card keeps its English name.
  const personName=(value:string)=>!/^\d{1,2}[\/\-.]\d{1,2}/.test(value);
- const name=matchLine([/^(?:name(?: in english)?|full name|নাম\s*\(ইংরেজি\))\s*[:：ঃ-]\s*(.+)$/i,/^given names?\s*[:：-]\s*(.+)$/i],190,value=>personName(value)&&!/[ঀ-৿]/.test(value));
- const banglaName=matchLine([/^(?:নাম(?:\s*\(বাংলা\))?|বাংলা নাম|name|full name)\s*[:：ঃ-]\s*(.+)$/i],190,value=>personName(value)&&/[ঀ-৿]/.test(value));
+ const personLatin=(v:string)=>/^[\p{Script=Latin}.'’\-]+(?:\s+[\p{Script=Latin}\p{M}.'’\-]+){0,8}$/u.test(v)
+   && /\p{Script=Latin}{2}/u.test(v)
+   && !/\b(?:name|gender|nationality|passport|birth|sex|address|national\s+id|father|mother|government)\b/i.test(v);
+ const labelThen=(label:RegExp,accept:(v:string)=>boolean)=>{
+   const matches=lines.flatMap((line,i)=>label.test(line)&&lines[i+1]&&lines[i+1].length<=190&&accept(lines[i+1])?[lines[i+1]]:[]);
+   const unique=[...new Set(matches)];return unique.length===1?unique[0]:"";
+ };
+ const name=matchLine([/^(?:name(?: in english)?|full name|নাম\s*\(ইংরেজি\))\s*[:：ঃ-]\s*(.+)$/i,/^given names?\s*[:：-]\s*(.+)$/i],190,v=>personName(v)&&personLatin(v))
+   ||labelThen(/^(?:name(?: in english)?|full name|given names?|নাম\s*\(ইংরেজি\))\s*[:：ঃ-]?$/i,personLatin);
+ const bnName=(v:string)=>personName(v)&&/[\u0985-\u09b9]{2}/u.test(v)&&!/[\d@<>]|^(?:জন্ম\s*তারিখ|পিতার\s*নাম|মাতার\s*নাম|পিতা$|মাতা$|ঠিকানা|পরিচ[য়য়]পত্র|নম্বর)/u.test(v);
+ const banglaName=matchLine([/^(?:নাম(?:\s*\(বাংলা\))?|বাংলা নাম|name|full name)\s*[:：ঃ-]\s*(.+)$/i],190,bnName)
+   ||labelThen(/^(?:নাম(?:\s*\(বাংলা\))?|বাংলা নাম)\s*[:：ঃ-]?$/iu,bnName);
  const parentName=(value:string)=>personName(value)&&/\p{L}{2}/u.test(value)&&!/[\d@<>]|(?:date of birth|জন্ম\s*তারিখ|blood group|ঠিকানা)/iu.test(value);
- const father=matchLine([/^(?:father(?:['’]s)?(?:\s+name)?|পিতার\s*নাম|পিতা)\s*[:：ঃ;–-]+\s*(.+)$/iu,/^(?:father['’]s\s+name|পিতার\s*নাম|পিতা)\s+(.+)$/iu],190,parentName);
- const mother=matchLine([/^(?:mother(?:['’]s)?(?:\s+name)?|মাতার\s*নাম|মাতা)\s*[:：ঃ;–-]+\s*(.+)$/iu,/^(?:mother['’]s\s+name|মাতার\s*নাম|মাতা)\s+(.+)$/iu],190,parentName);
+ const father=matchLine([/^(?:father(?:['’]s)?(?:\s+name)?|পিতার\s*নাম|পিতা)\s*[:：ঃ;–-]+\s*(.+)$/iu,/^(?:father['’]s\s+name|পিতার\s*নাম|পিতা)\s+(.+)$/iu],190,parentName) || labelThen(/^(?:father(?:[’']s)?(?: name)?|পিতার\s*নাম|পিতা)\s*[:：ঃ-]?$/iu,v=>parentName(v)&&(personLatin(v)||bnName(v)));
+ const mother=matchLine([/^(?:mother(?:['’]s)?(?:\s+name)?|মাতার\s*নাম|মাতা)\s*[:：ঃ;–-]+\s*(.+)$/iu,/^(?:mother['’]s\s+name|মাতার\s*নাম|মাতা)\s+(.+)$/iu],190,parentName) || labelThen(/^(?:mother(?:[’']s)?(?: name)?|মাতার\s*নাম|মাতা)\s*[:：ঃ-]?$/iu,v=>parentName(v)&&(personLatin(v)||bnName(v)));
  // Explicit present/current address is distinct. NID address is permanent.
  const presentAddress=matchLine([/^(?:present address|current address|বর্তমান ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i],500);
  const permanentAddress=readKycPermanentAddress(raw);
@@ -87,7 +115,7 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
   [/^(?:trade licen[cs]e(?: no\.?| number)?|licen[cs]e no\.?)\s*[:：-]\s*([a-z0-9/-]{5,35})$/i,/^ট্রেড লাইসেন্স(?: নং| নম্বর)?\s*[:：-]\s*([a-z0-9/-]{5,35})$/i]:
   type==="tin_certificate"?
   [/^(?:e-?tin(?: no\.?| number)?|tin(?: no\.?| number)?|taxpayer identification (?:no\.?|number)|ই[- ]?টিআইএন(?: নম্বর)?|ই[- ]?টিন(?: নম্বর)?|টিআইএন(?: নম্বর)?|টিন(?: নম্বর)?)\s*[:：-]\s*([0-9 -]{10,18})$/i]:
-  [/\bID\s+N[O0]\.?\s*[:：ঃ-]?\s*((?:\d[ -]*){10,17})[\s;:.,]*$/i,/^(?:nid(?: no\.?| number)?|national id(?: no\.?| number)?|পরিচয়পত্র নম্বর|জাতীয় পরিচয়পত্র নম্বর|আইডি নম্বর)\s*[:：-]\s*([0-9 -]{8,30})$/i];
+  [/\bID\s+N[O0]\.?\s*[:：ঃ-]?\s*((?:\d[ -]*){10,17})[\s;:.,]*$/i,/^(?:nid(?: no\.?| number)?|national id(?: no\.?| number)?|পরিচয়পত্র নম্বর|জাতীয় পরিচয়পত্র নম্বর|আইডি নম্বর)\s*[:：ঃ-]?\s*((?:\d[ -]*){10,17})[\s;:.,]*$/i];
  const num=matchLine(numPatterns,45,value=>!/^\d[\d -]*$/.test(value)||type!=="nid_smart"&&type!=="nid_old"||[10,13,17].includes(value.replace(/[ -]/g,"").length)).replace(/[\s-]/g,"");
  const dateRaw=matchLine([/\b(?:date\s+of\s+birth|dob)\s*[:：ঃ-]?\s*(\d.+)$/i,/(?:জন্ম\s*তারিখ)\s*[:：ঃ-]?\s*(\d.+)$/u],55);
  const numericDate=latinDigits(dateRaw).replace(/[,.]/g,"/").trim();

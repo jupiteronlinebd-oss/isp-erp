@@ -2,7 +2,7 @@ import {useUiLanguage} from "../lib/use-ui-language";
 import { CustomerFieldMessage } from "./CustomerFieldIssues";
 import {useEffect,useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
-import {parseKycText,detectKycDocumentType,suggestKycProfile,readNidBackAddress,parseRegistrationPhoto,readContactCardText,type ContactCardFields,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
+import {parseKycText,detectKycDocumentType,readNidSubtype,suggestKycProfile,readNidBackAddress,parseRegistrationPhoto,readContactCardText,type ContactCardFields,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
 
 const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:10,padding:9,background:"#f8fafc",display:"grid",gap:7};
 const label:CSSProperties={display:"grid",gap:4,fontSize:12,color:"#334155",fontWeight:600};
@@ -78,6 +78,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  const {t}=useUiLanguage();
  const [status,setStatus]=useState(compact?"":"Choose Take Photo or Upload from Gallery / Files, then review extracted details before saving.");
  const [busy,setBusy]=useState(false);
+ const [scanStep,setScanStep]=useState<1|2|3>(1);
  const [prepared,setPrepared]=useState(false);
  const [number,setNumber]=useState("");
  const [fields,setFields]=useState<KycFields>({});
@@ -155,6 +156,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    setPrepared(false);setKind(null);setNumber("");setUploadedName("");setSideCount(0);setTurns(0);
   }
   setFields({});setProfileSuggestion({});
+  setScanStep(1);
   setStatus(t("Starting scanner…"));
   scanLock.current=true;setBusy(true);onBusyChange?.(true);
   let worker:Awaited<ReturnType<typeof import("tesseract.js").createWorker>>|undefined;
@@ -168,12 +170,16 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    let ocrUnavailable=false;
    let registrationFields:KycFields={},registrationScore=0;
    const backCandidates=new Map<number,{text:string;confidence:number}>();
+   const nidSubtypeEvidence=new Map<number,KycDocType>();
+   const readingUntil=()=>Date.now()+22000;
    try{
     const {PSM}=await import("tesseract.js");
     worker=await startKycTextWorker();
     const reader=worker;
+    setScanStep(2);
     for(let i=0;i<originals.length&&live.current;i++){
      const original=originals[i];
+     const finishFallbackBy=readingUntil();
      setStatus(t("Reading image")+(originals.length>1?" "+(i+1)+"/"+originals.length:"")+"…");
      let best=empty(),orientation=empty();
      const checkedBack=new Set<number>();
@@ -186,6 +192,8 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
       const type=detectKycDocumentType(text);
       const confidence=Number.isFinite(Number(data.confidence))?Number(data.confidence):0;
       const fields=type?parseKycText(text,type):{};
+      const subtype=isNid(type)&&confidence>=55?readNidSubtype(text):null;
+      if(subtype&&(subtype==="nid_smart"||!nidSubtypeEvidence.has(i)))nidSubtypeEvidence.set(i,subtype);
       if(source?.kind==="registration"&&!type&&confidence>=60&&confidence>registrationScore){
        const candidate=parseRegistrationPhoto(text);
        if(Object.keys(candidate).length>=2){registrationFields=candidate;registrationScore=confidence;}
@@ -224,7 +232,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
        if(live.current)consider((await reader.recognize(canvas,rectangle?{rectangle}:undefined)).data,angle,enhance);
       };
       const scanAddressSide=async(angle:number)=>{
-       if(originals.length!==1||!isNid(best.type)||backCandidates.has(i)||checkedBack.has(angle))return;
+       if(originals.length!==1||!isNid(best.type)||backCandidates.has(i)||checkedBack.has(angle)||Date.now()>=finishFallbackBy)return;
        const region=makeCanvas(angle,true);if(!region)return;
        try{
         if(region.height>=region.width*1.08){
@@ -249,12 +257,22 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
        const paired=originals.length===1;
        let scans=0;
        for(const angle of [0,180,90,270]){
-        if(!live.current||scans>=12)break;
+        if(!live.current||scans>=9||Date.now()>=finishFallbackBy)break;
         const canvas=makeCanvas(angle,true);
         if(!canvas)break;
         try{
-         await recognize(canvas,angle,true);scans++;
          const {width,height}=canvas;
+         // A tall screenshot often surrounds the card with browser chrome.
+         // Read the central upper region at the upright angle before spending
+         // work on rotated full frames. It never changes the saved pixels.
+         let ranCenteredCrop=false;
+         if(angle===0&&height>=width*1.7&&(!best.type||isNid(best.type))&&scans<9){
+          const left=Math.round(width*.08),top=Math.round(height*.16);
+          await recognize(canvas,0,true,{left,top,width:width-left*2,height:Math.round(height*.40)});scans++;ranCenteredCrop=true;
+         }
+         if((!ranCenteredCrop||!foundIdentity())&&!ready()&&scans<9&&Date.now()<finishFallbackBy){
+          await recognize(canvas,angle,true);scans++;
+         }
          // Inspect both ends; a combined scan can put the front after the back.
          // Regions are OCR-only and never remove any pixels from the saved copy.
          const vertical=height>=width*1.08;
@@ -262,7 +280,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
          if(paired&&!ready()&&(!best.type||isNid(best.type))&&(vertical||horizontal)){
           const extent=vertical?height:width;
           for(const [amount,offset] of [[.47,0],[.55,0],[.55,.45]]){
-           if(ready()||scans>=12)break;
+           if(ready()||scans>=9||Date.now()>=finishFallbackBy)break;
            const span=Math.round(extent*amount),from=Math.round((extent-span)*(offset?1:0));
            await recognize(canvas,angle,true,vertical?{left:0,top:from,width,height:span}:{left:from,top:0,width:span,height});
            if(offset&&amount===.55&&backCandidates.has(i))checkedBack.add(angle);
@@ -299,6 +317,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    }catch{ocrUnavailable=true;results.length=0;}
    finally{if(worker)try{await worker.terminate();}catch{/* close the local reader */}}
    if(!ref.current||!live.current)return;
+   setScanStep(3);
    setStatus(t("Preparing photos to save…"));
    const paired=originals.map((file,index)=>({file,angle:results[index]?.angle??0,enhance:results[index]?.enhance??false}));
    const qualified=results.filter(item=>item.type&&item.confidence>=55);
@@ -376,7 +395,10 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    setPrepared(true);setUploadedName(originals.map(file=>file.name).join(" + "));setSideCount(originals.length);
    setTurns(paired.filter(side=>side.angle!==0).length);
    const detected=best.type;
-   setKind(conflict?null:detected);
+   const verifiedNidType=isNid(detected)
+    ?[...nidSubtypeEvidence.values()].includes("nid_smart")?"nid_smart":nidSubtypeEvidence.get(results.indexOf(best))??null
+    :detected;
+   setKind(conflict?null:verifiedNidType);
    if(ocrUnavailable){setStatus("Compressed image is ready, but OCR was unavailable. Review the preview, select its type and enter the details manually.");return;}
    if(conflict){setStatus("The two images appear to contain different document details. No fields were filled. Check both images before saving.");return;}
    if(!detected){setStatus("Automatic document detection was inconclusive. Review the preview and select its document type. If the text is blurred, retake a sharp photo. No OCR values were applied.");return;}
@@ -390,6 +412,10 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    setNumber(extracted.kyc_document_number||"");
    setProfileSuggestion(suggestKycProfile(best.text,detected,best.confidence));
    const count=applyScannedFields(extracted,false);
+   if(isNid(detected)&&!verifiedNidType){
+    setStatus(Object.keys(extracted).length?t("NID details are ready to review. Choose Smart or Old before saving."):t("NID found, but the details or type were not clear. Check the preview, choose Smart or Old, and enter missing details."));
+    return;
+   }
    setStatus(count>0||Object.keys(extracted).length>0
     ?source?.kind==="profile"?t("The ID was moved to private Smart KYC, not to the profile photo. Review the document and filled fields before saving."):"OCR ready. Review the image and every populated field before Save."
     :"Image ready, but OCR could not reliably identify labeled fields. Enter the details manually.");
@@ -473,9 +499,14 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
     <summary>{t("Review prepared image")} · {sideCount===2?t("Both sides"):t("One image")}{turns>0?" · "+t("Rotated to read"):""}</summary>
     <img src={previewUrl} alt={t("Prepared document, check that the text is clear")} style={{display:"block",maxWidth:"100%",maxHeight:680,objectFit:"contain",marginTop:6}}/>
    </details>}
-   {(busy||status) && <p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{status||t("Processing…")}</p>}
+   {busy?<div role="status" aria-live="polite" aria-atomic="true" style={{display:"grid",gap:6,padding:10,border:"1px solid #6ca9c6",borderRadius:8,background:"#eaf6fc",color:"#183b50"}}>
+    <strong>{t("Scanning document")} · {scanStep}/3</strong>
+    <progress aria-label={t("Scanning document")} style={{width:"100%",height:10}}/>
+    <span>{status||t("Processing…")}</span>
+   </div>:status&&<p role="status" style={{margin:0,color:prepared?"#166534":"#475569",fontSize:12}}>{status}</p>}
    {(profileSuggestion.gender||profileSuggestion.profile)&&<div role="status" style={{fontSize:12,color:"#334155"}}>{profileSuggestion.gender&&<div>লিঙ্গের পরামর্শ / Gender suggestion: <strong>{profileSuggestion.gender==="male"?"Male":"Female"}</strong></div>}{profileSuggestion.profile&&<div>প্রোফাইলের পরামর্শ / Profile suggestion: <strong>Corporate</strong></div>}<small>পরিচয়পত্রের লেখা থেকে। সেভ করার আগে মিলিয়ে নিন।</small></div>}
    {Object.keys(fields).length>0?<div style={{display:"grid",gap:9}}>
+    {fields.name&&<div style={{color:"#334155",fontSize:12}}>{t("English name read from document")}: <strong>{fields.name}</strong> {allowUpdatingExisting&&<button type="button" disabled={busy} style={{...pickerButton,marginInlineStart:5,background:"#fff",color:"#21465e"}} onClick={()=>{const changed=applyScannedFields({name:fields.name},true);setStatus(changed?t("English name placed in the form. Check before saving."):t("English name is already in the form."));}}>{t("Use this name")}</button>}</div>}
     <p style={{margin:0,fontSize:12,color:"#334155"}}>OCR candidates ready: {Object.keys(fields).map(x=>x.replaceAll("_"," ")).join(", ")}. Verify spelling, ID number, date of birth and address.</p>
     {allowUpdatingExisting?<button type="button" disabled={busy} style={{...pickerButton,background:"#fff",color:"#21465e",justifySelf:"start"}} onClick={()=>{
       const count=applyScannedFields(fields,true);
