@@ -11,6 +11,15 @@ const HEADERS = ["operator_type","operator_name","bandwidth_allocation","unit_pr
 type UpstreamRow = {id:number;operator_type:string;operator_name:string;bandwidth_allocation:number;unit_price:number|null;bw_distribution_point:string;activation_date:string;from_date:string;to_date:string;buying_price:number|null;report_month:string;created_at:string};
 type PriceOption="as_recorded"|"with_vat"|"without_vat";
 const legacyFields="id,operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_at";
+const upstreamVatColumns=["price_mode","vat_mode","vat_percent","base_amount_paisa","vat_amount_paisa","total_amount_paisa"] as const;
+async function hasUpstreamVatSchema(db:D1Database){
+ try{
+  const result=await db.prepare("PRAGMA table_info(btrc_upstream_records)").all<{name:string}>();
+  if(result.success===false||!Array.isArray(result.results)||result.results.some(row=>typeof row?.name!=="string"))throw Error("Schema observation unavailable");
+  const names=new Set(result.results.map(row=>row.name));
+  return upstreamVatColumns.every(name=>names.has(name));
+ }catch{throw new Response("Upstream schema verification temporarily unavailable.",{status:503,headers:{"Cache-Control":"no-store"}});}
+}
 const priceLabel=(option:PriceOption)=>option==="with_vat"?"Including VAT":option==="without_vat"?"Excluding VAT":"As recorded";
 function projectedRow(row:UpstreamRow & Record<string,unknown>,option:PriceOption):UpstreamRow{
  const {id,operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_at}=row;
@@ -45,7 +54,16 @@ export async function action({request,context}:ActionFunctionArgs){
   let amounts:ReturnType<typeof calculatePurchase>;
   try { amounts=calculatePurchase(priceMode,r.bandwidth_allocation,r.unit_price,priceMode==="manual"?r.buying_price:undefined,{mode:vatMode,rate:vatRateInput}); r.buying_price=String(amounts.public_package_price); } catch { return {ok:false,message:"Invalid buying price or VAT."}; }
   if(!validate(r))return {ok:false,message:"তথ্য যাচাই করুন: তারিখ, মাস, অপারেটর এবং সংখ্যার মান সঠিক হতে হবে।"};
-  await env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(r.operator_type,r.operator_name,Number(r.bandwidth_allocation),Number(r.unit_price),r.bw_distribution_point,r.activation_date,r.from_date,r.to_date,Number(r.buying_price),r.report_month,session.staffId,priceMode,vatMode,vatRate,Math.round(amounts.base_amount*100),Math.round(amounts.vat_amount*100),Math.round(amounts.total_amount*100)).run();
+  const schemaReady=await hasUpstreamVatSchema(env.DB);
+  const values=[r.operator_type,r.operator_name,Number(r.bandwidth_allocation),Number(r.unit_price),r.bw_distribution_point,r.activation_date,r.from_date,r.to_date,Number(r.buying_price),r.report_month,session.staffId];
+  if(!schemaReady){
+   // Old and partially upgraded installations may still record ordinary
+   // purchases. Never discard explicitly requested VAT or pretend it was saved.
+   if(vatMode!=="disabled")return {ok:false,message:"VAT setup is not ready. No record was saved."};
+   await env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(...values).run();
+  }else{
+   await env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by,price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(...values,priceMode,vatMode,vatRate,Math.round(amounts.base_amount*100),Math.round(amounts.vat_amount*100),Math.round(amounts.total_amount*100)).run();
+  }
   return {ok:true,message:"Upstream record সংরক্ষণ হয়েছে।"};
  }
  if(intent==="import"){
@@ -69,10 +87,13 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const requested=url.searchParams.get("vat_option")||"as_recorded";
  if(requested!=="as_recorded"&&requested!=="with_vat"&&requested!=="without_vat")throw new Response("Invalid VAT option",{status:400});
  const vatOption:PriceOption=requested;
- const canViewVat=hasPermission(session,"billing.vat.view"),canExport=hasPermission(session,"btrc.upstream.export"),canManage=hasPermission(session,"btrc.upstream.manage");
- if(vatOption!=="as_recorded"&&!canViewVat)throw new Response("Forbidden",{status:403});
+ const vatPermission=hasPermission(session,"billing.vat.view"),canExport=hasPermission(session,"btrc.upstream.export"),canManage=hasPermission(session,"btrc.upstream.manage");
+ if(vatOption!=="as_recorded"&&!vatPermission)throw new Response("Forbidden",{status:403});
  const exporting=url.searchParams.get("format")==="csv";
  if(exporting&&!canExport)throw new Response("Forbidden",{status:403});
+ const vatSchemaReady=vatPermission&&await hasUpstreamVatSchema(env.DB);
+ const canViewVat=vatSchemaReady,vatSchemaPending=vatPermission&&!vatSchemaReady;
+ if(vatOption!=="as_recorded"&&!vatSchemaReady)throw new Response("VAT setup is not ready. Use the as-recorded report.",{status:409,headers:{"Cache-Control":"no-store"}});
  const writeCsv=(rows:UpstreamRow[])=>{
   const csv=[HEADERS.join(","),...rows.map(r=>HEADERS.map(h=>csvCell(r[h])).join(","))].join("\r\n");
   const suffix=vatOption==="with_vat"?"-With-VAT":vatOption==="without_vat"?"-Without-VAT":"";
@@ -82,7 +103,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   // The existing report preview is limited to 2,000 rows. Read bounded batches
   // for complete verified monthly totals/export; never silently truncate.
   const rows:UpstreamRow[]=[];
-  const fields=legacyFields+",price_mode,vat_mode,vat_percent,base_amount_paisa,vat_amount_paisa,total_amount_paisa";
+  const fields=legacyFields+","+upstreamVatColumns.join(",");
   let offset=0;
   for(;;){
    const batch=await env.DB.prepare("SELECT "+fields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id LIMIT 250 OFFSET ?").bind(month,offset).all<UpstreamRow & Record<string,unknown>>();
@@ -99,7 +120,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   }
   const months=await env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<{report_month:string;total:number}>();
   const summary={total:rows.length,bandwidth:rows.reduce((s,r)=>s+Number(r.bandwidth_allocation||0),0),buying:vatMissing?null:rows.reduce((s,r)=>s+Math.round(Number(r.buying_price)*100),0)/100};
-  return {month,rows:rows.slice(0,2000),months:months.results||[],summary,canManage,canExport,canViewVat,vatOption,vatMissing};
+  return {month,rows:rows.slice(0,2000),months:months.results||[],summary,canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing};
  }
  if(exporting){
   const result=await env.DB.prepare("SELECT "+legacyFields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<UpstreamRow>();
@@ -110,7 +131,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<{report_month:string;total:number}>(),
   env.DB.prepare("SELECT COUNT(*) AS total,COALESCE(SUM(bandwidth_allocation),0) AS bandwidth,COALESCE(SUM(buying_price),0) AS buying FROM btrc_upstream_records WHERE report_month=?").bind(month).first<{total:number;bandwidth:number;buying:number}>()
  ]);
- return {month,rows:rows.results||[],months:months.results||[],summary:summary||{total:0,bandwidth:0,buying:0},canManage,canExport,canViewVat,vatOption,vatMissing:0};
+ return {month,rows:rows.results||[],months:months.results||[],summary:summary||{total:0,bandwidth:0,buying:0},canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing:0};
 }
 export default function BtrcUpstreamReport(){
  const {t}=useUiLanguage();
@@ -129,6 +150,7 @@ export default function BtrcUpstreamReport(){
   {result?.message?<div role="status" style={{padding:11,borderRadius:8,background:result.ok?"#edf9f1":"#fff4e5",color:result.ok?"#176044":"#805b12"}}>{displayResultMessage(result.message)}</div>:null}
   <section style={panel}><Form method="get" style={{display:"flex",gap:10,alignItems:"end",flexWrap:"wrap"}}><label style={label}>{t("Report Month")}<input type="month" name="month" defaultValue={d.month} style={input}/></label>{d.canViewVat?<label style={label}>{t("Price option")}<select name="vat_option" key={d.vatOption} defaultValue={d.vatOption} style={input}><option value="as_recorded">{t("As recorded")}</option><option value="without_vat">{t("Excluding VAT")}</option><option value="with_vat">{t("Including VAT")}</option></select></label>:null}<button style={btn}>{t("View Month")}</button></Form><div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:12}}>{d.months.map(m=><a key={m.report_month} href={"/reports/btrc-upstream?month="+m.report_month+"&vat_option="+d.vatOption} style={{padding:"6px 9px",border:"1px solid #dce6ed",borderRadius:7,fontSize:12}}>{m.report_month} · {m.total}</a>)}</div></section>
   <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10}}><div style={panel}><small>{t("Records")}</small><h2 style={{margin:4}}>{Number(d.summary.total).toLocaleString("en-BD")}</h2></div><div style={panel}><small>{t("Total Bandwidth (Mbps)")}</small><h2 style={{margin:4}}>{Number(d.summary.bandwidth).toLocaleString("en-BD")}</h2></div><div style={panel}><small>{t("Total Buying Price (BDT)")} · {t(priceLabel(d.vatOption))}</small><h2 style={{margin:4}}>{d.summary.buying===null?t("Unavailable"):"৳"+Number(d.summary.buying).toLocaleString("en-BD")}</h2></div></section>
+  {d.vatSchemaPending?<p role="status">{t("VAT setup is not ready. Existing purchase records and CSV remain available.")}</p>:null}
   {d.vatMissing>0?<p role="status">{d.vatMissing} {t("records lack verified VAT amounts. VAT CSV and monthly buying total are unavailable; original records are unchanged.")}</p>:null}
   {d.canManage?<section style={panel}><h2 style={{fontSize:16,margin:"0 0 12px"}}>{t("Add Upstream Record")}</h2><Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}><input type="hidden" name="intent" value="add"/><label style={label}>{t("Report Month")}<input type="month" name="report_month" defaultValue={d.month} required style={input}/></label><label style={label}>{t("Operator Type")}<input name="operator_type" placeholder="IIG" required style={input}/></label><label style={label}>{t("Operator Name")}<input name="operator_name" required style={input}/></label><label style={label}>{t("Bandwidth Allocation (Mbps)")}<input type="number" min="0" step="0.01" name="bandwidth_allocation" value={bandwidth} onChange={e=>setBandwidth(e.target.value)} required style={input}/></label><label style={label}>{t("Unit Price")}<input type="number" min="0" step="0.01" name="unit_price" value={unitPrice} onChange={e=>setUnitPrice(e.target.value)} required style={input}/></label><label style={label}>{t("Bandwidth Distribution Point")}<input name="bw_distribution_point" defaultValue="NOC" required style={input}/></label><label style={label}>{t("Activation Date")}<input type="date" name="activation_date" required style={input}/></label><label style={label}>{t("From Date")}<input type="date" name="from_date" required style={input}/></label><label style={label}>{t("To Date")}<input type="date" name="to_date" required style={input}/></label><label style={label}>{t("Buying Price Mode")}<select name="price_mode" value={priceMode} onChange={e=>{if(e.target.value==="manual"){setManualPrice(autoPrice);setPriceMode("manual");}else setPriceMode("auto");}} style={input}><option value="auto">{t("Auto")}</option><option value="manual">{t("Manual")}</option></select></label><label style={label}>{t("Buying Price (BDT)")}{priceMode==="auto"?<input key="auto" name="buying_price" value={autoPrice} readOnly style={input}/>:<input key="manual" type="number" min="0" step="0.01" name="buying_price" value={manualPrice} onChange={e=>setManualPrice(e.target.value)} required style={input}/>}</label>{d.canViewVat?<><label style={label}>{t("VAT Mode")}<select name="vat_mode" value={vatMode} onChange={e=>setVatMode(e.target.value as VatMode)} style={input}><option value="disabled">{t("VAT Disabled")}</option><option value="included">{t("VAT Included")}</option><option value="excluded">{t("VAT Excluded")}</option></select></label>{vatMode!=="disabled"?<label style={label}>{t("VAT Rate (%)")}<input type="number" min="0" max="100" step="0.01" name="vat_percent" value={vatRate} onChange={e=>setVatRate(e.target.value)} required style={input}/></label>:null}</>:null}{d.canViewVat?<small style={{gridColumn:"1 / -1"}}>{t("The selected VAT mode applies to both the entered unit price and buying price. Totals use saved amounts; rounded unit prices may not multiply exactly to the total.")}</small>:null}{d.canViewVat&&vatPreview?<div aria-live="polite" style={{gridColumn:"1 / -1"}}>{t("Base Amount")}: ৳{vatPreview.base_amount.toFixed(2)} · VAT: ৳{vatPreview.vat_amount.toFixed(2)} · {t("Total Payable")}: ৳{vatPreview.total_amount.toFixed(2)}</div>:null}<div style={{display:"flex",alignItems:"end"}}><button style={btn}>{t("Save Record")}</button></div></Form></section>:null}
   {d.canManage?<section style={panel}><h2 style={{fontSize:16,margin:"0 0 8px"}}>{t("Bulk Import (Excel-compatible CSV)")}</h2><p style={{fontSize:12,color:"#687d8b"}}>{t("Open the Excel workbook, use Save As → CSV UTF-8, then paste the CSV content below. The header must match the nine field names in the sample workbook.")}</p><Form method="post" style={{display:"grid",gap:9}}><input type="hidden" name="intent" value="import"/><input type="hidden" name="report_month" value={d.month}/><textarea name="csv" required rows={5} placeholder="operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price" style={{...input,height:"auto",padding:10,fontFamily:"monospace",fontSize:11}}/><button style={{...btn,justifySelf:"start"}}>{t("Import CSV Rows")}</button></Form></section>:null}

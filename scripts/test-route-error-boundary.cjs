@@ -1154,3 +1154,61 @@ void (async () => {
   assert.throws(()=>db.prepare("UPDATE btrc_upstream_records SET vat_mode='invalid' WHERE id=2").run());
   db.close();console.log('PASS VAT integer arithmetic, legacy NULL evidence, unchanged ledger and restricted permissions');
 })();
+
+// Real upstream loader/action against isolated legacy, partial and migrated D1-like schemas.
+void (async()=>{
+ const {DatabaseSync}=require('node:sqlite');
+ const sqlite=new DatabaseSync(':memory:');
+ sqlite.exec("CREATE TABLE btrc_upstream_records(id INTEGER PRIMARY KEY,operator_type TEXT,operator_name TEXT,bandwidth_allocation REAL,unit_price REAL,bw_distribution_point TEXT,activation_date TEXT,from_date TEXT,to_date TEXT,buying_price REAL,report_month TEXT,created_by INTEGER,created_at TEXT);");
+ const vat={},route={};
+ const compile=(file,jsx=false)=>ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,...(jsx?{jsx:ts.JsxEmit.ReactJSX}:{})}}).outputText;
+ vm.runInNewContext(compile('app/lib/billing-vat.ts'),{exports:vat});
+ const session={staffId:7,role:'admin',permissions:['btrc.upstream.view','btrc.upstream.manage','btrc.upstream.export','billing.vat.view']};
+ vm.runInNewContext(compile('app/routes/btrc-upstream-report.tsx',true),{exports:route,Response,URL,require(name){
+  if(name==='react'||name==='react/jsx-runtime')return require(name);
+  if(name==='react-router'||name==='../lib/use-ui-language')return {};
+  if(name==='../lib/billing-vat')return vat;
+  if(name==='../lib/btrc-client-report-data')return {csvCell:value=>String(value??'')};
+  if(name==='../lib/auth.server')return {getAdminSession:async()=>session,getStaffSession:async()=>session,hasPermission:(s,p)=>s.permissions.includes(p),isSameOrigin:()=>true};
+  throw Error('Unexpected upstream fixture import '+name);
+ }});
+ let schemaFailure=false;
+ const statements=[];
+ function statement(sql,args=[]){return {bind(...values){return statement(sql,values)},async all(){if(schemaFailure&&sql.startsWith('PRAGMA'))throw Error('private fixture failure');return {success:true,results:sqlite.prepare(sql).all(...args)}},async first(){return sqlite.prepare(sql).get(...args)??null},async run(){return sqlite.prepare(sql).run(...args)}}}
+ const env={DB:{prepare(sql){statements.push(sql);return statement(sql)}}};
+ const context={cloudflare:{env}};
+ const origin='https://erp.example.invalid';
+ const load=(extra='')=>route.loader({request:new Request(origin+'/reports/btrc-upstream?month=2026-11'+extra),context});
+ const add=(more={})=>{const body=new URLSearchParams({intent:'add',report_month:'2026-11',operator_type:'IIG',operator_name:'Synthetic supplier',bandwidth_allocation:'10',unit_price:'100',bw_distribution_point:'NOC',activation_date:'2026-11-01',from_date:'2026-11-01',to_date:'2026-11-30',buying_price:'900',price_mode:'manual',vat_mode:'disabled',...more});return route.action({request:new Request(origin+'/reports/btrc-upstream',{method:'POST',body}),context})};
+ const count=()=>sqlite.prepare('SELECT COUNT(*) n FROM btrc_upstream_records').get().n;
+ try{
+  assert.equal((await load()).vatSchemaPending,true);
+  assert.equal((await load()).canViewVat,false);
+  assert.equal((await add()).ok,true);assert.equal(count(),1);
+  assert.equal((await add({price_mode:'auto'})).ok,true);assert.equal(count(),2);
+  assert.equal(sqlite.prepare('SELECT buying_price FROM btrc_upstream_records WHERE id=2').get().buying_price,1000);
+  assert.equal((await add({vat_mode:'excluded',vat_percent:'5'})).ok,false);assert.equal(count(),2);
+  await assert.rejects(load('&vat_option=with_vat'),e=>e instanceof Response&&e.status===409);
+  assert.equal((await load('&format=csv')).status,200);
+  const migrations=fs.readFileSync('migrations/2026-11-27-package-invoice-vat-foundation.sql','utf8').split('\n').filter(l=>l.startsWith('ALTER TABLE btrc_upstream_records ADD COLUMN'));
+  assert.equal(migrations.length,6);
+  sqlite.exec(migrations[0]);
+  assert.equal((await load()).vatSchemaPending,true);
+  assert.equal((await add({vat_mode:'included',vat_percent:'5'})).ok,false);assert.equal(count(),2);
+  schemaFailure=true;
+  await assert.rejects(add(),e=>e instanceof Response&&e.status===503);assert.equal(count(),2);
+  schemaFailure=false;
+  for(const sql of migrations.slice(1))sqlite.exec(sql);
+  assert.equal((await load()).canViewVat,true);
+  assert.equal((await add({price_mode:'auto',vat_mode:'excluded',vat_percent:'5'})).ok,true);assert.equal(count(),3);
+  assert.equal(sqlite.prepare('SELECT buying_price FROM btrc_upstream_records WHERE id=1').get().buying_price,900);
+  assert.equal(sqlite.prepare('SELECT vat_amount_paisa FROM btrc_upstream_records WHERE id=1').get().vat_amount_paisa,null);
+  assert.equal(sqlite.prepare('SELECT total_amount_paisa FROM btrc_upstream_records WHERE id=3').get().total_amount_paisa,105000);
+  assert.equal((await load('&vat_option=with_vat')).vatMissing,2);
+  await assert.rejects(load('&vat_option=with_vat&format=csv'),e=>e instanceof Response&&e.status===409);
+  session.permissions=session.permissions.filter(p=>p!=='billing.vat.view');
+  await assert.rejects(load('&vat_option=with_vat'),e=>e instanceof Response&&e.status===403);
+  await assert.rejects(add({vat_mode:'excluded',vat_percent:'5'}),e=>e instanceof Response&&e.status===403);assert.equal(count(),3);
+  console.log('PASS upstream VAT legacy/partial/migrated schema, ordinary purchases and CSV preserved, explicit tax denied before migration, verified snapshot and permission guards');
+ }finally{sqlite.close()}
+})().catch(error=>{console.error(error);process.exitCode=1;});
