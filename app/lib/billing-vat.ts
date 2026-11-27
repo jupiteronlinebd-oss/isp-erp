@@ -60,3 +60,26 @@ export function calculatePurchase(selection:VatSelection,bandwidth:number|string
  if(price>100000000000n)throw Error("INVALID_DECIMAL");
  return calculateVat(money(price),settings);
 }
+
+// Project an immutable upstream purchase only when the saved components match
+// the original inputs and canonical integer-poisha calculation. Legacy CSV
+// imports (NULL evidence) and inconsistent snapshots are never guessed.
+export function verifiedUpstreamVat(row:Record<string,unknown>){
+ try{
+  const mode=row.vat_mode,selection=row.price_mode;
+  if(mode!=="disabled"&&mode!=="included"&&mode!=="excluded")return null;
+  if(selection!=="auto"&&selection!=="manual")return null;
+  const rate=scaled(row.vat_percent,10000)/100;
+  if(mode==="disabled"&&rate!==0)return null;
+  const bandwidth=scaled(row.bandwidth_allocation,100000000000)/100;
+  const unitPrice=scaled(row.unit_price,100000000000)/100;
+  const buyingPrice=scaled(row.buying_price,100000000000)/100;
+  const settings:VatSettings={mode,rate};
+  const purchase=calculatePurchase(selection,bandwidth,unitPrice,selection==="manual"?buyingPrice:undefined,settings);
+  if(purchase.public_package_price!==buyingPrice)return null;
+  const expected=[purchase.base_amount,purchase.vat_amount,purchase.total_amount].map(v=>Math.round(v*100));
+  if(!["base_amount_paisa","vat_amount_paisa","total_amount_paisa"].every((k,i)=>typeof row[k]==="number"&&Number.isSafeInteger(row[k])&&row[k]===expected[i]))return null;
+  const unit=calculateVat(unitPrice,settings);
+  return {baseUnitPrice:unit.base_amount,totalUnitPrice:unit.total_amount,baseAmount:purchase.base_amount,totalPayable:purchase.total_amount};
+ }catch{return null;}
+}
