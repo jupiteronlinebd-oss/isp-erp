@@ -1,5 +1,5 @@
 export type KycDocType="nid_smart"|"nid_old"|"birth_certificate"|"passport"|"driving_license"|"student_id"|"trade_license"|"tin_certificate";
-export type KycFields={name?:string;name_bn?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string};
+export type KycFields={name?:string;name_bn?:string;nid_number?:string;kyc_document_number?:string;date_of_birth?:string;father_name?:string;mother_name?:string;present_address?:string;permanent_address?:string;registration_form_no?:string};
 const digits:Record<string,string>={"০":"0","১":"1","২":"2","৩":"3","৪":"4","৫":"5","৬":"6","৭":"7","৮":"8","৯":"9"};
 export const latinDigits=(s:string)=>s.replace(/[০-৯]/g,c=>digits[c]||c);
 export function detectKycDocumentType(raw:string):KycDocType|null {
@@ -22,8 +22,36 @@ export function detectKycDocumentType(raw:string):KycDocType|null {
    && /\bid\s+n[o0]\.?\s*[:：-]?\s*\d/u.test(text)
    && /(?:date\s+of\s+birth|জন্ম\s*তারিখ)/u.test(text) ? "nid_old" : null;
 }
+const plainOcrLine=(line:string)=>latinDigits(line.normalize("NFC")).replace(/[\u200b\u200c\u200d\ufeff]/g,"").replace(/[|]+/g," ").trim();
+const addressLabel=/^(?:permanent\s+address|স্থায়ী\s*ঠিকানা|স্থায়ী\s*ঠিকানা|(?:address|ঠিকানা))\s*[:：ঃ-]\s*(.*)$/iu;
+const boundary=/^(?:name|father|mother|sex|gender|blood|issue|birth|signature|nid|id\s+no|present\s+address|current\s+address|নাম|পিতা|মাতা|লিঙ্গ|রক্তের|জন্ম|প্রদানের|স্বাক্ষর|বর্তমান\s*ঠিকানা)\b|^(?:নাম|পিতা|মাতা|লিঙ্গ|রক্তের|জন্ম|প্রদানের|স্বাক্ষর|বর্তমান\s*ঠিকানা)/iu;
+/** Only printed address lines. No inference from a barcode, portrait or location. */
+export function readKycPermanentAddress(raw:string):string{
+ const lines=raw.split(/\r?\n/).map(plainOcrLine);
+ for(let i=0;i<lines.length;i++){
+  const match=addressLabel.exec(lines[i]);
+  if(!match)continue;
+  let value=match[1].trim();
+  for(let j=i+1;j<=i+2&&j<lines.length;j++){
+   const line=lines[j];
+   if(!line||boundary.test(line)||/(?:blood\s*group|printed|রক্তের\s*গ্রুপ|জন্মস্থান|প্রদানের\s*তারিখ|স্বাক্ষর)/iu.test(line))break;
+   const continued=/(?:,|[০-৯0-9]{4}|\b(?:road|village|district|post\s*office|city|ward|block|upazila)\b|গ্রাম|রোড|জেলা|থানা|উপজেলা|ডাকঘর|সিটি|কর্পোরেশন|ওয়ার্ড|ওয়ার্ড)/iu.test(line);
+   if(!continued)break;
+   value=[value,line].filter(Boolean).join(" ");
+  }
+  if(value.length>=5&&value.length<=500&&/\p{L}/u.test(value))return value;
+ }
+ return "";
+}
+export function readNidBackAddress(raw:string):string{
+ // Require explicit NID reverse-side labels before accepting supplemental details.
+ const cleaned=raw.normalize("NFC");
+ return /(?:blood\s*group|রক্তের\s*গ্রুপ)/iu.test(cleaned)
+   && /(?:issue\s*date|date\s*of\s*issue|issuing\s*authority|প্রদানের\s*তারিখ|কর্তৃপক্ষের\s*স্বাক্ষর|জন্মস্থান)/iu.test(cleaned)
+   ? readKycPermanentAddress(cleaned) : "";
+}
 export function parseKycText(raw:string,type:KycDocType):KycFields{
- const lines=raw.split(/\r?\n/).map(v=>latinDigits(v).replace(/[|]+/g," ").trim()).filter(Boolean);
+ const lines=raw.split(/\r?\n/).map(plainOcrLine).filter(Boolean);
  const matchLine=(pats:RegExp[],maxLen=190,accept:(value:string)=>boolean=()=>true)=>{
   for(const line of lines){
    for(const p of pats){
@@ -41,15 +69,12 @@ export function parseKycText(raw:string,type:KycDocType):KycFields{
  const personName=(value:string)=>!/^\d{1,2}[\/\-.]\d{1,2}/.test(value);
  const name=matchLine([/^(?:name(?: in english)?|full name|নাম\s*\(ইংরেজি\))\s*[:：ঃ-]\s*(.+)$/i,/^given names?\s*[:：-]\s*(.+)$/i],190,value=>personName(value)&&!/[ঀ-৿]/.test(value));
  const banglaName=matchLine([/^(?:নাম(?:\s*\(বাংলা\))?|বাংলা নাম|name|full name)\s*[:：ঃ-]\s*(.+)$/i],190,value=>personName(value)&&/[ঀ-৿]/.test(value));
- const father=matchLine([/^(?:father'?s? name|father|পিতার নাম|পিতা)\s*[:：-]\s*(.+)$/i],190,personName);
- const mother=matchLine([/^(?:mother'?s? name|mother|মাতার নাম|মাতা)\s*[:：-]\s*(.+)$/i],190,personName);
- // Explicit present/current address is distinct. The generic address printed on
- // identity documents (e.g. NID "ঠিকানা") belongs in Permanent Address.
+ const parentName=(value:string)=>personName(value)&&/\p{L}{2}/u.test(value)&&!/[\d@<>]|(?:date of birth|জন্ম\s*তারিখ|blood group|ঠিকানা)/iu.test(value);
+ const father=matchLine([/^(?:father(?:['’]s)?(?:\s+name)?|পিতার\s*নাম|পিতা)\s*[:：ঃ;–-]+\s*(.+)$/iu,/^(?:father['’]s\s+name|পিতার\s*নাম|পিতা)\s+(.+)$/iu],190,parentName);
+ const mother=matchLine([/^(?:mother(?:['’]s)?(?:\s+name)?|মাতার\s*নাম|মাতা)\s*[:：ঃ;–-]+\s*(.+)$/iu,/^(?:mother['’]s\s+name|মাতার\s*নাম|মাতা)\s+(.+)$/iu],190,parentName);
+ // Explicit present/current address is distinct. NID address is permanent.
  const presentAddress=matchLine([/^(?:present address|current address|বর্তমান ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i],500);
- const permanentAddress=matchLine([
-  /^(?:permanent address|স্থায়ী ঠিকানা|স্থায়ী ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i,
-  /^(?:address|ঠিকানা)\s*[:：ঃ-]\s*(.+)$/i
- ],500);
+ const permanentAddress=readKycPermanentAddress(raw);
  const numPatterns=type==="passport"?
   [/^(?:passport(?: no\.?| number)?|পাসপোর্ট নম্বর|document no\.?)\s*[:：-]\s*([a-z0-9 -]{5,35})$/i]:
   type==="birth_certificate"?
@@ -121,4 +146,13 @@ export function suggestKycProfile(raw:string,type:KycDocType,confidence:number):
  }
  const gender=!unresolvedGender&&genderCandidates.size===1?[...genderCandidates][0] as "male"|"female":undefined;
  return {...(gender?{gender}:{}),...(!personal&&explicitCorporate&&!conflictingBusiness?{profile:"corporate" as const}:{})};
+}
+
+/** Standalone registration photo only; do not infer a new private document type. */
+export function parseRegistrationPhoto(raw:string):KycFields {
+ if(!/^(?:(?:client|customer|subscriber)\s+)?(?:registration|application)\s+form[ \t]*$|^(?:গ্রাহক\s*)?(?:নিবন্ধন|আবেদন)\s*ফ[রর্ম]+[ \t]*$/imu.test(raw.normalize("NFC")))return {};
+ const parsed=parseKycText(raw,"nid_old");
+ const number=raw.split(/\r?\n/).map(plainOcrLine).map(line=>line.match(/^(?:registration\s+form\s+(?:no\.?|number)|form\s+(?:no\.?|number)|নিবন্ধন\s*ফরম\s*(?:নং|নম্বর))\s*[:：ঃ-]\s*([A-Z0-9/-]{2,60})$/iu)?.[1]).find(Boolean);
+ if(number)parsed.registration_form_no=number;
+ return parsed;
 }

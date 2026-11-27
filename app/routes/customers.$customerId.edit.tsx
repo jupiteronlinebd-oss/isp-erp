@@ -2,7 +2,7 @@ import { FirstBillActivationReview } from "../components/FirstBillActivationRevi
 import { billableCustomer } from "../lib/activation-invoice-plan";
 import { activationReviewSettings,checkActivationBill } from "../lib/activation-billing-review.server";
 import { activationInvoiceStatements,latestActivationCoverage,resumeActivationStatements,combinedActivationCoverageKnown } from "../lib/activation-invoice-writer.server";
-import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
+import {attachEntryValues,entryValueTable,readCustomerBanglaName} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
 import {customValueError,entryRequired,conditionSources,visibleEntryFields,type EntryField,type EntrySection} from "../lib/customer-entry";
 import CustomerKycOcr from "../components/CustomerKycOcr";
@@ -322,6 +322,18 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     if (!validBox) return { error: "Selected Box is unavailable." };
   }
 
+  const rawBanglaName=parity&&visible("name_bn")?form.get("name_bn"):null;
+  const currentBanglaName=rawBanglaName!==null?(await readCustomerBanglaName(db,id)??""):"";
+  let nextBanglaName=currentBanglaName;
+  if(rawBanglaName!==null){
+    if(typeof rawBanglaName!=="string")return {error:"বাংলা নাম লিখে সেভ করুন।"};
+    nextBanglaName=rawBanglaName.trim().normalize("NFC");
+    if(nextBanglaName.length>190||/[\u0000-\u001f\u007f]/.test(nextBanglaName))return {error:"বাংলা নাম সর্বোচ্চ ১৯০ অক্ষরে এক লাইনে লিখুন।"};
+    const spec=parityLayout?.fields.find(field=>field.id==="name_bn");
+    const conditions=Object.fromEntries(conditionSources.map(key=>[key,input[key]||""]));
+    if(!nextBanglaName&&currentBanglaName&&spec&&entryRequired(spec,conditions))return {error:spec.label+" is required."};
+  }
+  const banglaNameChanged=nextBanglaName!==currentBanglaName;
   const customPatch:Record<string,string|null>={};
   let customTable:"customers"|"customer_entry_values"|null=null;
   if(parityLayout){
@@ -442,6 +454,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
+  if(banglaNameChanged)changes.name_bn={from:currentBanglaName?"[saved]":null,to:nextBanglaName?"[updated]":null};
   if(customTable)changes.custom_form_data={from:"[existing custom values]",to:"[updated custom values]"};
   if(publishedChanges.length)changes.published_fields={from:"[existing custom values]",to:"[updated custom values]"};
   for (const key of editable) {
@@ -473,6 +486,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     await db.batch([
     db.prepare(`UPDATE customers AS c SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE c.id=? ${activationGuard}`)
       .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id,...activationGuardArgs),
+    ...(banglaNameChanged?[db.prepare("INSERT INTO customer_entry_values(id,name_bn) SELECT ?,? WHERE changes()=1 ON CONFLICT(id) DO UPDATE SET name_bn=excluded.name_bn").bind(id,nextBanglaName||null)]:[]),
     ...(reactivation ? resumeActivationStatements(db,id,reactivation.invoice_id):[]),
     ...(activationDraft && activationSettings ? activationInvoiceStatements(db,{id,package_id:packageId,monthly_bill:monthlyBill},activationDraft,activationSettings.dueDay,{sms:false,email:false},reactivation?.invoice_id??null,true):[]),
     ...(customTable==="customer_entry_values"?[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(?,json_patch('{}',?)) ON CONFLICT(id) DO UPDATE SET custom_form_data=json_patch(COALESCE(customer_entry_values.custom_form_data,'{}'),?)").bind(id,JSON.stringify(customPatch),JSON.stringify(customPatch))]:customTable==="customers"?[db.prepare("UPDATE customers SET custom_form_data=json_patch(COALESCE(custom_form_data,'{}'),?) WHERE id=?").bind(JSON.stringify(customPatch),id)]:[]),
@@ -679,7 +693,7 @@ function PppoeSecretField(){ return <label style={field}>PPPoE Secret / Password
 function Input({label,name,value,type="text",required=false,placeholder="",multiline=false,step,children}:any) {
   return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{required?String(label).replace(/\s*\*$/,""):label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>{children || (multiline
     ? <textarea name={name} defaultValue={value??""} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...control,resize:"vertical",minHeight:name==="special_note"?36:76}}/>
-    : <input style={control} name={name} type={type} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>)}
+    : <input style={control} name={name} type={type} maxLength={name==="name_bn"?190:undefined} step={step} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} defaultValue={value??""} required={required} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}}/>)}
     {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
     <CustomerFieldMessage name={name} value={required}/>
   </label>;
@@ -757,7 +771,7 @@ export default function EditCustomerPage() {
   const select=(id:string,values:string[],placeholder=t("Select"))=><label className="client-form-field"><span className="jos-field-caption">{label(id)}{required(id)&&<em className="client-required"> *</em>}</span><select name={id} required={required(id)} defaultValue={String(c[id]??"")} style={control}><option value="">{placeholder}</option>{values.map(v=><option key={v} value={v}>{t(v)}</option>)}</select></label>;
   const inputs:Record<string,React.ReactNode>={
     name:fieldNode("name"),
-    name_bn:<Input label={label("name_bn")} name="name_bn" placeholder="শুধু যাচাইয়ের জন্য, সংরক্ষিত হয় না"/>,
+    name_bn:fieldNode("name_bn"),
     father_name:fieldNode("father_name"),
     mother_name:fieldNode("mother_name"),
     gender:select("gender",["male","female","other"]),
