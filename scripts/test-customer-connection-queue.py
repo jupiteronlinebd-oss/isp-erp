@@ -286,6 +286,24 @@ def verify_oracle_attempt_reservation():
     assert owned[1:]==(1,3,6,11,"off",None)
     assert db.execute("SELECT customer_id,router_id,status,attempt_count,force_password FROM mikrotik_agent_commands WHERE id=?", (owned[0],)).fetchone()==(1,3,"claimed",1,0)
     assert reserve(p0="e"*64)==0
+    # Exercise the exact legacy ownership predicate in poll, claim, and ACK.
+    agent = (ROOT / "workers/lib/mikrotik-agent.ts").read_text(encoding="utf8")
+    fence = re.search(r"const ORACLE_LEGACY_QUEUE_FENCE = \x60(.*?)\x60;", agent, re.S).group(1)
+    assert "FROM sqlite_master WHERE type='table' AND name='mikrotik_oracle_command_attempts'" in agent
+    assert 'return journal ? ORACLE_LEGACY_QUEUE_FENCE : "";' in agent
+    assert agent.count("${legacyFence}") >= 3 and "status='claimed'\"+legacyFence" in agent
+    assert "force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')\"+fence" in agent
+    legacy_poll = "SELECT id FROM mikrotik_agent_commands WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))" + fence + " ORDER BY id"
+    db.execute("UPDATE mikrotik_agent_commands SET claimed_at=datetime('now','-10 minutes') WHERE id=?", (legacy[0],))
+    assert db.execute(legacy_poll,(3,)).fetchall()==[(legacy[0],)]
+    legacy_ack = "SELECT id FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'" + fence
+    assert db.execute(legacy_ack,(owned[0],3)).fetchone() is None
+    assert db.execute(legacy_ack,(legacy[0],3)).fetchone()==(legacy[0],)
+    legacy_claim = "UPDATE mikrotik_agent_commands SET attempt_count=attempt_count+1 WHERE id=? AND router_id=? AND status='claimed'" + fence
+    assert db.execute(legacy_claim,(owned[0],3)).rowcount==0
+    assert db.execute(legacy_claim,(legacy[0],3)).rowcount==1
+    db.execute("UPDATE mikrotik_agent_commands SET attempt_count=1,claimed_at=? WHERE id=?", (legacy[6],legacy[0]))
+
     def blocked(query, params=()):
         try:
             db.execute(query,params)
