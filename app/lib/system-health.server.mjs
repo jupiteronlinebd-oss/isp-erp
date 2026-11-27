@@ -1,7 +1,78 @@
 // Read-only operational probes. No business-data changes or raw-log exposure.
+// Core tables already present in the existing ERP schema. This is not a data
+// integrity, endpoint, service availability or entitlement test.
+const MODULE_SCHEMA_GROUPS={
+ "customers": [
+  "customers",
+  "customer_identity_documents"
+ ],
+ "billing": [
+  "invoices",
+  "invoice_generation_runs"
+ ],
+ "payments": [
+  "payments",
+  "payment_settlements",
+  "gateway_transactions"
+ ],
+ "security": [
+  "staff",
+  "roles",
+  "role_permissions",
+  "staff_branch_scopes"
+ ],
+ "locations": [
+  "branches",
+  "pops",
+  "zones"
+ ],
+ "network": [
+  "mikrotik_routers",
+  "network_router_telemetry",
+  "nms_metric_samples"
+ ],
+ "btrc": [
+  "btrc_dis_monthly_reports",
+  "btrc_upstream_records",
+  "network_accounting_events"
+ ],
+ "hrm": [
+  "hrm_staff_profiles",
+  "hrm_attendance_events",
+  "hrm_payroll_rules"
+ ],
+ "portal": [
+  "customer_portal_auth",
+  "tickets"
+ ],
+ "inventory": [
+  "inventory_items",
+  "inventory_transactions"
+ ]
+};
+export async function collectModuleSchemaHealth(db){
+ const groups=MODULE_SCHEMA_GROUPS;
+ const fallback=()=>Object.entries(groups).map(([module,tables])=>({module,status:"unknown",expected:tables.length,present:null}));
+ const names=[...new Set(Object.values(groups).flat())];
+ try{
+  // Names are fixed internal constants, never request or tenant input.
+  const result=await db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ("+names.map(name=>"'"+name+"'").join(",")+")").all();
+  if(result?.success===false||!Array.isArray(result?.results)||result.results.length>names.length)return fallback();
+  const found=new Set();
+  for(const row of result.results){
+   if(typeof row?.name!=="string"||!names.includes(row.name)||found.has(row.name))return fallback();
+   found.add(row.name);
+  }
+  return Object.entries(groups).map(([module,tables])=>{
+   const present=tables.filter(name=>found.has(name)).length;
+   return {module,status:present===tables.length?"schema-present":"schema-incomplete",expected:tables.length,present};
+  });
+ }catch{return fallback()}
+}
+
 export async function collectSystemHealth(db,readStorage,now=new Date()){
  const checkedAt=now.toISOString();
- const report={schemaVersion:1,checkedAt,database:{status:"unknown",latencyMs:null},logs:{status:"unknown",sampled:null,errors:null,warnings:null,truncated:false},backup:{status:"unknown",completedAt:null},storage:{status:"unknown",usagePercent:null}};
+ const report={schemaVersion:1,checkedAt,moduleSchema:Object.entries(MODULE_SCHEMA_GROUPS).map(([module,tables])=>({module,status:"unknown",expected:tables.length,present:null})),database:{status:"unknown",latencyMs:null},logs:{status:"unknown",sampled:null,errors:null,warnings:null,truncated:false},backup:{status:"unknown",completedAt:null},storage:{status:"unknown",usagePercent:null}};
  const safeCount=v=>Number.isSafeInteger(v)&&v>=0;
  const t=Date.now();
  try{
@@ -11,6 +82,7 @@ export async function collectSystemHealth(db,readStorage,now=new Date()){
  }catch{report.database.status="failed";}
  if(report.database.status!=="responding")return report;
  await Promise.all([
+  (async()=>{report.moduleSchema=await collectModuleSchemaHealth(db)})(),
   (async()=>{try{
     const result=await db.prepare("SELECT level FROM system_logs ORDER BY id DESC LIMIT 201").all();
     if(!Array.isArray(result?.results)||result.results.length>201)return;

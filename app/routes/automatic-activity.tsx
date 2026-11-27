@@ -91,6 +91,20 @@ export default function AutomaticActivityPage() {
           [l("Recorded storage usage","সংরক্ষিত স্টোরেজ তথ্য"),health.storage.usagePercent===null?l("Unknown","অজানা"):health.storage.usagePercent+"%",health.storage.status==="recorded-warning"?l("Capacity review required","স্টোরেজ যাচাই প্রয়োজন"):l("Not a live quota measurement","লাইভ কোটার পরিমাপ নয়")]
         ].map(([title,value,detail])=><div key={title} style={{border:"1px solid currentColor",borderRadius:8,padding:10,overflowWrap:"anywhere"}}><small>{title}</small><strong style={{display:"block",fontSize:18,marginTop:5}}>{value}</strong>{detail&&<small>{detail}</small>}</div>)}
       </div>
+      <section aria-label={l("Module schema checks","মডিউল স্কিমা পরীক্ষা")} style={{marginTop:14}}>
+        <h3 style={{fontSize:15,margin:"0 0 6px"}}>{l("Module schema checks","মডিউল স্কিমা পরীক্ষা")}</h3>
+        <p style={{fontSize:12}}>{l("Checks core table presence only. It does not prove module availability, permissions, data integrity or live connectivity.","শুধু মূল টেবিল আছে কি না যাচাই করে। মডিউলের কার্যকারিতা, অনুমতি, তথ্যের নির্ভুলতা বা লাইভ সংযোগের প্রমাণ নয়।")}</p>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:8}}>
+          {health.moduleSchema.map(item=>{
+            const labels:Record<string,string>={customers:l("Clients & documents","ক্লায়েন্ট ও নথি"),billing:l("Billing","বিলিং"),payments:l("Payments","পেমেন্ট"),security:l("Staff & RBAC","স্টাফ ও অনুমতি"),locations:l("Branch & POP","ব্রাঞ্চ ও POP"),network:l("Network","নেটওয়ার্ক"),btrc:l("BTRC reports","BTRC রিপোর্ট"),hrm:l("HRM","HRM"),portal:l("Portal & support","পোর্টাল ও সাপোর্ট"),inventory:l("Inventory","ইনভেন্টরি")};
+            return <div key={item.module} style={{border:"1px solid currentColor",borderRadius:8,padding:8,overflowWrap:"anywhere"}}>
+              <small>{labels[item.module]||item.module}</small>
+              <strong style={{display:"block",fontSize:13}}>{item.status==="schema-present"?l("Core tables present","মূল টেবিল আছে"):item.status==="schema-incomplete"?l("Schema review needed","স্কিমা যাচাই প্রয়োজন"):l("Unknown","অজানা")}</strong>
+              {item.present!==null&&<small>{item.present}/{item.expected} {l("tables","টেবিল")}</small>}
+            </div>
+          })}
+        </div>
+      </section>
       <p style={{fontSize:12}}>{l("Log counts are limited to the last 200 records, not all errors or confirmed bugs. Backup success does not prove restore readiness.","লগের হিসাব সর্বশেষ ২০০টি রেকর্ডের; এটি মোট বাগের সংখ্যা নয়। ব্যাকআপ সফল হলেও রিস্টোর পরীক্ষা আলাদা প্রয়োজন।")}</p>
       <div style={{display:"flex",flexWrap:"wrap",gap:12}}>
         <Link to="/backup-settings">{l("Backup & Recovery","ব্যাকআপ ও রিকভারি")}</Link><Link to="/storage-governance">{l("Storage Governance","স্টোরেজ")}</Link><Link to="/security-activity">{l("Security Activity","নিরাপত্তা লগ")}</Link><Link to="/billing/daily-operations">{l("Billing Audit Preview","বিলিং যাচাই প্রিভিউ")}</Link><Link to="/network/online-clients">{l("Network Monitoring","নেটওয়ার্ক মনিটরিং")}</Link><Link to="/jos-ai">{l("Jos AI assistance","Jos AI সহায়তা")}</Link>

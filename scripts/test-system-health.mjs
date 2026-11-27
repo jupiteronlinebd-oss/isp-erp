@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import {collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,systemUpdateMasterLink} from "../app/lib/system-health.server.mjs";
+import {DatabaseSync} from "node:sqlite";
+import {collectModuleSchemaHealth,collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,systemUpdateMasterLink} from "../app/lib/system-health.server.mjs";
 async function runHealthTests(collect,readScheduled,scheduled,assert){
  const now=new Date("2026-11-27T01:00:00Z"),seen=[];
  let logged;
@@ -42,3 +43,36 @@ function runMasterLinkTests(link,assert){
  return n;
 }
 console.log("System Update navigation checks passed:",runMasterLinkTests(systemUpdateMasterLink,assert.ok));
+
+ // Run the real fixed schema query against an empty, then synthetic SQLite
+ // fixture. Never use a business database or expose table rows.
+const schemaDb=new DatabaseSync(":memory:");
+const schemaQueries=[];
+const schemaAdapter={prepare(sql){schemaQueries.push(sql);return {all:async()=>({success:true,results:schemaDb.prepare(sql).all()})}}};
+const knownTables=["customers","customer_identity_documents","invoices","invoice_generation_runs","payments","payment_settlements","gateway_transactions","staff","roles","role_permissions","staff_branch_scopes","branches","pops","zones","mikrotik_routers","network_router_telemetry","nms_metric_samples","btrc_dis_monthly_reports","btrc_upstream_records","network_accounting_events","hrm_staff_profiles","hrm_attendance_events","hrm_payroll_rules","customer_portal_auth","tickets","inventory_items","inventory_transactions"];
+try{
+ const emptySchema=await collectModuleSchemaHealth(schemaAdapter);
+ assert.equal(emptySchema.length,10);
+ assert.ok(emptySchema.every(x=>x.status==="schema-incomplete"&&x.present===0));
+ for(const name of knownTables.filter(n=>n!=="invoices"))schemaDb.exec("CREATE TABLE "+name+"(id INTEGER)");
+ schemaDb.exec("CREATE VIEW invoices AS SELECT id FROM customers");
+ const partial=await collectModuleSchemaHealth(schemaAdapter);
+ assert.equal(partial.filter(x=>x.status==="schema-incomplete").length,1);
+ assert.deepEqual(partial.find(x=>x.module==="billing"),{module:"billing",status:"schema-incomplete",expected:2,present:1});
+ // A view is not a substitute for a required business table.
+ schemaDb.exec("DROP VIEW invoices");
+ schemaDb.exec("CREATE TABLE invoices(id INTEGER,private_note TEXT)");
+ schemaDb.exec("INSERT INTO invoices VALUES(1,'SYNTHETIC-PRIVATE-NOTE')");
+ const ready=await collectModuleSchemaHealth(schemaAdapter);
+ assert.ok(ready.every(x=>x.status==="schema-present"&&x.present===x.expected));
+ assert.ok(!JSON.stringify(ready).includes("SYNTHETIC-PRIVATE-NOTE"));
+ assert.ok(schemaQueries.every(sql=>sql.startsWith("SELECT name FROM sqlite_schema WHERE type='table'")));
+ for(const invalid of [{success:false,results:[]},{results:[{name:"unknown_table"}]},{results:[{name:"invoices"},{name:"invoices"}]}]){
+  const unknown=await collectModuleSchemaHealth({prepare(){return {all:async()=>invalid}}});
+  assert.ok(unknown.every(x=>x.status==="unknown"&&x.present===null));
+ }
+ assert.ok((await collectModuleSchemaHealth({prepare(){throw Error("private")}})).every(x=>x.status==="unknown"));
+ const report=await collectSystemHealth({prepare(){throw Error("private")}},async()=>({}));
+ assert.ok(report.moduleSchema.every(x=>x.status==="unknown"));
+ console.log("PASS module schema probes: ten modules, fixed SQLite metadata query, empty/missing/view/complete/failed/malformed evidence, no business rows");
+}finally{schemaDb.close()}
