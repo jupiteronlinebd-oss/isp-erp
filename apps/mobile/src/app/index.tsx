@@ -8,6 +8,8 @@ import { apiRequest, ERP_ORIGIN } from '@/lib/api';
 import { STAFF_MODULES as sections, canOpenStaffModule, hasStaffPermission, isStaffAdministrator, type StaffModuleKey } from '@/lib/staff-modules';
 import { dashboardNumber, emptyDashboard, invoiceStatusCounts, loadStaffDashboard } from '@/lib/staff-dashboard';
 import { useMobileLanguage } from '@/lib/mobile-language';
+import { useMobileMenu } from '@/components/mobile-menu-provider';
+import { menuLabel, visibleNativeMenu } from '@/lib/mobile-menu';
 import { AppIcon, type AppIconName } from '@/components/app-icon';
 import { BrandLogo } from '@/components/brand';
 import { MobileShell } from '@/components/mobile-shell';
@@ -32,6 +34,7 @@ const bn: Record<string,string> = {
 export default function HomeScreen() {
   const { identity, loading, login, error: authError } = useAuth();
   const { language, setLanguage } = useMobileLanguage();
+  const {config: menuConfig, refresh:refreshMenu}=useMobileMenu();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -55,10 +58,11 @@ export default function HomeScreen() {
     const requestId = ++requestSequence.current;
     setRefreshing(true);
     const result = await loadStaffDashboard(identity, path => apiRequest(path));
+    void refreshMenu();
     if (requestId !== requestSequence.current) return;
     setDashboardResult({owner:identity,snapshot:result});
     setRefreshing(false);
-  },[identity]);
+  },[identity,refreshMenu]);
   const invalidateRequests = useCallback(() => { requestSequence.current++; },[]);
   useEffect(() => {
     const timer = setTimeout(() => { void refresh(); },0);
@@ -86,14 +90,22 @@ export default function HomeScreen() {
 
   if(identity?.kind === 'staff') {
     const can=(permission:string)=>isStaffAdministrator(identity)||hasStaffPermission(identity,permission);
-    const modules=sections.filter(item=>canOpenStaffModule(identity,item));
+    const menuItems=visibleNativeMenu(identity,menuConfig);
     const stats=dashboard.counts;
     const chart=invoiceStatusCounts(dashboard.invoices);
     const tickets=dashboard.tickets;
     const openTickets=tickets?.filter(item=>['open','pending','in_progress'].includes(String(item.status))).length;
     const doneTickets=tickets?.filter(item=>['resolved','closed'].includes(String(item.status))).length;
-    const shortcuts: {id:string;label:string;icon:AppIconName;action():void}[] = modules.map(item=>({id:item.key,label:item.key==='hrm'?'Attendance':item.key==='billing'?'Billing':item.key==='support'?'Support':item.key==='network'?'Network':item.label,icon:item.key,action:()=>openModule(item.key)}));
-    if(can('payments.view'))shortcuts.splice(Math.min(2,shortcuts.length),0,{id:'collection',label:'Collection',icon:'collection',action:()=>router.push({pathname:'/operations',params:{module:'billing',tab:'payments',language}})});
+    const shortcuts: {id:string;label:string;icon:AppIconName;action():void}[] = menuItems.flatMap(item=>{
+      if(item.key==='collection')return can('payments.view')
+        ? [{id:'collection',label:menuLabel(item,language,'Collection'),icon:'collection' as const,
+            action:()=>router.push({pathname:'/operations',params:{module:'billing',tab:'payments',language}})}] : [];
+      const module=sections.find(section=>section.key===item.key);
+      if(!module || !canOpenStaffModule(identity,module))return [];
+      const fallback=module.key==='hrm'?'Attendance':module.label;
+      return [{id:module.key,label:menuLabel(item,language,fallback),icon:module.key,
+        action:()=>openModule(module.key)}];
+    });
     const cards = [
       {show:can('customers.view'),label:'Total clients',value:stats?.customers,icon:'customers' as const,key:'customers' as const},
       {show:can('customers.view'),label:'Active clients',value:stats?.activeCustomers,icon:'network' as const,key:'customers' as const},
