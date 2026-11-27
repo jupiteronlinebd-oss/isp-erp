@@ -42,7 +42,7 @@ print("PASS: five vendor records, idempotent insert-only, previous verified prof
 
 # Additional manufacturer families are catalog-only. Replaying a migration must
 # not replace an independently verified model or activate any connector.
-extra = (ROOT / "migrations/2026-11-27-olt-additional-vendor-discovery.sql").read_text()
+extra = (root / "migrations/2026-11-27-olt-additional-vendor-discovery.sql").read_text()
 db.executescript(extra)
 db.executescript(extra)
 for vendor in ("huawei", "hsgq", "corelink", "solitine"):
