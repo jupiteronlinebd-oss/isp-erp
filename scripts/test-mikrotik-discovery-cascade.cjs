@@ -91,8 +91,9 @@ async function testUnifiedSettings(){
   }
   f.exec(readFileSync("migrations/2026-11-27-unified-device-path-settings.sql","utf8"));
   f.exec("INSERT INTO nms_connection_tenant VALUES(1,'fixture-isp')");
+  let beforeBatch=null;
   const db={prepare(sql){const stmt=f.prepare(sql);let args=[];return {bind(...v){args=v;return this;},first:async()=>stmt.get(...args)??null,all:async()=>({results:stmt.all(...args)}),run:async()=>({meta:{changes:stmt.run(...args).changes}})};},
-    async batch(stmts){f.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());f.exec("COMMIT");return out;}catch(e){f.exec("ROLLBACK");throw e;}}};
+    async batch(stmts){if(beforeBatch){const fn=beforeBatch;beforeBatch=null;fn();}f.exec("BEGIN");try{const out=[];for(const stmt of stmts)out.push(await stmt.run());f.exec("COMMIT");return out;}catch(e){f.exec("ROLLBACK");throw e;}}};
   const env={DB:db,NMS_CONNECTION_TENANT_ID:"fixture-isp"},staff={staffId:5,role:"staff",permissions:["network.nms.view","network.nms.devices.manage"]};
   const call=(id,op,body)=>unifiedPathSettings(env,staff,id,op,body);
   assert.equal((await unifiedPathSettings({...env,NMS_CONNECTION_TENANT_ID:"wrong-isp"},staff,8,"initialize")).status,503);
@@ -116,6 +117,47 @@ async function testUnifiedSettings(){
   assert.deepEqual(saved.paths.map(p=>p.priority),[1,2,3,4]);
   assert.equal(saved.policy.action_routing_mode,"split");
   assert.equal((await call(8,"save",save)).status,409);
+  // A previously verified config revision cannot authorize a new pin after
+  // failed identity/health checks. Use only synthetic device observations.
+  const direct=saved.paths.find(p=>p.transport_via==="direct_public"),snmp=saved.paths.find(p=>p.protocol==="snmp_v3");
+  const pin={...save,expected_revision:saved.policy.policy_revision,connection_mode:"manual",action_routing_mode:"auto",pinned_path_id:direct.id};
+  f.prepare("UPDATE device_connection_paths SET is_enabled=1,verified_revision=config_revision,last_check_status='online',observed_fingerprint='fixture-fingerprint' WHERE id=?").run(direct.id);
+  assert.equal((await call(8,"save",pin)).status,400,"No expected device identity yet");
+  f.exec("UPDATE nms_device_connection_policy SET expected_fingerprint='fixture-fingerprint' WHERE device_id=8");
+  for(const status of ["untested","degraded","offline","identity_mismatch","pending"]){
+    f.prepare("UPDATE device_connection_paths SET last_check_status=? WHERE id=?").run(status,direct.id);
+    assert.equal((await call(8,"save",pin)).status,400,"Failed or non-online status cannot pin");
+  }
+  f.prepare("UPDATE device_connection_paths SET last_check_status='online',observed_fingerprint='other-device' WHERE id=?").run(direct.id);
+  assert.equal((await call(8,"save",pin)).status,400,"Different observed identity cannot pin");
+  f.prepare("UPDATE device_connection_paths SET observed_fingerprint='fixture-fingerprint' WHERE id=?").run(direct.id);
+  beforeBatch=()=>f.prepare("UPDATE device_connection_paths SET last_check_status='offline' WHERE id=?").run(direct.id);
+  assert.equal((await call(8,"save",pin)).status,409,"Health changed during pin transaction");
+  f.prepare("UPDATE device_connection_paths SET last_check_status='online' WHERE id=?").run(direct.id);
+  beforeBatch=()=>f.prepare("UPDATE device_connection_paths SET observed_fingerprint='foreign-device' WHERE id=?").run(direct.id);
+  assert.equal((await call(8,"save",pin)).status,409,"Identity changed during pin transaction");
+  f.prepare("UPDATE device_connection_paths SET observed_fingerprint='fixture-fingerprint' WHERE id=?").run(direct.id);
+  const pinned=await (await call(8,"save",pin)).json();
+  assert.equal(pinned.success,true);assert.equal(pinned.policy.forced_connection_id,direct.id);
+  f.exec("INSERT INTO nms_agent_registrations VALUES(17);INSERT INTO collector_nodes(id,tenant_id,nms_agent_id,node_type,enabled,network_boundary_ref) VALUES('fixture-node','fixture-isp',17,'lan_collector',1,'fixture-boundary')");
+  f.prepare("UPDATE device_connection_paths SET is_enabled=1,collector_node_id='fixture-node',verified_revision=config_revision,last_check_status='online',observed_fingerprint='fixture-fingerprint' WHERE id=?").run(snmp.id);
+  const cap=f.prepare("INSERT INTO nms_connection_path_capabilities(tenant_id,device_id,path_id,config_revision,capability) SELECT tenant_id,device_id,id,config_revision,? FROM device_connection_paths WHERE id=?");
+  cap.run("identity",snmp.id);cap.run("pppoe_set_enabled",direct.id);
+  const split={...save,expected_revision:pinned.policy.policy_revision,connection_mode:"auto",action_routing_mode:"split_by_capability",monitoring_path_id:snmp.id,provisioning_path_id:direct.id};
+  // Even an incorrectly labelled plaintext or read-only path cannot become a write pin.
+  cap.run("pppoe_set_enabled",snmp.id);
+  f.prepare("UPDATE device_connection_paths SET task_scope='all' WHERE id=?").run(snmp.id);
+  for(const protocol of ["snmp_v3","telnet","binary_api"]){
+    f.prepare("UPDATE device_connection_paths SET protocol=? WHERE id=?").run(protocol,snmp.id);
+    assert.equal((await call(8,"save",{...split,monitoring_path_id:snmp.id,provisioning_path_id:snmp.id})).status,400);
+  }
+  f.prepare("UPDATE device_connection_paths SET protocol='snmp_v3' WHERE id=?").run(snmp.id);
+  beforeBatch=()=>f.prepare("UPDATE device_connection_paths SET last_check_status='identity_mismatch' WHERE id=?").run(snmp.id);
+  assert.equal((await call(8,"save",split)).status,409,"Monitoring pin identity lost during transaction");
+  f.prepare("UPDATE device_connection_paths SET last_check_status='online' WHERE id=?").run(snmp.id);
+  const splitSaved=await (await call(8,"save",split)).json();
+  assert.equal(splitSaved.success,true);assert.equal(splitSaved.policy.provisioning_path_id,direct.id);
+  assert.equal(splitSaved.policy.monitoring_path_id,snmp.id);
   assert.equal(f.prepare("SELECT count(*) n FROM mikrotik_router_connection_modes WHERE enabled=1").get().n,6,"Legacy active paths unchanged");
   assert.equal(f.prepare("SELECT count(*) n FROM nms_device_connection_policy WHERE unified_enabled<>0").get().n,0);
   assert.equal(f.prepare("PRAGMA foreign_key_check").all().length,0);

@@ -1,7 +1,7 @@
 import {endpointUrl} from "./mikrotik-cascade.server";
 import type {StaffSession} from "./auth.server";
 type Env={DB:D1Database; NMS_CONNECTION_TENANT_ID?:string};
-type Path={id:string;priority:number;is_enabled:number;protocol:string;transport_via:string;task_scope:string;config_revision:number;verified_revision:number|null;last_check_status:string;endpoint:string|null;endpoint_port:number|null;collector_node_id:string|null;capabilities:string[]};
+type Path={id:string;priority:number;is_enabled:number;protocol:string;transport_via:string;task_scope:string;config_revision:number;verified_revision:number|null;last_check_status:string;identity_matches:number;endpoint:string|null;endpoint_port:number|null;collector_node_id:string|null;capabilities:string[]};
 type Policy={device_id:number;policy_revision:number;unified_enabled:number;failover_mode:"AUTO"|"MANUAL";forced_connection_id:string|null;action_routing_mode:"auto"|"split"|"split_by_capability";monitoring_path_id:string|null;provisioning_path_id:string|null};
 const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"private, no-store"}});
 const admin=(s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
@@ -10,6 +10,10 @@ const protocolNames=["https_rest","api_ssl","binary_api","ssh","telnet","snmp_v1
 const transportNames=["direct_public","cf_tunnel","oracle_vpn","lan_collector","router_agent"];
 const taskNames=["all","monitoring_only","provisioning_only"];
 const readCaps=["identity","pppoe_active","onu_optical"],writeCaps=["pppoe_create","pppoe_set_enabled","switch_port_set","onu_reboot"];
+// A current revision by itself is not evidence of a reachable verified device.
+// Plain API/Telnet and SNMP never qualify for a provisioning pin without a
+// separate protected-path authorization/runtime contract.
+const writeProtocols=["https_rest","api_ssl","ssh","netconf","outbound_agent"];
 const allowed=(v:unknown,choices:string[]):v is string=>typeof v==="string"&&choices.includes(v);
 const validId=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<=160&&!/[\u0000-\u001f\u007f]/.test(v);
 const plainObject=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
@@ -22,7 +26,7 @@ async function boundTenant(env:Env){
 }
 async function snapshot(db:D1Database,tenant:string,deviceId:number){
  const policy=await db.prepare("SELECT device_id,policy_revision,unified_enabled,failover_mode,forced_connection_id,action_routing_mode,monitoring_path_id,provisioning_path_id FROM nms_device_connection_policy WHERE tenant_id=? AND device_id=?").bind(tenant,deviceId).first<Policy>();
- const rows=(await db.prepare("SELECT id,priority,is_enabled,protocol,transport_via,task_scope,config_revision,verified_revision,last_check_status,endpoint,endpoint_port,collector_node_id FROM device_connection_paths WHERE tenant_id=? AND device_id=? ORDER BY priority LIMIT 65").bind(tenant,deviceId).all<Omit<Path,"capabilities">>()).results;
+ const rows=(await db.prepare("SELECT p.id,p.priority,p.is_enabled,p.protocol,p.transport_via,p.task_scope,p.config_revision,p.verified_revision,p.last_check_status,p.endpoint,p.endpoint_port,p.collector_node_id,CASE WHEN EXISTS(SELECT 1 FROM nms_device_connection_policy b WHERE b.tenant_id=p.tenant_id AND b.device_id=p.device_id AND b.expected_fingerprint IS NOT NULL AND length(trim(b.expected_fingerprint))>0 AND b.expected_fingerprint=p.observed_fingerprint) THEN 1 ELSE 0 END AS identity_matches FROM device_connection_paths p WHERE p.tenant_id=? AND p.device_id=? ORDER BY p.priority LIMIT 65").bind(tenant,deviceId).all<Omit<Path,"capabilities">>()).results;
  const caps=(await db.prepare("SELECT c.path_id,c.capability FROM nms_connection_path_capabilities c JOIN device_connection_paths p ON p.tenant_id=c.tenant_id AND p.device_id=c.device_id AND p.id=c.path_id AND p.config_revision=c.config_revision WHERE c.tenant_id=? AND c.device_id=? AND p.verified_revision=p.config_revision").bind(tenant,deviceId).all<{path_id:string;capability:string}>()).results;
  const paths:Path[]=rows.map(r=>({...r,capabilities:caps.filter(c=>c.path_id===r.id).map(c=>c.capability)}));
  return {policy,paths};
@@ -32,11 +36,11 @@ export function validateUnifiedPolicy(raw:unknown,policy:Policy,paths:Path[]){
  const mode=raw.connection_mode,routing=raw.action_routing_mode,order=raw.path_order;
  if(!allowed(mode,["auto","manual"])||!allowed(routing,["auto","split","split_by_capability"])||!Array.isArray(order)||order.length!==paths.length||!order.every(validId)||new Set(order).size!==order.length||order.some(id=>!paths.some(p=>p.id===id)))throw Error("INVALID_SETTINGS");
  const pin=raw.pinned_path_id??null,monitor=raw.monitoring_path_id??null,provision=raw.provisioning_path_id??null;
- const find=(id:unknown)=>validId(id)?paths.find(p=>p.id===id&&p.is_enabled===1&&p.verified_revision===p.config_revision):undefined;
+ const find=(id:unknown)=>validId(id)?paths.find(p=>p.id===id&&p.is_enabled===1&&p.verified_revision===p.config_revision&&p.last_check_status==="online"&&p.identity_matches===1):undefined;
  if(mode==="manual"?!find(pin):pin!==null)throw Error("INVALID_PIN");
  if(routing==="split_by_capability"){
   const m=find(monitor),w=find(provision);
-  if(!m||!w||m.task_scope==="provisioning_only"||w.task_scope==="monitoring_only"||!m.capabilities.some(c=>readCaps.includes(c))||!w.capabilities.some(c=>writeCaps.includes(c))||w.protocol.startsWith("snmp_")||(mode==="manual"&&(pin!==monitor||pin!==provision)))throw Error("INVALID_CAPABILITY_PIN");
+  if(!m||!w||m.task_scope==="provisioning_only"||w.task_scope==="monitoring_only"||!m.capabilities.some(c=>readCaps.includes(c))||!w.capabilities.some(c=>writeCaps.includes(c))||!writeProtocols.includes(w.protocol)||(mode==="manual"&&(pin!==monitor||pin!==provision)))throw Error("INVALID_CAPABILITY_PIN");
  }else if(monitor!==null||provision!==null)throw Error("INVALID_CAPABILITY_PIN");
  return {mode:mode.toUpperCase(),routing,order,pin:pin as string|null,monitor:monitor as string|null,provision:provision as string|null};
 }
@@ -96,10 +100,11 @@ export async function unifiedPathSettings(env:Env,session:StaffSession,deviceId:
    const order=JSON.stringify(next.order);
    // Recheck enabled and currently verified pins in the same write transaction.
    // A concurrent verifier can revoke a capability without trusting a stale UI.
-   const pinGuard=" AND (? IS NULL OR EXISTS(SELECT 1 FROM device_connection_paths p WHERE p.tenant_id=nms_device_connection_policy.tenant_id AND p.device_id=nms_device_connection_policy.device_id AND p.id=? AND p.is_enabled=1 AND p.verified_revision=p.config_revision))";
-   const capGuard=(task:string,caps:string)=>" AND (? IS NULL OR EXISTS(SELECT 1 FROM device_connection_paths p JOIN nms_connection_path_capabilities c ON c.tenant_id=p.tenant_id AND c.device_id=p.device_id AND c.path_id=p.id AND c.config_revision=p.config_revision WHERE p.tenant_id=nms_device_connection_policy.tenant_id AND p.device_id=nms_device_connection_policy.device_id AND p.id=? AND p.is_enabled=1 AND p.verified_revision=p.config_revision AND "+task+" AND c.capability IN ("+caps+")))";
+   const currentIdentity=" AND p.last_check_status=\'online\' AND nms_device_connection_policy.expected_fingerprint IS NOT NULL AND length(trim(nms_device_connection_policy.expected_fingerprint))>0 AND p.observed_fingerprint=nms_device_connection_policy.expected_fingerprint";
+   const pinGuard=" AND (? IS NULL OR EXISTS(SELECT 1 FROM device_connection_paths p WHERE p.tenant_id=nms_device_connection_policy.tenant_id AND p.device_id=nms_device_connection_policy.device_id AND p.id=? AND p.is_enabled=1 AND p.verified_revision=p.config_revision"+currentIdentity+"))";
+   const capGuard=(task:string,caps:string)=>" AND (? IS NULL OR EXISTS(SELECT 1 FROM device_connection_paths p JOIN nms_connection_path_capabilities c ON c.tenant_id=p.tenant_id AND c.device_id=p.device_id AND c.path_id=p.id AND c.config_revision=p.config_revision WHERE p.tenant_id=nms_device_connection_policy.tenant_id AND p.device_id=nms_device_connection_policy.device_id AND p.id=? AND p.is_enabled=1 AND p.verified_revision=p.config_revision"+currentIdentity+" AND "+task+" AND c.capability IN ("+caps+")))";
    const monitorGuard=capGuard("p.task_scope<>'provisioning_only'","'identity','pppoe_active','onu_optical'");
-   const writeGuard=capGuard("p.task_scope<>'monitoring_only' AND p.protocol NOT LIKE 'snmp_%'","'pppoe_create','pppoe_set_enabled','switch_port_set','onu_reboot'");
+   const writeGuard=capGuard("p.task_scope<>'monitoring_only' AND p.protocol IN ('https_rest','api_ssl','ssh','netconf','outbound_agent')","'pppoe_create','pppoe_set_enabled','switch_port_set','onu_reboot'");
    const result=await db.batch([
     db.prepare("UPDATE nms_device_connection_policy SET failover_mode=?,forced_connection_id=?,action_routing_mode=?,monitoring_path_id=?,provisioning_path_id=?,policy_revision=policy_revision+1,last_config_request_id=? WHERE tenant_id=? AND device_id=? AND policy_revision=? AND unified_enabled=0 AND "+stillScoped+" AND (SELECT COUNT(*) FROM device_connection_paths p WHERE p.tenant_id=nms_device_connection_policy.tenant_id AND p.device_id=nms_device_connection_policy.device_id)=? AND NOT EXISTS(SELECT 1 FROM device_connection_paths p WHERE p.tenant_id=nms_device_connection_policy.tenant_id AND p.device_id=nms_device_connection_policy.device_id AND (p.id NOT IN(SELECT value FROM json_each(?)) OR p.priority NOT BETWEEN 1 AND 64))"+pinGuard+monitorGuard+writeGuard).bind(next.mode,next.pin,next.routing,next.monitor,next.provision,token,tenant,deviceId,input.expected_revision,...args,next.order.length,order,next.pin,next.pin,next.monitor,next.monitor,next.provision,next.provision),
     db.prepare("UPDATE device_connection_paths SET priority=priority+100000 WHERE tenant_id=? AND device_id=? AND "+guard).bind(tenant,deviceId,tenant,deviceId,token),
