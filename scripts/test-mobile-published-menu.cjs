@@ -113,11 +113,13 @@ async function testStaleRefreshClosure(){
  assert.equal(pending.length,1);
  cleanupFirst();
  identity=second;
- const next=render(),cleanupSecond=effect();
+ render();
+ const cleanupSecond=effect();
  try{
   assert.equal(pending.length,2);
-  await first.refresh();
+  const stale=first.refresh();
   assert.equal(pending.length,2,'Stale closure must not start a request or supersede current actor');
+  await stale;
   pending[1]({ok:true,json:async()=>({...serverMenu,revision:8})});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(snapshot.owner,second);
