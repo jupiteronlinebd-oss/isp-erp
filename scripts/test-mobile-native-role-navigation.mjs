@@ -264,7 +264,9 @@ assert.match(operationsSource, /canManageSupport \? ticket =>/);
 const clientSource = read('apps/mobile/src/app/client.tsx');
 assert.match(clientSource, /const requestSequence=useRef\(0\)/);
 assert.match(clientSource, /const requestId=\+\+requestSequence\.current/);
-for (const setter of ['setData', 'setError', 'setLoading']) {
+// Successful refresh now updates both data and observation time in one guarded block.
+assert.match(clientSource, /if\(requestId===requestSequence\.current\)\{setData\(body as Dashboard\);setNow\(Date\.now\(\)\);\}/);
+for (const setter of ['setError', 'setLoading']) {
   assert.match(clientSource, new RegExp('if\\(requestId===requestSequence\\.current\\)' + setter + '\\('));
 }
 assert.match(clientSource, /clearTimeout\(timer\);requestSequence\.current\+\+/);
@@ -309,9 +311,52 @@ routeIdentity = null;
 assert.equal(customerRoute().type, 'SafeAreaView', 'Logout must unmount private dashboard state');
 assert.match(clientSource, /if\(!active\.current\)return;const requestId/);
 assert.match(clientSource, /active\.current=false;clearTimeout\(timer\);requestSequence\.current\+\+/);
-assert.match(clientSource, /await asJson\(r\);if\(!active\.current\)return;if\(!r\.ok/);
+assert.match(clientSource, /await asJson\(r\);if\(!active\.current\|\|requestId!==requestSequence\.current\)return;if\(!r\.ok/);
 assert.match(clientSource, /if\(\(r\.status===401\|\|r\.status===403\)&&requestId===requestSequence\.current\)setData\(null\)/);
 console.log('Customer account route isolation and authorization-loss guards passed');
+
+// Execute the real refresh callback with controlled promises. No live requests.
+// It must ignore old success/authorization errors and a response after cleanup.
+{
+  const start=clientSource.indexOf('const load=useCallback(');
+  const end=clientSource.indexOf('\n  useEffect(',start);
+  assert.ok(start>=0 && end>start);
+  const code=ts.transpileModule(clientSource.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+  const active={current:true},requestSequence={current:0},pending=[],events=[];
+  const load=vm.runInNewContext(code+'\nload;',{
+    active,requestSequence,useCallback:fn=>fn,
+    setData:v=>events.push(['data',v]),setNow:v=>events.push(['now',v]),
+    setLoading:v=>events.push(['loading',v]),setError:v=>events.push(['error',v]),
+    apiRequest:path=>{assert.equal(path,'/api/mobile/client');return new Promise(resolve=>pending.push(resolve));},
+    asJson:async response=>response.body,
+  });
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const success=label=>({ok:true,status:200,body:{success:true,label}});
+  load();load();
+  pending[1](success('new'));await flush();
+  assert.equal(events.filter(e=>e[0]==='data').at(-1)[1].label,'new');
+  assert.equal(events.filter(e=>e[0]==='now').length,1);
+  const beforeOld=events.length;
+  pending[0]({ok:false,status:401,body:{success:false,error:'old session'}});await flush();
+  assert.equal(events.length,beforeOld,'A stale authorization error must not clear new data');
+  load();load();
+  pending[3](success('newer'));await flush();
+  const beforeSuccess=events.length;
+  pending[2](success('stale'));await flush();
+  assert.equal(events.length,beforeSuccess,'A stale successful refresh must not overwrite data or observation time');
+  load();active.current=false;requestSequence.current++;
+  const beforeUnmount=events.length;
+  pending[4](success('unmounted'));await flush();
+  assert.equal(events.length,beforeUnmount,'Unmounted refresh must not publish state');
+  load();assert.equal(pending.length,5,'Unmounted callback must not send a request');
+  active.current=true;load();
+  pending[5]({ok:false,status:403,body:{success:false,error:'revoked'}});await flush();
+  assert.equal(events.filter(e=>e[0]==='data').at(-1)[1],null,'Current authorization loss must clear private data');
+  assert.equal(events.filter(e=>e[0]==='error').at(-1)[1],'revoked');
+  assert.equal(events.filter(e=>e[0]==='loading').at(-1)[1],false);
+  console.log('PASS actual native customer callback: latest response only, stale 401 and success ignored, unmount, current 403 data clearance');
+}
+
 
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
