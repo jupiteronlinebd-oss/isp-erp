@@ -112,5 +112,96 @@ assert.equal(invoices[0].emailDelivery.label,"Failed");
 assert.equal(invoices[0].emailDelivery.reason,"Provider rejected authentication or permissions");
 assert.equal(invoices[0].smsDelivery.reason,"Automatic sending is currently off");
 assert.doesNotMatch(JSON.stringify(invoices),/PRIVATE_VALUE_FROM_PROVIDER|email_raw|sms_raw/);
-db.close();
 console.log("PASS: actual invoice list loader returns two reason summaries without exposing raw provider values.");
+
+// Actual bulk action and real SQLite: never call a provider, touch external data,
+// or relax the production confirmation/branch filters.
+db.exec(`
+  ALTER TABLE invoice_notification_queue ADD COLUMN attempts;
+  ALTER TABLE invoice_notification_queue ADD COLUMN next_attempt_at;
+  ALTER TABLE invoice_notification_queue ADD COLUMN updated_at;
+  CREATE UNIQUE INDEX invoice_notice_fixture_once ON invoice_notification_queue(invoice_id,channel);
+  CREATE TABLE customer_bulk_audit(actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count);
+  UPDATE customers SET phone='01000000002',email='other@example.invalid' WHERE id=2;
+  INSERT INTO customers(id,name,phone,email,mikrotik_router_id) VALUES
+    (3,'Older only','01000000003','before@example.invalid',1),
+    (4,'No contact',NULL,NULL,1);
+  INSERT INTO invoices(id,customer_id,amount,status,issue_date,billing_period,archived_at) VALUES
+    (200,1,900,'unpaid','2026-12-01','2026-12',NULL),
+    (202,1,525,'partial','2026-10-31','2026-11',NULL),
+    (203,1,525,'cancelled','2026-11-10','2026-11',NULL),
+    (204,1,525,'unpaid','2026-11-10','2026-11','2026-11-12'),
+    (205,3,700,'unpaid','2026-10-01',NULL,NULL),
+    (206,4,600,'overdue','2026-11-01',NULL,NULL);
+`);
+const scope=load("app/lib/customer-branch-scope.server.ts");
+let smsConfigured=true, authenticated=true, sameOrigin=true;
+const bulk=load("app/routes/api.billing-notifications.tsx",{
+  "../lib/auth.server":{isSameOrigin:()=>sameOrigin,getStaffSession:async()=>authenticated?{role,staffId:1,name:"Fixture Staff",email:"staff@example.invalid"}:null,hasPermission:(_,p)=>allow&&p==="billing.create_invoice"},
+  "../lib/customer-branch-scope.server":scope,
+  "../lib/sms":{getSmsConfig:async()=>smsConfigured?{apiUrl:"https://sms.example.invalid"}:null},
+});
+const bulkDb={
+  prepare(sql){
+    return {bind(...args){
+      assert.ok(args.length<=100,"D1 max bind count");
+      return {
+        all:async()=>({results:db.prepare(sql).all(...args)}),
+        run:async()=>db.prepare(sql).run(...args),
+      };
+    }};
+  },
+  async batch(stmts){
+    db.exec("BEGIN");
+    try{const out=[];for(const stmt of stmts)out.push(await stmt.run());db.exec("COMMIT");return out;}
+    catch(error){db.exec("ROLLBACK");throw error;}
+  },
+};
+const bulkRequest=(body,keys=true)=>bulk.action({
+  request:{method:"POST",headers:new Headers({"Content-Type":"application/json"}),json:async()=>body},
+  context:{cloudflare:{env:{DB:bulkDb,...(keys?{RESEND_API_KEY:"fixture",INVOICE_FROM_EMAIL:"sender@example.invalid"}:{})}}},
+});
+const count=()=>db.prepare("SELECT count(*) n FROM customer_bulk_audit").get().n;
+const notificationIds=channel=>db.prepare("SELECT invoice_id FROM invoice_notification_queue WHERE channel=? ORDER BY invoice_id").all(channel).map(x=>x.invoice_id);
+role="staff";
+const selected={channel:"sms",ids:[1,3,4],period:"2026-11"};
+for(const invalid of [undefined,null,"","2026-13","2026-1","2026-11\n","2101-01","2026-11 OR 1=1",["2026-11"]]){
+  assert.equal((await bulkRequest({...selected,period:invalid})).status,400);
+}
+assert.equal((await bulkRequest({...selected,invoiceSelection:"latest_due"})).status,400);
+sameOrigin=false;assert.equal((await bulkRequest(selected)).status,403);sameOrigin=true;
+authenticated=false;assert.equal((await bulkRequest(selected)).status,401);authenticated=true;
+allow=false;assert.equal((await bulkRequest(selected)).status,403);allow=true;
+assert.equal((await bulkRequest({...selected,ids:[1,2]})).status,404,"out-of-scope member rejects the entire selection");
+smsConfigured=false;assert.equal((await bulkRequest(selected)).status,503);smsConfigured=true;
+assert.equal((await bulkRequest({...selected,channel:"email"},false)).status,503);
+assert.equal(count(),0);
+assert.deepEqual(notificationIds("sms"),[]);
+const accepted=await bulkRequest(selected);
+assert.equal(accepted.status,202);
+const resultBulk=await accepted.json();
+assert.equal(resultBulk.period,"2026-11");
+assert.equal(resultBulk.queued,1);
+assert.equal(resultBulk.no_invoice,1);
+assert.equal(resultBulk.no_contact,1);
+assert.match(db.prepare("SELECT summary FROM customer_bulk_audit").get().summary,/2026-11/);
+assert.deepEqual(notificationIds("sms"),[202],"use billing_period over issue_date; skip newer month, canceled and archived invoices");
+assert.equal((await (await bulkRequest(selected)).json()).already_queued,1);
+assert.equal((await (await bulkRequest({...selected,channel:"email"})).json()).queued,1,"separate channels retain independent deduplication");
+assert.deepEqual(notificationIds("email"),[100,202]);
+assert.equal((await (await bulkRequest({...selected,period:"2026-09"})).json()).no_invoice,3,"never fall back to another month");
+assert.equal((await (await bulkRequest({...selected,ids:[1],period:"2026-10"})).json()).no_invoice,1,"paid invoice is not sent as a due notice");
+assert.equal((await (await bulkRequest({...selected,ids:[3],period:"2026-10"})).json()).queued,1,"NULL billing period falls back to issue month");
+assert.deepEqual(notificationIds("sms"),[202,205]);
+assert.equal((await (await bulkRequest({channel:"sms",ids:[1],invoiceSelection:"latest_due"})).json()).queued,1,"Client List retains its explicitly confirmed latest-due option");
+assert.deepEqual(notificationIds("sms"),[200,202,205]);
+const maxClients=Array.from({length:100},(_,i)=>1000+i);
+const newClient=db.prepare("INSERT INTO customers(id,phone,mikrotik_router_id) VALUES(?, '01000000001', 1)");
+const newInvoice=db.prepare("INSERT INTO invoices(id,customer_id,status,issue_date) VALUES(?,?,'unpaid','2026-11-01')");
+for(const id of maxClients){newClient.run(id);newInvoice.run(id,id);}
+assert.equal((await (await bulkRequest({...selected,ids:maxClients})).json()).queued,100);
+assert.equal((await bulkRequest({...selected,ids:[1,...maxClients]})).status,400);
+assert.equal((await (await bulkRequest({...selected,ids:maxClients})).json()).already_queued,100);
+assert.equal(db.prepare("SELECT COUNT(*) n FROM invoices").get().n,109,"notice requests never generate bills");
+db.close();
+console.log("PASS: selected-month bulk notices use actual scoped SQLite queries, cap 100, explicit Client List compatibility and channel deduplication.");

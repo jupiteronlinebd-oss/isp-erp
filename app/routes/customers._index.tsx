@@ -381,7 +381,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
     if (!window.confirm(t("Queue a {channel} notice for the latest unpaid or partially paid invoices of {count} selected clients? This will not create an invoice or payment.").replace("{channel}",label).replace("{count}",String(selected.length)))) return;
     setBulkBusy(true);
     try {
-      const response = await fetch("/api/billing-notifications",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:selected,channel})});
+      const response = await fetch("/api/billing-notifications",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:selected,channel,invoiceSelection:"latest_due"})});
       const result = await response.json() as {success?:boolean;message?:string;error?:string;queued?:number;already_queued?:number;already_sent?:number;no_invoice?:number;no_contact?:number;failed?:number};
       if (!response.ok || !result.success) throw new Error(result.error||result.message||t("{channel} request failed").replace("{channel}",label));
       window.alert(`${result.message||t("Notification request processed.")}\n${t("Queued")}: ${result.queued||0} · ${t("Already queued")}: ${result.already_queued||0} · ${t("Already sent")}: ${result.already_sent||0} · ${t("No due invoice")}: ${result.no_invoice||0} · ${t("Missing contact")}: ${result.no_contact||0}${result.failed?" · "+t("Failed")+": "+result.failed:""}`);
