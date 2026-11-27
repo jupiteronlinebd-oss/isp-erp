@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { useAuth } from '@/auth/auth-context';
@@ -33,6 +33,7 @@ const bn: Record<string, string> = {
   'Enter a subject and describe the issue.':'বিষয় ও সমস্যার বিস্তারিত লিখুন।','Ticket could not be created.':'টিকিট তৈরি করা যায়নি।','Support ticket':'সাপোর্ট টিকিট','created.':'তৈরি হয়েছে।',
   'Your tickets':'আপনার টিকিট','Recent records':'সাম্প্রতিক রেকর্ড','Search ticket number or subject':'টিকিট নম্বর বা বিষয় দিয়ে খুঁজুন','Search loaded support tickets':'পাওয়া সাপোর্ট টিকিটগুলোতে খুঁজুন',
   'Priority':'গুরুত্ব','Created':'তৈরি','No matching tickets':'মিল পাওয়া টিকিট নেই','No recent tickets available':'সাম্প্রতিক টিকিট পাওয়া যায়নি','You can create a support ticket using the form above.':'ওপরের ফর্ম থেকে সাপোর্ট টিকিট তৈরি করতে পারেন।',
+  'No fresh connection status is available. This does not mean you are offline.':'সংযোগের সাম্প্রতিক তথ্য পাওয়া যায়নি। এর মানে সংযোগ অফলাইন নয়।',
   'Records temporarily unavailable':'রেকর্ড সাময়িকভাবে পাওয়া যাচ্ছে না','Refresh to retry loading these records.':'রেকর্ড আবার লোড করতে হালনাগাদ করুন।','No recorded usage':'ব্যবহারের কোনো রেকর্ড নেই',
   'Home':'হোম','Bills':'বিল','Active':'সক্রিয়','Inactive':'নিষ্ক্রিয়','Paid':'পরিশোধিত','Unpaid':'অপরিশোধিত','Partial':'আংশিক','Overdue':'বকেয়া','Pending':'অপেক্ষমাণ',
   'Resolved':'সমাধান হয়েছে','Closed':'বন্ধ','Open':'খোলা','In Progress':'চলমান','Blocked':'ব্লক করা','Suspended':'স্থগিত','High':'বেশি','Medium':'মাঝারি','Low':'কম','Urgent':'জরুরি','Unconfigured':'কনফিগার করা হয়নি',
@@ -55,6 +56,16 @@ type Dashboard = {
 function sectionAvailable(data: Dashboard, section: DashboardSection): boolean {
   const availability = data.sectionAvailability?.[section];
   return availability === true || (availability === undefined && data[section].length > 0);
+}
+// SQLite timestamps without an explicit offset are UTC, never phone-local time.
+function freshConnection(customer: Dashboard['customer'] | undefined, now: number): 'online' | 'offline' | undefined {
+  if (customer?.liveStatus !== 'online' && customer?.liveStatus !== 'offline') return;
+  const raw = customer.statusCheckedAt;
+  if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/.test(raw)) return;
+  const iso = raw.replace(' ', 'T') + (/(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? '' : 'Z');
+  const age = now - Date.parse(iso);
+  if (!Number.isFinite(age) || age < 0 || age > 180_000) return;
+  return customer.liveStatus;
 }
 const asJson=async(response:Response)=>response.json().catch(()=>({})) as Promise<any>;
 const formatBytes=(v:number)=>{if(v==null||!Number.isFinite(Number(v))||Number(v)<0)return '—';if(Number(v)===0)return '0 B';const units=['B','KB','MB','GB','TB'];const i=Math.max(0,Math.min(Math.floor(Math.log(Number(v))/Math.log(1024)),units.length-1));return `${(Number(v)/1024**i).toFixed(i>1?2:0)} ${units[i]}`;};
@@ -112,6 +123,7 @@ function CustomerDashboard({identity,logout}: {identity: MobileIdentity; logout:
   const { language, setLanguage } = useMobileLanguage();
   const t = useCustomerText();
   const [data,setData]=useState<Dashboard|null>(null);const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [subject,setSubject]=useState('');const [description,setDescription]=useState('');const [tab,setTab]=useState<'home'|'history'|'support'|'ping'>('home');const [sending,setSending]=useState(false);const [notice,setNotice]=useState('');
+  const [now,setNow]=useState(Date.now);
   const requestSequence=useRef(0);
   const active=useRef(false);
   const submittingTicket=useRef(false);
@@ -119,14 +131,26 @@ function CustomerDashboard({identity,logout}: {identity: MobileIdentity; logout:
   const [invoiceStatus, setInvoiceStatus] = useState('all');
   const [ticketSearch, setTicketSearch] = useState('');
   const [ticketStatus, setTicketStatus] = useState('all');
-  const load=useCallback(()=>{if(!active.current)return;const requestId=++requestSequence.current;setLoading(true);setError('');apiRequest('/api/mobile/client').then(async r=>{const body=await asJson(r);if(!r.ok||!body.success){if((r.status===401||r.status===403)&&requestId===requestSequence.current)setData(null);const detail=typeof body.error==='string'?body.error:typeof body.message==='string'?body.message:'';const fallback=r.status===401?'Your customer session has expired. Please sign in again.':r.status===403?'This account is not authorized to view the customer dashboard.':r.status>=500?'The ERP server could not load your dashboard. Please retry shortly.':'Could not load client dashboard.';throw new Error(detail||fallback);}if(requestId===requestSequence.current)setData(body as Dashboard);}).catch(e=>{if(requestId===requestSequence.current)setError(e instanceof Error?e.message:'Could not load client dashboard.');}).finally(()=>{if(requestId===requestSequence.current)setLoading(false);});},[]);
+  const load=useCallback(()=>{if(!active.current)return;const requestId=++requestSequence.current;setLoading(true);setError('');apiRequest('/api/mobile/client').then(async r=>{const body=await asJson(r);if(!r.ok||!body.success){if((r.status===401||r.status===403)&&requestId===requestSequence.current)setData(null);const detail=typeof body.error==='string'?body.error:typeof body.message==='string'?body.message:'';const fallback=r.status===401?'Your customer session has expired. Please sign in again.':r.status===403?'This account is not authorized to view the customer dashboard.':r.status>=500?'The ERP server could not load your dashboard. Please retry shortly.':'Could not load client dashboard.';throw new Error(detail||fallback);}if(requestId===requestSequence.current){setData(body as Dashboard);setNow(Date.now());}}).catch(e=>{if(requestId===requestSequence.current)setError(e instanceof Error?e.message:'Could not load client dashboard.');}).finally(()=>{if(requestId===requestSequence.current)setLoading(false);});},[]);
   useEffect(()=>{active.current=true;const timer=setTimeout(()=>void load(),0);return()=>{active.current=false;clearTimeout(timer);requestSequence.current++;};},[load]);
   const createTicket=async()=>{if(submittingTicket.current)return;if(!active.current)return;if(!subject.trim()||!description.trim()){setNotice(t('Enter a subject and describe the issue.'));return;}submittingTicket.current=true;setSending(true);setNotice('');try{const r=await apiRequest('/api/mobile/client',{method:'POST',body:JSON.stringify({subject,description})});const body=await asJson(r);if(!active.current)return;if(!r.ok||!body.success)throw new Error(body.error||t('Ticket could not be created.'));setSubject('');setDescription('');setNotice(`${t('Support ticket')} ${body.ticketId?`#${body.ticketId} `:''}${t('created.')}`);load();}catch(e){if(active.current)setNotice(e instanceof Error?e.message:t('Ticket could not be created.'));}finally{submittingTicket.current=false;setSending(false);}};
   const invoiceStatuses = Array.from(new Set((data?.invoices || []).map(item => item.status).filter(Boolean)));
   const ticketStatuses = Array.from(new Set((data?.tickets || []).map(item => item.status).filter(Boolean)));
   const invoices = (data?.invoices || []).filter(item => (invoiceStatus === 'all' || item.status === invoiceStatus) && `${item.invoice_number} ${item.status} ${item.issue_date}`.toLowerCase().includes(invoiceSearch.trim().toLowerCase()));
   const tickets = (data?.tickets || []).filter(item => (ticketStatus === 'all' || item.status === ticketStatus) && `${item.subject} ${item.ticket_number} ${item.status}`.toLowerCase().includes(ticketSearch.trim().toLowerCase()));
-  const connectionLabel = data?.customer.liveStatus === 'online' ? 'Connected' : data?.customer.liveStatus === 'offline' ? 'Offline' : 'Status unavailable';
+  const connectionStatus = freshConnection(data?.customer, now);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') setNow(Date.now());
+    });
+    // Only tick while a fresh status is visible; expiry requires no network request.
+    const timer = connectionStatus ? setInterval(() => setNow(Date.now()), 1000) : undefined;
+    return () => {
+      subscription.remove();
+      if (timer !== undefined) clearInterval(timer);
+    };
+  }, [connectionStatus]);
+  const connectionLabel = connectionStatus === 'online' ? 'Connected' : connectionStatus === 'offline' ? 'Offline' : 'Status unavailable';
   const initials = identity.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
   return <SafeAreaView style={styles.safe}>
     <View style={styles.hero}>
@@ -136,7 +160,7 @@ function CustomerDashboard({identity,logout}: {identity: MobileIdentity; logout:
         <View style={styles.heroIdentity}><Text style={styles.heroName}>{identity.name}</Text><Text style={styles.heroMeta}>{t('Client Code')}: {identity.customerCode}</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Refresh customer dashboard')} onPress={()=>load()} style={styles.refresh}><AppIcon name="refresh" color="#fff" size={24}/></Pressable>
       </View>
-      <View style={styles.heroStatusRow}><View style={[styles.statusDot, data?.customer.liveStatus === 'online' ? styles.onlineDot : data?.customer.liveStatus === 'offline' ? styles.offlineDot : styles.unknownDot]}/><Text style={styles.heroStatus}>{t(connectionLabel)}</Text><Text style={styles.heroRole}>{t('Customer account')}</Text></View>
+      <View style={styles.heroStatusRow}><View style={[styles.statusDot, connectionStatus === 'online' ? styles.onlineDot : connectionStatus === 'offline' ? styles.offlineDot : styles.unknownDot]}/><Text style={styles.heroStatus}>{t(connectionLabel)}</Text><Text style={styles.heroRole}>{t('Customer account')}</Text></View>
     </View>
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={loading && !!data} onRefresh={load} tintColor="#496f9d" colors={['#496f9d']} />}>
       {error?<View accessibilityRole="alert" style={styles.errorCard}><Text style={styles.error}>{error}</Text><Pressable accessibilityRole="button" onPress={()=>load()}><Text style={styles.link}>{t('Try again')}</Text></Pressable></View>:null}
@@ -177,8 +201,8 @@ function CustomerDashboard({identity,logout}: {identity: MobileIdentity; logout:
       </>:tab==='ping'?<>
         <Text style={styles.heading}>{t('Connection monitoring')}</Text>
         <View style={styles.recordCard}>
-          <View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{t('Your connection')}</Text><StatusBadge value={data.customer.liveStatus}/></View><Detail title="PPPoE ID" value={data.customer.pppoeUsername}/><Detail title="Last checked" value={dateLabel(data.customer.statusCheckedAt)}/>{data.customer.liveStatus==='offline'?<Detail title="Offline since" value={dateLabel(data.customer.offlineSince)}/>:null}</View>
-          <View style={styles.recordFooter}><Text style={styles.footerText}>{t('Status source')}</Text><Text style={styles.footerValue}>{t(label(data.customer.liveStatusSource))}</Text></View>
+          <View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{t('Your connection')}</Text><StatusBadge value={connectionStatus}/></View><Detail title="PPPoE ID" value={data.customer.pppoeUsername}/><Detail title="Last checked" value={dateLabel(data.customer.statusCheckedAt)}/>{connectionStatus==='offline'?<Detail title="Offline since" value={dateLabel(data.customer.offlineSince)}/>:null}</View>
+          {!connectionStatus?<Text style={styles.muted}>{t('No fresh connection status is available. This does not mean you are offline.')}</Text>:<View style={styles.recordFooter}><Text style={styles.footerText}>{t('Status source')}</Text><Text style={styles.footerValue}>{t(label(data.customer.liveStatusSource))}</Text></View>}
         </View>
         <View style={styles.sectionHeader}><Text style={styles.heading}>{t('Recent sessions')}</Text><Text style={styles.sectionHint}>{sectionAvailable(data,'sessions')?(language==='bn'?`সর্বশেষ পাওয়া ${Math.min(data.sessions.length,10)}টি`:`Latest ${Math.min(data.sessions.length,10)} available`):t('Unavailable')}</Text></View>
         {!sectionAvailable(data,'sessions')?<SectionUnavailable/>:<>{data.sessions.slice(0,10).map((item,i)=><View key={`${item.started_at}-${i}`} style={styles.recordCard}><View style={styles.recordBody}><View style={styles.cardHeader}><Text style={styles.cardTitle}>{item.remote_ip||t('IP unavailable')}</Text><StatusBadge value={item.status}/></View><Detail title="Started" value={dateLabel(item.started_at)}/>{item.ended_at?<Detail title="Ended" value={dateLabel(item.ended_at)}/>:null}</View><View style={styles.recordFooter}><Text style={styles.footerText}>{t('Recorded duration')}</Text><Text style={styles.footerValue}>{t(durationLabel(item.duration_seconds))}</Text></View></View>)}
