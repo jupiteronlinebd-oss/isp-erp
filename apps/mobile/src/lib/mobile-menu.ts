@@ -41,8 +41,8 @@ export function visibleNativeMenu(identity:MobileIdentity|null, config:NativeMen
   const result:NativeMenuItem[]=STAFF_MODULES.filter(m=>canOpenStaffModule(identity,m))
     .map(m=>({key:m.key,label:{en:m.label,bn:m.label}}));
   if(hasStaffPermission(identity,'payments.view')){
-    const at=result.findIndex(x=>x.key==='billing');
-    result.splice(at<0?0:at+1,0,{key:'collection',label:{en:'Collection',bn:'আদায়'}});
+    // Preserve the pre-Customizer Home quick-action position.
+    result.splice(Math.min(2,result.length),0,{key:'collection',label:{en:'Collection',bn:'আদায়'}});
   }
   return result;
 }
