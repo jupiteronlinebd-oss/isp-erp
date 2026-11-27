@@ -357,7 +357,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .j-shell[data-theme] .jbd-dashboard .jbd-bottom-nav {
   background:var(--jos-chrome-surface,var(--jos-paper)); border-color:var(--jos-chrome-line,var(--jos-line));
 }
-.j-shell[data-theme] .jbd-dashboard .jbd-bottom-nav a {
+.j-shell[data-theme] .jbd-dashboard .jbd-bottom-nav :is(a,button) {
   min-height:44px; padding:4px 2px; border-radius:8px;
   color:var(--jos-chrome-ink,var(--jos-ink)); font-size:11px; line-height:1.25;
 }
@@ -365,7 +365,7 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
   background:var(--jos-chrome-hover,var(--jos-wash));
   color:var(--jos-chrome-accent,var(--jos-action));
 }
-.j-shell[data-theme] .jbd-dashboard .jbd-bottom-nav a:focus-visible {
+.j-shell[data-theme] .jbd-dashboard .jbd-bottom-nav :is(a,button):focus-visible {
   outline:2px solid var(--jos-chrome-focus,var(--jos-cyan)); outline-offset:-2px;
 }
 .j-shell[data-theme] .j-main .j-content,

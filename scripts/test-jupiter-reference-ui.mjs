@@ -117,3 +117,10 @@ assert.equal(publishedDensity("/reports", "compact", "comfortable"), "", "An unr
 console.log("PASS: actual published density rules preserve compact/comfortable cell padding without padding grouped field or visibility wrappers");
 
 
+
+assert.ok(!/\.j-shell:has\(\.jbd-dashboard\)\s+\.j-sidebar\s*\{[^}]*display\s*:\s*none/.test(dashboard),
+  "Dashboard must never hide the root sidebar while its mobile backdrop is visible");
+assert.ok(shell.includes('id="erp-main-navigation"')&&shell.includes('onClick={toggleSidebar}')&&shell.includes('sidebarOpen, toggleSidebar,'),
+  "Top-bar trigger and dashboard must share the root menu state");
+assert.ok(dashboard.includes('aria-controls="erp-main-navigation" aria-expanded={!!shell.sidebarOpen} onClick={shell.toggleSidebar}'),
+  "The dashboard More button must open the same drawer and report its open state");
