@@ -156,6 +156,12 @@
 .ocm-reference-client .client-network-trigger[data-menu-key="client-network-diagnostics"]{font-size:13px;font-weight:700;white-space:normal;line-height:1.4}
 @media(max-width:600px){.j-shell .client-diagnostics-dialog[open]{width:calc(100vw - 16px);max-height:94dvh}.client-diagnostics-dialog .roster-action-body{padding:12px}.client-diagnostics-dialog header strong{font-size:20px}.client-diagnostic-card{padding:10px}.client-diagnostics-dialog .client-network-rates{font-size:14px}.client-diagnostic-footer button{min-height:44px}.client-diagnostics-dialog .client-diagnostic-card dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
+/* At a horizontal edge, give a pinch-zoomed touch viewport the remaining
+   pan instead of trapping it in the table. Vertical scrolling stays native. */
+@media screen and (max-width:1200px) and (pointer:coarse){
+ .j-shell .j-content .client-roster-wrap.roster-phone-table{overscroll-behavior-inline:auto!important}
+}
+
 /* Phone roster remains one real table. Swipe the list, not the whole page. */
 @media screen and (max-width:1200px){
  .j-shell .j-content .client-roster-wrap.roster-phone-table{
