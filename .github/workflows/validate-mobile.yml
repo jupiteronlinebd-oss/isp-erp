@@ -10,6 +10,13 @@ on:
       - 'scripts/test-mobile-native-role-navigation.mjs'
       - 'scripts/test-mobile-auth-runtime.mjs'
       - 'scripts/test-mobile-storage-serial.mjs'
+      - 'scripts/test-mobile-client-optional-data.mjs'
+      - 'app/routes/api.mobile.client.tsx'
+      - 'app/routes/api.mobile.session.tsx'
+      - 'app/routes/api.client.me.tsx'
+      - 'app/lib/client-auth.server.ts'
+      - 'app/lib/auth.server.ts'
+      - 'workers/app.ts'
       - 'scripts/verify-mobile-apk.mjs'
       - 'scripts/test-mobile-apk-artifact.mjs'
   workflow_dispatch:
@@ -26,6 +33,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Authenticated customer API and session isolation regression
+        working-directory: .
+        run: node scripts/test-mobile-client-optional-data.mjs
       - name: Test manual APK release workflow without credentials
         working-directory: .
         run: |
