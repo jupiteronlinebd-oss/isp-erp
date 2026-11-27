@@ -17,7 +17,61 @@ const db={prepare(query){
   return {bind(...values){args=values;return this},all(){return {results:stmt.all(...args)}},first(){return stmt.get(...args)},
     run(){return {meta:{changes:stmt.run(...args).changes}}}};
 },batch(stmts){sql.exec("BEGIN");try{const out=stmts.map(s=>s.run());sql.exec("COMMIT");return out;}catch(e){sql.exec("ROLLBACK");throw e;}}};
+async function testLivePon(){
+  const {readLivePon}=require("../app/lib/olt-live-pon.server.ts");
+  const {VERIFIED_CUSTOMER_ONU_SQL}=require("../app/lib/verified-customer-onu.server.ts");
+  const fixture=new DatabaseSync(":memory:");
+  fixture.exec(`
+   CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name,type,device_type,status,branch_id,pop_id);
+   CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
+   CREATE TABLE customers(id INTEGER PRIMARY KEY,name,username,archived_at,mikrotik_router_id,package_id);
+   CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id);
+   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active,branch_id,pop_id);
+   CREATE TABLE customer_network_devices(customer_id,router_id,status);
+   CREATE TABLE network_device_router_links(device_id,router_id,removed_at);
+   CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id,is_active);
+   CREATE TABLE network_ingest_device_map(device_id,router_id);
+   CREATE TABLE nms_olt_onus(id INTEGER PRIMARY KEY,olt_device_id,pon_port_key,onu_key,serial_number,learned_mac,status,rx_power_dbm,tx_power_dbm,last_seen_at);
+   CREATE TABLE nms_onu_pppoe_mappings(onu_id,customer_id,confidence,pppoe_username,caller_id_mac);
+   INSERT INTO network_devices VALUES(8,'OLT A','olt','olt','online',2,3),(9,'OLT B','olt','olt','online',4,3),(10,'Archive','olt','olt','archived',2,3);
+   INSERT INTO staff_branch_scopes VALUES(5,2,3);
+   INSERT INTO erp_mikrotik_routers VALUES(1,1,2,3),(2,1,4,3);
+   INSERT INTO customers VALUES(11,'Local client','local-user',NULL,1,NULL),(12,'Private other','foreign-user',NULL,2,NULL);
+   INSERT INTO nms_olt_onus VALUES
+    (1,8,'pon1','onu1','HWTC1','00:11:22:33:44:51','online',-19,2,strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minutes')),
+    (2,8,'pon1','onu2','HWTC2','00:11:22:33:44:52','los',-35,0,strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes')),
+    (3,8,'pon1','onu3','HWTC3','00:11:22:33:44:53','los',NULL,NULL,strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minutes')),
+    (4,8,'pon1','onu4','HWTC4','00:11:22:33:44:54','offline',-18,1,strftime('%Y-%m-%dT%H:%M:%fZ','now','+10 minutes')),
+    (5,9,'pon1','onu5','HWTC5','00:11:22:33:44:55','online',-15,1,strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minutes')),
+    (6,10,'pon1','onu6','HWTC6','00:11:22:33:44:56','online',-15,1,strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 minutes'));
+   INSERT INTO nms_onu_pppoe_mappings VALUES(1,11,'manual','local-user',NULL),(3,12,'manual','foreign-user',NULL);
+  `);
+  const d1={prepare(query){const statement=fixture.prepare(query);return {bind(...args){return {all:async()=>({results:statement.all(...args)})};}};}};
+  const scope={staffId:5,allBranches:false,customerDetails:true};
+  const read=(device=8,pon="pon1",q="",actor=scope)=>readLivePon(d1,actor,device,pon,q,VERIFIED_CUSTOMER_ONU_SQL);
+  const result=await read();
+  assert.equal(result.pons[0].known,4);
+  assert.equal(result.pons[0].fresh,2);
+  assert.equal(result.pons[0].online,1);
+  assert.equal(result.pons[0].los,1);
+  assert.equal(result.pons[0].offline,0);
+  assert.equal(result.pons[0].avg_rx_dbm,-19);
+  assert.equal(result.rows.find(row=>row.id===2).status,"unknown");
+  assert.equal(result.rows.find(row=>row.id===2).rx_power_dbm,null);
+  assert.equal(result.rows.find(row=>row.id===3).customer_id,null);
+  assert.equal(result.rows.find(row=>row.id===1).pppoe_username,"local-user");
+  assert.equal((await read(8,"pon1","foreign-user")).rows.length,0);
+  assert.equal((await read(8,"pon1","local-user")).rows.length,1);
+  assert.equal((await read(8,"pon1","",{...scope,customerDetails:false})).rows.every(row=>row.customer_id===null),true);
+  assert.equal((await read(8,"pon1","local-user",{...scope,customerDetails:false})).rows.length,0);
+  assert.equal((await read(9)).pons.length,0);
+  assert.equal((await read(10)).pons.length,0);
+  assert.equal((await read(8,"unknown")).rows.length,0);
+  fixture.close();
+  console.log("PASS: fresh PON drilldown, stale/future exclusion, scoped verified subscriber mapping and permission-safe search");
+}
 async function main(){
+  await testLivePon();
   sql.exec(`CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id,pop_id,is_active);
     CREATE TABLE network_devices(id INTEGER PRIMARY KEY,branch_id,pop_id,status);
     CREATE TABLE customers(id INTEGER PRIMARY KEY,username,protocol_type,archived_at,mikrotik_router_id,package_id);
