@@ -99,5 +99,68 @@ assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_resource_assignments").
 assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_domains WHERE verified_at_ms IS NOT NULL").get().n,0);
 console.log("PASS pending configuration: invalid and stale forms, license types, explicit module grants/limits, per-ISP isolation, atomic rollback, no activation");
 
+
+// Independently authenticated signed catalog admission; no provider writes.
+const catalogKey=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+const pinnedJwk=JSON.stringify(await crypto.subtle.exportKey("jwk",catalogKey.publicKey));
+const catalogNow=Math.floor(Date.now()/1000);
+const catalogRecord=(version,letter)=>({version,sourceSha:letter.repeat(40),artifactSha256:letter.repeat(64),schemaMin:1,schemaMax:3,securityBlocked:false});
+const releaseA=catalogRecord("v1.0.0","a");
+const releaseB=catalogRecord("v1.0.1","b");
+const makeCatalog=(sequence,releases,expiresAt=catalogNow+3600)=>({product:"jupiterbd-erp",schemaVersion:1,sequence,issuedAt:catalogNow-10,expiresAt,releases});
+async function catalogEnvironment(value,key=catalogKey.privateKey,jwk=pinnedJwk) {
+ const payload=new TextEncoder().encode(JSON.stringify(value));
+ const sig=new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,payload));
+ const objects={"catalog/current.json":payload,"catalog/current.sig":sig};
+ return {...env,RELEASE_CATALOG_PUBLIC_JWK:jwk,RELEASE_CATALOG:{get:async name=>objects[name]?{size:objects[name].length,arrayBuffer:async()=>objects[name].slice().buffer}:null}};
+}
+const refresh=(e,headers={Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},context=ctx,body="action=refresh")=>call("/system-update/catalog",{method:"POST",headers,body},e,context);
+const catalogCount=()=>sqlite.prepare("SELECT count(*) AS n FROM saas_release_catalog_admissions").get().n;
+assert.equal((await call("/system-update")).status,200);
+assert.ok((await (await call("/")).text()).includes("/system-update"));
+assert.equal((await call("/system-update",{},env,{})).status,403);
+assert.equal((await refresh(env)).status,503);
+const c1=await catalogEnvironment(makeCatalog(1,[releaseA]));
+assert.equal((await refresh(c1,{Origin:"https://attacker.example.test","Content-Type":"application/x-www-form-urlencoded"})).status,403);
+assert.equal((await refresh(c1,undefined,{})).status,403);
+assert.equal((await refresh(c1,undefined,ctx,"action=refresh&worker=isp-erp")).status,400);
+assert.equal((await refresh(c1)).status,303);
+assert.equal(catalogCount(),1);
+assert.equal((await refresh(c1)).status,303);
+assert.equal(catalogCount(),1);
+const releasePage=await (await call("/system-update",{},c1)).text();
+assert.ok(releasePage.includes("v1.0.0"));
+assert.ok(releasePage.includes("deployment not approved"));
+const c2=await catalogEnvironment(makeCatalog(2,[releaseA,releaseB]));
+assert.equal((await refresh(c2)).status,303);
+assert.equal(catalogCount(),2);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_release_artifact_registry").get().n,2);
+assert.equal((await refresh(c1)).status,409);
+const remap=await catalogEnvironment(makeCatalog(3,[{...releaseA,sourceSha:"c".repeat(40)},releaseB]));
+assert.equal((await refresh(remap)).status,409);
+assert.equal(catalogCount(),2);
+const otherKey=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+assert.equal((await refresh(await catalogEnvironment(makeCatalog(3,[releaseA,releaseB]),otherKey.privateKey))).status,409);
+assert.equal((await refresh(await catalogEnvironment(makeCatalog(3,[releaseA,releaseB]),otherKey.privateKey,JSON.stringify(await crypto.subtle.exportKey("jwk",otherKey.publicKey))))).status,409);
+assert.equal((await refresh(await catalogEnvironment(makeCatalog(3,[releaseA,releaseB],catalogNow-1)))).status,409);
+sqlite.exec("CREATE TRIGGER fixture_release_failure BEFORE INSERT ON saas_release_artifact_registry WHEN NEW.version='v1.0.2' BEGIN SELECT RAISE(ABORT,'fixture'); END");
+assert.equal((await refresh(await catalogEnvironment(makeCatalog(3,[releaseA,releaseB,catalogRecord("v1.0.2","c")])))).status,409);
+assert.equal(catalogCount(),2);
+sqlite.exec("DROP TRIGGER fixture_release_failure");
+const revocation=await catalogEnvironment(makeCatalog(3,[{...releaseA,securityBlocked:true},releaseB]));
+assert.equal((await refresh(revocation)).status,303);
+assert.ok((await (await call("/system-update",{},revocation)).text()).includes("Security blocked"));
+const concurrentA=await catalogEnvironment(makeCatalog(4,[releaseA,releaseB,catalogRecord("v1.0.2","c")]));
+const concurrentB=await catalogEnvironment(makeCatalog(4,[releaseA,releaseB,catalogRecord("v1.0.3","d")]));
+const concurrent=await Promise.all([refresh(concurrentA),refresh(concurrentB)]);
+assert.deepEqual(concurrent.map(r=>r.status).sort(),[303,409]);
+assert.equal(catalogCount(),4);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_release_artifact_registry").get().n,3);
+assert.throws(()=>sqlite.exec("UPDATE saas_release_artifact_registry SET source_sha='x'"));
+assert.throws(()=>sqlite.exec("DELETE FROM saas_release_catalog_admissions"));
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_resource_assignments").get().n,0);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_tenants WHERE state='active'").get().n,0);
+console.log("PASS independent Master Admin signed catalog admission, replay/key/identity checks, transactional conflict and read-only release UI");
+
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");

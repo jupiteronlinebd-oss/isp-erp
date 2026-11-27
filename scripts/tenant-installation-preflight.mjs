@@ -103,13 +103,14 @@ export function reviewCloudflareReleaseTransition(input) {
   check(digest(intent?.expectedArtifactSha256)&&intent.expectedArtifactSha256===target?.artifactSha256&&intent?.targetVersion===target?.version,"target-identity-mismatch");
   check(digest(observed?.bindingFingerprint)&&observed.bindingFingerprint===target?.bindingFingerprint,"binding-mismatch");
   check(target?.approved===true&&target?.signatureVerified===true&&target?.securityBlocked===false,"target-not-approved-verified-safe");
-  check(evidence?.bindingOwnershipVerified===true&&evidence?.backupVerified===true&&evidence?.healthChecksPassed===true,"missing-preflight-evidence");
+  check(evidence?.bindingOwnershipVerified===true&&evidence?.backupVerified===true&&evidence?.targetHealthChecksPassed===true&&evidence?.recoveryControllerHealthy===true,"missing-preflight-evidence");
   if(intent?.channel==="stable")check(parseProductReleaseVersion(target?.version)?.beta===null,"prerelease-on-stable-channel");
   const order=compareProductReleaseVersions(target?.version,active?.version),current=observed?.schemaVersion,planned=intent?.plannedSchemaVersion;
   check(schema(current)&&schema(planned)&&planned>=current,"schema-regression-or-invalid");
   check(compatible(active,current)&&compatible(target,planned),"schema-incompatible");
   if(intent?.operation==="update"){
     check(order===1,"update-not-newer");
+    check(evidence?.activeHealthChecksPassed===true,"active-health-not-verified-for-update");
     check(active?.knownGood===true&&active?.securityBlocked===false&&compatible(active,planned),"no-safe-current-code-fallback");
     if(schema(current)&&schema(planned)&&planned>current)check(evidence?.additiveMigrationVerified===true,"migration-not-verified-additive");
   }else if(intent?.operation==="rollback"){

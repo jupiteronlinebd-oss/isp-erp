@@ -79,3 +79,37 @@ END;
 CREATE TRIGGER IF NOT EXISTS saas_pending_config_no_delete BEFORE DELETE ON saas_pending_config_revisions BEGIN
  SELECT RAISE(ABORT,'configuration revisions are immutable');
 END;
+
+-- Independent central release registry. Never apply to an ERP business database.
+-- A catalog admission is an immutable audit of signature verification, not deployment approval.
+CREATE TABLE IF NOT EXISTS saas_release_catalog_admissions (
+ sequence INTEGER NOT NULL UNIQUE CHECK(typeof(sequence)='integer' AND sequence BETWEEN 1 AND 9007199254740991),
+ digest TEXT PRIMARY KEY NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^a-f0-9]*'),
+ issued_at INTEGER NOT NULL CHECK(typeof(issued_at)='integer' AND issued_at>=0),
+ expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at>issued_at AND expires_at-issued_at<=604800),
+ payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND length(payload_json)<=262144),
+ signature_hex TEXT NOT NULL CHECK(length(signature_hex)=128 AND signature_hex NOT GLOB '*[^a-f0-9]*'),
+ key_fingerprint TEXT NOT NULL CHECK(length(key_fingerprint)=64 AND key_fingerprint NOT GLOB '*[^a-f0-9]*'),
+ actor_subject TEXT NOT NULL CHECK(length(actor_subject) BETWEEN 1 AND 256),
+ admitted_at INTEGER NOT NULL CHECK(typeof(admitted_at)='integer' AND admitted_at>=issued_at AND admitted_at<expires_at)
+);
+CREATE TABLE IF NOT EXISTS saas_release_artifact_registry (
+ version TEXT PRIMARY KEY NOT NULL CHECK(length(version) BETWEEN 1 AND 64),
+ source_sha TEXT NOT NULL CHECK(length(source_sha)=40 AND source_sha NOT GLOB '*[^a-f0-9]*'),
+ artifact_sha256 TEXT NOT NULL CHECK(length(artifact_sha256)=64 AND artifact_sha256 NOT GLOB '*[^a-f0-9]*'),
+ schema_min INTEGER NOT NULL CHECK(typeof(schema_min)='integer' AND schema_min>=0),
+ schema_max INTEGER NOT NULL CHECK(typeof(schema_max)='integer' AND schema_max>=schema_min),
+ first_sequence INTEGER NOT NULL REFERENCES saas_release_catalog_admissions(sequence) ON DELETE RESTRICT
+);
+CREATE TRIGGER IF NOT EXISTS saas_catalog_no_update BEFORE UPDATE ON saas_release_catalog_admissions BEGIN
+ SELECT RAISE(ABORT,'catalog admissions are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_catalog_no_delete BEFORE DELETE ON saas_release_catalog_admissions BEGIN
+ SELECT RAISE(ABORT,'catalog admissions are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_release_artifact_no_update BEFORE UPDATE ON saas_release_artifact_registry BEGIN
+ SELECT RAISE(ABORT,'release artifacts are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS saas_release_artifact_no_delete BEFORE DELETE ON saas_release_artifact_registry BEGIN
+ SELECT RAISE(ABORT,'release artifacts are immutable');
+END;

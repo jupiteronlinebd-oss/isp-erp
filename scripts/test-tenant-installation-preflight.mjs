@@ -35,7 +35,7 @@ function runReleaseTransitionTests(review,compare,assert){
   const A="11111111-1111-1111-1111-111111111111",B="22222222-2222-2222-2222-222222222222",C="33333333-3333-3333-3333-333333333333",binding="a".repeat(64);
   const release=(version,id,hash)=>({version,sourceSha:hash.repeat(40),artifactSha256:hash.repeat(64),workerVersionId:id,approved:true,signatureVerified:true,knownGood:true,securityBlocked:false,schemaMin:1,schemaMax:3});
   const active=release("v1.0.0",A,"a"),next={...release("v1.0.1",B,"b"),tenantId:"synthetic-a",workerName:"stage-erp-a",bindingFingerprint:binding};
-  const fixture=()=>({intent:{operation:"update",channel:"stable",tenantId:"synthetic-a",workerName:"stage-erp-a",expectedDeploymentId:C,expectedArtifactSha256:next.artifactSha256,targetVersion:next.version,plannedSchemaVersion:2},observed:{tenantId:"synthetic-a",workerName:"stage-erp-a",deploymentId:C,bindingFingerprint:binding,schemaVersion:2,operationInProgress:false,release:{...active}},target:{...next},evidence:{bindingOwnershipVerified:true,backupVerified:true,healthChecksPassed:true,additiveMigrationVerified:true}});
+  const fixture=()=>({intent:{operation:"update",channel:"stable",tenantId:"synthetic-a",workerName:"stage-erp-a",expectedDeploymentId:C,expectedArtifactSha256:next.artifactSha256,targetVersion:next.version,plannedSchemaVersion:2},observed:{tenantId:"synthetic-a",workerName:"stage-erp-a",deploymentId:C,bindingFingerprint:binding,schemaVersion:2,operationInProgress:false,release:{...active}},target:{...next},evidence:{bindingOwnershipVerified:true,backupVerified:true,targetHealthChecksPassed:true,recoveryControllerHealthy:true,activeHealthChecksPassed:true,additiveMigrationVerified:true}});
   let count=0;
   const good=f=>{const p=review(f);assert(p.eligibleForReview&&p.deployAllowed===false,"valid transition rejected: "+p.errors.join(","));count++};
   const bad=(edit,reason,make=fixture)=>{const f=make();edit(f);const p=review(f);assert(!p.eligibleForReview&&p.deployAllowed===false&&p.errors.includes(reason),"missing rejection: "+reason);count++};
@@ -43,6 +43,9 @@ function runReleaseTransitionTests(review,compare,assert){
   const add=fixture();add.intent.plannedSchemaVersion=3;good(add);
   const rollback=()=>{const f=fixture();f.intent.operation="rollback";f.observed.release={...next};f.target={...active,tenantId:"synthetic-a",workerName:"stage-erp-a",bindingFingerprint:binding};f.intent.targetVersion=active.version;f.intent.expectedArtifactSha256=active.artifactSha256;return f};
   good(rollback());
+  const brokenActive=rollback();brokenActive.evidence.activeHealthChecksPassed=false;good(brokenActive);
+  bad(f=>f.evidence.activeHealthChecksPassed=false,"active-health-not-verified-for-update");
+  bad(f=>f.evidence.recoveryControllerHealthy=false,"missing-preflight-evidence",rollback);
   bad(f=>f.intent.plannedSchemaVersion=1,"rollback-must-not-revert-data-schema",rollback);
   bad(f=>f.target.securityBlocked=true,"target-not-approved-verified-safe",rollback);
   bad(f=>f.target.knownGood=false,"rollback-target-not-previous-known-good",rollback);
@@ -59,7 +62,7 @@ function runReleaseTransitionTests(review,compare,assert){
   bad(f=>f.target.signatureVerified=false,"target-not-approved-verified-safe");
   bad(f=>delete f.target.securityBlocked,"target-not-approved-verified-safe");
   bad(f=>f.evidence.backupVerified=false,"missing-preflight-evidence");
-  bad(f=>f.evidence.healthChecksPassed=false,"missing-preflight-evidence");
+  bad(f=>f.evidence.targetHealthChecksPassed=false,"missing-preflight-evidence");
   bad(f=>f.evidence.bindingOwnershipVerified=false,"missing-preflight-evidence");
   bad(f=>{f.target.version="v1.1.0-beta.1";f.intent.targetVersion=f.target.version},"prerelease-on-stable-channel");
   bad(f=>f.intent.plannedSchemaVersion=1,"schema-regression-or-invalid");
@@ -113,7 +116,7 @@ async function runSignedTransitionTests(review,assert){
   const now=1795737600,binding="a".repeat(64);
   const active={version:"v1.0.0",sourceSha:"a".repeat(40),artifactSha256:"a".repeat(64),workerVersionId:"11111111-1111-1111-1111-111111111111",approved:true,knownGood:true,securityBlocked:false,schemaMin:1,schemaMax:3};
   const target={...active,version:"v1.0.1",sourceSha:"b".repeat(40),artifactSha256:"b".repeat(64),workerVersionId:"22222222-2222-2222-2222-222222222222",tenantId:"synthetic-a",workerName:"stage-erp-a",bindingFingerprint:binding};
-  const fixture=()=>({intent:{operation:"update",channel:"stable",tenantId:"synthetic-a",workerName:"stage-erp-a",expectedDeploymentId:"33333333-3333-3333-3333-333333333333",expectedArtifactSha256:target.artifactSha256,targetVersion:target.version,plannedSchemaVersion:2},observed:{tenantId:"synthetic-a",workerName:"stage-erp-a",deploymentId:"33333333-3333-3333-3333-333333333333",bindingFingerprint:binding,schemaVersion:2,operationInProgress:false,release:{...active}},target:{...target},evidence:{bindingOwnershipVerified:true,backupVerified:true,healthChecksPassed:true,additiveMigrationVerified:true}});
+  const fixture=()=>({intent:{operation:"update",channel:"stable",tenantId:"synthetic-a",workerName:"stage-erp-a",expectedDeploymentId:"33333333-3333-3333-3333-333333333333",expectedArtifactSha256:target.artifactSha256,targetVersion:target.version,plannedSchemaVersion:2},observed:{tenantId:"synthetic-a",workerName:"stage-erp-a",deploymentId:"33333333-3333-3333-3333-333333333333",bindingFingerprint:binding,schemaVersion:2,operationInProgress:false,release:{...active}},target:{...target},evidence:{bindingOwnershipVerified:true,backupVerified:true,targetHealthChecksPassed:true,recoveryControllerHealthy:true,activeHealthChecksPassed:true,additiveMigrationVerified:true}});
   const entry=r=>Object.fromEntries(["version","sourceSha","artifactSha256","schemaMin","schemaMax","securityBlocked"].map(k=>[k,r[k]]));
   const sign=async(releases)=>{const payload=new TextEncoder().encode(JSON.stringify({product:"jupiterbd-erp",schemaVersion:1,sequence:1,issuedAt:now-1,expiresAt:now+3600,releases}));return {payload,signature:new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key.privateKey,payload)),publicKey:key.publicKey,now,previous:{sequence:0,digest:null}}};
   const envelope=await sign([entry(active),entry(target)]);let count=0;
@@ -129,6 +132,8 @@ async function runSignedTransitionTests(review,assert){
   const approval=fixture();approval.target.approved=false;await bad(approval,"target-not-approved-verified-safe");
   const noBackup=fixture();noBackup.evidence.backupVerified=false;await bad(noBackup,"missing-preflight-evidence");
   const rollback=fixture();rollback.intent.operation="rollback";rollback.observed.release={...target};rollback.target={...active,tenantId:"synthetic-a",workerName:"stage-erp-a",bindingFingerprint:binding};rollback.intent.expectedArtifactSha256=active.artifactSha256;rollback.intent.targetVersion=active.version;await good(rollback);
+  rollback.evidence.activeHealthChecksPassed=false;await good(rollback);
+  rollback.evidence.recoveryControllerHealthy=false;await bad(rollback,"missing-preflight-evidence");
   return count;
 }
 console.log("Signed transition binding checks passed:",await runSignedTransitionTests(reviewSignedCloudflareReleaseTransition,assert.ok));

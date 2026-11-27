@@ -1,3 +1,4 @@
+import {readReleaseCatalogState,refreshReleaseCatalog,releaseCatalogPage} from "./releases.mjs";
 // Standalone control-plane Worker. Never bind the ERP DB/CACHE or deploy via the ERP workflow.
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const EMAIL=/^[^\s@]+@[^\s@]+$/;
@@ -33,7 +34,7 @@ async function listTenants(db,after){
 function page(result){
  const rows=result.tenants.map(t=>"<tr><td>"+esc(t.tenant_id)+"</td><td>"+esc(t.display_name)+"</td><td>"+esc(t.state)+"</td><td>"+esc(t.term||"Not assigned")+"</td><td>"+esc(t.expires_at_ms===null&&t.term==="lifetime"?"Lifetime":Number.isSafeInteger(t.expires_at_ms)&&t.expires_at_ms<=8640000000000000?new Date(t.expires_at_ms).toISOString().slice(0,10):"—")+"</td><td>"+esc(t.verified_domains)+" / "+esc(t.domains)+"</td><td>"+esc(t.enabled_modules)+"</td><td>"+(t.state==="pending"?'<a href="/tenants/configure?tenant_id='+encodeURIComponent(t.tenant_id)+'">Configure</a>':"—")+"</td></tr>").join("");
  const next=result.next?'<a href="/?after='+encodeURIComponent(result.next)+'">Next page</a>':"";
- return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ISP Platform · Master Admin</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1100px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin-bottom:20px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end}label{display:grid;gap:6px}input,button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:Canvas;color:CanvasText}button{background:#2357a1;color:white}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:9px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}small{display:block;margin-top:8px}a{display:inline-block;padding:8px}h1,h2{margin:0 0 10px}</style></head><body><header><h1>ISP Platform · Master Admin</h1>Isolated tenant registry</header><main><section><h2>New ISP — pending setup</h2><form method="post" action="/tenants"><label>ISP ID<input name="tenant_id" required maxlength="63" pattern="[a-z0-9]+(?:-[a-z0-9]+)*"></label><label>Company name<input name="display_name" required maxlength="120"></label><label>ERP domain (unverified)<input name="hostname" required maxlength="253" placeholder="erp.example.com"></label><button type="submit">Create pending ISP</button></form><small>Does not allocate resources, enable modules or activate service. Domain and storage ownership require independent verification.</small></section><section><h2>ISP registry</h2><div class="table"><table><thead><tr><th>ISP ID</th><th>Company</th><th>State</th><th>License</th><th>Expiry (UTC)</th><th>Verified domains</th><th>Enabled modules</th><th>Setup</th></tr></thead><tbody>'+ (rows||'<tr><td colspan="8">No registered ISPs.</td></tr>')+'</tbody></table></div>'+next+'</section></main></body></html>';
+ return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ISP Platform · Master Admin</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1100px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin-bottom:20px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end}label{display:grid;gap:6px}input,button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:Canvas;color:CanvasText}button{background:#2357a1;color:white}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:9px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}small{display:block;margin-top:8px}a{display:inline-block;padding:8px}h1,h2{margin:0 0 10px}</style></head><body><header><h1>ISP Platform · Master Admin</h1>Isolated tenant registry</header><main><a href="/system-update">System Update &amp; Recovery</a><section><h2>New ISP — pending setup</h2><form method="post" action="/tenants"><label>ISP ID<input name="tenant_id" required maxlength="63" pattern="[a-z0-9]+(?:-[a-z0-9]+)*"></label><label>Company name<input name="display_name" required maxlength="120"></label><label>ERP domain (unverified)<input name="hostname" required maxlength="253" placeholder="erp.example.com"></label><button type="submit">Create pending ISP</button></form><small>Does not allocate resources, enable modules or activate service. Domain and storage ownership require independent verification.</small></section><section><h2>ISP registry</h2><div class="table"><table><thead><tr><th>ISP ID</th><th>Company</th><th>State</th><th>License</th><th>Expiry (UTC)</th><th>Verified domains</th><th>Enabled modules</th><th>Setup</th></tr></thead><tbody>'+ (rows||'<tr><td colspan="8">No registered ISPs.</td></tr>')+'</tbody></table></div>'+next+'</section></main></body></html>';
 }
 async function readBoundedForm(request,maxBytes=4096){
  const contentType=(request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
@@ -155,7 +156,23 @@ export default {
    try{await savePendingConfig(db,id,actor,c);return reply("Pending configuration saved",303,{Location:"/tenants/configure?tenant_id="+encodeURIComponent(id)})}
    catch{try{const latest=await pendingConfig(db,id);if(!latest||latest.revision!==c.revision)return reply("Configuration changed. Reload before editing.",409)}catch{}return reply("Configuration unavailable; no settings saved",503)}
   }
-  if(["/","/api/tenants","/tenants","/tenants/configure"].includes(url.pathname))return reply("Method not allowed",405);
+
+  // The independent Access-authenticated Master Admin is the recovery surface.
+  // Do not expose deployment actions before the real provider adapter is verified.
+  if(url.pathname==="/system-update"&&request.method==="GET"){
+   try{
+    const state=await readReleaseCatalogState(db);
+    return reply(releaseCatalogPage(state,!!env.RELEASE_CATALOG&&!!env.RELEASE_CATALOG_PUBLIC_JWK,esc),200,{"Content-Type":"text/html; charset=utf-8"});
+   }catch{return reply("Release registry unavailable",503)}
+  }
+  if(url.pathname==="/system-update/catalog"&&request.method==="POST"){
+   if(request.headers.get("Origin")!==origin)return reply("Forbidden",403);
+   let form;try{form=await readBoundedForm(request,128)}catch{return reply("Invalid refresh request",400)}
+   if([...form.keys()].length!==1||form.get("action")!=="refresh")return reply("Invalid refresh request",400);
+   const result=await refreshReleaseCatalog(env,"access-email:"+actor);
+   return result.ok?reply("Catalog verified; no deployment performed",303,{Location:"/system-update"}):reply("Catalog refresh refused: "+result.reason,result.status);
+  }
+  if(["/","/api/tenants","/tenants","/tenants/configure","/system-update","/system-update/catalog"].includes(url.pathname))return reply("Method not allowed",405);
   return reply("Not found",404);
  }
 };
