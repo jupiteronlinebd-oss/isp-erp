@@ -64,7 +64,7 @@
  .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-id-stack{display:grid;gap:2px;position:relative;min-width:0}
  .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-avatar-tools{display:flex;gap:4px;align-items:center;min-width:0}
  .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-avatar-tools-row{display:inline-flex;align-items:center;gap:3px}
- .j-shell .j-content .bl-page[data-billing-roster] .bl-code-avatar{position:relative;flex:none;display:inline-grid;width:22px;height:22px;border-radius:50%;place-items:center;overflow:hidden}
+ .j-shell .j-content .bl-page[data-billing-roster] .bl-code-avatar{position:relative;flex:none;display:inline-grid;width:32px;height:32px;border-radius:50%;place-items:center;overflow:hidden}
  .j-shell .j-content .bl-page[data-billing-roster] .bl-code-avatar img{width:100%;height:100%;object-fit:cover}
  .j-shell .j-content .bl-page[data-billing-roster] .bl-row-serial-select{display:grid;justify-items:center;gap:3px}
 }
@@ -174,3 +174,24 @@
  }
 }
 .j-shell .j-content .bl-page[data-billing-roster] .bl-reference-actions>.list-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0}
+
+/* Preserve the shared table and its narrow-screen density. Desktop uses a
+   readable type scale rather than zooming the shell or fixed-position menus. */
+@media screen and (min-width:1101px){
+ .j-shell .j-content .bl-page[data-billing-roster] .bl-head h1{font-size:26px}
+ .j-shell .j-content .bl-page[data-billing-roster] :is(.bl-breadcrumb,.bl-period,.bl-period-note,.bl-page-size,.bl-pages){font-size:13px}
+ .j-shell .j-content .bl-page[data-billing-roster] :is(.bl-main-filters input[type=search],.bl-main-filters select,form.roster-table-search input[type=search],.bl-quick-pills a,.bl-reference-actions>.bl-btn,.bl-reference-actions>.list-menu>summary){font-size:13px;min-height:40px}
+ .j-shell .j-content .bl-page[data-billing-roster] nav.bl-stats .bl-stat small{font-size:12px!important}
+ .j-shell .j-content .bl-page[data-billing-roster] nav.bl-stats .bl-stat strong{font-size:20px!important}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table table.client-roster-table thead>tr>th{font-size:13px!important;height:40px}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table tbody>tr>td:not([colspan]){padding-block:6px!important}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table :is(.roster-phone-ref-line,.roster-phone-id-stack,.bl-router-addresses,.roster-code,.bl-pppoe,.bl-expiry,.bl-package-charge,.bl-payment-meta,.roster-package){font-size:13px;line-height:1.28}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table .roster-name{font-size:15px;line-height:1.3}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table .roster-phone-ref-line small{font-size:12px}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table .roster-select input[type=checkbox]{width:18px;height:18px}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table .billing-status-compact-text>strong{font-size:16px}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table .billing-status-compact-amount{font-size:12px}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table td[data-phone-field="ref-control"] button[data-presence-in-switch]>.bl-switch-presence{font-size:12px!important}
+ .j-shell .j-content .bl-page[data-billing-roster] .roster-phone-table td[data-phone-field="ref-control"] button[data-presence-in-switch]>.bl-switch-thumb{font-size:13px!important}
+ .j-shell .j-content .bl-page[data-billing-roster] td[data-phone-field="ref-status"] .list-row-actions>summary::after{width:7px;height:7px}
+}
