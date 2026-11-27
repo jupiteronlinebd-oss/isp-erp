@@ -4,7 +4,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { readDailyBillingPreflight } from "../lib/daily-billing-preflight";
-import { collectSystemHealth, readScheduledSystemHealth } from "../lib/system-health.server.mjs";
+import { collectSystemHealth, readScheduledSystemHealth, systemUpdateMasterLink } from "../lib/system-health.server.mjs";
 import { readStorageGovernance } from "../lib/storage-governance.server";
 
 async function readSettings(db:D1Database) {
@@ -26,7 +26,8 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   // Global operational counters must never be exposed to branch-scoped staff.
   const health=session.role==="super_admin"?await collectSystemHealth(env.DB,readStorageGovernance):null;
   const scheduledHealth=session.role==="super_admin"?await readScheduledSystemHealth((env as AuthEnv & {CACHE?:KVNamespace}).CACHE):null;
-  return {settings,preview,health,scheduledHealth};
+  const updateCenter=session.role==="super_admin"?systemUpdateMasterLink((env as AuthEnv & {ERP_SYSTEM_UPDATE_ORIGIN?:string}).ERP_SYSTEM_UPDATE_ORIGIN,new URL(request.url).origin):null;
+  return {settings,preview,health,scheduledHealth,updateCenter};
 }
 
 export async function action({context,request}:ActionFunctionArgs) {
@@ -61,7 +62,7 @@ export async function action({context,request}:ActionFunctionArgs) {
 
 export default function AutomaticActivityPage() {
   const {t,language}=useUiLanguage();
-  const {settings,preview,health,scheduledHealth}=useLoaderData<typeof loader>();
+  const {settings,preview,health,scheduledHealth,updateCenter}=useLoaderData<typeof loader>();
   const l=(en:string,bn:string)=>language==="bn"?bn:en;
   const fetcher=useFetcher<{success?:boolean;message?:string;error?:string}>();
   const [enabled,setEnabled]=useState(settings.auto_off_enabled);
@@ -93,6 +94,11 @@ export default function AutomaticActivityPage() {
       <p style={{fontSize:12}}>{l("Log counts are limited to the last 200 records, not all errors or confirmed bugs. Backup success does not prove restore readiness.","লগের হিসাব সর্বশেষ ২০০টি রেকর্ডের; এটি মোট বাগের সংখ্যা নয়। ব্যাকআপ সফল হলেও রিস্টোর পরীক্ষা আলাদা প্রয়োজন।")}</p>
       <div style={{display:"flex",flexWrap:"wrap",gap:12}}>
         <Link to="/backup-settings">{l("Backup & Recovery","ব্যাকআপ ও রিকভারি")}</Link><Link to="/storage-governance">{l("Storage Governance","স্টোরেজ")}</Link><Link to="/security-activity">{l("Security Activity","নিরাপত্তা লগ")}</Link><Link to="/billing/daily-operations">{l("Billing Audit Preview","বিলিং যাচাই প্রিভিউ")}</Link><Link to="/network/online-clients">{l("Network Monitoring","নেটওয়ার্ক মনিটরিং")}</Link><Link to="/jos-ai">{l("Jos AI assistance","Jos AI সহায়তা")}</Link>
+      </div>
+      <div data-erp-section="system-update-preview" style={{marginTop:14,padding:12,border:"1px solid currentColor",borderRadius:8}}>
+        <strong>{l("System Update & Feature Preview","সিস্টেম আপডেট ও নতুন ফিচার প্রিভিউ")}</strong>
+        <p style={{fontSize:13}}>{l("Preview and review an exact new release before activating it. New features require approval even when automatic updates are requested.","নতুন ফিচার লাইভ করার আগে নির্দিষ্ট ভার্সন দেখে অনুমোদন করুন। অটো আপডেট চালু থাকলেও নতুন ফিচারের অনুমোদন প্রয়োজন।")}</p>
+        {updateCenter?<a href={updateCenter} target="_blank" rel="noopener noreferrer">{l("Open System Update & Preview Center","সিস্টেম আপডেট ও প্রিভিউ সেন্টার খুলুন")}</a>:<span>{l("Independent update controller not configured","স্বাধীন আপডেট কন্ট্রোলার এখনো কনফিগার করা হয়নি")}</span>}
       </div>
       <p style={{fontSize:12}}>{l("Automated fixes, verified restore, security audit and central update/rollback execution are not yet certified. Jos AI remains advisory only.","স্বয়ংক্রিয় সংশোধন, রিস্টোর, নিরাপত্তা অডিট ও সেন্ট্রাল আপডেট/রোলব্যাক এখনো পূর্ণ যাচাইকৃত নয়। Jos AI শুধু পরামর্শ দেবে।")}</p>
     </section>}

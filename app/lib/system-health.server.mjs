@@ -65,3 +65,12 @@ export async function runScheduledSystemHealth(env,readStorage,scheduledAt){
   return {ran:true,stored:true,databaseStatus:report.database.status};
  }catch{return {ran:true,stored:false,databaseStatus:report.database.status};}
 }
+
+export function systemUpdateMasterLink(configuredOrigin,currentOrigin){
+ // Server configuration only. No tenant session, token, path or query is forwarded.
+ if(typeof configuredOrigin!=="string"||configuredOrigin.length>253||!configuredOrigin.startsWith("https://")||configuredOrigin===currentOrigin)return null;
+ const host=configuredOrigin.slice(8),labels=host.split(".");
+ if(labels.length<3||!labels.every(l=>l.length<=63&&/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(l)&&!/\s/.test(l))||!/^[a-z]{2,63}$/.test(labels.at(-1)))return null;
+ if(host.endsWith(".workers.dev")||host.endsWith(".pages.dev")||["erp.jupiterbd.net","bill.jupiterbd.net","portal.jupiterbd.net"].includes(host))return null;
+ return configuredOrigin+"/system-update";
+}

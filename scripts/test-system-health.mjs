@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth} from "../app/lib/system-health.server.mjs";
+import {collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,systemUpdateMasterLink} from "../app/lib/system-health.server.mjs";
 async function runHealthTests(collect,readScheduled,scheduled,assert){
  const now=new Date("2026-11-27T01:00:00Z"),seen=[];
  let logged;
@@ -31,3 +31,14 @@ async function runHealthTests(collect,readScheduled,scheduled,assert){
  return n;
 }
 console.log("System health probe checks passed:",await runHealthTests(collectSystemHealth,readScheduledSystemHealth,runScheduledSystemHealth,assert.ok));
+
+function runMasterLinkTests(link,assert){
+ let n=0;const check=(value,msg)=>{assert(value,msg);n++};
+ const own="https://erp.example.test",master="https://recovery.example.test";
+ check(link(master,own)===master+"/system-update","configured recovery link failed");
+ for(const bad of [undefined,"",own,"https://erp.jupiterbd.net","https://bill.jupiterbd.net","https://portal.jupiterbd.net","http://recovery.example.test",master+"/",master+"?token=secret",master+"#x",master+":444","https://user@recovery.example.test","javascript:alert(1)","https://127.0.0.1","https://recovery.workers.dev","https://recovery.pages.dev",master+"\n","https://Recovery.example.test","https://recovery..example.test"]){
+   check(link(bad,own)===null,"unsafe or unconfigured origin accepted");
+ }
+ return n;
+}
+console.log("System Update navigation checks passed:",runMasterLinkTests(systemUpdateMasterLink,assert.ok));
