@@ -190,14 +190,21 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
     ...allowed.filter(item=>!starts.includes(item.id)&&!controls.includes(item.id)),
     ...controls.flatMap(id=>allowed.filter(item=>item.id===id))]:allowed;
   const identityFields=phoneRoster?ordered.filter(i=>i.id==="c0"||i.id==="c1"):[];
-  const bundles=phoneRoster&&list==="billing"?[
+  const bundles=!phoneRoster?[]:list==="billing"?[
     {id:"ref-contact",label:"Client & Contact",fields:["c2","c3","c4","c5","c7"],labels:[]},
     {id:"ref-package",label:"Package & Expiry",fields:["c8","c9","c6","c10"],labels:[]},
     {id:"ref-billing",label:"Billing Details",fields:["c11","c12","c14","c13","c15","c16"],labels:["c12","c13","c15","c16"]},
     {id:"ref-optical",label:"Server / IP & OLT / ONU",fields:["c17"],labels:[]},
     {id:"ref-control",label:"ON / OFF",fields:["c18"],labels:[]},
     {id:"ref-status",label:"Status & Action",fields:["c19"],labels:[]},
-  ]:[];
+  ]:[
+    {id:"ref-contact",label:"Client & Contact",fields:["c2","c3","c4","c5","c7"],labels:[]},
+    {id:"ref-package",label:"Package & Expiry",fields:["c8","c11","c6","c9","c21"],labels:[]},
+    {id:"ref-billing",label:"Billing Details",fields:["c12","c13","c15","c14","c16","c17"],labels:["c12","c13","c14","c15","c16","c17"]},
+    {id:"ref-optical",label:"Server / IP & OLT / ONU",fields:["c18","c10","c19"],labels:[]},
+    {id:"ref-control",label:"ON / OFF",fields:["c23"],labels:[]},
+    {id:"ref-status",label:"Status & Action",fields:["c22","c20","c24"],labels:[]},
+  ];
   const displayOrder=bundles.length?[...identityFields,...bundles.flatMap(g=>g.fields.flatMap(id=>ordered.filter(f=>f.id===id))),...ordered.filter(f=>!identityFields.includes(f)&&!bundles.some(g=>g.fields.includes(f.id)))]:ordered;
   const hasStatus=bundles.some(g=>g.id==="ref-status"&&ordered.some(f=>g.fields.includes(f.id)));
   return <>{displayOrder.map(i=>{
@@ -220,7 +227,7 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       const extras=phoneColumns.filter(x=>members.some(f=>f.id===x.after));
       const attrs={"data-phone-field":bundle.id,"data-roster-list":list,"data-roster-fields":[...members.map(f=>f.id),...extras.map(x=>phoneColumnId(x.key))].join(" ")};
       const optical=bundle.id==="ref-optical"?phoneOptical:null;
-      const bundleLabel=bundle.id==="ref-optical"&&!optical?"Server & IP":bundle.label;
+      const bundleLabel=list==="billing"&&bundle.id==="ref-optical"&&!optical?"Server & IP":bundle.label;
       const cellAttrs=optical?{...attrs,"data-optical-combined":"true"}:bundle.id==="ref-status"&&phoneAction?{"data-phone-field":bundle.id}:attrs;
       if(!row){
         const links=members.flatMap(f=>{
@@ -232,8 +239,8 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       const lines=members.flatMap(f=>{
         const node=cells[Number(f.id.slice(1))];
         if(!isValidElement(node))return [];
-        const label=f.id==="c11"?"Invoice":f.id==="c16"?"Last Paid":f.label;
-        return [<div key={f.id} data-list-col={f.id} className="roster-phone-ref-line">{bundle.labels.includes(f.id)&&<small>{t(label)}: </small>}{(node.props as {children:ReactNode}).children}</div>,
+        const label=list==="billing"?(f.id==="c11"?"Invoice":f.id==="c16"?"Last Paid":f.label):f.id==="c17"?"Last Paid":f.label;
+        return [<div key={f.id} data-list-col={f.id} className="roster-phone-ref-line" style={list==="clients"?paint(f):undefined}>{bundle.labels.includes(f.id)&&<small>{t(label)}: </small>}{(node.props as {children:ReactNode}).children}</div>,
           ...extras.filter(x=>x.after===f.id).map(x=><div key={x.key} data-list-col={phoneColumnId(x.key)} className="roster-phone-ref-line">{x.key!=="vip"&&<small>{t(x.label)}: </small>}<span className="roster-phone-extra-value">{x.value??"—"}</span></div>)];
       });
       return <Fragment key={bundle.id}><td {...cellAttrs}><div className="roster-phone-ref-content">{lines}{optical}{bundle.id==="ref-status"&&phoneAction}</div></td></Fragment>;
@@ -395,19 +402,37 @@ export function ListActionDisclosure({summary,summaryProps,className="list-row-a
   function position(){
     const anchor=trigger.current,menu=panel.current;
     if(!root.current?.open||!anchor||!menu)return;
-    const bounds=anchor.getBoundingClientRect(),gutter=12,gap=6;
-    const width=Math.min(menu.getBoundingClientRect().width,window.innerWidth-gutter*2);
-    const wanted=Math.min(menu.scrollHeight+2,440,window.innerHeight-gutter*2);
-    const below=window.innerHeight-bounds.bottom-gap-gutter,above=bounds.top-gap-gutter;
-    const upwards=below<wanted&&above>below;
-    const height=Math.max(1,Math.min(wanted,Math.max(80,upwards?above:below),window.innerHeight-gutter*2));
-    const top=Math.max(gutter,Math.min(upwards?bounds.top-gap-height:bounds.bottom+gap,window.innerHeight-gutter-height));
-    const left=Math.max(gutter,Math.min(bounds.right-width,window.innerWidth-gutter-width));
+    const bounds=anchor.getBoundingClientRect(),viewport=window.visualViewport,gap=6;
+    // Fixed coordinates and DOMRects use the layout viewport. Pinch zoom
+    // exposes a smaller, potentially panned region within that viewport.
+    const x=viewport?.offsetLeft??0,y=viewport?.offsetTop??0;
+    const viewWidth=viewport?.width??window.innerWidth,viewHeight=viewport?.height??window.innerHeight;
+    const gutter=Math.min(12,viewWidth/4,viewHeight/4);
+    const leftEdge=x+gutter,rightEdge=x+viewWidth-gutter;
+    const topEdge=y+gutter,bottomEdge=y+viewHeight-gutter;
+    const width=Math.max(1,Math.min(240,rightEdge-leftEdge));
+    const visible=bounds.width>0&&bounds.height>0&&bounds.right>x&&bounds.left<x+viewWidth&&bounds.bottom>y&&bounds.top<y+viewHeight;
+    menu.style.setProperty("--roster-menu-width",`${width}px`);
+    menu.toggleAttribute("data-anchor-outside",!visible);
+    if(!visible)return;
+    const wanted=Math.min(menu.scrollHeight+2,440,bottomEdge-topEdge);
+    const below=Math.max(0,bottomEdge-bounds.bottom-gap),above=Math.max(0,bounds.top-gap-topEdge);
+    // Prefer the row immediately below the trigger when there is room to
+    // show one whole action. Overflow scrolls internally rather than flipping
+    // the whole list over the trigger merely because not every item fits.
+    const row=className.split(/\s+/).includes("list-row-actions");
+    const minimum=Math.min(wanted,row?58:wanted);
+    const upwards=below<minimum&&above>below;
+    const height=Math.max(0,Math.min(wanted,upwards?above:below));
+    const top=upwards?bounds.top-gap-height:bounds.bottom+gap;
+    const left=Math.max(leftEdge,Math.min(bounds.right-width,rightEdge-width));
+    menu.toggleAttribute("data-anchor-outside",height<1);
+    menu.dataset.placement=upwards?"above":"below";
     menu.style.setProperty("--roster-menu-left",`${left}px`);
     menu.style.setProperty("--roster-menu-top",`${top}px`);
     menu.style.setProperty("--roster-menu-height",`${height}px`);
   }
-  function close(restoreFocus=false){if(root.current)root.current.open=false;if(restoreFocus)trigger.current?.focus();}
+  function close(restoreFocus=false){if(root.current)root.current.open=false;if(restoreFocus)trigger.current?.focus({preventScroll:true});}
   useEffect(()=>{
     if(!open)return;
     const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!root.current?.contains(event.target))close();};
@@ -416,8 +441,20 @@ export function ListActionDisclosure({summary,summaryProps,className="list-row-a
       event.stopPropagation();close(true);
     };
     document.addEventListener("pointerdown",outside);document.addEventListener("keydown",escape);
-    window.addEventListener("resize",position);document.addEventListener("scroll",position,true);
-    return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);window.removeEventListener("resize",position);document.removeEventListener("scroll",position,true);};
+    const viewport=window.visualViewport;
+    let frame=0;
+    const refresh=(event?:Event)=>{
+      if(event?.target instanceof Node&&panel.current?.contains(event.target))return;
+      if(!frame)frame=requestAnimationFrame(()=>{frame=0;position();});
+    };
+    window.addEventListener("resize",refresh);document.addEventListener("scroll",refresh,true);
+    viewport?.addEventListener("resize",refresh);viewport?.addEventListener("scroll",refresh);
+    return()=>{
+      if(frame)cancelAnimationFrame(frame);
+      document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);
+      window.removeEventListener("resize",refresh);document.removeEventListener("scroll",refresh,true);
+      viewport?.removeEventListener("resize",refresh);viewport?.removeEventListener("scroll",refresh);
+    };
   },[open]);
   useEffect(()=>{if(open)position();},[open,children]);
   return <details className={className} ref={root} onToggle={()=>{const next=Boolean(root.current?.open);setOpen(next);if(next)position();onToggle?.(next);}}

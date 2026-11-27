@@ -66,6 +66,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const q=(url.searchParams.get("q")||"").trim().slice(0,100);
  const zone=(url.searchParams.get("zone")||"").trim().slice(0,20);
  const where:string[]=["(lower(p.payment_status)<>'rejected' OR NOT EXISTS(SELECT 1 FROM erp_audit_logs a WHERE a.entity_type='payment' AND a.entity_id=CAST(p.id AS TEXT) AND a.module='payments' AND a.action='payment.deleted'))"]; const args:(string|number)[]=[];
+ const exactPaymentId=Number(url.searchParams.get("payment_id"));
+ if(Number.isSafeInteger(exactPaymentId)&&exactPaymentId>0){where.push("p.id=?");args.push(exactPaymentId);}
  if(from && /^\d{4}-\d{2}-\d{2}$/.test(from)){where.push("date(p.payment_date)>=date(?)");args.push(from);}
  if(to && /^\d{4}-\d{2}-\d{2}$/.test(to)){where.push("date(p.payment_date)<=date(?)");args.push(to);}
  if(METHODS.includes(method)){where.push("lower(p.payment_method)=?");args.push(method);}
