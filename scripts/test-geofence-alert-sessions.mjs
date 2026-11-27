@@ -100,7 +100,7 @@ async function fixture({mode='alert',role='staff',age=300_000,geoEnforced=true,g
  async function workerCall(options={}){
   const req=request(options);
   const routed=options.path?new Request(new URL(options.path,origin),req):req;
-  const response=await worker.fetch(routed,env,{waitUntil(){throw Error('Unexpected background work')}});
+  const response=await worker.fetch(routed,env,{...(options.stageAccess?{access:options.stageAccess}:{}),waitUntil(){throw Error('Unexpected background work')}});
   assert.equal(response.headers.get('Cache-Control'),'no-store');
   assert.equal(response.headers.get('X-Content-Type-Options'),'nosniff');
   assert.equal(response.headers.get('X-Frame-Options'),'DENY');
@@ -349,7 +349,7 @@ test('isolated ISP staging requires exact origin and matching D1, KV and every R
  const a=await fixture(),b=await fixture();
  try{
   const stage=(f,id,host)=>{
-   Object.assign(f.env,{TENANT_STAGE_ID:id,TENANT_STAGE_ORIGIN:host});
+   Object.assign(f.env,{TENANT_STAGE_ID:id,TENANT_STAGE_ORIGIN:host,TENANT_STAGE_ACCESS_AUD:(id==="isp-a"?"a":"b").repeat(64),TENANT_STAGE_ACCESS_EMAILS:"reviewer@example.invalid",TENANT_STAGE_ACCESS_ISSUER:"https://fixture.cloudflareaccess.com"});
    f.sqlite.exec("CREATE TABLE saas_stage_identity(singleton INTEGER PRIMARY KEY,tenant_id TEXT,origin TEXT)");
    f.sqlite.prepare("INSERT INTO saas_stage_identity VALUES(1,?,?)").run(id,host);
    f.cache.set("saas:stage-identity:v1",JSON.stringify([id,host]));
@@ -362,12 +362,17 @@ test('isolated ISP staging requires exact origin and matching D1, KV and every R
   stage(a,"isp-a",origin);stage(b,"isp-b","https://erp-b.example.invalid");
   const count=()=>dispatched;
   const before=count();
-  const ok=await a.workerCall();assert.equal(ok.status,200);assert.equal(count(),before+1);
+  const aAccess={aud:a.env.TENANT_STAGE_ACCESS_AUD,getIdentity:async()=>({email:"reviewer@example.invalid"})};
+  const readsBefore=a.queries.length;
+  assert.equal((await a.workerCall({headers:{"Cf-Access-Authenticated-User-Email":"reviewer@example.invalid"}})).status,403);
+  assert.equal(a.queries.length,readsBefore);
+  assert.equal(count(),before);
+  const ok=await a.workerCall({stageAccess:aAccess});assert.equal(ok.status,200);assert.equal(count(),before+1);
   const after=count();
   assert.equal((await b.workerCall({headers:{"X-Forwarded-Host":"erp-b.example.invalid","X-Tenant-ID":"isp-b"}})).status,421);
   assert.equal(count(),after);
   const badEnv={...a.env,DB:b.env.DB};
-  const fetchWith=async e=>worker.fetch(a.request(),e,{waitUntil(){throw Error("No background work")}});
+  const fetchWith=async e=>worker.fetch(a.request(),e,{access:aAccess,waitUntil(){throw Error("No background work")}});
   assert.equal((await fetchWith(badEnv)).status,503);
   assert.equal((await fetchWith({...a.env,CACHE:b.env.CACHE})).status,503);
   for(const key of ["CUSTOMER_DOCUMENTS","BRAND_ASSETS","BACKUPS","MOBILE_APP_DOWNLOADS"]){
@@ -384,7 +389,7 @@ test('isolated ISP staging requires exact origin and matching D1, KV and every R
   assert.equal((await fetchWith({...a.env,TENANT_STAGE_ORIGIN:undefined})).status,503);
   assert.equal((await fetchWith({...a.env,TENANT_STAGE_ORIGIN:"https://127.0.0.1"})).status,503);
   a.cache.delete("saas:stage-identity:v1");
-  assert.equal((await a.workerCall()).status,503);
+  assert.equal((await a.workerCall({stageAccess:aAccess})).status,503);
   assert.equal(count(),after,"Wrong stage binding must not dispatch business routes");
   const beforeQueries=a.queries.length;
   await worker.scheduled({cron:"*/5 * * * *",scheduledTime:now},a.env,{waitUntil(){throw Error("Staging must not schedule jobs")}});

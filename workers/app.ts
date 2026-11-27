@@ -1465,10 +1465,50 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
 
 // Opt-in isolated staging only. Legacy JupiterBD has neither variable and keeps
 // its existing behavior. No request-controlled tenant ID or database selection.
-type TenantStageEnv = Env & { TENANT_STAGE_ID?: string; TENANT_STAGE_ORIGIN?: string; TENANT_STAGE_ACCESS_AUD?: string; TENANT_STAGE_ACCESS_EMAILS?: string; BRAND_ASSETS?: R2Bucket; BACKUPS?: R2Bucket };
+type TenantStageEnv = Env & { TENANT_STAGE_ID?: string; TENANT_STAGE_ORIGIN?: string; TENANT_STAGE_ACCESS_AUD?: string; TENANT_STAGE_ACCESS_EMAILS?: string; TENANT_STAGE_ACCESS_ISSUER?: string; BRAND_ASSETS?: R2Bucket; BACKUPS?: R2Bucket };
 function tenantStageConfigured(env:Env):boolean {
   const stage=env as TenantStageEnv;
-  return stage.TENANT_STAGE_ID!==undefined || stage.TENANT_STAGE_ORIGIN!==undefined || stage.TENANT_STAGE_ACCESS_AUD!==undefined || stage.TENANT_STAGE_ACCESS_EMAILS!==undefined;
+  return stage.TENANT_STAGE_ID!==undefined || stage.TENANT_STAGE_ORIGIN!==undefined || stage.TENANT_STAGE_ACCESS_AUD!==undefined || stage.TENANT_STAGE_ACCESS_EMAILS!==undefined || stage.TENANT_STAGE_ACCESS_ISSUER!==undefined;
+}
+// Static Assets Workers may not receive ctx.access from the asset router.
+// Verify a signed Access application token against the explicitly configured
+// team issuer in that case; never accept an unsigned identity header.
+let stageAccessKeys:{issuer:string;expires:number;keys:JsonWebKey[]}|undefined;
+function stageJwtBytes(value:string):Uint8Array {
+  if(!/^[A-Za-z0-9_-]+$/.test(value)||value.length%4===1)throw Error("Invalid JWT encoding");
+  return Uint8Array.from(atob(value.replace(/-/g,"+").replace(/_/g,"/").padEnd(Math.ceil(value.length/4)*4,"=")),c=>c.charCodeAt(0));
+}
+async function verifiedStageAccessEmail(request:Request,issuer:string,aud:string):Promise<string> {
+  try{
+    const token=request.headers.get("Cf-Access-Jwt-Assertion");
+    if(!token||token.length>16384)return "";
+    const parts=token.split(".");
+    if(parts.length!==3)return "";
+    const parse=(v:string)=>JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(stageJwtBytes(v)));
+    const h=parse(parts[0]),p=parse(parts[1]),now=Math.floor(Date.now()/1000);
+    if(h?.alg!=="RS256"||h.typ!=="JWT"||typeof h.kid!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(h.kid)||
+       p?.iss!==issuer||p.type!=="app"||!Array.isArray(p.aud)||!p.aud.includes(aud)||
+       !Number.isSafeInteger(p.exp)||p.exp<=now||!Number.isSafeInteger(p.iat)||p.iat>now||
+       !Number.isSafeInteger(p.nbf)||p.nbf>now||typeof p.sub!=="string"||!p.sub||
+       p.service_token_status===true||typeof p.email!=="string")return "";
+    // The URL is derived only from the reviewed tenant configuration, not JWT claims.
+    if(!stageAccessKeys||stageAccessKeys.issuer!==issuer||stageAccessKeys.expires<=Date.now()){
+      const response=await fetch(issuer+"/cdn-cgi/access/certs",{redirect:"error",headers:{Accept:"application/json"}});
+      if(!response.ok)return "";
+      const body=await response.text();
+      if(body.length>65536)return "";
+      const {keys}=JSON.parse(body);
+      if(!Array.isArray(keys)||keys.length<1||keys.length>16)return "";
+      stageAccessKeys={issuer,expires:Date.now()+300000,keys};
+    }
+    const keys=stageAccessKeys.keys.filter(k=>k&&k.kty==="RSA"&&(k as JsonWebKey&{kid?:string}).kid===h.kid&&(!k.alg||k.alg==="RS256")&&(!k.use||k.use==="sig"));
+    if(keys.length!==1)return "";
+    const key=await crypto.subtle.importKey("jwk",keys[0],{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
+    if((key.algorithm as RsaHashedKeyAlgorithm).modulusLength<2048)return "";
+    const signature=stageJwtBytes(parts[2]);
+    if(!await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,signature,new TextEncoder().encode(parts[0]+"."+parts[1])))return "";
+    return p.email.trim().toLowerCase();
+  }catch{return ""}
 }
 // Preview traffic must also have an independently authenticated stage Access
 // identity. Never trust client-supplied identity headers or ERP session cookies.
@@ -1483,15 +1523,21 @@ async function tenantStageGate(request:Request,env:Env,ctx:ExecutionContext):Pro
     if(url.protocol!=="https:"||url.origin!==origin||url.port||!url.hostname.includes(".")||!/[a-z]/.test(url.hostname.split(".").at(-1)||"")||
        !url.hostname.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))return unavailable();
     if(new URL(request.url).origin!==origin)return Response.json({success:false,error:"ISP staging origin mismatch."},{status:421});
-    const aud=stage.TENANT_STAGE_ACCESS_AUD, emails=stage.TENANT_STAGE_ACCESS_EMAILS;
-    if(typeof aud!=="string"||!/^[a-f0-9]{64}$/.test(aud)||typeof emails!=="string"||emails.length>4096)return unavailable();
+    const aud=stage.TENANT_STAGE_ACCESS_AUD, emails=stage.TENANT_STAGE_ACCESS_EMAILS,issuer=stage.TENANT_STAGE_ACCESS_ISSUER;
+    if(typeof aud!=="string"||!/^[a-f0-9]{64}$/.test(aud)||typeof emails!=="string"||emails.length>4096||
+       typeof issuer!=="string"||!/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/.test(issuer))return unavailable();
     const allow=emails.split(",").map(email=>email.trim().toLowerCase());
     if(!allow.length||!allow.every(email=>email.length<=200&&/^[^\s@,]+@[^\s@,]+$/.test(email)))return unavailable();
     const access=(ctx as ExecutionContext & {access?:{aud?:string|string[];getIdentity?:()=>Promise<{email?:string}|null>}})?.access;
-    if(!access||!(access.aud===aud||(Array.isArray(access.aud)&&access.aud.includes(aud)))||typeof access.getIdentity!=="function")
-      return Response.json({success:false,error:"Stage Access authentication required."},{status:403,headers:{"Cache-Control":"no-store"}});
     let email="";
-    try{const identity=await access.getIdentity();email=typeof identity?.email==="string"?identity.email.trim().toLowerCase():"";}catch{}
+    if(access){
+      // A present, contradictory Access context is denied, not overridden.
+      if(!(access.aud===aud||(Array.isArray(access.aud)&&access.aud.includes(aud)))||typeof access.getIdentity!=="function")
+        return Response.json({success:false,error:"Stage Access authentication required."},{status:403,headers:{"Cache-Control":"no-store"}});
+      try{const identity=await access.getIdentity();email=typeof identity?.email==="string"?identity.email.trim().toLowerCase():"";}catch{}
+    }else{
+      email=await verifiedStageAccessEmail(request,issuer,aud);
+    }
     if(!allow.includes(email))return Response.json({success:false,error:"Stage Access authentication required."},{status:403,headers:{"Cache-Control":"no-store"}});
     const marker=JSON.stringify([id,origin]);
     const [row,kv]=await Promise.all([
