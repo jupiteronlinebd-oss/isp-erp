@@ -24,6 +24,12 @@ export async function loader({request,context}:LoaderFunctionArgs){
  // A row popover receives only this authorized customer's measurements. Keep
  // this branch before the existing whole-network dashboard reads.
  const query=new URL(request.url);
+ if(query.searchParams.get("view")==="connection_paths"){
+   const deviceId=int(query.searchParams.get("device_id"));
+   if(!deviceId)return json({success:false,error:"Valid device required"},400);
+   try{const {unifiedPathSettings}=await import("../lib/unified-device-path-settings.server");return await unifiedPathSettings(env,session,deviceId,"read");}
+   catch{return json({success:false,error:"Unified configuration unavailable"},503);}
+ }
  if(query.searchParams.get("view")==="customer"){
   if(!can(session,"customers.view"))return json({success:false,error:"Customer view permission required"},403);
   const customerId=int(query.searchParams.get("customer_id"));
@@ -82,6 +88,14 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!isSameOrigin(request))return json({success:false,error:"Cross-origin request blocked"},403);
  let body:any;try{body=await request.json();}catch{return json({success:false,error:"Malformed JSON"},400);}
  const operation=text(body?.operation,50);
+ if(operation?.startsWith("unified_path_")){
+   if(!can(session,"network.nms.view")||!can(session,"network.nms.devices.manage"))return json({success:false,error:"NMS device management permission required"},403);
+   const deviceId=int(body.device_id);
+   const intent=operation==="unified_path_initialize"?"initialize":operation==="unified_path_add"?"add":operation==="unified_path_save"?"save":null;
+   if(!deviceId||!intent)return json({success:false,error:"Invalid unified path request"},400);
+   try{const {unifiedPathSettings}=await import("../lib/unified-device-path-settings.server");return await unifiedPathSettings(env,session,deviceId,intent,body);}
+   catch{return json({success:false,error:"Unified configuration unavailable"},503);}
+ }
  if(operation?.startsWith("oracle_router_")){
    if(!admin(session)||!hasPermission(session,"network.mikrotik.manage"))return json({success:false,error:"Administrator MikroTik management permission required"},403);
    return oracleRouterAdmin(env as AuthEnv&{NID_ENCRYPTION_KEY?:string},session.staffId,body);
