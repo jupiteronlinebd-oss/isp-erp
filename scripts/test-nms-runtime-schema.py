@@ -898,3 +898,65 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
 })().catch(e=>{console.error(e);process.exitCode=1});
 """],check=True)
 assert 'Reserved measurement source' in Path("app/routes/api.nms.ingest.tsx").read_text()
+
+# The tenant operational workspace must not receive infrastructure details.
+assert 'data-section-key="nms-network-management"' in nms_ui
+assert 'key={management?"management":"operations"}' in nms_ui
+assert 'view:"operations"' in nms_ui
+assert nms_ui.count('Generate / upgrade JOS agent script') == 1
+assert nms_ui.count('<DeviceConnectionSettings ') == 1
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript");
+const mod={exports:{}};let actor=null;
+const auth={getStaffSession:async()=>actor,hasPermission:(s,p)=>(s.permissions||[]).includes("*")||(s.permissions||[]).includes(p),isSameOrigin:()=>true};
+new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/routes/api.nms.tsx","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>n==="../lib/auth.server"?auth:{},mod,mod.exports);
+const device={id:7,name:"Fixture device",device_type:"olt",status:"online",management_host:"fixture-private-management-host",management_port:2208,connection_mode:"oracle_vpn",snmp_version:"v3",snmp_port:161,polling_enabled:1};
+const agent={id:1,router_name:"Fixture device",agent_name:"fixture-internal-agent",last_error:"fixture-internal-error"};
+const onu={id:2,olt_device_id:7,ip_address:"192.0.2.3",olt_ip_address:"fixture-private-management-host:2208",status:"online",previous_snapshot:JSON.stringify({status:"online",rx_power_dbm:-22,token:"fixture-secret"})};
+const audit={id:3,after_json:"fixture-technical-audit"};
+const db={prepare(sql){return {bind(){return this},async all(){return {results:sql.includes("FROM network_devices d LEFT JOIN nms_device_settings")?[device]:sql.includes("FROM nms_agent_registrations a")?[agent]:sql.includes("FROM nms_olt_onus o JOIN")?[onu]:sql.includes("FROM nms_audit_logs l")?[audit]:[]}}}}};
+const load=(query="")=>mod.exports.loader({request:new Request("https://erp.example.test/api/nms"+query),context:{cloudflare:{env:{DB:db}}}});
+(async()=>{
+ assert.equal((await load("?view=network_management")).status,401);
+ actor={role:"staff",staffId:4,permissions:[]};assert.equal((await load()).status,403);
+ actor.permissions=["network.nms.view","network.nms.topology.manage"];
+ assert.equal((await load("?view=network_management")).status,403);
+ assert.equal((await load("?view=connection_paths&device_id=7")).status,403);
+ for(const query of ["","?view=operations"]){const res=await load(query);assert.equal(res.status,200);const v=await res.json();assert.equal(v.permissions.manageNetworkSetup,false);assert.equal(v.permissions.manageTopology,true);assert.equal(v.devices[0].name,device.name);assert.equal(v.devices[0].management_host,undefined);assert.equal(v.devices[0].connection_mode,undefined);assert.deepEqual(v.agents,[]);assert.deepEqual(v.auditLogs,[]);assert.equal(v.onus[0].olt_ip_address,undefined);assert.deepEqual(JSON.parse(v.onus[0].previous_snapshot),{status:"online",rx_power_dbm:-22});assert.ok(!JSON.stringify(v).includes("fixture-secret"))}
+ actor.permissions.push("network.nms.devices.manage");const delegated=await (await load("?view=network_management")).json();assert.equal(delegated.permissions.manageNetworkSetup,true);assert.equal(delegated.devices[0].management_host,device.management_host);assert.deepEqual(delegated.auditLogs,[]);
+ actor={role:"staff",staffId:4,permissions:["network.nms.view","network.nms.alerts.manage"]};const alertsOnly=await (await load("?view=network_management")).json();assert.equal(alertsOnly.permissions.manageNetworkSetup,true);assert.equal(alertsOnly.permissions.viewConnectionSetup,false);assert.equal(alertsOnly.devices[0].management_host,undefined);assert.deepEqual(alertsOnly.agents,[]);assert.deepEqual(alertsOnly.auditLogs,[]);
+ actor={role:"staff",staffId:4,permissions:["network.nms.view","network.nms.audit.view"]};const auditOnly=await (await load("?view=network_management")).json();assert.equal(auditOnly.permissions.viewConnectionSetup,false);assert.equal(auditOnly.devices[0].management_host,undefined);assert.deepEqual(auditOnly.agents,[]);assert.equal(auditOnly.auditLogs[0].after_json,audit.after_json);
+ actor={role:"admin",staffId:1,permissions:[]};const technical=await (await load("?view=network_management")).json();assert.equal(technical.devices[0].management_port,2208);assert.equal(technical.agents[0].last_error,agent.last_error);assert.equal(technical.auditLogs[0].after_json,audit.after_json);
+ const operational=await (await load("?view=operations")).json();assert.equal(operational.permissions.manageNetworkSetup,true);assert.equal(operational.devices[0].management_port,undefined);assert.deepEqual(operational.agents,[]);assert.deepEqual(operational.auditLogs,[]);
+ console.log("NMS operational/management view permission and response separation passed");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""],check=True)
+
+# Central Management uses the one canonical NMS configuration workspace.
+root_nav=(ROOT/"app/root.tsx").read_text(encoding="utf-8")
+network_nav=(ROOT/"app/components/NetworkManagementNav.tsx").read_text(encoding="utf-8")
+assert root_nav.count('data-menu-key="central-network-management"') == 1
+assert 'canAccessNetworkSettings&&<details' in root_nav
+assert 'networkWorkspaceActive=isNetworkManagementPath(location.pathname)&&!centralNetworkSettingsActive' in root_nav
+assert 'pathname,search))return null' in network_nav
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript");
+const nav=fs.readFileSync("app/components/NetworkManagementNav.tsx","utf8");
+const helpers=nav.slice(nav.indexOf("export function canOpenNetworkSettings"),nav.indexOf("export function visibleNetworkSections"));
+const m={exports:{}};new Function("module","exports",ts.transpileModule(helpers,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(m,m.exports);
+const {canOpenNetworkSettings,isCentralNetworkSettingsPath,networkSettingsDestination}=m.exports;
+const source=fs.readFileSync("app/routes/api.nms.tsx","utf8");
+const policy=source.slice(source.indexOf("const admin="),source.indexOf("function operationalFields"));
+const apiGate=new Function("hasPermission",ts.transpileModule(policy+"\nreturn networkSetupAllowed;",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)((s,p)=>s.permissions.includes("*")||s.permissions.includes(p));
+const permissions=["network.nms.view","network.nms.devices.manage","network.nms.snmp.manage","network.nms.alerts.manage","network.nms.audit.view","network.nms.oracle.grants.manage","network.nms.oracle.collection.approve","network.nms.topology.manage","network.nms.graphs.view","*"];
+for(const role of ["admin","super_admin","staff"])for(let mask=0;mask<(1<<permissions.length);mask++){
+ const selected=permissions.filter((_,i)=>(mask&(1<<i))!==0);
+ assert.equal(canOpenNetworkSettings(role,selected),apiGate({role,permissions:selected}),role+":"+selected.join(","));
+}
+assert.equal(canOpenNetworkSettings(null,["*"]),false);
+assert.equal(networkSettingsDestination,"/network/nms?view=network_management");
+assert.equal(isCentralNetworkSettingsPath("/network/nms","?view=network_management&device_id=8"),true);
+assert.equal(isCentralNetworkSettingsPath("/network/nms","?view=operations"),false);
+assert.equal(isCentralNetworkSettingsPath("/network","?view=network_management"),false);
+console.log("Central network management navigation permission parity and canonical link passed");
+"""],check=True)
