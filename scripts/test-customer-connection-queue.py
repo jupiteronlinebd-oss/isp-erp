@@ -449,7 +449,48 @@ def verify_oracle_attempt_reservation():
     blocked("UPDATE mikrotik_oracle_command_delivery SET token_hash=?",("f"*64,))
     blocked("DELETE FROM mikrotik_oracle_command_delivery")
     blocked("INSERT OR REPLACE INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
-    db.execute("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
+    authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
+    authorize_args=["a"*64,"e"*64,binding,"b"*64,"c"*64,"d"*64,"registration","reg","test","test","management","management","approval","approval"]
+    assert authorize.count("?")==len(authorize_args)
+    assert db.execute(authorize,authorize_args).rowcount==0
+    db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
+    for index in range(len(authorize_args)):
+        wrong=authorize_args.copy()
+        wrong[index]="wrong"
+        assert db.execute(authorize,wrong).rowcount==0
+    for change in (
+        "UPDATE settings SET value='revoked' WHERE key='approval'",
+        "UPDATE settings SET value='changed' WHERE key='test'",
+        "UPDATE settings SET value='changed' WHERE key='management'",
+        "UPDATE settings SET value='changed' WHERE key='registration'",
+        "UPDATE staff SET is_active=0 WHERE id=11",
+        "INSERT INTO hrm_staff_account_controls VALUES(11,0,0)",
+        "INSERT INTO hrm_staff_account_controls VALUES(11,1,9999999999999)",
+        "DELETE FROM staff_branch_scopes",
+        "DELETE FROM role_permissions WHERE permission_id=2",
+        "INSERT INTO hrm_staff_permission_overrides VALUES(11,1,0)",
+        "UPDATE customer_connection_control SET version=7 WHERE customer_id=1",
+        "UPDATE customer_connection_control SET desired_state='on' WHERE customer_id=1",
+        "UPDATE customer_connection_control SET requested_by_staff_id=12 WHERE customer_id=1",
+        "UPDATE customer_connection_control SET retry_count=1 WHERE customer_id=1",
+        "UPDATE customer_connection_control SET sync_state='failed' WHERE customer_id=1",
+        "UPDATE customers SET username='other' WHERE id=1",
+        "UPDATE customers SET archived_at='now' WHERE id=1",
+        "UPDATE customers SET mikrotik_router_id=8 WHERE id=1",
+        "UPDATE erp_mikrotik_routers SET pop_id=99 WHERE id=3",
+        "UPDATE network_ingest_routers SET is_active=0 WHERE id=7",
+        "INSERT INTO network_ingest_routers VALUES(6,3,1)",
+        "INSERT INTO customer_network_devices VALUES(1,8,'active')",
+        "UPDATE customers SET username='fixture-user' WHERE id=2",
+    ):
+        db.execute("SAVEPOINT prewrite_change")
+        db.execute(change)
+        assert db.execute(authorize,authorize_args).rowcount==0, change
+        assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==(None,)
+        db.execute("ROLLBACK TO prewrite_change")
+        db.execute("RELEASE prewrite_change")
+    assert db.execute(authorize,authorize_args).rowcount==1
+    assert db.execute(authorize,authorize_args).rowcount==0, "lost authorize response must not reissue permission"
     blocked("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
     for index in range(len(auth_args)):
         wrong=auth_args.copy()

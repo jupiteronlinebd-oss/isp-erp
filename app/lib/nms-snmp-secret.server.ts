@@ -611,6 +611,36 @@ function normalizeOracleManagementAck(b:any){
  const binding={endpoint:v.endpoint,router_id:v.router_id,telemetry_router_id:v.telemetry_router_id,command_id:v.command_id,customer_id:v.customer_id,control_version:v.control_version,attempt:v.attempt,revision:v.revision,path:{ip:p.ip,port:p.port,transport:p.transport,access_mode:p.access_mode,tls_server_name:p.tls_server_name,serial:p.serial}};
  return {binding,result:{id:q.id,control_version:q.control_version,success:q.success,outcome:q.outcome}};
 }
+// Final pre-write gate for the existing immutable delivery proof.
+// Not exposed until credential verification, exclusive legacy drain and
+// delivery issuance are wired. Lost response must never authorize replay.
+const oracleManagementAuthorizeSQL=`UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')
+ WHERE attempt=? AND token_hash=? AND binding_json=? AND authorized_at IS NULL
+ AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a
+ JOIN mikrotik_agent_commands q ON q.id=a.command_id
+ JOIN customer_connection_control ctrl ON ctrl.customer_id=a.customer_id
+ JOIN customers c ON c.id=a.customer_id LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=a.router_id
+ WHERE a.attempt=mikrotik_oracle_command_delivery.attempt
+ AND a.generation=? AND a.revision=? AND a.test_revision=? AND a.outcome IS NULL
+ AND q.customer_id=a.customer_id AND q.router_id=a.router_id AND q.status='claimed'
+ AND q.operation='sync' AND q.force_password=0 AND q.attempt_count=1
+ AND ctrl.version=a.control_version AND ctrl.requested_by_staff_id=a.actor_staff_id
+ AND ctrl.desired_state=a.desired_state AND ctrl.requested_pppoe_username=a.pppoe_username
+ AND ctrl.sync_state='pending' AND ctrl.retry_count=0 AND ctrl.next_retry_at IS NULL
+ AND c.archived_at IS NULL AND lower(trim(c.protocol_type))='pppoe' AND trim(c.username)=a.pppoe_username
+ AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=a.router_id
+ AND r.is_active=1 AND r.branch_id IS a.branch_id AND r.pop_id IS a.pop_id
+ AND a.telemetry_router_id=(SELECT min(t.id) FROM network_ingest_routers t WHERE t.mikrotik_router_id=r.id AND t.is_active=1)
+ AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>a.router_id)
+ AND NOT EXISTS(SELECT 1 FROM customers other WHERE other.id<>c.id AND lower(trim(other.username))=lower(trim(c.username)))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands other WHERE other.customer_id=c.id AND other.id<>q.id AND other.status IN ('pending','claimed'))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_dispatch_locks l WHERE l.customer_id=c.id AND l.expires_at>datetime('now'))
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND ${oracleCurrentActorSQL})`;
 const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=? AND d.authorized_at IS NOT NULL
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
 const oracleManagementReceiptInsert=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
