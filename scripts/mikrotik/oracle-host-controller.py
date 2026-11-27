@@ -307,7 +307,9 @@ def measurement_receipt(endpoint, inv, token, expected, probe, connect=http.clie
 
 
 @contextmanager
-def measurement_directory(root):
+def measurement_directory(root, directory="router-measurements"):
+    if directory not in ("router-measurements", "router-management"):
+        raise ValueError("invalid host state directory")
     # Allow only systemd's exact managed state link in production. Nested
     # directories/files are opened relative to the verified directory fd.
     info = root.lstat()
@@ -323,11 +325,11 @@ def measurement_directory(root):
         if parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) & 0o077:
             raise ValueError("private host state required")
         try:
-            os.mkdir("router-measurements", 0o700, dir_fd=root_fd)
+            os.mkdir(directory, 0o700, dir_fd=root_fd)
             os.fsync(root_fd)
         except FileExistsError:
             pass
-        fd = os.open("router-measurements", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
                      dir_fd=root_fd)
         try:
             info = os.fstat(fd)
@@ -446,6 +448,120 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
     os.unlink(name, dir_fd=fd)
     os.fsync(fd)
     return True
+
+
+# Durable host-side management attempt journal. The ERP must supply a
+# device-bound, immutable claim from the existing queue; this function does
+# not claim commands itself, grant write permissions, or change host policy.
+# Keep terminal records until an explicit authenticated reconciliation/GC
+# protocol exists. An interrupted attempt can only report uncertainty.
+def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, claim,
+                       command, router, ip, ca, credential, probe, authorize, acknowledge):
+    if (type(claim) is not dict or set(claim) != {"attempt", "revision"}
+            or any(not isinstance(claim[k], str) or not re.fullmatch(r"[0-9a-f]{64}", claim[k])
+                   for k in claim)
+            or type(command) is not dict or type(router) is not dict
+            or not callable(authorize) or not callable(acknowledge)
+            or router.get("allow_pppoe_changes") is not True
+            or router.get("erp_inventory_router_id") != router_id
+            or router.get("telemetry_router_id") != telemetry_router_id):
+        raise ValueError("explicit scoped management claim required")
+    ids = (router_id, telemetry_router_id, command.get("id"), command.get("customer_id"),
+           command.get("control_version"))
+    if any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in ids):
+        raise ValueError("invalid management claim identity")
+    probe.sync_endpoint(endpoint)
+    # Validate protected path and serial before journalling any attempt.
+    serial = probe.expected_serial(router)
+    transport, port, _ = probe.connection_plan({**router, "alternate_management_hosts": []}, ip, test_only=False)
+    if router.get("access_mode", "private") == "private" and router.get("private_route_confirmed") is not True:
+        raise ValueError("protected private path required")
+    binding = {"endpoint": endpoint, "router_id": router_id, "telemetry_router_id": telemetry_router_id,
+               "command_id": command["id"], "customer_id": command["customer_id"],
+               "control_version": command["control_version"], **claim,
+               "path": {"ip": ip, "port": port, "transport": transport,
+                        "access_mode": router.get("access_mode", "private"),
+                        "tls_server_name": router.get("tls_server_name"), "serial": serial}}
+    # The slot deliberately excludes attempt/version. A different claim for
+    # the same queue row cannot automatically replay an uncertain mutation.
+    name = hashlib.sha256(wire_bytes([endpoint, router_id, command["id"]])).hexdigest() + ".json"
+    intent = {"binding": binding}
+    outcomes = {"verified", "rejected_before_write", "write_outcome_unconfirmed"}
+
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=True, allow_nan=False).encode("ascii")
+
+    def receipt(outcome):
+        return {"id": command["id"], "control_version": command["control_version"],
+                "success": outcome == "verified", "outcome": outcome}
+
+    def authorized():
+        decision = authorize(dict(binding))
+        return type(decision) is dict and canonical(decision) == canonical(binding)
+
+    with measurement_directory(state_root, "router-management") as fd:
+        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging"):
+            try:
+                os.stat(stage, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            # No recovery of an ambiguous write attempt or interrupted
+            # receipt publication by executing again.
+            raise ValueError("interrupted management journal; reconciliation required")
+        saved = read_pending(fd, name, probe)
+        result = read_pending(fd, name + ".result", probe)
+        acked = read_pending(fd, name + ".acked", probe)
+        if saved is None:
+            if result is not None or acked is not None:
+                raise ValueError("management journal missing intent")
+            if not authorized():
+                raise ValueError("management claim no longer authorized")
+            # Durable exclusive publication precedes any device I/O.
+            persist_pending(fd, name, intent)
+            try:
+                observed = probe.execute_pppoe_sync(router, ip, ca, credential, command, authorized)
+                outcome = observed.get("outcome")
+                if (outcome not in outcomes or observed.get("id") != command["id"]
+                        or type(observed.get("id")) is not int
+                        or type(observed.get("control_version")) is not int
+                        or observed.get("control_version") != command["control_version"]
+                        or observed.get("success") is not (outcome == "verified")):
+                    outcome = "write_outcome_unconfirmed"
+            except Exception:
+                # Includes transport/authorization callback errors. Never
+                # serialize exception text or issue another write.
+                outcome = "write_outcome_unconfirmed"
+            record = {"binding": binding, "result": receipt(outcome)}
+            persist_pending(fd, name + ".result", record)
+        else:
+            if canonical(saved[0]) != canonical(intent):
+                raise ValueError("management claim changed; retained for reconciliation")
+            if result is None:
+                if acked is not None:
+                    raise ValueError("management journal missing result")
+                # Crash between durable intent and durable result: the
+                # device may have accepted a write. Only send uncertainty.
+                record = {"binding": binding, "result": receipt("write_outcome_unconfirmed")}
+                persist_pending(fd, name + ".result", record)
+            else:
+                record = result[0]
+                outcome = record.get("result", {}).get("outcome")
+                if outcome not in outcomes or canonical(record) != canonical(
+                        {"binding": binding, "result": receipt(outcome)}):
+                    raise ValueError("invalid management result; retained")
+        if acked is not None:
+            if canonical(acked[0]) != canonical(record):
+                raise ValueError("management ACK mismatch; retained")
+            return record["result"]
+        # Dedicated callback must authenticate and commit this exact attempt
+        # idempotently. Lost ACK => resend only this credential-free result.
+        expected = probe.strict_json(wire_bytes(record))
+        ack = acknowledge(probe.strict_json(wire_bytes(record)))
+        if type(ack) is not dict or canonical(ack) != canonical(expected):
+            raise ValueError("management ACK mismatch; retained")
+        persist_pending(fd, name + ".acked", record)
+        return record["result"]
 
 
 def collect_router(config, token, item, probe, fetch, run, send=measurement_post,
