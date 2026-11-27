@@ -20,6 +20,39 @@ const call=(path,options={},e=env,c=ctx)=>worker.fetch(new Request(origin+path,o
 const create=(id,name,host,overrides={},e=env,c=ctx)=>call("/tenants",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({tenant_id:id,display_name:name,hostname:host}),...overrides},e,c);
 let result=await call("/api/tenants",{},env,{});
 assert.equal(result.status,403);
+
+ // Deferred Access: none of the existing registry or release endpoints may
+ // reach D1 or release storage while activation is incomplete or identity is invalid.
+ const protectedRoutes=[
+  ["/","GET"],["/api/tenants","GET"],["/tenants","POST"],
+  ["/tenants/configure?tenant_id=isp-a","GET"],["/tenants/configure","POST"],
+  ["/system-update","GET"],["/system-update/catalog","POST"],
+  ["/system-update/policy","POST"],["/system-update/preview?version=1.0.0","GET"],
+  ["/system-update/preview","POST"]
+ ];
+ let storageTouches=0;
+ const deniedStorage={CONTROL_DB:{prepare(){storageTouches++;throw Error("Unexpected D1 access")},batch(){storageTouches++;throw Error("Unexpected D1 write")}},RELEASE_CATALOG:{get(){storageTouches++;throw Error("Unexpected R2 access")}}};
+ const cases=[
+  [{},{}],
+  [{...env,MASTER_ORIGIN:undefined},ctx],
+  [{...env,MASTER_ACCESS_AUD:undefined},ctx],
+  [{...env,MASTER_EMAIL_ALLOWLIST:undefined},ctx],
+  [env,{}],
+  [env,{access:{aud:"fixture-master"}}],
+  [env,{access:{...access,aud:"other-app"}}],
+  [env,{access:{...access,getIdentity:async()=>({email:"not-allowed@example.test"})}}],
+  [env,{access:{...access,getIdentity:async()=>{throw Error("Access unavailable")}}}]
+ ];
+ for(const [path,method] of protectedRoutes){
+  const headers={Origin:origin,"Cf-Access-Authenticated-User-Email":"master@example.test","Cf-Access-Jwt-Assertion":"forged","Cookie":"CF_Authorization=forged; jupiter_session=fixture"};
+  for(const [configuration,context] of cases){
+   const response=await call(path,{method,headers},{...configuration,...deniedStorage},context);
+   assert.equal(response.status,403,"Deferred Access must deny "+method+" "+path);
+   assert.equal(response.headers.get("Cache-Control"),"private, no-store");
+  }
+ }
+ assert.equal(storageTouches,0,"Denied requests must not touch control-plane storage");
+ console.log("PASS deferred Access: all existing registry/release routes fail closed without storage access");
 assert.equal((await call("/",{headers:{"Cf-Access-Authenticated-User-Email":"master@example.test","Cf-Access-Jwt-Assertion":"forged","Cookie":"jupiter_session=fixture"}},env,{})).status,403);
 assert.equal((await call("/",{},env,{access:{...access,aud:"tenant-erp"}})).status,403);
 assert.equal((await call("/",{},env,{access:{...access,getIdentity:async()=>({email:"tenant@example.test"})}})).status,403);
