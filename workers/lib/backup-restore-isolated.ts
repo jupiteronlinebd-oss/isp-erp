@@ -3,7 +3,7 @@ import { readVerifiedD1Page } from "./backup-d1-encrypted-pages";
 import { exportD1TablePage } from "./backup-d1-export";
 import { verifyBackupManifest } from "./backup-manifest";
 import { verifyIsolatedD1Restore } from "./backup-d1-verify";
-import type { ChunkedDocumentReceipt } from "./backup-large-documents";
+import { captureBackupDocumentMetadata, restoreDocumentMetadata, validateChunkedDocumentReceipt, type ChunkedDocumentReceipt } from "./backup-large-documents";
 
 /**
  * Restore one backed-up document ONLY into a separate destination bucket.
@@ -20,21 +20,46 @@ export async function verifyAndRestoreDocumentToIsolatedBucket(
   record: ChunkedDocumentReceipt,
   destinationPrefix: string,
 ): Promise<{ restoredKey: string; bytes: number }> {
-  if (!/^[a-zA-Z0-9_-]{8,128}$/.test(runId)) throw new Error("Invalid backup run ID");
-  if (!destinationPrefix.startsWith("isolated-restore/") || destinationPrefix.includes("..")) {
-    throw new Error("Restore destination must be isolated");
-  }
-  if (!record.sourceKey || record.sourceKey.startsWith("/") || record.sourceKey.includes("..") ||
-      !Number.isSafeInteger(record.sourceSize) || record.sourceSize < 0 ||
-      !record.chunks.length) throw new Error("Invalid document restore receipt");
+  if (backups === isolatedDestination || !destinationPrefix.startsWith("isolated-restore/") ||
+      destinationPrefix.includes("..") || destinationPrefix.length > 100) throw new Error("Restore destination must be isolated");
+  await validateChunkedDocumentReceipt(record, runId);
   const restoredKey = destinationPrefix.replace(/\/$/, "") + "/" + record.sourceKey;
-  if (await isolatedDestination.head(restoredKey)) throw new Error("Restore destination already exists");
+  if (restoredKey.length > 1024 || await isolatedDestination.head(restoredKey)) throw new Error("Restore destination already exists or is invalid");
+  const metadata=restoreDocumentMetadata(record);
+  const verifyReadback=async () => {
+    const head=await isolatedDestination.head(restoredKey);
+    if (!head || head.size!==record.sourceSize || (record.metadata!==undefined &&
+        JSON.stringify(captureBackupDocumentMetadata(head))!==JSON.stringify(captureBackupDocumentMetadata(metadata as unknown as R2Object)))) {
+      throw new Error("Restored document metadata or size mismatch");
+    }
+    if (record.sourceSize===0) return;
+    let offset=0;
+    for (const receipt of record.chunks) {
+      const plain=await decryptVerifiedBackupChunk(backups,secret,runId,receipt);
+      const actual=await isolatedDestination.get(restoredKey,{range:{offset,length:plain.length},onlyIf:{etagMatches:head.etag}});
+      if (!actual || actual.etag!==head.etag || !("arrayBuffer" in actual)) throw new Error("Restored document changed");
+      const bytes=new Uint8Array(await actual.arrayBuffer());
+      if (bytes.length!==plain.length || !bytes.every((v,i)=>v===plain[i])) throw new Error("Restored document content mismatch");
+      offset+=plain.length;
+    }
+    const after=await isolatedDestination.head(restoredKey);
+    if (!after || after.etag!==head.etag || after.size!==head.size) throw new Error("Restored document changed");
+  };
+  // Small/empty documents use atomic create-only writes, not head-then-overwrite.
+  if (record.chunks.length===1) {
+    const plain=await decryptVerifiedBackupChunk(backups,secret,runId,record.chunks[0]);
+    if (record.sourceSize===0 && (plain.length!==1 || plain[0]!==0)) throw new Error("Invalid empty-document marker");
+    const created=await isolatedDestination.put(restoredKey,record.sourceSize===0?new Uint8Array(0):plain,
+      {...metadata,onlyIf:new Headers({"If-None-Match":"*"})});
+    if (!created) throw new Error("Restore destination already exists");
+    await verifyReadback();
+    return {restoredKey,bytes:record.sourceSize};
+  }
 
   // Coalesce 4 MiB encrypted chunks into multipart parts >= 5 MiB.
   // Only the final multipart part may be smaller.
-  const upload = await isolatedDestination.createMultipartUpload(restoredKey, {
-    customMetadata: { restoreRunId: runId, sourceEtag: record.sourceEtag },
-  });
+  // Multipart requires an independently exclusive, empty isolated destination.
+  const upload = await isolatedDestination.createMultipartUpload(restoredKey, metadata);
   const parts: R2UploadedPart[] = [];
   let total = 0;
   let buffered: Uint8Array[] = [];
@@ -43,14 +68,6 @@ export async function verifyAndRestoreDocumentToIsolatedBucket(
   try {
     for (let index = 0; index < record.chunks.length; index++) {
       const plain = await decryptVerifiedBackupChunk(backups, secret, runId, record.chunks[index]);
-      if (record.sourceSize === 0) {
-        if (record.chunks.length !== 1 || plain.byteLength !== 1 || plain[0] !== 0) {
-          throw new Error("Invalid empty-document marker");
-        }
-        await upload.abort();
-        await isolatedDestination.put(restoredKey, new Uint8Array(0));
-        return { restoredKey, bytes: 0 };
-      }
       total += plain.byteLength;
       if (total > record.sourceSize) throw new Error("Restored document exceeds source size");
       buffered.push(plain);
@@ -66,9 +83,10 @@ export async function verifyAndRestoreDocumentToIsolatedBucket(
       }
     }
     if (total !== record.sourceSize) throw new Error("Restored document size mismatch");
+    // No conditional multipart completion is available. The caller must fence other writers.
+    if (await isolatedDestination.head(restoredKey)) throw new Error("Restore destination already exists");
     await upload.complete(parts);
-    const result = await isolatedDestination.head(restoredKey);
-    if (!result || result.size !== total) throw new Error("Restored object verification failed");
+    await verifyReadback();
     return { restoredKey, bytes: total };
   } catch (error) {
     try { await upload.abort(); } catch { /* preserve original failure */ }

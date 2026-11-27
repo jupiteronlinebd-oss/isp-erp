@@ -69,7 +69,7 @@ console.log("PASS: backup create-only collision/race, preserved original receipt
 // Exercise existing archive/page/restore modules together on a separate SQLite
 // destination; real production backup activation is not implied.
 const modules = {};
-for (const name of ["backup-crypto", "backup-d1-export", "backup-d1-encrypted-pages", "backup-manifest", "backup-d1-verify", "backup-restore-isolated"]) {
+for (const name of ["backup-crypto", "backup-d1-export", "backup-d1-encrypted-pages", "backup-large-documents", "backup-manifest", "backup-d1-verify", "backup-restore-isolated"]) {
   const input=readFileSync(new URL("../workers/lib/"+name+".ts",import.meta.url),"utf8");
   let output=ts.transpileModule(input,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
   output=output.replace(/from "\.\/([^"]+)"/g,(_,dep)=>{if(!modules[dep])throw Error("Unexpected runtime dependency "+dep);return "from "+JSON.stringify(modules[dep])});
@@ -103,3 +103,47 @@ assert.deepEqual(targetDb.prepare("SELECT * FROM synthetic_recovery ORDER BY id"
 await assert.rejects(()=>restoreVerifiedFixtureTable(asD1(targetDb),bucket,secret,fixtureRun,manifest,{mode:"synthetic-only",table:fixtureTable,expectedRows:2}),/must be empty/);
 sourceDb.close();targetDb.close();
 console.log("PASS authenticated encrypted D1 page chain, bounded fixture-only isolated restore, exact row readback and nonempty destination denial");
+
+const {exportLargeCustomerDocument}=await import(modules["backup-large-documents"]);
+const {verifyBackupManifest}=await import(modules["backup-manifest"]);
+const {verifyAndRestoreDocumentToIsolatedBucket}=await import(modules["backup-restore-isolated"]);
+function docBucket() {
+ const map=new Map();
+ let seq=0;
+ const head=key=>map.has(key)?{...map.get(key).meta,size:map.get(key).bytes.length,etag:map.get(key).etag}:null;
+ const put=async(key,bytes,opts={})=>{
+  if(opts.onlyIf?.get("If-None-Match")==="*"&&map.has(key))return null;
+  map.set(key,{bytes:Uint8Array.from(bytes),etag:"etag-"+(++seq),meta:{httpMetadata:opts.httpMetadata??{},customMetadata:opts.customMetadata??{}}});
+  return head(key);
+ };
+ return {map,head:async k=>head(k),put,
+ async get(k,opts={}){const obj=map.get(k);if(!obj||opts.onlyIf?.etagMatches&&opts.onlyIf.etagMatches!==obj.etag)return null;
+ const bytes=opts.range?obj.bytes.slice(opts.range.offset,opts.range.offset+opts.range.length):obj.bytes;
+ return {...head(k),arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)}},
+ async createMultipartUpload(k,opts){const parts=[];return {async uploadPart(n,b){parts.push(Uint8Array.from(b));return {partNumber:n,etag:"part"+n}},async complete(){const joined=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let offset=0;for(const p of parts){joined.set(p,offset);offset+=p.length}return put(k,joined,opts)},async abort(){}}}};
+}
+const documents=docBucket(),destination=docBucket();
+const documentMeta={httpMetadata:{contentType:"application/octet-stream",cacheExpiry:new Date("2027-01-01T00:00:00.000Z")},customMetadata:{fixture:"yes"}};
+const multi=new Uint8Array(4*1024*1024+9);multi[0]=17;multi[multi.length-1]=211;
+await documents.put("synthetic/multi.bin",multi,documentMeta);
+await documents.put("synthetic/empty.bin",new Uint8Array(0),documentMeta);
+const docRun="isolated_document_inventory_001";
+const multiRecord=await exportLargeCustomerDocument(documents,bucket,secret,docRun,"synthetic/multi.bin");
+const emptyRecord=await exportLargeCustomerDocument(documents,bucket,secret,docRun,"synthetic/empty.bin");
+assert.equal(multiRecord.chunks.length,2);assert.equal(emptyRecord.chunks.length,1);
+const baseReceipt=await writeVerifiedBackupChunk(bucket,secret,docRun,"backups/"+docRun+"/database/fixture.enc",Uint8Array.of(1));
+const docManifest={version:1,runId:docRun,createdAt:new Date().toISOString(),database:[baseReceipt],documents:[...multiRecord.chunks,...emptyRecord.chunks],documentCount:2,tableCount:1,documentInventory:[multiRecord,emptyRecord]};
+await assert.rejects(()=>writeBackupManifest(bucket,secret,{...docManifest,documentInventory:[multiRecord,multiRecord]}),/duplicate/);
+await assert.rejects(()=>writeBackupManifest(bucket,secret,{...docManifest,documents:multiRecord.chunks}),/chunk mismatch/);
+const docManifestReceipt=await writeBackupManifest(bucket,secret,docManifest);
+const docVerified=await verifyBackupManifest(bucket,secret,docRun,docManifestReceipt);
+assert.equal(docVerified.verifiedObjects,4);
+assert.deepEqual(docVerified.manifest.documentInventory.map(r=>r.sourceKey),["synthetic/multi.bin","synthetic/empty.bin"]);
+await assert.rejects(()=>verifyAndRestoreDocumentToIsolatedBucket(bucket,destination,secret,docRun,{...multiRecord,chunks:[...multiRecord.chunks].reverse()},"isolated-restore/test"),/chunk identity/);
+const multiResult=await verifyAndRestoreDocumentToIsolatedBucket(bucket,destination,secret,docRun,multiRecord,"isolated-restore/test");
+const emptyResult=await verifyAndRestoreDocumentToIsolatedBucket(bucket,destination,secret,docRun,emptyRecord,"isolated-restore/test");
+assert.equal(multiResult.bytes,multi.length);assert.equal(emptyResult.bytes,0);
+assert.deepEqual(destination.map.get(multiResult.restoredKey).bytes,multi);
+assert.deepEqual(destination.map.get(emptyResult.restoredKey).meta,documentMeta);
+await assert.rejects(()=>verifyAndRestoreDocumentToIsolatedBucket(bucket,destination,secret,docRun,emptyRecord,"isolated-restore/test"),/already exists/);
+console.log("PASS encrypted document inventory: exact multi-chunk/empty document metadata and bytes, wrong chunk/duplicate/missing inventory and overwrite denial");
