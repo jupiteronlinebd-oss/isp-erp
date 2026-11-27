@@ -126,6 +126,7 @@ node scripts/test-client-presence-cards.mjs
 node scripts/test-customer-connection-polling.mjs
 node scripts/test-client-roster-ui.cjs
 node scripts/test-billing-status-action.mjs
+node --experimental-strip-types scripts/test-billing-mac-lock.mjs
 node scripts/test-connection-duration-clock.mjs
 node scripts/test-daily-billing-preflight.mjs
 node scripts/test-system-health.mjs
@@ -148,6 +149,7 @@ node scripts/test-network-inventory-ssr.cjs
 node scripts/test-network-location.cjs
 node scripts/test-ipam-router-map.cjs
 node scripts/test-route-error-boundary.cjs
+node scripts/test-erp-search-scope.mjs
 node --experimental-vm-modules scripts/test-record-archive-scope.mjs
 node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
 node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
@@ -169,6 +171,8 @@ node scripts/test-tenant-business-boundaries.mjs
 node scripts/test-tenant-installation-preflight.mjs
 node scripts/test-tenant-stage-config.mjs
 node scripts/test-mobile-client-optional-data.mjs
+node scripts/test-mobile-auth-runtime.mjs
+node scripts/test-mobile-storage-serial.mjs
 node scripts/test-mobile-native-role-navigation.mjs
 node scripts/test-mobile-apk-artifact.mjs
 node apps/control-plane/test-entitlements.mjs

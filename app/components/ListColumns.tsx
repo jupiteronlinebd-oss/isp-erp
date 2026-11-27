@@ -16,19 +16,24 @@ import "../styles/client-roster.css";
 // Shared status-only sync for client, billing and monitoring lists. It never
 // changes desired Internet state or billing. All-client mode is server-scoped.
 type SyncResult={success?:boolean;error?:string;processed?:number;synced?:number;online?:number;offline?:number;unmapped?:number;failed_customers?:number;live_updated?:number;agent_verified?:number;errors?:Array<{router?:string;error?:string}>;next_after_id?:number;upper_id?:number;done?:boolean};
-export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
+type RosterSyncTarget={kind:"all"|"selected"|"row";id?:number};
+type RosterSyncPhase="checking"|"complete"|"partial"|"error";
+export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void|Promise<void>){
  const {language}=useUiLanguage();
- const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const [target,setTarget]=useState<RosterSyncTarget|null>(null);
+ const [report,setReport]=useState<{phase:RosterSyncPhase;text:string}|null>(null);
  const current=useRef<AbortController|null>(null);
  useEffect(()=>()=>{current.current?.abort();},[]);
  const bn=language==="bn";
- const run=async(ids?:number[])=>{
+ const run=async(ids?:number[],fromRow=false)=>{
   if(!allowed||current.current||(ids!==undefined&&(!ids.length||ids.length>100)))return;
   const controller=new AbortController();current.current=controller;
-  setBusy(true);setNotice(bn?"লাইভ স্ট্যাটাস যাচাই হচ্ছে…":"Checking live status…");
+  setTarget(ids===undefined?{kind:"all"}:fromRow?{kind:"row",id:ids[0]}:{kind:"selected"});
+  setReport({phase:"checking",text:bn?"লাইভ স্ট্যাটাস যাচাই হচ্ছে…":"Checking live status…"});
   let processed=0,synced=0,online=0,offline=0,unmapped=0,failed=0,agentVerified=0,liveUpdated=0,after=0,upper:number|undefined;
   const warnings=new Set<string>();
   const summary=()=> (bn?`যাচাই: ${processed} · নিশ্চিত: ${synced} · অনলাইন: ${online} · অফলাইন: ${offline} · ম্যাপিং নেই: ${unmapped} · যাচাই হয়নি: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`:`Checked: ${processed} · Verified: ${synced} · Online: ${online} · Offline: ${offline} · Unmapped: ${unmapped} · Unverified: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`)+([...warnings].length?" · "+[...warnings].slice(0,4).join(" · "):"");
+  let failure="";
   try{
    for(;;){
     if(controller.signal.aborted)break;
@@ -40,27 +45,47 @@ export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
     if(Array.isArray(result.errors))for(const item of result.errors)if(item?.error)warnings.add((item.router?item.router+": ":"")+item.error);
     if(!response.ok||!result.success)throw new Error(result.error||"Status sync failed.");
     if(controller.signal.aborted)break;
-    setNotice(summary());
+    setReport({phase:"checking",text:summary()});
     if(ids!==undefined||result.done===true)break;
     if(!Number.isSafeInteger(result.next_after_id)||!Number.isSafeInteger(result.upper_id)||Number(result.next_after_id)<=after||Number(result.next_after_id)>Number(result.upper_id)||(upper!==undefined&&upper!==result.upper_id))throw new Error("Invalid sync progress.");
     after=Number(result.next_after_id);upper=Number(result.upper_id);
    }
   }catch(error){
-   if(!controller.signal.aborted)setNotice(summary()+" · "+(bn?"সিঙ্ক অসম্পূর্ণ: ":"Sync incomplete: ")+(error instanceof Error?error.message:"Request failed"));
+   failure=error instanceof Error?error.message:(bn?"অনুরোধ ব্যর্থ":"Request failed");
   }finally{
-   if(current.current===controller){current.current=null;if(!controller.signal.aborted){setBusy(false);onUpdated();}}
+   if(current.current===controller){
+    if(!controller.signal.aborted){
+     try{await onUpdated();}catch{
+      failure=[failure,bn?"লিস্ট আপডেট হয়নি":"The list could not refresh"].filter(Boolean).join(" · ");
+     }
+    }
+    if(current.current===controller){current.current=null;if(!controller.signal.aborted){
+     const phase=failure?"error":failed>0||unmapped>0||synced!==processed||warnings.size>0?"partial":"complete";
+     setReport({phase,text:summary()+(failure?" · "+failure:"")});
+     setTarget(null);
+    }}
+   }
   }
  };
- return {busy,notice,run};
+ return {busy:target!==null,target,report,run,runRow:(id:number)=>run([id],true)};
 }
-export function RosterSyncToolbar({allowed,selected,busy,notice,onAll,onSelected,blocked=false}:{allowed:boolean;selected:number;busy:boolean;notice:string;onAll:()=>void;onSelected:()=>void;blocked?:boolean}){
+function RosterSyncIcon({spinning}:{spinning:boolean}){
+ return <span aria-hidden="true" className="roster-sync-icon" data-spinning={spinning?"true":undefined}>↻</span>;
+}
+export function RosterRowSync({label,active,disabled,onSync}:{label:string;active:boolean;disabled:boolean;onSync:()=>void}){
+ const {language}=useUiLanguage();
+ const title=(language==="bn"?"স্ট্যাটাস সিঙ্ক করুন":"Sync client status")+": "+label;
+ return <button type="button" className="roster-phone-row-sync" data-menu-key="client-sync-row" aria-label={title} title={title} aria-busy={active||undefined} disabled={disabled||active} onClick={onSync}><RosterSyncIcon spinning={active}/></button>;
+}
+export function RosterSyncToolbar({allowed,selected,target,report,onAll,onSelected,blocked=false}:{allowed:boolean;selected:number;target:RosterSyncTarget|null;report:{phase:RosterSyncPhase;text:string}|null;onAll:()=>void;onSelected:()=>void;blocked?:boolean}){
  const {language}=useUiLanguage();const bn=language==="bn";
  if(!allowed)return null;
+ const heading=report?.phase==="complete"?(bn?"সিঙ্ক সম্পন্ন":"Sync complete"):report?.phase==="partial"?(bn?"সিঙ্ক শেষ, কিছু স্ট্যাটাস যাচাই হয়নি":"Sync finished with unverified results"):report?.phase==="error"?(bn?"সিঙ্ক অসম্পূর্ণ":"Sync incomplete"):"";
  return <section className="roster-sync-toolbar" aria-label={bn?"ক্লায়েন্ট সিঙ্ক":"Client sync"} data-roster-sync-toolbar="">
-  <div className="roster-sync-buttons"><button type="button" className="roster-sync-primary" data-menu-key="sync-all-clients" disabled={busy||blocked} onClick={onAll}>⟳ {bn?"সব ক্লায়েন্ট সিঙ্ক":"Sync All Clients"}</button>
-  <button type="button" data-menu-key="sync-selected-clients" disabled={busy||blocked||selected===0} onClick={onSelected}>{bn?"নির্বাচিত ক্লায়েন্ট সিঙ্ক":"Sync Selected"} ({selected})</button>
+  <div className="roster-sync-buttons"><button type="button" className="roster-sync-primary" data-menu-key="sync-selected-clients" disabled={!!target||blocked||selected===0} aria-busy={target?.kind==="selected"||undefined} onClick={onSelected}><RosterSyncIcon spinning={target?.kind==="selected"}/> {bn?"নির্বাচিত ক্লায়েন্ট সিঙ্ক":"Sync Selected"} ({selected})</button>
+  <button type="button" data-menu-key="sync-all-clients" disabled={!!target||blocked} aria-busy={target?.kind==="all"||undefined} onClick={onAll}><RosterSyncIcon spinning={target?.kind==="all"}/> {bn?"সব ক্লায়েন্ট সিঙ্ক":"Sync All Clients"}</button>
   <span className="roster-sync-scope">{bn?"শুধু সংযোগের স্ট্যাটাস":"Connection status only"}</span></div>
-  {notice&&<p role="status" aria-live="polite">{notice}</p>}
+  <p role="status" aria-live="polite" aria-atomic="true" data-phase={report?.phase}>{heading&&<strong>{heading}: </strong>}{report?.text}</p>
  </section>;
 }
 
@@ -156,7 +181,7 @@ const phoneExtraColumns:Record<ListName,PhoneRosterColumn[]>={
   clients:[{key:"speed",label:"Speed",after:"c8"},{key:"vip",label:"VIP",after:"c11"}],
   billing:[{key:"vip",label:"VIP",after:"c10"},{key:"plan-fee",label:"Monthly Bill",after:"c11"}],
 };
-export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns=[],phoneOptical,phoneAction}:{list:ListName;view:ListView;row?:any;children:ReactNode;phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode}) {
+export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns=[],phoneOptical,phoneAction,phoneIdentityTools}:{list:ListName;view:ListView;row?:any;children:ReactNode;phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode;phoneIdentityTools?:ReactNode}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
   const allowed=view.items.filter(i=>i.place==="column");
   const controls=list==="clients"?["c23","c20","c22","c24"]:["c18","c19"];
@@ -165,14 +190,21 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
     ...allowed.filter(item=>!starts.includes(item.id)&&!controls.includes(item.id)),
     ...controls.flatMap(id=>allowed.filter(item=>item.id===id))]:allowed;
   const identityFields=phoneRoster?ordered.filter(i=>i.id==="c0"||i.id==="c1"):[];
-  const bundles=phoneRoster&&list==="billing"?[
+  const bundles=!phoneRoster?[]:list==="billing"?[
     {id:"ref-contact",label:"Client & Contact",fields:["c2","c3","c4","c5","c7"],labels:[]},
     {id:"ref-package",label:"Package & Expiry",fields:["c8","c9","c6","c10"],labels:[]},
     {id:"ref-billing",label:"Billing Details",fields:["c11","c12","c14","c13","c15","c16"],labels:["c12","c13","c15","c16"]},
     {id:"ref-optical",label:"Server / IP & OLT / ONU",fields:["c17"],labels:[]},
     {id:"ref-control",label:"ON / OFF",fields:["c18"],labels:[]},
     {id:"ref-status",label:"Status & Action",fields:["c19"],labels:[]},
-  ]:[];
+  ]:[
+    {id:"ref-contact",label:"Client & Contact",fields:["c2","c3","c4","c5","c7"],labels:[]},
+    {id:"ref-package",label:"Package & Expiry",fields:["c8","c11","c6","c9","c21"],labels:[]},
+    {id:"ref-billing",label:"Billing Details",fields:["c12","c13","c15","c14","c16","c17"],labels:["c12","c13","c14","c15","c16","c17"]},
+    {id:"ref-optical",label:"Server / IP & OLT / ONU",fields:["c18","c10","c19"],labels:[]},
+    {id:"ref-control",label:"ON / OFF",fields:["c23"],labels:[]},
+    {id:"ref-status",label:"Status & Action",fields:["c22","c20","c24"],labels:[]},
+  ];
   const displayOrder=bundles.length?[...identityFields,...bundles.flatMap(g=>g.fields.flatMap(id=>ordered.filter(f=>f.id===id))),...ordered.filter(f=>!identityFields.includes(f)&&!bundles.some(g=>g.fields.includes(f.id)))]:ordered;
   const hasStatus=bundles.some(g=>g.id==="ref-status"&&ordered.some(f=>g.fields.includes(f.id)));
   return <>{displayOrder.map(i=>{
@@ -180,7 +212,10 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       if(i!==identityFields[0])return null;
       const attrs={"data-phone-field":"code-pppoe","data-roster-list":list,"data-roster-fields":identityFields.map(f=>f.id).join(" ")};
       return row?<td key="phone-code-pppoe" {...attrs}><div className="roster-phone-id-stack">
-       {ordered.some(f=>f.id==="c2")&&<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>}
+       {ordered.some(f=>f.id==="c2")&&(phoneIdentityTools?<div className="roster-phone-avatar-tools">
+        <RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>
+        <div className="roster-phone-avatar-tools-row">{phoneIdentityTools}</div>
+       </div>:<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>)}
        {identityFields.map(f=><div key={f.id} data-list-col={f.id} className={f.id==="c0"?"roster-phone-id-code":"roster-phone-id-ppp"}>{(cells[Number(f.id.slice(1))] as ReactElement<{children:ReactNode}> | undefined)?.props.children}</div>)}
        {list==="billing"&&ordered.some(f=>f.id==="c18")&&<div data-billing-sync-slot="" data-list-col="c18"/>}
       </div></td>:<th key="phone-code-pppoe" scope="col" {...attrs}>{t(i.id!=="c0"?"PPPoE / IP":identityFields.length===1?"Code":"Code & PPPoE")}</th>;
@@ -192,7 +227,7 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       const extras=phoneColumns.filter(x=>members.some(f=>f.id===x.after));
       const attrs={"data-phone-field":bundle.id,"data-roster-list":list,"data-roster-fields":[...members.map(f=>f.id),...extras.map(x=>phoneColumnId(x.key))].join(" ")};
       const optical=bundle.id==="ref-optical"?phoneOptical:null;
-      const bundleLabel=bundle.id==="ref-optical"&&!optical?"Server & IP":bundle.label;
+      const bundleLabel=list==="billing"&&bundle.id==="ref-optical"&&!optical?"Server & IP":bundle.label;
       const cellAttrs=optical?{...attrs,"data-optical-combined":"true"}:bundle.id==="ref-status"&&phoneAction?{"data-phone-field":bundle.id}:attrs;
       if(!row){
         const links=members.flatMap(f=>{
@@ -204,8 +239,8 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
       const lines=members.flatMap(f=>{
         const node=cells[Number(f.id.slice(1))];
         if(!isValidElement(node))return [];
-        const label=f.id==="c11"?"Invoice":f.id==="c16"?"Last Paid":f.label;
-        return [<div key={f.id} data-list-col={f.id} className="roster-phone-ref-line">{bundle.labels.includes(f.id)&&<small>{t(label)}: </small>}{(node.props as {children:ReactNode}).children}</div>,
+        const label=list==="billing"?(f.id==="c11"?"Invoice":f.id==="c16"?"Last Paid":f.label):f.id==="c17"?"Last Paid":f.label;
+        return [<div key={f.id} data-list-col={f.id} className="roster-phone-ref-line" style={list==="clients"?paint(f):undefined}>{bundle.labels.includes(f.id)&&<small>{t(label)}: </small>}{(node.props as {children:ReactNode}).children}</div>,
           ...extras.filter(x=>x.after===f.id).map(x=><div key={x.key} data-list-col={phoneColumnId(x.key)} className="roster-phone-ref-line">{x.key!=="vip"&&<small>{t(x.label)}: </small>}<span className="roster-phone-extra-value">{x.value??"—"}</span></div>)];
       });
       return <Fragment key={bundle.id}><td {...cellAttrs}><div className="roster-phone-ref-content">{lines}{optical}{bundle.id==="ref-status"&&phoneAction}</div></td></Fragment>;
@@ -236,9 +271,9 @@ export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns
 // Reuse the original field IDs and the server-filtered layout. Grouping changes
 // presentation only: denied fields never enter a group, and user visibility,
 // custom fields, labels and appearance overrides keep their existing contract.
-export function GroupedListCells({list,view,row,children,groups,phoneRoster=false,phoneColumns,phoneOptical,phoneAction}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[];phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode}) {
+export function GroupedListCells({list,view,row,children,groups,phoneRoster=false,phoneColumns,phoneOptical,phoneAction,phoneIdentityTools}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[];phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode;phoneIdentityTools?:ReactNode}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
-  if(phoneRoster)return <ListCells list={list} view={view} row={row} phoneRoster phoneColumns={phoneColumns} phoneOptical={phoneOptical} phoneAction={phoneAction}>{children}</ListCells>;
+  if(phoneRoster)return <ListCells list={list} view={view} row={row} phoneRoster phoneColumns={phoneColumns} phoneOptical={phoneOptical} phoneAction={phoneAction} phoneIdentityTools={phoneIdentityTools}>{children}</ListCells>;
   const referenceOrder=view.rosterOrder==="reference"||(!view.rosterOrder&&view.revision===0);
   const fields=view.items.filter(i=>i.place==="column");
   const fieldLabel=(item:ListItem)=>language==="bn"&&item.labelBn||t(item.label);
@@ -281,7 +316,8 @@ export function GroupedListCells({list,view,row,children,groups,phoneRoster=fals
   })}</>;
 }
 
-export function ListColumns({list,view,phoneRoster=false}:{list:ListName;view:ListView;phoneRoster?:boolean}) {
+const billingOpticalDisplayFields=[{id:"phone_olt",label:"OLT"},{id:"phone_vlan",label:"VLAN"},{id:"phone_pon",label:"PON Port / ONU"},{id:"phone_power",label:"Power"}];
+export function ListColumns({list,view,phoneRoster=false,billingOptical=false}:{list:ListName;view:ListView;phoneRoster?:boolean;billingOptical?:boolean}) {
   const {t}=useUiLanguage();
   const legacyKey="jupiter-list-columns:v4:"+list+":"+view.revision;
   const key=legacyKey+(phoneRoster?":phone":"");
@@ -291,7 +327,8 @@ export function ListColumns({list,view,phoneRoster=false}:{list:ListName;view:Li
     ...allowed.map(item=>({...item,label:item.label===columnNames[list][Number(item.id.slice(1))]?
       phoneRosterColumns[list][item.id]?.label??item.label:item.label})),
     ...phoneExtraColumns[list].filter(column=>allowed.some(item=>item.id===column.after))
-      .map(column=>({id:phoneColumnId(column.key),label:column.label,showByDefault:true}))
+      .map(column=>({id:phoneColumnId(column.key),label:column.label,showByDefault:true})),
+    ...(list==="billing"&&billingOptical&&allowed.some(item=>item.id==="c17")?billingOpticalDisplayFields:[])
   ]:allowed;
   const base=fields.filter(i=>i.showByDefault===false&&(!phoneRoster||!directPhoneFields.includes(i.id))).map(i=>i.id);
   const [hidden,setHidden]=useState(base);
@@ -303,14 +340,44 @@ export function ListColumns({list,view,phoneRoster=false}:{list:ListName;view:Li
   const groupScope=`.client-roster-table [data-roster-list="${list}"][data-roster-fields]`;
   const visibilityCss=[
     hiddenFields.map(i=>`[data-list-col="${i.id}"]{display:none!important}`).join("\n"),
+    list==="billing"&&billingOptical&&billingOpticalDisplayFields.every(field=>hidden.includes(field.id))?'.client-roster-table [data-optical-details]{display:none!important}':"",
     hiddenFields.map(i=>`.client-remote-username[data-remote-columns~="${i.id}"]>.client-remote-fallback{display:inline!important}`).join("\n"),
     hiddenSelector?`.client-roster-table .roster-extra:not(:has(.roster-field:not(:is(${hiddenSelector})))){display:none}`:"",
     `${groupScope}${visibleGroups?`:not(:is(${visibleGroups}))`:""}{display:none!important}`,
   ].filter(Boolean).join("\n");
-  return <details className="list-menu list-columns"><summary data-menu-key={list+"-columns"}>{t("Column Visibility")}</summary>
-    <div className="list-column-options">{fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={e=>update(e.target.checked?hidden.filter(k=>k!==i.id):[...hidden,i.id])}/>{t(i.label)}</label>)}<button type="button" onClick={()=>update(base)}>{t("Reset")}</button></div>
-    <style>{visibilityCss}</style>
-  </details>;
+  return <RosterColumnsMenu menuKey={list+"-columns"} fields={fields} hidden={hidden}
+    onToggleField={(id,visible)=>update(visible?hidden.filter(key=>key!==id):[...hidden,id])}
+    onReset={()=>update(base)} rules={visibilityCss}/>;
+}
+
+export function RosterColumnsMenu({menuKey,fields,hidden,onToggleField,onReset,rules,className="",a11yLabel}:{
+ menuKey:string;fields:ReadonlyArray<{id:string;label:string}>;hidden:readonly string[];
+ onToggleField:(id:string,visible:boolean)=>void;onReset:()=>void;rules?:string;className?:string;a11yLabel?:string;
+}){
+ const {t}=useUiLanguage();
+  const visibilityMenu=useRef<HTMLDetailsElement>(null);
+  const closeVisibility=()=>{
+   const menu=visibilityMenu.current;if(!menu)return;menu.open=false;menu.querySelector("summary")?.focus({preventScroll:true});
+  };
+  useEffect(()=>{
+   const dismiss=(event:Event)=>{
+    const menu=visibilityMenu.current;
+    if(menu?.open&&!event.composedPath().includes(menu))menu.open=false;
+   };
+   const types=["pointerdown","touchstart","click","focusin"];
+   for(const type of types)document.addEventListener(type,dismiss,{capture:true,passive:true});
+   return()=>{for(const type of types)document.removeEventListener(type,dismiss,true);};
+  },[]);
+ return <details ref={visibilityMenu} className={`list-menu list-columns roster-columns-menu ${className}`.trim()}
+   onKeyDown={event=>{if(event.key==="Escape"&&visibilityMenu.current?.open){event.preventDefault();event.stopPropagation();closeVisibility();}}}>
+  <summary data-menu-key={menuKey} aria-label={a11yLabel}>{t("Column Visibility")}</summary>
+  <div className="list-column-options">
+   {fields.map(i=><label key={i.id}><input type="checkbox" checked={!hidden.includes(i.id)} onChange={event=>onToggleField(i.id,event.currentTarget.checked)}/>{t(i.label)}</label>)}
+   <button type="button" onClick={()=>{onReset();closeVisibility();}}>{t("Reset")}</button>
+   <button type="button" onClick={closeVisibility}>{t("Done")}</button>
+  </div>
+  {rules&&<style>{rules}</style>}
+ </details>;
 }
 
 type ListActionDisclosureProps={
@@ -335,19 +402,37 @@ export function ListActionDisclosure({summary,summaryProps,className="list-row-a
   function position(){
     const anchor=trigger.current,menu=panel.current;
     if(!root.current?.open||!anchor||!menu)return;
-    const bounds=anchor.getBoundingClientRect(),gutter=12,gap=6;
-    const width=Math.min(menu.getBoundingClientRect().width,window.innerWidth-gutter*2);
-    const wanted=Math.min(menu.scrollHeight+2,440,window.innerHeight-gutter*2);
-    const below=window.innerHeight-bounds.bottom-gap-gutter,above=bounds.top-gap-gutter;
-    const upwards=below<wanted&&above>below;
-    const height=Math.max(1,Math.min(wanted,Math.max(80,upwards?above:below),window.innerHeight-gutter*2));
-    const top=Math.max(gutter,Math.min(upwards?bounds.top-gap-height:bounds.bottom+gap,window.innerHeight-gutter-height));
-    const left=Math.max(gutter,Math.min(bounds.right-width,window.innerWidth-gutter-width));
+    const bounds=anchor.getBoundingClientRect(),viewport=window.visualViewport,gap=6;
+    // Fixed coordinates and DOMRects use the layout viewport. Pinch zoom
+    // exposes a smaller, potentially panned region within that viewport.
+    const x=viewport?.offsetLeft??0,y=viewport?.offsetTop??0;
+    const viewWidth=viewport?.width??window.innerWidth,viewHeight=viewport?.height??window.innerHeight;
+    const gutter=Math.min(12,viewWidth/4,viewHeight/4);
+    const leftEdge=x+gutter,rightEdge=x+viewWidth-gutter;
+    const topEdge=y+gutter,bottomEdge=y+viewHeight-gutter;
+    const width=Math.max(1,Math.min(240,rightEdge-leftEdge));
+    const visible=bounds.width>0&&bounds.height>0&&bounds.right>x&&bounds.left<x+viewWidth&&bounds.bottom>y&&bounds.top<y+viewHeight;
+    menu.style.setProperty("--roster-menu-width",`${width}px`);
+    menu.toggleAttribute("data-anchor-outside",!visible);
+    if(!visible)return;
+    const wanted=Math.min(menu.scrollHeight+2,440,bottomEdge-topEdge);
+    const below=Math.max(0,bottomEdge-bounds.bottom-gap),above=Math.max(0,bounds.top-gap-topEdge);
+    // Prefer the row immediately below the trigger when there is room to
+    // show one whole action. Overflow scrolls internally rather than flipping
+    // the whole list over the trigger merely because not every item fits.
+    const row=className.split(/\s+/).includes("list-row-actions");
+    const minimum=Math.min(wanted,row?58:wanted);
+    const upwards=below<minimum&&above>below;
+    const height=Math.max(0,Math.min(wanted,upwards?above:below));
+    const top=upwards?bounds.top-gap-height:bounds.bottom+gap;
+    const left=Math.max(leftEdge,Math.min(bounds.right-width,rightEdge-width));
+    menu.toggleAttribute("data-anchor-outside",height<1);
+    menu.dataset.placement=upwards?"above":"below";
     menu.style.setProperty("--roster-menu-left",`${left}px`);
     menu.style.setProperty("--roster-menu-top",`${top}px`);
     menu.style.setProperty("--roster-menu-height",`${height}px`);
   }
-  function close(restoreFocus=false){if(root.current)root.current.open=false;if(restoreFocus)trigger.current?.focus();}
+  function close(restoreFocus=false){if(root.current)root.current.open=false;if(restoreFocus)trigger.current?.focus({preventScroll:true});}
   useEffect(()=>{
     if(!open)return;
     const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!root.current?.contains(event.target))close();};
@@ -356,8 +441,20 @@ export function ListActionDisclosure({summary,summaryProps,className="list-row-a
       event.stopPropagation();close(true);
     };
     document.addEventListener("pointerdown",outside);document.addEventListener("keydown",escape);
-    window.addEventListener("resize",position);document.addEventListener("scroll",position,true);
-    return()=>{document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);window.removeEventListener("resize",position);document.removeEventListener("scroll",position,true);};
+    const viewport=window.visualViewport;
+    let frame=0;
+    const refresh=(event?:Event)=>{
+      if(event?.target instanceof Node&&panel.current?.contains(event.target))return;
+      if(!frame)frame=requestAnimationFrame(()=>{frame=0;position();});
+    };
+    window.addEventListener("resize",refresh);document.addEventListener("scroll",refresh,true);
+    viewport?.addEventListener("resize",refresh);viewport?.addEventListener("scroll",refresh);
+    return()=>{
+      if(frame)cancelAnimationFrame(frame);
+      document.removeEventListener("pointerdown",outside);document.removeEventListener("keydown",escape);
+      window.removeEventListener("resize",refresh);document.removeEventListener("scroll",refresh,true);
+      viewport?.removeEventListener("resize",refresh);viewport?.removeEventListener("scroll",refresh);
+    };
   },[open]);
   useEffect(()=>{if(open)position();},[open,children]);
   return <details className={className} ref={root} onToggle={()=>{const next=Boolean(root.current?.open);setOpen(next);if(next)position();onToggle?.(next);}}

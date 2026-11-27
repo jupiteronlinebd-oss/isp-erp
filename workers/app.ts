@@ -28,6 +28,9 @@ import { listTelemetryRegistrations, registerScopedHttpsRouter, withRouterTeleme
 import { withOracleRouterTestStatuses } from "../app/lib/nms-snmp-secret.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
 import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
+import { inspectPppoeMac, normalizePppoeMac, setPppoeMacFromLive } from "../app/lib/pppoe-mac-lock";
+import {listForStaff,readListLayout} from "../app/lib/list-layout.server";
+import {mergeTable,tableSettings} from "../app/lib/ui-table.server";
 import { normalizePingTargetAddress } from "../app/lib/network-ping-target-address";
 
 
@@ -506,6 +509,111 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
 
 
 /** Staff API: desired state is independent of lifecycle status and invoices. */
+type MacBinding={id:number;caller_id:string;last_seen_at:string};
+function macBindingReply(data:unknown,status=200){
+ return Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+}
+async function latestBoundMac(db:D1Database,routerId:number,customerId:number,username:string){
+ const {results}=await db.prepare(`SELECT s.id,s.caller_id,s.last_seen_at
+   FROM network_pppoe_sessions s JOIN network_ingest_routers ir ON ir.id=s.router_id
+   WHERE ir.mikrotik_router_id=? AND ir.is_active=1 AND s.customer_id=? AND s.pppoe_username=?
+    AND s.service_name='pppoe' AND julianday(s.last_seen_at)<=julianday('now')
+   ORDER BY julianday(s.last_seen_at) DESC,s.id DESC LIMIT 2`).bind(routerId,customerId,username).all<MacBinding>();
+ const first=results[0],mac=normalizePppoeMac(first?.caller_id);
+ if(!first||!mac||!first.last_seen_at||results.slice(1).some(row=>row.last_seen_at===first.last_seen_at&&normalizePppoeMac(row.caller_id)!==mac))return null;
+ return {id:first.id,mac,seenAt:first.last_seen_at};
+}
+async function macApprovalKey(env:Env){
+ const raw=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+ if(typeof raw!=="string"||!/^[0-9a-f]{64}$/i.test(raw))return null;
+ const seed=await crypto.subtle.digest("SHA-256",routerTextEncoder.encode("jupiterbd:pppoe-mac-fallback:v1:"+raw));
+ return crypto.subtle.importKey("raw",seed,{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+}
+function macApprovalBytes(staffId:number,customerId:number,routerId:number,username:string,secretId:string,record:{id:number;mac:string;seenAt:string},expires:number){
+ return routerTextEncoder.encode(JSON.stringify([staffId,customerId,routerId,username,secretId,record.id,record.mac,record.seenAt,expires]));
+}
+async function handleBillingMac(env:Env,session:StaffSession,input:any,customerId:number,mapping:NonNullable<Awaited<ReturnType<typeof linkedCustomerRouter>>>|null):Promise<Response>{
+ const fail=(code:string,status=409)=>macBindingReply({success:false,code},status);
+ if(!hasPermission(session,"billing.view")||!hasPermission(session,"customers.view")||!hasPermission(session,"network.nms.view"))return fail("NO_PERMISSION",403);
+ if(!mapping)return fail("NO_ROUTER");
+ const action=input.action,expected=input.expected_state;
+ if(!["mac-read","mac-lock","mac-unlock","mac-confirm-last-seen"].includes(action))return fail("INVALID_MAC_ACTION",400);
+ if(action!=="mac-read"&&expected!=="locked"&&expected!=="unlocked")return fail("INVALID_MAC_ACTION",400);
+ if((action==="mac-lock"||action==="mac-confirm-last-seen")&&expected!=="unlocked"||action==="mac-unlock"&&expected!=="locked")return fail("LOCK_STATE_CHANGED");
+ const db=env.DB,admin=session.role==="admin"||session.role==="super_admin";
+ const view=await listForStaff(db,session,"billing",[],await mergeTable(db,"billing",await readListLayout(db,"billing"),await tableSettings(db,"billing")));
+ if(!["c17","c18"].every(id=>view.items.some(item=>item.id===id&&item.place==="column")))return fail("NO_PERMISSION",403);
+ const readCustomer=()=>db.prepare("SELECT trim(COALESCE(c.username,'')) username,lower(trim(COALESCE(c.protocol_type,''))) protocol FROM customers c WHERE c.id=? AND c.archived_at IS NULL"+(admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL))
+  .bind(customerId,...(admin?[]:[session.staffId])).first<{username:string;protocol:string}>();
+ const work=async()=>{
+  let socket:ReturnType<typeof connect>|undefined,timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+   const customer=await readCustomer(),scope=await linkedCustomerRouter(db,customerId);
+   if(!customer||customer.protocol!=="pppoe"||!customer.username||scope?.router_id!==mapping.router_id||!await networkBranchPopAllowed(db,session,scope.branch_id,scope.pop_id))return fail("CUSTOMER_UNVERIFIED");
+   const name=customer.username,routerId=mapping.router_id;
+   const unique=await db.prepare("SELECT COUNT(*) n FROM customers WHERE archived_at IS NULL AND lower(trim(username))=lower(?)").bind(name).first<{n:number}>();
+   if(Number(unique?.n)!==1)return fail("CUSTOMER_UNVERIFIED");
+   const router=await db.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds,connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<{host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number;connection_mode:string|null}>();
+   if(router?.connection_mode==="router_agent")return fail("MAC_AGENT_NOT_READY");
+   if(!router||router.connection_mode!=="api_ssl"||!routerHostIsPublic(router.host)||!Number.isInteger(router.port)||router.port<1||router.port>65535)return fail("NO_API_SSL");
+   const password=await decryptRouterPassword(router.password_ciphertext,(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY);
+   const channel=socket=connect({hostname:router.host,port:router.port},{secureTransport:"on",allowHalfOpen:false});
+   let didWrite=false;
+   const perform=async()=>{
+    const reader=new RouterSentenceReader(channel.readable.getReader()),writer=channel.writable.getWriter();
+    await routerCommand(writer,reader,["/login","=name="+router.username,"=password="+password]);
+    const readSecrets=()=>routerCommand(writer,reader,["/ppp/secret/print","=.proplist=.id,name,service,caller-id","?name="+name]);
+    const readActive=()=>routerCommand(writer,reader,["/ppp/active/print","=.proplist=name,service,session-id,caller-id","?name="+name,"?service=pppoe"]);
+    const check=()=>inspectPppoeMac({readSecrets,readActive},name);
+    const start=await check();
+    if(!start.ok)return fail(start.code);
+    if(action==="mac-read")return macBindingReply({success:true,state:start.state,live_mac:start.live.mac});
+    if(start.state!==expected)return fail("LOCK_STATE_CHANGED");
+    let fallback:string|undefined,approvalFingerprint:string|undefined;
+    if(action==="mac-confirm-last-seen"&&start.live.mac)return fail("ROUTER_STATE_CHANGED");
+    if((action==="mac-lock"&&!start.live.mac)||action==="mac-confirm-last-seen"){
+     const [record,key]=await Promise.all([latestBoundMac(db,routerId,customerId,name),macApprovalKey(env)]);
+     if(!record||!key)return fail("NO_ACTIVE_MAC");
+     if(action==="mac-lock"){
+      const expires=Date.now()+90_000;
+      const sig=new Uint8Array(await crypto.subtle.sign("HMAC",key,macApprovalBytes(session.staffId,customerId,routerId,name,start.secret.id,record,expires)));
+      return macBindingReply({success:false,code:"CONFIRM_LAST_SEEN",mac:record.mac,seen_at:record.seenAt,expires,confirmation:Array.from(sig,b=>b.toString(16).padStart(2,"0")).join("")},409);
+     }
+     if(!Number.isSafeInteger(input.expires)||input.expires<Date.now()||input.expires>Date.now()+90_000||typeof input.confirmation!=="string"||!/^[0-9a-f]{64}$/.test(input.confirmation))return fail("CONFIRMATION_EXPIRED");
+     const signature=Uint8Array.from(input.confirmation.match(/../g) as string[],word=>parseInt(word,16));
+     if(!await crypto.subtle.verify("HMAC",key,signature,macApprovalBytes(session.staffId,customerId,routerId,name,start.secret.id,record,input.expires)))return fail("CONFIRMATION_EXPIRED");
+     fallback=record.mac;
+     approvalFingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",signature)),b=>b.toString(16).padStart(2,"0")).join("");
+    }
+    const desired=action==="mac-unlock"?"unlock":"lock";
+    const out=await setPppoeMacFromLive({readSecrets,readActive,setCallerId:async(id,next)=>{
+     if(id!==start.secret.id||desired==="lock"&&next!==(start.live.mac??fallback))throw new Error("Target changed");
+     const [current,m]=await Promise.all([readCustomer(),linkedCustomerRouter(db,customerId)]);
+     if(current?.username!==name||current.protocol!=="pppoe"||m?.router_id!==routerId||!await networkBranchPopAllowed(db,session,m.branch_id,m.pop_id))throw new Error("Scope changed");
+     const intent="mikrotik.mac."+desired+".requested";
+     const audit=JSON.stringify({router_id:routerId,source:fallback?"confirmed_last_seen":"live_or_clear",...(approvalFingerprint?{approval_fingerprint:approvalFingerprint}:{})});
+     const before=await db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+        SELECT ?,?,'network','customer',?,?
+        WHERE ? IS NULL OR NOT EXISTS(SELECT 1 FROM erp_audit_logs
+          WHERE action=? AND entity_type='customer' AND entity_id=? AND created_at>=datetime('now','-3 minutes')
+          AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.approval_fingerprint')=? ELSE 0 END)`)
+      .bind(session.staffId,intent,customerId,audit,approvalFingerprint||null,intent,customerId,approvalFingerprint||null).run();
+     if(before.meta.changes!==1)throw new Error("Previous confirmation was already used");
+     didWrite=true;
+     await routerCommand(writer,reader,["/ppp/secret/set","=.id="+id,"=caller-id="+next]);
+    }},name,desired,expected,fallback);
+    if(!out.ok)return fail(out.code,out.code==="WRITE_UNCONFIRMED"?502:409);
+    await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+     .bind(session.staffId,"mikrotik.mac."+desired+".verified","network","customer",customerId,JSON.stringify({router_id:routerId,state:out.state})).run().catch(()=>console.error("Verified MAC outcome audit unavailable",{customerId,routerId}));
+    return macBindingReply({success:true,state:out.state,live_mac:out.liveMac});
+   };
+   return await Promise.race([perform(),new Promise<Response>(resolve=>{timer=setTimeout(()=>{void channel.close().catch(()=>{});resolve(fail(didWrite?"WRITE_UNCONFIRMED":"ROUTER_UNAVAILABLE",502))},Math.max(5,Math.min(15,Number(router.timeout_seconds)||10))*1000)})]);
+  }catch{return fail("ROUTER_UNAVAILABLE",502);}
+  finally{if(timer)clearTimeout(timer);try{if(socket)await socket.close();}catch{}}
+ };
+ return action==="mac-read"?work():withCustomerDispatch(db,customerId,work);
+}
+
 async function handleStaffConnectionControl(request:Request,env:Env,session:StaffSession):Promise<Response>{
  const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
  const read=request.method==="GET";
@@ -528,6 +636,7 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
  if(mapping&&!await networkBranchPopAllowed(env.DB,session,mapping.branch_id,mapping.pop_id))
   return response({success:false,error:"Router outside assigned Branch / POP"},403);
  if(read)return response({success:true,...await customerConnectionRead(env.DB,customerId)});
+ if(typeof input?.action==="string"&&input.action.startsWith("mac-"))return handleBillingMac(env,session,input,customerId,mapping);
  if(!validState(input?.desired_state)||typeof input?.expected_version!=="number"||!Number.isSafeInteger(input.expected_version)||input.expected_version<0)
   return response({success:false,error:"Valid desired_state and expected_version required"},400);
  // Never accept an ON/OFF request that cannot reach a router. Previously an

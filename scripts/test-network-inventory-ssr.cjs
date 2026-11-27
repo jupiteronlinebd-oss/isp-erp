@@ -9,6 +9,7 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 
 let routeParams;
+let routeSearch = new URLSearchParams();
 let routeData;
 let loaderSession = null;
 let language;
@@ -94,7 +95,7 @@ vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
-    if (specifier === 'react-router') return { useParams: () => routeParams, useLoaderData: () => routeData, useRouteLoaderData: () => ({brand:{companyName:"Fixture ISP"}}) };
+    if (specifier === 'react-router') return { useParams: () => routeParams, useLoaderData: () => routeData, useSearchParams: () => [routeSearch], useRouteLoaderData: () => ({brand:{companyName:"Fixture ISP"}}) };
     if (specifier === '../lib/use-ui-language') return {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
@@ -366,6 +367,21 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(initialHtml,/name="router-search"/);
   const inventoryRow=(html,id)=>html.match(new RegExp('<tr[^>]*data-router-id="'+id+'"[^>]*>[\\s\\S]*?<\\/tr>'))?.[0]??'';
   const linkedRow=inventoryRow(initialHtml,4);
+  const originalRouterRows=routeData;
+  routeData={...routeData,routers:[...routeData.routers,{...existingInventory,id:5,name:'Second scoped router',telemetry_router_id:null}]};
+  try {
+    routeSearch=new URLSearchParams('router_id=4');
+    const focused=renderToStaticMarkup(React.createElement(exported.default));
+    assert.match(inventoryRow(focused,4),/Existing physical router/);
+    assert.equal(inventoryRow(focused,5),'','The search result link focuses the selected scoped router');
+    routeSearch=new URLSearchParams('router_id=999');
+    const missing=renderToStaticMarkup(React.createElement(exported.default));
+    assert.equal(inventoryRow(missing,4),'','An unavailable result must not fall back to other routers');
+    assert.equal(inventoryRow(missing,5),'');
+  } finally {
+    routeData=originalRouterRows;
+    routeSearch=new URLSearchParams();
+  }
   assert.doesNotMatch(linkedRow.replace(/<[^>]*>/g,''),/\bOracle\b|ওরাকল|অরাকল/,'No provider branding in row text');
   const display=loadLocalTypescript('app/lib/collector-display.ts').collectorDisplayText;
   assert.equal(display('Oracle-only source restriction','router'),'collector-only source restriction');
@@ -674,3 +690,4 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
  assert.match(routerEdit,/password_ciphertext IS \?/);
  assert.doesNotMatch(routerEdit,/INSERT INTO erp_mikrotik_routers|UPDATE mikrotik_router_agent_tokens|UPDATE customers|UPDATE invoices/);
  console.log('PASS: exact-ID API-SSL edit, matching hardware identity gate and connection settings links');
+

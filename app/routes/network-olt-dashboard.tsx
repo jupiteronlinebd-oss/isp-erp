@@ -50,13 +50,15 @@ export async function loader({context,request}:LoaderFunctionArgs){
   const requestedFilter=url.searchParams.get("filter");
   const filter=requestedFilter==="all"||requestedFilter==="online"?"all"===requestedFilter?"all":"online":"down";
   const db=env.DB;
+  const wanted=Number(url.searchParams.get("device_id"));
+  const deviceId=Number.isSafeInteger(wanted)&&wanted>0?wanted:null;
   const deviceResult=await db.prepare(
     "SELECT d.id,d.name,COALESCE(d.vendor,d.brand) AS vendor,d.model,d.status,b.name AS branch_name,p.name AS pop_name "+
     "FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id "+
     "WHERE (d.device_type='olt' OR (d.device_type IS NULL AND lower(d.type)='olt')) "+
     "AND (?=1 OR EXISTS (SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=d.branch_id "+
-    "AND (s.pop_id IS NULL OR s.pop_id=d.pop_id))) ORDER BY d.name LIMIT 500"
-  ).bind(isAdmin?1:0,session.staffId).all<Pick<OltRow,"id"|"name"|"vendor"|"model"|"status"|"branch_name"|"pop_name">>();
+    "AND (s.pop_id IS NULL OR s.pop_id=d.pop_id))) "+(deviceId?"AND d.id=? ":"")+"ORDER BY d.name LIMIT 500"
+  ).bind(isAdmin?1:0,session.staffId,...(deviceId?[deviceId]:[])).all<Pick<OltRow,"id"|"name"|"vendor"|"model"|"status"|"branch_name"|"pop_name">>();
   const registered=deviceResult.results||[];
   const liveOltId=Number(url.searchParams.get("live_olt"));
   const liveSelectedOlt=registered.find(d=>d.id===liveOltId)?.id??registered[0]?.id??null;
@@ -363,4 +365,3 @@ export default function OltDashboard(){
     </section>
   </div>;
 }
-

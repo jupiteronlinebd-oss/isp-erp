@@ -9,7 +9,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const staff=await getStaffSession(env,request);
  if(!staff)throw new Response("Authentication required",{status:401});
  if(!authorized(staff)&&!hasPermission(staff,"inventory.view"))throw new Response("Inventory permission required",{status:403});
- const items=await env.DB.prepare("SELECT id,name,category,sku,unit,quantity,min_quantity,unit_price,warehouse_location,supplier FROM inventory_items ORDER BY id DESC LIMIT 200").all();
+ const wanted=Number(new URL(request.url).searchParams.get("item_id"));
+ const id=Number.isSafeInteger(wanted)&&wanted>0?wanted:null;
+ const items=await env.DB.prepare("SELECT id,name,category,sku,unit,quantity,min_quantity,unit_price,warehouse_location,supplier FROM inventory_items "+(id?"WHERE id=? ":"")+"ORDER BY id DESC LIMIT 200").bind(...(id?[id]:[])).all();
  return {items:items.results||[],canManage:authorized(staff)};
 }
 export async function action({context,request}:ActionFunctionArgs){

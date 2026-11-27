@@ -3,9 +3,9 @@ import { VERIFIED_CUSTOMER_ONU_SQL } from "./verified-customer-onu.server";
 
 type StoredOpticalRow = {
   customer_id:number; olt_name:string; pon_port_key:string; onu_key:string;
-  last_seen_at:string|null; status:string|null; fresh:number; rx_power_dbm:number|null; tx_power_dbm:number|null;
+  last_seen_at:string|null; router_vlan_id?:number|null; status:string|null; fresh:number; rx_power_dbm:number|null; tx_power_dbm:number|null;
 };
-export type BillingRosterOnu = Pick<StoredOpticalRow,"olt_name"|"pon_port_key"|"onu_key"|"last_seen_at"|"rx_power_dbm"|"tx_power_dbm"> & {
+export type BillingRosterOnu = Pick<StoredOpticalRow,"olt_name"|"pon_port_key"|"onu_key"|"last_seen_at"|"rx_power_dbm"|"tx_power_dbm"|"router_vlan_id"> & {
   state:"online"|"offline"|"los"|"unknown"|"stale";
 };
 
@@ -17,10 +17,15 @@ export async function loadBillingRosterOnus(db:D1Database,visibleIds:number[],sc
   const online="lower(trim(o.status))='online'";
   const scoped=scope.allBranches?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
   const scopeArgs=scope.allBranches?[]:[scope.staffId];
+  let vlan="NULL";
+  try{
+    const schema=await db.prepare("PRAGMA table_info(nms_onu_pppoe_mappings)").all<{name:string}>();
+    if(schema.results?.some(column=>column.name==="router_vlan_id"))vlan="m.router_vlan_id";
+  }catch{/* Older fixtures and schemas still expose authorized OLT/Port/Power. */}
   try{
     for(let offset=0;offset<ids.length;offset+=90){
       const chunk=ids.slice(offset,offset+90);
-      const read=await db.prepare(`SELECT c.id customer_id,d.name olt_name,o.pon_port_key,o.onu_key,o.last_seen_at,o.status,
+      const read=await db.prepare(`SELECT c.id customer_id,d.name olt_name,o.pon_port_key,o.onu_key,o.last_seen_at,o.status,${vlan} router_vlan_id,
         CASE WHEN ${fresh} THEN 1 ELSE 0 END fresh,
         CASE WHEN ${fresh} AND ${online} THEN o.rx_power_dbm END rx_power_dbm,
         CASE WHEN ${fresh} AND ${online} THEN o.tx_power_dbm END tx_power_dbm
@@ -35,7 +40,7 @@ export async function loadBillingRosterOnus(db:D1Database,visibleIds:number[],sc
         const status=row.status?.trim().toLowerCase();
         const state:BillingRosterOnu["state"]=!row.fresh?"stale":status==="online"||status==="offline"||status==="los"?status:"unknown";
         views.set(row.customer_id,{olt_name:row.olt_name,pon_port_key:row.pon_port_key,onu_key:row.onu_key,last_seen_at:row.last_seen_at,
-          state,rx_power_dbm:row.rx_power_dbm,tx_power_dbm:row.tx_power_dbm});
+          state,router_vlan_id:row.router_vlan_id??null,rx_power_dbm:row.rx_power_dbm,tx_power_dbm:row.tx_power_dbm});
       }
     }
     return views;
