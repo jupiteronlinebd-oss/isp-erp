@@ -50,7 +50,23 @@ export async function action({request,context}:ActionFunctionArgs){
 }
 export async function loader({request,context}:LoaderFunctionArgs){
  const {env,session}=await auth(request,context,"btrc.upstream.view",true);const url=new URL(request.url);const month=(url.searchParams.get("month")||new Date().toISOString().slice(0,7)).trim();if(!validMonth(month))throw new Response("Invalid report month",{status:400});
- if(url.searchParams.get("format")==="csv"){if(!hasPermission(session,"btrc.upstream.export"))throw new Response("Forbidden",{status:403});const result=await env.DB.prepare("SELECT operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<any>();const csv=[HEADERS.join(","),...(result.results||[]).map(r=>HEADERS.map(h=>{const s=String(r[h]??"");return '"'+s.replaceAll('"','""')+'"';}).join(","))].join("\r\n");return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Upstream-'+month+'.csv"',"Cache-Control":"no-store"}});}
+ if(url.searchParams.get("format")==="csv"){
+  if(!hasPermission(session,"btrc.upstream.export"))throw new Response("Forbidden",{status:403});
+  const mode=url.searchParams.get("vat_mode")||"original";
+  if(!["original","with_vat","without_vat"].includes(mode))throw new Response("Invalid VAT mode",{status:400});
+  const result=await env.DB.prepare("SELECT * FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<any>();
+  const rows=result.results||[];
+  if(mode!=="original"&&rows.some(r=>r.vat_mode==null||r.base_amount_paisa==null||r.total_amount_paisa==null||r.vat_amount_paisa==null))throw new Response("VAT information is missing for one or more historical records. Use Original CSV or verify their VAT details first.",{status:409,headers:{"Cache-Control":"no-store"}});
+  const csvCell=(value:unknown)=>{let s=String(value??"");if(typeof value==="string"&&/^[\s\uFEFF]*[=+\-@\t\r\n]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"';};
+  const csv=[HEADERS.join(","),...rows.map(r=>{
+   if(mode==="original")return HEADERS.map(h=>csvCell(r[h])).join(",");
+   const amount=Number(mode==="with_vat"?r.total_amount_paisa:r.base_amount_paisa)/100;
+   const bandwidth=Number(r.bandwidth_allocation);
+   if(!Number.isFinite(amount)||amount<0||!Number.isFinite(bandwidth)||bandwidth<0||(bandwidth===0&&amount!==0))throw new Response("Invalid historical tariff",{status:409});
+   return HEADERS.map(h=>csvCell(h==="buying_price"?amount:h==="unit_price"?(bandwidth>0?Number((amount/bandwidth).toFixed(8)):0):r[h])).join(",");
+  })].join("\r\n");
+  return new Response("\uFEFF"+csv,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":'attachment; filename="JupiterBD-BTRC-Upstream-'+month+'-'+mode+'.csv"',"Cache-Control":"no-store"}});
+ }
  const [rows,months,summary]=await Promise.all([
   env.DB.prepare("SELECT * FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id LIMIT 2000").bind(month).all<UpstreamRow>(),
   env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<any>(),
@@ -71,7 +87,7 @@ export default function BtrcUpstreamReport(){
   return imported?(`${imported[1]} ${t("rows imported")} · ${imported[2]} ${t("invalid rows skipped")}`):t(message);
  };const panel:React.CSSProperties={background:"#fff",border:"1px solid #dce6ed",borderRadius:12,padding:14};const input:React.CSSProperties={width:"100%",height:38,padding:"0 9px",border:"1px solid #d4e0e7",borderRadius:7};const label:React.CSSProperties={display:"grid",gap:5,fontSize:11,fontWeight:700,color:"#31566a"};const btn:React.CSSProperties={height:38,padding:"0 14px",border:0,borderRadius:7,background:"#087eae",color:"#fff",fontWeight:700,cursor:"pointer"};
  return <main style={{display:"grid",gridTemplateColumns:"minmax(0,1fr)",gap:14,minWidth:0,color:"#173448"}}>
-  <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><div><small>{t("JupiterBD ERP / BTRC")}</small><h1 style={{margin:"5px 0",fontSize:24}}>{t("BTRC Monthly DIS – Upstream Report")}</h1><small>{t("IIG / upstream bandwidth purchase records")}</small></div>{d.canExport?<a href={"/reports/btrc-upstream?month="+d.month+"&format=csv"} style={{...btn,display:"inline-flex",alignItems:"center",textDecoration:"none"}}>{t("Export CSV")}</a>:null}</header>
+  <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}><div><small>{t("JupiterBD ERP / BTRC")}</small><h1 style={{margin:"5px 0",fontSize:24}}>{t("BTRC Monthly DIS – Upstream Report")}</h1><small>{t("IIG / upstream bandwidth purchase records")}</small></div>{d.canExport?<div style={{display:"flex",gap:8,flexWrap:"wrap"}}>{(["original","without_vat","with_vat"] as const).map(mode=><a key={mode} href={"/reports/btrc-upstream?month="+d.month+"&format=csv&vat_mode="+mode} style={{...btn,display:"inline-flex",alignItems:"center",textDecoration:"none"}}>{t(mode==="original"?"Original CSV":mode==="with_vat"?"CSV Including VAT":"CSV Excluding VAT")}</a>)}</div>:null}</header>
   {result?.message?<div role="status" style={{padding:11,borderRadius:8,background:result.ok?"#edf9f1":"#fff4e5",color:result.ok?"#176044":"#805b12"}}>{displayResultMessage(result.message)}</div>:null}
   <section style={panel}><Form method="get" style={{display:"flex",gap:10,alignItems:"end",flexWrap:"wrap"}}><label style={label}>{t("Report Month")}<input type="month" name="month" defaultValue={d.month} style={input}/></label><button style={btn}>{t("View Month")}</button></Form><div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:12}}>{d.months.map(m=><a key={m.report_month} href={"/reports/btrc-upstream?month="+m.report_month} style={{padding:"6px 9px",border:"1px solid #dce6ed",borderRadius:7,fontSize:12}}>{m.report_month} · {m.total}</a>)}</div></section>
   <section style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10}}><div style={panel}><small>{t("Records")}</small><h2 style={{margin:4}}>{Number(d.summary.total).toLocaleString("en-BD")}</h2></div><div style={panel}><small>{t("Total Bandwidth (Mbps)")}</small><h2 style={{margin:4}}>{Number(d.summary.bandwidth).toLocaleString("en-BD")}</h2></div><div style={panel}><small>{t("Total Buying Price (BDT)")}</small><h2 style={{margin:4}}>৳{Number(d.summary.buying).toLocaleString("en-BD")}</h2></div></section>
