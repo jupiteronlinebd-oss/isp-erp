@@ -229,7 +229,8 @@ def verify_oracle_attempt_reservation():
     source = (ROOT / "app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf8")
     sql = re.search(r"const reserveOracleAttemptSQL=\x60(.*?)\x60;", source, re.S).group(1)
     snapshot = re.search(r'const routerSnapshotSQL="([^"]+)"', source).group(1)
-    sql = sql.replace("${routerSnapshotSQL}", snapshot)
+    actor_guard = re.search(r"const oracleCurrentActorSQL=\x60(.*?)\x60;", source, re.S).group(1)
+    sql = sql.replace("${routerSnapshotSQL}", snapshot).replace("${oracleCurrentActorSQL}", actor_guard)
     migration = (ROOT / "migrations/2026-11-27-oracle-command-attempt-journal.sql").read_text(encoding="utf8")
     db = sqlite3.connect(":memory:")
     db.executescript("""
@@ -241,6 +242,20 @@ def verify_oracle_attempt_reservation():
       CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
       CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
       CREATE TABLE mikrotik_dispatch_locks(customer_id INTEGER PRIMARY KEY,token TEXT,expires_at TEXT);
+      CREATE TABLE staff(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);
+      CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
+      CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+      CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT);
+      CREATE TABLE roles(id INTEGER PRIMARY KEY);
+      CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
+      CREATE TABLE role_permissions(role_id INTEGER,permission_id INTEGER,allowed INTEGER);
+      CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
+      INSERT INTO staff VALUES(11,'staff',1);
+      INSERT INTO staff_branch_scopes VALUES(11,4,5);
+      INSERT INTO permissions VALUES(1,'customers.update'),(2,'network.mikrotik.manage'),(3,'*');
+      INSERT INTO roles VALUES(1);
+      INSERT INTO staff_role_assignments VALUES(11,1);
+      INSERT INTO role_permissions VALUES(1,1,1),(1,2,1);
       CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY AUTOINCREMENT,router_id INTEGER,customer_id INTEGER,operation TEXT,force_password INTEGER,status TEXT,claimed_at TEXT,attempt_count INTEGER,completed_at TEXT,last_error TEXT);
       CREATE UNIQUE INDEX one_open ON mikrotik_agent_commands(router_id,customer_id) WHERE status IN ('pending','claimed');
       INSERT INTO customers VALUES(1,'fixture-user',NULL,'pppoe',3,NULL),(2,'legacy',NULL,'pppoe',3,NULL);
@@ -281,6 +296,36 @@ def verify_oracle_attempt_reservation():
         assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone()[0]==0
         db.execute(restore)
     assert reserve(p8=12)==0 and reserve(p12="wrong")==0
+    # Revocation, account suspension and permission/scope changes are checked
+    # atomically, including the current actor's individual overrides.
+    for changes,expected in (
+        ("UPDATE staff SET is_active=0",0),
+        ("DELETE FROM staff",0),
+        ("INSERT INTO hrm_staff_account_controls VALUES(11,0,0)",0),
+        ("INSERT INTO hrm_staff_account_controls VALUES(11,1,9999999999999)",0),
+        ("DELETE FROM staff_branch_scopes",0),
+        ("UPDATE staff_branch_scopes SET branch_id=9",0),
+        ("UPDATE staff_branch_scopes SET pop_id=9",0),
+        ("UPDATE staff_branch_scopes SET pop_id=NULL",1),
+        ("DELETE FROM role_permissions WHERE permission_id=1",0),
+        ("DELETE FROM role_permissions WHERE permission_id=2",0),
+        ("DELETE FROM staff_role_assignments",0),
+        ("INSERT INTO hrm_staff_permission_overrides VALUES(11,1,0)",0),
+        ("INSERT INTO hrm_staff_permission_overrides VALUES(11,2,0)",0),
+        ("UPDATE role_permissions SET allowed=0 WHERE permission_id=2; INSERT INTO hrm_staff_permission_overrides VALUES(11,2,1)",1),
+        ("DELETE FROM role_permissions; INSERT INTO role_permissions VALUES(1,3,1)",1),
+        ("DELETE FROM role_permissions; INSERT INTO role_permissions VALUES(1,3,1); INSERT INTO hrm_staff_permission_overrides VALUES(11,3,0)",0),
+        ("UPDATE staff SET role='admin'; DELETE FROM staff_branch_scopes; DELETE FROM role_permissions",1),
+        ("UPDATE staff SET role='admin'; INSERT INTO hrm_staff_account_controls VALUES(11,0,0)",0),
+        ("UPDATE customer_connection_control SET requested_at='invalid'",0),
+    ):
+        db.execute("SAVEPOINT current_actor")
+        for statement in changes.split(";"):
+            db.execute(statement)
+        assert reserve()==expected, changes
+        assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone()[0]==expected
+        db.execute("ROLLBACK TO current_actor")
+        db.execute("RELEASE current_actor")
     assert reserve()==1
     owned = db.execute("SELECT command_id,customer_id,router_id,control_version,actor_staff_id,desired_state,outcome FROM mikrotik_oracle_command_attempts").fetchone()
     assert owned[1:]==(1,3,6,11,"off",None)

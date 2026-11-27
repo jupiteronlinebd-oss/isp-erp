@@ -718,8 +718,8 @@ async function main() {
     }
     // Use an entirely synthetic image served by the isolated browser fixture.
     // Opening a photo must never navigate or trigger the row's action/checkbox.
-    for(const name of ['customers','billing','monitoring'])for(const theme of ['light','dark']){
-      const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
+    for(const width of [390,1908])for(const name of ['customers','billing','monitoring'])for(const theme of ['light','dark']){
+      const page=await browser.newPage({viewport:{width,height:844},hasTouch:width===390});
       try{
         await page.route('**/*',route=>{
           const url=new URL(route.request().url());
@@ -732,6 +732,10 @@ async function main() {
         const photo=page.locator('button.roster-photo-trigger').first();
         await photo.waitFor({state:'visible'});
         await photo.locator('img').evaluate(image=>image.decode());
+        const crop=await photo.evaluate(button=>{const img=button.querySelector('img'),a=button.getBoundingClientRect(),b=img.getBoundingClientRect();return {w:a.width,h:a.height,iw:b.width,ih:b.height,dx:b.left-a.left,dy:b.top-a.top,fit:getComputedStyle(img).objectFit,radius:getComputedStyle(button).borderTopLeftRadius};});
+        assert.ok(crop.w>=18&&crop.w<=32&&Math.abs(crop.w-crop.h)<1,'In-row photo trigger is a small square');
+        assert.ok(Math.abs(crop.iw-crop.w)<1&&Math.abs(crop.ih-crop.h)<1&&Math.abs(crop.dx)<1&&Math.abs(crop.dy)<1,'The image is anchored to its own avatar, not the entire identity cell');
+        assert.equal(crop.radius,'50%');assert.equal(crop.fit,'cover');
         const locationBefore=page.url();
         const pageCount=page.context().pages().length;
         await photo.click();
@@ -771,7 +775,7 @@ async function main() {
         const request=await requestPromise;
         assert.equal(request.method(),'GET');assert.equal(new URL(request.url()).searchParams.get('q'),'Fixture client');
         assert.equal(new URL(request.url()).searchParams.has('page'),false,'Local search begins from the first page');
-        console.log('PASS same-page photo, Global Search and explicit local GET',name,theme);
+        console.log('PASS same-page photo, Global Search and explicit local GET',name,width,theme);
       }finally{await page.close();}
     }
     // The actual new router settings and compact control-panel routes, using

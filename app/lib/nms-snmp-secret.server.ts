@@ -393,6 +393,20 @@ async function oracleRouterManagementAdmin(env:OracleSyncEnv,staffId:number,body
  * Unlike the legacy agent poll this never adopts an existing queue row.
  */
 const routerManagementApprovalKey=(id:number)=>"nms.oracle.sync.router.management.approval.v1."+id;
+// Match the existing interactive ON/OFF permissions and current Branch/POP
+// scope in the same SQL statement as reservation, not an earlier session
+// snapshot. Revocation at or after the recorded request second fails closed.
+// The future prewrite authorization must reuse this guard as well.
+const oracleCurrentActorSQL=`EXISTS(SELECT 1 FROM staff actor LEFT JOIN hrm_staff_account_controls ac ON ac.staff_id=actor.id
+ WHERE actor.id=ctrl.requested_by_staff_id AND actor.is_active=1 AND COALESCE(ac.login_enabled,1)=1
+ AND COALESCE(ac.revoked_after_ms,0)<1000*CAST(strftime('%s',ctrl.requested_at) AS INTEGER)
+ AND (actor.role IN ('admin','super_admin') OR (
+ EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=actor.id AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))
+ AND NOT EXISTS(SELECT 1 FROM (SELECT 'customers.update' AS permission_key UNION ALL SELECT 'network.mikrotik.manage') required
+ WHERE NOT EXISTS(SELECT 1 FROM permissions perm WHERE perm.permission_key IN (required.permission_key,'*') AND (
+ EXISTS(SELECT 1 FROM hrm_staff_permission_overrides o WHERE o.staff_id=actor.id AND o.permission_id=perm.id AND o.allowed=1)
+ OR (NOT EXISTS(SELECT 1 FROM hrm_staff_permission_overrides o WHERE o.staff_id=actor.id AND o.permission_id=perm.id)
+ AND EXISTS(SELECT 1 FROM staff_role_assignments sa JOIN roles rr ON rr.id=sa.role_id JOIN role_permissions rp ON rp.role_id=rr.id WHERE sa.staff_id=actor.id AND rp.permission_id=perm.id AND rp.allowed=1))))))))`;
 const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
  (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision)
  SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?
@@ -413,7 +427,8 @@ const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
- AND ${routerSnapshotSQL}`;
+ AND ${routerSnapshotSQL}
+ AND ${oracleCurrentActorSQL}`;
 export async function reserveOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,customerId:number,actor:number,version:number,desired:"on"|"off",dispatchLockToken:string){
  // The eventual caller MUST first enforce current tenant/device/actor RBAC
  // and hold the existing customer dispatch lock. Enrollment alone cannot

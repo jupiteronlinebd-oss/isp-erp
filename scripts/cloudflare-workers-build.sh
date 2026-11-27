@@ -85,19 +85,19 @@ trap cleanup_mobile EXIT
 command -v setsid >/dev/null
 echo "Starting independent mobile dependency, lint, typecheck and web export: $release_sha"
 setsid bash -Eeuo pipefail -c '
+  release_sha="$1"
   npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
   npm run lint --prefix apps/mobile
   npm run typecheck --prefix apps/mobile
-  # Validate actual Android JS/assets without credentials or APK signing.
-  # Isolate output from web assets and never package it into the Worker.
-  android_validation="$(mktemp -d)"
-  trap "rm -rf -- \"$android_validation\"" EXIT
-  (cd apps/mobile && CI=1 EXPO_NO_TELEMETRY=1 npx expo export --platform android --output-dir "$android_validation")
+  # Reuse the existing mobile validation helper exactly once, after npm ci.
+  # It includes the Ruby/APK guard, published menu and nonempty Android JS
+  # export gates; no signed APK or production activation is implied.
+  bash scripts/validate-mobile-cloudflare.sh "$release_sha"
   # Never package a cached/stale Expo export after a failed build.
   rm -rf -- apps/mobile/dist
   npm run build:web --prefix apps/mobile
   test -s apps/mobile/dist/index.html
-' &
+' _ "$release_sha" &
 mobile_pid=$!
 
 npm run test:hrm-weekly-off
@@ -173,10 +173,7 @@ node scripts/test-tenant-stage-config.mjs
 node scripts/test-mobile-client-optional-data.mjs
 node scripts/test-mobile-auth-runtime.mjs
 node scripts/test-mobile-storage-serial.mjs
-node scripts/test-mobile-published-menu.cjs
-ruby scripts/test-mobile-release-workflow.rb
 node scripts/test-mobile-native-role-navigation.mjs
-node scripts/test-mobile-apk-artifact.mjs
 node apps/control-plane/test-entitlements.mjs
 python3 apps/control-plane/test_registry.py
 node apps/control-plane/test-worker.mjs
