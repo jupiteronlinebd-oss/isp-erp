@@ -615,6 +615,104 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(len(self.reads), 1)
 
 
+class ManagementJournalTests(unittest.TestCase):
+    def setUp(self):
+        self.controller = load("oracle-host-controller")
+        self.probe = load("oracle-api-ssl-probe")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.endpoint = policy()["endpoint"]
+        self.claim = {"attempt": "a"*64, "revision": "b"*64}
+        self.command = {"id": 7, "customer_id": 11, "control_version": 3,
+                        "username": "fixture-customer", "password": "PRIVATE-PASSWORD"}
+        self.router = {"allow_pppoe_changes": True, "erp_inventory_router_id": 5,
+                       "telemetry_router_id": 9, "transport": "api", "port": 2207,
+                       "access_mode": "private", "private_route_confirmed": True,
+                       "expected_routerboard_serial": "FIXTURE-123"}
+        self.executions, self.acks = [], []
+        self.fail_ack = False
+        self.bad_ack = False
+        self.crash = False
+        self.authorized = True
+        self.probe.execute_pppoe_sync = self.execute
+
+    def execute(self, router, ip, ca, credential, command, authorize):
+        self.executions.append(command["id"])
+        self.assertTrue(authorize())
+        if self.crash:
+            raise SystemExit("fixture interrupted after device I/O")
+        return {"id": 7, "control_version": 3, "success": True, "outcome": "verified",
+                "password": "PRIVATE-PASSWORD", "username": "fixture-customer"}
+
+    def ack(self, record):
+        self.acks.append(copy.deepcopy(record))
+        if self.fail_ack:
+            raise OSError("fixture lost ACK")
+        if self.bad_ack:
+            record["binding"]["telemetry_router_id"] = 10
+        return record
+
+    def run_claim(self):
+        return self.controller.execute_claim_once(
+            self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
+            "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
+            lambda binding: binding if self.authorized else {}, self.ack)
+
+    def assert_no_secret(self):
+        for path in (self.root/"router-management").iterdir():
+            for secret in (b"PRIVATE-PASSWORD", b"PRIVATE-CREDENTIAL", b"fixture-customer"):
+                self.assertNotIn(secret, path.read_bytes())
+
+    def test_lost_ack_restarts_without_executing_again(self):
+        self.fail_ack = True
+        with self.assertRaises(OSError):
+            self.run_claim()
+        self.controller = load("oracle-host-controller")
+        self.fail_ack = False
+        self.authorized = False
+        self.assertEqual(self.run_claim()["outcome"], "verified")
+        self.assertEqual(self.run_claim()["outcome"], "verified")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 2)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def test_interrupted_after_intent_is_uncertain_and_never_reexecuted(self):
+        self.crash = True
+        with self.assertRaises(SystemExit):
+            self.run_claim()
+        self.controller = load("oracle-host-controller")
+        self.crash = False
+        self.assertEqual(self.run_claim()["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.executions, [7])
+        self.assert_no_secret()
+        self.claim["attempt"] = "c"*64
+        with self.assertRaises(ValueError):
+            self.run_claim()
+        self.assertEqual(self.executions, [7])
+
+    def test_denied_or_wrong_router_never_executes(self):
+        self.authorized = False
+        with self.assertRaises(ValueError):
+            self.run_claim()
+        self.authorized = True
+        self.router["telemetry_router_id"] = 10
+        with self.assertRaises(ValueError):
+            self.run_claim()
+        self.assertEqual(self.executions, [])
+        self.assertEqual(self.acks, [])
+
+    def test_mismatched_ack_never_reexecutes(self):
+        self.bad_ack = True
+        with self.assertRaises(ValueError):
+            self.run_claim()
+        self.bad_ack = False
+        self.assertEqual(self.run_claim()["outcome"], "verified")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 2)
+
+
 class LauncherTests(unittest.TestCase):
     def setUp(self):
         self.launcher = load("oracle-host-launcher")
