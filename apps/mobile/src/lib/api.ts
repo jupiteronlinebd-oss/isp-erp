@@ -53,14 +53,19 @@ export async function apiRequest(path: string, init: RequestInit = {}) {
   const target = apiTarget(path);
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  if (Platform.OS !== 'web') {
+  const native = Platform.OS !== 'web';
+  if (native) {
+    // Native identity comes only from the origin-bound SecureStore session.
+    // Do not fall back to a stale caller bearer or a prior actor's cookie jar.
+    headers.delete('Authorization');
+    headers.delete('Cookie');
     headers.set('Origin', ERP_ORIGIN);
     headers.set('X-Jupiter-Mobile', '1');
     const session=await readSession();
     if (session) headers.set('Authorization', `Bearer ${session.token}`);
   }
   // Require direct responses; actual native redirect handling also needs device QA.
-  return fetch(target, { ...init, headers, credentials: 'include', redirect: 'error', cache: 'no-store' });
+  return fetch(target, { ...init, headers, credentials: native ? 'omit' : 'include', redirect: 'error', cache: 'no-store' });
 }
 export async function saveMobileSession(kind: ActorKind, token: unknown) {
   if (Platform.OS === 'web') return;

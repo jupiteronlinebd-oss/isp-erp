@@ -13,14 +13,14 @@ let saved = null, deletes = 0, reads = 0, releaseOldDelete;
 let oldDeleteStarted;
 const pendingOldDelete = new Promise(resolve => { oldDeleteStarted = resolve; });
 const blockedOldDelete = new Promise(resolve => { releaseOldDelete = resolve; });
-const requests = [], destinations = [];
-function load(origin) {
+const requests = [], destinations = [], transport = [];
+function load(origin, platform = 'android') {
 const exports = {};
 vm.runInNewContext(compiled, {
   exports, process: { env: { EXPO_PUBLIC_ERP_ORIGIN: origin } }, URL, Headers, FormData, Response, console,
-  fetch: async (url, init) => { requests.push(init.headers.get('Authorization')); destinations.push({url, redirect:init.redirect}); return Response.json({ success: true }); },
+  fetch: async (url, init) => { requests.push(init.headers.get('Authorization')); destinations.push({url, redirect:init.redirect}); transport.push({credentials:init.credentials, cookie:init.headers.get('Cookie'), authorization:init.headers.get('Authorization')}); return Response.json({ success: true }); },
   require(id) {
-    if (id === 'react-native') return { Platform: { OS: 'android' } };
+    if (id === 'react-native') return { Platform: { OS: platform } };
     if (id === 'expo-secure-store') return {
       getItemAsync: async key => { assert.equal(key, KEY); reads++; return saved; },
       setItemAsync: async (key, value) => { assert.equal(key, KEY); saved = value; },
@@ -94,3 +94,17 @@ assert.equal(saved, oldSaved, 'Invalid origin cannot store a token');
 console.log('PASS native sessions bound to configured HTTPS origin, cross-host/port and legacy token rejection');
 assert.equal(destinations.at(-1).url, 'https://[2001:db8::1]:8443/api/mobile/session');
 console.log('PASS configured HTTPS API boundary, 20 invalid destination cases, pre-token rejection and forced redirect policy; no real network');
+
+// Native API transport must not use ambient cookies or caller-supplied bearers.
+await ipv6.clearMobileSession();
+const injected = { headers:{Authorization:'Bearer '+A,Cookie:'fixture=old'},credentials:'include' };
+await ipv6.apiRequest('/api/mobile/session',injected);
+assert.deepEqual(transport.at(-1),{credentials:'omit',cookie:null,authorization:null});
+await ipv6.saveMobileSession('client',B);
+await ipv6.apiRequest('/api/client/me',injected);
+assert.deepEqual(transport.at(-1),{credentials:'omit',cookie:null,authorization:'Bearer '+B});
+const beforeWebReads=reads;
+await load('https://erp.example.test','web').apiRequest('/api/mobile/session',{credentials:'omit'});
+assert.deepEqual(transport.at(-1),{credentials:'include',cookie:null,authorization:null});
+assert.equal(reads,beforeWebReads,'Web cookie transport does not read native SecureStore');
+console.log('PASS native bearer-only transport, no caller credentials, preserved web cookie mode (mock transport; device enforcement still required)');
