@@ -96,16 +96,19 @@ export default function HomeScreen() {
     const tickets=dashboard.tickets;
     const openTickets=tickets?.filter(item=>['open','pending','in_progress'].includes(String(item.status))).length;
     const doneTickets=tickets?.filter(item=>['resolved','closed'].includes(String(item.status))).length;
-    const shortcuts: {id:string;label:string;icon:AppIconName;action():void}[] = menuItems.flatMap(item=>{
-      if(item.key==='collection')return can('payments.view')
-        ? [{id:'collection',label:menuLabel(item,language,'Collection'),icon:'collection' as const,
-            action:()=>router.push({pathname:'/operations',params:{module:'billing',tab:'payments',language}})}] : [];
+    const shortcuts: {id:string;label:string;icon:AppIconName;action():void}[] = [];
+    for(const item of menuItems){
+      if(item.key==='collection'){
+        if(can('payments.view'))shortcuts.push({id:'collection',label:menuLabel(item,language,'Collection'),icon:'collection',
+          action:()=>router.push({pathname:'/operations',params:{module:'billing',tab:'payments',language}})});
+        continue;
+      }
       const module=sections.find(section=>section.key===item.key);
-      if(!module || !canOpenStaffModule(identity,module))return [];
+      if(!module || !canOpenStaffModule(identity,module))continue;
       const fallback=module.key==='hrm'?'Attendance':module.label;
-      return [{id:module.key,label:menuLabel(item,language,fallback),icon:module.key,
-        action:()=>openModule(module.key)}];
-    });
+      shortcuts.push({id:module.key,label:menuLabel(item,language,fallback),icon:module.key,
+        action:()=>openModule(module.key)});
+    }
     const cards = [
       {show:can('customers.view'),label:'Total clients',value:stats?.customers,icon:'customers' as const,key:'customers' as const},
       {show:can('customers.view'),label:'Active clients',value:stats?.activeCustomers,icon:'network' as const,key:'customers' as const},
