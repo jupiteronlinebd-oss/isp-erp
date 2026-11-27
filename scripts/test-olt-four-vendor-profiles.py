@@ -39,3 +39,14 @@ ecom = next(row for row in rows if row[0] == "ecom")
 assert "C-Data" in ecom[3] and "only after verifying" in ecom[3], "Ecom must not be blindly assigned C-Data OIDs"
 assert "UPDATE " not in sql.upper() and "DELETE " not in sql.upper(), "Migration must stay insert-only"
 print("PASS: five vendor records, idempotent insert-only, previous verified profile preserved")
+
+# Additional manufacturer families are catalog-only. Replaying a migration must
+# not replace an independently verified model or activate any connector.
+extra = (ROOT / "migrations/2026-11-27-olt-additional-vendor-discovery.sql").read_text()
+db.executescript(extra)
+db.executescript(extra)
+for vendor in ("huawei", "hsgq", "corelink", "solitine"):
+    status = db.execute("SELECT profile_status FROM olt_vendor_profiles WHERE vendor_key=? AND model_pattern='*'", (vendor,)).fetchone()
+    assert status == ("discovery_only",), (vendor, status)
+assert db.execute("SELECT COUNT(*) FROM olt_vendor_profiles").fetchone()[0] == 9
+print("PASS: additional OLT families remain discovery-only and idempotent")
