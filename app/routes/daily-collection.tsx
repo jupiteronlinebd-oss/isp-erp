@@ -216,7 +216,7 @@ function CollectionView({data}:{data:any}){
   const ctrl=new AbortController();
   const timer=setTimeout(async()=>{try{
    const response=await fetch("/api/customers?q="+encodeURIComponent(settlementQuery.trim())+"&page=1&limit=12",{credentials:"same-origin",cache:"no-store",signal:ctrl.signal});
-   const result=await response.json();if(!ctrl.signal.aborted)setSettlementResults(response.ok&&result.success?result.data||[]:[]);
+   const result=await response.json() as Record<string, any>;if(!ctrl.signal.aborted)setSettlementResults(response.ok&&result.success?result.data||[]:[]);
   }catch{if(!ctrl.signal.aborted)setSettlementResults([]);}},250);
   return()=>{clearTimeout(timer);ctrl.abort();};
  },[settlementRow,settlementQuery]);
@@ -228,7 +228,7 @@ function CollectionView({data}:{data:any}){
    // scoped outstanding invoices supplied by this loader, never guess a due.
    const local=(data.invoices||[]).filter((i:any)=>Number(i.customer_id)===Number(customer.id));
    if(r.ok&&r.headers.get("content-type")?.includes("application/json")){
-    const j=await r.json();setSettlementInvoices(Array.isArray(j.invoices)?j.invoices:local);
+    const j=await r.json() as Record<string, any>;setSettlementInvoices(Array.isArray(j.invoices)?j.invoices:local);
    }else setSettlementInvoices(local);
    if(!local.length)setSettlementNotice("Only verified payable invoices can be selected. Open the customer billing record if no invoice appears.");
   }catch{setSettlementInvoices((data.invoices||[]).filter((i:any)=>Number(i.customer_id)===Number(customer.id)));}finally{setSettlementBusy(false);}
@@ -238,7 +238,7 @@ function CollectionView({data}:{data:any}){
   setSettlementBusy(true);setSettlementNotice("");
   try{
    const r=await fetch("/api/unmatched-payments",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({unmatched_payment_id:settlementRow.id,invoice_id:Number(settlementInvoice)})});
-   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Assignment failed");
+   const j=await r.json() as Record<string, any>;if(!r.ok||!j.success)throw Error(j.error||"Assignment failed");
    setSettlementNotice(j.message||"Submitted for independent approval");setSettlementRow(null);revalidator.revalidate();
   }catch(e){setSettlementNotice(e instanceof Error?e.message:"Assignment failed");}finally{setSettlementBusy(false);}
  };
