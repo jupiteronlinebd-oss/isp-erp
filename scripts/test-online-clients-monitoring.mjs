@@ -10,6 +10,7 @@ const require=createRequire(import.meta.url);
 const ts=require('typescript'),React=require('react');
 const {renderToStaticMarkup}=require('react-dom/server');
 let principal=null,routeData,effects=[],refreshes=0,resolveRefresh;
+let authOutage=false,authCalls=[];
 const navigation={state:'idle'};
 const revalidator={state:'idle',revalidate:()=>{refreshes++;return new Promise(resolve=>{resolveRefresh=resolve;});}};
 let interval,cleared=0;
@@ -34,7 +35,11 @@ function load(file){
         redirect:location=>new Response(null,{status:302,headers:{Location:location}}),
         useLoaderData:()=>routeData,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
       };
-      if(specifier.endsWith('/auth.server'))return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
+      if(specifier.endsWith('/auth.server'))return {getStaffSession:async(_env,_request,touch,options)=>{
+        authCalls.push([touch,options?.throwOnError]);
+        if(authOutage){if(options?.throwOnError)throw Error('Private fixture session-store failure');return null;}
+        return principal;
+      },hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
       assert.ok(specifier.startsWith('.'),'No external service imports');
       if(specifier.endsWith('?raw')){
         const raw=fs.realpathSync(path.resolve(path.dirname(file),specifier.slice(0,-4)));
@@ -147,8 +152,13 @@ function sample(s,seconds,upload,download,options={}){
 }
 
 // Authentication, real Branch/POP SQL, counts and all customer-derived filters.
-queries=[];
-await assert.rejects(call(),error=>error instanceof Response&&error.status===302);
+queries=[];authCalls=[];
+authOutage=true;principal=actor(100);
+await assert.rejects(call(),error=>error instanceof Response&&error.status===503&&error.headers.get('Cache-Control')==='private, no-store'&&!error.headers.has('Location'));
+assert.deepEqual(authCalls,[[false,true]],'Read-only monitoring must propagate store failure without touching idle activity');
+assert.equal(queries.length,0,'Session outage must not reach customer queries');
+authOutage=false;principal=null;
+await assert.rejects(call(),error=>error instanceof Response&&error.status===302&&error.headers.get('Location')==='/login');
 principal=actor(100,'staff',[]);
 await assert.rejects(call(),error=>error instanceof Response&&error.status===403);
 assert.equal(queries.length,0,'Deny before any customer read');
@@ -460,7 +470,8 @@ assert.match(rosterCss,/\.client-roster-table tbody>tr\{[^}]*display:grid/,'One 
 assert.match(pageHtml,/@media\(max-width:600px\)[\s\S]*?\.ocm-stats\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
 assert.match(pageHtml,/<details class="ocm-advanced">/,'Advanced filters initially collapsed');
 assert.match(pageHtml,/<details class="ocm-source"[^>]*><summary>/,'Technical data notes initially collapsed');
-assert.ok(pageHtml.indexOf('name="q"')<pageHtml.indexOf('class="ocm-advanced"'),'Search comes before advanced filters');
+assert.ok(pageHtml.indexOf('class="roster-table-search"')>pageHtml.indexOf('class="ocm-advanced"'),'Search comes after advanced filters and above table');
+assert.equal((pageHtml.match(/type="search"/g)||[]).length,1,'One visible monitoring search field');
 assert.ok(pageHtml.indexOf('name="status"')<pageHtml.indexOf('class="ocm-advanced"'),'Status stays in the primary filter row');
 assert.ok(!pageHtml.includes('min-width:1450px'),'Old oversized roster table removed');
 assert.ok(!pageHtml.includes('portal.jupiterbd.net'),'No unrelated implementation details in the workflow');
@@ -475,7 +486,21 @@ assert.ok(filtered.includes('class="ocm-active-filters"'));
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;zone=1&amp;status=offline&amp;page=1"'));
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;status=online&amp;zone=1"'),'Remove server filter preserves query and status');
 assert.ok(filtered.includes('href="/network/online-clients?q=shared&amp;server=North+server&amp;status=online"'),'Remove zone filter preserves other filters');
-for(const key of ['q','status','server','zone','protocol','sub_zone','box','connection_type','olt'])assert.equal((filtered.match(new RegExp('name="'+key+'"','g'))||[]).length,1,'One retained form value for '+key);
+// The independent native GET forms each retain the current filter state.
+// The same parameter may legitimately appear once in each form, but must
+// never appear twice in a single submission.
+const monitoringForms=Array.from(filtered.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g),m=>m[0]);
+const searchForm=monitoringForms.find(form=>form.includes('class="roster-table-search"'));
+const filterForm=monitoringForms.find(form=>form.includes('roster-top-filters'));
+assert.ok(searchForm&&filterForm,'Independent search and filter forms exist');
+for(const key of ['q','status','server','zone','protocol','sub_zone','box','connection_type','olt']){
+ const pattern=new RegExp('name="'+key+'"','g');
+ assert.equal((filterForm.match(pattern)||[]).length,1,'One retained filter-form value for '+key);
+ assert.equal((searchForm.match(pattern)||[]).length,['q','status','server','zone'].includes(key)?1:0,'Search retains active filters exactly once: '+key);
+}
+assert.match(searchForm,/name="q"[^>]*value="shared"/);
+assert.match(searchForm,/name="server" value="North server"/);
+assert.match(searchForm,/name="status" value="online"/);
 
 // No saved allocations/OLT metadata are reintroduced through either layout when
 // permission is absent, including data passed by a stale browser loader cache.

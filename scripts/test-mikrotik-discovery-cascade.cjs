@@ -5,7 +5,7 @@ const {readFileSync}=require("node:fs");
 const ts=require("typescript");
 require.extensions[".ts"]=(module,filename)=>module._compile(ts.transpileModule(readFileSync(filename,"utf8"),
   {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,filename);
-const {agentOnline,modesFor,dispatchPppoe,probeModes,endpointUrl,exposedModes,withCustomerDispatch}=require("../app/lib/mikrotik-cascade.server.ts");
+const {agentOnline,modesFor,dispatchPppoe,probeModes,endpointUrl,exposedModes,withCustomerDispatch,queueCascade}=require("../app/lib/mikrotik-cascade.server.ts");
 const {recordBridgeObservations}=require("../app/lib/onu-bridge.server.ts");
 const {parseUniversalOltOpticalPower:parse}=require("../app/lib/universal-olt-optical-parser.ts");
 const {encryptRouterPassword}=require("../app/lib/mikrotik-credentials.server.ts");
@@ -92,7 +92,95 @@ async function main(){
   router.agent_last_seen="2000-01-01 00:00:00";
   assert.equal(await dispatchPppoe(env,router,rows,subject,queue),"applied");assert.equal(queued,1);
   await withCustomerDispatch(db,11,async()=>{assert.equal((await withCustomerDispatch(db,11,async()=>assert.fail())).status,409);return new Response();});
+  // A mutation may already have reached the router even if the response or
+  // readback fails. Never replay via the secondary REST route or HTTPS agent.
+  // Keep the earlier pre-write failure/failover test intact.
+  const safetyRows=rows.map(row=>({...row,priority:row.mode_key==="direct_rest"?1:row.mode_key==="tunnel_rest"?2:3}));
+  const safetyRouter={...router,agent_last_seen:new Date().toISOString()};
+  const originalFetch=global.fetch;
+  const safetyQueueBefore=queued;
+  try{
+    for(const phase of ["lost_create_response","lost_update_response","invalid_readback","lost_kick_response"]){
+      const routes=[];let writeCount=0,reads=0;
+      const creating=phase==="lost_create_response";
+      const disabling=phase==="lost_kick_response";
+      const selected={...subject,create:creating,enabled:!disabling};
+      const account={".id":"*B",name:subject.username,service:"pppoe",profile:subject.profile,comment:"JupiterBD ERP customer "+subject.customerId,disabled:"true"};
+      global.fetch=async(url,opts)=>{
+        const u=new URL(url);routes.push(u.hostname);
+        assert.equal(u.hostname,"direct.example","uncertain write reached fallback route");
+        const method=opts.method;
+        if(method!=="GET"){
+          writeCount++;
+          if(phase!=="invalid_readback")throw Error("fixture response lost after mutation");
+          return Response.json({...account,disabled:"false"});
+        }
+        if(u.pathname.endsWith("/ppp/active"))return Response.json([{".id":"*C",name:subject.username,service:"pppoe"}]);
+        reads++;
+        if(creating)return Response.json([]);
+        if(phase==="invalid_readback"&&reads>1)return Response.json([]);
+        return Response.json([account]);
+      };
+      assert.equal(await dispatchPppoe(env,safetyRouter,safetyRows,selected,queue),"failed");
+      assert.equal(writeCount,1,"exactly one mutation attempt");
+      assert.ok(routes.length>=2&&routes.every(host=>host==="direct.example"));
+      assert.equal(queued,safetyQueueBefore,"no agent enqueue after uncertain REST write");
+      const health=await modesFor(db,1);
+      assert.equal(health.find(m=>m.mode_key==="direct_rest").last_error,"Router write outcome unconfirmed; verify before retry");
+    }
+  }finally{global.fetch=originalFetch;}
+  // Actual cascade functions must refuse Oracle-owned versions even if the
+  // router remains reachable and an agent would accept a queued command.
+  // The full journal/queue trigger migration is independently tested by the
+  // SQLite connection-queue regression; this minimal isolated fixture tests
+  // the real dispatch boundary without making any device calls.
+  sql.exec("CREATE TABLE customer_connection_control(customer_id INTEGER PRIMARY KEY,version INTEGER); CREATE TABLE mikrotik_oracle_command_attempts(customer_id INTEGER,control_version INTEGER,outcome TEXT); INSERT INTO customer_connection_control VALUES(11,6),(12,1); INSERT INTO mikrotik_oracle_command_attempts VALUES(11,6,NULL)");
+  const priorVisits=visited.length,priorQueue=queued;
+  let entered=false;
+  for(const phase of ["reserved","remapped","uncertain","terminal_same_version"]){
+    if(phase==="remapped")sql.exec("UPDATE customer_connection_control SET version=7 WHERE customer_id=11");
+    if(phase==="uncertain")sql.exec("UPDATE mikrotik_oracle_command_attempts SET outcome='write_outcome_unconfirmed'");
+    if(phase==="terminal_same_version")sql.exec("UPDATE mikrotik_oracle_command_attempts SET outcome='rejected_before_write'; UPDATE customer_connection_control SET version=6 WHERE customer_id=11");
+    assert.equal(await dispatchPppoe(env,safetyRouter,safetyRows,subject,queue),"failed",phase);
+    assert.equal(await queueCascade(db,1,11),false,phase);
+    if(phase!=="terminal_same_version"){
+      assert.equal((await withCustomerDispatch(db,11,async()=>{entered=true;return new Response()})).status,409);
+      assert.equal(entered,false);
+      assert.equal(sql.prepare("SELECT count(*) AS n FROM mikrotik_dispatch_locks WHERE customer_id=11").get().n,0);
+    }
+  }
+  assert.equal(visited.length,priorVisits);
+  assert.equal(queued,priorQueue);
+  sql.exec("UPDATE customer_connection_control SET version=8 WHERE customer_id=11");
+  assert.equal((await withCustomerDispatch(db,11,async()=>new Response())).status,200);
+  assert.equal((await withCustomerDispatch(db,12,async()=>new Response())).status,200);
+  sql.exec("DROP TABLE mikrotik_oracle_command_attempts; DROP TABLE customer_connection_control");
+  console.log("PASS actual cascade Oracle ownership fence: pending, remapped, uncertain, terminal version, no network/queue, released locks");
+  // Execute the actual UI rank reducer with TS transpilation, not a duplicate.
+  const prioritySource=readFileSync("app/components/RouterFailoverSettings.tsx","utf8");
+  const priorityJs=ts.transpileModule(prioritySource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+  const priorityExports={};
+  require("node:vm").runInNewContext(priorityJs,{exports:priorityExports,require:()=>({})});
+  const reorder=priorityExports.reorderRouterModes;
+  const base=[{mode_key:"direct_rest",priority:1,enabled:1},{mode_key:"tunnel_rest",priority:2,enabled:0},{mode_key:"outbound_agent",priority:3,enabled:1}];
+  for(const target of base)for(const rank of [1,2,3]){
+    const next=reorder(base,target.mode_key,rank);
+    assert.equal(next.find(row=>row.mode_key===target.mode_key).priority,rank);
+    assert.equal(new Set(next.map(row=>row.priority)).size,3);
+    assert.equal(next.every(row=>row.enabled===base.find(b=>b.mode_key===row.mode_key).enabled),true);
+  }
+  assert.equal(base[1].priority,2,"Unsaved changes never mutate live rows");
+  assert.equal(reorder(base,"tunnel_rest",0)[1].priority,2);
+  assert.ok(prioritySource.includes("Cloudflare Zero Trust / Tunnel REST")&&prioritySource.includes("orderedModes.map"));
+  assert.ok(prioritySource.includes("Saving priorities does not verify or establish a connection"));
   const installer=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22);
+  // Explicit monitor-only selection must fail closed when the telemetry link is absent.
+  const scopeKey="josmt_"+"a".repeat(64),scopeOrigin="https://erp.example";
+  for(const missing of [undefined,null]){
+    assert.throws(()=>buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"monitor"),/linked telemetry router/);
+    assert.equal(buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"both"),buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,missing,"pppoe"),"Keep the legacy unlinked control-only default");
+  }
+  assert.throws(()=>buildMikrotikRouterAgentInstaller(scopeKey,scopeOrigin,22,"invalid"),/Invalid Router Agent installer role/);
   const agent=installer.slice(installer.indexOf(':local scriptName "jos-erp-router-agent"'));
   assert.ok(installer.includes("jbdBridgeOffset") && !agent.includes("jbdBridgeOffset"));
   const monitor=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor");
@@ -107,6 +195,155 @@ async function main(){
   }
   assert.ok(monitor.includes("/ip neighbor print") && !pppoe.includes("/ip neighbor print"));
   assert.ok(agent.includes("interval=15s") && agent.includes("/ack"));
+  const intervalOptions={pppoeSeconds:20,monitorSeconds:120,updateExistingIntervals:true};
+  const customMonitor=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"monitor",intervalOptions);
+  const customPppoe=buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe",intervalOptions);
+  assert.ok(customMonitor.includes("interval=120s")&&!customMonitor.includes("interval=20s"));
+  assert.ok(customPppoe.includes("interval=20s")&&!customPppoe.includes("interval=120s"));
+  assert.ok(customMonitor.includes("/system scheduler set [:pick $schedulerIds 0] interval=120s"));
+  assert.ok(customPppoe.includes("/system scheduler set [:pick $schedulerIds 0] interval=20s"));
+  assert.ok(!monitor.includes("/system scheduler set [:pick $schedulerIds 0] interval="));
+  assert.ok(!pppoe.includes("/system scheduler set [:pick $schedulerIds 0] interval="));
+  assert.equal(buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"both",intervalOptions),customMonitor+"\n\n"+customPppoe);
+  assert.ok(buildMikrotikRouterAgentInstaller("josmt_"+"a".repeat(64),"https://erp.example",22,"pppoe",{pppoeSeconds:10}).includes("interval=10s"));
+  assert.ok(monitor.includes("interval=45s disabled=no"));
+  assert.ok(pppoe.includes("interval=15s disabled=no"));
+  const keyForInterval="josmt_"+"a".repeat(64), originForInterval="https://erp.example";
+  const buildInterval=(part,seconds,updateExistingIntervals=false)=>buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,part,{...(part==="monitor"?{monitorSeconds:seconds}:{pppoeSeconds:seconds}),updateExistingIntervals});
+  for(const part of ["monitor","pppoe"]){
+    for(const seconds of [1,9,11,45,61,999,86400,2147483647]){
+      const custom=buildInterval(part,seconds);
+      assert.ok(custom.includes("interval="+seconds+"s disabled=no"));
+      assert.ok(custom.includes('[:totime "'+seconds+'s"]'));
+    }
+    const manual=buildInterval(part,0,true);
+    assert.ok(manual.includes("/system scheduler add name=$schedulerName interval=0s disabled=yes"));
+    assert.ok(manual.includes("/system scheduler set [:pick $schedulerIds 0] interval=0s disabled=yes"));
+    assert.ok(!buildInterval(part,0).includes("/system scheduler set [:pick $schedulerIds 0]"));
+    assert.ok(buildInterval(part,45,true).includes("/system scheduler set [:pick $schedulerIds 0] interval=45s disabled=no"));
+    for(const invalid of [-1,2147483648,NaN,Infinity,10.5,"10s; /system reboot",null]){
+      assert.throws(()=>buildInterval(part,invalid),/Unsupported scheduler interval/);
+    }
+  }
+  const {parseInstallSeconds}=require("../app/lib/mikrotik-router-agent-installer.ts");
+  for(const [raw,expected] of [["0",0],["15",15],["45",45],["999",999],["2147483647",2147483647],["",undefined],["-1",undefined],["1.5",undefined],["1e5",undefined],["2147483648",undefined]]){
+    assert.equal(parseInstallSeconds(raw),expected);
+  }
+  const {getRouterAgentScriptNames}=require("../app/lib/mikrotik-router-agent-installer.ts");
+  assert.equal(getRouterAgentScriptNames("JupiterBD ERP").pppoe,"jupiterbd-erp-pppoe");
+  assert.equal(getRouterAgentScriptNames("Other ISP").monitor,"other-isp-monitor");
+  assert.equal(getRouterAgentScriptNames("Other ISP").installer,"other-isp-installer.rsc");
+  assert.match(getRouterAgentScriptNames('বাংলা ISP " ; $').pppoe,/^[a-z0-9-]+$/);
+  assert.match(getRouterAgentScriptNames("বাংলা").monitor,/^isp-[a-f0-9]{8}-monitor$/);
+  const branded=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"both",{brandName:"Other ISP",pppoeSeconds:15,monitorSeconds:45,updateExistingIntervals:true});
+  assert.ok(branded.includes(':local desiredName "other-isp-pppoe"')&&branded.includes(':local desiredName "other-isp-monitor"'));
+  assert.ok(branded.includes(':local legacyName "jos-erp-router-agent"')&&branded.includes(':local legacyName "jos-erp-telemetry-heartbeat"'));
+  assert.ok(branded.includes('erp-managed:https%3A%2F%2Ferp.example:22:pppoe')&&branded.includes('erp-managed:https%3A%2F%2Ferp.example:22:monitor'));
+  assert.ok(branded.includes("Ambiguous ERP scripts; no changes made")&&branded.includes("Another scheduler references this script; no changes made"));
+  assert.ok(branded.includes('script=[:jobname]')&&branded.includes('source=$newSource comment=$ownerMarker'));
+  assert.ok(!branded.includes("/system script remove")&&!branded.includes("/system scheduler remove"));
+  const brandedPppoe=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"pppoe",{brandName:"Other ISP"});
+  const brandedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",{brandName:"Other ISP"});
+  // A branded both-role installer rejects invalid PPPoE ownership BEFORE
+  // touching monitoring. Standalone roles stay independent and unchanged.
+  assert.ok(branded.startsWith('{\n  :local desiredName "other-isp-pppoe"'),
+    "PPPoE ownership preflight must precede the monitor installer");
+  for(const text of [
+    "Combined installer: ambiguous PPPoE scripts",
+    "Combined installer: ambiguous PPPoE schedulers",
+    "Combined installer: orphaned PPPoE scheduler",
+    "Combined installer: PPPoE scheduler ownership mismatch",
+    "Combined installer: PPPoE endpoint mismatch",
+    "Combined installer: PPPoE registration mismatch",
+    "Combined installer: unsupported PPPoE source",
+    "Combined installer: PPPoE token declaration missing",
+    "Combined installer: ambiguous PPPoE token",
+    "Combined installer: PPPoE token is unquoted",
+    "Combined installer: PPPoE token closing quote missing",
+    "Combined installer: PPPoE token format mismatch",
+  ]){
+    assert.ok(branded.includes(text),"Missing combined-install preflight: "+text);
+    assert.ok(branded.indexOf(text)<branded.indexOf(':local desiredName "other-isp-monitor"'),
+      "PPPoE preflight must run before monitoring writes: "+text);
+  }
+  // Both roles must be read-only preflighted before any source replacement:
+  // an existing monitor with an unknown identity must not strand PPPoE changes.
+  const monitorWrite=branded.indexOf(':local newSource (');
+  assert.ok(monitorWrite>0,"Combined installer must contain a monitored source payload");
+  // RouterOS conversion can reject an application-valid interval. Both role
+  // conversions must be checked before either installer starts mutating state.
+  for(const [pppoeSeconds,monitorSeconds] of [[15,45],[0,120],[27,0],[2147483647,19]]){
+    const paired=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"both",
+      {brandName:"Other ISP",pppoeSeconds,monitorSeconds,updateExistingIntervals:true});
+    const firstSource=paired.indexOf(':local newSource (');
+    assert.ok(firstSource>0);
+    const beforeWrite=paired.slice(0,firstSource);
+    for(const seconds of [pppoeSeconds,monitorSeconds]){
+      assert.ok(beforeWrite.includes(`[:typeof [:totime "${seconds}s"]]!="time"`),
+        `Both RouterOS interval conversions must precede source mutation: ${seconds}`);
+    }
+  }
+  for(const guard of [
+    "Combined installer: ambiguous monitor scripts",
+    "Combined installer: ambiguous monitor schedulers",
+    "Combined installer: orphaned monitor scheduler",
+    "Combined installer: monitor scheduler ownership mismatch",
+    "Combined installer: monitor endpoint mismatch",
+    "Combined installer: unsupported monitor source",
+    "Combined installer: ambiguous monitor token",
+  ]){
+    const at=branded.indexOf(guard);
+    assert.ok(at>=0&&at<monitorWrite,"Missing read-only monitor preflight before writes: "+guard);
+  }
+  assert.ok(!monitor.includes("Combined installer:")&&!pppoe.includes("Combined installer:"),
+    "Standalone role installers must keep their independent guards");
+  const brandedPairedOptions={brandName:"Other ISP",pppoeSeconds:15,monitorSeconds:45,updateExistingIntervals:true};
+  const brandedPairedMonitor=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"monitor",brandedPairedOptions);
+  const brandedPairedPppoe=buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,22,"pppoe",brandedPairedOptions);
+  assert.ok(branded.endsWith(brandedPairedMonitor+"\n\n"+brandedPairedPppoe),
+    "Successful both-role order remains monitor then PPPoE with identical interval options");
+  assert.ok(!brandedMonitor.includes("Combined installer:")&&!brandedPppoe.includes("Combined installer:"),
+    "Standalone roles must not inherit combined-only preflight");
+  // Preflight is not a transactional rollback: any runtime failure after
+  // monitor mutation still blocks real RouterOS rollout until recovery tests.
+
+  const decodedSource=part=>part.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0]
+    .split(" . "+String.fromCharCode(92,10)+"    ").map(l=>JSON.parse(l.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
+  const controlSource=decodedSource(brandedPppoe),monitorSource=decodedSource(brandedMonitor);
+  // The actual generated guard must distinguish linked router IDs that share a prefix.
+  const expectedEndpoint=part=>JSON.parse(part.match(/:local expectedEndpoint (.+);/)[1]);
+  const strictEndpoint=expectedEndpoint(brandedMonitor), legacyEndpoint=expectedEndpoint(monitor);
+  assert.equal(strictEndpoint,':local endpoint "https://erp.example/api/network-ingest/22"');
+  assert.equal(legacyEndpoint,'/api/network-ingest/22"');
+  assert.ok(monitorSource.includes(strictEndpoint));
+  for(const needle of [strictEndpoint,legacyEndpoint]){
+    assert.ok((':local endpoint "https://erp.example/api/network-ingest/22"').includes(needle));
+    for(const id of [2,220,221,2222])assert.ok(!(':local endpoint "https://erp.example/api/network-ingest/'+id+'"').includes(needle));
+  }
+  assert.ok(!(':local endpoint "https://another.example/api/network-ingest/22"').includes(strictEndpoint));
+  assert.ok(!(':local unrelated "https://erp.example/api/network-ingest/22"').includes(strictEndpoint));
+  const expectedAgentEndpoint=JSON.parse(brandedPppoe.match(/:local expectedAgentEndpoint (.+);/)[1]);
+  const expectedProfileKey=JSON.parse(brandedPppoe.match(/:local expectedProfileKey (.+);/)[1]);
+  assert.equal(expectedAgentEndpoint,':local api "https://erp.example/api/mikrotik/agent"');
+  assert.equal(expectedProfileKey,':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:22:pppoe"');
+  assert.ok(controlSource.includes(expectedAgentEndpoint)&&controlSource.includes(expectedProfileKey));
+  for(const wrong of [':local api "https://erp.example/api/mikrotik/agent-other"',':local unrelated "https://erp.example/api/mikrotik/agent"',':local api "https://another.example/api/mikrotik/agent"'])assert.ok(!wrong.includes(expectedAgentEndpoint));
+  for(const id of [2,220,221])assert.ok(!(':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:'+id+':pppoe"').includes(expectedProfileKey));
+  assert.ok(!(':local profilePollKey "erp-managed:https%3A%2F%2Ferp.example:22:monitor"').includes(expectedProfileKey));
+  assert.ok(brandedPppoe.indexOf("Existing split Router Agent belongs to a different or unknown registration")<brandedPppoe.indexOf("/system script set $scriptId source=$newSource"));
+  assert.ok(controlSource.includes("1.23")&&controlSource.includes("agent_role")&&controlSource.includes("/ack"));
+  const ackLine=program=>program.split("\n").find(line=>line.startsWith("  :local ackBody "));
+  const roleAckPrefix=JSON.stringify(JSON.stringify({agent_version:"1.23",agent_role:"pppoe"}).slice(0,-1)+',"results":');
+  assert.equal(ackLine(controlSource),'  :local ackBody ('+roleAckPrefix+' . $resultsJson . "}")');
+  assert.equal(ackLine(decodedSource(pppoe)).includes("agent_role"),false,"Legacy ACK envelope must remain unchanged");
+
+  assert.ok(controlSource.includes("/ppp profile print")&&controlSource.includes(">=5m"));
+  assert.ok(controlSource.includes("/ppp secret set")&&controlSource.includes("Only PPPoE commands are permitted"));
+  for(const forbidden of ["active_sessions","accounting_due","accounting_endpoint","ipam_binding","/ip neighbor print","/interface print stats","/ping address","/discovery","/ip dhcp-server lease make-static"])assert.ok(!controlSource.includes(forbidden),"PPPoE-only source leaked "+forbidden);
+  assert.ok(monitorSource.includes("active_sessions")&&monitorSource.includes("accounting_due")&&monitorSource.includes("agent_role"));
+  for(const forbidden of ["/ppp secret set","/ppp secret add","/ppp active remove","/ip dhcp-server lease make-static","ipam_binding","/ack"])assert.ok(!monitorSource.includes(forbidden),"Monitor source can perform writes: "+forbidden);
+  assert.ok(brandedPppoe.includes("Existing Router Agent does not match the supported 1.17+ source"));
+  assert.throws(()=>buildMikrotikRouterAgentInstaller(keyForInterval,originForInterval,null,"pppoe",{brandName:"Other ISP"}),/linked router registration/);
   console.log("PASS migrations, scoped ONU correlation, conflicts, manual mapping, RX thresholds, heartbeat, priority, create, toggle, active path, locking and two-script installer");
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

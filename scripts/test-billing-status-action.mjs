@@ -528,13 +528,18 @@ let principal={staffId:19,role:"cashier",name:"Cashier",permissions:["payments.v
 const scopeExports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/customer-branch-scope.server.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:scopeExports});
 const metadataExports={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/payment-referenced-months.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:metadataExports});
+const approvalPermissions={};
+const fixtureAuth={getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor?.permissions.includes("*")||actor?.permissions.includes(key)};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/daily-collection-permissions.server.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:approvalPermissions,require(name){if(name==="./auth.server")return fixtureAuth;throw new Error("Unexpected permissions import "+name);}});
 const routeExports={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/routes/daily-collection.tsx","utf8"),{fileName:"daily-collection.tsx",compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
  exports:routeExports,URL,Response,Intl,Date,console,
  require(name){
-   if(name==="../lib/auth.server")return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor?.permissions.includes("*")||actor?.permissions.includes(key)};
+   if(name==="../lib/auth.server")return fixtureAuth;
+   if(name==="../lib/daily-collection-permissions.server")return approvalPermissions;
    if(name==="../lib/customer-branch-scope.server")return scopeExports;
    if(name==="../lib/payment-referenced-months")return metadataExports;
+   if(name==="../lib/invoice-presentation")return {printedBrand:async()=>({companyName:"Fixture ISP",logo:"/jupiter-logo.svg",address:"Fixture business address",showLogo:true})};
    if(name==="../lib/ui-settings.server")return {requirePrint:async()=>{}};
    if(["react","react-router","react/jsx-runtime","../components/BillingStatusAction","../components/BillReceiveButton","../lib/use-ui-language"].includes(name)||name.endsWith(".css"))return {};
    throw new Error("Unexpected collection import "+name);
@@ -566,6 +571,7 @@ for(const column of ["received_by","entry_by","approved_by","advance_amount","pa
 sqlite.exec(`
  ALTER TABLE config_options ADD COLUMN category;
  ALTER TABLE config_options ADD COLUMN status;
+ CREATE TABLE erp_audit_logs(id INTEGER PRIMARY KEY, action TEXT, module TEXT, entity_type TEXT, entity_id TEXT, after_json TEXT);
  CREATE TABLE payment_change_history(id INTEGER PRIMARY KEY,payment_id,field_name,old_value,new_value,created_at,changed_by);
  UPDATE payments SET referenced_months_json='["2026-10","2026-12"]' WHERE id=716;
  UPDATE payments SET referenced_months_json='["2026-09"]' WHERE id=715;
@@ -601,3 +607,4 @@ assert.match(legacyButtonSource,/<QuickCollectDialog key=/);
 assert.match(legacyButtonSource,/phone=\{phone\} period=\{period\}.*allowed=\{allowed\}/);
 assert.match(billingListSource,/receivePeriod=\{d\.billingPeriod\}/);
 await import("./test-bill-receive-invoice-print.mjs");
+

@@ -33,10 +33,13 @@ const metadataSource=readFileSync("app/lib/payment-referenced-months.ts","utf8")
 const normalizeReferencedMonths=vm.runInNewContext(stripTypeScriptTypes(metadataSource)+"\nnormalizeReferencedMonths");
 const scopeSource=readFileSync("app/lib/customer-branch-scope.server.ts","utf8").replace("export const ","const ");
 const STAFF_CUSTOMER_SCOPE_SQL=vm.runInNewContext(stripTypeScriptTypes(scopeSource)+"\nSTAFF_CUSTOMER_SCOPE_SQL");
+const fixturePermission=(_actor,permission)=>permission!==deniedPermission;
+const permissionSource=readFileSync("app/lib/daily-collection-permissions.server.ts","utf8").replace(/^import .*;\s*$/gm,"").replaceAll("export ","");
+const approvalPermissions=vm.runInNewContext(stripTypeScriptTypes(permissionSource)+"\n({isScopedCollectionAdmin,isGlobalCollectionAdmin,canDeleteCollection,canReverseCollection})",{hasPermission:fixturePermission});
 function route(path){
   const source=readFileSync(path,"utf8").replace(/^import .*;\s*$/gm,"").replaceAll("export async function","async function");
   const context=vm.createContext({Response,Request,crypto,Intl,Date,console,
-    normalizeReferencedMonths,STAFF_CUSTOMER_SCOPE_SQL,getStaffSession:()=>({role:actorRole,staffId}),isSameOrigin:()=>true,hasPermission:(_actor,permission)=>permission!==deniedPermission,getPaymentSettlementScope:()=>({allowed:true})});
+    ...approvalPermissions,normalizeReferencedMonths,STAFF_CUSTOMER_SCOPE_SQL,getStaffSession:()=>({role:actorRole,staffId}),isSameOrigin:()=>true,hasPermission:fixturePermission,getPaymentSettlementScope:()=>({allowed:true})});
   return vm.runInContext(stripTypeScriptTypes(source)+"\naction",context);
 }
 const receive=route("app/routes/api.payments.tsx"),approve=route("app/routes/api.payment-approvals.tsx");
@@ -46,7 +49,7 @@ async function post(action,actor,payload){
   return {status:response.status,...await response.json()};
 }
 const pay=(amount,extra={})=>post(receive,1,{linked_customer_id:1,invoice_id:1,customer_code:"TEST",amount,payment_method:"cash",...extra});
-const decide=(id,decision="approve")=>post(approve,2,{payment_ids:[id],decision});
+const decide=(id,decision="approve",reason)=>post(approve,2,{payment_ids:[id],decision,reason});
 const state=()=>db.prepare("SELECT status FROM invoices WHERE id=1").get().status;
 const cash=()=>db.prepare("SELECT COALESCE(SUM(amount),0) total FROM finance_ledger_entries").get().total;
 const split=p=>[p.applied,p.advance,p.due];
@@ -63,7 +66,11 @@ assert.equal(stale.status,409,"A new pending collection invalidates the confirme
 assert.match(stale.error,/Invoice balance changed/);
 assert.deepEqual(counts(),beforeStale,"Stale entry must not reserve a reference or append a payment, audit or ledger row");
 assert.equal((await pay(100,{expected_remaining_paisa:"0"})).status,409,"The optional snapshot is integer paisa, not a coercible string");
-assert.equal((await decide(2,"reject")).success,true);assert.equal(cash(),300);
+assert.equal((await decide(2,"reject","   ")).status,400,"A blank rejection reason must not release the pending balance");
+assert.deepEqual(counts(),beforeStale);
+assert.equal((await decide(2,"reject","  Fixture: incorrect entry  ")).success,true);assert.equal(cash(),300);
+const rejectedAudit=db.prepare("SELECT after_json FROM erp_audit_logs WHERE action='payment.rejected' AND entity_id='2'").get();
+assert.equal(JSON.parse(rejectedAudit.after_json).reason,"Fixture: incorrect entry","Rejected advance retains the trimmed reason");
 assert.deepEqual(split(await pay(300)),[225,75,0]);
 assert.equal((await decide(3)).success,true);assert.equal(cash(),600);assert.equal(state(),"paid");
 assert.equal((await decide(3)).status,409);assert.equal(cash(),600);

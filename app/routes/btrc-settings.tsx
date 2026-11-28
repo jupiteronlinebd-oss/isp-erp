@@ -1,3 +1,4 @@
+import { collectorDisplayText } from "../lib/collector-display";
 import { useEffect, useState } from "react";
 import { useLoaderData } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -26,7 +27,7 @@ export default function BtrcSettings(){
  return <main style={{maxWidth:1200,margin:"0 auto",padding:18,color:"#1e293b"}}>
  <header style={{marginBottom:16}}><h1 style={{fontSize:24,margin:"0 0 5px"}}>{t("BTRC Accounting Settings")}</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Router-wise collection controls. New routers remain disabled until an authorized user enables collection.")}</p></header>
  <div style={{...card,background:"#fffbeb",borderColor:"#fde68a",fontSize:12,color:"#92400e",marginBottom:14}}>{t("Safety: Flow, NAT and DNS domain metadata can generate high-volume or sensitive records. Keep them OFF unless separately approved and tested. Retention is enforced automatically: operational, network and audit logs plus Monthly BTRC DIS snapshots are retained for 1825 days (5 years). Financial accounting records (invoices, payments and ledger) are retained for the lifetime of the ERP.")}</div>
- {error?<p style={{color:"#b91c1c",fontSize:13}}>{t(error)}</p>:null}{message?<p style={{color:"#166534",fontSize:13}}>{message.startsWith("Saved settings for ")?`${t("Saved settings for")} ${message.slice("Saved settings for ".length)}`:t(message)}</p>:null}
+ {error?<p style={{color:"#b91c1c",fontSize:13}}>{collectorDisplayText(t(error),"receiver")}</p>:null}{message?<p style={{color:"#166534",fontSize:13}}>{message.startsWith("Saved settings for ")?`${t("Saved settings for")} ${message.slice("Saved settings for ".length)}`:t(message)}</p>:null}
  {loading?<p>{t("Loading routers…")}</p>:rows.length===0?<div style={card}>{t("No registered network-ingest routers found. Register routers first; settings will appear here.")}</div>:<div style={{display:"grid",gap:12}}>{rows.map(row=><section key={row.router_id} style={card}>
  <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}><div><h2 style={{fontSize:16,margin:"0 0 4px"}}>{row.router_name}</h2><span style={{fontSize:11,color:"#64748b"}}>{t("Router ID")}: {row.router_id}</span></div>{toggle(row,"accounting_enabled","Enable BTRC accounting for this router")}</div>
  <div style={{display:"flex",gap:18,flexWrap:"wrap",marginTop:14,padding:"12px 0",borderTop:"1px solid #e2e8f0",borderBottom:"1px solid #e2e8f0"}}>
@@ -92,33 +93,33 @@ function HaBackupConfiguration(){
       style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8,width:"100%",boxSizing:"border-box"}}/>
    </label>;
  return <section aria-label={t("BTRC high-availability backup configuration")} style={{...card,marginTop:18,background:"#f8fafc"}}>
-   <h2 style={{fontSize:20,margin:"0 0 4px"}}>{t("BTRC High Availability · Local / Oracle / Cloudflare")}</h2>
+   <h2 style={{fontSize:20,margin:"0 0 4px"}}>{t("BTRC High Availability · Local / Remote Receiver / Cloudflare")}</h2>
    <p style={{fontSize:13,color:"#475569",margin:"0 0 12px"}}>
-     {t("Add or edit receiver and backup destination metadata below. This is an admin-only configuration draft, not an active connection. Saving cannot enable RouterOS logging, create Oracle servers, or upload customer data.")}
+     {t("Add or edit receiver and backup destination metadata below. This is an admin-only configuration draft, not an active connection. Saving cannot enable RouterOS logging, create Remote Receiver servers, or upload customer data.")}
    </p>
    <div style={{padding:"10px 12px",borderRadius:8,background:"#fff7ed",border:"1px solid #fed7aa",color:"#9a3412",fontSize:12,marginBottom:12}}>
      {t("Do not paste passwords, WireGuard private keys, R2 access keys or customer logs here. Set secrets directly on each authorized Ubuntu receiver. Live health and backup status remain unverified until independent hosts pass testing.")}
    </div>
-   {error&&<p role="alert" style={{color:"#b91c1c",fontSize:13}}>{t(error)}</p>}
-   {message&&<p role="status" style={{color:"#166534",fontSize:13}}>{t(message)}</p>}
+   {error&&<p role="alert" style={{color:"#b91c1c",fontSize:13}}>{collectorDisplayText(t(error),"receiver")}</p>}
+   {message&&<p role="status" style={{color:"#166534",fontSize:13}}>{collectorDisplayText(t(message),"receiver")}</p>}
    {loading?<p>{t("Loading draft…")}</p>:<div style={{display:"grid",gap:13}}>
      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(220px,1fr))",gap:12}}>
        {field(t("Local receiver · WireGuard IPv4"),"local_wireguard_ip","10.99.99.1")}
-       {field(t("Oracle receiver · WireGuard IPv4"),"oracle_wireguard_ip","10.99.99.3")}
+       {field(t("Remote Receiver · WireGuard IPv4"),"oracle_wireguard_ip","10.99.99.3")}
        {field(t("Receiver TCP port"),"receiver_port","6514","number")}
-       {field(t("Oracle region (label)"),"oracle_region","ap-mumbai-1")}
+       {field(t("Remote Receiver region (label)"),"oracle_region","ap-mumbai-1")}
        {field(t("Private R2 BTRC bucket name"),"r2_bucket","jupiterbd-btrc-log-backups")}
        {field(t("R2 S3 HTTPS endpoint"),"r2_endpoint","https://ACCOUNT_ID.r2.cloudflarestorage.com")}
        {field(t("Failure alert email"),"alert_email","noc@example.com","email")}
      </div>
      <p style={{fontSize:12,color:"#475569",margin:0}}>
        Backup plan: completed Dhaka-day archives, encrypted with an offline-held age key,
-       00:30 daily plus hourly retry, separate prefixes for Local/Oracle, no automatic deletion.
+       00:30 daily plus hourly retry, separate prefixes for Local/Remote Receiver, no automatic deletion.
        These settings describe your intended setup; they do not change host configuration automatically.
      </p>
      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}>
        <span style={{fontSize:11,color:"#64748b"}}>
-         {t("Status: Draft only · Local / Oracle / R2 not verified")}
+         {t("Status: Draft only · Local / Remote Receiver / R2 not verified")}
          {lastSaved?" · "+t("Last saved")+" "+lastSaved:""}
        </span>
        <button type="button" onClick={save} disabled={saving} style={{padding:"10px 16px",color:"#fff",fontWeight:700,background:"#164e91",border:0,borderRadius:8,cursor:"pointer"}}>
@@ -144,7 +145,7 @@ function DNSBCollectorDraft(){
  const save=async()=>{setBusy(true);setError("");setMessage("");try{const r=await fetch("/api/dnsb-collectors",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Save failed");setMessage("Draft saved. Local collector is NOT connected and Primary has NOT been activated.")}catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setBusy(false)}};
  return <section style={{...card,marginTop:18}} aria-label="DNSB-LOG Collector Management">
   <h2 style={{fontSize:20,margin:"0 0 5px"}}>DNSB-LOG · Collector Management</h2>
-  <p style={{fontSize:12,color:"#92400e"}}>Registration draft only · Status: Not configured / Not verified. No password or API token is accepted here. Existing Oracle receiver and backup remain unchanged.</p>
+  <p style={{fontSize:12,color:"#92400e"}}>Registration draft only · Status: Not configured / Not verified. No password or API token is accepted here. Existing Remote Receiver and backup remain unchanged.</p>
   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12}}>
    <label style={label}>Collector Name<input style={input} value={form.name} maxLength={80} onChange={e=>change("name",e.target.value)}/></label>
    <label style={label}>Server IP / Domain<input style={input} placeholder="collector.example.com" value={form.host} maxLength={253} onChange={e=>change("host",e.target.value)}/></label>
@@ -157,8 +158,8 @@ function DNSBCollectorDraft(){
    <label><input type="checkbox" checked={form.primary_requested} onChange={e=>change("primary_requested",e.target.checked)}/> Request Local as Primary (not active)</label>
   </div>
   <p style={{fontSize:12,color:"#64748b"}}>Connection testing, secure credential provisioning, online/offline heartbeat and failover will become available only after an authenticated collector API and secret-storage integration are implemented and verified. Saving cannot switch production log routing.</p>
-  {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
-  {message&&<p role="status" style={{color:"#166534"}}>{message}</p>}
+  {error&&<p role="alert" style={{color:"#b91c1c"}}>{collectorDisplayText(error,"receiver")}</p>}
+  {message&&<p role="status" style={{color:"#166534"}}>{collectorDisplayText(message,"receiver")}</p>}
   <button type="button" disabled={busy} onClick={save} style={{padding:"10px 16px",background:"#164e91",color:"white",border:0,borderRadius:8}}>{busy?"Saving…":"Save Collector Draft"}</button>
  </section>
 }
@@ -188,7 +189,7 @@ function DnsbCollectorDraft(){
    <label><input type="checkbox" checked={form.primary_requested} onChange={e=>update("primary_requested",e.target.checked)}/> Request Local as Primary</label>
   </div>
   <p style={{fontSize:12,color:"#92400e"}}>Password / token: configure through a dedicated encrypted secret-management integration when available. No credentials are stored in this draft. Connection status: Not verified. Primary routing: Unchanged.</p>
-  {error?<p role="alert" style={{color:"#b91c1c"}}>{error}</p>:null}{notice?<p role="status" style={{color:"#166534"}}>{notice}</p>:null}
+  {error?<p role="alert" style={{color:"#b91c1c"}}>{collectorDisplayText(error,"receiver")}</p>:null}{notice?<p role="status" style={{color:"#166534"}}>{collectorDisplayText(notice,"receiver")}</p>:null}
   <button type="button" disabled={busy} onClick={save} style={{background:"#164e91",color:"white",padding:"10px 15px",border:0,borderRadius:8,fontWeight:700}}>{busy?"Saving…":"Save Collector Draft"}</button>
  </section>;
 }

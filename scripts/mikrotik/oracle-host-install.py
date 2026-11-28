@@ -189,9 +189,10 @@ def validate_input(value):
     _ = url.port
     policy = value.get("policy")
     if (not isinstance(policy, dict) or not {"private_networks", "allow_public_api_ssl"} <= set(policy)
-            or not set(policy) <= {"private_networks", "allow_public_api_ssl", "allow_public_plain_api"}
+            or not set(policy) <= {"private_networks", "allow_public_api_ssl", "allow_public_plain_api", "allow_router_collection"}
             or type(policy.get("allow_public_api_ssl")) is not bool
-            or type(policy.get("allow_public_plain_api", False)) is not bool):
+            or type(policy.get("allow_public_plain_api", False)) is not bool
+            or type(policy.get("allow_router_collection", False)) is not bool):
         raise InstallError("invalid_global_policy")
     networks = policy.get("private_networks")
     if not isinstance(networks, list) or not 1 <= len(networks) <= 32:
@@ -251,7 +252,7 @@ def install(value):
     os.umask(0o077)
     host_preflight()
     helpers, version, files = validate_input(value)
-    key, existing_env = key_for_install(value["oracle_key"], value["key_from_existing_host_required"])
+    oracle_config_key, existing_env = key_for_install(value["oracle_key"], value["key_from_existing_host_required"])
     config = {"schema": 1, "mode": "read-only", "allow_pppoe_changes": False,
               "endpoint": value["origin"] + "/api/nms/agent-config", "poll_interval_seconds": 60,
               "private_networks": value["policy"]["private_networks"],
@@ -288,16 +289,26 @@ def install(value):
         previous = helpers["strict_json"](old_config)
         if type(previous.get("allow_public_plain_api", False)) is not bool:
             raise InstallError("invalid_existing_public_plain_api_policy")
-        if "allow_public_plain_api" in value["policy"]:
-            # A policy-only authorization must not widen existing private routes,
-            # enable public TLS, or silently change the enrolled ERP origin.
+        if type(previous.get("allow_router_collection", False)) is not bool:
+            raise InstallError("invalid_existing_router_collection_policy")
+        policy_keys = ("allow_public_plain_api", "allow_router_collection")
+        overrides = {key: value["policy"][key] for key in policy_keys if key in value["policy"]}
+        if overrides:
+            # Local policy-only authorization preserves the enrolled endpoint,
+            # key, transport restrictions, private routes and service identity.
             if previous.get("endpoint") != config["endpoint"]:
                 raise InstallError("existing_host_origin_differs")
-            config = {**previous, "allow_public_plain_api": value["policy"]["allow_public_plain_api"]}
-        elif "allow_public_plain_api" in previous:
-            config["allow_public_plain_api"] = previous["allow_public_plain_api"]
-    if old_config is None and "allow_public_plain_api" in value["policy"]:
-        config["allow_public_plain_api"] = value["policy"]["allow_public_plain_api"]
+            if previous.get("mode") != "read-only" or previous.get("allow_pppoe_changes") is not False:
+                raise InstallError("existing_host_read_only_policy_required")
+            config = {**previous, **overrides}
+        else:
+            for key in policy_keys:
+                if key in previous:
+                    config[key] = previous[key]
+    if old_config is None:
+        for key in ("allow_public_plain_api", "allow_router_collection"):
+            if key in value["policy"]:
+                config[key] = value["policy"][key]
     new_config = (json.dumps(config, separators=(",", ":"), sort_keys=True) + "\n").encode()
     _, fragment = systemctl("show", UNIT, "--property=FragmentPath", "--value", required=False)
     _, overrides = systemctl("show", UNIT, "--property=DropInPaths", "--value", required=False)
@@ -326,7 +337,7 @@ def install(value):
             atomic(disk(name), raw, 0o644)
     helpers["offline_checks"](disk(bundle_path))
     if existing_env is None:
-        atomic(disk(ENV), ("JUPITER_ORACLE_CONFIG_TOKEN=" + key + "\n").encode(), 0o600)
+        atomic(disk(ENV), ("JUPITER_ORACLE_CONFIG_TOKEN=" + oracle_config_key + "\n").encode(), 0o600)
     changed = old_config != new_config or old_unit != new_unit
     atomic(disk(CONFIG), new_config, 0o600)
     if old_unit != new_unit:
@@ -350,6 +361,7 @@ def install(value):
     return {"setup": "updated" if changed and old_unit else "installed" if old_unit is None else "unchanged",
             "unit": UNIT, "service": "active", "version": version,
             "capabilities": value["bundle"]["capabilities"], "connection_tests": "awaiting_erp_results",
+            "collection_policy_enabled": config.get("allow_router_collection") is True,
             "collection_active": False}
 
 

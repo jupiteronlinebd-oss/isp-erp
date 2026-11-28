@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { readNmsIngestBody } from "../app/lib/nms-ingest-body.server.mjs";
 
 const LIMIT = 1_048_576;
@@ -21,6 +22,12 @@ const multibyte = await readNmsIngestBody(streamRequest([encoder.encode('{"name"
 assert.equal(multibyte.ok, true, "decodes valid multibyte UTF-8 by byte count");
 assert.equal(multibyte.body.name, "বাংলা");
 
+const digestBytes=encoder.encode('{ "name": "বাংলা" }');
+const hashed=await readNmsIngestBody(streamRequest([digestBytes.subarray(0,9),digestBytes.subarray(9)]),1024,true);
+assert.equal(hashed.ok,true);
+assert.equal(hashed.payloadHash,createHash("sha256").update(digestBytes).digest("hex"));
+assert.equal((await readNmsIngestBody(streamRequest([digestBytes]),1024)).payloadHash,undefined);
+assert.deepEqual(await readNmsIngestBody(streamRequest([digestBytes]),digestBytes.length-1,true),{ok:false,reason:"too_large"});
 const exactBody = `"${"a".repeat(LIMIT - 2)}"`;
 assert.equal(encoder.encode(exactBody).byteLength, LIMIT);
 const exact = await readNmsIngestBody(streamRequest([encoder.encode(exactBody)]));
@@ -73,7 +80,6 @@ assert.ok(bodyRead > tokenLookup, "rejects unauthorized tokens before consuming 
 console.log("PASS: NMS ingest body limit, UTF-8/JSON validation and auth-before-body contract");
 
 const { stripTypeScriptTypes } = await import("node:module");
-const { createHash } = await import("node:crypto");
 const source = stripTypeScriptTypes(ingestRoute)
   .replace(/^import .*$/gm, "")
   .replace("export async function action", "return async function action");
@@ -238,5 +244,37 @@ const wrongAgent=await snapshot("s4",t4,400,1,"online",macA,tokenB);
 assert.equal(wrongAgent.status,409);
 assert.equal((await wrongAgent.json()).receipt,undefined);
 assert.deepEqual(state(),newest);
+// Exercise the actual alert engine with the already installed NMS schema.
+sqlite.exec("ALTER TABLE network_devices ADD COLUMN name TEXT; UPDATE network_devices SET name='Fixture OLT' WHERE id=1; INSERT INTO branches VALUES(2); INSERT INTO network_devices(id,branch_id,pop_id,name) VALUES(2,2,NULL,'Other OLT'); INSERT INTO nms_alert_rules(id,branch_id,pop_id,rule_type,is_enabled) VALUES(101,1,1,'group_power_drop',1),(102,2,NULL,'group_power_drop',1)");
+const alertSource=stripTypeScriptTypes(readFileSync("workers/lib/nms-alerts.ts","utf8")).replace(/export async function /g,"async function ");
+const {evaluatePonLos,evaluateNmsAlerts}=new Function(alertSource+"\nreturn {evaluatePonLos,evaluateNmsAlerts};")();
+const recent=new Date(Date.now()-1000).toISOString(),stale=new Date(Date.now()-600000).toISOString();
+const setOnu=(device,port,key,status,stamp)=>sqlite.prepare("INSERT INTO nms_olt_onus(olt_device_id,pon_port_key,onu_key,status,last_seen_at) VALUES(?,?,?,?,?) ON CONFLICT(olt_device_id,pon_port_key,onu_key) DO UPDATE SET status=excluded.status,last_seen_at=excluded.last_seen_at").run(device,port,key,status,stamp);
+const incidents=()=>sqlite.prepare("SELECT rule_id,device_id,entity_key,resolved_at FROM nms_alert_events WHERE entity_kind='pon' ORDER BY id").all();
+setOnu(1,"pon-los","a","los",recent);
+setOnu(1,"pon-los","b","los",stale);
+setOnu(2,"pon-los","a","los",recent);
+await evaluatePonLos(actual,1,["pon-los"]);
+assert.equal(incidents().length,0,"stale LOS or another OLT cannot establish a shared outage");
+setOnu(1,"pon-los","b","los",recent);
+await Promise.all([evaluatePonLos(actual,1,["pon-los"]),evaluatePonLos(actual,1,["pon-los","pon-los"])]);
+assert.equal(incidents().length,1,"concurrent collectors create one PON incident");
+assert.equal(incidents()[0].rule_id,101,"preserve rule Branch/POP scope");
+setOnu(1,"pon-los","a","online",recent);
+setOnu(1,"pon-los","b","online",stale);
+await evaluatePonLos(actual,1,["pon-los"]);
+assert.equal(incidents()[0].resolved_at,null,"stale online status cannot resolve an incident");
+setOnu(1,"pon-los","b","unknown",recent);
+await evaluatePonLos(actual,1,["pon-los"]);
+assert.equal(incidents()[0].resolved_at,null);
+setOnu(1,"pon-los","b","online",recent);
+await evaluatePonLos(actual,1,["pon-los"]);
+assert.ok(incidents()[0].resolved_at,"all known ONUs freshly online establish recovery");
+setOnu(1,"pon-los","a","los",recent);setOnu(1,"pon-los","b","los",recent);
+const committed=sqlite.prepare("SELECT id,olt_device_id,pon_port_key,onu_key,status,rx_power_dbm FROM nms_olt_onus WHERE olt_device_id=1 AND pon_port_key='pon-los'").all();
+await evaluateNmsAlerts(actual,1,[],committed);
+assert.equal(incidents().length,2,"next outage creates a new incident via actual alert engine");
+assert.equal(incidents()[1].resolved_at,null);
 sqlite.close();
 console.log("PASS: late/equal NMS snapshot ACK preserves latest state, previous snapshot, rate baseline, alert inputs and manual mapping");
+console.log("PASS: fresh PON LOS grouping, concurrent deduplication, Branch/POP scope and evidence-based recovery");

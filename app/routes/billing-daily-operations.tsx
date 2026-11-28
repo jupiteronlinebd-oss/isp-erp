@@ -109,7 +109,7 @@ export default function DailyBillingOperations(){
     return "?"+qs.toString();
   };
   return <main style={{margin:"0 auto",maxWidth:1100,padding:"20px 16px",color:"#163252"}}>
-    <Link to="/billing" style={{color:"#1167a0",fontSize:13}}>{t("← Billing")}</Link>
+    <Link to="/billing/list" style={{color:"#1167a0",fontSize:13}}>{t("← Billing")}</Link>
     <h1 style={{fontSize:25,margin:"12px 0 4px"}}>{t("Daily Billing & Expiry Preview")}</h1>
     <p style={{fontSize:13,color:"#52657e",margin:"0 0 18px"}}>
       Asia/Dhaka: {data.date_dhaka} · Scheduled daily preflight at 12:05 AM (UTC 18:05)

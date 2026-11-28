@@ -11,6 +11,7 @@ import argparse
 from contextlib import nullcontext
 from unittest.mock import patch
 import errno
+import hmac
 import ipaddress
 import http.client
 from urllib.parse import urlsplit, urlencode
@@ -368,8 +369,24 @@ def ping_duration_us(value):
         raise ValueError("ping duration out of range")
     return duration
 
-def measured_ping(rows):
-    # The fixed command sends exactly three unicast requests. A partial,
+def approved_ping_target(value):
+    # Canonical IPv4 only: never accept DNS, CLI fragments or additional words.
+    if not isinstance(value, str):
+        raise ValueError("invalid ping target")
+    address = ipaddress.IPv4Address(value)
+    first = address.packed[0]
+    if str(address) != value or first == 0 or first == 127 or first >= 224:
+        raise ValueError("invalid ping target")
+    return value
+
+
+def measured_ping_command(target):
+    return ("/ping", "=address=" + approved_ping_target(target), "=count=3", "=interval=1s")
+
+
+def measured_ping(rows, target="1.1.1.1"):
+    target = approved_ping_target(target)
+    # The bounded command sends exactly three unicast requests. A partial,
     # unsupported or contradictory reply is not evidence of packet loss.
     if len(rows) != 3:
         raise ValueError("incomplete ping observation")
@@ -380,20 +397,29 @@ def measured_ping(rows):
         status = row.get("status", "")
         host = row.get("host")
         if status == "timeout":
-            if row.get("time") not in (None, "") or host not in (None, "", "1.1.1.1"):
+            if row.get("time") not in (None, "") or host not in (None, "", target):
                 raise ValueError("contradictory timeout")
-        elif status in ("", "echo reply") and host == "1.1.1.1":
+        elif status in ("", "echo reply") and host == target:
             times.append(ping_duration_us(row.get("time")))
         else:
             raise ValueError("unsupported ping reply")
         if "sent" in row or "received" in row:
             if row.get("sent") != str(seq + 1) or row.get("received") != str(len(times)):
                 raise ValueError("contradictory cumulative ping counts")
-    return {"target": "1.1.1.1", "sent": 3, "received": len(times),
+    return {"target": target, "sent": 3, "received": len(times),
             "packet_loss_percent": round((3 - len(times)) * 100 / 3, 2),
             "min_rtt_us": min(times) if times else None,
             "avg_rtt_us": round(sum(times) / len(times), 3) if times else None,
             "max_rtt_us": max(times) if times else None}
+
+class RouterTestPhaseError(ValueError):
+    """Sanitized phase failure for the ERP one-shot test; never include remote text."""
+    def __init__(self, reason):
+        if reason not in ("api_login_failed", "api_identity_failed", "api_resource_failed"):
+            raise ValueError("invalid test failure phase")
+        super().__init__(reason)
+        self.reason = reason
+
 
 def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
           tls_context=ssl.create_default_context, credential=None, test_only=False):
@@ -403,6 +429,8 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
     transport, port, _ = connection_plan({**r, "alternate_management_hosts": []}, ip, test_only=test_only)
     if measure:
         measurement_config(r)
+        if ping:
+            target = approved_ping_target(r.get("ping_target", "1.1.1.1"))
     user, password = credential if credential is not None else (os.environ.get(r["username_env"]), os.environ.get(r["password_env"]))
     if not user or not password or len(user) > 256 or len(password) > 1024:
         raise ValueError("credentials unavailable")
@@ -425,23 +453,40 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                    if context is not None else nullcontext(tcp))
         with channel as conn:
             reader = Reader(conn)
-            conn.sendall(sentence(("/login", "=name=" + user, "=password=" + password)))
-            # v7 login returns !done on success; a challenge/extra data is not accepted.
-            if reader.response(login=True):
-                raise ValueError("unexpected login response")
+            try:
+                conn.sendall(sentence(("/login", "=name=" + user, "=password=" + password)))
+                # v7 login returns !done on success; a challenge/extra data is not accepted.
+                if reader.response(login=True):
+                    raise ValueError("unexpected login response")
+            except ssl.SSLError:
+                raise
+            except (OSError, ValueError, EOFError, TypeError, KeyError):
+                if test_only:
+                    raise RouterTestPhaseError("api_login_failed") from None
+                raise
             result["api_authenticated"] = True
             result["api_ssl_authenticated"] = transport == "api-ssl"
             if test_only:
                 serial = optional_test_serial(r)
                 result["identity_verified"] = False
                 if serial is not None:
-                    conn.sendall(sentence(IDENTITY))
-                    identity = reader.response()
-                    if len(identity) != 1 or identity[0].get("serial-number") != serial:
-                        raise ValueError("RouterBOARD identity mismatch")
+                    try:
+                        conn.sendall(sentence(IDENTITY))
+                        identity = reader.response()
+                        if len(identity) != 1 or identity[0].get("serial-number") != serial:
+                            raise ValueError("RouterBOARD identity mismatch")
+                    except ssl.SSLError:
+                        raise
+                    except (OSError, ValueError, EOFError, TypeError, KeyError):
+                        raise RouterTestPhaseError("api_identity_failed") from None
                     result["identity_verified"] = True
-                conn.sendall(sentence(RESOURCE))
-                health_metrics(reader.response())
+                try:
+                    conn.sendall(sentence(RESOURCE))
+                    health_metrics(reader.response())
+                except ssl.SSLError:
+                    raise
+                except (OSError, ValueError, EOFError, TypeError, KeyError):
+                    raise RouterTestPhaseError("api_resource_failed") from None
                 result["resource_verified"] = True
                 return result
             # New transport modes never interpret measurements for an unpinned router.
@@ -460,9 +505,9 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                 result["measured"] = measured_metrics(r, read_metric)
                 # Do not duplicate full-table health/PPP/interface polls.
                 if ping:
-                    conn.sendall(sentence(PING))
+                    conn.sendall(sentence(measured_ping_command(target)))
                     rows = reader.response()
-                    result["ping"] = measured_ping(rows)
+                    result["ping"] = measured_ping(rows, target)
                     result["ping_reply_records"] = result["ping"]["received"]
                 return result
             for key, flag, cmd in (
@@ -482,6 +527,212 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                 else:
                     result[key] = len(rows)
     return result
+
+
+# Staged Oracle execution primitive. The deployed read-only controller cannot
+# reach this function. A future machine route MUST provide an exact,
+# device-scoped, attempt-specific durable claim and authorization callback.
+# Never use this as an arbitrary RouterOS API proxy or retry an uncertain write.
+def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
+                       consume_authorization, state_only=True, dial=socket.create_connection,
+                       tls_context=ssl.create_default_context, permit_clock=time.monotonic):
+    attempted = False
+    base = {}
+    try:
+        if (type(command) is not dict or not callable(authorize)
+                or not callable(consume_authorization) or not callable(permit_clock)):
+            raise ValueError("explicit command, current claim check and one-shot permit required")
+        command = dict(command)
+        expected_keys = {"id", "customer_id", "username", "password", "service",
+                         "profile", "profile_warning", "enabled", "force_password", "control_version"}
+        if set(command) != expected_keys:
+            raise ValueError("unsupported command shape")
+        for key in ("id", "customer_id"):
+            if type(command[key]) is not int or not 1 <= command[key] <= (1 << 53) - 1:
+                raise ValueError("invalid command identity")
+        version = command["control_version"]
+        if version is not None and (type(version) is not int or not 1 <= version <= (1 << 53) - 1):
+            raise ValueError("invalid control version")
+        base = {"id": command["id"], "control_version": version}
+        def field(value, limit, required=False):
+            if (not isinstance(value, str) or len(value) > limit or
+                    (required and (not value or value.strip() != value)) or
+                    any(ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+                raise ValueError("invalid command field")
+            return value
+        username = field(command["username"], 128, True)
+        profile = field(command["profile"], 128)
+        password = field(command["password"], 1024)
+        warning = field(command["profile_warning"], 240)
+        enabled, force = command["enabled"], command["force_password"]
+        if (command["service"] != "pppoe" or type(enabled) is not bool or
+                type(force) is not bool or (force and not password) or type(state_only) is not bool):
+            raise ValueError("invalid PPPoE command")
+        # The current ERP approval is pppoe_state only. Provisioning, profile
+        # and password changes require a separate future capability grant.
+        if state_only and (force or password or profile or warning):
+            raise ValueError("state-only capability cannot provision or change credentials/profile")
+        if r.get("allow_pppoe_changes") is not True:
+            raise ValueError("local PPPoE management not enabled")
+        serial = expected_serial(r)
+        # Public plain API is test-only, even with a source-IP restriction.
+        transport, port, _ = connection_plan(
+            {**r, "alternate_management_hosts": []}, ip, test_only=False)
+        if r.get("access_mode", "private") == "private" and r.get("private_route_confirmed") is not True:
+            raise ValueError("protected private path required")
+        if not isinstance(credential, tuple) or len(credential) != 2:
+            raise ValueError("dedicated management credential required")
+        user = field(credential[0], 128, True)
+        secret = field(credential[1], 1024)
+        if not secret:
+            raise ValueError("management credential unavailable")
+        context = None
+        if transport == "api-ssl":
+            if not isinstance(ca, str) or not Path(ca).is_absolute():
+                raise ValueError("trusted CA required")
+            context = tls_context(cafile=ca)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+                raise ValueError("TLS certificate verification required")
+        elif ca is not None:
+            raise ValueError("unexpected TLS configuration")
+        permit_deadline = None
+
+        def check_claim():
+            # Current authorization is a non-consuming check, not the
+            # one-shot server permit. Check expiry on both sides of the
+            # network call so a slow response cannot extend a permit.
+            if permit_deadline is not None and permit_clock() >= permit_deadline:
+                raise ValueError("management permit expired")
+            if authorize() is not True:
+                raise ValueError("command authorization changed")
+            if permit_deadline is not None and permit_clock() >= permit_deadline:
+                raise ValueError("management permit expired")
+        check_claim()
+        with connect_tcp(ip, dial, port=port) as tcp:
+            channel = (context.wrap_socket(tcp, server_hostname=r.get("tls_server_name") or ip)
+                       if context is not None else nullcontext(tcp))
+            with channel as conn:
+                reader = Reader(conn)
+                conn.sendall(sentence(("/login", "=name=" + user, "=password=" + secret)))
+                reader.response(login=True)
+                def read(words):
+                    conn.sendall(sentence(words))
+                    return reader.response()
+                identity = read(IDENTITY)
+                if len(identity) != 1 or identity[0].get("serial-number") != serial:
+                    raise ValueError("management router identity mismatch")
+                # The ERP issues the immutable permit only once, after the
+                # authenticated device identity matches. Never retry this
+                # callback, even after a timeout or a lost response.
+                permit_deadline = permit_clock() + MAX_SECONDS
+                if consume_authorization() is not True:
+                    raise ValueError("management permit unavailable")
+                check_claim()
+                def write(words):
+                    nonlocal attempted
+                    check_claim()
+                    attempted = True  # before I/O; lost responses are uncertain
+                    conn.sendall(sentence(words))
+                    if reader.response():
+                        raise ValueError("unexpected mutation response")
+                def valid_id(value):
+                    return isinstance(value, str) and re.fullmatch(r"\*[0-9A-Fa-f]+", value)
+                def lookup():
+                    rows = read(("/ppp/secret/print", "=.proplist=.id,name,service,disabled,profile",
+                                 "?name=" + username))
+                    if len(rows) > 1:
+                        raise ValueError("ambiguous PPP secret")
+                    if not rows:
+                        return None
+                    row = rows[0]
+                    if (row.get("name") != username or row.get("service") not in ("pppoe", "any") or
+                            not valid_id(row.get(".id")) or row.get("disabled") not in ("true", "false", "yes", "no") or
+                            not isinstance(row.get("profile"), str)):
+                        raise ValueError("invalid PPP secret readback")
+                    return row
+                def active():
+                    rows = read(("/ppp/active/print", "=.proplist=.id,name,service",
+                                 "?name=" + username))
+                    ids = []
+                    for row in rows:
+                        if row.get("name") != username or not valid_id(row.get(".id")):
+                            raise ValueError("unexpected session identity")
+                        if row.get("service") == "pppoe":
+                            ids.append(row[".id"])
+                    if len(ids) != len(set(ids)):
+                        raise ValueError("ambiguous active session")
+                    return ids
+                desired_disabled = "no" if enabled else "yes"
+                initial = lookup()
+                if state_only and (initial is None or initial["service"] != "pppoe"):
+                    raise ValueError("state-only capability requires existing exact PPPoE secret")
+                kick = not enabled
+                if initial is None:
+                    if not password or not profile:
+                        raise ValueError("missing provisioning data")
+                    write(("/ppp/secret/add", "=name=" + username, "=password=" + password,
+                           "=service=pppoe", "=profile=" + profile, "=disabled=" + desired_disabled))
+                else:
+                    updates = []
+                    if force:
+                        updates.append("=password=" + password)
+                    if profile and initial["profile"] != profile:
+                        updates.append("=profile=" + profile)
+                        kick = True
+                    if initial["service"] != "pppoe":
+                        updates.append("=service=pppoe")
+                        kick = True
+                    if (initial["disabled"] in ("false", "no")) != enabled:
+                        updates.append("=disabled=" + desired_disabled)
+                    if updates:
+                        write(("/ppp/secret/set", "=.id=" + initial[".id"], *updates))
+                final = lookup()
+                if (final is None or final["service"] != "pppoe" or
+                        (final["disabled"] in ("false", "no")) != enabled or
+                        (profile and final["profile"] != profile) or
+                        (initial is not None and initial[".id"] != final[".id"])):
+                    raise ValueError("PPP secret readback mismatch")
+                # An accepted add/set response and metadata readback alone do
+                # not prove a new password was stored. Read only the exact
+                # target, only after an explicitly authorized password write.
+                # Never return or persist the secret. If the RouterOS account
+                # cannot read it (e.g. sensitive permission is absent), the
+                # mutation is uncertain and must not be automatically replayed.
+                if initial is None or force:
+                    check_claim()
+                    password_rows = read(("/ppp/secret/print", "=.proplist=.id,name,password",
+                                          "?name=" + username))
+                    if len(password_rows) != 1:
+                        raise ValueError("PPP password readback unavailable")
+                    password_row = password_rows[0]
+                    observed = password_row.get("password")
+                    if (password_row.get(".id") != final[".id"] or password_row.get("name") != username
+                            or not isinstance(observed, str) or not observed
+                            or all(ch in "*•" for ch in observed)
+                            or not hmac.compare_digest(observed.encode("utf-8"), password.encode("utf-8"))):
+                        raise ValueError("PPP password readback unconfirmed")
+                if kick:
+                    for session_id in active():
+                        # Recheck exact username/session immediately before removal.
+                        if session_id not in active():
+                            continue
+                        write(("/ppp/active/remove", "=.id=" + session_id))
+                sessions = active()
+                if not enabled and sessions:
+                    raise ValueError("disabled PPPoE still active")
+                check_claim()
+                return {**base, "success": True, "outcome": "verified",
+                        "username": username, "service": "pppoe", "profile": final["profile"],
+                        "profile_synced": not bool(warning), "profile_warning": warning,
+                        "enabled": enabled, "online": bool(sessions), "error": ""}
+    except (OSError, ValueError, EOFError, TypeError, KeyError, RuntimeError):
+        # No raw RouterOS text, credentials, or customer details in errors.
+        return {**base, "success": False,
+                "outcome": "write_outcome_unconfirmed" if attempted else "rejected_before_write",
+                "error": "Router write outcome unconfirmed; reconcile before retry" if attempted
+                         else "Oracle PPPoE command rejected before write"}
+
 
 def probe_paths(r, primary, ca, ping, measure=False, run=probe):
     transport, _, paths = connection_plan(r, primary)
@@ -649,6 +900,8 @@ def sync_test_once(endpoint, local, token, request=sync_request, run=probe):
             reason = "tcp_unreachable"
         except ssl.SSLError:
             reason = "tls_verification_failed"
+        except RouterTestPhaseError as failure:
+            reason = failure.reason
         except (OSError, ValueError, EOFError, TypeError, KeyError):
             reason = "api_identity_or_resource_failed"
     outcome = "passed" if reason == "verified" else "failed"
@@ -705,6 +958,11 @@ def sync_self_test():
     def resource_only(*args, **kwargs):
         return {"resource_verified":True,"identity_verified":False}
     assert sync_test_once(endpoint,local,token,request,resource_only)["reason"]=="api_identity_or_resource_failed"
+    for phase in ("api_login_failed", "api_identity_failed", "api_resource_failed"):
+        def phase_failure(*args, **kwargs):
+            raise RouterTestPhaseError(phase)
+        assert sync_test_once(endpoint,local,token,request,phase_failure)["reason"]==phase
+        assert calls[-1]=={"revision":"b"*64,"result":"failed","reason":phase}
     # A changed public IP/port comes from the ERP, not the enrollment file.
     grant.update(host="1.1.1.1",port=3329,revision="c"*64)
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
@@ -799,16 +1057,26 @@ def sync_probe_self_test():
             assert [value for event,value in events if event=="send"] == [login]+([sentence(IDENTITY)] if serial else [])+[sentence(RESOURCE)]
             assert "fixture-password" not in json.dumps(observed)
         # A provided pin still stops before reading resources when it mismatches.
-        events.clear()
-        incoming=done+sentence(("!re","=serial-number=OTHER"))+done+resource
-        try:run({**router,"expected_routerboard_serial":"TEST-SERIAL"},test_only=True)
-        except ValueError:assert [value for event,value in events if event=="send"]==[login,sentence(IDENTITY)]
-        else:raise AssertionError("wrong serial accepted in connection test")
-        events.clear()
-        incoming=done+done
-        try:run(router,test_only=True)
-        except ValueError:assert [value for event,value in events if event=="send"]==[login,sentence(RESOURCE)]
-        else:raise AssertionError("missing resources accepted without serial")
+        # Classify each phase, including malformed or rejected login; never copy
+        # the router's error text or credentials into an ERP receipt.
+        for response, serial, phase, sent in (
+                (sentence(("!trap","=message=PRIVATE-REMOTE-DETAIL"))+done, None,
+                 "api_login_failed", [login]),
+                (b"", None, "api_login_failed", [login]),
+                (done+sentence(("!re","=serial-number=OTHER"))+done+resource,
+                 "TEST-SERIAL", "api_identity_failed", [login,sentence(IDENTITY)]),
+                (done+done, None, "api_resource_failed", [login,sentence(RESOURCE)]),
+                (done+sentence(("!trap","=message=PRIVATE-REMOTE-DETAIL"))+done,
+                 None, "api_resource_failed", [login,sentence(RESOURCE)])):
+            events.clear()
+            incoming=response
+            try:
+                run({**router,"expected_routerboard_serial":serial},test_only=True)
+            except RouterTestPhaseError as failure:
+                assert str(failure)==phase and failure.reason==phase
+                assert [value for event,value in events if event=="send"]==sent
+            else:
+                raise AssertionError("failed test phase accepted")
         # A JSON field cannot relax legacy probe requirements or path policy.
         for item, options in (({**router,"test_only":True},{}),
                               ({**router,"expected_routerboard_serial":"bad/serial"},{"test_only":True}),
@@ -927,6 +1195,26 @@ def self_test():
     assert measured_ping(replies) == {"target": "1.1.1.1", "sent": 3, "received": 2,
                                       "packet_loss_percent": 33.33, "min_rtt_us": 453,
                                       "avg_rtt_us": 749.0, "max_rtt_us": 1045}
+    # An approved dynamic target changes both the exact wire command and
+    # the reply identity. Legacy diagnostic calls keep their prior behavior.
+    dynamic = "192.0.2.9"
+    assert measured_ping_command(dynamic) == ("/ping", "=address=" + dynamic, "=count=3", "=interval=1s")
+    assert measured_ping_command("1.1.1.1") == PING
+    dynamic_replies = [{**row, "host": dynamic} for row in replies]
+    assert measured_ping(dynamic_replies, dynamic) == {**measured_ping(replies), "target": dynamic}
+    for bad in ("127.0.0.1", "224.0.0.1", "192.0.02.9", "192.0.2.256", "192.0.2.9\n", "example.test", None):
+        try:
+            measured_ping_command(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid ping command target accepted")
+    try:
+        measured_ping(replies, dynamic)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("wrong ping reply identity accepted")
     lost = measured_ping([{"seq": str(i), "status": "timeout"} for i in range(3)])
     assert lost["received"] == 0 and lost["packet_loss_percent"] == 100
     assert all(lost[k] is None for k in ("min_rtt_us", "avg_rtt_us", "max_rtt_us"))

@@ -1,3 +1,5 @@
+import { dispatchInvoiceWhatsapp, invoiceWhatsappWebhook } from "../app/lib/invoice-whatsapp.server";
+import { monthlyInvoicePortalUrl } from "../app/lib/invoice-delivery";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
 import {collectionKeyPrefix,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
@@ -19,8 +21,10 @@ import { runMonthEndCustomerInactivity } from "../app/lib/customer-month-end-ina
 import { sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "../app/lib/customer-branch-scope.server";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
-import { listTelemetryRegistrations, registerScopedHttpsRouter } from "../app/lib/mikrotik-telemetry-registrations.server";
+import { listTelemetryRegistrations, registerScopedHttpsRouter, withRouterTelemetryMetadata, detectRouterLocation } from "../app/lib/mikrotik-telemetry-registrations.server";
+import { withOracleRouterTestStatuses } from "../app/lib/nms-snmp-secret.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
 import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
 import { normalizePingTargetAddress } from "../app/lib/network-ping-target-address";
@@ -60,14 +64,14 @@ async function routerCommand(writer:WritableStreamDefaultWriter<Uint8Array>,read
   await writer.write(routerEncodeSentence(words));const rows:Record<string,string>[]=[];
   while(true){const reply=await reader.sentence();if(reply[0]==="!re")rows.push(routerAttributes(reply.slice(1)));else if(reply[0]==="!trap"||reply[0]==="!fatal")throw new Error(routerAttributes(reply.slice(1)).message||"Router API rejected the request.");else if(reply[0]==="!done")return rows;}
 }
-async function testRouterApi(hostInput:string,port:number,username:string,password:string,timeoutSeconds:number,readSerial=false):Promise<{version:string;boardName:string;serial?:string}>{
+async function testRouterApi(hostInput:string,port:number,username:string,password:string,timeoutSeconds:number,readSerial=false,readIdentity=false):Promise<{version:string;boardName:string;serial?:string;identity?:string}>{
   const host=validateRouterHost(hostInput);if(!Number.isInteger(port)||port<1||port>65535)throw new Error("API-SSL port must be between 1 and 65535.");
   if(!username.trim()||username.length>128||!password||password.length>256)throw new Error("Router API username and password are required.");
   const timeout=Math.max(5,Math.min(30,Math.floor(timeoutSeconds||10)));
   const socket=connect({hostname:host,port},{secureTransport:"on",allowHalfOpen:false});
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
-    const work=async()=>{const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();await routerCommand(writer,reader,["/login","=name="+username.trim(),"=password="+password]);const rows=await routerCommand(writer,reader,["/system/resource/print"]);const resource=rows[0]||{};if(!resource.version)throw new Error("RouterOS version was not returned.");let serial:string|undefined;if(readSerial){const boards=await routerCommand(writer,reader,["/system/routerboard/print","=.proplist=serial-number"]);const value=String(boards[0]?.["serial-number"]||"").trim();if(boards.length!==1||!/^[a-zA-Z0-9_-]{4,64}$/.test(value))throw new Error("Hardware serial unavailable");serial=value;}return{version:resource.version,boardName:resource["board-name"]||"MikroTik",serial};};
+    const work=async()=>{const reader=new RouterSentenceReader(socket.readable.getReader());const writer=socket.writable.getWriter();await routerCommand(writer,reader,["/login","=name="+username.trim(),"=password="+password]);const rows=await routerCommand(writer,reader,["/system/resource/print"]);const resource=rows[0]||{};if(!resource.version)throw new Error("RouterOS version was not returned.");let serial:string|undefined;if(readSerial){const boards=await routerCommand(writer,reader,["/system/routerboard/print","=.proplist=serial-number"]);const value=String(boards[0]?.["serial-number"]||"").trim();if(boards.length!==1||!/^[a-zA-Z0-9_-]{4,64}$/.test(value))throw new Error("Hardware serial unavailable");serial=value;}let identity:string|undefined;if(readIdentity){const rows=await routerCommand(writer,reader,["/system/identity/print","=.proplist=name"]);const value=String(rows[0]?.name||"").trim();if(rows.length===1&&value&&value.length<=80&&!/[\u0000-\u001f\u007f]/.test(value))identity=value;}return{version:resource.version,boardName:resource["board-name"]||"MikroTik",serial,identity};};
     return await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Connection timed out.")),timeout*1000);})]);
   }catch(error){const message=error instanceof Error?error.message:"";if(/certificate|tls|handshake/i.test(message))throw new Error("TLS certificate check failed. Configure API-SSL with a trusted certificate.");if(/password|login|not permitted|permission/i.test(message))throw new Error("Router API login failed. Check the account and its permissions.");if(/timed out|abort/i.test(message))throw new Error("Connection timed out. Check the public API-SSL port and firewall.");if(/disallowed address|cannot connect|proxy request/i.test(message))throw new Error("Router address is unreachable from ERP. Use a public API-SSL address.");throw new Error("Router API connection failed. Check public IP/DNS, API-SSL port, TLS certificate, and API permissions.");}
   finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
@@ -250,12 +254,19 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
   if(body?.operation==="register_scoped"){
-    const {branch_id:branchId,pop_id:popId=null,registration_id:registrationId=null}=body;
-    const name=typeof body.name==="string"?body.name.trim():"";
+    let {branch_id:branchId,pop_id:popId=null,registration_id:registrationId=null}=body;
+    const requestedName=typeof body.name==="string"?body.name.trim():"";
+    const requestId=body.request_id;
+    const name=requestedName|| (body.new_only===true&&typeof requestId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)?"Pending router "+requestId:"");
     const validId=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>0;
-    if(!name||name.length>80||!validId(branchId)||(popId!==null&&!validId(popId))||(registrationId!==null&&!validId(registrationId)))
+    const newOnly=body.new_only===true;
+    if(!name||name.length>80||(!validId(branchId)&&!(newOnly&&branchId===null&&popId===null))||(popId!==null&&!validId(popId))||(registrationId!==null&&!validId(registrationId)))
       return Response.json({success:false,error:"Enter a router name and a valid Branch/POP."},{status:400});
-    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId,body.collection_on===true);
+    if(newOnly&&branchId===null&&popId===null){
+      const detected=await detectRouterLocation(env.DB,session,{host:body.location_host,port:body.location_port,username:body.location_username});
+      if(detected){branchId=detected.branch_id;popId=detected.pop_id;}
+    }
+    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId,body.collection_on===true,newOnly);
   }
   // Reversible removal only. Never deactivate a connected, mapped or credentialed HTTPS router.
   if(body?.operation==="archive"||body?.operation==="restore"){
@@ -927,13 +938,48 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return Response.json({success:false,error:"JSON request body required."},{status:415});
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.manage"))return Response.json({success:false,error:"MikroTik management permission required."},{status:403});
  let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
- if(!Array.isArray(body?.ids)||body.ids.length<1||body.ids.length>100)return Response.json({success:false,error:"Select between 1 and 100 customers."},{status:400});
- const ids=body.ids.map(Number);
- if(new Set(ids).size!==ids.length||ids.some((id:number)=>!Number.isSafeInteger(id)||id<=0))return Response.json({success:false,error:"Customer IDs must be unique positive integers."},{status:400});
- const placeholders=ids.map(()=>"?").join(",");
- const rows=await env.DB.prepare("SELECT c.id,c.username,p.mikrotik_router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id IN ("+placeholders+") AND c.archived_at IS NULL").bind(...ids).all<any>();
- const customers=rows.results||[];
- if(customers.length!==ids.length)return Response.json({success:false,error:"One or more selected customers are unavailable."},{status:404});
+ try{
+ const all=body?.mode==="all";
+ if(body?.mode!==undefined&&body.mode!=="selected"&&!all)return Response.json({success:false,error:"Invalid sync mode."},{status:400});
+ const scope=networkIsAdmin(session)?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
+ const scopeArgs=networkIsAdmin(session)?[]:[session.staffId];
+ const mapping="COALESCE(NULLIF(c.mikrotik_router_id,0),NULLIF(p.mikrotik_router_id,0),(SELECT d.router_id FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' LIMIT 1))";
+ const selectCustomers="SELECT c.id,c.username,CASE WHEN NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>"+mapping+") THEN "+mapping+" END AS mikrotik_router_id FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.archived_at IS NULL";
+ let ids:number[]=[],customers:any[]=[],upperId=0,afterId=0,more=false;
+ if(all){
+  afterId=body.after_id??0;
+  if(!Number.isSafeInteger(afterId)||afterId<0)return Response.json({success:false,error:"Invalid sync cursor."},{status:400});
+  if(body.upper_id===undefined){
+   if(afterId!==0)return Response.json({success:false,error:"Missing sync boundary."},{status:400});
+   const upper=await env.DB.prepare("SELECT COALESCE(MAX(c.id),0) AS upper_id FROM customers c WHERE c.archived_at IS NULL"+scope).bind(...scopeArgs).first<{upper_id:number}>();
+   upperId=Number(upper?.upper_id||0);
+  }else upperId=body.upper_id;
+  if(!Number.isSafeInteger(upperId)||upperId<afterId)return Response.json({success:false,error:"Invalid sync boundary."},{status:400});
+  const page=await env.DB.prepare(selectCustomers+" AND c.id>? AND c.id<=?"+scope+" ORDER BY c.id LIMIT 51").bind(afterId,upperId,...scopeArgs).all<any>();
+  const found=page.results||[];
+  // Bound each request and its live-router fanout. A cursor walks ALL permitted
+  // clients, independent of the visible table page, with no router writes.
+  const routerIds=new Set<number>();
+  for(const row of found.slice(0,50)){
+   const id=Number(row.mikrotik_router_id||0);
+   if(id>0&&!routerIds.has(id)&&routerIds.size>=4)break;
+   if(id>0)routerIds.add(id);
+   customers.push(row);
+  }
+  ids=customers.map(row=>Number(row.id));more=found.length>customers.length;
+  if(!ids.length)return Response.json({success:true,processed:0,synced:0,online:0,offline:0,unmapped:0,failed_customers:0,failed_routers:0,next_after_id:afterId,upper_id:upperId,done:true},{headers:{"Cache-Control":"no-store"}});
+ }else{
+  if(!Array.isArray(body?.ids)||body.ids.length<1||body.ids.length>100)return Response.json({success:false,error:"Select between 1 and 100 customers."},{status:400});
+  ids=body.ids.map(Number);
+  if(new Set(ids).size!==ids.length||ids.some(id=>!Number.isSafeInteger(id)||id<=0))return Response.json({success:false,error:"Customer IDs must be unique positive integers."},{status:400});
+  // Keep D1 parameter counts below its limit, including the staff scope bind.
+  for(let offset=0;offset<ids.length;offset+=50){
+   const part=ids.slice(offset,offset+50);
+   const rows=await env.DB.prepare(selectCustomers+" AND c.id IN ("+part.map(()=>"?").join(",")+")"+scope).bind(...part,...scopeArgs).all<any>();
+   customers.push(...(rows.results||[]));
+  }
+  if(customers.length!==ids.length)return Response.json({success:false,error:"One or more selected customers are unavailable."},{status:404});
+ }
  const groups=new Map<number,any[]>();
  let unmapped=0;
  for(const customer of customers){
@@ -943,20 +989,39 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
  }
  if(groups.size>8)return Response.json({success:false,error:"Selected customers map to more than 8 routers. Select customers from fewer routers and retry."},{status:400});
  const updates:Array<{id:number;status:"online"|"offline";sessionId:string|null}>=[];
+ const agentVerified:Array<{id:number;status:"online"|"offline"}>=[];
  const errors:Array<{router:string;error:string}>=[];
- await Promise.all([...groups.entries()].map(async([routerId,clients])=>{
-  const router=await env.DB.prepare("SELECT id,name,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
+ const routerGroups=[...groups.entries()];
+ for(let offset=0;offset<routerGroups.length;offset+=4)await Promise.all(routerGroups.slice(offset,offset+4).map(async([routerId,clients])=>{
+  const router=await env.DB.prepare("SELECT id,name,branch_id,pop_id,connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
   const routerName=String(router?.name||("Router "+routerId));
   if(!router){errors.push({router:routerName,error:"Active MikroTik router not found."});return;}
   if(!await networkBranchPopAllowed(env.DB,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id))){errors.push({router:routerName,error:"Router is outside your assigned Branch/POP scope."});return;}
   try{
+   if(router.connection_mode==="router_agent"){
+    // Outbound agents need no inbound API credentials. Re-read their latest
+    // verified PPPoE observations, never advance timestamps for cached data
+    // or infer offline from a missing/expired agent observation.
+    const recentAgent=await env.DB.prepare("SELECT 1 ok FROM mikrotik_router_agent_tokens WHERE router_id=? AND is_active=1 AND julianday(last_seen_at) BETWEEN julianday('now','-5 minutes') AND julianday('now')").bind(routerId).first();
+    if(!recentAgent){errors.push({router:routerName,error:"Router Agent has no recent heartbeat. Existing statuses were preserved."});return;}
+    const verified=new Map<number,"online"|"offline">();
+    for(let start=0;start<clients.length;start+=50){
+     const part=clients.slice(start,start+50).map(client=>client.id);
+     const states=await env.DB.prepare("SELECT c.id,cs.connection_status FROM customers c LEFT JOIN packages p ON p.id=c.package_id JOIN customer_connection_state cs ON cs.customer_id=c.id WHERE c.id IN ("+part.map(()=>"?").join(",")+") AND c.archived_at IS NULL AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=? AND lower(COALESCE(c.protocol_type,''))='pppoe' AND cs.status_source IN ('mikrotik','agent') AND cs.connection_status IN ('online','offline') AND julianday(cs.last_checked_at) BETWEEN julianday('now','-5 minutes') AND julianday('now') AND NOT EXISTS (SELECT 1 FROM customers other LEFT JOIN packages op ON op.id=other.package_id WHERE other.id<>c.id AND other.archived_at IS NULL AND lower(trim(other.username))=lower(trim(c.username)) AND COALESCE(other.mikrotik_router_id,op.mikrotik_router_id)=?)").bind(...part,routerId,routerId).all<{id:number;connection_status:"online"|"offline"}>();
+     for(const state of states.results||[])verified.set(Number(state.id),state.connection_status);
+    }
+    for(const [id,status] of verified)agentVerified.push({id,status});
+    if(verified.size<clients.length)errors.push({router:routerName,error:"Some clients have no fresh verified Agent status. Existing statuses were preserved."});
+    return;
+   }
    const activeRows=await fetchRouterActivePppSessions(env,routerId);
    const active=new Map<string,string|null>();
    for(const row of activeRows){const name=String(row.name||"");if(name)active.set(name,row["session-id"]?String(row["session-id"]):null);}
    for(const client of clients){const sessionId=active.get(client.username);updates.push({id:client.id,status:active.has(client.username)?"online":"offline",sessionId:active.get(client.username)||null});}
   }catch(error){errors.push({router:routerName,error:(error instanceof Error?error.message:"Router query failed").slice(0,180)});}
  }));
- const online=updates.filter(row=>row.status==="online").length,offline=updates.length-online;
+ const verified=[...updates,...agentVerified];
+ const online=verified.filter(row=>row.status==="online").length,offline=verified.length-online;
  const statements=updates.map(row=>env.DB.prepare(
   "INSERT INTO customer_connection_state(customer_id,connection_status,status_source,offline_since,last_online_at,last_checked_at,last_session_id,updated_at,online_since) " +
   "VALUES(?,?,'mikrotik',CASE WHEN ?='offline' THEN datetime('now') ELSE NULL END,CASE WHEN ?='online' THEN datetime('now') ELSE NULL END,datetime('now'),?,datetime('now'),CASE WHEN ?='online' THEN datetime('now') ELSE NULL END) " +
@@ -966,12 +1031,22 @@ async function handleMikrotikSelectedClientSync(request:Request,env:Env,session:
   "online_since=CASE WHEN excluded.connection_status='online' THEN CASE WHEN customer_connection_state.connection_status='online' THEN COALESCE(customer_connection_state.online_since,datetime('now')) ELSE datetime('now') END ELSE NULL END," +
   "last_checked_at=datetime('now'),last_session_id=excluded.last_session_id,updated_at=datetime('now')"
  ).bind(row.id,row.status,row.status,row.status,row.sessionId,row.status));
- const syncedIds=updates.map(row=>row.id);
- const summary="MikroTik PPPoE status sync: "+updates.length+" updated ("+online+" online, "+offline+" offline), "+unmapped+" unmapped, "+errors.length+" router error(s).";
- statements.push(env.DB.prepare("INSERT INTO customer_bulk_audit (actor_staff_id,actor_name,actor_email,action,summary,target_ids_json,affected_count) VALUES (?,?,?,?,?,?,?)").bind(session.staffId,session.name,session.email,"mikrotik-status-sync",summary,JSON.stringify(syncedIds.length?syncedIds:ids),updates.length));
- for(let i=0;i<statements.length;i+=100)await env.DB.batch(statements.slice(i,i+100));
- if(!updates.length&&errors.length)return Response.json({success:false,error:"No PPPoE statuses were synced. Check router access and branch/POP permissions.",synced:0,online:0,offline:0,unmapped,failed_routers:errors.length,errors},{status:502,headers:{"Cache-Control":"no-store"}});
- return Response.json({success:true,message:updates.length+" client status(es) synced from live MikroTik PPP sessions.",synced:updates.length,online,offline,unmapped,failed_routers:errors.length,errors},{headers:{"Cache-Control":"no-store"}});
+ const syncedIds=verified.map(row=>row.id);
+ const failedCustomers=ids.length-verified.length-unmapped;
+ // Legacy customer_bulk_audit has a restrictive CHECK on action. Reuse the
+ // central, extensible audit table; do not alter or rewrite historical rows.
+ statements.push(env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,after_json) VALUES(?,'mikrotik.status.sync','network','customer_batch',?)").bind(session.staffId,JSON.stringify({mode:all?"all":"selected",target_ids:ids,verified_ids:syncedIds,processed:ids.length,synced:verified.length,live_updated:updates.length,agent_verified:agentVerified.length,online,offline,unmapped,failed_customers:failedCustomers,failed_routers:errors.length})));
+ // At most 100 selected status writes plus one audit. Keep each chunk under
+ // the D1 statement limit, including its own matching audit when necessary.
+ // Selected batches are limited to 100; use one transactional D1 batch.
+ await env.DB.batch(statements);
+ const result={success:true,message:verified.length+" client status(es) verified.",processed:ids.length,synced:verified.length,live_updated:updates.length,agent_verified:agentVerified.length,online,offline,unmapped,failed_customers:failedCustomers,failed_routers:errors.length,errors,...(all?{next_after_id:ids[ids.length-1],upper_id:upperId,done:!more}:{})};
+ if(!all&&!verified.length&&errors.length)return Response.json({...result,success:false,error:"No recent PPPoE status could be verified. Check Router Agent or API-SSL connectivity."},{status:502,headers:{"Cache-Control":"no-store"}});
+ return Response.json(result,{headers:{"Cache-Control":"no-store"}});
+ }catch(error){
+  console.error("MikroTik client status sync failed",{message:error instanceof Error?error.message:String(error)});
+  return Response.json({success:false,error:"Client status sync could not be saved or read. Existing data was preserved. Retry or check Worker logs.",code:"CLIENT_STATUS_SYNC_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}});
+ }
 }
 async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
  if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405,headers:{"Cache-Control":"no-store"}});
@@ -1020,7 +1095,7 @@ async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{st
  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
 
-async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
+async function handleMikrotikRouters(request:Request,env:Env,session:StaffSession):Promise<Response>{
  const db=env.DB;
  if(request.method==="GET"){const isAdmin=networkIsAdmin(session);const rows=await db.prepare(
   "SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online "+
@@ -1033,7 +1108,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
     const visibility=await db.prepare("SELECT router_id FROM erp_mikrotik_router_visibility WHERE is_hidden=1").all<{router_id:number}>();
     hiddenIds=new Set((visibility.results||[]).map(v=>Number(v.router_id)));
   }catch{ /* Read-only fallback before additive migration is applied; do not hide any router. */ }
-  const data=(rows.results||[]).map((r:any)=>({...r,ui_hidden:hiddenIds.has(Number(r.id))?1:0}));
+  const data=await withRouterTelemetryMetadata(db,await withOracleRouterTestStatuses(db,(rows.results||[]).map((r:any)=>({...r,ui_hidden:hiddenIds.has(Number(r.id))?1:0})),isAdmin&&hasPermission(session,"network.mikrotik.manage")));
   const standaloneTelemetry=await listTelemetryRegistrations(db,session.role,true).catch(()=>null);
   return Response.json({success:true,data,standaloneTelemetry,telemetry_online_window_seconds:120},{headers:{"Cache-Control":"no-store"}});
  }
@@ -1145,20 +1220,28 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
   return Response.json({success:true,message:restore?"Router restored.":"Unused API-SSL Router archived. Package mappings and history remain intact.",router_id:id,is_active:restore?1:0},{headers:{"Cache-Control":"no-store"}});
  }
  if(op!=="save-test")return Response.json({success:false,error:"Unsupported operation."},{status:400});
- const name=String(form.get("name")||"").trim().slice(0,80),rawHost=String(form.get("host")||""),username=String(form.get("username")||"").trim().slice(0,128),password=String(form.get("password")||""),port=Number(form.get("port")||8729),timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10))),branchId=Number(form.get("branch_id")||0)||null,popId=Number(form.get("pop_id")||0)||null;
- if(!name||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Router name, public address, username, password, valid port and timeout are required."},{status:400});
+ const name=String(form.get("name")||"").trim().slice(0,80),newOnly=form.get("new_only")==="true",rawHost=String(form.get("host")||""),username=String(form.get("username")||"").trim().slice(0,128),password=String(form.get("password")||""),port=Number(form.get("port")||8729),timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10)));
+ let branchId=Number(form.get("branch_id")||0)||null,popId=Number(form.get("pop_id")||0)||null;
+ if((!name&&!newOnly)||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Public address, username, password, valid port and timeout are required."},{status:400});
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
  if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
  if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
  let host:string;try{host=validateRouterHost(rawHost);}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Invalid router address."},{status:400});}
  const existingRouter=await db.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE host=? AND port=?").bind(host,port).first<any>();if(existingRouter&&!await networkBranchPopAllowed(db,session,existingRouter.branch_id==null?null:Number(existingRouter.branch_id),existingRouter.pop_id==null?null:Number(existingRouter.pop_id)))return Response.json({success:false,error:"An existing router with this endpoint is outside your assigned Branch/POP scope."},{status:403});
- try{const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret),now=new Date().toISOString();
- const saveInventory=db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?,?,?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId);
+ if(newOnly&&existingRouter)return Response.json({success:false,error:"This endpoint is already registered. Edit its existing server instead."},{status:409});
+ try{const result=await testRouterApi(host,port,username,password,timeout,false,newOnly&&!name),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret),now=new Date().toISOString();
+ if(newOnly&&branchId===null&&popId===null){
+   const detected=await detectRouterLocation(db,session,{host,port,username});
+   if(detected){branchId=detected.branch_id;popId=detected.pop_id;}
+ }
+ const resolvedName=name||result.identity;
+ if(!resolvedName)return Response.json({success:false,error:"Router identity was not returned. Enter a display name or verify identity read permission."},{status:400});
+ const saveInventory=db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?,?,?)"+(newOnly?"":" ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id")).bind(resolvedName,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId);
  if(existingRouter)await saveInventory.run();
  else await db.batch([saveInventory,db.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?||id,? FROM erp_mikrotik_routers WHERE host=? AND port=?")
    .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionPreset(form.get("collection_on")==="on")),host,port)]);
 
- return Response.json({success:true,message:"Connected and saved. RouterOS "+result.version+" ("+result.boardName+")."});}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Router API connection failed."},{status:400});}
+ return Response.json({success:true,message:"Connected and saved. "+resolvedName+" · RouterOS "+result.version+" ("+result.boardName+").",router_identity:result.identity??null});}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Router API connection failed."},{status:400});}
 }
 async function handleNetworkDevices(request:Request,env:Env,session:StaffSession):Promise<Response>{
  const db=env.DB;
@@ -1355,8 +1438,7 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
     let result:{success:boolean;error?:string};
-    const publicAppUrl=((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL||"https://portal.jupiterbd.net").trim().replace(/\/+$/,"");
-    const portalUrl=`${publicAppUrl}/client/login`;
+    const portalUrl=monthlyInvoicePortalUrl((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL);
     try {
       if(row.channel==="sms") {
         const message=`JupiterBD: Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}. Sign in: ${portalUrl}`;
@@ -1380,8 +1462,56 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
   }
 }
 
+// Opt-in isolated staging only. Legacy JupiterBD has neither variable and keeps
+// its existing behavior. No request-controlled tenant ID or database selection.
+type TenantStageEnv = Env & { TENANT_STAGE_ID?: string; TENANT_STAGE_ORIGIN?: string; BRAND_ASSETS?: R2Bucket; BACKUPS?: R2Bucket };
+function tenantStageConfigured(env:Env):boolean {
+  const stage=env as TenantStageEnv;
+  return stage.TENANT_STAGE_ID!==undefined || stage.TENANT_STAGE_ORIGIN!==undefined;
+}
+async function tenantStageGate(request:Request,env:Env):Promise<Response|null> {
+  if(!tenantStageConfigured(env))return null;
+  const stage=env as TenantStageEnv,id=stage.TENANT_STAGE_ID,origin=stage.TENANT_STAGE_ORIGIN;
+  const unavailable=()=>Response.json({success:false,error:"Isolated ISP staging bindings are not verified."},{status:503});
+  if(typeof id!=="string"||!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id)||typeof origin!=="string")return unavailable();
+  try{
+    const url=new URL(origin);
+    if(url.protocol!=="https:"||url.origin!==origin||url.port||!url.hostname.includes(".")||!/[a-z]/.test(url.hostname.split(".").at(-1)||"")||
+       !url.hostname.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))return unavailable();
+    if(new URL(request.url).origin!==origin)return Response.json({success:false,error:"ISP staging origin mismatch."},{status:421});
+    const marker=JSON.stringify([id,origin]);
+    const [row,kv]=await Promise.all([
+      stage.DB.prepare("SELECT tenant_id,origin FROM saas_stage_identity WHERE singleton=1").first<{tenant_id:string;origin:string}>(),
+      stage.CACHE.get("saas:stage-identity:v1")
+    ]);
+    if(row?.tenant_id!==id||row.origin!==origin||kv!==marker)return unavailable();
+    // The reserved object is a canonical, bounded ASCII JSON body. This permits
+    // provisioning through the account R2 REST API without exposing a setup endpoint.
+    // Reject missing, oversized, wrong-tenant or noncanonical bodies before dispatch.
+    const buckets=[stage.CUSTOMER_DOCUMENTS,stage.BRAND_ASSETS,stage.BACKUPS,stage.MOBILE_APP_DOWNLOADS];
+    const matched=await Promise.all(buckets.map(async bucket=>{
+      const object=await bucket?.get(".saas-stage/identity-v1");
+      if(!object)return false;
+      if(object.size!==marker.length){
+        await object.body?.cancel();
+        return false;
+      }
+      return await object.text()===marker;
+    }));
+    if(!matched.every(Boolean))return unavailable();
+  }catch{return unavailable()}
+  return null;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const stageFailure=await tenantStageGate(request,env);
+    if(stageFailure)return securityHeaders(stageFailure);
+    if(new URL(request.url).pathname==="/api/whatsapp/invoice-webhook"){
+      try{return await invoiceWhatsappWebhook(request,env);}
+      catch{return new Response(null,{status:503});}
+    }
+
     const url = new URL(request.url);
     const path = url.pathname;
     const page = documentPath(path);
@@ -1510,7 +1640,7 @@ export default {
      if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/pppoe-agents") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePppoeAgentSetup(request,env,staffSession)); }
     if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
-    if (path === "/api/mikrotik/sync-selected-clients") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession)); }
+    if (path === "/api/mikrotik/sync-selected-clients") { try{const staffSession=await getStaffSession(env as AuthEnv,request,false,{throwOnError:true}); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession));}catch(error){console.error("Client sync request failed",{message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Client sync service is temporarily unavailable.",retryable:true},{status:503,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
@@ -1520,6 +1650,8 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // Staging never executes production jobs, even if a cron was misconfigured.
+    if(tenantStageConfigured(env))return;
     // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
     // Keep the existing 5-minute invoice queue, operator PPPoE controls, and
     // the original HRM / BTRC schedule and all storage retention untouched.
@@ -1569,7 +1701,7 @@ export default {
           error instanceof Error ? error.message : String(error));
       }
       try {
-        await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime));
+        await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime), env as Env & { ACTIVATION_BILLING_REVIEW?: string; AUTOMATIC_BILLING_LEGACY_START_PERIOD?: string });
       } catch (error) {
         console.error("Scheduled monthly billing failed", error);
       }
@@ -1578,6 +1710,8 @@ export default {
       } catch (error) {
         console.error("Invoice notification dispatch failed", error);
       }
+      ctx.waitUntil(dispatchInvoiceWhatsapp(env,6).catch(()=>console.error("WhatsApp invoice dispatch unavailable")));
+
 
       try {
         const result=await runCustomerSchedules(env,new Date(event.scheduledTime));

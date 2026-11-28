@@ -266,6 +266,20 @@ add `--watch` for repeated checks at its configured 30–3600 second interval.
 Do not run it alongside the central service for the same candidates. The manual
 flow still requires local and server optional serials to match exactly, including
 both being absent. Disabled manual exports, standalone measurements and failover
-retain their stricter identity requirements. Neither Test & Save flow implements
-periodic measurements, durable telemetry replay, active ERP ingestion or live
-failover.
+retain their stricter identity requirements. Test & Save itself remains
+one-shot, not evidence of monitoring or failover.
+
+The existing central controller has an optional read-only measurement path.
+It is disabled unless the protected host policy explicitly allows
+`allow_router_collection: true` and ERP has separately authorized the exact
+protected test revision, linked NMS device and bandwidth interface. Do not
+edit or restart a production service before the release and activation gates.
+Each poll revalidates the router serial and protected path, reads only existing
+health/aggregate PPPoE/interface counters and optionally the fixed ping target,
+and sends an exact device-scoped receipt request. The current RouterOS scripts
+and PPPoE control path are unchanged. The same systemd-managed state directory
+keeps one private pending observation per router, with no credentials; retries
+preserve its original bytes and timestamp. A changed grant, expired observation,
+or terminal rejection retains the pending file for explicit review, not
+automatic deletion or replay under a new revision. Longer outages, live
+activation, graph/readback and physical failover remain separate release gates.

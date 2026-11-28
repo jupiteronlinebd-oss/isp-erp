@@ -159,8 +159,22 @@ print("NMS connection editor preserves encrypted credentials and does not claim 
 # The machine route is distinct from old router-agent token handling.
 secret_source=(ROOT/"app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf-8")
 agent_config=(ROOT/"app/routes/api.nms.agent-config.tsx").read_text(encoding="utf-8")
-assert 'manageOracleSync:admin(session)' in nms_api
-assert 'if(!admin(session))return json({success:false,error:"Administrator permission required for Oracle grants"}' in nms_api
+assert 'manageOracleHost:admin(session)' in nms_api
+assert 'manageOracleGrant:oracleGrantManage(session)' in nms_api
+assert 'approveOracleCollection:oracleGrantApprove(session)' in nms_api
+assert 'canManageHost&&key&&' in nms_ui
+assert 'Network Collector · Configuration Sync' in nms_ui
+assert 'collectorDisplayText(notice)' in nms_ui
+assert 'clipboard.writeText("JUPITER_ORACLE_CONFIG_TOKEN")' in nms_ui
+assert 'canManageHost&&(!status.registered?' in nms_ui
+assert 'canManageGrant&&status.configured&&' in nms_ui
+assert 'canApprove&&<button' in nms_ui
+# New permissions must be selectable but no existing role receives them by default.
+before_permissions=db.execute("SELECT COUNT(*) FROM role_permissions").fetchone()[0]
+oracle_permissions=(ROOT/"migrations/0163_oracle_device_grant_permissions.sql").read_text(encoding="utf-8")
+for _ in range(2): db.executescript(oracle_permissions)
+assert db.execute("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('network.nms.oracle.grants.manage','network.nms.oracle.collection.approve')").fetchone()[0]==2
+assert db.execute("SELECT COUNT(*) FROM role_permissions").fetchone()[0]==before_permissions
 assert 'if(operation?.startsWith("oracle_sync_")){' in nms_api
 assert 'if(operation?.startsWith("oracle_router_")){' in nms_api
 assert '!admin(session)||!hasPermission(session,"network.mikrotik.manage")' in nms_api
@@ -207,23 +221,67 @@ const mod={exports:{}};
 const auth={digestHex:async v=>crypto.createHash("sha256").update(v).digest("hex"),safeSecretEqual:(a,b)=>a===b};
 const fixtureBundle={schema:1,version:"c".repeat(64),capabilities:["router-api-test"],files:[{name:"oracle-api-ssl-probe.py",sha256:"a".repeat(64),content:"# fixture probe"},{name:"oracle-host-controller.py",sha256:"b".repeat(64),content:"# fixture controller"}]};
 new Function("require","module","exports",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{if(n==="./auth.server")return auth;assert.equal(n,"./oracle-host-bundle.server");return {getOracleHostBundle:async()=>fixtureBundle}},mod,mod.exports);
-const {encryptNmsSnmpCredential,decryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
+const {encryptNmsSnmpCredential,decryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine,withOracleRouterTestStatuses}=mod.exports;
 const kv=new Map(),rows=new Map(),routers=new Map(),audits=[];
+const scopes=new Map();
+let beforeScopedWrite=null,beforeDeviceAck=null,beforeManagementWrite=null,beforeSnapshotRead=null,beforeRouterAck=null;
+function inScope(staff,id,branch,pop,kind){
+ const row=rows.get(id),scope=scopes.get(staff);
+ return !!row&&!!scope&&row.branch_id===scope.branch&&(scope.pop===null||row.pop_id===scope.pop)&&
+  (branch===undefined||(row.branch_id===branch&&row.pop_id===pop&&row.kind===kind));
+}
 let lastChanges=0,batchQueue=Promise.resolve();
 function statement(sql,args=[]){
  return {bind(...a){return statement(sql,a)},async first(){
+  if(sql.startsWith("SELECT 1 AS current_snapshot WHERE ")){
+   if(beforeSnapshotRead){const cb=beforeSnapshotRead;beforeSnapshotRead=null;cb()}
+   if(kv.get(args[0])!==args[1]||kv.get(args[2])!==args[3])return null;
+   if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings")){
+    const row=rows.get(args[4]);return row&&[row.id,row.kind,row.host,row.port,row.version,row.mode,row.ciphertext,row.branch_id,row.pop_id,row.status,row.polling_enabled].every((v,i)=>v===args[4+i])?{current_snapshot:1}:null;
+   }
+   assert.ok(sql.includes("SELECT min(t2.id)"));
+   const row=routers.get(args[4]);
+   return row&&[row.id,row.telemetry_router_id,row.branch_id,row.pop_id].every((v,i)=>v===args[4+i])?{current_snapshot:1}:null;
+  }
   if(sql.startsWith("SELECT value FROM settings"))return kv.has(args[0])?{value:kv.get(args[0])}:null;
-  if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return rows.get(args[0])||null;
+  if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return (!sql.includes("staff_branch_scopes")||inScope(args[1],args[0]))?(rows.has(args[0])?{...rows.get(args[0])}:null):null;
   if(sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t"))return routers.get(args[0])||null;
   assert.fail(sql);
  },async all(){
+  if(sql.startsWith("SELECT key,value FROM settings WHERE key IN ("))return {results:args.filter(k=>kv.has(k)).map(key=>({key,value:kv.get(key)}))};
   assert.ok(sql.includes("s.value AS grant_value")&&sql.includes("LIMIT 51"));
   return {results:[...routers.values()].filter(r=>r.id>args[1]&&kv.has(args[0]+r.id)).sort((a,b)=>a.id-b.id).slice(0,51).map(r=>({...r,grant_value:kv.get(args[0]+r.id)}))};
  },async run(){
   let changes=0;
-  if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])){kv.set(args[0],args[1]);changes=1}}
+  const scoped=sql.includes("staff_branch_scopes");
+  if(scoped&&beforeScopedWrite){const cb=beforeScopedWrite;beforeScopedWrite=null;cb()}
+  const snapshotGuard=sql.includes("FROM network_devices d LEFT JOIN nms_device_settings");
+  if(snapshotGuard&&beforeDeviceAck){const cb=beforeDeviceAck;beforeDeviceAck=null;cb()}
+  const managementGuard=sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.id=(SELECT min(t2.id)")&&sql.includes("EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)");
+  if(managementGuard&&beforeManagementWrite){const cb=beforeManagementWrite;beforeManagementWrite=null;cb()}
+  const routerAckGuard=!managementGuard&&sql.includes("SELECT min(t2.id)");
+  if(routerAckGuard&&beforeRouterAck){const cb=beforeRouterAck;beforeRouterAck=null;cb()}
+  function guards(start){
+   if(routerAckGuard){
+    if(kv.get(args[start])!==args[start+1])return false;
+    const row=routers.get(args[start+2]);
+    return !!row&&[row.id,row.telemetry_router_id,row.branch_id,row.pop_id].every((v,i)=>v===args[start+2+i]);
+   }
+   if(managementGuard){
+    if(kv.get(args[start])!==args[start+1]||kv.get(args[start+2])!==args[start+3])return false;
+    const row=routers.get(args[start+4]);
+    return !!row&&[row.id,row.telemetry_router_id,row.branch_id,row.pop_id].every((v,i)=>v===args[start+4+i]);
+   }
+   if(scoped&&!inScope(...args.slice(start,start+5)))return false;
+   const offset=start+(scoped?5:0);
+   if(!snapshotGuard)return scoped||!sql.includes("EXISTS")||kv.get(args[offset])===args[offset+1];
+   if(kv.get(args[offset])!==args[offset+1])return false;
+   const row=rows.get(args[offset+2]);
+   return !!row&&[row.id,row.kind,row.host,row.port,row.version,row.mode,row.ciphertext,row.branch_id,row.pop_id,row.status,row.polling_enabled].every((v,i)=>v===args[offset+2+i]);
+  }
+  if(sql.startsWith("INSERT OR IGNORE INTO settings")){if(!kv.has(args[0])&&guards(2)){kv.set(args[0],args[1]);changes=1}}
   else if(sql.startsWith("INSERT INTO settings(key,value,updated_at) SELECT")){if(kv.get(args[2])===args[3]){kv.set(args[0],args[1]);changes=1}}
-  else if(sql.startsWith("UPDATE settings SET value=")){if(kv.get(args[1])===args[2]&&(!sql.includes("EXISTS")||kv.get(args[3])===args[4])){kv.set(args[1],args[0]);changes=1}}
+  else if(sql.startsWith("UPDATE settings SET value=")){if(kv.get(args[1])===args[2]&&guards(3)){kv.set(args[1],args[0]);changes=1}}
   else if(sql.startsWith("INSERT INTO nms_audit_logs")){assert.ok(!JSON.stringify(args).includes("fixture-credential"));if(lastChanges===1){audits.push(args);changes=1}}
   else assert.fail(sql);
   lastChanges=changes;
@@ -250,14 +308,66 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const scopedStatus=await (await admin("oracle_sync_status")).json();assert.equal(scopedStatus.registered,true);assert.equal(scopedStatus.authorized,false);assert.equal(scopedStatus.configured,false);
  const machine=(id,body,token=key)=>oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id="+id,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})}),env);
  const authorize=()=>admin("oracle_sync_authorize",{expected_sys_name:"fixture",expected_sys_object_id:"1.3.6.1.4.1.99999"});
- assert.equal((await machine(7)).status,403);assert.equal((await authorize()).status,200);
+ assert.equal((await machine(7)).status,403);
+ const beforeAuthorizationAudits=audits.length;
+ beforeDeviceAck=()=>{rows.get(7).port=1161};
+ assert.equal((await authorize()).status,409);
+ assert.equal(kv.has("nms.oracle.sync.device.v1.7"),false);
+ assert.equal(audits.length,beforeAuthorizationAudits);
+ rows.get(7).port=161;
+ assert.equal((await authorize()).status,200);
  const first=await (await machine(7)).json();assert.equal(first.approved,false);assert.equal(first.credential.community,"fixture-credential");
+ beforeSnapshotRead=()=>{rows.get(7).port=1161};
+ const staleDevice=await machine(7);assert.equal(staleDevice.status,409);assert.equal((await staleDevice.json()).credential,undefined);
+ rows.get(7).port=161;
+ const collectionReceipt=(id,revision,token=key)=>oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id="+id+"&receipt_only=1&revision="+revision,{headers:{Authorization:"Bearer "+token}}),env);
+ assert.equal((await collectionReceipt(7,first.revision)).status,409);
+ assert.equal((await collectionReceipt(8,first.revision)).status,403);
+ assert.equal((await collectionReceipt(7,first.revision,"f".repeat(64))).status,401);
  assert.equal((await machine(8)).status,403);assert.equal((await machine(7,null,"f".repeat(64))).status,401);
  assert.equal((await admin("oracle_sync_approve")).status,409);
+ // Change each candidate field at the ACK write, after candidate validation.
+ // No stale test may become passed or authorize collection.
+ const deviceGrantKey="nms.oracle.sync.device.v1.7",pendingGrant=kv.get(deviceGrantKey);
+ for(const [field,value] of [["host","10.44.0.9"],["port",1161],["kind","olt"],["version","v3"],["mode","direct_snmp"],["ciphertext","changed"],["branch_id",2],["pop_id",2],["status","archived"],["polling_enabled",1]]){
+   const saved={...rows.get(7)};
+   beforeDeviceAck=()=>{rows.get(7)[field]=value};
+   assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,409,field);
+   assert.equal(kv.get(deviceGrantKey),pendingGrant,field);
+   rows.set(7,saved);
+ }
+ // Whitespace in the unchanged stored registration is not a rotation.
+ kv.set("nms.oracle.sync.registration.v1",JSON.stringify(JSON.parse(originalRegistration),null,2));
  assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,200);
+ kv.set("nms.oracle.sync.registration.v1",originalRegistration);
+ const verifiedGrant=kv.get(deviceGrantKey),beforeApprovalAudits=audits.length;
+ beforeDeviceAck=()=>{rows.get(7).port=1161};
+ assert.equal((await admin("oracle_sync_approve")).status,409);
+ assert.equal(kv.get(deviceGrantKey),verifiedGrant);
+ rows.get(7).port=161;
+ beforeDeviceAck=()=>{kv.set("nms.oracle.sync.registration.v1","changed-registration")};
+ assert.equal((await admin("oracle_sync_approve")).status,409);
+ assert.equal(kv.get(deviceGrantKey),verifiedGrant);
+ assert.equal(audits.length,beforeApprovalAudits);
+ kv.set("nms.oracle.sync.registration.v1",originalRegistration);
  assert.equal((await admin("oracle_sync_approve")).status,200);
  assert.equal((await (await machine(7)).json()).approved,true);
+ const managedConfig=await (await oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id=7&collection=1",{headers:{Authorization:"Bearer "+key}}),env)).json();
+ assert.match(managedConfig.ingest_token,/^[a-f0-9]{64}$/);assert.notEqual(managedConfig.ingest_token,key);
+ assert.equal((await (await machine(7)).json()).ingest_token,undefined);
+ beforeSnapshotRead=()=>{rows.get(7).status="archived"};
+ const staleReceipt=await collectionReceipt(7,first.revision);assert.equal(staleReceipt.status,409);
+ rows.get(7).status="unknown";
+ beforeSnapshotRead=()=>{rows.get(7).pop_id=2};
+ const staleCollection=await oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id=7&collection=1",{headers:{Authorization:"Bearer "+key}}),env);
+ assert.equal(staleCollection.status,409);const staleCollectionBody=await staleCollection.json();assert.equal(staleCollectionBody.credential,undefined);assert.equal(staleCollectionBody.ingest_token,undefined);
+ rows.get(7).pop_id=1;
+ const approvedReceipt=await collectionReceipt(7,first.revision);
+ assert.equal(approvedReceipt.status,200);
+ assert.deepEqual(await approvedReceipt.json(),{success:true,device_id:7,kind:"switch",revision:first.revision,approved:true});
+ assert.equal((await collectionReceipt(7,"f".repeat(64))).status,409);
  assert.equal((await admin("oracle_sync_revoke")).status,200);assert.equal((await machine(7)).status,403);
+ assert.equal((await collectionReceipt(7,first.revision)).status,403);
  assert.equal((await authorize()).status,200);
  const second=await (await machine(7)).json();assert.notEqual(second.revision,first.revision);
  assert.equal((await machine(7,{revision:first.revision,result:"passed"})).status,409);
@@ -285,6 +395,74 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.ok(!JSON.stringify([...kv]).includes("fixture-credential"));
  assert.ok(!JSON.stringify([...kv]).includes("fixture-auth-password"));
  console.log("Oracle machine/admin behavioral tests: scope, revoke, reauthorization replay, settings changes and approval gate passed");
+ // Execute the actual route action against the existing control functions, not
+ // just string assertions. Every delegated grant is explicit and scoped.
+ const apiSource=fs.readFileSync("app/routes/api.nms.tsx","utf8"),apiMod={exports:{}};
+ let actor=null;
+ const delegatedGrantRouteAuth={...auth,getStaffSession:async()=>actor,hasPermission:(s,p)=>s.permissions.includes("*")||s.permissions.includes(p),isSameOrigin:r=>r.headers.get("Origin")===new URL(r.url).origin};
+ new Function("require","module","exports",ts.transpileModule(apiSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{
+  if(n==="../lib/auth.server")return delegatedGrantRouteAuth;
+  if(n==="../lib/nms-snmp-secret.server")return mod.exports;
+  if(n==="../lib/customer-branch-scope.server"||n==="../lib/online-client-monitoring.server"||n==="../lib/verified-customer-onu.server")return {};
+  throw Error("Unexpected import "+n);
+ },apiMod,apiMod.exports);
+ const callOracle=(operation,extra={},origin="https://erp.example.net")=>apiMod.exports.action({context:{cloudflare:{env}},request:new Request("https://erp.example.net/api/nms",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify({operation,device_id:8,...extra})})});
+ rows.set(8,{...rows.get(8),host:"10.44.0.8",branch_id:1,pop_id:1});
+ scopes.set(41,{branch:1,pop:1});
+ scopes.set(42,{branch:1,pop:2});
+ const core=["network.nms.view","network.nms.devices.manage","network.nms.snmp.manage"];
+ const manager={staffId:41,role:"network_engineer",permissions:[...core,"network.nms.oracle.grants.manage"]};
+ const approver={staffId:41,role:"manager",permissions:[...core,"network.nms.oracle.collection.approve"]};
+ const identity={expected_sys_name:"fixture-8",expected_sys_object_id:"1.3.6.1.4.1.99999"};
+ const registryBeforeDelegation=kv.get("nms.oracle.sync.registration.v1");
+ assert.equal((await callOracle("oracle_sync_status")).status,401);
+ actor={...manager,permissions:core};
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,403);
+ actor=manager;
+ for(const operation of ["oracle_sync_installer","oracle_sync_create_key","oracle_sync_replace_key","oracle_sync_unknown"]){
+  assert.equal((await callOracle(operation,{confirm_replace:true})).status,403);
+ }
+ assert.equal((await callOracle("oracle_sync_status",{device_id:undefined})).status,403);
+ assert.equal((await callOracle("oracle_sync_authorize",identity,"https://other.example.net")).status,403);
+ assert.equal((await callOracle("oracle_sync_authorize",{...identity,device_id:"8"})).status,403);
+ actor={...manager,staffId:42};
+ assert.equal((await callOracle("oracle_sync_status")).status,404);
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,404);
+ actor=manager;
+ const beforeScopeRace=audits.length;
+ beforeScopedWrite=()=>{rows.get(8).pop_id=2};
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,409);
+ assert.equal(audits.length,beforeScopeRace);
+ assert.equal(kv.has("nms.oracle.sync.device.v1.8"),false);
+ rows.get(8).pop_id=1;
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,200);
+ const deviceGrant=await (await machine(8)).json();
+ assert.equal(deviceGrant.approved,false);
+ const scopedView=await (await callOracle("oracle_sync_status")).json();
+ assert.equal(scopedView.authorized,true);
+ assert.equal(scopedView.credential,undefined);assert.equal(scopedView.oracle_config_token,undefined);
+ assert.equal((await callOracle("oracle_sync_approve")).status,403);
+ actor=approver;
+ assert.equal((await callOracle("oracle_sync_authorize",identity)).status,403);
+ assert.equal((await callOracle("oracle_sync_revoke")).status,403);
+ assert.equal((await callOracle("oracle_sync_approve")).status,409);
+ assert.equal((await machine(8,{revision:deviceGrant.revision,result:"passed"})).status,200);
+ const beforeDelegatedApproval=audits.length;
+ beforeDeviceAck=()=>{rows.get(8).host="10.44.0.9"};
+ assert.equal((await callOracle("oracle_sync_approve")).status,409);
+ assert.equal(audits.length,beforeDelegatedApproval);
+ rows.get(8).host="10.44.0.8"; // restore the exact authorized host after the approval race
+ assert.equal((await callOracle("oracle_sync_approve")).status,200);
+ actor=manager;
+ beforeScopedWrite=()=>{scopes.delete(41)};
+ assert.equal((await callOracle("oracle_sync_revoke")).status,409);
+ assert.equal((await (await machine(8)).json()).approved,true);
+ scopes.set(41,{branch:1,pop:null});
+ assert.equal((await callOracle("oracle_sync_revoke")).status,200);
+ assert.equal((await machine(8)).status,403);
+ assert.equal(kv.get("nms.oracle.sync.registration.v1"),registryBeforeDelegation);
+ assert.equal((await oracleSyncAdmin(env,41,{operation:"oracle_sync_installer",device_id:8},true)).status,403);
+ console.log("Oracle delegated grant and approval permissions, scope races, key isolation and explicit revoke passed");
  // Real router control functions, separate exact-ID test candidate and mapping.
  routers.set(3,{id:3,telemetry_router_id:30,branch_id:1,pop_id:1});
  const ra=(op,extra={})=>oracleRouterAdmin(env,1,{operation:op,router_id:3,...extra});
@@ -313,23 +491,153 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal((await rm()).status,403);
  kv.set("nms.oracle.sync.router.v1.3",storedPlain);
  assert.equal((await ra("oracle_router_stage",stage)).status,200);
+ // Existing exact revision can retain encrypted credentials; changed endpoints,
+ // changed identity pins, changed usernames and stale revisions require new credentials.
+ const savedBeforeEdit=await (await rm()).json();
+ const blank={...stage,username:"",password:"",expected_revision:savedBeforeEdit.revision};
+ assert.equal((await ra("oracle_router_stage",{...blank,host:"1.1.1.1"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,port:3329})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_routerboard_serial:"OTHER-SERIAL"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,username:"different-user"})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:"f".repeat(64)})).status,409);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:undefined})).status,400);
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_routerboard_serial:null})).status,200);
+ const retained=await (await rm()).json();
+ assert.notEqual(retained.revision,savedBeforeEdit.revision);
+ assert.equal(retained.credential.username,"fixture-router-user");
+ assert.equal(retained.credential.password,"fixture-router-pass");
+ assert.equal(retained.expected_routerboard_serial,"TEST-SERIAL");
+ assert.equal((await ra("oracle_router_stage",{...blank,expected_revision:retained.revision,password:"fixture-new-pass"})).status,200);
+ const rotated=await (await rm()).json();
+ assert.equal(rotated.credential.username,"fixture-router-user");
+ assert.equal(rotated.credential.password,"fixture-new-pass");
+ const retainedBrowser=await (await ra("oracle_router_status")).json();
+ assert.equal(retainedBrowser.credential,undefined);
+ assert.ok(!JSON.stringify(retainedBrowser).includes("fixture-new-pass"));
+ assert.equal((await ra("oracle_router_stage",stage)).status,200);
+ // Management operations cannot leak a pending read-only credential or
+ // acknowledge a read-only test, even with the valid installation bearer.
+ const mg=async(query,method="GET",body,attemptToken,installation=key)=>{
+  const response=await oracleRouterMachine(new Request("https://erp.example.net/api/nms/agent-config?collector=oracle-router&router_id=3&"+query,{
+   method,headers:{Authorization:"Bearer "+installation,"Content-Type":"application/json",...(attemptToken?{"X-Oracle-Attempt-Token":attemptToken}:{})},
+   ...(method==="POST"?{body:JSON.stringify(body??{})}:{})}),env);
+  const result=await response.json();
+  assert.equal(result.credential,undefined);assert.equal(result.ciphertext,undefined);
+  return response.status;
+ };
+ for(const mode of ["check","consume"]){
+  const query="management_authorize="+mode;
+  assert.equal(await mg(query),405);
+  assert.equal(await mg(query,"POST",{}),403);
+  assert.equal(await mg(query,"POST",{},"f".repeat(64)),400);
+  assert.equal(await mg(query,"POST",{},"f".repeat(64),"f".repeat(64)),401);
+  for(const extra of ["&measurements=1","&collection=1","&host_manifest=1","&management_ack=1","&"+query]){
+   assert.equal(await mg(query+extra,"POST",{},"f".repeat(64)),400);
+  }
+ }
+ assert.equal(await mg("management_authorize=unknown"),400);
+ assert.equal(await mg("management_ack=1&measurements=1","POST",{},"f".repeat(64)),400);
  const firstRouter=await (await rm()).json();
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");
+ assert.equal(firstRouter.source_restriction_confirmed,true);assert.equal(firstRouter.private_route_confirmed,undefined);assert.equal(firstRouter.public_plain_api_confirmed,undefined);
+ const storedTls=kv.get("nms.oracle.sync.router.v1.3");
+ const {source_restriction_confirmed:removedAttestation,...legacyTlsWithoutSourceEvidence}=JSON.parse(storedTls);
+ kv.set("nms.oracle.sync.router.v1.3",JSON.stringify(legacyTlsWithoutSourceEvidence));
+ const legacyTlsReply=await (await rm()).json();
+ assert.equal(legacyTlsReply.result,"pending");assert.equal(legacyTlsReply.source_restriction_confirmed,undefined);assert.equal(legacyTlsReply.collection_active,false);
+ kv.set("nms.oracle.sync.router.v1.3",JSON.stringify({...JSON.parse(storedTls),source_restriction_confirmed:false}));
+ assert.equal((await rm()).status,403);
+ kv.set("nms.oracle.sync.router.v1.3",storedTls);
  assert.equal((await rm(4)).status,403);assert.equal((await rm(3,null,"f".repeat(64))).status,401);
  const browser=await (await ra("oracle_router_status")).json();
- assert.equal(browser.state,"pending");assert.equal(browser.credential,undefined);assert.equal(browser.ciphertext,undefined);assert.equal(browser.serial_verification,"not_tested");
+ assert.equal(browser.state,"pending");assert.equal(browser.credentials_saved,true);assert.equal(browser.credential,undefined);assert.equal(browser.ciphertext,undefined);assert.equal(browser.serial_verification,"not_tested");
  assert.ok(!JSON.stringify([...kv]).includes("fixture-router-pass"));
  const a={revision:firstRouter.revision,result:"passed",reason:"verified"};
+ beforeSnapshotRead=()=>{routers.get(3).telemetry_router_id=29};
+ const staleRouter=await rm();assert.equal(staleRouter.status,409);assert.equal((await staleRouter.json()).credential,undefined);
+ routers.get(3).telemetry_router_id=30;
+ beforeSnapshotRead=()=>kv.set("nms.oracle.sync.registration.v1","changed-registration");
+ const staleRegistration=await rm();assert.equal(staleRegistration.status,409);assert.equal((await staleRegistration.json()).credential,undefined);
+ kv.set("nms.oracle.sync.registration.v1",originalRegistration);
+ beforeRouterAck=()=>{routers.get(3).telemetry_router_id=29};
+ assert.equal((await rm(3,a)).status,409);assert.equal(kv.get("nms.oracle.sync.router.v1.3"),storedTls);
+ routers.get(3).telemetry_router_id=30;
  assert.equal((await rm(3,a)).status,200);
+ beforeSnapshotRead=()=>{routers.get(3).pop_id=99};
+ assert.equal((await rm(3,a)).status,409);routers.get(3).pop_id=1;
  assert.equal((await rm(3,a)).status,200);
  assert.equal((await rm(3,{...a,result:"failed",reason:"tcp_unreachable"})).status,409);
  const passed=await (await rm()).json();assert.equal(passed.result,"passed");assert.equal(passed.credential,undefined);assert.equal(passed.erp_ingest_verified,false);
  assert.equal((await (await ra("oracle_router_status")).json()).serial_verification,"matched");
+ const managementKey="nms.oracle.sync.router.management.v1.3",testKey="nms.oracle.sync.router.v1.3";
+ const manageBody={test_revision:firstRouter.revision,management_confirmed:true,username:"fixture-write-user",password:"fixture-write-password"};
+ const managementOptions=await (await ra("oracle_router_management_status")).json();
+ assert.equal(managementOptions.can_stage,true);
+ assert.equal(managementOptions.test_revision,firstRouter.revision);
+ assert.equal(managementOptions.management_enabled,false);
+ assert.equal(managementOptions.credential_verified,false);
+ assert.equal((await ra("oracle_router_management_stage",{...manageBody,management_confirmed:false})).status,400);
+ assert.equal((await ra("oracle_router_management_stage",{...manageBody,test_revision:"a".repeat(64)})).status,409);
+ const originalProtected=kv.get(testKey);
+ for(const unsafe of [
+  {...JSON.parse(originalProtected),expected_routerboard_serial:null},
+  {...JSON.parse(originalProtected),transport:"api",public_plain_api_confirmed:true},
+  {...JSON.parse(originalProtected),verified_at:"2020-01-01T00:00:00Z"},
+  {...JSON.parse(originalProtected),source_restriction_confirmed:undefined}
+ ]){
+  kv.set(testKey,JSON.stringify(unsafe));
+  const unsafeManagement=await (await ra("oracle_router_management_status")).json();
+  assert.equal(unsafeManagement.can_stage,false);assert.equal(unsafeManagement.test_revision,undefined);
+  assert.equal((await ra("oracle_router_management_stage",manageBody)).status,409);
+  assert.equal(kv.has(managementKey),false);
+ }
+ kv.set(testKey,originalProtected);
+ beforeManagementWrite=()=>{routers.get(3).pop_id=999};
+ assert.equal((await ra("oracle_router_management_stage",manageBody)).status,409);
+ assert.equal(kv.has(managementKey),false);routers.get(3).pop_id=1;
+ beforeManagementWrite=()=>kv.set(testKey,JSON.stringify({...JSON.parse(originalProtected),revision:"b".repeat(64)}));
+ assert.equal((await ra("oracle_router_management_stage",manageBody)).status,409);
+ assert.equal(kv.has(managementKey),false);kv.set(testKey,originalProtected);
+ const stagedManagement=await ra("oracle_router_management_stage",manageBody);
+ assert.equal(stagedManagement.status,200);
+ const managementReceipt=await stagedManagement.json();
+ assert.equal(managementReceipt.state,"credential_staged");
+ assert.equal(managementReceipt.credential_verified,false);assert.equal(managementReceipt.management_enabled,false);
+ assert.equal(kv.get(testKey),originalProtected);
+ assert.equal((await decryptNmsSnmpCredential(JSON.parse(kv.get(managementKey)).ciphertext,env.NID_ENCRYPTION_KEY)).password,"fixture-write-password");
+ for(const output of [managementReceipt,await (await ra("oracle_router_management_status")).json(),await (await rm()).json(),audits,[...kv]]){
+  assert.ok(!JSON.stringify(output).includes("fixture-write-password"));assert.ok(!JSON.stringify(output).includes("fixture-write-user"));
+ }
+ assert.equal((await ra("oracle_router_management_revoke")).status,200);
+ assert.equal((await (await ra("oracle_router_management_status")).json()).state,"stale_or_revoked");
+ assert.equal((await rm()).status,200);assert.equal(kv.get(testKey),originalProtected);
+ console.log("PASS Oracle protected management credential enrollment: exact test and mapping, races, encrypted isolation and revoke; execution disabled");
+ const inventory=[{...routers.get(3),is_active:1},{id:8,telemetry_router_id:80,branch_id:2,pop_id:2,is_active:1}];
+ let statusRows=await withOracleRouterTestStatuses(db,inventory,true);
+ assert.equal(statusRows[0].oracle_test.state,"passed");
+ assert.equal(statusRows[0].oracle_test.port,2208);
+ assert.equal(statusRows[0].oracle_test.transport,"api-ssl");
+ assert.equal(statusRows[1].oracle_test.state,"not_configured");
+ for(const field of ["ciphertext","credential","revision","generation","binding","token_hash"])assert.equal(statusRows[0].oracle_test[field],undefined);
+ assert.ok(!JSON.stringify(statusRows).includes("fixture-router-pass"));
+ statusRows=await withOracleRouterTestStatuses({prepare(){assert.fail("Restricted view must not read grants")}},inventory,false);
+ assert.ok(statusRows.every(row=>row.oracle_test.state==="restricted"));
+ statusRows=await withOracleRouterTestStatuses(db,[{...inventory[0],pop_id:999}],true);
+ assert.deepEqual(statusRows[0].oracle_test,{state:"stale_or_revoked"});
+ statusRows=await withOracleRouterTestStatuses({prepare(){throw Error("D1 unavailable")}},inventory,true);
+ assert.ok(statusRows.every(row=>row.oracle_test.state==="unavailable"));
+ assert.equal((await ra("oracle_router_management_stage",manageBody)).status,200);
  assert.equal((await ra("oracle_router_stage",{...stage,host:"1.1.1.1",port:3329})).status,200);
+ assert.equal((await (await ra("oracle_router_management_status")).json()).state,"stale_or_revoked");
+ statusRows=await withOracleRouterTestStatuses(db,inventory,true);
+ assert.equal(statusRows[0].oracle_test.state,"pending");
+ assert.equal(statusRows[0].oracle_test.port,3329);
  const moved=await (await rm()).json();assert.equal(moved.port,3329);assert.notEqual(moved.revision,firstRouter.revision);
  assert.equal((await rm(3,a)).status,409);
  routers.get(3).pop_id=2;assert.equal((await rm()).status,403);
  assert.equal((await ra("oracle_router_stage",{...stage,host:"10.1.0.2",transport:"api",private_route_confirmed:true})).status,200);
+ const privateCandidate=await (await rm()).json();
+ assert.equal(privateCandidate.private_route_confirmed,true);assert.equal(privateCandidate.source_restriction_confirmed,undefined);assert.equal(privateCandidate.collection_active,false);
  assert.equal((await ra("oracle_router_revoke")).status,200);assert.equal((await rm()).status,403);
  console.log("Oracle router candidate encrypted, dynamic IP/port, mapping, stale ACK and revocation checks passed");
  // Serial is optional for connection tests; omitted identity cannot be claimed matched.
@@ -373,6 +681,20 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const privateTest=await (await rm()).json();assert.equal(privateTest.expected_routerboard_serial,null);assert.equal(privateTest.transport,"api");
  assert.equal((await rm(3,{revision:privateTest.revision,result:"passed",reason:"verified"})).status,200);
  assert.equal((await (await ra("oracle_router_status")).json()).serial_verification,"not_checked");
+ // Phase-specific sanitized failures must remain terminal, exact and non-credential-bearing.
+ for(const reason of ["api_login_failed","api_identity_failed","api_resource_failed","api_identity_or_resource_failed"]){
+  assert.equal((await ra("oracle_router_stage",stage)).status,200);
+  const candidate=await (await rm()).json();
+  const failure={revision:candidate.revision,result:"failed",reason};
+  assert.equal((await rm(3,{...failure,result:"passed"})).status,409);
+  assert.equal((await rm(3,{...failure,reason:"PRIVATE-REMOTE-DETAIL"})).status,409);
+  assert.equal((await rm(3,failure)).status,200);
+  assert.equal((await rm(3,failure)).status,200);
+  const terminal=await (await rm()).json();
+  assert.equal(terminal.reason,reason);assert.equal(terminal.result,"failed");
+  assert.equal(terminal.credential,undefined);assert.equal(terminal.collection_active,false);
+  assert.equal((await (await ra("oracle_router_status")).json()).reason,reason);
+ }
  console.log("Oracle optional serial normalization, supplied-pin validation, honest status and stale ACK checks passed");
  // First ordinary save sets up the existing global registry, only after validation.
  const registrationKey="nms.oracle.sync.registration.v1";
@@ -486,8 +808,8 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const secondPage=await (await hostRequest("host_manifest=1&cursor="+firstPage.next_cursor+"&controller_version="+manifestVersion)).json();
  assert.equal(secondPage.next_cursor,null);
  const listed=[...firstPage.routers,...secondPage.routers];assert.deepEqual(listed.map(r=>r.router_id),[3,...Array.from({length:53},(_,i)=>i+10)]);
- assert.equal(listed[0].tls_server_name,"router2.example.net");assert.equal(listed[0].expected_routerboard_serial,null);
- for(const item of listed){assert.deepEqual(Object.keys(item).sort(),["router_id","telemetry_router_id","revision","result","host","port","transport","access_mode","expected_routerboard_serial","tls_server_name"].sort())}
+ assert.equal(listed[0].tls_server_name,"router2.example.net");assert.equal(listed[0].expected_routerboard_serial,null);assert.equal(listed[0].source_restriction_confirmed,true);
+ for(const item of listed){assert.deepEqual(Object.keys(item).sort(),["router_id","telemetry_router_id","revision","result","host","port","transport","access_mode","expected_routerboard_serial","tls_server_name","source_restriction_confirmed"].sort())}
  assert.equal(kv.get(registrationKey),beforeHeartbeat);
  const connected=(await (await globalStatus()).json()).host;assert.equal(connected.connected,true);assert.equal(connected.version,manifestVersion);assert.ok(Number.isFinite(Date.parse(connected.last_seen_at)));
  const heartbeatKey="nms.oracle.sync.host.v1",heartbeat=JSON.parse(kv.get(heartbeatKey));
@@ -520,3 +842,127 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  console.log("Oracle global host discovery pagination, fixed bundle auth, heartbeat/ACK isolation, TLS binding and API permission checks passed");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """],check=True)
+
+
+# Protected Oracle router measurements: actual existing route functions and
+# transactional SQLite fixtures. No live router, host, schema or token changes.
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript"),crypto=require("node:crypto"),{DatabaseSync}=require("node:sqlite");
+const auth={digestHex:async v=>crypto.createHash("sha256").update(v).digest("hex"),safeSecretEqual:(a,b)=>a===b};
+const mod={exports:{}};
+new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/lib/nms-snmp-secret.server.ts","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>n==="./auth.server"?auth:n==="./oracle-host-bundle.server"?{getOracleHostBundle:async()=>({schema:1,version:"a".repeat(64),capabilities:["router-api-test"],files:[]})}:assert.fail(n),mod,mod.exports);
+const {encryptNmsSnmpCredential,oracleRouterAdmin,oracleRouterMachine}=mod.exports;
+const db=new DatabaseSync(":memory:");
+db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);"+
+ "CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);"+
+ "CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);"+
+ "CREATE TABLE network_devices(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,device_type TEXT,type TEXT,branch_id INTEGER,pop_id INTEGER,status TEXT);"+
+ "CREATE TABLE nms_audit_logs(actor_staff_id INTEGER,action TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);"+
+ "CREATE TABLE nms_metric_samples(id INTEGER PRIMARY KEY,device_id INTEGER,entity_kind TEXT,entity_key TEXT,metric_key TEXT,metric_value REAL,metric_text TEXT,source_timestamp TEXT,agent_id INTEGER,UNIQUE(device_id,entity_kind,entity_key,metric_key,source_timestamp));"+
+ "INSERT INTO erp_mikrotik_routers VALUES(3,1,1,2),(4,1,1,2);INSERT INTO network_ingest_routers VALUES(30,3,1),(40,4,1);"+
+ "INSERT INTO network_devices VALUES(7,3,'mikrotik',NULL,1,2,'online'),(8,4,'mikrotik',NULL,1,2,'online'),(9,3,'mikrotik',NULL,1,9,'online')");
+let beforeBatch=null;
+function statement(sql,args=[]){return {bind(...a){return statement(sql,a)},async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return sql.startsWith("SELECT ")?{results:db.prepare(sql).all(...args)}:{meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
+const env={NID_ENCRYPTION_KEY:"e".repeat(64),DB:{prepare:statement,async batch(stmts){
+ if(beforeBatch){const f=beforeBatch;beforeBatch=null;f()}
+ db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}
+}}};
+const host="b".repeat(64),testRevision="a".repeat(64),generation="c".repeat(64),regKey="nms.oracle.sync.registration.v1",testKey="nms.oracle.sync.router.v1.3",collectKey="nms.oracle.sync.router.collection.v1.3";
+const put=(key,value)=>db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,JSON.stringify(value));
+const count=()=>db.prepare("SELECT COUNT(*) AS n FROM nms_metric_samples").get().n;
+const admin=(operation,extra={})=>oracleRouterAdmin(env,1,{router_id:3,operation,...extra});
+const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://erp.example.test/api/nms/agent-config?collector=oracle-router&router_id=3&"+query,{method:body===undefined?"GET":"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
+(async()=>{
+ const registration={generation,token_hash:await auth.digestHex(host)};
+ const test={generation,revision:testRevision,binding:JSON.stringify([3,30,1,2]),host:"10.44.0.2",port:2208,transport:"api-ssl",access_mode:"private",expected_routerboard_serial:"TEST-SERIAL",tls_server_name:null,private_route_confirmed:true,ciphertext:await encryptNmsSnmpCredential({username:"fixture-reader",password:"fixture-password"},env.NID_ENCRYPTION_KEY),last_result:"passed",reason:"verified",verified_at:new Date().toISOString()};
+ put(regKey,registration);put(testKey,test);
+ db.exec("ALTER TABLE network_devices ADD COLUMN name TEXT;UPDATE network_devices SET name='Fixture router' WHERE id=7");
+ const opts=await (await admin("oracle_router_collection_options")).json();
+ assert.equal(opts.can_authorize,true);assert.equal(opts.test_revision,testRevision);assert.deepEqual(opts.devices,[{id:7,name:"Fixture router"}]);assert.equal(opts.credential,undefined);
+ put(testKey,{...test,expected_routerboard_serial:null});
+ const noOpts=await (await admin("oracle_router_collection_options")).json();assert.equal(noOpts.can_authorize,false);assert.deepEqual(noOpts.devices,[]);assert.equal(noOpts.test_revision,undefined);put(testKey,test);
+ beforeBatch=()=>db.exec("UPDATE network_devices SET status='archived' WHERE id=7");
+ assert.deepEqual((await (await admin("oracle_router_collection_options")).json()).devices,[]);db.exec("UPDATE network_devices SET status='online' WHERE id=7");
+ beforeBatch=()=>put(testKey,{...test,last_result:"pending",reason:null});
+ assert.equal((await admin("oracle_router_collection_options")).status,409);put(testKey,test);
+ const grant={test_revision:testRevision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true,ping_target:"192.0.2.9",collection_confirmed:true};
+ for(const ping_target of [undefined,"","127.0.0.1","224.0.0.1","192.0.02.9","192.0.2.256","192.0.2.9\n"])assert.equal((await admin("oracle_router_collection_authorize",{...grant,ping_target})).status,400);
+ assert.equal((await admin("oracle_router_collection_authorize",{...grant,ping_enabled:false})).status,400);
+ assert.equal((await admin("oracle_router_collection_authorize",{...grant,collection_confirmed:false})).status,400);
+ for(const device_id of [8,9])assert.equal((await admin("oracle_router_collection_authorize",{...grant,device_id})).status,409);
+ put(testKey,{...test,expected_routerboard_serial:null});assert.equal((await admin("oracle_router_collection_authorize",grant)).status,409);put(testKey,test);
+ beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await admin("oracle_router_collection_authorize",grant)).status,409);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
+ const approved=await admin("oracle_router_collection_authorize",grant);assert.equal(approved.status,200);const c=await approved.json();assert.equal(c.collection_active,false);assert.equal(c.ingest_token,undefined);
+ const stored=db.prepare("SELECT value FROM settings WHERE key=?").get(collectKey).value;
+ const readback=async()=>await (await admin("oracle_router_collection_status")).json();
+ let observed=await readback();assert.equal(observed.measurement_state,"no_sample");assert.equal(observed.erp_ingest_verified,false);
+ assert.equal(observed.last_measurement,undefined);assert.equal(observed.ingest_token,undefined);
+ const configResponse=await machine("collection=1&revision="+c.revision);assert.equal(configResponse.status,200);const cfg=await configResponse.json();assert.equal(cfg.port,2208);assert.equal(cfg.device_id,7);assert.equal(cfg.ping_target,"192.0.2.9");assert.equal(cfg.credential.username,"fixture-reader");assert.notEqual(cfg.ingest_token,host);assert.equal(cfg.collection_active,false);
+ const ordinary=await (await machine("unused=1")).json();assert.equal(ordinary.credential,undefined);assert.equal(ordinary.ingest_token,undefined);
+ const manifest=async(extra="")=>oracleRouterMachine(new Request("https://erp.example.test/api/nms/agent-config?collector=oracle-router&host_manifest=1"+extra,{headers:{Authorization:"Bearer "+host}}),env);
+ const plainManifest=await (await manifest()).json();assert.equal(plainManifest.routers[0].collection,undefined);
+ const optedManifest=await (await manifest("&collections=1")).json();assert.deepEqual(optedManifest.routers[0].collection,{revision:c.revision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true,ping_target:"192.0.2.9"});
+ assert.equal(optedManifest.routers[0].credential,undefined);assert.equal(optedManifest.routers[0].ingest_token,undefined);
+ // An already-enrolled legacy grant remains wire-compatible until explicitly
+ // replaced; the newly required target is never synthesized into old manifests.
+ const {ping_target:oldTarget,...legacy}=JSON.parse(stored);legacy.revision="d".repeat(64);put(collectKey,legacy);
+ const oldManifest=await (await manifest("&collections=1")).json();assert.deepEqual(oldManifest.routers[0].collection,{revision:legacy.revision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true});
+ const oldConfig=await (await machine("collection=1&revision="+legacy.revision)).json();assert.equal(oldConfig.success,true);assert.equal(oldConfig.ping_target,undefined);
+ db.prepare("UPDATE settings SET value=? WHERE key=?").run(stored,collectKey);
+ assert.equal((await machine("collection=1&revision="+"f".repeat(64))).status,409);
+ const sample={revision:c.revision,event_id:"f".repeat(64),source_timestamp:new Date().toISOString(),measured:{cpu_load_percent:15,memory_total_bytes:8192,memory_free_bytes:4096,active_pppoe_sessions:10,rx_bps:2500,tx_bps:1000,sample_seconds:3},ping:{target:"192.0.2.9",sent:3,received:2,packet_loss_percent:33.33,min_rtt_us:100,avg_rtt_us:150,max_rtt_us:200}};
+ const send=(body=sample,token=cfg.ingest_token)=>machine("measurements=1",token,body);
+ assert.equal((await send(sample,host)).status,401);assert.equal(count(),0);
+ assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:"2500"}})).status,422);
+ assert.equal((await send({...sample,ping:{...sample.ping,packet_loss_percent:0}})).status,422);
+ assert.equal((await send({...sample,ping:{...sample.ping,target:"192.0.2.10"}})).status,422);
+ assert.equal((await send({...sample,source_timestamp:new Date(Date.now()-11*60000).toISOString()})).status,422);
+ beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await send()).status,409);assert.equal(count(),0);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
+ beforeBatch=()=>put(collectKey,{revoked:true});assert.equal((await send()).status,409);assert.equal(count(),0);db.prepare("UPDATE settings SET value=? WHERE key=?").run(stored,collectKey);
+ const first=await send();assert.equal(first.status,200);const receipt=await first.json();assert.equal(receipt.accepted_metrics,13);assert.equal(receipt.event_id,sample.event_id);assert.equal(count(),13);
+ assert.deepEqual(await (await send()).json(),receipt);assert.equal(count(),13);
+ const shifted=new Date(Date.parse(sample.source_timestamp)+1000).toISOString();
+ assert.equal((await send({...sample,source_timestamp:shifted})).status,409);assert.equal(count(),13);
+ assert.equal((await send({...sample,source_timestamp:shifted,measured:{...sample.measured,rx_bps:2501}})).status,409);assert.equal(count(),13);
+ // Partial retained metric history must still fence a retimestamped event.
+ db.prepare("DELETE FROM nms_metric_samples WHERE metric_key='cpu_load_percent'").run();
+ assert.equal((await send({...sample,source_timestamp:shifted})).status,409);assert.equal(count(),12);
+ assert.deepEqual(await (await send()).json(),receipt);assert.equal(count(),13);
+ const exactQuery=(overrides={})=>"measurements=1&receipt_only=1&"+new URLSearchParams({revision:receipt.revision,event_id:receipt.event_id,source_timestamp:receipt.source_timestamp,payload_hash:receipt.payload_hash,...overrides});
+ const lookup=(overrides={},token=cfg.ingest_token)=>machine(exactQuery(overrides),token);
+ assert.deepEqual(await (await lookup()).json(),receipt);
+ assert.equal((await lookup({},host)).status,401);
+ assert.equal((await lookup({payload_hash:"0".repeat(64)})).status,409);
+ db.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,agent_id) VALUES(7,'device','oracle-router:3','foreign_extra',1,'foreign',?,9)").run(sample.source_timestamp);
+ assert.equal((await lookup()).status,409);
+ db.prepare("DELETE FROM nms_metric_samples WHERE metric_key='foreign_extra'").run();
+ assert.equal((await lookup({source_timestamp:new Date(Date.now()-12*60000).toISOString()})).status,404);
+ assert.equal((await machine(exactQuery(),cfg.ingest_token,sample)).status,405);
+ beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await lookup()).status,409);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
+ assert.equal(count(),13);
+ assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:2501}})).status,409);assert.equal(count(),13);
+ assert.equal(db.prepare("SELECT metric_value FROM nms_metric_samples WHERE entity_key='oracle-router:3' AND metric_key='rx_bps'").get().metric_value,2500);
+ observed=await readback();assert.equal(observed.measurement_state,"fresh");assert.equal(observed.erp_ingest_verified,true);assert.equal(observed.collection_active,false);
+ assert.equal(observed.last_measurement.source,"oracle-router");assert.equal(observed.last_measurement.source_timestamp,sample.source_timestamp);
+ assert.equal(observed.last_measurement.metrics.find(m=>m.key==="rx_bps").value,2500);
+ assert.equal(observed.ping_target,"192.0.2.9");assert.equal(observed.last_measurement.metrics.find(m=>m.key==="ping_192.0.2.9_received").value,2);
+ assert.equal(observed.ingest_token,undefined);assert.equal(observed.credential,undefined);
+ // A different source, a different revision, or a device scope change cannot
+ // be read as the current Oracle grant's measurement.
+ beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");
+ assert.equal((await admin("oracle_router_collection_status")).status,409);
+ db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
+ const existingMeta=db.prepare("SELECT metric_text FROM nms_metric_samples WHERE metric_key='rx_bps'").get().metric_text;
+ db.prepare("UPDATE nms_metric_samples SET metric_value=999 WHERE metric_key='rx_bps'").run();
+ observed=await readback();assert.equal(observed.measurement_state,"invalid");assert.equal(observed.last_measurement,undefined);
+ db.prepare("UPDATE nms_metric_samples SET metric_value=2500 WHERE metric_key='rx_bps'").run();
+ db.prepare("UPDATE nms_metric_samples SET metric_text=? WHERE metric_key='rx_bps'").run("foreign-source");
+ observed=await readback();assert.equal(observed.measurement_state,"invalid");assert.equal(observed.erp_ingest_verified,false);
+ db.prepare("UPDATE nms_metric_samples SET metric_text=? WHERE metric_key='rx_bps'").run(existingMeta);
+ const now=Date.now;try{Date.now=()=>now()+11*60000;observed=await readback();assert.equal(observed.measurement_state,"stale");assert.equal(observed.erp_ingest_verified,false);assert.equal((await send()).status,422);assert.deepEqual(await (await lookup()).json(),receipt);assert.equal(count(),13)}finally{Date.now=now}
+ assert.equal((await admin("oracle_router_collection_revoke")).status,200);assert.equal((await send()).status,403);assert.equal((await lookup()).status,403);assert.equal(count(),13);
+ observed=await readback();assert.equal(observed.measurement_state,"unavailable");assert.equal(observed.last_measurement,undefined);
+ console.log("Protected Oracle read-only metric authorization, exact receipts, transactional revoke/scope races and replay passed");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""],check=True)
+assert 'Reserved measurement source' in Path("app/routes/api.nms.ingest.tsx").read_text()

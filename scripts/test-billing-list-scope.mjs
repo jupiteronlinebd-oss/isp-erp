@@ -34,7 +34,13 @@ const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRigh
 vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
 let networkReads=0,networkSamples=new Map();
 context.loadClientNetworkObservations=async(db,ids)=>{networkReads++;return {observations:new Map(ids.map(id=>[id,networkSamples.get(id)||{live_pppoe_ip:null,ip_state:'waiting',download_bps:null,upload_bps:null,rate_sampled_at:null,rate_history:[]}]))};};
+// Optical storage has its own scoped acceptance suite; this loader fixture has no OLT tables.
+context.loadBillingRosterOnus=async(_db,ids,actor)=>{assert.ok(ids.every(Number.isSafeInteger));assert.ok(Number.isSafeInteger(actor.staffId));return null;};
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
+context.manualInvoiceCreationDisabled=async()=>false; // This isolated scope fixture uses the default rollout-off configuration.
+// Execute the production presence summary against the same isolated scoped DB.
+const presenceSource=fs.readFileSync('app/lib/customer-presence-summary.ts','utf8').replace(/^import .*;$/gm,'');
+vm.runInContext(stripTypeScriptTypes(presenceSource,{mode:'strip'}).replace('export async function','async function')+'\nglobalThis.getCustomerPresenceCounts=getCustomerPresenceCounts;',context);
 const source = fs.readFileSync('app/routes/billing-list.tsx', 'utf8');
 const loaderSource = source.slice(source.indexOf('const PAGE_SIZES'), source.indexOf('\nconst money='));
 vm.runInContext(stripTypeScriptTypes(loaderSource, { mode: 'strip' }).replace('export async function', 'async function') + '\nglobalThis.loader=loader;', context);
@@ -136,6 +142,7 @@ for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 1
   assert.deepEqual(sortedIds(data.rows), ids, 'Row scope includes package/device fallbacks and rejects archived, inactive, unassigned and conflicting mappings');
   assert.equal(data.rows.find(row=>row.id===3)?.advance ?? 0,ids.includes(3)?100:0);
   assert.equal(data.total, ids.length, 'Pagination/count follows exactly the row scope');
+  assert.deepEqual(plain(data.presence),{total:ids.length,online:ids.length,offline:0,unknown:0,available:true},'Billing presence uses exactly the authenticated customer scope');
   assert.deepEqual(plain(data.summary), expectedSummary(ids), 'Financial cards keep calculations within the same customer scope');
   assert.deepEqual(sortedIds(data.staff), staffIds, 'Assignment menu uses Branch/POP staff scope');
   assert.deepEqual(sortedIds(data.auditRows), auditIds, 'Audit summaries require every numeric target to remain in scope');
@@ -288,7 +295,7 @@ for(const field of ['c17','c18']){
 }
 context.readListLayout=denyField('c8');
 const packageDenied=await call();
-assert.deepEqual(Object.keys(packageDenied.rows.find(row=>row.id===1).live_traffic).sort(),['ip_state','live_pppoe_ip'],'Package permission does not expose hidden traffic fields or suppress permitted Remote IP');
+assert.deepEqual(Object.keys(packageDenied.rows.find(row=>row.id===1).live_traffic).sort(),['ip_state','live_pppoe_ip','live_pppoe_ipv6','live_pppoe_mac'],'Package permission does not expose hidden traffic fields or suppress permitted Remote IP');
 context.readListLayout=normalLayout;networkSamples=new Map();principal=actor(100);
 console.log('PASS Billing Remote IP projection: existing scoped batch, fresh live address only, no allocations, source-field permissions and traffic redaction.');
 
@@ -400,6 +407,8 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
     if(name.endsWith('/BillingStatusAction'))return {};
+    if(name.endsWith('/BillingRosterOnuCell'))return {BillingRosterOnuCell:()=>null};
+    if(name.endsWith('/use-roster-phone-table'))return {useRosterPhoneTable:()=>false};
     if(name.endsWith('/BillReceiveButton')||name.endsWith('.css'))return {};
     throw Error('Unexpected action renderer dependency: '+name);
   },
@@ -417,6 +426,8 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
+    if(name.endsWith('/BillingRosterOnuCell'))return {BillingRosterOnuCell:()=>null};
+    if(name.endsWith('/use-roster-phone-table'))return {useRosterPhoneTable:()=>false};
     if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus,details})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
     throw Error('Unexpected billing view dependency: '+name);
@@ -557,6 +568,18 @@ for(const row of groupedRows){
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
 console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
 
+// New optional photo/receiver schema must not expose keys or the wrong collector.
+sqlite.exec("ALTER TABLE customers ADD COLUMN customer_photo_key TEXT; ALTER TABLE payments ADD COLUMN received_by INTEGER; UPDATE customers SET customer_photo_key='customers/test/photo' WHERE id=3; UPDATE payments SET received_by=110 WHERE id=3");
+principal=actor(1,['*'],'admin');
+const privilegedRow=(await call('?limit=all')).rows.find(row=>row.id===3);
+assert.equal(privilegedRow.roster_has_photo,1);
+assert.equal(Object.hasOwn(privilegedRow,'customer_photo_key'),false);
+assert.equal(privilegedRow.period_receipt_collector,'North POP employee');
+principal=actor(100,['billing.view']);
+const restrictedRow=(await call('?limit=all')).rows.find(row=>row.id===3);
+assert.equal(restrictedRow.roster_has_photo,0);
+assert.equal(restrictedRow.period_receipt_collector,undefined);
+
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);
 principal = actor(100, []); await assert.rejects(call(), error => error.status === 403); assert.equal(reads, before, 'Reject unauthorized callers before any database access');
@@ -577,3 +600,4 @@ await assert.rejects(call(), /Fixture scoped read failure/);
 assert.ok(executed.slice(failedBefore).every(sql => sql.includes('visible_billing_customers')), 'Scope failures must never retry an unscoped fallback');
 sqlite.close();
 console.log('PASS billing-list loader: Branch/POP rows, pagination, financial cards, options, wildcard role boundaries, all-target audit scope and fail-closed reads; admin totals preserved.');
+

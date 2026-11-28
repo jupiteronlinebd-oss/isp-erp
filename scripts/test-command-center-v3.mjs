@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import ts from "typescript";
+import vm from "node:vm";
 
 const dashboard = readFileSync("app/routes/_index.tsx", "utf8");
 const routes = readFileSync("app/routes.ts", "utf8");
@@ -69,6 +70,25 @@ for (const text of ["Monthly Expenses", "Unavailable", "Expense module is planne
 }
 
 assert.ok(routes.includes('route("billing/list", "routes/billing-list.tsx")'), "Billing List route exists");
+const bottomNavs=[];
+visit(dashboardAst,node=>{
+  if(!ts.isJsxElement(node)||node.openingElement.tagName.getText(dashboardAst)!=="nav")return;
+  const name=node.openingElement.attributes.properties.find(a=>ts.isJsxAttribute(a)&&a.name.getText(dashboardAst)==="className");
+  if(name?.initializer&&ts.isStringLiteral(name.initializer)&&name.initializer.text==="jbd-bottom-nav")bottomNavs.push(node);
+});
+assert.equal(bottomNavs.length,1,"One dashboard mobile navigation bar");
+const mobileBillingItems=bottomNavs[0].children.filter(child=>ts.isJsxExpression(child)&&child.getText(dashboardAst).includes('tr("Billing")'));
+assert.equal(mobileBillingItems.length,1,"One Billing shortcut in the dashboard mobile bar");
+const shortcut=ts.transpileModule("("+mobileBillingItems[0].expression.getText(dashboardAst)+")",{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React},
+}).outputText;
+for(const [isSuperUser,permissions,visible] of [[true,[],true],[false,["billing.view"],true],[false,[],false],[false,["payments.view"],false]]){
+  const item=vm.runInNewContext(shortcut,{isSuperUser,allowedCards:new Set(permissions),Link:"link",tr:value=>value,
+    React:{createElement:(_tag,props)=>props}});
+  if(visible)assert.equal(item?.to,"/billing/list","The mobile Billing shortcut opens Billing List, not Invoice Records");
+  else assert.equal(item,false,"The Billing shortcut stays hidden without billing access");
+}
+
 assert.ok(routes.includes('route("support", "routes/support.tsx")'), "Support route exists");
 const topLayout=readFileSync("app/lib/dashboard-layout.ts","utf8");
 for (const [,target] of topLayout.matchAll(/to:"([^"]+)"/g)) assert.ok(matchesRegisteredRoute(target),target+" is registered");
@@ -265,6 +285,56 @@ assert.ok(!dashboard.includes('aria-label={tr("Monthly client summary")}'), "Omi
 assert.equal(Number([].find(x=>x.month==="2026-11")?.total||0),0,
   "A successful empty month remains a verified zero");
 assert.ok(dashboard.includes('(["active","inactive","left"] as const).map(status=>') && dashboard.includes('statusesAvailable ? countLabel(customerStatusCount(status)) : "—"'), "Group the three current client statuses with the monthly registration count");
+
+
+// Execute the actual cosmetic account-bar effect in modern and legacy WebViews.
+{
+ const rootSource=readFileSync("app/root.tsx","utf8");
+ const rootAst=ts.createSourceFile("root.tsx",rootSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const effects=[];
+ visit(rootAst,node=>{
+  if(ts.isCallExpression(node)&&node.expression.getText(rootAst)==="useEffect"&&
+     node.arguments[0]?.getText(rootAst).includes("new ResizeObserver(measure)"))effects.push(node.arguments[0]);
+ });
+ assert.equal(effects.length,1,"Expected one account-bar sizing effect");
+ const effectJs=ts.transpileModule("("+effects[0].getText(rootAst)+")()",{
+  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS},
+ }).outputText;
+ function fixture({native=true,pathname="/",hasBar=true,hasShell=true}={}){
+  let width=240.4,observed=0,disconnected=0,queryCount=0,observerCallback;
+  const styles=new Map(),listeners=new Map();
+  const shell={style:{setProperty:(key,value)=>styles.set(key,value),removeProperty:key=>styles.delete(key)}};
+  const bar={closest:()=>hasShell?shell:null,getBoundingClientRect:()=>({width})};
+  const context={location:{pathname},document:{querySelector:()=>{queryCount++;return hasBar?bar:null;}},
+   window:{addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{assert.equal(listeners.get(name),fn);listeners.delete(name);}}};
+  if(native)context.ResizeObserver=class{
+   constructor(fn){observerCallback=fn;}
+   observe(node){assert.equal(node,bar);observed++;}
+   disconnect(){disconnected++;}
+  };
+  const cleanup=vm.runInNewContext(effectJs,context);
+  return {styles,listeners,cleanup,counts:()=>[observed,disconnected,queryCount],
+   resize:n=>{width=n;observerCallback?.();listeners.get("resize")?.();}};
+ }
+ for(const native of [true,false]){
+  const f=fixture({native});
+  assert.equal(f.styles.get("--account-bar-width"),"241px");
+  assert.equal(f.listeners.size,native?0:1);
+  assert.deepEqual(f.counts(),[native?1:0,0,1]);
+  f.resize(319.2);
+  assert.equal(f.styles.get("--account-bar-width"),"320px");
+  f.cleanup();
+  assert.equal(f.styles.size,0);
+  assert.equal(f.listeners.size,0);
+  assert.deepEqual(f.counts(),[native?1:0,native?1:0,1]);
+ }
+ for(const options of [{pathname:"/customers"},{hasBar:false},{hasShell:false}]){
+  const f=fixture(options);
+  assert.equal(f.cleanup,undefined);
+  assert.equal(f.styles.size,0);
+  assert.equal(f.listeners.size,0);
+ }
+}
 
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
 

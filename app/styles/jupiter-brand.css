@@ -640,3 +640,6 @@ dialog.page-help-dialog {padding:0; width:min(640px,calc(100% - 24px)); max-heig
 .j-shell .j-content .ocm-page :is(.ocm-table-wrap th,.ocm-table th) {
   background:var(--jos-wash);color:var(--jos-ink);
 }
+
+/* Column menu must open toward the viewport, not beyond the right edge. */
+.j-shell .j-content :is(.customers-page,.bl-page) .list-columns .list-column-options{inset-inline-start:auto;inset-inline-end:0;max-width:calc(100vw - 24px);max-height:60dvh;overflow:auto;box-sizing:border-box}

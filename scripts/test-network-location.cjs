@@ -12,7 +12,10 @@ function compiled(source, globals = {}) {
   return exports;
 }
 const controls=compiled(read('app/lib/mikrotik-collection.server.ts'));
-const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
+const registrationSource=read('app/lib/mikrotik-telemetry-registrations.server.ts');
+assert.equal((registrationSource.match(/export async function withRouterTelemetryMetadata</g)||[]).length,1,'Keep one router metadata implementation');
+assert.equal((registrationSource.match(/export type RouterReportedMetadata\s*=/g)||[]).length,1,'Keep one router metadata type');
+const {registerScopedHttpsRouter, listTelemetryRegistrations, withRouterTelemetryMetadata, detectRouterLocation} = compiled(registrationSource,{require:()=>controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`
   CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);
@@ -298,7 +301,162 @@ async function test() {
   fault='';
   assert.deepEqual((await loadDiscoveryRouterInventory(fixtureDb,true,1)).routers.map(r=>r.id),[2,1],'Admin inventory excludes inactive routers only');
   routerFixture.close();
+  // The unified Add path creates an identity, never adopts a same-name record.
+  const createNew=async(user,name,branch,pop,registration=null)=>{
+    const result=await registerScopedHttpsRouter(db,user,name,branch,pop,registration,false,true);
+    return {status:result.status,...await result.json()};
+  };
+  const noLocation=await createNew(admin,'New API Bridge',null,null);
+  assert.equal(noLocation.status,200);
+  assert.equal(noLocation.already_registered,false);
+  const savedId=noLocation.router.mikrotik_router_id;
+  const savedRow=database.prepare('SELECT host,port,username,password_ciphertext,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?').get(savedId);
+  assert.equal(savedRow.branch_id,null);assert.equal(savedRow.pop_id,null);assert.equal(savedRow.port,0);
+  assert.equal(savedRow.password_ciphertext,'');
+  const countNew=scalar('SELECT count(*) FROM erp_mikrotik_routers');
+  assert.equal((await createNew(admin,'new api bridge',null,null)).status,409);
+  assert.equal((await createNew(staff(7),'No scope',null,null)).status,403);
+  assert.equal((await createNew(admin,'Invalid location',null,11)).status,403);
+  assert.equal((await createNew(admin,'Legacy',2,21,40)).status,400);
+  assert.equal(scalar('SELECT count(*) FROM erp_mikrotik_routers'),countNew);
+  assert.deepEqual(database.prepare('SELECT host,port,username,password_ciphertext,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?').get(savedId),savedRow);
+  const scopedNew=await createNew(staff(7),'Scoped new bridge',1,11);
+  assert.equal(scopedNew.status,200);assert.equal((await createNew(staff(7),'Scoped new bridge',1,11)).status,409);
+  assert.equal((await createNew(staff(8),'Other scope blocked',1,11)).status,403);
+  database.exec(read('migrations/0039_mikrotik_live_telemetry.sql'));
+  database.prepare("INSERT INTO network_router_telemetry(router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp) VALUES(?,?,?,?,?,?,?,?,?,?)").run(noLocation.router.id,'fixture-event','Fixture Router','CCR','7.24','1d',10,1024,2048,'2026-11-26T00:00:00Z');
+  const enriched=await withRouterTelemetryMetadata(db,[{is_active:1,telemetry_router_id:noLocation.router.id},{is_active:1,telemetry_router_id:scopedNew.router.id},{is_active:0,telemetry_router_id:noLocation.router.id}]);
+  assert.equal(enriched[0].reported_metadata.identity,'Fixture Router');
+  assert.equal(enriched[0].reported_metadata.routeros_version,'7.24');
+  assert.equal(enriched[1].reported_metadata,null);
+  assert.equal(enriched[2].reported_metadata,null);
+  const absent=await withRouterTelemetryMetadata({prepare(){throw Error('fixture storage unavailable')}},[{is_active:1,telemetry_router_id:1}]);
+  assert.equal(absent[0].reported_metadata,null);
+  // Auto location only uses the saved network inventory, with no external IP lookup.
+  // Fixtures deliberately reuse a public/documentation host on different forwarded ports.
+  const addLocationRouter=database.prepare("INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext,branch_id,pop_id) VALUES(?,?,?,?,?,?,?)");
+  addLocationRouter.run('Location A','192.0.2.55',2207,'unique-router-user-a','',1,11);
+  addLocationRouter.run('Location B','192.0.2.55',2208,'unique-router-user-b','',2,21);
+  addLocationRouter.run('Location C','192.0.2.56',2207,'unique-router-user-c','',1,11);
+  addLocationRouter.run('Location D','192.0.2.57',2207,'shared-user','',1,12);
+  addLocationRouter.run('Location E','192.0.2.58',2207,'shared-user','',2,21);
+  addLocationRouter.run('Invalid POP','192.0.2.59',2207,'invalid-pop-user','',2,22);
+  const detect=input=>detectRouterLocation(db,admin,input);
+  assert.deepEqual(await detect({host:'192.0.2.55',port:2207}),{branch_id:1,pop_id:11,source:'endpoint'});
+  assert.deepEqual(await detect({host:'192.0.2.55',port:2208}),{branch_id:2,pop_id:21,source:'endpoint'});
+  assert.equal(await detect({host:'192.0.2.55',port:9999}),null);
+  assert.deepEqual(await detect({host:'192.0.2.56',port:9999}),{branch_id:1,pop_id:11,source:'host'});
+  assert.deepEqual(await detect({username:'unique-router-user-b'}),{branch_id:2,pop_id:21,source:'username'});
+  assert.equal(await detect({host:'192.0.2.56',port:9999,username:'unique-router-user-b'}),null);
+  assert.equal(await detect({username:'shared-user'}),null);
+  assert.equal(await detect({username:'invalid-pop-user'}),null);
+  assert.equal(await detect({host:'192.0.2.250',username:'unknown-user'}),null);
+  assert.equal(await detect({username:'router-agent'}),null);
+  assert.equal(await detectRouterLocation(db,staff(7),{host:'192.0.2.55',port:2208}),null);
+  assert.equal(await detectRouterLocation({prepare(){throw Error('offline inventory')}},admin,{host:'192.0.2.55'}),null);
+  console.log('PASS optional router location from exact endpoint or unique saved inventory evidence; conflicts and missing evidence stay unassigned');
+  console.log('PASS scoped reported router metadata; missing snapshots do not hide inventory');
+  console.log('PASS new-only identity registration: optional admin location, scope, duplicate denial and unchanged existing credentials');
   console.log('PASS discovery router inventory survives legacy/missing metadata; scoped and truthful diagnostics');
   console.log('PASS scoped registration, retry/rollback, legacy placement, isolated discovery and device write permissions');
 }
-test().catch(error=>{console.error(error);process.exitCode=1;});
+
+async function testScopedClientSync(){
+  const local=new DatabaseSync(':memory:');
+  local.exec(`
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,username TEXT,package_id INTEGER,mikrotik_router_id INTEGER,archived_at TEXT,protocol_type TEXT DEFAULT 'pppoe');
+    CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER);
+    CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER,connection_mode TEXT);
+    CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
+    CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+    CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,status_source TEXT,offline_since TEXT,last_online_at TEXT,last_checked_at TEXT,last_session_id TEXT,updated_at TEXT,online_since TEXT);
+    CREATE TABLE customer_bulk_audit(actor_staff_id INTEGER,actor_name TEXT,actor_email TEXT,action TEXT CHECK(action IN ('set-status','set-box','assign-employee','extend-expiry')),summary TEXT,target_ids_json TEXT,affected_count INTEGER);
+    CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,after_json TEXT);
+    CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY,is_active INTEGER,last_seen_at TEXT);
+    INSERT INTO erp_mikrotik_routers VALUES(1,'Scoped router',1,11,1,'api_ssl'),(2,'Other router',2,21,1,'api_ssl'),(3,'Unreachable router',1,11,1,'api_ssl'),(4,'Outbound router',1,11,1,'router_agent');
+    INSERT INTO staff_branch_scopes VALUES(7,1,11);
+    INSERT INTO packages VALUES(1,2),(2,1);
+    INSERT INTO customers(id,username,package_id,mikrotik_router_id,archived_at) VALUES(61,'foreign',1,2,NULL),(62,'unmapped',NULL,NULL,NULL),(63,'conflict',2,1,NULL),(64,'archived',2,1,'2026-11-01'),(65,'unreachable',NULL,3,NULL);
+    INSERT INTO customer_network_devices VALUES(63,2,'active');
+    INSERT INTO customer_connection_state(customer_id,connection_status,last_checked_at) VALUES(65,'online','2026-11-01 00:00:00');
+  `);
+  for(let id=1;id<=60;id++)local.prepare('INSERT INTO customers(id,username,package_id,mikrotik_router_id,archived_at) VALUES(?,?,?,?,NULL)').run(id,'client'+id,id===1?1:2,id===1?1:null);
+  const calls=[];
+  class LocalStatement{
+    constructor(sql,args=[]){this.sql=sql;this.args=args;}
+    bind(...args){assert.ok(args.length<=100);return new LocalStatement(this.sql,args);}
+    async first(){return local.prepare(this.sql).get(...this.args)??null;}
+    async all(){return {results:local.prepare(this.sql).all(...this.args)};}
+  }
+  const localDb={prepare:sql=>new LocalStatement(sql),batch:async statements=>{
+    local.exec('BEGIN');try{
+      for(const s of statements){
+        assert.match(s.sql,/^INSERT INTO (customer_connection_state|erp_audit_logs)\b/);
+        local.prepare(s.sql).run(...s.args);
+      }
+      local.exec('COMMIT');return [];
+    }catch(error){local.exec('ROLLBACK');throw error;}
+  }};
+  const worker=read('workers/app.ts');
+  const scope=compiled(read('app/lib/customer-branch-scope.server.ts')).STAFF_CUSTOMER_SCOPE_SQL;
+  const handler=worker.slice(worker.indexOf('async function networkBranchPopAllowed('),worker.indexOf('async function handleMikrotikInterfaceStatus('));
+  const {handleMikrotikSelectedClientSync:sync}=compiled(handler+'\nexport {handleMikrotikSelectedClientSync};',{
+    STAFF_CUSTOMER_SCOPE_SQL:scope,isSameOrigin:req=>req.headers.get('Origin')==='https://erp.example.invalid',
+    hasPermission:(actor,key)=>actor.permissions.includes(key),
+    fetchRouterActivePppSessions:async(_env,routerId)=>{
+      calls.push(routerId);if(routerId===3)throw Error('Fixture router unavailable');
+      return [{name:routerId===1?'client1':'foreign','session-id':'fixture-active'}];
+    }
+  });
+  const allowed={role:'staff',staffId:7,name:'Scoped',email:'fixture@example.invalid',permissions:['network.mikrotik.manage']};
+  const invoke=async(body,actor=allowed,origin='https://erp.example.invalid')=>{
+    const response=await sync(new Request('https://erp.example.invalid/api/mikrotik/sync-selected-clients',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify(body)}),{DB:localDb},actor);
+    return {status:response.status,...await response.json()};
+  };
+  try{
+    assert.equal((await invoke({mode:'selected',ids:[1,61]})).status,404);
+    assert.equal((await invoke({mode:'selected',ids:[63]})).status,404);
+    assert.equal((await invoke({mode:'selected',ids:[1]}, {...allowed,permissions:[]})).status,403);
+    assert.equal((await invoke({mode:'all'},allowed,'https://foreign.example.invalid')).status,403);
+    assert.equal((await invoke({mode:'all',after_id:1})).status,400);
+    assert.deepEqual(calls,[],'Denied requests cannot contact a router');
+    const first=await invoke({mode:'all'});
+    assert.equal(first.status,200);assert.equal(first.processed,50);assert.equal(first.synced,50);
+    assert.equal(first.online,1);assert.equal(first.offline,49);assert.equal(first.done,false);
+    const last=await invoke({mode:'all',after_id:first.next_after_id,upper_id:first.upper_id});
+    assert.equal(last.processed,11);assert.equal(last.synced,10);assert.equal(last.failed_customers,1);assert.equal(last.done,true);
+    assert.deepEqual(calls,[1,1,3],'Each request queries only its permitted router groups');
+    assert.equal(local.prepare('SELECT connection_status FROM customer_connection_state WHERE customer_id=65').get().connection_status,'online','Router failure never marks customers offline');
+    assert.equal(local.prepare('SELECT last_checked_at FROM customer_connection_state WHERE customer_id=65').get().last_checked_at,'2026-11-01 00:00:00');
+    assert.equal(local.prepare('SELECT COUNT(*) n FROM customer_connection_state WHERE customer_id BETWEEN 61 AND 64').get().n,0,'Foreign, ambiguous and archived clients never receive status writes');
+    const selected=await invoke({ids:[1,2]});
+    assert.equal(selected.synced,2);assert.equal(selected.online,1);assert.equal(selected.offline,1);
+    const adminResult=await invoke({mode:'selected',ids:[62,63]}, {...allowed,role:'admin'});
+    assert.equal(adminResult.unmapped,2);assert.equal(adminResult.synced,0);
+    assert.equal(local.prepare("SELECT COUNT(*) n FROM customer_bulk_audit").get().n,0,'Do not use the legacy restricted audit action');
+    assert.ok(local.prepare("SELECT COUNT(*) n FROM erp_audit_logs WHERE action='mikrotik.status.sync'").get().n>0);
+    local.exec(`
+     INSERT INTO customers(id,username,mikrotik_router_id) VALUES(70,'agent-online',4),(71,'agent-offline',4),(72,'agent-stale',4),(73,'agent-unknown',4);
+     INSERT INTO mikrotik_router_agent_tokens VALUES(4,1,datetime('now','-30 seconds'));
+     INSERT INTO customer_connection_state(customer_id,connection_status,status_source,last_checked_at) VALUES
+       (70,'online','mikrotik',datetime('now','-45 seconds')),(71,'offline','mikrotik',datetime('now','-50 seconds')),(72,'online','mikrotik',datetime('now','-30 minutes'));
+    `);
+    const before=local.prepare('SELECT * FROM customer_connection_state WHERE customer_id>=70 ORDER BY customer_id').all();
+    const callCount=calls.length;
+    const agent=await invoke({mode:'selected',ids:[70,71,72,73]});
+    assert.equal(agent.status,200);assert.equal(agent.agent_verified,2);assert.equal(agent.live_updated,0);
+    assert.equal(agent.online,1);assert.equal(agent.offline,1);assert.equal(agent.failed_customers,2);
+    assert.equal(calls.length,callCount,'No direct inbound login for outbound agent');
+    assert.deepEqual(local.prepare('SELECT * FROM customer_connection_state WHERE customer_id>=70 ORDER BY customer_id').all(),before,'Agent observations retain original timestamps; missing observations are not fabricated');
+    local.exec("UPDATE mikrotik_router_agent_tokens SET last_seen_at=datetime('now','-30 minutes') WHERE router_id=4");
+    assert.equal((await invoke({mode:'selected',ids:[70]})).status,502);
+    assert.equal(calls.length,callCount);
+    // Exercise real constraint failure and verify JSON + atomic rollback.
+    local.exec("CREATE TRIGGER reject_sync_audit BEFORE INSERT ON erp_audit_logs BEGIN SELECT RAISE(ABORT,'fixture audit unavailable'); END");
+    const beforeFailure=local.prepare('SELECT * FROM customer_connection_state WHERE customer_id=1').get();
+    const failed=await invoke({ids:[1]});assert.equal(failed.status,500);assert.equal(failed.code,'CLIENT_STATUS_SYNC_ERROR');
+    assert.deepEqual(local.prepare('SELECT * FROM customer_connection_state WHERE customer_id=1').get(),beforeFailure);
+    console.log('PASS scoped client sync: all-page cursor, selected IDs, explicit router precedence, unmapped/conflict handling, authorization and router-error preservation');
+  }finally{local.close();}
+}
+test().then(testScopedClientSync).catch(error=>{console.error(error);process.exitCode=1;});

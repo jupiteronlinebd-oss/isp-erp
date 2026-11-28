@@ -15,7 +15,9 @@ assert.match(s, /const scopeArgs=adminScope\?\[\]:\[session\.staffId\]/);
 assert.match(s, /COALESCE\(i\.billing_period,substr\(i\.issue_date,1,7\)\)=\?[^]*?\$\{adminScope\?"":" AND "\+staffCustomerScopeSql\}[^]*?\.bind\(initialCustomerId,\.\.\.\(entryPeriod\?\[entryPeriod\]:\[\]\),\.\.\.scopeArgs\)\.all\(\)/, "Bind customer first, the optional invoice month second, and the authenticated staff scope last");
 assert.ok(s.includes("invoices:customerInvoices"), "Linked customer receives only the customer-specific invoice query");
 assert.match(s, /<QuickCollectDialog key=/);
-assert.match(s, /data-collection-row-receive=""/);
+assert.doesNotMatch(s, /data-collection-row-receive=/, "Existing collection transactions must not open another payment");
+assert.match(s, /className="receive-cta" type="button" disabled=\{!data\.canCreate\}/, "New payments use the permission-gated standalone picker");
+assert.match(s, /data-collection-customer-result=""[^]*?onClick=\{\(\)=>openCollection\(customer\)\}/, "Picker result opens the exact selected customer");
 assert.doesNotMatch(s, /<BillReceiveButton|className="receive-form"|navigate\("\/billing\/collections\?customer_id=/);
 console.log("Pay-linked customer invoice scope checks passed");
 
@@ -42,10 +44,12 @@ function statement(sql,bindings=[]){
 
 const staff={role:"admin",staffId:1,name:"Cashier", permissions:["payments.view"]};
 const scopeSource=readFileSync("app/lib/customer-branch-scope.server.ts","utf8").replace("export const ","const ");
-const routeSlice=s.match(/^const PAGE_SIZES = [^]*?(?=^const money=)/m)?.[0];
+const routeSlice=s.match(/^const PAGE_SIZES = [^]*?(?=^const ledgerDayFormat=)/m)?.[0];
 assert.ok(routeSlice,"Extract the actual Daily Collection loader without its TSX view");
-const code=stripTypeScriptTypes(scopeSource+"\n"+routeSlice.replace("export async function loader","async function loader"));
+const permissionSource=readFileSync("app/lib/daily-collection-permissions.server.ts","utf8").replace(/^import .*;\s*$/gm,"").replaceAll("export ","");
+const code=stripTypeScriptTypes(scopeSource+"\n"+permissionSource+"\n"+routeSlice.replace("export async function loader","async function loader"));
 const loader=vm.runInNewContext(code+"\nloader;",{Request,Response,URL,Intl,Date,console,
+  printedBrand:async()=>({companyName:"Fixture ISP",logo:"/jupiter-logo.svg",address:"Fixture business address",showLogo:true}),
   getStaffSession:async()=>staff,hasPermission:(session,permission)=>session.permissions.includes(permission)});
 const ledger=query=>loader({request:new Request('https://erp.test/billing/collections?'+query),context:{cloudflare:{env:{DB:{prepare:statement}}}}});
 
@@ -88,3 +92,4 @@ staff.permissions=[];
 await assert.rejects(ledger('customer_id=2&billing_period=2025-10'),error=>error.status===403,'Payment view permission enforced before scoped lookup');
 db.close();
 console.log("PASS exact historical/monthless invoice scope on fixture SQLite for admin and staff, denies wrong POP and missing permission");
+

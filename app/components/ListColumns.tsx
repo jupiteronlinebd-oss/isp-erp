@@ -1,4 +1,4 @@
-import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { Children, Fragment, cloneElement, isValidElement, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { Link } from "react-router";
 import { createPortal } from "react-dom";
 import { columnNames,rosterActionIds,type ListLayout,type ListName,type ListItem,type Place } from "../lib/list-layout";
@@ -12,33 +12,197 @@ import { CustomerBillingSettings } from "./CustomerBillingSettings";
 import { subscribeCustomerUpdates } from "../lib/customer-updates";
 import "../styles/client-roster.css";
 
+
+// Shared status-only sync for client, billing and monitoring lists. It never
+// changes desired Internet state or billing. All-client mode is server-scoped.
+type SyncResult={success?:boolean;error?:string;processed?:number;synced?:number;online?:number;offline?:number;unmapped?:number;failed_customers?:number;live_updated?:number;agent_verified?:number;errors?:Array<{router?:string;error?:string}>;next_after_id?:number;upper_id?:number;done?:boolean};
+export function useRosterStatusSync(allowed:boolean,onUpdated:()=>void){
+ const {language}=useUiLanguage();
+ const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const current=useRef<AbortController|null>(null);
+ useEffect(()=>()=>{current.current?.abort();},[]);
+ const bn=language==="bn";
+ const run=async(ids?:number[])=>{
+  if(!allowed||current.current||(ids!==undefined&&(!ids.length||ids.length>100)))return;
+  const controller=new AbortController();current.current=controller;
+  setBusy(true);setNotice(bn?"লাইভ স্ট্যাটাস যাচাই হচ্ছে…":"Checking live status…");
+  let processed=0,synced=0,online=0,offline=0,unmapped=0,failed=0,agentVerified=0,liveUpdated=0,after=0,upper:number|undefined;
+  const warnings=new Set<string>();
+  const summary=()=> (bn?`যাচাই: ${processed} · নিশ্চিত: ${synced} · অনলাইন: ${online} · অফলাইন: ${offline} · ম্যাপিং নেই: ${unmapped} · যাচাই হয়নি: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`:`Checked: ${processed} · Verified: ${synced} · Online: ${online} · Offline: ${offline} · Unmapped: ${unmapped} · Unverified: ${failed} · Agent: ${agentVerified} · Live API: ${liveUpdated}`)+([...warnings].length?" · "+[...warnings].slice(0,4).join(" · "):"");
+  try{
+   for(;;){
+    if(controller.signal.aborted)break;
+    const response=await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify(ids===undefined?{mode:"all",after_id:after,...(upper===undefined?{}:{upper_id:upper})}:{mode:"selected",ids}),signal:controller.signal});
+    if(response.redirected||!(response.headers.get("content-type")||"").includes("application/json"))throw new Error(response.redirected||response.status===401?(bn?"সেশন যাচাই করুন, তারপর আবার সিঙ্ক করুন।":"Check your session and retry sync."):(bn?"সিঙ্ক সার্ভার প্রত্যাশিত ফলাফল দেয়নি।":"Sync server returned an unexpected response.")+" (HTTP "+response.status+")");
+    let result:SyncResult;try{result=await response.json() as SyncResult;}catch{throw new Error(bn?"সিঙ্ক ফলাফল পড়া যায়নি।":"Could not read the sync response.");}
+    const count=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0?value:0;
+    processed+=count(result.processed);synced+=count(result.synced);online+=count(result.online);offline+=count(result.offline);unmapped+=count(result.unmapped);failed+=count(result.failed_customers);agentVerified+=count(result.agent_verified);liveUpdated+=count(result.live_updated);
+    if(Array.isArray(result.errors))for(const item of result.errors)if(item?.error)warnings.add((item.router?item.router+": ":"")+item.error);
+    if(!response.ok||!result.success)throw new Error(result.error||"Status sync failed.");
+    if(controller.signal.aborted)break;
+    setNotice(summary());
+    if(ids!==undefined||result.done===true)break;
+    if(!Number.isSafeInteger(result.next_after_id)||!Number.isSafeInteger(result.upper_id)||Number(result.next_after_id)<=after||Number(result.next_after_id)>Number(result.upper_id)||(upper!==undefined&&upper!==result.upper_id))throw new Error("Invalid sync progress.");
+    after=Number(result.next_after_id);upper=Number(result.upper_id);
+   }
+  }catch(error){
+   if(!controller.signal.aborted)setNotice(summary()+" · "+(bn?"সিঙ্ক অসম্পূর্ণ: ":"Sync incomplete: ")+(error instanceof Error?error.message:"Request failed"));
+  }finally{
+   if(current.current===controller){current.current=null;if(!controller.signal.aborted){setBusy(false);onUpdated();}}
+  }
+ };
+ return {busy,notice,run};
+}
+export function RosterSyncToolbar({allowed,selected,busy,notice,onAll,onSelected,blocked=false}:{allowed:boolean;selected:number;busy:boolean;notice:string;onAll:()=>void;onSelected:()=>void;blocked?:boolean}){
+ const {language}=useUiLanguage();const bn=language==="bn";
+ if(!allowed)return null;
+ return <section className="roster-sync-toolbar" aria-label={bn?"ক্লায়েন্ট সিঙ্ক":"Client sync"} data-roster-sync-toolbar="">
+  <div className="roster-sync-buttons"><button type="button" className="roster-sync-primary" data-menu-key="sync-all-clients" disabled={busy||blocked} onClick={onAll}>⟳ {bn?"সব ক্লায়েন্ট সিঙ্ক":"Sync All Clients"}</button>
+  <button type="button" data-menu-key="sync-selected-clients" disabled={busy||blocked||selected===0} onClick={onSelected}>{bn?"নির্বাচিত ক্লায়েন্ট সিঙ্ক":"Sync Selected"} ({selected})</button>
+  <span className="roster-sync-scope">{bn?"শুধু সংযোগের স্ট্যাটাস":"Connection status only"}</span></div>
+  {notice&&<p role="status" aria-live="polite">{notice}</p>}
+ </section>;
+}
+
+// Selection belongs to the visible result set, not a previous filter or page.
+export function useScopedRosterSelection(scopeKey:string,visibleIds:number[]){
+ const [state,setState]=useState<{scope:string;ids:number[]}>({scope:scopeKey,ids:[]});
+ const visible=new Set(visibleIds);
+ const selected=state.scope===scopeKey?state.ids.filter(id=>visible.has(id)):[];
+ const visibleKey=visibleIds.join(",");
+ useEffect(()=>{
+  setState(previous=>{
+   if(previous.scope!==scopeKey)return {scope:scopeKey,ids:[]};
+   const ids=previous.ids.filter(id=>visible.has(id));
+   return ids.length===previous.ids.length?previous:{scope:scopeKey,ids};
+  });
+ },[scopeKey,visibleKey]);
+ const setSelected=(value:number[]|((previous:number[])=>number[]))=>setState(previous=>{
+  const before=previous.scope===scopeKey?previous.ids.filter(id=>visible.has(id)):[];
+  const ids=typeof value==="function"?value(before):value;
+  return {scope:scopeKey,ids:[...new Set(ids.filter(id=>visible.has(id)))].slice(0,100)};
+ });
+ return [selected,setSelected] as const;
+}
+
+// Private customer photo, opened in an in-page native dialog (no navigation).
+export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",children}:{id:number;name?:string;hasPhoto?:boolean;className?:string;children?:ReactNode}){
+ const {language}=useUiLanguage(),bn=language==="bn";
+ const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null);
+ const [open,setOpen]=useState(false),[unavailable,setUnavailable]=useState(false),[previewFailed,setPreviewFailed]=useState(false);
+ const permitted=Boolean(hasPhoto&&Number.isSafeInteger(id)&&id>0),label=bn?"ক্লায়েন্টের ছবি":"Customer photo";
+ const fallback=className.includes("roster-avatar")?(String(name||"?").trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join("").toUpperCase()||"?"):(Array.from(String(name||"?").trim())[0]||"?");
+ useEffect(()=>{setUnavailable(false);setPreviewFailed(false);},[id,hasPhoto]);
+ useEffect(()=>{if(open&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[open]);
+ const close=()=>{dialog.current?.close();setOpen(false);trigger.current?.focus();};
+ if(!permitted||unavailable)return <span className={className} data-customer-number={id} aria-hidden="true"><span>{fallback}</span>{children}</span>;
+ const src="/api/customer-documents/"+id+"/photo";
+ return <><button ref={trigger} type="button" className={className+" roster-photo-trigger"} data-customer-number={id} aria-label={label+": "+(name||id)} aria-haspopup="dialog" title={label} onClick={()=>{setPreviewFailed(false);setOpen(true);}}>
+  <span aria-hidden="true">{fallback}</span><img src={src} loading="lazy" decoding="async" alt="" onError={()=>setUnavailable(true)}/>{children}</button>
+  {open&&typeof document!=="undefined"&&createPortal(<dialog ref={dialog} className="roster-photo-dialog" aria-label={label} onClose={()=>{setOpen(false);trigger.current?.focus();}} onClick={event=>{if(event.target===event.currentTarget)close();}}>
+   <section><header><strong>{name||label}</strong><button type="button" autoFocus aria-label={bn?"বন্ধ করুন":"Close photo"} onClick={close}>×</button></header>
+   {previewFailed?<p role="status">{bn?"ছবি দেখা যাচ্ছে না।":"Photo is unavailable."}</p>:<img className="roster-photo-full" src={src} alt={label+(name?": "+name:"")} onError={()=>setPreviewFailed(true)}/>}</section>
+  </dialog>,document.body)}</>;
+}
+
 export type ListView=ListLayout & {canManage:boolean};
 export type ListCommands=Record<string,ReactElement<any>|undefined|false>;
 export type ListGroup={id:string;label:string;columns:number[];secondary?:number[];labels?:number[]};
 const paint=(i:ListItem):CSSProperties=>({color:i.text||undefined,background:i.background||undefined});
 
-export function ListCells({list,view,row,children}:{list:ListName;view:ListView;row?:any;children:ReactNode}) {
+const phoneRosterColumns:Record<ListName,Record<string,{label:string;group?:string;field?:string}>>={
+  clients:{c0:{label:"Code",field:"code"},c1:{label:"PPPoE / IP",field:"pppoe"},c2:{label:"Client",field:"name"},c3:{label:"Mobile"},c4:{label:"Zone / Area"},c8:{label:"Package",group:"package"},c18:{label:"Server",group:"network"},c20:{label:"Live status",group:"presence"},c22:{label:"Billing",group:"status"},c23:{label:"ON / OFF",group:"control"},c24:{label:"Action",group:"actions"}},
+  billing:{c0:{label:"Code",field:"code"},c1:{label:"PPPoE / IP",field:"pppoe"},c2:{label:"Client",field:"name"},c3:{label:"Mobile"},c4:{label:"Zone / Area"},c8:{label:"Package",group:"package"},c11:{label:"Invoice Amount"},c17:{label:"Server",group:"network"},c18:{label:"ON / OFF",group:"control"},c19:{label:"Billing / Live",group:"status"}},
+};
+type PhoneRosterColumn={key:string;label:string;after:string;value?:ReactNode};
+const phoneColumnId=(key:string)=>"phone_"+key;
+const phoneExtraColumns:Record<ListName,PhoneRosterColumn[]>={
+  clients:[{key:"speed",label:"Speed",after:"c8"},{key:"vip",label:"VIP",after:"c11"}],
+  billing:[{key:"vip",label:"VIP",after:"c10"},{key:"plan-fee",label:"Monthly Bill",after:"c11"}],
+};
+export function ListCells({list,view,row,children,phoneRoster=false,phoneColumns=[],phoneOptical,phoneAction}:{list:ListName;view:ListView;row?:any;children:ReactNode;phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
-  return <>{view.items.filter(i=>i.place==="column").map(i=>{
+  const allowed=view.items.filter(i=>i.place==="column");
+  const controls=list==="clients"?["c23","c20","c22","c24"]:["c18","c19"];
+  const starts=["c0","c1","c2","c3","c4"];
+  const ordered=phoneRoster?[...starts.flatMap(id=>allowed.filter(item=>item.id===id)),
+    ...allowed.filter(item=>!starts.includes(item.id)&&!controls.includes(item.id)),
+    ...controls.flatMap(id=>allowed.filter(item=>item.id===id))]:allowed;
+  const identityFields=phoneRoster?ordered.filter(i=>i.id==="c0"||i.id==="c1"):[];
+  const bundles=phoneRoster&&list==="billing"?[
+    {id:"ref-contact",label:"Client & Contact",fields:["c2","c3","c4","c5","c7"],labels:[]},
+    {id:"ref-package",label:"Package & Expiry",fields:["c8","c9","c6","c10"],labels:[]},
+    {id:"ref-billing",label:"Billing Details",fields:["c11","c12","c14","c13","c15","c16"],labels:["c12","c13","c15","c16"]},
+    {id:"ref-optical",label:"Server / IP & OLT / ONU",fields:["c17"],labels:[]},
+    {id:"ref-control",label:"ON / OFF",fields:["c18"],labels:[]},
+    {id:"ref-status",label:"Status & Action",fields:["c19"],labels:[]},
+  ]:[];
+  const displayOrder=bundles.length?[...identityFields,...bundles.flatMap(g=>g.fields.flatMap(id=>ordered.filter(f=>f.id===id))),...ordered.filter(f=>!identityFields.includes(f)&&!bundles.some(g=>g.fields.includes(f.id)))]:ordered;
+  const hasStatus=bundles.some(g=>g.id==="ref-status"&&ordered.some(f=>g.fields.includes(f.id)));
+  return <>{displayOrder.map(i=>{
+    if(identityFields.includes(i)){
+      if(i!==identityFields[0])return null;
+      const attrs={"data-phone-field":"code-pppoe","data-roster-list":list,"data-roster-fields":identityFields.map(f=>f.id).join(" ")};
+      return row?<td key="phone-code-pppoe" {...attrs}><div className="roster-phone-id-stack">
+       {ordered.some(f=>f.id==="c2")&&(list==="billing"||Number(row.roster_has_photo)===1)&&<RosterCustomerPhoto id={Number(row.id)} name={row.name} hasPhoto={Number(row.roster_has_photo)===1} className="bl-code-avatar"/>}
+       {identityFields.map(f=><div key={f.id} data-list-col={f.id} className={f.id==="c0"?"roster-phone-id-code":"roster-phone-id-ppp"}>{(cells[Number(f.id.slice(1))] as ReactElement<{children:ReactNode}> | undefined)?.props.children}</div>)}
+       {list==="billing"&&ordered.some(f=>f.id==="c18")&&<div data-billing-sync-slot="" data-list-col="c18"/>}
+      </div></td>:<th key="phone-code-pppoe" scope="col" {...attrs}>{t(i.id!=="c0"?"PPPoE / IP":identityFields.length===1?"Code":"Code & PPPoE")}</th>;
+    }
+    const bundle=bundles.find(g=>g.fields.includes(i.id));
+    if(bundle){
+      const members=bundle.fields.flatMap(id=>ordered.filter(field=>field.id===id));
+      if(i!==members[0])return null;
+      const extras=phoneColumns.filter(x=>members.some(f=>f.id===x.after));
+      const attrs={"data-phone-field":bundle.id,"data-roster-list":list,"data-roster-fields":[...members.map(f=>f.id),...extras.map(x=>phoneColumnId(x.key))].join(" ")};
+      const optical=bundle.id==="ref-optical"?phoneOptical:null;
+      const bundleLabel=bundle.id==="ref-optical"&&!optical?"Server & IP":bundle.label;
+      const cellAttrs=optical?{...attrs,"data-optical-combined":"true"}:bundle.id==="ref-status"&&phoneAction?{"data-phone-field":bundle.id}:attrs;
+      if(!row){
+        const links=members.flatMap(f=>{
+         const cell=cells[Number(f.id.slice(1))],child=isValidElement(cell)?(cell.props as {children?:unknown}).children:null;
+         return isValidElement<any>(child)&&child.props?.to?[cloneElement(child,{key:f.id,"data-list-col":f.id},t(f.label))]:[];
+        });
+        return <Fragment key={bundle.id}><th {...cellAttrs} scope="col">{links.length?<details className="roster-sort"><summary>{t(bundleLabel)} ↕</summary><nav aria-label={t("Sort")}>{links}</nav></details>:t(bundleLabel)}</th></Fragment>;
+      }
+      const lines=members.flatMap(f=>{
+        const node=cells[Number(f.id.slice(1))];
+        if(!isValidElement(node))return [];
+        const label=f.id==="c11"?"Invoice":f.id==="c16"?"Last Paid":f.label;
+        return [<div key={f.id} data-list-col={f.id} className="roster-phone-ref-line">{bundle.labels.includes(f.id)&&<small>{t(label)}: </small>}{(node.props as {children:ReactNode}).children}</div>,
+          ...extras.filter(x=>x.after===f.id).map(x=><div key={x.key} data-list-col={phoneColumnId(x.key)} className="roster-phone-ref-line">{x.key!=="vip"&&<small>{t(x.label)}: </small>}<span className="roster-phone-extra-value">{x.value??"—"}</span></div>)];
+      });
+      return <Fragment key={bundle.id}><td {...cellAttrs}><div className="roster-phone-ref-content">{lines}{optical}{bundle.id==="ref-status"&&phoneAction}</div></td></Fragment>;
+    }
+    const mobile=phoneRoster?phoneRosterColumns[list][i.id]:undefined;
     const tone={"--list-text":i.text||undefined,"--list-background":i.background||undefined} as CSSProperties;
-    const attrs={"data-list-col":i.id,"data-list-ink":i.text||undefined,"data-list-paper":i.background||undefined,style:tone};
+    const attrs={"data-list-col":i.id,"data-list-ink":i.text||undefined,"data-list-paper":i.background||undefined,
+      ...(mobile?.group?{"data-roster-group":mobile.group}:{}),
+      ...(mobile?.field?{"data-phone-field":mobile.field}:{}),style:tone};
     if(i.id.startsWith("custom_"))return row?<td {...attrs} key={i.id}>{row.listFields?.[i.id]||"—"}</td>:<th {...attrs} key={i.id}>{i.label}</th>;
     const index=Number(i.id.slice(1)),node=cells[index];
     if(!isValidElement(node))return null;
     const cell=node as ReactElement<{children:ReactNode;style?:CSSProperties}>;
     let content=cell.props.children;
-    if(!row && (i.label!==columnNames[list][index]||language==="bn"&&i.labelBn)){
-      content=isValidElement<any>(content)?cloneElement(content,{},language==="bn"&&i.labelBn||t(i.label)):language==="bn"&&i.labelBn||t(i.label);
+    if(!row && (i.label!==columnNames[list][index]||language==="bn"&&i.labelBn||mobile?.label)){
+      const label=language==="bn"&&i.labelBn||t(i.label===columnNames[list][index]&&mobile?.label?mobile.label:i.label);
+      content=isValidElement<any>(content)?cloneElement(content,{},label):label;
     }
-    return cloneElement(cell,{...attrs,key:i.id,style:{...cell.props.style,...tone}},content);
-  })}</>;
+    const main=cloneElement(cell,{...attrs,key:i.id,style:{...cell.props.style,...tone}},content);
+    const extras=phoneRoster?phoneColumns.filter(column=>column.after===i.id):[];
+    if(!extras.length)return main;
+    return <Fragment key={i.id}>{main}{extras.map(column=>row
+      ?<td key={column.key} data-list-col={phoneColumnId(column.key)} data-phone-field={column.key}>{column.value??"—"}</td>
+      :<th key={column.key} data-list-col={phoneColumnId(column.key)} data-phone-field={column.key} scope="col">{t(column.label)}</th>)}</Fragment>;
+  })}{!hasStatus&&phoneAction&&(row?<td>{phoneAction}</td>:<th scope="col">{t("Action")}</th>)}</>;
 }
 
 // Reuse the original field IDs and the server-filtered layout. Grouping changes
 // presentation only: denied fields never enter a group, and user visibility,
 // custom fields, labels and appearance overrides keep their existing contract.
-export function GroupedListCells({list,view,row,children,groups}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[]}) {
+export function GroupedListCells({list,view,row,children,groups,phoneRoster=false,phoneColumns,phoneOptical,phoneAction}:{list:ListName;view:ListView;row?:any;children:ReactNode;groups:ListGroup[];phoneRoster?:boolean;phoneColumns?:PhoneRosterColumn[];phoneOptical?:ReactNode;phoneAction?:ReactNode}) {
   const {t,language}=useUiLanguage(), cells=Children.toArray(children);
+  if(phoneRoster)return <ListCells list={list} view={view} row={row} phoneRoster phoneColumns={phoneColumns} phoneOptical={phoneOptical} phoneAction={phoneAction}>{children}</ListCells>;
   const referenceOrder=view.rosterOrder==="reference"||(!view.rosterOrder&&view.revision===0);
   const fields=view.items.filter(i=>i.place==="column");
   const fieldLabel=(item:ListItem)=>language==="bn"&&item.labelBn||t(item.label);
@@ -81,14 +245,22 @@ export function GroupedListCells({list,view,row,children,groups}:{list:ListName;
   })}</>;
 }
 
-export function ListColumns({list,view}:{list:ListName;view:ListView}) {
+export function ListColumns({list,view,phoneRoster=false}:{list:ListName;view:ListView;phoneRoster?:boolean}) {
   const {t}=useUiLanguage();
-  const key="jupiter-list-columns:v4:"+list+":"+view.revision;
-  const base=view.items.filter(i=>i.place==="column"&&i.showByDefault===false).map(i=>i.id);
+  const legacyKey="jupiter-list-columns:v4:"+list+":"+view.revision;
+  const key=legacyKey+(phoneRoster?":phone":"");
+  const directPhoneFields=list==="clients"?["c17"]:["c9","c16"];
+  const allowed=view.items.filter(i=>i.place==="column");
+  const fields:Array<Pick<ListItem,"id"|"label"|"showByDefault">>=phoneRoster?[
+    ...allowed.map(item=>({...item,label:item.label===columnNames[list][Number(item.id.slice(1))]?
+      phoneRosterColumns[list][item.id]?.label??item.label:item.label})),
+    ...phoneExtraColumns[list].filter(column=>allowed.some(item=>item.id===column.after))
+      .map(column=>({id:phoneColumnId(column.key),label:column.label,showByDefault:true}))
+  ]:allowed;
+  const base=fields.filter(i=>i.showByDefault===false&&(!phoneRoster||!directPhoneFields.includes(i.id))).map(i=>i.id);
   const [hidden,setHidden]=useState(base);
-  useEffect(()=>{try{const value:unknown=JSON.parse(localStorage.getItem(key)||"null");setHidden(Array.isArray(value)?value.filter(v=>typeof v==="string"):base);}catch{setHidden(base);}},[key]);
+  useEffect(()=>{try{const value:unknown=JSON.parse(localStorage.getItem(key)||(phoneRoster?localStorage.getItem(legacyKey):null)||"null");setHidden(Array.isArray(value)?value.filter(v=>typeof v==="string"):base);}catch{setHidden(base);}},[key,legacyKey,phoneRoster]);
   function update(next:string[]){setHidden(next);try{localStorage.setItem(key,JSON.stringify(next));}catch{}}
-  const fields=view.items.filter(i=>i.place==="column");
   const hiddenFields=fields.filter(i=>hidden.includes(i.id));
   const hiddenSelector=hiddenFields.map(i=>`[data-list-col="${i.id}"]`).join(",");
   const visibleGroups=fields.filter(i=>!hidden.includes(i.id)).map(i=>`[data-roster-fields~="${i.id}"]`).join(",");

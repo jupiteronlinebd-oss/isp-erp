@@ -78,6 +78,20 @@ function routerOsDurationToMilliseconds(value: unknown): number | null {
   return Number.isFinite(milliseconds) && milliseconds >= 0 && milliseconds <= 60000 ? Math.round(milliseconds * 10) / 10 : null;
 }
 
+// The journal migration is intentionally optional until the protected Oracle
+// runtime is ready. Do not cache its absence or swallow database errors.
+// Only fixed SQL identifiers are used; never interpolate caller input.
+const ORACLE_LEGACY_QUEUE_FENCE = ` AND NOT EXISTS (
+  SELECT 1 FROM mikrotik_oracle_command_attempts AS owner
+  WHERE owner.command_id=mikrotik_agent_commands.id
+    OR (owner.customer_id=mikrotik_agent_commands.customer_id
+      AND (owner.outcome IS NULL OR owner.outcome='write_outcome_unconfirmed'))
+)`;
+async function legacyQueueFence(db:D1Database):Promise<string>{
+  const journal=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mikrotik_oracle_command_attempts'").first<{name:string}>();
+  return journal ? ORACLE_LEGACY_QUEUE_FENCE : "";
+}
+
 export async function enqueueMikrotikAgentCommand(db: any, routerId: number, customerId: number, forcePassword = false): Promise<void> {
   // Avoid duplicate queue entries if staff requests the same state repeatedly
   // while the prior command is pending or waiting for a RouterOS ACK.
@@ -87,7 +101,8 @@ export async function enqueueMikrotikAgentCommand(db: any, routerId: number, cus
       AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
     .bind(routerId, customerId, forcePassword ? 1 : 0, routerId, routerId, customerId).run();
   if (forcePassword) {
-    await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')")
+    const fence=await legacyQueueFence(db);
+    await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')"+fence)
       .bind(routerId, customerId).run();
   }
 }
@@ -209,23 +224,29 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
   let body: any;
   try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
+  const role=body?.agent_role;
+  if(role!==undefined&&role!=="pppoe"&&role!=="monitor")return Response.json({success:false,error:"Invalid agent role"},{status:400});
+  const controlOnly=role==="pppoe",monitorOnly=role==="monitor";
   const version = String(body?.agent_version || "").slice(0, 40) || "unknown";
   // RouterOS 1.17 can keep an existing PPPoE profile while applying
   // ON/OFF; unsupported old agents must still fail closed on a warning.
   const agentVersion = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(version);
   const supportsProfileWarning = agentVersion !== null &&
     (Number(agentVersion[1]) > 1 || (Number(agentVersion[1]) === 1 && Number(agentVersion[2]) >= 4));
+  if(!monitorOnly){
   const requestToken = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   const requestHash = await hashMikrotikToken(requestToken);
   if (String((identity as any).pendingTokenHash || "") === requestHash) {
     await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET token_hash=pending_token_hash,pending_token_hash=NULL,created_at=datetime('now'),accounting_last_requested_at=NULL WHERE router_id=? AND pending_token_hash=?").bind(identity.routerId,requestHash).run();
   }
-  const routerPollStatusSql = "UPDATE erp_mikrotik_routers SET last_test_at=datetime('now'),last_test_status='connected',last_test_message='RouterOS outbound agent connected',updated_at=datetime('now') WHERE id=?";
+  // A fast command-only poll does not need two D1 heartbeat writes every time.
+  const heartbeatGate=controlOnly?" AND (last_seen_at IS NULL OR last_seen_at<=datetime('now','-30 seconds') OR agent_version IS NOT ?)":"";
+  const routerPollStatusSql = "UPDATE erp_mikrotik_routers SET last_test_at=datetime('now'),last_test_status='connected',last_test_message='RouterOS outbound agent connected',updated_at=datetime('now') WHERE id=?"+(controlOnly?" AND (last_test_at IS NULL OR last_test_at<=datetime('now','-30 seconds') OR last_test_status!='connected')":"");
   try {
     await env.DB.batch([
       env.DB.prepare(`UPDATE mikrotik_router_agent_tokens SET
         online_since_at=CASE WHEN last_seen_at IS NULL OR last_seen_at<=datetime('now','-120 seconds') THEN datetime('now') ELSE COALESCE(online_since_at,last_seen_at) END,
-        last_seen_at=datetime('now'),agent_version=? WHERE router_id=?`).bind(version, identity.routerId),
+        last_seen_at=datetime('now'),agent_version=? WHERE router_id=?`+heartbeatGate).bind(version, identity.routerId,...(controlOnly?[version]:[])),
       env.DB.prepare(routerPollStatusSql).bind(identity.routerId),
     ]);
   } catch (error) {
@@ -234,27 +255,27 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     // An authenticated poll must still persist the real heartbeat and agent
     // version. Keep the router status update identical and never fake liveness.
     await env.DB.batch([
-      env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_seen_at=datetime('now'),agent_version=? WHERE router_id=?")
-        .bind(version, identity.routerId),
+      env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_seen_at=datetime('now'),agent_version=? WHERE router_id=?"+heartbeatGate)
+        .bind(version, identity.routerId,...(controlOnly?[version]:[])),
       env.DB.prepare(routerPollStatusSql).bind(identity.routerId),
     ]);
     console.warn("Router Agent optional online_since_at missing; heartbeat persisted without uptime metadata", { routerId: identity.routerId });
   }
 
 
+  }
   // Read-only RouterOS neighbor discovery. Optional to preserve legacy agent
   // behavior: absence of a new migration or invalid neighbor inventory never
   // prevents PPPoE reconciliation or command acknowledgements.
   const collection=parseCollection(identity.collectionRaw);
-  if(collection.discovery&&Array.isArray(body?.olt_neighbors)){
+  if(!controlOnly&&!monitorOnly&&collection.discovery&&Array.isArray(body?.olt_neighbors)){
     try{await recordRouterOltNeighbors(env.DB,identity.routerId,body.olt_neighbors);}
     catch(error){console.warn("Optional OLT router discovery skipped",error instanceof Error?error.message:"Unavailable");}
   }
 
-  // A router-agent must report its active PPP table on each poll. Previously
-  // statuses only changed when a client command was acknowledged, so clients
-  // without a recent config change stayed unknown or stale in the ERP.
-  if (Array.isArray(body?.active_sessions) && body.active_sessions.length <= 10000) {
+  // Legacy agents retain their active-session behavior. Split agents send
+  // complete snapshots only from the independent read-only monitor.
+  if (!controlOnly && (!monitorOnly || collection.monitoring) && Array.isArray(body?.active_sessions) && body.active_sessions.length <= 10000) {
     const active = new Map<string, string | null>();
     for (const row of body.active_sessions) {
       const username = String(typeof row === "string" ? row : row?.name || row?.username || "").trim().toLowerCase().slice(0, 128);
@@ -340,7 +361,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
 
   // Missing profile lists mean this poll was compacted to stay below RouterOS
   // Fetch's 64 KiB request-data limit. Preserve the last known router profiles.
-  const rawProfiles = Array.isArray(body?.profiles) ? body.profiles : null;
+  const rawProfiles = !monitorOnly && Array.isArray(body?.profiles) && (!controlOnly||body.profiles.length>0) ? body.profiles : null;
   const profileSyncTime = identity.profilesSyncedAt ? Date.parse(identity.profilesSyncedAt.replace(" ", "T") + "Z") : 0;
   if (rawProfiles && rawProfiles.length <= 500 && profileSyncTime < Date.now() - 5 * 60 * 1000) {
     const profiles = rawProfiles.map((row: any) => ({
@@ -349,12 +370,31 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
       local: String(row?.["local-address"] || row?.local_address || "").trim().slice(0, 64),
       remote: String(row?.["remote-address"] || row?.remote_address || "").trim().slice(0, 64),
     })).filter((row: any) => row.name);
-    const statements: any[] = [env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(identity.routerId)];
-    for (const profile of profiles) statements.push(env.DB.prepare(`INSERT OR REPLACE INTO mikrotik_ppp_profiles
-      (router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at) VALUES(?,?,?,?,?,datetime('now'))`)
-      .bind(identity.routerId, profile.name, profile.rate || null, profile.local || null, profile.remote || null));
-    for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
-    await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId).run();
+    if (controlOnly) {
+      // A split-agent snapshot must be complete and unambiguous. Never clear
+      // the last verified profile cache for malformed/duplicate names.
+      if (rawProfiles.every((row: any) => typeof row?.name === "string" && row.name.trim().length > 0 && row.name.trim().length <= 128) &&
+          profiles.length === rawProfiles.length && new Set(profiles.map(p => p.name)).size === profiles.length) {
+        // D1 batch is atomic. Use one JSON-backed insert, rather than
+        // deleting the cache and committing a series of 100-row batches.
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(identity.routerId),
+          env.DB.prepare(`INSERT OR REPLACE INTO mikrotik_ppp_profiles
+            (router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at)
+            SELECT ?,json_extract(value,'$.name'),NULLIF(json_extract(value,'$.rate'),''),
+              NULLIF(json_extract(value,'$.local'),''),NULLIF(json_extract(value,'$.remote'),''),datetime('now')
+            FROM json_each(?)`).bind(identity.routerId, JSON.stringify(profiles)),
+          env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId),
+        ]);
+      }
+    } else {
+      const statements: any[] = [env.DB.prepare("DELETE FROM mikrotik_ppp_profiles WHERE router_id=?").bind(identity.routerId)];
+      for (const profile of profiles) statements.push(env.DB.prepare(`INSERT OR REPLACE INTO mikrotik_ppp_profiles
+        (router_id,profile_name,rate_limit,local_address,remote_address,last_synced_at) VALUES(?,?,?,?,?,datetime('now'))`)
+        .bind(identity.routerId, profile.name, profile.rate || null, profile.local || null, profile.remote || null));
+      for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+      await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET profiles_synced_at=datetime('now') WHERE router_id=?").bind(identity.routerId).run();
+    }
   }
 
   // Recover only commands previously rejected because the backend failed to
@@ -364,27 +404,39 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
   // and its current desired ON/OFF state before being sent to RouterOS.
   // D1 limits LIKE/GLOB patterns to 50 bytes. Match the same ASCII
   // case-insensitive prefixes literally instead; retain router/status scope.
-  if (supportsProfileWarning) {
+  // Only the latest command for a customer can recover, and only when no
+  // command is already open. This preserves the partial unique queue index
+  // and avoids reopening stale work superseded by a newer command.
+  // Preserve legacy recovery only. Split-role profile refresh must never
+  // reopen historical failed commands without operator-approved retry.
+  const legacyFence=monitorOnly?"":await legacyQueueFence(env.DB);
+  if (!monitorOnly && !controlOnly && supportsProfileWarning) {
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
       WHERE router_id=? AND status='failed' AND
         (instr(lower(last_error),'selected pppoe profile is not in the latest profile sync')=1
-         OR instr(lower(last_error),'no mikrotik pppoe profile is mapped to this client')=1)`)
+         OR instr(lower(last_error),'no mikrotik pppoe profile is mapped to this client')=1)
+        AND NOT EXISTS (
+          SELECT 1 FROM mikrotik_agent_commands AS other
+          WHERE other.router_id=mikrotik_agent_commands.router_id
+            AND other.customer_id=mikrotik_agent_commands.customer_id
+            AND (other.status IN ('pending','claimed') OR other.id>mikrotik_agent_commands.id)
+        )${legacyFence}`)
       .bind(identity.routerId).run();
   }
 
   // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
   // requested secret change before the next queued command is sent.
-  const savedModes=await modesFor(env.DB,identity.routerId);
-  const deliver=!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1);
+  const savedModes=monitorOnly?[]:await modesFor(env.DB,identity.routerId);
+  const deliver=!monitorOnly&&(!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
   const pending = !deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
-    ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
+    ${legacyFence} ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
   const commands: any[] = [];
   for (const queued of pending.results || []) {
     const claim = await env.DB.prepare(`UPDATE mikrotik_agent_commands SET status='claimed',claimed_at=datetime('now'),
       attempt_count=attempt_count+1 WHERE id=? AND router_id=? AND
-      (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))`)
+      (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))${legacyFence}`)
       .bind(queued.id, identity.routerId).run();
     if (Number(claim.meta?.changes || 0) !== 1) continue;
     const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.billing_status,c.is_vip,c.expire_date,${customerGraceSql} AS grace_until,c.mikrotik_profile,c.protocol_type,
@@ -509,6 +561,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     }
     commands.push({ id: Number(queued.id), customer_id: Number(customer.id), username, password: password || "", service: "pppoe", profile, profile_warning: profileWarning, enabled, force_password: forcePassword, control_version: controlValid ? controlVersion : null });
   }
+  if(controlOnly)return Response.json({success:true,router_id:identity.routerId,agent_role:"pppoe",commands},{headers:{"Cache-Control":"no-store"}});
   let accountingRows: { results?: any[] } = { results: [] };
   try {
     accountingRows = await env.DB.prepare(`SELECT r.id AS network_router_id,s.accounting_enabled,s.session_enabled,s.usage_enabled,
@@ -533,6 +586,10 @@ export async function handleMikrotikAgentPoll(request: Request, env: any): Promi
     await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET accounting_last_requested_at=datetime('now') WHERE router_id=?")
       .bind(identity.routerId).run();
   }
+  if(monitorOnly)return Response.json({success:true,router_id:identity.routerId,agent_role:"monitor",
+    server_timestamp:new Date().toISOString(),accounting_due:accountingDue?"true":"false",
+    accounting_endpoint:accountingEnabled?new URL("/api/mikrotik/agent/accounting",request.url).toString():null},
+    {headers:{"Cache-Control":"no-store"}});
   const telemetryRouters = await env.DB.prepare(`SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1 ORDER BY id`)
     .bind(identity.routerId).all<any>();
   const telemetryRouter = telemetryRouters.results?.length === 1 ? telemetryRouters.results[0] : null;
@@ -837,6 +894,14 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
     console.warn("MikroTik agent ack rejected: invalid JSON", { routerId: identity.routerId, bytes: rawBody.length });
     return Response.json({ success: false, error }, { status: 400 });
   }
+  // Split roles use an explicit protocol envelope. This rejects accidental
+  // monitor/IPAM acknowledgements; the shared legacy token is not a new
+  // credential-level permission boundary. Role-less legacy ACKs stay valid.
+  const ackRole = body?.agent_role;
+  if (ackRole !== undefined && ackRole !== "pppoe" && ackRole !== "monitor")
+    return Response.json({ success:false,error:"Invalid agent role" },{status:400});
+  if (ackRole === "monitor" || (ackRole === "pppoe" && Object.prototype.hasOwnProperty.call(body,"ipam_binding")))
+    return Response.json({ success:false,error:"This agent role cannot acknowledge that operation" },{status:403});
   const rawResults = Array.isArray(body) ? body : body?.results ?? body?.result ?? body?.command_results;
   if(body?.ipam_binding){
     const accepted=await acknowledgeAddressBinding(env.DB,identity.routerId,body.ipam_binding);
@@ -865,10 +930,11 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
   const controlAcks: {customerId:number;version:number;observed:"on"|"off"}[] = [];
   const acknowledgedClients: {customerId:number;profile:string|null;username:string;claimedAt:string|null;profileSynced:boolean}[] = [];
   let accepted = 0, failed = 0;
+  const legacyFence=await legacyQueueFence(env.DB);
   for (const result of results) {
     const id = Number(result?.id);
     if (!Number.isSafeInteger(id) || id <= 0) continue;
-    const command = await env.DB.prepare("SELECT id,customer_id,claimed_at FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'")
+    const command = await env.DB.prepare("SELECT id,customer_id,claimed_at FROM mikrotik_agent_commands WHERE id=? AND router_id=? AND status='claimed'"+legacyFence)
       .bind(id, identity.routerId).first<any>();
     if (!command) continue;
     const resultSuccess = result?.success === true || String(result?.success).toLowerCase() === "true";

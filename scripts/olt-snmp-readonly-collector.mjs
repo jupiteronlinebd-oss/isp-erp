@@ -6,18 +6,18 @@
  * Only subtree/GET-BULK operations are used. There are NO SNMP SET calls.
  */
 import { readFile } from "node:fs/promises";
-import { deliverSnmpBatch, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,walkSnmpColumn,assertUniqueSnmpItemKeys } from "./snmp-collector-delivery.mjs";
+import { legacySnmpTokenRequired,submitSnmpPoll,parseOltOpticalDbm, collectSnmpPaths,pullOracleSnmpConfig,verifyOracleSnmpConfig,runOracleSnmpCycle,walkSnmpColumn,assertUniqueSnmpItemKeys } from "./snmp-collector-delivery.mjs";
 
 const configPath = process.argv[2] || process.env.OLT_COLLECTOR_CONFIG;
 if (!configPath) throw new Error("Usage: node olt-snmp-readonly-collector.mjs ./collector.json");
 const config = JSON.parse(await readFile(configPath, "utf8"));
 const token = process.env.OLT_COLLECTOR_TOKEN || "";
-if (token.length < 32) throw new Error("A >=32-character OLT_COLLECTOR_TOKEN is required");
 const endpoint = new URL(config.endpoint);
 if (endpoint.protocol !== "https:" || endpoint.pathname !== "/api/olt/collector" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
   throw new Error("Collector endpoint must be an HTTPS /api/olt/collector URL");
 }
 if (!Array.isArray(config.olts) || !config.olts.length) throw new Error("At least one OLT must be configured");
+if (legacySnmpTokenRequired(config.olts) && token.length < 32) throw new Error("A >=32-character OLT_COLLECTOR_TOKEN is required for legacy OLTs");
 const interval = Number(config.interval_seconds || 60);
 if (!Number.isSafeInteger(interval) || interval < 30 || interval > 3600) throw new Error("interval_seconds must be 30–3600");
 const library = await import("net-snmp");
@@ -82,21 +82,26 @@ async function sampleTable(session, type, fields) {
     const values = await walk(session, column.oid);
     for (const entry of values) {
       const row = rows.get(entry.suffix) || { type, key: (type === "pon" ? "PON-" : "ONU-") + entry.suffix, status: "unknown" };
-      const value = rawText(entry.value, column.encoding);
+      const optical = column.field === "rx_power_dbm" || column.field === "tx_power_dbm";
+      // Preserve the original numeric type; never stringify arrays or other
+      // objects into a plausible optical measurement. Textual SNMP octets
+      // are decoded as text; a hex column is not a numeric optical column.
+      const value = optical
+        ? (Buffer.isBuffer(entry.value) ? entry.value.toString("utf8") : entry.value)
+        : rawText(entry.value, column.encoding);
       if (column.field === "status") {
         // Status mappings are vendor/model-specific. Unrecognized values remain unknown.
         const mapped = String(column.value_map[value] || "unknown").toLowerCase();
         const allowed = type === "pon" ? ["up", "down", "degraded", "unknown"] : ["online", "offline", "los", "unknown"];
         if (!allowed.includes(mapped)) throw new Error("Invalid verified " + type + " status mapping: " + mapped);
         row.status = mapped;
-      } else if (column.field === "rx_power_dbm" || column.field === "tx_power_dbm") {
-        const multiplier = column.scale === undefined ? 1 : Number(column.scale);
-        const reading = Number(value) * multiplier;
-        if (value && Number.isFinite(reading) && reading >= -80 && reading <= 25) {
-          row[column.field] = Math.round(reading * 1000) / 1000;
-        } else if (value) {
+      } else if (optical) {
+        const reading = column.encoding === "hex" ? null : parseOltOpticalDbm(value, column.scale);
+        if (reading !== null) {
+          row[column.field] = reading;
+        } else if (value !== null && value !== undefined && value !== "") {
           // Ignore invalid vendor sentinel/scale values instead of rejecting an entire batch.
-          console.warn("OLT optical value outside accepted dBm range; omitting", type, column.field, entry.suffix);
+          console.warn("OLT optical value or scale invalid; omitting", type, column.field, entry.suffix);
         }
       } else if (value) row[column.field] = value;
       rows.set(entry.suffix, row);
@@ -112,16 +117,18 @@ async function sampleTable(session, type, fields) {
     return ok;
   });
 }
-async function submit(olt, rows, timestamp) {
+async function submit(olt, rows, timestamp, spool) {
   // Bounded D1 requests; all chunks of one poll share a timestamp for idempotency.
+  const batches=[];
   for (let i = 0; i < rows.length; i += 100) {
-    await deliverSnmpBatch(endpoint, token, {
+    batches.push({
       device_id: olt.device_id, snmp_version: olt.snmp_version,
       source_timestamp: timestamp, readings: rows.slice(i, i + 100)
     });
   }
+  await submitSnmpPoll(endpoint,token,olt,batches,spool);
 }
-async function poll(olt,credential=null) {
+async function poll(olt,credential=null,spool) {
   if (!Number.isSafeInteger(olt.device_id) || olt.device_id < 1 ||
       typeof olt.host !== "string" || !olt.host.trim() ||
       /[\\s/:@]/.test(olt.host)) {
@@ -143,7 +150,7 @@ async function poll(olt,credential=null) {
     }
     // Reject colliding normalized keys across the entire poll, before splitting.
     assertUniqueSnmpItemKeys(rows);
-    await submit(olt, rows, new Date().toISOString());
+    await submit(olt, rows, new Date().toISOString(), spool);
     console.log(new Date().toISOString(), "OLT", olt.device_id, "PON", pon.length, "ONU", onu.length,
       "path", measured.mode, measured.index);
 }
@@ -155,8 +162,10 @@ do {
       if(olt.oracle_sync!==undefined){
         const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
         const sync=await pullOracleSnmpConfig(olt,"olt",key,{collectorEndpoint:config.endpoint});
-        const ready=await verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key);
-        if(ready&&running)await poll(sync.device,sync.credential);
+        await runOracleSnmpCycle(sync,"olt",key,config.oracle_spool_directory,{
+          verify:()=>verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key),
+          poll:spool=>poll(sync.device,sync.credential,spool),isRunning:()=>running
+        });
       }else await poll(olt);
     }
     catch (error) { console.error(new Date().toISOString(), "OLT", olt.device_id, olt.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":String(error?.message || error)); }

@@ -149,9 +149,17 @@ for(const protect of ['vip','grace','none']){
 }
 // Execute the actual command-delivery block with SQLite; unrelated telemetry is outside this fixture.
 const agentSource=readFileSync('workers/lib/mikrotik-agent.ts','utf8');
-const deliverySource=agentSource.slice(agentSource.indexOf('  const commands: any[] = [];'),agentSource.indexOf('  let accountingRows:'));
+const deliveryStart=agentSource.indexOf('  const commands: any[] = [];');
+const deliveryEnd=agentSource.indexOf('  if(controlOnly)return Response.json(',deliveryStart);
+assert.ok(deliveryStart>=0&&deliveryEnd>deliveryStart,'The real delivery loop must precede the split-agent response');
+const deliverySource=agentSource.slice(deliveryStart,deliveryEnd);
 assert.ok(deliverySource.includes('automaticOff')&&deliverySource.includes('controlValid'));
-const deliveryCode=ts.transpileModule('async function deliver(env,pending,identity){const supportsProfileWarning=true;'+deliverySource+'return commands;} exports.deliver=deliver;',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+// Evaluate the real optional-schema fence, not a fixture constant that would bypass ownership.
+const fenceStart=agentSource.indexOf('const ORACLE_LEGACY_QUEUE_FENCE =');
+const fenceEnd=agentSource.indexOf('export async function enqueueMikrotikAgentCommand',fenceStart);
+assert.ok(fenceStart>=0&&fenceEnd>fenceStart,'Oracle queue ownership helper must be present');
+const fenceSource=agentSource.slice(fenceStart,fenceEnd);
+const deliveryCode=ts.transpileModule(fenceSource+'async function deliver(env,pending,identity){const supportsProfileWarning=true;const legacyFence=await legacyQueueFence(env.DB);'+deliverySource+'return commands;} exports.deliver=deliver;',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const delivery={};vm.runInNewContext(deliveryCode,{exports:delivery,console,Date,Number,customerGraceSql:grace.customerGraceSql,dhakaDateString:()=>day(0),decryptPppoeSecret:()=>{throw Error('Fixture must not read a secret');}});
 for(const kind of ['automatic','manual','legacy','legacy-manual'])for(const vip of [0,1]){
  const f=fixture(),money=financial(f);f.sql.prepare('UPDATE customers SET is_vip=? WHERE id=1').run(vip);
@@ -161,6 +169,31 @@ for(const kind of ['automatic','manual','legacy','legacy-manual'])for(const vip 
  const commands=await delivery.deliver({DB:f.db},{results:[{id:1,customer_id:1,force_password:0}]},{routerId:10});const blocked=vip===1&&(kind==='automatic'||kind==='legacy');assert.equal(commands.length,blocked?0:1,kind+' VIP='+vip);if(commands.length)assert.equal(commands[0].enabled,false);assert.equal(financial(f),money);assert.equal(row(f).status,'active');
 }
 console.log('PASS: actual auto-OFF final-write race, queued VIP delivery suppression and explicit manual OFF preservation');
+
+// This deliberately uses only the journal columns read by the actual SQL fence.
+// The dedicated Oracle migration regressions cover journal creation and triggers;
+// here omitting those triggers ensures they cannot mask a missing delivery fence.
+for(const [owner,blocked] of [
+ [null,false],
+ [[1,1,'verified'],true],
+ [[2,1,null],true],
+ [[2,1,'write_outcome_unconfirmed'],true],
+ [[2,1,'rejected_before_write'],false],
+ [[2,2,null],false],
+]){
+ const f=fixture(),money=financial(f);
+ f.sql.exec("CREATE TABLE mikrotik_oracle_command_attempts(command_id INTEGER,customer_id INTEGER,outcome TEXT); INSERT INTO mikrotik_agent_commands(id,customer_id,router_id,status,claimed_at) VALUES(1,1,10,'claimed',datetime('now','-3 minutes')); INSERT INTO customer_connection_control(customer_id,desired_state,version,requested_pppoe_username,requested_by_staff_id) VALUES(1,'off',1,'selected',100)");
+ if(owner)f.sql.prepare('INSERT INTO mikrotik_oracle_command_attempts VALUES(?,?,?)').run(...owner);
+ // Simulate a pending selection made before ownership was observed. The actual
+ // UPDATE predicate must recheck it even when the caller passes a stale row.
+ const commands=await delivery.deliver({DB:f.db},{results:[{id:1,customer_id:1,force_password:0}]},{routerId:10});
+ assert.equal(commands.length,blocked?0:1,JSON.stringify(owner));
+ assert.equal(f.sql.prepare('SELECT attempt_count FROM mikrotik_agent_commands WHERE id=1').get().attempt_count,blocked?0:1);
+ if(commands.length)assert.equal(commands[0].enabled,false);
+ assert.equal(financial(f),money);assert.equal(row(f).status,'active');
+}
+console.log('PASS actual legacy delivery SQL fence: optional journal, exact ownership, uncertain remap, stale claim and unrelated customer; financial state unchanged');
+
 
 // The actual dialog hook logic uses Router fetchers, never a raw HTML-route fetch.
 const componentCode=ts.transpileModule(readFileSync('app/components/CustomerBillingSettings.tsx','utf8'),{fileName:'CustomerBillingSettings.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true});

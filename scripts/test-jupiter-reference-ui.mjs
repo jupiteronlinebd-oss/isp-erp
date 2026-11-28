@@ -47,7 +47,16 @@ assert.ok(edit.includes("<CustomerMapPicker"), "Existing Edit Customer map was r
 assert.ok(add.includes('className="new-customer-action-bar"'), "New Customer sticky Save area missing");
 // Owner request #826 replaces the former tabbed layout with the configured Add layout.
 assert.ok(edit.includes('className="new-customer-action-bar"'), "Edit uses the Add Customer sticky Save area");
-assert.ok(edit.includes('layout.sections.map(') && edit.includes('layout.fields.filter(f=>f.section===section&&!f.hidden)'), "Edit must follow the same published section order and field visibility");
+// The owner-approved placement is a shared display-only projection. Both
+// renderers must still honor configured sections and visible fields.
+for (const form of [add,edit]) {
+  assert.ok(form.includes('layout.sections.map(') && form.includes('visibleEntryFields(layout.fields,section)'), "Both forms must follow the shared published section and field visibility projection");
+}
+const entryLayoutSource=read("app/lib/customer-entry.ts");
+assert.ok(entryLayoutSource.includes('const visible = fields.filter(f => f.section === section && !f.hidden);'), "Shared projection must retain the original section and hidden-field filter");
+assert.ok(entryLayoutSource.includes('f.id === "ekyc" && !f.hidden') && entryLayoutSource.includes('f.id === "special_note" && !f.hidden') && entryLayoutSource.includes('f.id === "registration_form_no" && !f.hidden'), "Only visible fields can be relocated");
+assert.ok(entryLayoutSource.includes('paired.splice(paired.indexOf(registration) + 1, 0, note)'), "Remarks must appear directly after Registration Form No.");
+assert.ok(theme.includes('.registration-grid>.client-form-field:has([name="registration_form_no"])+.client-note'), "Only the paired Remarks field receives the gap-filling style");
 assert.ok(edit.includes('name="entry_revision" value={layout.revision}'), "Edit must submit the current layout revision");
 assert.ok(edit.includes('(hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")'), "Omitted profile fields must retain existing values");
 assert.ok(edit.includes('parity&&!visible("is_vip")?Number(current.is_vip||0)'), "Hidden VIP field must retain its saved state");
