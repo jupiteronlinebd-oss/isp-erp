@@ -989,6 +989,55 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.acks, [])
         self.assertEqual(self.executions, [])
 
+    def test_host_cycle_recovers_retained_receipt_before_manifest(self):
+        self.fail_ack = True
+        with patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                self.controller.execute_claim_once(
+                    self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
+                    "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
+                    lambda binding: binding, None, consume_authorization=self.permit,
+                    installation_token="c"*64, attempt_token="d"*64)
+        self.controller = load("oracle-host-controller")
+        self.command.clear()
+        self.router.clear()
+        self.probe.execute_pppoe_sync = lambda *a, **kw: self.fail("receipt recovery performed device I/O")
+        def send(endpoint, key, attempt, record, probe):
+            self.assertEqual((endpoint, key, attempt), (self.endpoint, "c"*64, "d"*64))
+            return self.ack(record)
+        def manifest(*args):
+            self.assertEqual(len(self.acks), 2)
+            raise OSError("fixture manifest unavailable")
+        self.fail_ack = False
+        with self.assertRaises(OSError):
+            self.controller.cycle(policy(), "c"*64, "b"*64, self.probe,
+                                  manifest=manifest, state_root=self.root, management_send=send)
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assertEqual(list((self.root/"router-management").glob("*.credential")), [])
+        self.assertEqual(self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe, send=send)["management_receipts_pending"], 0)
+        self.assertEqual(len(self.acks), 2)
+
+    def test_receipt_discovery_is_bounded_and_does_not_create_missing_state(self):
+        counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+        self.assertEqual(counts, {"management_receipts_pending": 0, "management_receipts_acked": 0,
+                                 "management_receipts_deferred": 0})
+        self.assertFalse((self.root/"router-management").exists())
+        with self.controller.measurement_directory(self.root, "router-management") as fd:
+            for i in range(6):
+                name = hashlib.sha256(self.controller.wire_bytes([self.endpoint, 5, i+1])).hexdigest() + ".json"
+                self.controller.persist_pending(fd, name, {"binding": {"endpoint": self.endpoint,
+                    "router_id": 5, "command_id": i+1, "attempt": "a"*64}})
+                self.controller.persist_pending(fd, name + ".credential", {"fixture": True})
+        with patch.object(self.controller, "retry_management_receipt", side_effect=OSError("fixture outage")) as retry:
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+        self.assertEqual(counts, {"management_receipts_pending": 6, "management_receipts_acked": 0,
+                                 "management_receipts_deferred": 6})
+        self.assertEqual(retry.call_count, 4)
+        self.assertEqual(len(list((self.root/"router-management").glob("*.credential"))), 6)
+
     def test_mismatched_ack_never_reexecutes(self):
         self.bad_ack = True
         with self.assertRaises(ValueError):

@@ -816,6 +816,68 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
         return record["result"]
 
 
+def resume_management_receipts(state_root, endpoint, installation_token, probe, *, send=None, clock=None, interval=60):
+    """Bounded receipt-only boot/poll recovery using the existing private journal.
+
+    Never discover device credentials or issue a device command. A changed
+    endpoint, absent intent, corrupt sidecar or busy journal remains deferred.
+    """
+    counts = {"management_receipts_pending": 0, "management_receipts_acked": 0,
+              "management_receipts_deferred": 0}
+    probe.sync_endpoint(endpoint)
+    try:
+        (state_root / "router-management").lstat()
+    except FileNotFoundError:
+        return counts
+    candidates = []
+    try:
+        with measurement_directory(state_root, "router-management") as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Only retained scoped credentials denote recoverable work.
+            # Completed journals without a credential are never resent.
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if re.fullmatch(r"[0-9a-f]{64}\.json\.credential(?:\.staging)?", entry.name):
+                        candidates.append(entry.name)
+            counts["management_receipts_pending"] = len(candidates)
+            candidates.sort()
+            if candidates:
+                now = clock() if clock else datetime.now(timezone.utc)
+                start = int(now.timestamp() // interval) % len(candidates)
+                candidates = (candidates[start:] + candidates[:start])[:4]
+            attempts = []
+            for sidecar in candidates:
+                if sidecar.endswith(".staging"):
+                    continue
+                name = sidecar.removesuffix(".credential")
+                try:
+                    saved = read_pending(fd, name, probe)
+                    intent = saved[0] if saved is not None else None
+                    binding = intent.get("binding") if type(intent) is dict and set(intent) == {"binding"} else None
+                    if type(binding) is not dict or binding.get("endpoint") != endpoint:
+                        continue
+                    router_id, command_id, attempt = (binding.get(k) for k in ("router_id", "command_id", "attempt"))
+                    if name != hashlib.sha256(wire_bytes([endpoint, router_id, command_id])).hexdigest() + ".json":
+                        continue
+                    attempts.append((router_id, command_id, attempt))
+                except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError):
+                    continue
+    except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError):
+        counts["management_receipts_deferred"] = max(1, counts["management_receipts_pending"])
+        return counts
+    # Release discovery lock; the existing receipt function independently
+    # locks and revalidates every file, binding and credential before sending.
+    for router_id, command_id, attempt in attempts:
+        try:
+            retry_management_receipt(state_root, endpoint, router_id, command_id, attempt,
+                                     installation_token, None, probe, send=send)
+            counts["management_receipts_acked"] += 1
+        except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
+            continue
+    counts["management_receipts_deferred"] = counts["management_receipts_pending"] - counts["management_receipts_acked"]
+    return counts
+
+
 def collect_router(config, token, item, probe, fetch, run, send=measurement_post,
                    state_root=STATE_ROOT, clock=None, receipt_send=measurement_receipt):
     descriptor = item.get("collection")
@@ -882,7 +944,8 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
 
 
 def cycle(config, token, version, probe, manifest=host_request, request=None, run=None,
-          measurement_fetch=None, measurement_send=None, state_root=STATE_ROOT, clock=None):
+          measurement_fetch=None, measurement_send=None, state_root=STATE_ROOT, clock=None,
+          management_send=None):
     policy(config, probe)
     request = request or probe.sync_request
     run = run or probe.probe
@@ -892,6 +955,13 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
     seen, telemetry, cursor, generation = set(), set(), 0, None
     summary = {"state": "checked", "version": version, "routers": 0,
                "passed": 0, "failed": 0, "unavailable": 0, "collection_active": False}
+    # Receipt recovery is independent of current grants and collection policy.
+    # Run before manifest I/O, including when a router was removed or revoked.
+    recovery = resume_management_receipts(state_root, config["endpoint"], token, probe,
+                                          send=management_send, clock=clock,
+                                          interval=config.get("poll_interval_seconds", 60))
+    if recovery["management_receipts_pending"] or recovery["management_receipts_deferred"]:
+        summary.update(recovery)
     if collection_enabled:
         summary.update(measurements_committed=0, measurements_replayed=0, measurements_unavailable=0)
     for _ in range(21):
