@@ -43,7 +43,13 @@ export async function loader({request, context}: LoaderFunctionArgs) {
     const rows = await env.DB.prepare(
       "SELECT p.permission_key FROM erp_ui_capabilities c JOIN permissions p ON p.id=c.permission_id WHERE c.resource_kind='menu'"
     ).all<{permission_key:string}>();
-    const managed = new Set((rows.results || []).map(row => row.permission_key));
+    // A failed or incomplete capability read is not evidence of an empty
+    // policy. Do not expose a more permissive menu on a storage outage.
+    if (rows.success !== true || !Array.isArray(rows.results) ||
+        rows.results.some(row => !row || typeof row.permission_key !== "string" || !row.permission_key)) {
+      throw new Error("Mobile menu capability read unavailable");
+    }
+    const managed = new Set(rows.results.map(row => row.permission_key));
     const administrator = staff.role === "admin" || staff.role === "super_admin";
     const items = projectVisibleMobileMenu(
       snapshot.config.navigation.items,

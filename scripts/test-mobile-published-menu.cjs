@@ -132,10 +132,11 @@ async function testStaleRefreshClosure(){
 }
 const config={navigation:{items}};
 let actor=staff,failAuth=false,failPublished=false,revision=4,dbQueries=0;
+let capabilityReceipt={success:true,results:[{permission_key:'ui.resource.menu.collect.view'}]};
 const fakeDb={prepare(sql){
  if(sql.includes("FROM settings"))return{all:async()=>({results:[{key:"pop_label",value:"Regional Hub"},{key:"master_pop_label",value:"Parent Hub"},{key:"sub_pop_label",value:"Child Hub"}]})};
  assert.match(sql,/erp_ui_capabilities/);dbQueries++;
- return{all:async()=>({results:[{permission_key:'ui.resource.menu.collect.view'}]})};
+ return{all:async()=>capabilityReceipt};
 }};
 const capability=(kind,key)=>'ui.resource.'+kind+'.'+key+'.view';
 const route=load('app/routes/api.mobile.menu.ts',{
@@ -167,7 +168,7 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  assert.equal(native.popTitle(popConfig,"sub",x=>x),"Child Hub");
  const isolated=await route.loader({request,context:{cloudflare:{env:{DB:{prepare(sql){
   if(sql.includes("FROM settings"))return {all:async()=>({results:[{key:"pop_label",value:"Different ISP POP"}]})};
-  return {all:async()=>({results:[]})};
+  return {all:async()=>({success:true,results:[]})};
  }},CACHE:{}}}}});
  const iso=await isolated.json();
  assert.equal(iso.popLabels.pop,"Different ISP POP");
@@ -176,7 +177,7 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
 
  assert.deepEqual(Array.from(body.items,x=>x.key),['customers','billing','support']);
  // Server's menu capability blocks collection despite payment access.
- assert.equal(dbQueries,2);
+ assert.equal(dbQueries,1,'Count capability reads only; POP labels use a separate settings query');
  actor={...staff,permissions:['customers.view','billing.view','payments.view','ui.resource.menu.collect.view']};
  result=await route.loader({request,context});
  body=await result.json();
@@ -198,6 +199,18 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  result=await route.loader({request,context});
  body=await result.json();
  assert.deepEqual(Array.from(body.items,x=>x.key),['customers','support']);
+ // A storage failure must not be treated as a policy with no managed menus.
+ for(const bad of [{success:false,results:[]},{success:true},{success:true,results:null},{success:true,results:[null]},{success:true,results:[{permission_key:''}]}]){
+  capabilityReceipt=bad;
+  const denied=await route.loader({request,context});
+  assert.equal(denied.status,503);
+  const payload=await denied.json();
+  assert.equal(payload.retryable,true);
+  assert.equal('items' in payload,false);
+ }
+ capabilityReceipt={success:true,results:[]};
+ assert.equal((await route.loader({request,context})).status,200);
+ capabilityReceipt={success:true,results:[{permission_key:'ui.resource.menu.collect.view'}]};
  actor=null;
  assert.equal((await route.loader({request,context})).status,401);
  actor=staff;failAuth=true;
