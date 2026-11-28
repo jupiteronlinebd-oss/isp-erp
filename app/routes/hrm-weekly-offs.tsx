@@ -41,7 +41,7 @@ export default function HrmWeeklyOffs(){
   setBusy(true);setError("");setNotice("");
   try{
    const r=await fetch("/api/hrm/weekly-offs",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-   const j=await r.json();
+   const j=await r.json() as any;
    if(!r.ok||!j.success)throw Error(j.error||"Unable to save");
    setNotice(j.message||"Saved");setDraftDays({});await load();
   }catch(e){setError(e instanceof Error?e.message:"Unable to save");}finally{setBusy(false);}
