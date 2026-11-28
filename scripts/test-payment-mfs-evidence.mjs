@@ -9,7 +9,7 @@ const url=code=>"data:text/javascript;base64,"+Buffer.from(code).toString("base6
 const backup=url(compile("../workers/lib/backup-crypto.ts")),vault=url(compile("../workers/lib/gateway-credential-vault.ts").replace('"./backup-crypto"',JSON.stringify(backup)));
 const {sealGatewayCredentials}=await import(vault);
 const {handleMfsSmsIngest,mfsEvidenceSigningBytes}=await import(url(compile("../workers/lib/mfs-sms-ingest.ts").replace('"./gateway-credential-vault"',JSON.stringify(vault))));
-const db=new DatabaseSync(":memory:");db.exec("PRAGMA foreign_keys=ON; CREATE TABLE staff(id INTEGER PRIMARY KEY); CREATE TABLE branches(id INTEGER PRIMARY KEY); INSERT INTO branches VALUES(1); CREATE TABLE pops(id INTEGER PRIMARY KEY); CREATE TABLE nms_connection_tenant(singleton INTEGER PRIMARY KEY,tenant_id TEXT); INSERT INTO nms_connection_tenant VALUES(1,'fixture-a'); CREATE TABLE payments(id INTEGER PRIMARY KEY,status TEXT); INSERT INTO payments VALUES(1,'pending'); CREATE TABLE invoices(id INTEGER PRIMARY KEY,status TEXT); INSERT INTO invoices VALUES(1,'unpaid');");
+const db=new DatabaseSync(":memory:");db.exec("PRAGMA foreign_keys=ON; CREATE TABLE staff(id INTEGER PRIMARY KEY); CREATE TABLE branches(id INTEGER PRIMARY KEY,status TEXT); INSERT INTO branches VALUES(1,'active'),(2,'active'); CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,status TEXT); CREATE TABLE nms_connection_tenant(singleton INTEGER PRIMARY KEY,tenant_id TEXT); INSERT INTO nms_connection_tenant VALUES(1,'fixture-a'); CREATE TABLE payments(id INTEGER PRIMARY KEY,status TEXT); INSERT INTO payments VALUES(1,'pending'); CREATE TABLE invoices(id INTEGER PRIMARY KEY,status TEXT); INSERT INTO invoices VALUES(1,'unpaid');");
 for(const name of ["0139_payment_merchant_accounts.sql","2026-11-28-payment-mfs-evidence.sql"]){const sql=readFileSync(new URL("../migrations/"+name,import.meta.url),"utf8");db.exec(sql);db.exec(sql);}
 const scopeMigration=readFileSync(new URL("../migrations/2026-11-28-payment-mfs-scope.sql",import.meta.url),"utf8");
 // This additive ALTER migration is applied once by the migration ledger.
@@ -80,7 +80,7 @@ eq((await call(liveEvent)).status,201);eq((await call(liveEvent)).status,200);
 eq(db.prepare("SELECT environment FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(4)).environment,"live");
 // Re-seal synthetic credentials under a different registered POP. Existing
 // event IDs remain reserved but cannot be acknowledged under the new scope.
-db.exec("INSERT INTO pops VALUES(11)");
+db.exec("INSERT INTO pops VALUES(11,1,'active')");
 const movedSealed=await sealGatewayCredentials(secret,{...scope,environment:"live",popId:11},{ipnSecret});
 db.prepare("UPDATE payment_merchant_accounts SET pop_id=11,encrypted_credentials=?,encryption_iv=? WHERE id=1").run(movedSealed.encrypted_credentials,movedSealed.encryption_iv);
 eq((await call(liveEvent)).status,403);
@@ -91,6 +91,22 @@ eq((await call({...liveEvent,signPop:11})).status,409);
 eq((await call(movedEvent)).status,201);eq((await call(movedEvent)).status,200);
 eq(db.prepare("SELECT pop_scope_id FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(4)).pop_scope_id,null);
 eq(db.prepare("SELECT pop_scope_id FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(5)).pop_scope_id,11);
+// Revoked or moved topology must fail closed, including previously accepted ACKs.
+const topologyEvent={...movedEvent,n:6,body:{...data,trxId:"FIXTURETOPOLOGY"}};
+const countBeforeTopology=db.prepare("SELECT COUNT(*) AS n FROM payment_mfs_sms_evidence").get().n;
+for(const [sql,restore] of [
+ ["UPDATE branches SET status='inactive' WHERE id=1","UPDATE branches SET status='active' WHERE id=1"],
+ ["UPDATE pops SET status='inactive' WHERE id=11","UPDATE pops SET status='active' WHERE id=11"],
+ ["UPDATE pops SET branch_id=2 WHERE id=11","UPDATE pops SET branch_id=1 WHERE id=11"],
+]){
+ db.exec(sql);eq((await call(topologyEvent)).status,403);eq((await call(movedEvent)).status,403);
+ eq(db.prepare("SELECT COUNT(*) AS n FROM payment_mfs_sms_evidence").get().n,countBeforeTopology);db.exec(restore);
+}
+// Simulate a topology change after HMAC verification but before the insert.
+const raceD1={prepare(sql){const q=d1.prepare(sql);if(!sql.startsWith("INSERT OR IGNORE INTO payment_mfs_sms_evidence"))return q;return {...q,bind(...args){const stmt=q.bind(...args);return {...stmt,run:async()=>{db.exec("UPDATE pops SET status='inactive' WHERE id=11");return stmt.run();}};}};}};
+eq((await call(topologyEvent,{...env,DB:raceD1})).status,409);
+eq(db.prepare("SELECT COUNT(*) AS n FROM payment_mfs_sms_evidence").get().n,countBeforeTopology);
+db.exec("UPDATE pops SET status='active' WHERE id=11");eq((await call(topologyEvent)).status,201);eq((await call(topologyEvent)).status,200);
 db.exec("UPDATE payment_merchant_accounts SET status='disabled'");eq((await call()).status,403);
 eq(db.prepare("SELECT status FROM payments WHERE id=1").get().status,"pending");eq(db.prepare("SELECT status FROM invoices WHERE id=1").get().status,"unpaid");
 
