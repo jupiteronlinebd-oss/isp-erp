@@ -92,7 +92,7 @@ async function legacyQueueFence(db:D1Database):Promise<string>{
   return journal ? ORACLE_LEGACY_QUEUE_FENCE : "";
 }
 
-export async function enqueueMikrotikAgentCommand(db: any, routerId: number, customerId: number, forcePassword = false): Promise<void> {
+export async function enqueueMikrotikAgentCommand(db: D1Database, routerId: number, customerId: number, forcePassword = false): Promise<void> {
   // Avoid duplicate queue entries if staff requests the same state repeatedly
   // while the prior command is pending or waiting for a RouterOS ACK.
   await db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
@@ -107,7 +107,7 @@ export async function enqueueMikrotikAgentCommand(db: any, routerId: number, cus
   }
 }
 
-export async function runScheduledMikrotikAgentReconcile(env: any): Promise<void> {
+export async function runScheduledMikrotikAgentReconcile(env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<void> {
   const routers = await env.DB.prepare(`SELECT r.id FROM erp_mikrotik_routers r
     JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id AND t.is_active=1
     WHERE r.connection_mode='router_agent' AND r.is_active=1 ORDER BY r.id`).all<{ id: number }>();
@@ -152,7 +152,7 @@ function missingOptionalAgentSchema(error: unknown, field: string): boolean {
   return /no such (?:column|table)|has no column named/.test(message) && message.includes(field.toLowerCase());
 }
 
-export async function authenticateMikrotikAgentRequest(request: Request, env: any): Promise<AgentIdentity | null> {
+export async function authenticateMikrotikAgentRequest(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<AgentIdentity | null> {
   const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(josmt_[0-9a-f]{64})$/i);
   if (!match) return null;
   const hash = await hashMikrotikToken(match[1]);
@@ -190,7 +190,7 @@ export async function authenticateMikrotikAgentRequest(request: Request, env: an
 }
 
 /** Separate optional discovery endpoint; authentication is identical to /poll. */
-export async function handleMikrotikAgentDiscovery(request:Request,env:any):Promise<Response>{
+export async function handleMikrotikAgentDiscovery(request:Request,env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }):Promise<Response>{
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed"},{status:405});
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))
    return Response.json({success:false,error:"JSON required"},{status:415});
@@ -215,7 +215,7 @@ export async function handleMikrotikAgentDiscovery(request:Request,env:any):Prom
 
 }
 
-export async function handleMikrotikAgentPoll(request: Request, env: any): Promise<Response> {
+export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
@@ -658,7 +658,7 @@ function parseRouterOsUptimeSeconds(value: unknown): number | null {
 }
 
 
-export async function handleMikrotikAgentPing(request: Request, env: any): Promise<Response> {
+export async function handleMikrotikAgentPing(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405, headers });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json"))
@@ -707,7 +707,7 @@ export async function handleMikrotikAgentPing(request: Request, env: any): Promi
   return Response.json({ success: true, accepted, duplicate: accepted === 0 }, { headers });
 }
 
-export async function handleMikrotikAgentAccounting(request: Request, env: any): Promise<Response> {
+export async function handleMikrotikAgentAccounting(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   console.warn("MikroTik PPPoE accounting request received", { method: request.method, hasJsonContentType: (request.headers.get("Content-Type") || "").toLowerCase().includes("application/json") });
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405, headers });
@@ -908,7 +908,7 @@ export async function handleMikrotikAgentAccounting(request: Request, env: any):
   return Response.json({ success: true, accepted: normalized.length, snapshot_complete: complete }, { headers });
 }
 
-export async function handleMikrotikAgentAck(request: Request, env: any): Promise<Response> {
+export async function handleMikrotikAgentAck(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
@@ -1092,7 +1092,7 @@ export async function handleMikrotikAgentAck(request: Request, env: any): Promis
   return Response.json({ success: true, accepted, failed }, { headers: { "Cache-Control": "no-store" } });
 }
 
-export async function issueMikrotikAgentToken(db: any, routerId: number): Promise<string> {
+export async function issueMikrotikAgentToken(db: D1Database, routerId: number): Promise<string> {
   const token = createMikrotikAgentToken();
   const hash = await hashMikrotikToken(token);
   await db.prepare(`INSERT INTO mikrotik_router_agent_tokens(router_id,token_hash,pending_token_hash,is_active,created_at,last_seen_at,online_since_at,last_latency_ms,last_latency_at,profiles_synced_at,agent_version,last_error)
@@ -1101,14 +1101,14 @@ export async function issueMikrotikAgentToken(db: any, routerId: number): Promis
   return token;
 }
 
-async function scopeAllowed(db: any, session: any, branchId: number | null, popId: number | null): Promise<boolean> {
+async function scopeAllowed(db: D1Database, session: any, branchId: number | null, popId: number | null): Promise<boolean> {
   if (session.role === "admin" || session.role === "super_admin") return true;
   if (!branchId) return false;
   return Boolean(await db.prepare("SELECT 1 AS ok FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1")
     .bind(session.staffId, branchId, popId).first());
 }
 
-export async function handleMikrotikAgentAdmin(request: Request, env: any, session: any): Promise<Response> {
+export async function handleMikrotikAgentAdmin(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }, session: any): Promise<Response> {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   const form = await request.formData(), routerId = Number(form.get("router_id") || 0), action = String(form.get("action") || "");
   if (!Number.isSafeInteger(routerId) || routerId < 1 || action !== "rotate") return Response.json({ success: false, error: "Only staged Router Agent token rotation is supported here." }, { status: 400 });
@@ -1119,7 +1119,7 @@ export async function handleMikrotikAgentAdmin(request: Request, env: any, sessi
   return Response.json({ success: true, router_id: routerId, token, message: "New RouterOS agent token created. Copy it now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
 }
 
-export async function handleMikrotikWebhookKeyAdmin(request: Request, env: any, session: any): Promise<Response> {
+export async function handleMikrotikWebhookKeyAdmin(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }, session: any): Promise<Response> {
   if (!(session.role === "admin" || session.role === "super_admin")) return Response.json({ success: false, error: "Administrator permission required." }, { status: 403 });
   if (request.method === "GET") {
     const rows = await env.DB.prepare("SELECT id,name,is_active,created_at,last_used_at FROM mikrotik_webhook_api_keys ORDER BY id DESC").all<any>();
@@ -1140,7 +1140,7 @@ export async function handleMikrotikWebhookKeyAdmin(request: Request, env: any, 
   return Response.json({ success: true, token, endpoint: "/api/integrations/mikrotik/webhook", message: "Copy this API key now; it will not be shown again." }, { headers: { "Cache-Control": "no-store" } });
 }
 
-export async function handleMikrotikWebhook(request: Request, env: any): Promise<Response> {
+export async function handleMikrotikWebhook(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
   const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+(joshook_[0-9a-f]{64})$/i);

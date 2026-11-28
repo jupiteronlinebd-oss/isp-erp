@@ -28,7 +28,7 @@ export default function OracleSetupCard() {
         headers: { "Content-Type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ operation: "oracle_sync_status" }),
       });
-      const payload = await response.json();
+      const payload = await response.json() as Record<string, any>;
       if (!active.current || current !== sequence.current) return;
       if (!response.ok || payload.success !== true || typeof payload.registered !== "boolean" ||
           !payload.host || typeof payload.host.connected !== "boolean") throw new Error("status_unavailable");
@@ -76,7 +76,7 @@ export default function OracleSetupCard() {
         headers: { "Content-Type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ operation: "oracle_sync_installer" }),
       });
-      payload = await response.json();
+      payload = await response.json() as Record<string, any>;
       if (!active.current || current !== sequence.current) return;
       if (!response.ok || payload.success !== true || !payload.installer || typeof payload.installer !== "object") throw new Error("installer_unavailable");
       generated = await buildOracleHostInstaller({ origin: window.location.origin, payload: payload.installer,
@@ -243,7 +243,7 @@ export function OracleRouterManagementPanel({routerId}:{routerId:number}){
  const credential=(value:string,max:number)=>value.length>0&&value.length<=max&&!/[\u0000-\u001f\u007f]/.test(value);
  async function call(operation:string,extra:Record<string,unknown>,signal:AbortSignal){
   const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({operation,router_id:routerId,...extra})});
-  const data=await response.json();
+  const data=await response.json() as Record<string, any>;
   if(!response.ok||data?.success!==true)throw Error("request_failed");
   return data;
  }
