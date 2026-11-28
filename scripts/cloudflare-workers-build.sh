@@ -21,6 +21,7 @@ npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
 # Download the pinned headless browser as the current user; keep the browser test mandatory.
 npx playwright install --only-shell chromium
 
+npm run typegen
 npx react-router typegen
 npx tsc --noEmit
 npm run test:hrm-weekly-off
