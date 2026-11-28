@@ -52,16 +52,27 @@ async function ensurePayment(db:D1Database,paymentId:number){
  * A missing, archived or ambiguous code is treated as unmatched.
  */
 export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
+ // DB must be the authenticated installation's isolated business binding.
  const code=rawCode.trim();
- if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))
+ if(!/^[A-Za-z0-9+][A-Za-z0-9._/+ -]{0,63}$/.test(code))
   return {matched:false as const,reason:"invalid_code" as const};
- const rows=await db.prepare(
-  "SELECT id,client_code FROM customers WHERE client_code=? COLLATE NOCASE AND archived_at IS NULL LIMIT 2"
- ).bind(code).all<{id:number;client_code:string}>();
- const matches=rows.results||[];
- if(matches.length!==1)
-  return {matched:false as const,reason:matches.length?"ambiguous_code" as const:"unknown_code" as const};
- return {matched:true as const,customerId:matches[0].id,customerCode:matches[0].client_code};
+ type Match={id:number;client_code:string};
+ const result=(rows:Match[])=>rows.length===1
+  ? {matched:true as const,customerId:rows[0].id,customerCode:rows[0].client_code}
+  : {matched:false as const,reason:rows.length?"ambiguous_code" as const:"unknown_code" as const};
+ const current=(await db.prepare("SELECT id,client_code FROM customers WHERE trim(client_code)=? COLLATE NOCASE AND archived_at IS NULL LIMIT 2").bind(code).all<Match>()).results||[];
+ if(current.length)return result(current);
+ // A reserved code belonging to an archived owner must not fall through.
+ const legacy=(await db.prepare("SELECT l.customer_id AS id,c.client_code,c.archived_at FROM legacy_client_codes l LEFT JOIN customers c ON c.id=l.customer_id WHERE l.client_code=? COLLATE NOCASE LIMIT 2").bind(code).all<Match & {archived_at:string|null}>()).results||[];
+ if(legacy.length)return legacy.length===1&&legacy[0].archived_at===null&&legacy[0].client_code?result(legacy):{matched:false as const,reason:"unknown_code" as const};
+ const usernames=(await db.prepare("SELECT id,client_code FROM customers WHERE username=? COLLATE NOCASE AND archived_at IS NULL LIMIT 2").bind(code).all<Match>()).results||[];
+ if(usernames.length)return result(usernames);
+ const compact=code.replace(/[ -]/g,"").replace(/^\+/,"");
+ const mobile=/^8801[3-9][0-9]{8}$/.test(compact)?"0"+compact.slice(3):compact;
+ if(!/^01[3-9][0-9]{8}$/.test(mobile))return result([]);
+ const normalized="replace(replace(replace(trim(phone),' ',''),'-',''),'+','')";
+ const matches=(await db.prepare("SELECT id,client_code FROM customers WHERE archived_at IS NULL AND "+normalized+" IN (?,?) LIMIT 2").bind(mobile,"88"+mobile).all<Match>()).results||[];
+ return result(matches);
 }
 
 
