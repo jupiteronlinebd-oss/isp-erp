@@ -13,7 +13,9 @@ async function requirePopFinance(env:AuthEnv,request:Request,section:string){
 }
 async function requirePopManager(env:AuthEnv,request:Request){
  const session=await getStaffSession(env,request);
- if(!session||!canAccessPopSection(session,"list")) throw new Response("Branch management permission required",{status:403});
+ if(!canAccessPopSection(session,"list")) throw new Response("Branch management permission required",{status:403});
+ // The shared policy denies null sessions; narrow explicitly for strict TypeScript.
+ if(!session) throw new Response("Branch management permission required",{status:403});
  return session;
 }
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
