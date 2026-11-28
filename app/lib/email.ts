@@ -61,7 +61,7 @@ export async function sendInvoiceEmail(
 export async function sendMonthlyBillingEmail(
   env: EmailEnv,
   input: Pick<InvoiceEmailInput, "to"|"customerName"|"invoiceNumber"> & InvoiceNoticeFinance
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; rateLimited?: boolean; acceptedId?: string }> {
   const apiKey = env.RESEND_API_KEY?.trim();
   const fromEmail = env.INVOICE_FROM_EMAIL?.trim();
   const fromName = (env.INVOICE_FROM_NAME || "Jupiter Online Services").trim();
@@ -78,6 +78,7 @@ export async function sendMonthlyBillingEmail(
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
+      redirect: "error", signal: AbortSignal.timeout(15_000),
       headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         from: fromName ? `${fromName} <${fromEmail}>` : fromEmail,
@@ -87,11 +88,21 @@ export async function sendMonthlyBillingEmail(
         text: `Dear ${input.customerName}, invoice ${input.invoiceNumber} is ready.\n${details.lines.join("\n")}\nSign in: ${portalUrl}`
       })
     });
+    // Only a documented refusal is safe to retry without storing/replaying
+    // the original recipient and message. Network and receipt loss are unknown.
+    if (response.status === 429) {
+      const e = await response.json().catch(() => null) as {name?:string}|null;
+      if (e?.name === "rate_limit_exceeded")
+        return {success:false,rateLimited:true,error:"Email provider rate limit"};
+    }
+    if (response.status >= 500 || response.status === 408)
+      return {success:false,error:"Email delivery uncertain; do not retry"};
     if (!response.ok) return { success: false, error: `Email provider HTTP ${response.status}` };
-    return { success: true };
-  } catch (error) {
-    return { success: false, error: error instanceof Error ? error.message : "Email request failed" };
+    const receipt = await response.json().catch(() => null) as {id?:string}|null;
+    if (typeof receipt?.id!=="string" || !/^[A-Za-z0-9-]{1,100}$/.test(receipt.id))
+      return {success:false,error:"Email delivery uncertain; do not retry"};
+    return { success: true, acceptedId: receipt.id };
+  } catch {
+    return { success: false, error: "Email delivery uncertain; do not retry" };
   }
 }
-
-

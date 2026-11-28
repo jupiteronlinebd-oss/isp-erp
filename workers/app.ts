@@ -1601,9 +1601,23 @@ type InvoiceNoticeRow = {
 
 async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
   const db=env.DB;
-  // A stale SMS claim may have reached the provider. Preserve the attempt count
-  // and existing schema; stop rather than replay it. Email behavior is unchanged.
+  // A stale claim may already have reached the provider; never replay it.
   await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes') AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes') ORDER BY id LIMIT ?)").bind(limit).run();
+  await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='Email delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='email' AND status='sending' AND updated_at<datetime('now','-30 minutes') AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='email' AND status='sending' AND updated_at<datetime('now','-30 minutes') ORDER BY id LIMIT ?)").bind(limit).run();
+  const rateLimitRetry="Email provider rate limit; retry scheduled";
+  const ready=`q.attempts<4 AND (
+    (q.status='queued' AND (q.channel<>'email' OR q.attempts=0) AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')))
+    OR (q.channel='email' AND q.status='failed' AND q.last_error=? AND q.next_attempt_at<=datetime('now'))
+  )`;
+  const eligibleEmail=(invoice:string,customer:string)=>`${invoice}.archived_at IS NULL AND ${customer}.archived_at IS NULL
+    AND lower(trim(coalesce(${invoice}.status,''))) NOT IN ('','cancelled','canceled','void','voided','archived','draft')`;
+  const eligibleAtClaim=`EXISTS(SELECT 1 FROM invoices i JOIN customers c ON c.id=i.customer_id
+    WHERE i.id=q.invoice_id AND ${eligibleEmail("i","c")})`;
+  await db.prepare(`UPDATE invoice_notification_queue AS q SET status='failed',
+    last_error='Invoice or customer is not eligible for email',next_attempt_at=NULL,updated_at=datetime('now')
+    WHERE q.channel='email' AND ${ready} AND NOT ${eligibleAtClaim} AND q.id IN (
+      SELECT q.id FROM invoice_notification_queue q WHERE q.channel='email' AND ${ready} AND NOT ${eligibleAtClaim} ORDER BY q.id LIMIT ?
+    )`).bind(rateLimitRetry,rateLimitRetry,limit).run();
   const {results}=await db.prepare(`
     SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
       i.invoice_number,i.amount,i.due_date,i.status invoice_status,COALESCE(i.billing_period,substr(i.issue_date,1,7)) invoice_period,
@@ -1614,17 +1628,17 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
     JOIN customers c ON c.id=i.customer_id
-    WHERE ((q.status='queued' OR (q.channel='email' AND q.status='failed')) AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
-       OR (q.channel='email' AND q.status='sending' AND q.updated_at<datetime('now','-30 minutes'))
+    WHERE ${ready} AND (q.channel<>'email' OR (${eligibleEmail("i","c")}))
     ORDER BY q.id LIMIT ?
-  `).bind(limit).all<InvoiceNoticeRow>();
+  `).bind(rateLimitRetry,limit).all<InvoiceNoticeRow>();
 
   for(const row of results||[]) {
-    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND (((status='queued' OR (channel='email' AND status='failed')) AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (channel='email' AND status='sending' AND updated_at<datetime('now','-30 minutes')))`)
-      .bind(row.id).run();
+    const claim=await db.prepare(`UPDATE invoice_notification_queue AS q SET status='sending',attempts=attempts+1,updated_at=datetime('now')
+     WHERE q.id=? AND q.attempts=? AND ${ready} AND (q.channel<>'email' OR ${eligibleAtClaim})`)
+      .bind(row.id,row.attempts,rateLimitRetry).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
-    let result:{success:boolean;error?:string};
+    let result:{success:boolean;error?:string;rateLimited?:boolean;acceptedId?:string};
     const portalUrl=monthlyInvoicePortalUrl((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL);
     try {
       const finance={status:row.invoice_status,period:row.invoice_period,amount:Number(row.amount),
@@ -1635,18 +1649,21 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
       } else {
         result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,...finance}):{success:false,error:"Customer email missing"};
       }
-    } catch(error) {
-      result={success:false,error:row.channel==="sms"?"SMS delivery uncertain; do not retry":error instanceof Error?error.message:"Notification provider request failed"};
+    } catch {
+      result={success:false,error:row.channel==="sms"?"SMS delivery uncertain; do not retry":"Email delivery uncertain; do not retry"};
     }
     const notConfigured=result.error?.toLowerCase().includes("not configured")===true;
     const status=result.success?"sent":notConfigured?"not_configured":"failed";
     const retryHours=[1,6,24][Math.min(attempts-1,2)];
-    const retryAt=row.channel==="email"&&status==="failed"&&attempts<4?`datetime('now','+${retryHours} hours)`:null;
+    const mayRetry=row.channel==="email"&&status==="failed"&&result.rateLimited===true&&attempts<4;
+    const reason=mayRetry?rateLimitRetry:result.error||null;
+    // Evaluate datetime in SQLite; never store an SQL expression as a value.
+    const modifier=mayRetry?`+${retryHours} hours`:null;
     await db.batch([
-      db.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
-        .bind(row.invoice_id,row.channel,row.channel==="sms"?(row.phone||"missing"):(row.email||"missing"),status,result.error||null),
-      db.prepare("UPDATE invoice_notification_queue SET status=?,last_error=?,next_attempt_at=?,updated_at=datetime('now') WHERE id=?")
-        .bind(status,result.error||null,retryAt,row.id)
+      db.prepare("UPDATE invoice_notification_queue SET status=?,last_error=?,next_attempt_at=datetime('now',?),updated_at=datetime('now') WHERE id=? AND status='sending' AND attempts=?")
+        .bind(status,reason,modifier,row.id,attempts),
+      db.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) SELECT ?,?,?,?,? WHERE changes()=1")
+        .bind(row.invoice_id,row.channel,row.channel==="sms"?(row.phone||"missing"):(row.email||"missing"),status,result.acceptedId?`Resend accepted: ${result.acceptedId}`:reason)
     ]);
   }
 }
