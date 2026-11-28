@@ -3,7 +3,7 @@ import type {AuthEnv} from "../lib/auth.server";
 import {verifyProviderPayment,unavailableInquiryAdapter,type MerchantIdentity,type PaymentClaim,type InquiryAdapter} from "../lib/payment-provider-verification.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 import {saveVerifiedUnmatchedPaybill,settleMatchedProviderPayment} from "../lib/payment-unmatched-provider.server";
-import {SettlementError,PaymentSettlementEngine,resolvePaybillCustomerCode} from "../lib/payment-settlement.server";
+import {SettlementError,PaymentSettlementEngine,resolvePaybillCustomerCode,getPaymentSettlementScope} from "../lib/payment-settlement.server";
 
 /** Observed legacy payload shape. Shape validation is NOT proof of payment.
  * Independent provider inquiry remains required before any financial write.
@@ -115,10 +115,39 @@ export async function action({request,context}:ActionFunctionArgs){
   if(verification.kind==="callback_authenticated"){
    if(identity.environment!=="live"||verification.transactionId!==claim.transaction_id)return reply(403,"Live callback required");
    const match=await resolvePaybillCustomerCode(env.DB,claim.client_code);
-   if(!match.matched)return reply(409,"Callback customer requires reconciliation");
+   const tx=claim.transaction_id,reference=tx.toLowerCase(),amount=Number(claim.amount);
+   // Preserve authenticated direct receipts even when no unambiguous invoice
+   // can be selected. This is the existing Attention Required workflow.
+   const review=async(reason:string)=>{
+    const receipt="UNM-"+crypto.randomUUID();
+    try{
+     await env.DB.batch([
+      env.DB.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'unmatched_payment',?)").bind(reference,receipt),
+      env.DB.prepare("INSERT INTO unmatched_payments(receipt_number,entered_customer_code,amount,payment_method,transaction_reference,payer_phone,notes,status,created_by) VALUES(?,?,?,?,?,?,?,'unmatched',NULL)").bind(receipt,claim.client_code,amount,claim.provider,tx,row.debitMSISDN,JSON.stringify({merchant_account_id:identity.merchantId,verification_source:"provider-server-verify:authenticated-callback",match_reason:reason})),
+      env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.unmatched.provider_verified','payments','unmatched_payment',?,?)").bind(receipt,JSON.stringify({merchant_account_id:identity.merchantId,reason}))
+     ]);
+     return received();
+    }catch{return reply(409,"Receipt conflict; reconciliation required");}
+   };
+   if(await env.DB.prepare("SELECT 1 FROM payment_reference_registry WHERE normalized_reference=? UNION ALL SELECT 1 FROM payments WHERE lower(trim(transaction_id))=? OR lower(trim(reference))=? LIMIT 1").bind(reference,reference,reference).first())return reply(409,"Transaction already recorded");
+   if(!match.matched)return review(match.reason);
+   const scope=await getPaymentSettlementScope(env.DB,match.customerId,null);
+   const merchant=merchants.find(m=>m.id===identity.merchantId);
+   if(!merchant||!scope.branch_id||scope.branch_id!==merchant.branch_id||(merchant.pop_id!==null&&scope.pop_id!==merchant.pop_id))return review("merchant_scope_mismatch");
    const orders=(await env.DB.prepare("SELECT internal_order_id,invoice_id FROM payment_checkout_attempts WHERE merchant_account_id=? AND gateway=? AND environment='live' AND status='verified' AND verified_at IS NOT NULL AND provider_transaction_id=? AND customer_id=? AND amount_minor=? AND currency='BDT' LIMIT 2")
-    .bind(identity.merchantId,claim.provider,claim.transaction_id,match.customerId,Math.round(Number(claim.amount)*100)).all<{internal_order_id:string;invoice_id:number}>()).results||[];
-   if(orders.length!==1)return reply(409,"Verified order binding required; reconciliation required");
+    .bind(identity.merchantId,claim.provider,tx,match.customerId,Math.round(amount*100)).all<{internal_order_id:string;invoice_id:number}>()).results||[];
+   if(!orders.length){
+    // Direct PayBill has no prior checkout. Record the authenticated receipt
+    // as a verified internal order only for a uniquely payable invoice.
+    const invoices=(await env.DB.prepare("SELECT i.id FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') AND ROUND((i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('pending','completed')),0))*100)>=? LIMIT 2").bind(match.customerId,Math.round(amount*100)).all<{id:number}>()).results||[];
+    if(invoices.length!==1)return review("no_unique_payable_invoice");
+    const internalOrderId="PAYBILL-"+crypto.randomUUID();
+    await env.DB.prepare("INSERT OR IGNORE INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,customer_id,invoice_id,amount_minor,currency,environment,status,provider_transaction_id,verified_at) VALUES(?,?,?,?,?,?,'BDT','live','verified',?,datetime('now'))").bind(internalOrderId,identity.merchantId,claim.provider,match.customerId,invoices[0].id,Math.round(amount*100),tx).run();
+    const persisted=await env.DB.prepare("SELECT internal_order_id,invoice_id FROM payment_checkout_attempts WHERE merchant_account_id=? AND gateway=? AND provider_transaction_id=? AND customer_id=? AND invoice_id=? AND amount_minor=? AND environment='live' AND currency='BDT' AND status='verified' AND verified_at IS NOT NULL").bind(identity.merchantId,claim.provider,tx,match.customerId,invoices[0].id,Math.round(amount*100)).first<{internal_order_id:string;invoice_id:number}>();
+    if(!persisted)return reply(409,"Verified receipt conflict");
+    orders.push(persisted);
+   }
+   if(orders.length!==1)return review("ambiguous_order");
    const settled=await PaymentSettlementEngine.processIncomingPayment(env.DB,{
     gateway:claim.provider,invoiceId:orders[0].invoice_id,customerId:match.customerId,amount:Number(claim.amount),
     transactionId:claim.transaction_id,verificationSource:"provider-server-verify:authenticated-callback",
