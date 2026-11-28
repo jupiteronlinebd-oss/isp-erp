@@ -229,3 +229,37 @@ export async function verifyMockRazorpayOrder({scope,expected,queryOrderAndPayme
  // No raw provider data, financial ledger write, or activation.
  return {...order,status:'success'};
 }
+
+// PayPal REST Orders v2 sandbox evidence; no settlement or network transport.
+export async function verifyMockPayPalCapture({scope,expected,queryOrderAndCapture}){
+  // Only a narrow two-decimal PayPal REST sandbox evidence contract; never BDT settlement.
+  if(!scope||scope.provider!=='paypal'||scope.environment!=='sandbox'||scope.synthetic!==true||
+    !safeId(scope.tenantId)||!safeId(scope.accountRef)||typeof queryOrderAndCapture!=='function'||
+    !expected||expected.tenantId!==scope.tenantId||expected.provider!==scope.provider||expected.accountRef!==scope.accountRef||
+    !['customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId'].every(k=>safeId(expected[k]))||
+    !/^[A-Z0-9]{13}$/.test(expected.merchantId)||!/^[A-Z0-9]{1,20}$/.test(expected.providerOrderId)||
+    !/^[A-Z0-9]{1,20}$/.test(expected.trxId)||!validAmount(expected.amountMinor)||
+    !['USD','EUR','GBP'].includes(expected.currency))throw Error('Invalid synthetic PayPal capture evidence');
+  const order=Object.freeze(Object.fromEntries(['tenantId','provider','accountRef','customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId','amountMinor','currency'].map(k=>[k,expected[k]])));
+  const context=Object.freeze({tenantId:order.tenantId,provider:order.provider,accountRef:order.accountRef,environment:'sandbox',synthetic:true});
+  const result=await queryOrderAndCapture(context,order.merchantId,order.providerOrderId,order.trxId);
+  const amountMatches=a=>a?.currency_code===order.currency&&typeof a.value==='string'&&/^(?:0|[1-9][0-9]{0,7})\.[0-9]{2}$/.test(a.value)&&Number(a.value.replace('.',''))===order.amountMinor;
+  const o=result?.order;
+  const u=Array.isArray(o?.purchase_units)&&o.purchase_units.length===1?o.purchase_units[0]:null;
+  const p=u?.payments;
+  const embedded=Array.isArray(p?.captures)&&p.captures.length===1?p.captures[0]:null;
+  const capture=result?.capture;
+  const captureMatches=c=>c?.id===order.trxId&&c.status==='COMPLETED'&&c.final_capture===true&&
+    c.status_details==null&&amountMatches(c.amount)&&c.custom_id===order.orderId&&c.invoice_id===order.invoiceId;
+  // Mode, merchant identity and dispute/refund review are independent adapter attestations,
+  // not claims that these are native PayPal response fields.
+  if(result?.accountId!==order.merchantId||result.mode!=='sandbox'||result.disputeCheck!=='clear'||result.refundCheck!=='clear'||
+    o?.id!==order.providerOrderId||o.intent!=='CAPTURE'||o.status!=='COMPLETED'||
+    u?.payee?.merchant_id!==order.merchantId||u.custom_id!==order.orderId||u.invoice_id!==order.invoiceId||!amountMatches(u.amount)||
+    (p.refunds!==undefined&&(!Array.isArray(p.refunds)||p.refunds.length!==0))||
+    (p.authorizations!==undefined&&(!Array.isArray(p.authorizations)||p.authorizations.length!==0))||
+    !captureMatches(embedded)||!captureMatches(capture)||capture.supplementary_data?.related_ids?.order_id!==order.providerOrderId||
+    capture.payee?.merchant_id!==order.merchantId)throw Error('PayPal verification mismatch or review required');
+  // Evidence deliberately cannot satisfy the existing BDT success receipt contract.
+  return {...order,evidenceStatus:'synthetic-capture-verified',settlementAllowed:false};
+}

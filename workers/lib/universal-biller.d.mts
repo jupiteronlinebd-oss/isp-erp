@@ -21,3 +21,7 @@ export function verifyMockStripeOrder(args:{scope:SyntheticStripeScope;expected:
 export type SyntheticRazorpayScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"razorpay"};
 export type SyntheticRazorpayOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"razorpay";providerOrderId:string};
 export function verifyMockRazorpayOrder(args:{scope:SyntheticRazorpayScope;expected:SyntheticRazorpayOrder;queryOrderAndPayment:(scope:SyntheticRazorpayScope,merchantId:string,providerOrderId:string,trxId:string)=>Promise<unknown>}):Promise<SyntheticRazorpayOrder&{status:"success"}>;
+
+export type SyntheticPayPalScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"paypal"};
+export type SyntheticPayPalOrder=Omit<SyntheticSslcommerzOrder,"provider"|"currency">&{provider:"paypal";providerOrderId:string;currency:"USD"|"EUR"|"GBP"};
+export function verifyMockPayPalCapture(args:{scope:SyntheticPayPalScope;expected:SyntheticPayPalOrder;queryOrderAndCapture:(scope:SyntheticPayPalScope,merchantId:string,providerOrderId:string,trxId:string)=>Promise<unknown>}):Promise<SyntheticPayPalOrder&{evidenceStatus:"synthetic-capture-verified";settlementAllowed:false}>;

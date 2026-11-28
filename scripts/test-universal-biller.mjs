@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,verifyMockStripeOrder,verifyMockRazorpayOrder,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
+import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,verifyMockStripeOrder,verifyMockRazorpayOrder,verifyMockPayPalCapture,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
 let passed=0;const eq=(a,b)=>{assert.deepEqual(a,b);passed++;};const rejects=async f=>{await assert.rejects(f);passed++;};const throws=f=>{assert.throws(f);passed++;};
 // Fake data only; no production credentials, real provider calls or PPPoE commands.
 const key=randomBytes(32),now=1800000000000;
@@ -87,5 +87,30 @@ async function razorpayAssertions(eq,rejects,verifyMockRazorpayOrder,base){
  eq(await verify(fixture,{expected:mutable,queryOrderAndPayment:async()=>{mutable.amountMinor=1;mutable.trxId='pay_other';return fixture;}}),expected);
 }
 await razorpayAssertions(eq,rejects,verifyMockRazorpayOrder,base);
+
+async function paypalAssertions(eq,rejects,verifyMockPayPalCapture){
+  const scope={tenantId:'fixture-a',provider:'paypal',accountRef:'fixture-account',environment:'sandbox',synthetic:true};
+  const expected={tenantId:scope.tenantId,provider:scope.provider,accountRef:scope.accountRef,customerCode:'SYNTH-1',invoiceId:'INV-1',orderId:'ORDER-1',merchantId:'FIXTUREMERCH1',providerOrderId:'ORDERFIXTURE1',trxId:'CAPTUREFIXTURE1',amountMinor:60001,currency:'USD'};
+  const amount={currency_code:'USD',value:'600.01'};
+  const capture={id:expected.trxId,status:'COMPLETED',final_capture:true,amount,custom_id:expected.orderId,invoice_id:expected.invoiceId,payee:{merchant_id:expected.merchantId},supplementary_data:{related_ids:{order_id:expected.providerOrderId}}};
+  const unit={amount,payee:{merchant_id:expected.merchantId},custom_id:expected.orderId,invoice_id:expected.invoiceId,payments:{captures:[capture],refunds:[]}};
+  const order={id:expected.providerOrderId,intent:'CAPTURE',status:'COMPLETED',purchase_units:[unit],payer:{email_address:'synthetic@example.invalid'}};
+  const fixture={accountId:expected.merchantId,mode:'sandbox',disputeCheck:'clear',refundCheck:'clear',order,capture};
+  const verify=(result=fixture,overrides={})=>verifyMockPayPalCapture({scope,expected,queryOrderAndCapture:async(s,merchant,id,trx)=>{eq(s,scope);eq(merchant,expected.merchantId);eq(id,expected.providerOrderId);eq(trx,expected.trxId);return result;},...overrides});
+  const evidence={...expected,evidenceStatus:'synthetic-capture-verified',settlementAllowed:false};
+  const verified=await verify();eq(verified,evidence);eq(Object.hasOwn(verified,'status'),false);eq(Object.hasOwn(verified,'payer'),false);
+  for(const changes of [{accountId:'OTHER'},{mode:'live'},{mode:undefined},{disputeCheck:'unknown'},{refundCheck:'unknown'},{refundCheck:undefined},{capture:null},{order:null}])await rejects(()=>verify({...fixture,...changes}));
+  for(const changes of [{id:'OTHER'},{intent:'AUTHORIZE'},{status:'APPROVED'},{purchase_units:[]},{purchase_units:[unit,unit]}])await rejects(()=>verify({...fixture,order:{...order,...changes}}));
+  for(const changes of [{custom_id:'OTHER'},{invoice_id:'OTHER'},{payee:{merchant_id:'OTHER'}},{amount:{...amount,value:'600.00'}},{payments:{captures:[]}},{payments:{captures:[capture,capture]}},{payments:{captures:[capture],refunds:[{}]}},{payments:{captures:[capture],authorizations:[{}]}}])await rejects(()=>verify({...fixture,order:{...order,purchase_units:[{...unit,...changes}]}}));
+  for(const changes of [{id:'OTHER'},{status:'PENDING'},{status:'REFUNDED'},{status:'PARTIALLY_REFUNDED'},{final_capture:false},{final_capture:undefined},{status_details:{reason:'PENDING_REVIEW'}},{custom_id:'OTHER'},{invoice_id:'OTHER'},{amount:{...amount,value:'600.010'}},{amount:{...amount,value:'6e2'}},{amount:{...amount,value:600.01}},{amount:{...amount,currency_code:'BDT'}},{amount:{...amount,value:'600.00'}},{supplementary_data:{related_ids:{order_id:'OTHER'}}},{payee:{merchant_id:'OTHER'}}])await rejects(()=>verify({...fixture,capture:{...capture,...changes}}));
+  await rejects(()=>verify({...fixture,order:{...order,purchase_units:[{...unit,payments:{captures:[{...capture,status:'PENDING'}]}}]}}));
+  let calls=0;const forbidden=async()=>{calls++;return fixture;};
+  for(const changes of [{currency:'BDT'},{currency:'JPY'},{amountMinor:0},{amountMinor:1.5},{tenantId:'other'},{provider:'stripe'},{accountRef:'other'},{merchantId:'wrong'},{providerOrderId:'wrong'},{trxId:'wrong'}])await rejects(()=>verify(fixture,{expected:{...expected,...changes},queryOrderAndCapture:forbidden}));
+  for(const changes of [{environment:'live'},{synthetic:false},{tenantId:'other'},{accountRef:'other'},{provider:'stripe'}])await rejects(()=>verify(fixture,{scope:{...scope,...changes},queryOrderAndCapture:forbidden}));
+  eq(calls,0);
+  await rejects(()=>verify(fixture,{queryOrderAndCapture:async()=>{throw Error('fixture timeout');}}));
+  const mutable={...expected};eq(await verify(fixture,{expected:mutable,queryOrderAndCapture:async()=>{mutable.currency='BDT';mutable.amountMinor=1;return fixture;}}),evidence);
+}
+await paypalAssertions(eq,rejects,verifyMockPayPalCapture);
 
 console.log(`PASS ${passed} mock Biller, QR and negative assertions; no provider, live ledger or real device ACK verified`);
