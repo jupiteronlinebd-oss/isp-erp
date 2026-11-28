@@ -17,3 +17,7 @@ export function verifyMockShurjopayOrder(args:{scope:SyntheticShurjopayScope;exp
 export type SyntheticStripeScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"stripe"};
 export type SyntheticStripeOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"stripe";providerOrderId:string};
 export function verifyMockStripeOrder(args:{scope:SyntheticStripeScope;expected:SyntheticStripeOrder;queryIntent:(scope:SyntheticStripeScope,merchantId:string,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticStripeOrder&{status:"success"}>;
+
+export type SyntheticRazorpayScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"razorpay"};
+export type SyntheticRazorpayOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"razorpay";providerOrderId:string};
+export function verifyMockRazorpayOrder(args:{scope:SyntheticRazorpayScope;expected:SyntheticRazorpayOrder;queryOrderAndPayment:(scope:SyntheticRazorpayScope,merchantId:string,providerOrderId:string,trxId:string)=>Promise<unknown>}):Promise<SyntheticRazorpayOrder&{status:"success"}>;

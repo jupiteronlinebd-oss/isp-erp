@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,verifyMockStripeOrder,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
+import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,verifyMockStripeOrder,verifyMockRazorpayOrder,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
 let passed=0;const eq=(a,b)=>{assert.deepEqual(a,b);passed++;};const rejects=async f=>{await assert.rejects(f);passed++;};const throws=f=>{assert.throws(f);passed++;};
 // Fake data only; no production credentials, real provider calls or PPPoE commands.
 const key=randomBytes(32),now=1800000000000;
@@ -64,5 +64,28 @@ eq(crc16Ccitt('123456789'),'29B1');const tlv=(t,v)=>t+String(v.length).padStart(
  for(const changes of [{object:'payment_intent'},{id:'ch_other'},{payment_intent:'pi_other'},{livemode:true},{status:'failed'},{currency:'usd'},{amount:59999},{amount_captured:59999},{amount_refunded:1},{paid:false},{captured:false},{refunded:true},{disputed:true},{disputed:undefined},{review:'prv_fixture'},{transfer_data:{destination:'acct_other'}},{on_behalf_of:'acct_other'}])await rejects(()=>stripeVerify({...stripeResult,intent:{...stripeIntent,latest_charge:{...stripeCharge,...changes}}}));
  await rejects(()=>stripeVerify({...stripeResult,accountId:'acct_other'}));await rejects(()=>stripeVerify(null));await rejects(()=>stripeVerify(stripeResult,{scope:{...stripeScope,environment:'live'}}));await rejects(()=>stripeVerify(stripeResult,{scope:{...stripeScope,synthetic:false}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,tenantId:'other'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,accountRef:'other'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,merchantId:'wrong'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,providerOrderId:'wrong'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,currency:'USD'}}));await rejects(()=>stripeVerify(stripeResult,{queryIntent:async()=>{throw Error('synthetic timeout');}}));
  const mutableStripeOrder={...stripeOrder};const immutableStripeResult=await stripeVerify(stripeResult,{expected:mutableStripeOrder,queryIntent:async()=>{mutableStripeOrder.amountMinor=1;mutableStripeOrder.providerOrderId='pi_other';return stripeResult;}});eq(immutableStripeResult,stripeOrder);
+
+async function razorpayAssertions(eq,rejects,verifyMockRazorpayOrder,base){
+ const scope={tenantId:'fixture-a',provider:'razorpay',accountRef:'fixture-account',environment:'sandbox',synthetic:true};
+ const expected={...base,tenantId:scope.tenantId,provider:scope.provider,accountRef:scope.accountRef,merchantId:'acc_fixture',providerOrderId:'order_fixture',trxId:'pay_fixture'};
+ const order={entity:'order',id:'order_fixture',receipt:base.orderId,status:'paid',currency:'BDT',amount:60000,amount_paid:60000,amount_due:0};
+ const payment={entity:'payment',id:'pay_fixture',order_id:'order_fixture',currency:'BDT',amount:60000,status:'captured',captured:true,amount_refunded:0,refund_status:null,error_code:null,email:'synthetic@example.invalid',contact:'synthetic'};
+ const fixture={accountId:'acc_fixture',mode:'test',disputeCheck:'clear',order,payment};
+ const verify=(receipt=fixture,overrides={})=>verifyMockRazorpayOrder({scope,expected,queryOrderAndPayment:async(s,merchant,id,trx)=>{eq(s,scope);eq(merchant,'acc_fixture');eq(id,'order_fixture');eq(trx,'pay_fixture');return receipt;},...overrides});
+ const verified=await verify();eq(verified,expected);eq(Object.hasOwn(verified,'email'),false);eq(Object.hasOwn(verified,'contact'),false);
+ for(const changes of [{entity:'payment'},{id:'order_other'},{receipt:'OTHER'},{receipt:null},{status:'attempted'},{currency:'INR'},{amount:59999},{amount:'60000'},{amount_paid:59999},{amount_due:1},{amount_due:undefined}])await rejects(()=>verify({...fixture,order:{...order,...changes}}));
+ for(const changes of [{entity:'order'},{id:'pay_other'},{order_id:'order_other'},{currency:'USD'},{amount:59999},{amount:'60000'},{status:'authorized'},{status:'refunded'},{captured:false},{captured:undefined},{amount_refunded:1},{amount_refunded:undefined},{refund_status:'partial'},{refund_status:undefined},{error_code:'BAD_REQUEST_ERROR'},{error_code:undefined}])await rejects(()=>verify({...fixture,payment:{...payment,...changes}}));
+ for(const changes of [{accountId:'acc_other'},{mode:'live'},{mode:undefined},{disputeCheck:'open'},{disputeCheck:'unknown'},{disputeCheck:undefined},{order:null},{payment:null}])await rejects(()=>verify({...fixture,...changes}));
+ await rejects(()=>verify(null));
+ let calls=0;
+ const forbidden=async()=>{calls++;return fixture;};
+ for(const changes of [{tenantId:'other'},{accountRef:'other'},{provider:'stripe'},{merchantId:''},{providerOrderId:'wrong'},{trxId:'wrong'},{orderId:'X'.repeat(41)},{amountMinor:0},{amountMinor:1.5},{currency:'USD'}])await rejects(()=>verify(fixture,{expected:{...expected,...changes},queryOrderAndPayment:forbidden}));
+ for(const changes of [{environment:'live'},{synthetic:false},{tenantId:'other'},{accountRef:'other'},{provider:'stripe'}])await rejects(()=>verify(fixture,{scope:{...scope,...changes},queryOrderAndPayment:forbidden}));
+ eq(calls,0);
+ await rejects(()=>verify(fixture,{queryOrderAndPayment:async()=>{throw Error('synthetic timeout');}}));
+ const mutable={...expected};
+ eq(await verify(fixture,{expected:mutable,queryOrderAndPayment:async()=>{mutable.amountMinor=1;mutable.trxId='pay_other';return fixture;}}),expected);
+}
+await razorpayAssertions(eq,rejects,verifyMockRazorpayOrder,base);
 
 console.log(`PASS ${passed} mock Biller, QR and negative assertions; no provider, live ledger or real device ACK verified`);

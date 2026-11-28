@@ -198,3 +198,34 @@ export async function verifyMockStripeOrder({scope,expected,queryIntent}){
  // No raw payment object, customer data, client secret or claim of settlement.
  return {...order,status:'success'};
 }
+
+// Razorpay Orders/Payments readback contract: synthetic BDT-only scope.
+// https://razorpay.com/docs/api/orders/fetch-with-id/
+// https://razorpay.com/docs/api/payments/fetch-with-id/
+// The caller must independently authenticate the configured merchant and check disputes.
+// This fixture has no transport, provider onboarding, settlement or production authorization.
+export async function verifyMockRazorpayOrder({scope,expected,queryOrderAndPayment}){
+ if(!scope||scope.provider!=='razorpay'||scope.environment!=='sandbox'||scope.synthetic!==true||
+    !safeId(scope.tenantId)||!safeId(scope.accountRef)||typeof queryOrderAndPayment!=='function'||
+    !expected||expected.tenantId!==scope.tenantId||expected.provider!==scope.provider||expected.accountRef!==scope.accountRef||
+    !['customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId'].every(k=>safeId(expected[k]))||
+    expected.orderId.length>40||!/^order_[A-Za-z0-9]+$/.test(expected.providerOrderId)||
+    !/^pay_[A-Za-z0-9]+$/.test(expected.trxId)||!validAmount(expected.amountMinor)||
+    expected.currency!=='BDT')throw Error('Invalid synthetic Razorpay order');
+ const order=Object.freeze(Object.fromEntries(['tenantId','provider','accountRef','customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId','amountMinor','currency'].map(k=>[k,expected[k]])));
+ const context=Object.freeze({tenantId:order.tenantId,provider:order.provider,accountRef:order.accountRef,environment:'sandbox',synthetic:true});
+ const result=await queryOrderAndPayment(context,order.merchantId,order.providerOrderId,order.trxId);
+ const o=result?.order,p=result?.payment;
+ // Test mode, account identity and dispute review are adapter attestations, not
+ // fields supplied by the Razorpay order/payment JSON or an incoming webhook.
+ if(result?.accountId!==order.merchantId||result.mode!=='test'||result.disputeCheck!=='clear'||
+    !o||o.entity!=='order'||o.id!==order.providerOrderId||o.receipt!==order.orderId||
+    o.status!=='paid'||o.currency!==order.currency||o.amount!==order.amountMinor||
+    o.amount_paid!==order.amountMinor||o.amount_due!==0||
+    !p||p.entity!=='payment'||p.id!==order.trxId||p.order_id!==order.providerOrderId||
+    p.currency!==order.currency||p.amount!==order.amountMinor||p.status!=='captured'||
+    p.captured!==true||p.amount_refunded!==0||p.refund_status!==null||p.error_code!==null)
+    throw Error('Razorpay verification mismatch or review required');
+ // No raw provider data, financial ledger write, or activation.
+ return {...order,status:'success'};
+}
