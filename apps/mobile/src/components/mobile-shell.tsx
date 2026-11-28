@@ -16,7 +16,7 @@ const bn: Record<string, string> = { Home:'হোম', Billing:'বিলিং'
 export function MobileShell({ title, subtitle, activeTab = 'more', children }: PropsWithChildren<{ title: string; subtitle?: string; activeTab?: Tab }>) {
   const { identity, logout } = useAuth();
   const { language, setLanguage } = useMobileLanguage();
-  const {config} = useMobileMenu();
+  const {config,refresh} = useMobileMenu();
   const menuItems=visibleNativeMenu(identity,config);
   const [menuOpen, setMenuOpen] = useState(false);
   const t = (label: string) => language === 'bn' ? bn[label] || label : label;
@@ -36,7 +36,7 @@ export function MobileShell({ title, subtitle, activeTab = 'more', children }: P
     { key: 'support', title: 'Support', icon: 'support', show: canOpenStaffModule(identity, STAFF_MODULES.find(item => item.key === 'support')!), action: () => navigate('support') },
     { key: 'more', title: 'Menu', icon: 'menu', show: true, action: () => setMenuOpen(true) },
   ];
-  const shownTabs = config?.customNav ? [
+  const shownTabs = !config ? [tabs[0],tabs[4]] : config.customNav ? [
     tabs[0],
     ...menuItems.slice(0,3).map(item=>({
       key:item.key as Tab,
@@ -44,10 +44,13 @@ export function MobileShell({ title, subtitle, activeTab = 'more', children }: P
       icon:item.key as AppIconName,
       show:true,
       action:()=>item.key==='collection'?navigate('billing','payments'):
-        item.key==='billing'?navigate('billing','invoices'):navigate(item.key as StaffModuleKey)
+        navigate(item.key as StaffModuleKey)
     })),
     tabs[4]
   ] : tabs;
+  // A published combined Billing item also opens for payments-only staff.
+  // If Collection has its own visible tab, keep its existing selection.
+  const selectedTab=activeTab==='collection' && config?.customNav && !shownTabs.some(tab=>tab.key==='collection') && shownTabs.some(tab=>tab.key==='billing') ? 'billing' : activeTab;
   const menuName=(key:NativeMenuKey,fallback:string)=>{
     const item=menuItems.find(x=>x.key===key);
     return config?.customNav && item ? menuLabel(item,language,t(fallback)) : t(fallback);
@@ -62,7 +65,7 @@ export function MobileShell({ title, subtitle, activeTab = 'more', children }: P
       <Pressable onPress={() => setLanguage(language === 'en' ? 'bn' : 'en')} accessibilityRole="button" accessibilityLabel={language === 'en' ? 'বাংলা ভাষা' : 'English language'} style={styles.language}><Text style={styles.languageText}>{language === 'en' ? 'বাংলা' : 'EN'}</Text></Pressable>
     </View>
     <View style={styles.content}>{children}</View>
-    <SafeAreaView edges={['bottom']} style={styles.bottomSafe}><View style={styles.bottomBar}>{shownTabs.filter(tab => tab.show).map(tab => <Pressable key={tab.key} onPress={tab.action} accessibilityRole="tab" accessibilityState={{ selected: activeTab === tab.key }} accessibilityLabel={tabName(tab)} style={[styles.tab, activeTab === tab.key && styles.activeTab]}><AppIcon name={tab.icon} color={activeTab === tab.key ? '#315c91' : '#69788b'} size={24}/><Text numberOfLines={1} style={[styles.tabLabel, activeTab === tab.key && styles.activeLabel]}>{tabName(tab)}</Text></Pressable>)}</View></SafeAreaView>
+    <SafeAreaView edges={['bottom']} style={styles.bottomSafe}><View style={styles.bottomBar}>{shownTabs.filter(tab => tab.show).map(tab => <Pressable key={tab.key} onPress={tab.action} accessibilityRole="tab" accessibilityState={{ selected: selectedTab === tab.key }} accessibilityLabel={tabName(tab)} style={[styles.tab, selectedTab === tab.key && styles.activeTab]}><AppIcon name={tab.icon} color={selectedTab === tab.key ? '#315c91' : '#69788b'} size={24}/><Text numberOfLines={1} style={[styles.tabLabel, selectedTab === tab.key && styles.activeLabel]}>{tabName(tab)}</Text></Pressable>)}</View></SafeAreaView>
     <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
       <View style={styles.modalRoot}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('Close menu')} onPress={() => setMenuOpen(false)} style={styles.backdrop}/>
@@ -71,6 +74,7 @@ export function MobileShell({ title, subtitle, activeTab = 'more', children }: P
           <View style={styles.identity}><Text numberOfLines={2} style={styles.name}>{identity?.name}</Text><Text style={styles.role}>{identity?.role}</Text></View>
           <ScrollView contentContainerStyle={styles.menuList}>
             <Pressable onPress={() => { setMenuOpen(false); router.replace('/'); }} style={styles.menuItem}><AppIcon name="home"/><Text style={styles.menuText}>{t('Home')}</Text></Pressable>
+            {!config && <Pressable onPress={()=>void refresh()} accessibilityRole="button" style={styles.menuItem}><Text style={styles.menuText}>{language==='bn'?'মেনু যাচাই করা যায়নি — আবার চেষ্টা করুন':'Menu not verified — retry'}</Text></Pressable>}
             {drawerItems.map(item => <Pressable key={item.key} onPress={() => item.key === 'collection' ? navigate('billing','payments') : navigate(item.key as StaffModuleKey)} accessibilityRole="button" style={styles.menuItem}><AppIcon name={item.key}/><Text style={styles.menuText}>{menuName(item.key,STAFF_MODULES.find(x=>x.key===item.key)?.label||'Collection')}</Text><AppIcon name="arrow" size={17}/></Pressable>)}
             <Pressable onPress={() => { setMenuOpen(false); router.push('/account'); }} accessibilityRole="button" style={styles.menuItem}><AppIcon name="person"/><Text style={styles.menuText}>{t('Account')}</Text><AppIcon name="arrow" size={17}/></Pressable>
           </ScrollView>

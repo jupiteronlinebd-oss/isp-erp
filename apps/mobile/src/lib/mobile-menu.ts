@@ -51,8 +51,9 @@ function canOpen(identity:MobileIdentity|null,key:NativeMenuKey){
  * existing permissions are a second check. Legacy menus stay unchanged when
  * no custom ERP navigation has been published. */
 export function visibleNativeMenu(identity:MobileIdentity|null, config:NativeMenuConfig|null):NativeMenuItem[] {
-  if(identity?.kind!=='staff')return [];
-  if(config?.customNav) return config.items.filter(item=>canOpen(identity,item.key));
+  // An unavailable/unloaded policy is not an explicitly published legacy menu.
+  if(identity?.kind!=='staff'||!config)return [];
+  if(config.customNav) return config.items.filter(item=>canOpen(identity,item.key));
   const result:NativeMenuItem[]=STAFF_MODULES.filter(m=>canOpenStaffModule(identity,m))
     .map(m=>({key:m.key,label:{en:m.label,bn:m.label}}));
   if(hasStaffPermission(identity,'payments.view')){

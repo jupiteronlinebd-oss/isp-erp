@@ -52,8 +52,14 @@ assert.equal(native.parseNativeMenu({...serverMenu,items:[{key:'customers',label
 // Unknown settings fields are not echoed into the native menu.
 assert.equal(native.parseNativeMenu({...serverMenu,success:false}),null);
 assert.equal(native.parseNativeMenu({...serverMenu,customNav:false}),null);
-assert.deepEqual(Array.from(native.visibleNativeMenu(staff,null),x=>x.key),['customers','billing','collection','support','reports']);
-assert.deepEqual(Array.from(native.visibleNativeMenu({...staff,permissions:['payments.view']},null),x=>x.key),['billing','reports','collection']);
+// A new login / unavailable policy must not render a legacy menu; legacy
+// navigation is admitted only by a verified explicit customNav:false response.
+assert.deepEqual(Array.from(native.visibleNativeMenu(staff,null)),[]);
+assert.deepEqual(Array.from(native.visibleNativeMenu({...staff,permissions:['payments.view']},null)),[]);
+const legacy=native.parseNativeMenu({success:true,revision:0,customNav:false,items:[]});
+assert.ok(legacy);
+assert.deepEqual(Array.from(native.visibleNativeMenu(staff,legacy),x=>x.key),['customers','billing','collection','support','reports']);
+assert.deepEqual(Array.from(native.visibleNativeMenu({...staff,permissions:['payments.view']},legacy),x=>x.key),['billing','reports','collection']);
 // Legacy labels are localized by the existing screen dictionaries; a published
 // label is already language-specific and must not be translated a second time.
 assert.equal(native.menuLabel({key:'customers',label:{en:'Customers',bn:'Billing'}},'bn','Clients'),'Billing');
@@ -231,6 +237,11 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  assert.match(readFileSync('apps/mobile/src/components/mobile-menu-provider.tsx','utf8'),/60_000/);
  const shell=readFileSync('apps/mobile/src/components/mobile-shell.tsx','utf8');
  assert.match(shell,/shownTabs.filter/);
+ assert.ok(shell.includes("const shownTabs = !config ? [tabs[0],tabs[4]]"),'Unknown policy keeps only Home and Menu');
+ assert.ok(shell.includes("item.key==='collection'?navigate('billing','payments'):"),"Explicit collection uses payments");
+ assert.ok(!shell.includes("item.key==='billing'?navigate('billing','invoices')"),'Combined billing uses existing operations permission-based default');
+ assert.ok(shell.includes("selectedTab === tab.key"),'Combined billing selection is reflected');
+ assert.ok(shell.includes("onPress={()=>void refresh()}"),'Unverified menu provides retry');
  assert.match(shell,/const drawerItems=config\?\.customNav \? menuItems : menuItems\.filter\(item=>item\.key!=='collection'\)/);
  assert.match(shell,/config\?\.customNav && item \? menuLabel\(item,language,t\(fallback\)\) : t\(fallback\)/);
  assert.match(shell,/accessibilityLabel=\{tabName\(tab\)\}/);
