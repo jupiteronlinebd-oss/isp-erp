@@ -366,8 +366,8 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
       WHERE router_id=? AND status='failed' AND
-        (last_error LIKE 'Selected PPPoE profile is not in the latest profile sync%'
-         OR last_error LIKE 'No MikroTik PPPoE profile is mapped to this client%')`)
+        (instr(lower(last_error), 'selected pppoe profile is not in the latest profile sync')=1
+         OR instr(lower(last_error), 'no mikrotik pppoe profile is mapped to this client')=1)`)
       .bind(identity.routerId).run();
   }
 

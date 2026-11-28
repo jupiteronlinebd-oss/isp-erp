@@ -362,6 +362,22 @@ test('activity writes are throttled for three minutes without caching authorizat
   now+=60_000;await auth.getStaffSession(f.env,f.request(),true);assert.equal(f.puts.length,writes+1);
  }finally{f.close()}
 });
+test('explicit GET scope deduplicates reads but never shares across requests or bindings',async()=>{
+ const f=await fixture();try{
+  const req=f.request();auth.beginStaffVerification(f.env,req);
+  const before=f.queries.length;
+  const [a,b]=await Promise.all([auth.getStaffSession(f.env,req),auth.getStaffSession(f.env,req)]);
+  assert.equal(a?.staffId,11);assert.equal(b?.staffId,11);
+  assert.equal(f.queries.slice(before).filter(q=>q.includes('FROM staff s')).length,1);
+  a.permissions.push('fixture-only');assert.ok(!b.permissions.includes('fixture-only'));
+  f.sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=0');
+  assert.equal(await auth.getStaffSession(f.env,f.request()),null);
+ }finally{f.close()}
+});
+test('diagnostic reasons never expose raw database or token details',async()=>{
+ assert.equal(auth.sessionVerifyReason(Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.')),'D1_OVERLOAD');
+ assert.equal(auth.sessionVerifyReason(Error('D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR')),'D1_PATTERN_LIMIT');
+});
 let failed=0;
 for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}
 console.log(`${cases.length-failed}/${cases.length} real session/location policy regressions passed`);

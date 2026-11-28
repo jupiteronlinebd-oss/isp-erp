@@ -217,8 +217,39 @@ assert 'const supportsProfileWarning = agentVersion !== null' in router_agent
 assert 'Number(agentVersion[2]) >= 4' in router_agent
 assert 'if (profileWarning && !supportsProfileWarning)' in router_agent
 assert "SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL" in router_agent
-assert "last_error LIKE 'Selected PPPoE profile is not in the latest profile sync%'" in router_agent
-assert "last_error LIKE 'No MikroTik PPPoE profile is mapped to this client%'" in router_agent
+# Match the actual literal-prefix predicates and execute them against isolated SQLite.
+prefixes = (
+    "selected pppoe profile is not in the latest profile sync",
+    "no mikrotik pppoe profile is mapped to this client",
+)
+for prefix in prefixes:
+    assert f"instr(lower(last_error), '{prefix}')=1" in router_agent
+    assert f"last_error LIKE '{prefix}" not in router_agent.lower()
+assert "WHERE router_id=? AND status='failed' AND" in router_agent
+# Extract the exact production UPDATE, preserving router and failed-status guards.
+recovery_sql = router_agent.split("UPDATE mikrotik_agent_commands\n      SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL", 1)[1].split("`)", 1)[0]
+recovery_sql = "UPDATE mikrotik_agent_commands\n      SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL" + recovery_sql
+with sqlite3.connect(":memory:") as recovery:
+    recovery.execute("CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY, router_id INTEGER, status TEXT, claimed_at TEXT, completed_at TEXT, last_error TEXT)")
+    samples = [
+        (1, 7, "failed", prefixes[0].upper() + " from router"),
+        (2, 7, "failed", prefixes[1]),
+        (3, 7, "failed", "unrelated " + prefixes[0]),
+        (4, 7, "failed", None),
+        (5, 8, "failed", prefixes[0]),
+        (6, 7, "claimed", prefixes[1]),
+        (7, 7, "failed", "different error"),
+        (8, 7, "failed", prefixes[1] + " " + "x" * 60000),
+        (9, 7, "failed", ""),
+    ]
+    recovery.executemany("INSERT INTO mikrotik_agent_commands VALUES(?,?,?,'claimed','completed',?)", samples)
+    recovery.execute(recovery_sql, (7,))
+    assert recovery.execute("SELECT id FROM mikrotik_agent_commands WHERE status='pending' ORDER BY id").fetchall() == [(1,), (2,), (8,)]
+    assert recovery.execute("SELECT COUNT(*) FROM mikrotik_agent_commands WHERE status='pending' AND claimed_at IS NULL AND completed_at IS NULL AND last_error IS NULL").fetchone()[0] == 3
+    for row_id, router_id, status, error in samples:
+        if row_id not in (1, 2, 8):
+            assert recovery.execute("SELECT router_id,status,last_error,claimed_at,completed_at FROM mikrotik_agent_commands WHERE id=?", (row_id,)).fetchone() == (router_id,status,error,"claimed","completed")
+print("PASS: literal prefix recovery preserves router/status guards, case matching, long errors and unrelated commands")
 assert 'if (profileWarning && !["1.4", "1.5"].includes(version))' not in router_agent
 print("PASS: RouterOS agent 1.17 profile-warning fallback is enabled without affecting earlier agents")
 
