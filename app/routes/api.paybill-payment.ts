@@ -1,4 +1,6 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
+import type {AuthEnv} from "../lib/auth.server";
+import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 
 /** Observed legacy payload shape. Shape validation is NOT proof of payment.
  * Keep the financial ingress disabled until the merchant's independent
@@ -32,7 +34,16 @@ export function validatePaybillPayload(input:unknown,fields:readonly string[]):b
  return Boolean(String(row.client_code).trim())&&String(row.client_code).length<=64&&Boolean(String(row.creditShortCode).trim());
 }
 export async function loader(_args:LoaderFunctionArgs){return reply(405,"POST required");}
-export async function action({request}:ActionFunctionArgs){
+type PaymentEnv=AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;PAYBILL_PAYMENT_ORIGIN?:string;PAYBILL_PAYMENT_AUTH_CONTRACT?:string;PAYBILL_PAYMENT_ENVIRONMENT?:string};
+async function equalSecret(a:string,b:string):Promise<boolean>{
+ if(!a||!b||a.length>8192||b.length>8192)return false;
+ const enc=new TextEncoder();
+ const [x,y]=await Promise.all([crypto.subtle.digest("SHA-256",enc.encode(a)),crypto.subtle.digest("SHA-256",enc.encode(b))]);
+ const aa=new Uint8Array(x),bb=new Uint8Array(y);let diff=0;
+ for(let i=0;i<aa.length;i++)diff|=aa[i]^bb[i];
+ return diff===0;
+}
+export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST")return reply(405,"POST required");
  const path=new URL(request.url).pathname;
  if(path==="/api/merchant-payment/webhook"){
@@ -46,6 +57,30 @@ export async function action({request}:ActionFunctionArgs){
  if(request.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return reply(415,"JSON required");
  let payload:unknown;try{payload=await boundedJson(request);}catch{return reply(400,"Invalid or oversized JSON");}
  if(!validatePaybillPayload(payload,fields))return reply(400,"Invalid payment payload");
+ const env=context.cloudflare.env as PaymentEnv,url=new URL(request.url);
+ const environment=env.PAYBILL_PAYMENT_ENVIRONMENT;
+ // Explicit opt-in only after the provisioned merchant confirms exact header semantics.
+ if(url.protocol!=="https:"||url.origin!==env.PAYBILL_PAYMENT_ORIGIN||
+    env.PAYBILL_PAYMENT_AUTH_CONTRACT!=="exact-header-v1"||
+    (environment!=="sandbox"&&environment!=="live")||!env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY)
+  return reply(503,"Provider payment authentication not configured");
+ const row=payload as Record<string,string>;
+ const provider=path==="/api/bkash-billpayment"?"BKASH_PAYBILL":"NAGAD_PAYBILL";
+ const authorization=request.headers.get("authorization")||"";
+ if(authorization.length>8192)return reply(401,"Unauthorized");
+ try{
+  const merchants=(await env.DB.prepare("SELECT id,provider,branch_id,pop_id,environment,account_name,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE provider=? AND environment=? AND status='verified' LIMIT 101").bind(provider,environment).all<MerchantEnvelope & {id:number}>()).results||[];
+  if(merchants.length>100)return reply(503,"Merchant configuration requires review");
+  let matches=0;
+  for(const merchant of merchants){
+   const secret=await decryptMerchant(merchant,env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY);
+   const tokenOk=await equalSecret(authorization,secret.authorizationToken||"");
+   const shortCodeOk=await equalSecret(row.creditShortCode,secret.creditShortCode||"");
+   if(tokenOk&&shortCodeOk)matches++;
+  }
+  if(matches!==1)return reply(401,"Unauthorized");
+ }catch{return reply(503,"Merchant verification temporarily unavailable");}
+ // Authentication alone cannot verify the claimed transaction_status or funds.
  // No trusted verification evidence exists here. Do not call the settlement
  // engine, reserve a transaction ID, record unmatched funds or acknowledge
  // success until independently verified and durably recorded.
