@@ -43,7 +43,7 @@ vm.runInNewContext(output, {
     if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
     if (specifier === './lib/customer-updates') return customerUpdates;
-    if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
+    if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected, sessionVerifyReason: unexpected };
     if (specifier === './lib/customer-branch-scope.server') return { STAFF_CUSTOMER_SCOPE_SQL: 'fixture-scope' };
     if (specifier === './locales') return { translateText: text => text };
     if (specifier === './lib/ui-language-context') return { UiLanguageContext: React.createContext('bn') };
@@ -262,6 +262,7 @@ void (async () => {
         },
       };
       if (name === './lib/auth.server') return {
+        sessionVerifyReason: () => 'VERIFY_UNAVAILABLE',
         getStaffSession: async (_env, _request, _touch, options) => {
           sessionChecks++;
           assert.equal(options?.throwOnError, true, 'Auth lookup must distinguish store failure from missing session');
@@ -338,7 +339,7 @@ void (async () => {
   // anonymous, and public login never depends on the staff session store.
   authFault = 'store';
   await assert.rejects(load('/dashboard'), error =>
-    error instanceof Response && error.status === 503 && error.status !== 401,
+    error instanceof Response && error.status === 503 && error.status !== 401 && error.headers.get('X-Verify-Reason') === 'VERIFY_UNAVAILABLE' && error.headers.get('Retry-After') === '10',
     'Transient authenticated session read failure is retryable, not logout');
   const callsBeforePublic = sessionChecks;
   const loginDuringOutage = await load('/login');
