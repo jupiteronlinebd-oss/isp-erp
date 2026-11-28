@@ -263,3 +263,39 @@ export async function verifyMockPayPalCapture({scope,expected,queryOrderAndCaptu
   // Evidence deliberately cannot satisfy the existing BDT success receipt contract.
   return {...order,evidenceStatus:'synthetic-capture-verified',settlementAllowed:false};
 }
+
+// Provisional bKash tokenized checkout response fixture. Official merchant-version
+// contract must be verified before enabling transport. https://developer.bka.sh/
+export async function verifyMockBkashCheckout({scope,expected,queryStatus}){
+  // Provisional tokenized checkout v2 fixture, not PayBill, not a live adapter.
+  if(!scope||scope.provider!=='bkash'||scope.environment!=='sandbox'||scope.synthetic!==true||
+    !safeId(scope.tenantId)||!safeId(scope.accountRef)||typeof queryStatus!=='function'||
+    !expected||expected.tenantId!==scope.tenantId||expected.provider!==scope.provider||expected.accountRef!==scope.accountRef||
+    !['customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId'].every(k=>safeId(expected[k]))||
+    !validAmount(expected.amountMinor)||expected.currency!=='BDT')throw Error('Invalid synthetic bKash checkout evidence');
+  const order=Object.freeze(Object.fromEntries(['tenantId','provider','accountRef','customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId','amountMinor','currency'].map(k=>[k,expected[k]])));
+  const context=Object.freeze({tenantId:order.tenantId,provider:order.provider,accountRef:order.accountRef,environment:'sandbox',synthetic:true});
+  // Independent read only. No Execute, Create, refund or callback processing.
+  const result=await queryStatus(context,order.merchantId,order.providerOrderId);
+  const p=result?.payment;
+  const minor=v=>{
+    if(typeof v!=='string'||!/^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?$/.test(v))return NaN;
+    const [whole,fraction='']=v.split('.');
+    return Number(whole)*100+Number(fraction.padEnd(2,'0'));
+  };
+  // Account identity, contract version, and refund/dispute review are
+  // independently supplied fixture attestations, never claimed provider fields.
+  if(result?.accountId!==order.merchantId||result.mode!=='sandbox'||result.contract!=='tokenized-v2-fixture'||
+    result.refundCheck!=='clear'||result.disputeCheck!=='clear'||
+    !p||typeof p!=='object'||Array.isArray(p)||
+    p.paymentId!==order.providerOrderId||p.trxId!==order.trxId||p.merchantInvoiceNumber!==order.orderId||
+    p.transactionStatus!=='Completed'||p.currency!=='BDT'||p.intent!=='sale'||
+    minor(p.amount)!==order.amountMinor||minor(p.maxRefundableAmount)!==order.amountMinor||
+    (own(p,'statusCode')&&p.statusCode!=='0000')||
+    (own(p,'paymentID')&&p.paymentID!==p.paymentId)||
+    (own(p,'trxID')&&p.trxID!==p.trxId)||
+    (own(p,'merchantInvoice')&&p.merchantInvoice!==p.merchantInvoiceNumber))
+      throw Error('bKash verification mismatch or review required');
+  // No raw payer data and no status:'success': this is provisional evidence only.
+  return {...order,evidenceStatus:'synthetic-checkout-verified',settlementAllowed:false};
+}

@@ -25,3 +25,7 @@ export function verifyMockRazorpayOrder(args:{scope:SyntheticRazorpayScope;expec
 export type SyntheticPayPalScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"paypal"};
 export type SyntheticPayPalOrder=Omit<SyntheticSslcommerzOrder,"provider"|"currency">&{provider:"paypal";providerOrderId:string;currency:"USD"|"EUR"|"GBP"};
 export function verifyMockPayPalCapture(args:{scope:SyntheticPayPalScope;expected:SyntheticPayPalOrder;queryOrderAndCapture:(scope:SyntheticPayPalScope,merchantId:string,providerOrderId:string,trxId:string)=>Promise<unknown>}):Promise<SyntheticPayPalOrder&{evidenceStatus:"synthetic-capture-verified";settlementAllowed:false}>;
+
+export type SyntheticBkashCheckoutScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"bkash"};
+export type SyntheticBkashCheckoutOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"bkash";providerOrderId:string};
+export function verifyMockBkashCheckout(args:{scope:SyntheticBkashCheckoutScope;expected:SyntheticBkashCheckoutOrder;queryStatus:(scope:SyntheticBkashCheckoutScope,merchantId:string,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticBkashCheckoutOrder&{evidenceStatus:"synthetic-checkout-verified";settlementAllowed:false}>;

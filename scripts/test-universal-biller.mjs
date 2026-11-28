@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,verifyMockStripeOrder,verifyMockRazorpayOrder,verifyMockPayPalCapture,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
+import {BILLER_PROVIDERS,BANGLA_QR_PROVIDERS,MOCK_JSON_MAPPING,decodeBillerPayload,validateBillerMapping,signMockBiller,createMockBiller,verifyMockSslcommerzOrder,verifyMockShurjopayOrder,verifyMockStripeOrder,verifyMockRazorpayOrder,verifyMockPayPalCapture,verifyMockBkashCheckout,crc16Ccitt,readBanglaQr,buildBanglaQr} from '../workers/lib/universal-biller.mjs';
 let passed=0;const eq=(a,b)=>{assert.deepEqual(a,b);passed++;};const rejects=async f=>{await assert.rejects(f);passed++;};const throws=f=>{assert.throws(f);passed++;};
 // Fake data only; no production credentials, real provider calls or PPPoE commands.
 const key=randomBytes(32),now=1800000000000;
@@ -112,5 +112,25 @@ async function paypalAssertions(eq,rejects,verifyMockPayPalCapture){
   const mutable={...expected};eq(await verify(fixture,{expected:mutable,queryOrderAndCapture:async()=>{mutable.currency='BDT';mutable.amountMinor=1;return fixture;}}),evidence);
 }
 await paypalAssertions(eq,rejects,verifyMockPayPalCapture);
+
+async function bkashAssertions(eq,rejects,verifyMockBkashCheckout){
+  const scope={tenantId:'fixture-a',provider:'bkash',accountRef:'fixture-account',environment:'sandbox',synthetic:true};
+  const expected={tenantId:scope.tenantId,provider:scope.provider,accountRef:scope.accountRef,customerCode:'SYNTH-1',invoiceId:'INV-1',orderId:'ORDER-1',merchantId:'MERCHANT-1',providerOrderId:'PAYMENT-1',trxId:'TRX-1',amountMinor:60001,currency:'BDT'};
+  const payment={paymentId:expected.providerOrderId,trxId:expected.trxId,merchantInvoiceNumber:expected.orderId,transactionStatus:'Completed',currency:'BDT',intent:'sale',amount:'600.01',maxRefundableAmount:'600.01',payerAccount:'synthetic-not-real'};
+  const fixture={accountId:expected.merchantId,mode:'sandbox',contract:'tokenized-v2-fixture',refundCheck:'clear',disputeCheck:'clear',payment};
+  const verify=(result=fixture,overrides={})=>verifyMockBkashCheckout({scope,expected,queryStatus:async(s,merchant,id)=>{eq(s,scope);eq(merchant,expected.merchantId);eq(id,expected.providerOrderId);eq(Object.isFrozen(s),true);return result;},...overrides});
+  const evidence={...expected,evidenceStatus:'synthetic-checkout-verified',settlementAllowed:false};
+  const verified=await verify();eq(verified,evidence);eq(Object.hasOwn(verified,'status'),false);eq(Object.hasOwn(verified,'payerAccount'),false);
+  for(const changes of [{accountId:'OTHER'},{mode:'live'},{contract:'legacy'},{contract:undefined},{refundCheck:'unknown'},{refundCheck:undefined},{disputeCheck:'open'},{disputeCheck:undefined},{payment:null},{payment:[]}])await rejects(()=>verify({...fixture,...changes}));
+  for(const changes of [{paymentId:'OTHER'},{paymentId:undefined},{trxId:'OTHER'},{merchantInvoiceNumber:'OTHER'},{transactionStatus:'Initiated'},{transactionStatus:'Authorized'},{transactionStatus:'Refunded'},{currency:'USD'},{intent:'authorization'},{amount:'600.00'},{amount:'600.010'},{amount:'6e2'},{amount:600.01},{amount:'0600.01'},{maxRefundableAmount:'600.00'},{maxRefundableAmount:undefined},{statusCode:'2003'},{statusCode:0},{paymentID:'OTHER'},{trxID:'OTHER'},{merchantInvoice:'OTHER'}])await rejects(()=>verify({...fixture,payment:{...payment,...changes}}));
+  eq(await verify({...fixture,payment:{...payment,statusCode:'0000',paymentID:payment.paymentId,trxID:payment.trxId,merchantInvoice:payment.merchantInvoiceNumber}}),evidence);
+  let calls=0;const forbidden=async()=>{calls++;return fixture;};
+  for(const changes of [{tenantId:'other'},{accountRef:'other'},{provider:'BKASH_PAYBILL'},{merchantId:''},{orderId:''},{trxId:''},{providerOrderId:''},{currency:'USD'},{amountMinor:0},{amountMinor:1.5}])await rejects(()=>verify(fixture,{expected:{...expected,...changes},queryStatus:forbidden}));
+  for(const changes of [{environment:'live'},{synthetic:false},{tenantId:'other'},{accountRef:'other'},{provider:'BKASH_PAYBILL'}])await rejects(()=>verify(fixture,{scope:{...scope,...changes},queryStatus:forbidden}));
+  eq(calls,0);
+  await rejects(()=>verify(fixture,{queryStatus:async()=>{throw Error('fixture timeout');}}));
+  const mutable={...expected};eq(await verify(fixture,{expected:mutable,queryStatus:async()=>{mutable.amountMinor=1;mutable.providerOrderId='OTHER';return fixture;}}),evidence);
+}
+await bkashAssertions(eq,rejects,verifyMockBkashCheckout);
 
 console.log(`PASS ${passed} mock Biller, QR and negative assertions; no provider, live ledger or real device ACK verified`);
