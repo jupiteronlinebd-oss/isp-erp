@@ -72,6 +72,7 @@ export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
  if(!/^01[3-9][0-9]{8}$/.test(mobile))return result([]);
  const normalized="replace(replace(replace(trim(phone),' ',''),'-',''),'+','')";
  const matches=(await db.prepare("SELECT id,client_code FROM customers WHERE archived_at IS NULL AND "+normalized+" IN (?,?) LIMIT 2").bind(mobile,"88"+mobile).all<Match>()).results||[];
+ if(matches.length>1)return {matched:false as const,reason:"ambiguous_code" as const,error:"Ambiguous / Multiple accounts found. Please enter your specific Client Code"};
  return result(matches);
 }
 
