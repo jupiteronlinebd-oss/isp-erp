@@ -82,4 +82,17 @@ reply=()=>new Response(null,{status:503});add(13,'email','queued',0);await dispa
 reply=()=>Response.json({name:'daily_quota_exceeded'},{status:429});add(14,'email','queued',0);await dispatch(fixtureEnv);eq(row(14).last_error,'Email provider HTTP 429');eq(row(14).next_attempt_at,null);
 reply=()=>Response.json({});add(15,'email','queued',0);await dispatch(fixtureEnv);eq(row(15).last_error,'Email delivery uncertain; do not retry');eq(row(15).next_attempt_at,null);
 await dispatch(fixtureEnv);eq(emailCalls,10);
+// Legacy attempted SMS must never be replayed; invalidated invoices/customers must not be contacted.
+add(16,'sms','queued',1);
+add(17,'sms','queued',0);db.exec("UPDATE invoices SET status='cancelled' WHERE id=17");
+add(18,'sms','queued',0);db.exec("UPDATE invoices SET archived_at='2026-11-26' WHERE id=18");
+add(19,'sms','queued',0);db.exec("UPDATE invoices SET status='draft' WHERE id=19");
+add(20,'sms','queued',0);db.exec("INSERT INTO customers VALUES(2,'Archived','01700000001',NULL,NULL,'2026-11-26'); UPDATE invoices SET customer_id=2 WHERE id=20");
+add(21,'sms','queued',0);db.exec("UPDATE invoices SET status='paid' WHERE id=21");
+await Promise.all([dispatch(fixtureEnv),dispatch(fixtureEnv)]);
+eq(smsCalls,3);eq(emailCalls,10);
+eq(row(16).attempts,1);eq(row(16).status,'failed');eq(row(16).last_error,'SMS delivery uncertain; do not retry');
+for(const id of [17,18,19,20]){eq(row(id).status,'failed');eq(row(id).attempts,0);eq(row(id).last_error,'Invoice or customer is not eligible for SMS');eq(row(id).next_attempt_at,null);}
+eq(row(21).attempts,1);eq(row(21).status,'failed'); // injected uncertain result; paid notice remains eligible
+await dispatch(fixtureEnv);eq(smsCalls,3);
 console.log('PASS: '+assertions+' synthetic SMS/email transport and real SQLite queue assertions; no real network or financial effects.');

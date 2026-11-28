@@ -1604,19 +1604,21 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
   // A stale claim may already have reached the provider; never replay it.
   await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes') AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes') ORDER BY id LIMIT ?)").bind(limit).run();
   await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='Email delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='email' AND status='sending' AND updated_at<datetime('now','-30 minutes') AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='email' AND status='sending' AND updated_at<datetime('now','-30 minutes') ORDER BY id LIMIT ?)").bind(limit).run();
+  // Previously attempted SMS can be left queued by older releases; their outcome is unknown.
+  await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='sms' AND status='queued' AND attempts>0 AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='sms' AND status='queued' AND attempts>0 ORDER BY id LIMIT ?)").bind(limit).run();
   const rateLimitRetry="Email provider rate limit; retry scheduled";
   const ready=`q.attempts<4 AND (
-    (q.status='queued' AND (q.channel<>'email' OR q.attempts=0) AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')))
+    (q.status='queued' AND q.attempts=0 AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')))
     OR (q.channel='email' AND q.status='failed' AND q.last_error=? AND q.next_attempt_at<=datetime('now'))
   )`;
-  const eligibleEmail=(invoice:string,customer:string)=>`${invoice}.archived_at IS NULL AND ${customer}.archived_at IS NULL
+  const eligibleInvoice=(invoice:string,customer:string)=>`${invoice}.archived_at IS NULL AND ${customer}.archived_at IS NULL
     AND lower(trim(coalesce(${invoice}.status,''))) NOT IN ('','cancelled','canceled','void','voided','archived','draft')`;
   const eligibleAtClaim=`EXISTS(SELECT 1 FROM invoices i JOIN customers c ON c.id=i.customer_id
-    WHERE i.id=q.invoice_id AND ${eligibleEmail("i","c")})`;
+    WHERE i.id=q.invoice_id AND ${eligibleInvoice("i","c")})`;
   await db.prepare(`UPDATE invoice_notification_queue AS q SET status='failed',
-    last_error='Invoice or customer is not eligible for email',next_attempt_at=NULL,updated_at=datetime('now')
-    WHERE q.channel='email' AND ${ready} AND NOT ${eligibleAtClaim} AND q.id IN (
-      SELECT q.id FROM invoice_notification_queue q WHERE q.channel='email' AND ${ready} AND NOT ${eligibleAtClaim} ORDER BY q.id LIMIT ?
+    last_error=CASE WHEN q.channel='sms' THEN 'Invoice or customer is not eligible for SMS' ELSE 'Invoice or customer is not eligible for email' END,next_attempt_at=NULL,updated_at=datetime('now')
+    WHERE ${ready} AND NOT ${eligibleAtClaim} AND q.id IN (
+      SELECT q.id FROM invoice_notification_queue q WHERE ${ready} AND NOT ${eligibleAtClaim} ORDER BY q.id LIMIT ?
     )`).bind(rateLimitRetry,rateLimitRetry,limit).run();
   const {results}=await db.prepare(`
     SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
@@ -1628,13 +1630,13 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
     JOIN customers c ON c.id=i.customer_id
-    WHERE ${ready} AND (q.channel<>'email' OR (${eligibleEmail("i","c")}))
+    WHERE ${ready} AND (${eligibleInvoice("i","c")})
     ORDER BY q.id LIMIT ?
   `).bind(rateLimitRetry,limit).all<InvoiceNoticeRow>();
 
   for(const row of results||[]) {
     const claim=await db.prepare(`UPDATE invoice_notification_queue AS q SET status='sending',attempts=attempts+1,updated_at=datetime('now')
-     WHERE q.id=? AND q.attempts=? AND ${ready} AND (q.channel<>'email' OR ${eligibleAtClaim})`)
+     WHERE q.id=? AND q.attempts=? AND ${ready} AND ${eligibleAtClaim}`)
       .bind(row.id,row.attempts,rateLimitRetry).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
