@@ -11,7 +11,7 @@ class Clock extends Date {static now(){return now}}
 function loadTs(file,imports={},source=readFileSync(file,'utf8')){
  const code=ts.transpileModule(source,{fileName:file,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  const exports={};
- runInNewContext(code,{exports,require(id){assert.ok(Object.hasOwn(imports,id),'Unexpected import '+id);return imports[id]},crypto:webcrypto,TextEncoder,TextDecoder,URL,Request,Response,Headers,Date:Clock,console},{filename:file,timeout:5000});
+ runInNewContext(code,{exports,require(id){assert.ok(Object.hasOwn(imports,id),'Unexpected import '+id);return imports[id]},crypto:webcrypto,TextEncoder,TextDecoder,URL,Request,Response,Headers,Date:Clock,console,setTimeout},{filename:file,timeout:5000});
  return exports;
 }
 const auth=loadTs('app/lib/auth.server.ts');
@@ -344,6 +344,23 @@ test('real Worker retains explicit outside-area block enforcement and account re
   revoked.sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=0');
   const r=await revoked.workerCall();assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(revoked.cache.has(sessionKey),false);
  }finally{revoked.close()}
+});
+test('transient D1 read retries recover without weakening authorization',async()=>{
+ const f=await fixture();try{
+  let attempts=0;f.failures.sql=null;
+  const original=f.env.DB.prepare;
+  f.env.DB.prepare=function(sql){const statement=original(sql);if(!sql.includes('FROM staff s'))return statement;return {...statement,bind(...args){const bound=statement.bind(...args);return {...bound,async first(){if(++attempts<=2)throw Error('D1 temporarily unavailable');return bound.first()}}}}};
+  assert.equal((await auth.getStaffSession(f.env,f.request(),false,{throwOnError:true}))?.staffId,11);assert.equal(attempts,3);
+  f.sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=0');
+  assert.equal(await auth.getStaffSession(f.env,f.request()),null,'Revocation must remain authoritative');
+ }finally{f.close()}
+});
+test('activity writes are throttled for three minutes without caching authorization',async()=>{
+ const f=await fixture();try{
+  await auth.getStaffSession(f.env,f.request(),true);const writes=f.puts.length;
+  now+=120_000;await auth.getStaffSession(f.env,f.request(),true);assert.equal(f.puts.length,writes);
+  now+=60_000;await auth.getStaffSession(f.env,f.request(),true);assert.equal(f.puts.length,writes+1);
+ }finally{f.close()}
 });
 let failed=0;
 for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}
