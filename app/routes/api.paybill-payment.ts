@@ -1,3 +1,4 @@
+import {readPaymentPolicy,permitsGateway,permitsFeature} from "../lib/payment-tenant-policy.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
 import {verifyProviderPayment,unavailableInquiryAdapter,type MerchantIdentity,type PaymentClaim,type InquiryAdapter} from "../lib/payment-provider-verification.server";
@@ -73,10 +74,12 @@ export async function action({request,context}:ActionFunctionArgs){
   return reply(503,"Provider payment authentication not configured");
  const row=payload as Record<string,string>;
  const provider=path==="/api/bkash-billpayment"?"BKASH_PAYBILL":"NAGAD_PAYBILL";
+ const policy=await readPaymentPolicy(env);
+ if(!permitsGateway(policy,provider)||!permitsFeature(policy,"auto_settlement_renewal")||(environment==="live"&&!permitsFeature(policy,"live_mode")))return reply(403,"Payment denied by central policy");
  const authorization=request.headers.get("authorization")||"";
  if(authorization.length>8192)return reply(401,"Unauthorized");
  try{
-  const merchants=(await env.DB.prepare("SELECT id,provider,branch_id,pop_id,environment,account_name,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE provider=? AND environment=? AND status='verified' LIMIT 101").bind(provider,environment).all<MerchantEnvelope & {id:number}>()).results||[];
+  const merchants=(await env.DB.prepare("SELECT id,provider,branch_id,pop_id,environment,account_name,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE provider=? AND environment=? AND status='verified' AND activation_at_ms IS NOT NULL AND activation_at_ms<=? AND (expiry_at_ms IS NULL OR expiry_at_ms>?) LIMIT 101").bind(provider,environment,Date.now(),Date.now()).all<MerchantEnvelope & {id:number}>()).results||[];
   if(merchants.length>100)return reply(503,"Merchant configuration requires review");
   const defaultMode=env.PAYBILL_PAYMENT_VERIFICATION_MODE;
   if(defaultMode!=="callback"&&defaultMode!=="inquiry")return reply(503,"Provider verification mode not configured");
