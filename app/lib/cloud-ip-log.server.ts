@@ -5,7 +5,7 @@ export const noStore = {"Cache-Control":"private, no-store","X-Content-Type-Opti
 export async function logContext({request,context}:LoaderFunctionArgs, exporting=false){
   const env=context.cloudflare.env as AuthEnv;
   let session;
-  try {session=await getStaffSession(env,request,{throwOnError:true});}catch{throw new Response("Session temporarily unavailable",{status:503,headers:noStore});}
+  try {session=await getStaffSession(env,request,false,{throwOnError:true});}catch{throw new Response("Session temporarily unavailable",{status:503,headers:noStore});}
   if(!session)throw new Response("Unauthorized",{status:401,headers:noStore});
   const admin=session.role==="admin"||session.role==="super_admin";
   if(!admin&&!hasPermission(session,"btrc.accounting.view"))throw new Response("Forbidden",{status:403,headers:noStore});
