@@ -5,8 +5,6 @@
   "compatibility_date": "2026-10-23",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
-  // This deployment is the owner installation. Managed installations MUST override
-  // the mode and provision their own registry binding and installation tenant ID.
   "vars": { "PAYMENT_POLICY_MODE": "owner_standalone" },
   "assets": {
     "directory": "./build/client"
