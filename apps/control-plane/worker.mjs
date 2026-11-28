@@ -31,7 +31,7 @@ async function listTenants(db,after){
  return {tenants:data.results.slice(0,100),next:data.results.length>100?data.results[99].tenant_id:null};
 }
 function page(result){
- const rows=result.tenants.map(t=>"<tr><td>"+esc(t.tenant_id)+"</td><td>"+esc(t.display_name)+"</td><td>"+esc(t.state)+"</td><td>"+esc(t.term||"Not assigned")+"</td><td>"+esc(t.expires_at_ms===null&&t.term==="lifetime"?"Lifetime":Number.isSafeInteger(t.expires_at_ms)&&t.expires_at_ms<=8640000000000000?new Date(t.expires_at_ms).toISOString().slice(0,10):"—")+"</td><td>"+esc(t.verified_domains)+" / "+esc(t.domains)+"</td><td>"+esc(t.enabled_modules)+"</td><td>"+(t.state==="pending"?'<a href="/tenants/configure?tenant_id='+encodeURIComponent(t.tenant_id)+'">Configure</a>':"—")+"</td></tr>").join("");
+ const rows=result.tenants.map(t=>"<tr><td>"+esc(t.tenant_id)+"</td><td>"+esc(t.display_name)+"</td><td>"+esc(t.state)+"</td><td>"+esc(t.term||"Not assigned")+"</td><td>"+esc(t.expires_at_ms===null&&t.term==="lifetime"?"Lifetime":Number.isSafeInteger(t.expires_at_ms)&&t.expires_at_ms<=8640000000000000?new Date(t.expires_at_ms).toISOString().slice(0,10):"—")+"</td><td>"+esc(t.verified_domains)+" / "+esc(t.domains)+"</td><td>"+esc(t.enabled_modules)+"</td><td>"+(t.state==="pending"?'<a href="/tenants/configure?tenant_id='+encodeURIComponent(t.tenant_id)+'">Configure</a>':"—")+' <a href="/tenants/payment-permissions?tenant_id='+encodeURIComponent(t.tenant_id)+'">Payments</a></td></tr>').join("");
  const next=result.next?'<a href="/?after='+encodeURIComponent(result.next)+'">Next page</a>':"";
  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ISP Platform · Master Admin</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1100px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin-bottom:20px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end}label{display:grid;gap:6px}input,button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:Canvas;color:CanvasText}button{background:#2357a1;color:white}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:9px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}small{display:block;margin-top:8px}a{display:inline-block;padding:8px}h1,h2{margin:0 0 10px}</style></head><body><header><h1>ISP Platform · Master Admin</h1>Isolated tenant registry</header><main><section><h2>New ISP — pending setup</h2><form method="post" action="/tenants"><label>ISP ID<input name="tenant_id" required maxlength="63" pattern="[a-z0-9]+(?:-[a-z0-9]+)*"></label><label>Company name<input name="display_name" required maxlength="120"></label><label>ERP domain (unverified)<input name="hostname" required maxlength="253" placeholder="erp.example.com"></label><button type="submit">Create pending ISP</button></form><small>Does not allocate resources, enable modules or activate service. Domain and storage ownership require independent verification.</small></section><section><h2>ISP registry</h2><div class="table"><table><thead><tr><th>ISP ID</th><th>Company</th><th>State</th><th>License</th><th>Expiry (UTC)</th><th>Verified domains</th><th>Enabled modules</th><th>Setup</th></tr></thead><tbody>'+ (rows||'<tr><td colspan="8">No registered ISPs.</td></tr>')+'</tbody></table></div>'+next+'</section></main></body></html>';
 }
@@ -104,6 +104,20 @@ async function savePendingConfig(db,id,actor,c){
  await db.batch(statements);
 }
 
+// Payment entitlements share the existing tenant registry and immutable audit log.
+const PAYMENT_GATEWAY_KEYS=["bkash","bkash_paybill","nagad","nagad_paybill","upay","sslcommerz","rocket","merchant_webhook"];
+const PAYMENT_FEATURE_KEYS=["configure_credentials","live_mode","auto_settlement_renewal","paybill_webhook","manual_approval"];
+const paymentGrantKeys=[...PAYMENT_GATEWAY_KEYS.map(k=>"gateway."+k),...PAYMENT_FEATURE_KEYS.map(k=>"feature."+k)];
+async function paymentConfig(db,id){
+ const tenant=await db.prepare("SELECT tenant_id,display_name,state FROM saas_tenants WHERE tenant_id=?").bind(id).first();
+ if(!tenant)return null;
+ const rows=await db.prepare("SELECT grant_key,enabled FROM saas_payment_grants WHERE tenant_id=?").bind(id).all();
+ return {tenant,grants:Object.fromEntries(rows.results.map(r=>[r.grant_key,r.enabled]))};
+}
+function paymentPage(c){
+ const controls=paymentGrantKeys.map(k=>'<label style="display:block;padding:8px"><input type="checkbox" name="'+esc(k)+'" value="1"'+(c.grants[k]===1?' checked':'')+'> '+esc(k.replaceAll("_"," "))+'</label>').join("");
+ return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ISP payment permissions</title><main style="max-width:800px;margin:auto;padding:20px;font:16px system-ui"><a href="/">ISP registry</a><h1>Payment permissions · '+esc(c.tenant.display_name)+'</h1><p>Central policy only; does not activate merchant accounts or send payments.</p><form method="post" action="/tenants/payment-permissions"><input type="hidden" name="tenant_id" value="'+esc(c.tenant.tenant_id)+'">'+controls+'<button>Save permissions</button></form></main></html>';
+}
 export default {
  async fetch(request,env,ctx){
   const origin=controlOrigin(env.MASTER_ORIGIN);
@@ -136,6 +150,22 @@ export default {
     try{const collision=await db.prepare("SELECT 1 AS conflict FROM saas_tenants WHERE tenant_id=? UNION ALL SELECT 1 FROM saas_domains WHERE hostname=? LIMIT 1").bind(tenantId,host).first();if(collision)return reply("ISP ID or hostname already registered",409)}catch{}
     return reply("Registry write unavailable; no activation performed",503);
    }
+  }
+  if(url.pathname==="/tenants/payment-permissions"&&request.method==="GET"){
+   const id=url.searchParams.get("tenant_id");
+   if(!id||!SLUG.test(id)||url.searchParams.getAll("tenant_id").length!==1)return reply("Invalid ISP ID",400);
+   try{const c=await paymentConfig(db,id);return c?reply(paymentPage(c),200,{"Content-Type":"text/html; charset=utf-8"}):reply("ISP not found",404)}catch{return reply("Payment policy unavailable",503)}
+  }
+  if(url.pathname==="/tenants/payment-permissions"&&request.method==="POST"){
+   if(request.headers.get("Origin")!==origin)return reply("Forbidden",403);
+   let form;try{form=await readBoundedForm(request,16384)}catch{return reply("Invalid payment permissions",400)}
+   const id=form.get("tenant_id");
+   if(typeof id!=="string"||!SLUG.test(id)||form.getAll("tenant_id").length!==1||[...form.keys()].some(k=>k!=="tenant_id"&&(!paymentGrantKeys.includes(k)||form.getAll(k).length!==1||form.get(k)!=="1")))return reply("Invalid payment permissions",400);
+   try{
+    if(!await paymentConfig(db,id))return reply("ISP not found",404);
+    await db.batch([...paymentGrantKeys.map(k=>db.prepare("INSERT INTO saas_payment_grants(tenant_id,grant_key,enabled) VALUES(?,?,?) ON CONFLICT(tenant_id,grant_key) DO UPDATE SET enabled=excluded.enabled").bind(id,k,form.get(k)==="1"?1:0)),db.prepare("INSERT INTO saas_control_audit(actor_subject,tenant_id,action,request_id) VALUES(?,?,'tenant.payment_permissions',?)").bind("access-email:"+actor,id,crypto.randomUUID())]);
+    return reply("Payment policy saved",303,{Location:"/tenants/payment-permissions?tenant_id="+encodeURIComponent(id)});
+   }catch{return reply("Payment policy unavailable",503)}
   }
   if(url.pathname==="/tenants/configure"&&request.method==="GET"){
    const id=url.searchParams.get("tenant_id");
