@@ -15,7 +15,7 @@ export default function JosAiLogsPage(){
   const { t } = useUiLanguage();
  const [rows,setRows]=useState<LogRow[]>([]);const [loading,setLoading]=useState(true);const [error,setError]=useState("");
  const [eventType,setEventType]=useState("");const [actorType,setActorType]=useState("");const [expanded,setExpanded]=useState<number|null>(null);
- const load=async()=>{setLoading(true);setError("");try{const q=new URLSearchParams({limit:"500"});if(eventType)q.set("event_type",eventType);if(actorType)q.set("actor_type",actorType);const r=await fetch("/api/jos-ai-logs?"+q.toString(),{credentials:"same-origin",headers:{Accept:"application/json"}});const d=await r.json();if(!r.ok||!d.success)throw new Error(d.error||"Could not load Jos AI logs");setRows(Array.isArray(d.data)?d.data:[]);}catch(e){setError(e instanceof Error?e.message:"Unable to load logs");}finally{setLoading(false);}};
+ const load=async()=>{setLoading(true);setError("");try{const q=new URLSearchParams({limit:"500"});if(eventType)q.set("event_type",eventType);if(actorType)q.set("actor_type",actorType);const r=await fetch("/api/jos-ai-logs?"+q.toString(),{credentials:"same-origin",headers:{Accept:"application/json"}});const d=await r.json() as any;if(!r.ok||!d.success)throw new Error(d.error||"Could not load Jos AI logs");setRows(Array.isArray(d.data)?d.data:[]);}catch(e){setError(e instanceof Error?e.message:"Unable to load logs");}finally{setLoading(false);}};
  useEffect(()=>{void load();},[eventType,actorType]);
  const field:React.CSSProperties={padding:"9px 10px",border:"1px solid #d5dee8",borderRadius:8,background:"#fff",fontSize:13};
  return <main style={{maxWidth:1500,margin:"0 auto",padding:18,display:"grid",gap:14}}>
