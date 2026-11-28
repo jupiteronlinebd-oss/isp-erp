@@ -19,6 +19,18 @@ const LEGACY_PAYBILL_PATHS:Readonly<Record<string,readonly string[]>>={
  BKASH_PAYBILL:["/api/bkash-billquery","/api/bkash-billpayment"],
  NAGAD_PAYBILL:["/api/nagad-billquery","/api/nagad-billpayment"],
 };
+// Standalone owner administrators have installation-wide scope when no explicit
+// assignment exists. Managed tenants and explicitly scoped admins remain restricted.
+async function paymentBranchScope(env:AuthEnv,s:import("../lib/auth.server").StaffSession){
+ if(s.role==="super_admin")return null;
+ const assigned=(await env.DB.prepare("SELECT branch_id,pop_id FROM staff_branch_scopes WHERE staff_id=?").bind(s.staffId).all<{branch_id:number;pop_id:number|null}>()).results||[];
+ const runtime=env as import("../lib/payment-tenant-policy.server").PaymentPolicyEnv;
+ if(s.role==="admin"&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&runtime.PAYMENT_POLICY_MODE==="owner_standalone"&&!runtime.PAYMENT_POLICY_TENANT_ID&&!runtime.PAYMENT_POLICY_DB&&!assigned.length)return null;
+ return assigned;
+}
+function paymentScopeAllows(assigned:Awaited<ReturnType<typeof paymentBranchScope>>,branch:number,pop:number|null){
+ return assigned===null||assigned.some(a=>a.branch_id===branch&&(a.pop_id===null||a.pop_id===pop));
+}
 const response=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
@@ -32,8 +44,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  ).all<{gateway:string;settlement_mode:string;updated_at:string}>()).results||[];
  const [branches,pops,scopes,merchants]=await Promise.all([env.DB.prepare("SELECT id,name,branch_code FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string;branch_code:string}>(),env.DB.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' AND branch_id IS NOT NULL ORDER BY name").all<{id:number;name:string;branch_id:number}>(),env.DB.prepare("SELECT provider,branch_id,pop_id,portal,enabled FROM payment_gateway_scopes ORDER BY branch_id,pop_id").all<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>(),env.DB.prepare("SELECT id,provider,account_name,branch_id,pop_id,environment,status,created_at,activation_at_ms,expiry_at_ms FROM payment_merchant_accounts ORDER BY id DESC LIMIT 100").all<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string;activation_at_ms:number|null;expiry_at_ms:number|null}>()]);
  // Never expose unassigned branch/POP merchant metadata to a tenant-local admin.
- const assigned=s.role==="super_admin"?null:(await env.DB.prepare("SELECT branch_id,pop_id FROM staff_branch_scopes WHERE staff_id=?").bind(s.staffId).all<{branch_id:number;pop_id:number|null}>()).results||[];
- const allowed=(branch:number,pop:number|null)=>assigned===null||assigned.some(a=>a.branch_id===branch&&(a.pop_id===null||a.pop_id===pop));
+ const assigned=await paymentBranchScope(env,s);
+ const allowed=(branch:number,pop:number|null)=>paymentScopeAllows(assigned,branch,pop);
  const visibleMerchants=(merchants.results||[]).filter(m=>allowed(m.branch_id,m.pop_id)&&permitsGateway(policy,m.provider));
  const evidence=visibleMerchants.length?(await env.DB.prepare("SELECT entity_id,MAX(created_at) AS verified_at FROM erp_audit_logs WHERE action='payments.merchant.connection_test' AND entity_type='merchant_account' AND json_valid(after_json) AND json_extract(after_json,'$.result')='grant_token_verified' GROUP BY entity_id").all<{entity_id:string;verified_at:string}>()).results||[]:[];
  const evidenceById=new Map(evidence.map(r=>[String(r.entity_id),r.verified_at]));
@@ -85,7 +97,7 @@ export async function action({context,request}:ActionFunctionArgs){
    const row=await env.DB.prepare("SELECT id,provider,account_name,branch_id,pop_id,environment,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE id=?").bind(id).first<MerchantEnvelope & {id:number}>();
    if(!row)return response({success:false,error:"Merchant account unavailable"},404);
   if(!permitsGateway(policy,row.provider)||(row.environment==="live"&&!permitsFeature(policy,"live_mode")))return response({success:false,error:"Merchant denied by central policy"},403);
-   if(s.role!=="super_admin"&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(s.staffId,row.branch_id,row.pop_id).first())return response({success:false,error:"Branch/POP permission required"},403);
+   if(!paymentScopeAllows(await paymentBranchScope(env,s),row.branch_id,row.pop_id))return response({success:false,error:"Branch/POP permission required"},403);
    const attempts=Number(await env.CACHE.get(throttle)||0);
    if(!Number.isFinite(attempts)||attempts>=6)return response({success:false,error:"Too many attempts"},429);
    const auth=await env.DB.prepare("SELECT a.password_hash,a.password_salt,a.iterations FROM staff_auth a JOIN staff s ON s.id=a.staff_id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE a.staff_id=? AND s.is_active=1 AND COALESCE(c.login_enabled,1)=1").bind(s.staffId).first<{password_hash:string;password_salt:string;iterations:number}>();
@@ -110,7 +122,7 @@ export async function action({context,request}:ActionFunctionArgs){
   const row=await env.DB.prepare("SELECT id,provider,account_name,branch_id,pop_id,environment,status,api_base_url,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE id=?").bind(id).first<MerchantEnvelope & {id:number;status:string;api_base_url:string|null}>();
   if(!row)return response({success:false,error:"Merchant account unavailable"},404);
   if(!permitsGateway(policy,row.provider)||(row.environment==="live"&&!permitsFeature(policy,"live_mode")))return response({success:false,error:"Merchant denied by central policy"},403);
-  if(s.role!=="super_admin"&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(s.staffId,row.branch_id,row.pop_id).first())return response({success:false,error:"Branch/POP permission required"},403);
+  if(!paymentScopeAllows(await paymentBranchScope(env,s),row.branch_id,row.pop_id))return response({success:false,error:"Branch/POP permission required"},403);
   const runtime=context.cloudflare.env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;BKASH_CHECKOUT_SANDBOX_GRANT_URL?:string;BKASH_CHECKOUT_LIVE_GRANT_URL?:string};
   try{
    if(!runtime.PAYMENT_CREDENTIAL_ENCRYPTION_KEY)return response({success:false,error:"Encryption secret unavailable"},503);
@@ -170,7 +182,7 @@ export async function action({context,request}:ActionFunctionArgs){
   if(!PROVIDERS.includes(provider)||!accountName||accountName.length>100||!merchantId||merchantId.length>150||!Number.isSafeInteger(branch)||branch<1||(pop!==null&&(!Number.isSafeInteger(pop)||pop<1))||!["sandbox","live"].includes(environment)||[authorizationToken,creditShortCode,apiKey,apiSecret,apiUsername,apiPassword,merchantPrivateKey,gatewayPublicKey,storePassword,merchantPublicKey].some(v=>v.length>8192))return response({success:false,error:"Invalid merchant account fields"},400);
   if(apiBase.length>2048)return response({success:false,error:"API base URL is too long"},400);
   if(apiBase){try{const u=new URL(apiBase);if(u.protocol!=="https:"||u.username||u.password||u.hash||u.search||u.port||u.hostname==="localhost"||u.hostname.endsWith(".local")||u.hostname.endsWith(".internal")||/^(?:127|10|192\.168|169\.254)\./.test(u.hostname))return response({success:false,error:"Use a public HTTPS API base URL without credentials, query, or custom port"},400);}catch{return response({success:false,error:"Invalid HTTPS API base URL"},400);}}
-  if(s.role!=="super_admin"&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(s.staffId,branch,pop).first())return response({success:false,error:"Branch/POP permission required"},403);
+  if(!paymentScopeAllows(await paymentBranchScope(env,s),branch,pop))return response({success:false,error:"Branch/POP permission required"},403);
   if(!await env.DB.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branch).first())return response({success:false,error:"Select an active Branch"},400);
   if(pop!==null&&!await env.DB.prepare("SELECT id FROM pops WHERE id=? AND branch_id=? AND status='active'").bind(pop,branch).first())return response({success:false,error:"POP must belong to selected Branch"},400);
   // Never permit account creation to enable live payments; provider adapters must be verified separately.
@@ -187,7 +199,7 @@ export async function action({context,request}:ActionFunctionArgs){
   const provider=String(form.get("provider")||"");const branch=Number(form.get("branch_id"));const rawPop=String(form.get("pop_id")||"");const pop=rawPop?Number(rawPop):null;
   const portal=String(form.get("portal")||"");const enabled=String(form.get("enabled"))==="1"?1:0;
   if(!PROVIDERS.includes(provider)||!Number.isSafeInteger(branch)||branch<=0||(pop!==null&&(!Number.isSafeInteger(pop)||pop<=0))||!["customer","pop","reseller","admin"].includes(portal))return response({success:false,error:"Invalid provider or Branch/POP selection"},400);
-  if(s.role!=="super_admin"&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(s.staffId,branch,pop).first())return response({success:false,error:"Branch/POP permission required"},403);
+  if(!paymentScopeAllows(await paymentBranchScope(env,s),branch,pop))return response({success:false,error:"Branch/POP permission required"},403);
   if(!await env.DB.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branch).first())return response({success:false,error:"Active Branch required"},400);
   if(pop!==null&&!await env.DB.prepare("SELECT id FROM pops WHERE id=? AND branch_id=? AND status='active'").bind(pop,branch).first())return response({success:false,error:"POP does not belong to selected Branch"},400);
   const existing=await env.DB.prepare("SELECT id,enabled FROM payment_gateway_scopes WHERE provider=? AND branch_id=? AND pop_id IS ? AND portal=?").bind(provider,branch,pop,portal).first<{id:number;enabled:number}>();
@@ -218,8 +230,8 @@ export default function PaymentSettings(){
  const [category,setCategory]=useState("All");
  const [filterBranch,setFilterBranch]=useState("");
  const [filterPop,setFilterPop]=useState("");
- const [scopeBranch,setScopeBranch]=useState("");
- const [merchantBranch,setMerchantBranch]=useState("");
+ const [scopeBranchChoice,setScopeBranch]=useState<string|null>(null);
+ const [merchantBranchChoice,setMerchantBranch]=useState<string|null>(null);
  const [chosenProvider,setMerchantProvider]=useState("bkash");
  
  const [copyNotice,setCopyNotice]=useState("");
@@ -231,6 +243,9 @@ export default function PaymentSettings(){
   const data=useLoaderData<typeof loader>() as {success:boolean;paymentLogos:Record<string,string>;effectiveFeatures:Array<{key:string;allowed:boolean}>;roleMappings:Array<{role_key:string;role_name:string;permission_key:string;allowed:number}>;masterLink:string|null;allowedProviders:string[];branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string;activation_at_ms:number|null;expiry_at_ms:number|null;last_verification_at?:string|null;last_callback_at?:string|null}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;callbackOrigin:string;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string;masked?:Record<string,string>}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
+ const defaultBranch=data.branches.length===1?String(data.branches[0].id):"";
+ const merchantBranch=merchantBranchChoice??defaultBranch;
+ const scopeBranch=scopeBranchChoice??defaultBranch;
 
  const known=[{id:"bkash",name:"bKash",category:"Mobile Banking",accent:"#E2136E",mark:"bK"},
  {id:"BKASH_PAYBILL",name:"bKash PayBill",category:"PayBill",accent:"#E2136E",mark:"bK"},
@@ -250,7 +265,7 @@ export default function PaymentSettings(){
  const row=data.modes.find(x=>x.gateway===gateway);
  const withinScope=(r:{branch_id:number;pop_id:number|null})=>(!filterBranch||String(r.branch_id)===filterBranch)&&(!filterPop||r.pop_id===null||String(r.pop_id)===filterPop);
  const drawerRows=data.merchants.filter(m=>matchesProvider(m.provider,merchantProvider)&&(!merchantBranch||String(m.branch_id)===merchantBranch)&&(!filterPop||m.pop_id===null||String(m.pop_id)===filterPop));
- const open=(id:string,popup:"test"|"reveal"|null=null)=>{setMerchantProvider(id);setMerchantBranch(filterBranch);setScopeBranch(filterBranch);setScopePop(filterPop);setDraftEnvironment("sandbox");setDesiredEnabled(false);setSelectedAccount("");setAccountPopup(popup);setCopyNotice("");};
+ const open=(id:string,popup:"test"|"reveal"|null=null)=>{setMerchantProvider(id);setMerchantBranch(filterBranch||null);setScopeBranch(filterBranch||null);setScopePop(filterPop);setDraftEnvironment("sandbox");setDesiredEnabled(false);setSelectedAccount("");setAccountPopup(popup);setCopyNotice("");};
  const copy=async(value:string)=>{try{await navigator.clipboard.writeText(value);setCopyNotice("URL copied");}catch{setCopyNotice("Copy unavailable; select the URL manually.");}};
  
  const current=drawerRows.find(m=>String(m.id)===selectedAccount)||(drawerRows.length===1?drawerRows[0]:undefined);
@@ -272,7 +287,7 @@ export default function PaymentSettings(){
  <nav className="pg-tabs" aria-label="Payment settings sections"><button className="pg-tab" aria-pressed={activeTab==="gateways"} onClick={()=>setActiveTab("gateways")}>Payment Gateways</button><button className="pg-tab" aria-pressed={activeTab==="permissions"} onClick={()=>setActiveTab("permissions")}>ISP &amp; Role Permissions</button></nav>
  {actionData?.message&&<p role="status">{actionData.message}</p>}{actionData?.error&&<p role="alert" style={{color:"#b42318"}}>{actionData.error}</p>}{copyNotice&&<p role="status">{copyNotice}</p>}
  {activeTab==="permissions"?<div style={{display:"grid",gap:16}}><section className="pg-card" style={{borderTopColor:"#7A2382"}}><h2>ISP / Tenant Gateway &amp; Feature Access</h2><p className="pg-muted">Effective access for this installation. Only the authenticated Central Master Admin can edit ISP grants.</p><div className="pg-meta">{known.map(c=><div key={c.id}><span>{c.name}</span><b>{providers.includes(c.id)?"Allowed":"Blocked"}</b></div>)}{data.effectiveFeatures.map(f=><div key={f.key}><span>{f.key.replaceAll("_"," ")}</span><b>{f.allowed?"Allowed":"Blocked"}</b></div>)}</div>{data.masterLink?<a href={data.masterLink}>Manage ISP permissions in Master Admin</a>:<p className="pg-muted">Master Admin origin has not been configured for this installation.</p>}</section><section className="pg-card" style={{borderTopColor:"#0088cc"}}><h2>Staff Role Payment Permissions</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",fontSize:12,textAlign:"left"}}><thead><tr><th>Role</th><th>Permission</th><th>Mapping</th></tr></thead><tbody>{data.roleMappings.map(r=><tr key={r.role_key+r.permission_key}><td>{r.role_name}</td><td>{r.permission_key}</td><td>{r.allowed?"Allowed":"Blocked"}</td></tr>)}</tbody></table></div><p className="pg-muted">Stored custom-role grants; effective access also depends on Central Policy and existing server checks. Built-in administrator roles remain protected.</p>{data.roleMappings.length>0&&<Link to="/staff-permissions">Manage staff roles</Link>}<h3>Manual collection settings</h3>{SETTLEMENT_GATEWAYS.filter(g=>["cash","manual_send_money"].includes(g)&&providers.includes(g)).map(g=><Form method="post" key={g}><input type="hidden" name="gateway" value={g}/><label>{labels[g]} <select name="settlement_mode" defaultValue={data.modes.find(m=>m.gateway===g)?.settlement_mode||"manual"} disabled={!data.canEdit}><option value="manual">Manual</option><option value="auto">Auto</option></select></label><button disabled={!data.canEdit}>Save Mode</button></Form>)}</section></div>:<>
- {!data.branches.length&&<p role="status" className="pg-muted">No authorized active branches. Ask the Super Admin to assign your Branch/POP access in staff permissions. Existing access restrictions are preserved.</p>}<div className="pg-filter"><div style={{display:"flex",gap:8,flexWrap:"wrap"}}><label>Branch <select value={filterBranch} onChange={e=>{setFilterBranch(e.target.value);setMerchantBranch(e.target.value);setScopeBranch(e.target.value);setFilterPop("");setScopePop("");setSelectedAccount("");setAccountPopup(null);}}><option value="">All branches</option>{data.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label><label>POP <select value={filterPop} onChange={e=>{setFilterPop(e.target.value);setScopePop(e.target.value);setSelectedAccount("");setAccountPopup(null);}}><option value="">All POPs</option>{data.pops.filter(p=>!filterBranch||String(p.branch_id)===filterBranch).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div><div className="pg-pills">{["All","Mobile Banking","PayBill","Cards & International","Webhook"].map(c=><button key={c} className="pg-tab" aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}</div></div>
+ {!data.branches.length&&<p role="status" className="pg-muted">No authorized active branches. Ask the Super Admin to assign your Branch/POP access in staff permissions. Existing access restrictions are preserved.</p>}<div className="pg-filter"><div style={{display:"flex",gap:8,flexWrap:"wrap"}}><label>Branch <select value={filterBranch} onChange={e=>{setFilterBranch(e.target.value);setMerchantBranch(e.target.value||null);setScopeBranch(e.target.value||null);setFilterPop("");setScopePop("");setSelectedAccount("");setAccountPopup(null);}}><option value="">All branches</option>{data.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label><label>POP <select value={filterPop} onChange={e=>{setFilterPop(e.target.value);setScopePop(e.target.value);setSelectedAccount("");setAccountPopup(null);}}><option value="">All POPs</option>{data.pops.filter(p=>!filterBranch||String(p.branch_id)===filterBranch).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div><div className="pg-pills">{["All","Mobile Banking","PayBill","Cards & International","Webhook"].map(c=><button key={c} className="pg-tab" aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}</div></div>
  <div className="pg-split"><nav className="pg-master" aria-label="Payment providers"><div style={{padding:14,borderBottom:"1px solid var(--pg-border)"}}><strong>Payment providers</strong><small className="pg-muted" style={{display:"block",marginTop:4}}>{cards.length} permitted gateways</small></div>{cards.filter(c=>category==="All"||c.category===category).map(c=>{
  const rows=data.merchants.filter(m=>matchesProvider(m.provider,c.id)&&withinScope(m));
  const now=Date.now();
