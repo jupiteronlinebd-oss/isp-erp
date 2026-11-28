@@ -11,7 +11,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
 }
 export default function MyPayslips(){
  const {t}=useUiLanguage();
- const {name,payslips}=useLoaderData<typeof loader>();
+ const {name,payslips}=useLoaderData<typeof loader>() as {name:string;payslips:{id:number;month:string;net_salary:number;status:string;approved_at:string|null;paid_date:string|null}[]};
  return <main style={{maxWidth:1030,margin:"0 auto",display:"grid",gap:15,color:"#173047"}}>
   <header><div style={{fontSize:12,color:"#64748b"}}>{t("JupiterBD ERP / HR & Payroll / Staff Self Service")}</div><h1 style={{fontSize:25,margin:"5px 0"}}>{t("My Payslips")}</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>{t("Approved and paid salary statements for")} {name}. {t("Your own records only; pending drafts are not published to Staff.")}</p></header>
   <section style={{background:"#fff",border:"1px solid #dce5ef",borderRadius:12,padding:16,overflowX:"auto"}}>
