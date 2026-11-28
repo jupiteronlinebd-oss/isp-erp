@@ -20,7 +20,7 @@ const response=(data:unknown,status=200)=>Response.json(data,{status,headers:{"C
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return response({success:false,error:"Staff login required"},401);
- if(!hasPermission(s,"payments.settlement.view")&&!hasPermission(s,"payments.settlement.settings"))
+ if(!hasPermission(s,"payment.view")||(!hasPermission(s,"payments.settlement.view")&&!hasPermission(s,"payments.settlement.settings")))
   return response({success:false,error:"Settlement settings permission required"},403);
  const modes=(await env.DB.prepare(
   "SELECT gateway,settlement_mode,updated_at FROM payment_gateway_settlement_modes ORDER BY gateway"
@@ -35,7 +35,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  return response({success:true,modes,branches:(branches.results||[]).filter(b=>assigned===null||assigned.some(a=>a.branch_id===b.id)),pops:(pops.results||[]).filter(p=>allowed(p.branch_id,p.id)),scopes:(scopes.results||[]).filter(x=>allowed(x.branch_id,x.pop_id)),merchants:visibleMerchants.map(m=>({...m,last_verification_at:evidenceById.get(String(m.id))||null})),
   callbackOrigin:new URL(request.url).origin,
   credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
-  canEdit:hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
+  canEdit:hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
   note:"Auto applies only after server-to-server merchant verification; it never trusts a redirect or customer-entered TrxID."});
 }
 export async function action({context,request}:ActionFunctionArgs){
@@ -43,7 +43,7 @@ export async function action({context,request}:ActionFunctionArgs){
  if(!isSameOrigin(request))return response({success:false,error:"Same origin required"},403);
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return response({success:false,error:"Login required"},401);
- if(!hasPermission(s,"payments.settlement.settings")||!["admin","super_admin"].includes(s.role))
+ if(!hasPermission(s,"payment.configure")||!hasPermission(s,"payments.settlement.settings")||!["admin","super_admin"].includes(s.role))
   return response({success:false,error:"Admin settlement settings permission required"},403);
  const form=await request.formData();
  const intent=String(form.get("intent")||"settlement");
