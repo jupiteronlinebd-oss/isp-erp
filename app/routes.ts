@@ -225,6 +225,8 @@ export default [
   route("api/orders", "routes/api.orders.tsx"),
   route("api/package-history", "routes/api.package-history.tsx"),
   route("api/pay", "routes/api.pay.tsx"),
+  route("api/bkash-billquery", "routes/api.paybill-query.ts", {id:"bkash-paybill-query"}),
+  route("api/nagad-billquery", "routes/api.paybill-query.ts", {id:"nagad-paybill-query"}),
   route("api/profile", "routes/api.profile.tsx"),
   route("api/sms-logs", "routes/api.sms-logs.tsx"),
   route("api/sms-send", "routes/api.sms-send.tsx"),
