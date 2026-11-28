@@ -480,10 +480,16 @@ const routerCollectionScopeSQL="d.mikrotik_router_id=? AND lower(coalesce(d.devi
 const routerCollectionDeviceSQL="EXISTS(SELECT 1 FROM network_devices d WHERE d.id=? AND "+routerCollectionScopeSQL+")";
 const routerCollectionDeviceArgs=(row:RouterLink,deviceId:number)=>[deviceId,row.id,row.branch_id,row.pop_id];
 const validRouterInterface=(v:unknown):v is string=>typeof v==="string"&&v.length>=1&&v.length<=128&&v.trim()===v&&!/[\u0000-\u001f\u007f]/.test(v);
-type RouterCollectionGrant={generation:string;binding:string;test_revision:string;revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean};
+// Only exact canonical unicast IPv4 literals are allowed in this read-only
+// RouterOS ping operation. Legacy grants retain their existing target; new
+// grants must explicitly authorize their own target.
+const validOraclePingTarget=(v:unknown):v is string=>typeof v==="string"&&/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/.test(v)&&v.split(".").every(x=>Number(x)<=255)&&Number(v.split(".")[0])>0&&Number(v.split(".")[0])<224&&Number(v.split(".")[0])!==127;
+type RouterCollectionGrant={generation:string;binding:string;test_revision:string;revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean;ping_target?:string};
+const oraclePingTarget=(c:RouterCollectionGrant)=>c.ping_target??"1.1.1.1";
+const oraclePingFields=(c:RouterCollectionGrant)=>c.ping_target===undefined?{}:{ping_target:c.ping_target};
 function routerCollectionGrant(raw:string|null):RouterCollectionGrant|null{
  const g=parse<RouterCollectionGrant>(raw);
- return g&&hashPattern.test(g.generation)&&hashPattern.test(g.test_revision)&&hashPattern.test(g.revision)&&typeof g.binding==="string"&&Number.isSafeInteger(g.device_id)&&g.device_id>0&&validRouterInterface(g.bandwidth_interface)&&typeof g.ping_enabled==="boolean"?g:null;
+ return g&&hashPattern.test(g.generation)&&hashPattern.test(g.test_revision)&&hashPattern.test(g.revision)&&typeof g.binding==="string"&&Number.isSafeInteger(g.device_id)&&g.device_id>0&&validRouterInterface(g.bandwidth_interface)&&typeof g.ping_enabled==="boolean"&&(g.ping_target===undefined||g.ping_enabled&&validOraclePingTarget(g.ping_target))?g:null;
 }
 async function collectionDeviceMatches(db:D1Database,row:RouterLink,deviceId:number){
  const found=await db.prepare("SELECT "+routerCollectionDeviceSQL+" AS allowed").bind(...routerCollectionDeviceArgs(row,deviceId)).first<{allowed:number}>();
@@ -495,7 +501,7 @@ async function currentRouterCollection(env:OracleSyncEnv,row:RouterLink,reg:Regi
 }
 function oracleRouterMetricKeys(c:RouterCollectionGrant){
  return ["cpu_load_percent","memory_total_bytes","memory_free_bytes","active_pppoe_sessions","rx_bps","tx_bps","sample_seconds",
-  ...(c.ping_enabled?["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"].map(field=>"ping_1.1.1.1_"+field):[])];
+  ...(c.ping_enabled?["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"].map(field=>"ping_"+oraclePingTarget(c)+"_"+field):[])];
 }
 // Read back only the latest complete, exact event of the current grant. A
 // recent receipt is evidence of ERP ingest, not proof that the host is still
@@ -553,17 +559,17 @@ async function oracleRouterCollectionAdmin(env:OracleSyncEnv,staffId:number,body
   try{
    const readback=await readOracleRouterMeasurement(env,row,c,regRaw,testRaw,raw);
    if(!readback)return noStore({success:false,error:"Collection authorization changed; refresh."},409);
-   return noStore({success:true,state:"authorized",revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,collection_active:false,...readback});
+   return noStore({success:true,state:"authorized",revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,...oraclePingFields(c),collection_active:false,...readback});
   }catch{return noStore({success:false,error:"Measurement readback unavailable"},503)}
  }
  if(op!=="oracle_router_collection_authorize")return noStore({success:false,error:"Unknown Oracle collection operation."},400);
  if(!reg||regRaw===null||!g||testRaw===null||!protectedRouterTest(g,reg,row)||!fresh(g.verified_at)||body.test_revision!==g.revision)
   return noStore({success:false,error:"Fresh exact protected API test and independently verified RouterBOARD serial required."},409);
- if(body.collection_confirmed!==true||!Number.isSafeInteger(body.device_id)||body.device_id<1||!validRouterInterface(body.bandwidth_interface)||typeof body.ping_enabled!=="boolean")
-  return noStore({success:false,error:"Explicit read-only collection confirmation, linked NMS device and verified interface required."},400);
+ if(body.collection_confirmed!==true||!Number.isSafeInteger(body.device_id)||body.device_id<1||!validRouterInterface(body.bandwidth_interface)||typeof body.ping_enabled!=="boolean"||(body.ping_enabled?!validOraclePingTarget(body.ping_target):body.ping_target!==undefined))
+  return noStore({success:false,error:"Explicit read-only collection confirmation, linked NMS device, verified interface and a valid IPv4 ping target when enabled required."},400);
  if(!await collectionDeviceMatches(env.DB,row,body.device_id))return noStore({success:false,error:"NMS device must belong to this router and Branch/POP."},409);
- const c:RouterCollectionGrant={generation:reg.generation,binding:routerBinding(row),test_revision:g.revision,device_id:body.device_id,bandwidth_interface:body.bandwidth_interface,ping_enabled:body.ping_enabled,
-  revision:await digestHex(JSON.stringify([reg.generation,routerBinding(row),g.revision,body.device_id,body.bandwidth_interface,body.ping_enabled,hexToken()]))};
+ const c:RouterCollectionGrant={generation:reg.generation,binding:routerBinding(row),test_revision:g.revision,device_id:body.device_id,bandwidth_interface:body.bandwidth_interface,ping_enabled:body.ping_enabled,...(body.ping_enabled?{ping_target:body.ping_target}:{}),
+  revision:await digestHex(JSON.stringify([reg.generation,routerBinding(row),g.revision,body.device_id,body.bandwidth_interface,body.ping_enabled,body.ping_target??null,hexToken()]))};
  if(!await saveControl(env.DB,key,raw,c,staffId,op,row.id,undefined,undefined,{row,registration:regRaw,testRaw,collectionDeviceId:c.device_id}))
   return noStore({success:false,error:"Router, device or test changed during authorization."},409);
  return noStore({success:true,state:"authorized",revision:c.revision,device_id:c.device_id,collection_active:false,erp_ingest_verified:false});
@@ -582,7 +588,7 @@ async function oracleRouterCollectionConfig(env:OracleSyncEnv,row:RouterLink,reg
  if(!await oracleSnapshotMatches(env.DB,[registrationSnapshotSQL,registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL,routerCollectionDeviceSQL],
   [oracleKey,regRaw,routerGrantKey(row.id),testRaw,key,raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)]))
   return noStore({success:false,error:"Collection authorization changed."},409);
- return noStore({success:true,router_id:row.id,telemetry_router_id:row.telemetry_router_id,device_id:c.device_id,revision:c.revision,test_revision:c.test_revision,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,
+ return noStore({success:true,router_id:row.id,telemetry_router_id:row.telemetry_router_id,device_id:c.device_id,revision:c.revision,test_revision:c.test_revision,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,...oraclePingFields(c),
   host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...routerPathAttestations(g),
   credential:{username:credential.username,password:credential.password},ingest_token,collection_active:false,erp_ingest_verified:false});
 }
@@ -857,10 +863,10 @@ function normalizeOracleRouterMeasurement(b:any,c:RouterCollectionGrant){
  const metrics:{key:string;value:number|null}[]=fields.map(key=>({key,value:m[key]}));
  if(c.ping_enabled){
   const p=b.ping;
-  if(!exactObjectKeys(p,["target","sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])||p.target!=="1.1.1.1"||p.sent!==3||!boundedNumber(p.received,0,3,true)||!boundedNumber(p.packet_loss_percent,0,100)||p.packet_loss_percent!==Math.round((3-p.received)*10000/3)/100)return null;
+  if(!exactObjectKeys(p,["target","sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])||p.target!==oraclePingTarget(c)||p.sent!==3||!boundedNumber(p.received,0,3,true)||!boundedNumber(p.packet_loss_percent,0,100)||p.packet_loss_percent!==Math.round((3-p.received)*10000/3)/100)return null;
   if(p.received===0){if(p.min_rtt_us!==null||p.avg_rtt_us!==null||p.max_rtt_us!==null)return null}
   else if(!boundedNumber(p.min_rtt_us,0,10000000,true)||!boundedNumber(p.max_rtt_us,p.min_rtt_us,10000000,true)||!boundedNumber(p.avg_rtt_us,p.min_rtt_us,p.max_rtt_us))return null;
-  for(const field of ["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])metrics.push({key:"ping_1.1.1.1_"+field,value:p[field]});
+  for(const field of ["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])metrics.push({key:"ping_"+oraclePingTarget(c)+"_"+field,value:p[field]});
  }
  return {event_id:b.event_id,source_timestamp:b.source_timestamp,metrics};
 }
@@ -1032,7 +1038,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
    const scanned=(page.results||[]).slice(0,50);
    // Old controllers and launcher discovery never receive collection data.
    // An opted-in controller discovers only the current exact approved grant.
-   const collections=new Map<number,{revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean}>();
+   const collections=new Map<number,{revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean;ping_target?:string}>();
    if(url.searchParams.get("collections")==="1"){
      const eligible=scanned.filter(row=>protectedRouterTest(routerGrant(row.grant_value),reg,row));
      if(eligible.length){
@@ -1041,7 +1047,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
        const grants=new Map((found.results||[]).map(row=>[row.key,row.value]));
        for(const row of eligible){
          const c=await currentRouterCollection(env,row,reg,routerGrant(row.grant_value),grants.get(routerCollectionKey(row.id))??null);
-         if(c)collections.set(row.id,{revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled});
+         if(c)collections.set(row.id,{revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,...oraclePingFields(c)});
        }
      }
    }

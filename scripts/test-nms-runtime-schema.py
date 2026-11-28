@@ -885,7 +885,9 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  assert.deepEqual((await (await admin("oracle_router_collection_options")).json()).devices,[]);db.exec("UPDATE network_devices SET status='online' WHERE id=7");
  beforeBatch=()=>put(testKey,{...test,last_result:"pending",reason:null});
  assert.equal((await admin("oracle_router_collection_options")).status,409);put(testKey,test);
- const grant={test_revision:testRevision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true,collection_confirmed:true};
+ const grant={test_revision:testRevision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true,ping_target:"192.0.2.9",collection_confirmed:true};
+ for(const ping_target of [undefined,"","127.0.0.1","224.0.0.1","192.0.02.9","192.0.2.256","192.0.2.9\n"])assert.equal((await admin("oracle_router_collection_authorize",{...grant,ping_target})).status,400);
+ assert.equal((await admin("oracle_router_collection_authorize",{...grant,ping_enabled:false})).status,400);
  assert.equal((await admin("oracle_router_collection_authorize",{...grant,collection_confirmed:false})).status,400);
  for(const device_id of [8,9])assert.equal((await admin("oracle_router_collection_authorize",{...grant,device_id})).status,409);
  put(testKey,{...test,expected_routerboard_serial:null});assert.equal((await admin("oracle_router_collection_authorize",grant)).status,409);put(testKey,test);
@@ -895,18 +897,19 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  const readback=async()=>await (await admin("oracle_router_collection_status")).json();
  let observed=await readback();assert.equal(observed.measurement_state,"no_sample");assert.equal(observed.erp_ingest_verified,false);
  assert.equal(observed.last_measurement,undefined);assert.equal(observed.ingest_token,undefined);
- const configResponse=await machine("collection=1&revision="+c.revision);assert.equal(configResponse.status,200);const cfg=await configResponse.json();assert.equal(cfg.port,2208);assert.equal(cfg.device_id,7);assert.equal(cfg.credential.username,"fixture-reader");assert.notEqual(cfg.ingest_token,host);assert.equal(cfg.collection_active,false);
+ const configResponse=await machine("collection=1&revision="+c.revision);assert.equal(configResponse.status,200);const cfg=await configResponse.json();assert.equal(cfg.port,2208);assert.equal(cfg.device_id,7);assert.equal(cfg.ping_target,"192.0.2.9");assert.equal(cfg.credential.username,"fixture-reader");assert.notEqual(cfg.ingest_token,host);assert.equal(cfg.collection_active,false);
  const ordinary=await (await machine("unused=1")).json();assert.equal(ordinary.credential,undefined);assert.equal(ordinary.ingest_token,undefined);
  const manifest=async(extra="")=>oracleRouterMachine(new Request("https://erp.example.test/api/nms/agent-config?collector=oracle-router&host_manifest=1"+extra,{headers:{Authorization:"Bearer "+host}}),env);
  const plainManifest=await (await manifest()).json();assert.equal(plainManifest.routers[0].collection,undefined);
- const optedManifest=await (await manifest("&collections=1")).json();assert.deepEqual(optedManifest.routers[0].collection,{revision:c.revision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true});
+ const optedManifest=await (await manifest("&collections=1")).json();assert.deepEqual(optedManifest.routers[0].collection,{revision:c.revision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true,ping_target:"192.0.2.9"});
  assert.equal(optedManifest.routers[0].credential,undefined);assert.equal(optedManifest.routers[0].ingest_token,undefined);
  assert.equal((await machine("collection=1&revision="+"f".repeat(64))).status,409);
- const sample={revision:c.revision,event_id:"f".repeat(64),source_timestamp:new Date().toISOString(),measured:{cpu_load_percent:15,memory_total_bytes:8192,memory_free_bytes:4096,active_pppoe_sessions:10,rx_bps:2500,tx_bps:1000,sample_seconds:3},ping:{target:"1.1.1.1",sent:3,received:2,packet_loss_percent:33.33,min_rtt_us:100,avg_rtt_us:150,max_rtt_us:200}};
+ const sample={revision:c.revision,event_id:"f".repeat(64),source_timestamp:new Date().toISOString(),measured:{cpu_load_percent:15,memory_total_bytes:8192,memory_free_bytes:4096,active_pppoe_sessions:10,rx_bps:2500,tx_bps:1000,sample_seconds:3},ping:{target:"192.0.2.9",sent:3,received:2,packet_loss_percent:33.33,min_rtt_us:100,avg_rtt_us:150,max_rtt_us:200}};
  const send=(body=sample,token=cfg.ingest_token)=>machine("measurements=1",token,body);
  assert.equal((await send(sample,host)).status,401);assert.equal(count(),0);
  assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:"2500"}})).status,422);
  assert.equal((await send({...sample,ping:{...sample.ping,packet_loss_percent:0}})).status,422);
+ assert.equal((await send({...sample,ping:{...sample.ping,target:"192.0.2.10"}})).status,422);
  assert.equal((await send({...sample,source_timestamp:new Date(Date.now()-11*60000).toISOString()})).status,422);
  beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await send()).status,409);assert.equal(count(),0);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
  beforeBatch=()=>put(collectKey,{revoked:true});assert.equal((await send()).status,409);assert.equal(count(),0);db.prepare("UPDATE settings SET value=? WHERE key=?").run(stored,collectKey);
@@ -936,6 +939,7 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  observed=await readback();assert.equal(observed.measurement_state,"fresh");assert.equal(observed.erp_ingest_verified,true);assert.equal(observed.collection_active,false);
  assert.equal(observed.last_measurement.source,"oracle-router");assert.equal(observed.last_measurement.source_timestamp,sample.source_timestamp);
  assert.equal(observed.last_measurement.metrics.find(m=>m.key==="rx_bps").value,2500);
+ assert.equal(observed.ping_target,"192.0.2.9");assert.equal(observed.last_measurement.metrics.find(m=>m.key==="ping_192.0.2.9_received").value,2);
  assert.equal(observed.ingest_token,undefined);assert.equal(observed.credential,undefined);
  // A different source, a different revision, or a device scope change cannot
  // be read as the current Oracle grant's measurement.

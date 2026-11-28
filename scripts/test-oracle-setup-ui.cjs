@@ -40,6 +40,10 @@ function harness(replies,{helperError=false,helperWait=null,collection=false,man
  const panel=harness([noGrant,options,response({success:true}),receipt,options,response({success:true}),noGrant,options],{collection:true});
  assert.equal(panel.requests.length,0);panel.named('oracle-collection-open').props.onClick();await panel.settle();await panel.settle();
  assert.equal(panel.requests.length,2);assert.equal(panel.named('oracle-collection-authorize').props.disabled,true);
+ panel.named("oracle-collection-ping").props.onChange({target:{checked:true}});panel.render();
+ assert.equal(panel.named("oracle-collection-ping-target").props.value,"");assert.equal(panel.named("oracle-collection-authorize").props.disabled,true);
+ panel.named("oracle-collection-ping-target").props.onChange({target:{value:"192.0.2.9"}});panel.render();
+ panel.named("oracle-collection-ping").props.onChange({target:{checked:false}});panel.render();
  panel.named('oracle-collection-device').props.onChange({target:{value:"7"}});panel.named('oracle-collection-interface').props.onChange({target:{value:"ether1"}});panel.named('oracle-collection-confirm').props.onChange({target:{checked:true}});panel.render();
  panel.named('oracle-collection-authorize').props.onClick();panel.named('oracle-collection-authorize').props.onClick();await panel.settle();
  assert.deepEqual(panel.requests[2].body,{operation:"oracle_router_collection_authorize",router_id:3,test_revision:sample,device_id:7,bandwidth_interface:"ether1",ping_enabled:false,collection_confirmed:true});

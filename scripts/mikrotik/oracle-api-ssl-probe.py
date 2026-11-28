@@ -369,8 +369,20 @@ def ping_duration_us(value):
         raise ValueError("ping duration out of range")
     return duration
 
-def measured_ping(rows):
-    # The fixed command sends exactly three unicast requests. A partial,
+def approved_ping_target(value):
+    # Canonical IPv4 only: never accept DNS, CLI fragments or additional words.
+    if not isinstance(value, str):
+        raise ValueError("invalid ping target")
+    address = ipaddress.IPv4Address(value)
+    first = address.packed[0]
+    if str(address) != value or first == 0 or first == 127 or first >= 224:
+        raise ValueError("invalid ping target")
+    return value
+
+
+def measured_ping(rows, target="1.1.1.1"):
+    target = approved_ping_target(target)
+    # The bounded command sends exactly three unicast requests. A partial,
     # unsupported or contradictory reply is not evidence of packet loss.
     if len(rows) != 3:
         raise ValueError("incomplete ping observation")
@@ -381,16 +393,16 @@ def measured_ping(rows):
         status = row.get("status", "")
         host = row.get("host")
         if status == "timeout":
-            if row.get("time") not in (None, "") or host not in (None, "", "1.1.1.1"):
+            if row.get("time") not in (None, "") or host not in (None, "", target):
                 raise ValueError("contradictory timeout")
-        elif status in ("", "echo reply") and host == "1.1.1.1":
+        elif status in ("", "echo reply") and host == target:
             times.append(ping_duration_us(row.get("time")))
         else:
             raise ValueError("unsupported ping reply")
         if "sent" in row or "received" in row:
             if row.get("sent") != str(seq + 1) or row.get("received") != str(len(times)):
                 raise ValueError("contradictory cumulative ping counts")
-    return {"target": "1.1.1.1", "sent": 3, "received": len(times),
+    return {"target": target, "sent": 3, "received": len(times),
             "packet_loss_percent": round((3 - len(times)) * 100 / 3, 2),
             "min_rtt_us": min(times) if times else None,
             "avg_rtt_us": round(sum(times) / len(times), 3) if times else None,
@@ -413,6 +425,8 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
     transport, port, _ = connection_plan({**r, "alternate_management_hosts": []}, ip, test_only=test_only)
     if measure:
         measurement_config(r)
+        if ping:
+            target = approved_ping_target(r.get("ping_target", "1.1.1.1"))
     user, password = credential if credential is not None else (os.environ.get(r["username_env"]), os.environ.get(r["password_env"]))
     if not user or not password or len(user) > 256 or len(password) > 1024:
         raise ValueError("credentials unavailable")
@@ -487,9 +501,9 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                 result["measured"] = measured_metrics(r, read_metric)
                 # Do not duplicate full-table health/PPP/interface polls.
                 if ping:
-                    conn.sendall(sentence(PING))
+                    conn.sendall(sentence(("/ping", "=address=" + target, "=count=3", "=interval=1s")))
                     rows = reader.response()
-                    result["ping"] = measured_ping(rows)
+                    result["ping"] = measured_ping(rows, target)
                     result["ping_reply_records"] = result["ping"]["received"]
                 return result
             for key, flag, cmd in (

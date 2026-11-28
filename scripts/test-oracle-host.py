@@ -609,6 +609,33 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(self.reads, [])
         self.assertEqual(self.sends, [])
 
+    def test_explicit_ping_target_and_exact_grant(self):
+        target = "192.0.2.9"
+        self.descriptor["ping_target"] = target
+        self.grant["ping_target"] = "192.0.2.10"
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.assertEqual(self.reads, [])
+        self.grant["ping_target"] = target
+        original = self.read
+        def dynamic_read(router, ip, ca, ping, **kwargs):
+            self.assertEqual(router["ping_target"], target)
+            result = original(router, ip, ca, ping, **kwargs)
+            result["ping"]["target"] = target
+            return result
+        self.read = dynamic_read
+        self.assertEqual(self.collect(), "collected")
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(self.probe.strict_json(self.sends[0])["ping"]["target"], target)
+
+    def test_invalid_explicit_ping_target_never_polls(self):
+        for target in ("127.0.0.1", "224.0.0.1", "192.0.02.9", "192.0.2.256", "192.0.2.9\n"):
+            self.descriptor["ping_target"] = self.grant["ping_target"] = target
+            with self.assertRaises(ValueError):
+                self.collect()
+        self.assertEqual(self.reads, [])
+        self.assertEqual(self.sends, [])
+
     def test_terminal_receipt_mismatch_retains_and_blocks(self):
         self.failure = "bad_ack"
         with self.assertRaises(self.controller.MeasurementRejected):

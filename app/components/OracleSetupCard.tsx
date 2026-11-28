@@ -147,13 +147,14 @@ export default function OracleSetupCard() {
 
 
 type OracleCollectionOptions={router_id:number;can_authorize:boolean;test_revision?:string;devices:{id:number;name:string}[]};
-type OracleCollectionStatus={state:string;revision?:string;device_id?:number;bandwidth_interface?:string;ping_enabled?:boolean;measurement_state?:string;erp_ingest_verified?:boolean;last_measurement?:{source:string;source_timestamp:string;metrics:{key:string;value:number|null}[]}};
+type OracleCollectionStatus={state:string;revision?:string;device_id?:number;bandwidth_interface?:string;ping_enabled?:boolean;ping_target?:string;measurement_state?:string;erp_ingest_verified?:boolean;last_measurement?:{source:string;source_timestamp:string;metrics:{key:string;value:number|null}[]}};
 // Opening/refreshing is read-only. Authorization is not host activation.
 export function OracleRouterCollectionPanel({routerId}:{routerId:number}){
  const {t}=useUiLanguage();
  const [opened,setOpened]=useState(false);
  const [snapshot,setSnapshot]=useState<{status:OracleCollectionStatus;options:OracleCollectionOptions;checkedAt:string}|null>(null);
- const [device,setDevice]=useState(""),[iface,setIface]=useState(""),[ping,setPing]=useState(false),[confirmed,setConfirmed]=useState(false);
+ const [device,setDevice]=useState(""),[iface,setIface]=useState(""),[ping,setPing]=useState(false),[pingTarget,setPingTarget]=useState(""),[confirmed,setConfirmed]=useState(false);
+ const validPingTarget=/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/.test(pingTarget)&&pingTarget.split(".").every(x=>Number(x)<=255)&&Number(pingTarget.split(".")[0])>0&&Number(pingTarget.split(".")[0])<224&&Number(pingTarget.split(".")[0])!==127;
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const active=useRef(false),pending=useRef(false),request=useRef<AbortController|null>(null);
  async function call(operation:string,extra:Record<string,unknown>,signal:AbortSignal){
@@ -167,8 +168,8 @@ export function OracleRouterCollectionPanel({routerId}:{routerId:number}){
   let extra:Record<string,unknown>={};
   if(operation==="oracle_router_collection_authorize"){
    const options=snapshot?.options;
-   if(!options?.can_authorize||!options.test_revision||snapshot?.status.state==="authorized"||!options.devices.some(d=>String(d.id)===device)||!confirmed||!iface.trim()||iface.trim()!==iface||iface.length>128||/[\u0000-\u001f\u007f]/.test(iface))return;
-   extra={test_revision:options.test_revision,device_id:Number(device),bandwidth_interface:iface,ping_enabled:ping,collection_confirmed:true};
+   if(!options?.can_authorize||!options.test_revision||snapshot?.status.state==="authorized"||!options.devices.some(d=>String(d.id)===device)||!confirmed||!iface.trim()||iface.trim()!==iface||iface.length>128||/[\u0000-\u001f\u007f]/.test(iface)||ping&&!validPingTarget)return;
+   extra={test_revision:options.test_revision,device_id:Number(device),bandwidth_interface:iface,ping_enabled:ping,...(ping?{ping_target:pingTarget}:{}),collection_confirmed:true};
   }
   if(operation==="oracle_router_collection_revoke"&&(!snapshot||snapshot.status.state==="not_configured"||!window.confirm(t("Revoke this router's read-only collection authorization?"))))return;
   pending.current=true;setBusy(true);setNotice("");setSnapshot(null);setConfirmed(false);
@@ -197,7 +198,8 @@ export function OracleRouterCollectionPanel({routerId}:{routerId:number}){
  const status=snapshot?.status,options=snapshot?.options,measurement=status?.last_measurement;
  const canAuthorize=!!options?.can_authorize&&!!options.test_revision&&status?.state!=="authorized";
  const showMeasurement=status?.state==="authorized"&&(status.measurement_state==="fresh"||status.measurement_state==="stale")&&measurement?.source==="oracle-router"&&Array.isArray(measurement.metrics);
- const metricLabels:Record<string,string>={cpu_load_percent:"CPU (%)",memory_total_bytes:"Total memory (bytes)",memory_free_bytes:"Free memory (bytes)",active_pppoe_sessions:"Active PPPoE sessions",rx_bps:"RX (bps)",tx_bps:"TX (bps)",sample_seconds:"Sample duration (s)","ping_1.1.1.1_sent":"Ping 1.1.1.1 sent","ping_1.1.1.1_received":"Ping 1.1.1.1 received","ping_1.1.1.1_packet_loss_percent":"Ping loss (%)","ping_1.1.1.1_min_rtt_us":"Min RTT (µs)","ping_1.1.1.1_avg_rtt_us":"Avg RTT (µs)","ping_1.1.1.1_max_rtt_us":"Max RTT (µs)"};
+ const displayedPingTarget=status?.ping_target??"1.1.1.1";
+ const metricLabels:Record<string,string>={cpu_load_percent:"CPU (%)",memory_total_bytes:"Total memory (bytes)",memory_free_bytes:"Free memory (bytes)",active_pppoe_sessions:"Active PPPoE sessions",rx_bps:"RX (bps)",tx_bps:"TX (bps)",sample_seconds:"Sample duration (s)",["ping_"+displayedPingTarget+"_sent"]:"Ping "+displayedPingTarget+" sent",["ping_"+displayedPingTarget+"_received"]:"Ping "+displayedPingTarget+" received",["ping_"+displayedPingTarget+"_packet_loss_percent"]:"Ping loss (%)",["ping_"+displayedPingTarget+"_min_rtt_us"]:"Min RTT (µs)",["ping_"+displayedPingTarget+"_avg_rtt_us"]:"Avg RTT (µs)",["ping_"+displayedPingTarget+"_max_rtt_us"]:"Max RTT (µs)"};
  return <section data-section-key="oracle-router-collection" style={{display:"grid",gap:8,padding:10,border:"1px solid #cbd5e1",borderRadius:8,fontSize:13}}>
   <button type="button" name="oracle-collection-open" aria-expanded={opened} onClick={()=>{if(!busy){setSnapshot(null);setConfirmed(false);setNotice("");setOpened(!opened)}}} disabled={busy}>{t("Read-only collection authorization & measurements")}</button>
   {opened&&<>
@@ -216,9 +218,10 @@ export function OracleRouterCollectionPanel({routerId}:{routerId:number}){
     <label>{t("NMS device")} <select name="oracle-collection-device" value={device} onChange={e=>{setDevice(e.target.value);setConfirmed(false)}} disabled={busy}><option value="">{t("Select device")}</option>{options?.devices.map(d=><option key={d.id} value={String(d.id)}>{d.name} (#{d.id})</option>)}</select></label>
     {options?.devices.length===0&&<small>{t("No linked NMS router device in this Branch/POP.")}</small>}
     <label>{t("Bandwidth interface name")} <input name="oracle-collection-interface" value={iface} maxLength={128} onChange={e=>{setIface(e.target.value);setConfirmed(false)}} disabled={busy}/></label>
-    <label><input type="checkbox" name="oracle-collection-ping" checked={ping} onChange={e=>{setPing(e.target.checked);setConfirmed(false)}} disabled={busy}/> {t("Measure ping to 1.1.1.1")}</label>
+    <label><input type="checkbox" name="oracle-collection-ping" checked={ping} onChange={e=>{setPing(e.target.checked);setConfirmed(false)}} disabled={busy}/> {t("Measure ping")}</label>
+    {ping&&<label>{t("Approved ping target (IPv4)")} <input name="oracle-collection-ping-target" value={pingTarget} maxLength={15} onChange={e=>{setPingTarget(e.target.value);setConfirmed(false)}} disabled={busy}/></label>}
     <label><input type="checkbox" name="oracle-collection-confirm" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} disabled={busy}/> {t("I confirm the linked device, verified interface and read-only collection.")}</label>
-    <button type="button" name="oracle-collection-authorize" disabled={busy||!confirmed||!device||!iface.trim()||iface.trim()!==iface||/[\u0000-\u001f\u007f]/.test(iface)||!options?.devices.some(d=>String(d.id)===device)} onClick={()=>void run("oracle_router_collection_authorize")}>{t("Authorize read-only collection")}</button>
+    <button type="button" name="oracle-collection-authorize" disabled={busy||!confirmed||!device||!iface.trim()||iface.trim()!==iface||/[\u0000-\u001f\u007f]/.test(iface)||ping&&!validPingTarget||!options?.devices.some(d=>String(d.id)===device)} onClick={()=>void run("oracle_router_collection_authorize")}>{t("Authorize read-only collection")}</button>
    </div>}
    {snapshot&&!canAuthorize&&status?.state!=="authorized"&&<small>{t("Run a fresh protected API test with the exact RouterBOARD serial before authorizing collection.")}</small>}
    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}><button type="button" name="oracle-collection-refresh" disabled={busy} onClick={()=>void run()}>{t("Refresh status")}</button>{status&&status.state!=="not_configured"&&<button type="button" name="oracle-collection-revoke" disabled={busy} onClick={()=>void run("oracle_router_collection_revoke")}>{t("Revoke collection authorization")}</button>}</div>

@@ -232,7 +232,7 @@ def measurement_ack(inv, descriptor, body, clock=None, *, allow_stale=False):
     if descriptor["ping_enabled"]:
         p = body["ping"]
         if (not isinstance(p, dict) or set(p) != {"target", *ping_fields}
-                or p["target"] != "1.1.1.1" or type(p["sent"]) is not int or p["sent"] != 3
+                or p["target"] != descriptor.get("ping_target", "1.1.1.1") or type(p["sent"]) is not int or p["sent"] != 3
                 or type(p["received"]) is not int or not 0 <= p["received"] <= 3
                 or not number(p["packet_loss_percent"], 0, 100)
                 or p["packet_loss_percent"] != round((3-p["received"])*100/3, 2)):
@@ -244,7 +244,7 @@ def measurement_ack(inv, descriptor, body, clock=None, *, allow_stale=False):
                   and number(p["max_rtt_us"], p["min_rtt_us"], 10000000, True)
                   and number(p["avg_rtt_us"], p["min_rtt_us"], p["max_rtt_us"])):
             raise ValueError("invalid measured ping RTT")
-        metrics.extend({"key": "ping_1.1.1.1_"+k, "value": canonical(p[k])}
+        metrics.extend({"key": "ping_"+p["target"]+"_"+k, "value": canonical(p[k])}
                        for k in ping_fields)
     digest = hashlib.sha256(wire_bytes([descriptor["revision"], inv,
               descriptor["device_id"], body["event_id"], stamp, metrics])).hexdigest()
@@ -1044,13 +1044,17 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
     if (config.get("allow_router_collection") is not True
             or item.get("result") != "passed"
             or not isinstance(descriptor, dict)
-            or set(descriptor) != {"revision", "device_id", "bandwidth_interface", "ping_enabled"}
+            or set(descriptor) - {"ping_target"} != {"revision", "device_id", "bandwidth_interface", "ping_enabled"}
             or not isinstance(descriptor["revision"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", descriptor["revision"])
             or type(descriptor["device_id"]) is not int or not 1 <= descriptor["device_id"] <= 9007199254740991
             or type(descriptor["ping_enabled"]) is not bool
             or not isinstance(descriptor["bandwidth_interface"], str)):
         raise ValueError("explicit protected router collection required")
+    if "ping_target" in descriptor:
+        if not descriptor["ping_enabled"]:
+            raise ValueError("ping target without authorization")
+        probe.approved_ping_target(descriptor["ping_target"])
     inv, tid = item["router_id"], item["telemetry_router_id"]
     grant = fetch(config["endpoint"], token, {"router_id": inv, "collection": 1,
                                              "revision": descriptor["revision"]}, probe)
@@ -1059,6 +1063,7 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
             or grant.get("test_revision") != item["revision"]
             or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False
             or any(grant.get(k) != v for k, v in descriptor.items())
+            or grant.get("ping_target") != descriptor.get("ping_target")
             or any(grant.get(k) != item.get(k) for k in ("host", "port", "transport", "access_mode",
                 "tls_server_name", "expected_routerboard_serial", "private_route_confirmed",
                 "source_restriction_confirmed", "public_plain_api_confirmed"))):
@@ -1077,6 +1082,8 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
     r, ip, ca, credential = probe.candidate_for_local(local, grant)
     r.update(read_router_health=True, read_pppoe_active=True, read_interface_traffic=True,
              bandwidth_interface=descriptor["bandwidth_interface"])
+    if "ping_target" in descriptor:
+        r["ping_target"] = descriptor["ping_target"]
     probe.measurement_config(r)
     probe.connection_plan(r, ip)
     binding = {"endpoint": config["endpoint"], "router_id": inv, "telemetry_router_id": tid,
