@@ -1295,6 +1295,61 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(retry.call_count, 4)
         self.assertEqual(len(list((self.root/"router-management").glob("*.credential"))), 6)
 
+    def test_receipt_recovery_clears_only_already_published_staging_aliases(self):
+        self.fail_ack = True
+        delivery = self.exact_delivery()
+        with patch.object(self.controller, "management_authorization_post",
+                          side_effect=lambda endpoint,key,attempt,binding,mode,probe: (
+                              self.permit(binding) if mode == "consume" else binding)), \
+             patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint,key,attempt,record,probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                self.delivered(delivery)
+        state = self.root/"router-management"
+        intent = next(state.glob("*.json"))
+        for suffix in ("", ".result", ".credential"):
+            final = state/(intent.name + suffix)
+            os.link(final, final.with_name(final.name + ".staging"))
+        self.controller = load("oracle-host-controller")
+        self.fail_ack = False
+        counts = self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe,
+            send=lambda endpoint,key,attempt,record,probe: self.ack(record))
+        self.assertEqual(counts["management_receipts_acked"], 1)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(list(state.glob("*.staging")), [])
+        self.assertEqual(list(state.glob("*.credential")), [])
+        self.assert_no_secret()
+
+    def test_published_ack_alias_recovery_never_resends_or_replays(self):
+        delivery = self.exact_delivery()
+        original = self.controller.persist_pending
+        def interrupt(fd, name, value):
+            original(fd, name, value)
+            if name.endswith(".acked"):
+                os.link(name, name + ".staging", src_dir_fd=fd, dst_dir_fd=fd)
+                raise SystemExit("fixture interrupted after ACK publication")
+        with patch.object(self.controller, "management_authorization_post",
+                          side_effect=lambda endpoint,key,attempt,binding,mode,probe: (
+                              self.permit(binding) if mode == "consume" else binding)), \
+             patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint,key,attempt,record,probe: self.ack(record)), \
+             patch.object(self.controller, "persist_pending", side_effect=interrupt):
+            with self.assertRaises(SystemExit):
+                self.delivered(delivery)
+        self.controller = load("oracle-host-controller")
+        state = self.root/"router-management"
+        counts = self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe,
+            send=lambda *args: self.fail("published ACK was resent"))
+        self.assertEqual(counts["management_receipts_acked"], 1)
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 1)
+        self.assertEqual(list(state.glob("*.staging")), [])
+        self.assertEqual(list(state.glob("*.credential")), [])
+        self.assert_no_secret()
+
     def test_receipt_discovery_retains_staging_and_unreadable_state(self):
         with patch.object(Path, "lstat", side_effect=PermissionError("fixture")):
             counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)

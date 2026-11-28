@@ -855,6 +855,34 @@ def execute_delivered_claim(state_root, endpoint, delivery, router, ip, ca, cred
                               attempt_token=attempt_token, issued_binding=binding)
 
 
+def published_management_stage(fd, name, probe):
+    """A staging alias is recoverable only if already published as the same inode."""
+    staged = read_pending(fd, name + ".staging", probe)
+    if staged is None:
+        return None
+    current = read_pending(fd, name, probe)
+    if current is None or current[1] != staged[1]:
+        raise ValueError("unpublished or conflicting management stage; retained")
+    return staged[1]
+
+
+def clear_published_management_stages(fd, name, probe):
+    # Receipt recovery only, under the directory lock. Never promote an
+    # unpublished intent/credential/result or infer that a write did not run.
+    stages = [(entry, published_management_stage(fd, entry, probe))
+              for entry in (name, name + ".result", name + ".acked", name + ".credential")]
+    # Persist the already-existing final links before removing any aliases.
+    if any(inode is not None for _, inode in stages):
+        os.fsync(fd)
+    for entry, inode in stages:
+        if inode is None:
+            continue
+        if published_management_stage(fd, entry, probe) != inode:
+            raise ValueError("management stage changed; retained")
+        os.unlink(entry + ".staging", dir_fd=fd)
+        os.fsync(fd)
+
+
 def retry_management_receipt(state_root, endpoint, router_id, command_id, attempt,
                              installation_token, attempt_token, probe, *, send=None):
     """Resume an exact durable receipt without command, router credentials or device I/O.
@@ -881,13 +909,7 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("management journal busy; retry receipt later") from exc
-        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging",
-                      name + ".credential.staging"):
-            try:
-                os.stat(stage, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            raise ValueError("interrupted management journal; reconciliation required")
+        clear_published_management_stages(fd, name, probe)
         saved = read_pending(fd, name, probe)
         result = read_pending(fd, name + ".result", probe)
         acked = read_pending(fd, name + ".acked", probe)
@@ -976,10 +998,13 @@ def resume_management_receipts(state_root, endpoint, installation_token, probe, 
                 candidates = (candidates[start:] + candidates[:start])[:4]
             attempts = []
             for sidecar in candidates:
-                if sidecar in staged:
-                    continue
                 name = sidecar.removesuffix(".credential")
                 try:
+                    if sidecar in staged:
+                        # A crash after the final hardlink was published may
+                        # leave its staging alias. Only that same inode is
+                        # eligible for receipt-only recovery.
+                        published_management_stage(fd, sidecar, probe)
                     saved = read_pending(fd, name, probe)
                     if saved is not None:
                         intent = saved[0]
