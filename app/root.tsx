@@ -40,6 +40,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const language=requestLanguage(request.headers.get("Cookie"));
   const pathname = new URL(request.url).pathname;
   const runtime = context.cloudflare.env as Env;
+  if (/^\/pay\/[^/]+\/?$/.test(pathname)) return { language,ui:null,brand:null,popLabels:noPopLabels,appearance:null as Appearance|null, stats:null,subscription:null,sessionRole:null,assignedRoleNames:[] as string[],staffPhotoId:null,staffName:"",staffEmail:"",sessionPermissions:[] as string[] };
   // Published UI customization is presentation-only; its unavailable revision or
   // D1 read failure must not crash every ERP route or change staff authentication.
   const snapshot=await published(runtime.DB,runtime.CACHE).catch(() => null);
@@ -310,6 +311,7 @@ export default function App() {
     Object.entries(shippedPreset[erpTheme]).every(([key,value])=>String(selectedPreset[erpTheme][key as keyof typeof selectedPreset.light]).toLowerCase()===value.toLowerCase())));
   const standardMonitoring=location.pathname.replace(/\/$/,"")==="/network/online-clients"&&new URLSearchParams(location.search).get("view")!=="network";
   const networkNavigation=<NetworkManagementNav role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>;
+  if (/^\/pay\/[^/]+\/?$/.test(location.pathname)) return <div className="erp-public" data-theme={erpTheme}><Outlet /></div>;
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
   if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (

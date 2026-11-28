@@ -1,3 +1,4 @@
+import { HotspotRouterSettings } from "./HotspotSettings";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { buildMikrotikTelemetrySource } from "../lib/mikrotik-telemetry-source";
 import { useEffect, useState } from "react";
@@ -305,6 +306,7 @@ const [data, setData] = useState<Payload | null>(null);
       </div>
     )}
     {isMikroTikView&&ingestError&&<p role="alert">{ingestError}</p>}
+    {view==="setup"&&<HotspotRouterSettings/>}
     {view==="setup"&&<section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>{t("CGNAT/Private IP support: The router sends heartbeat and device status to Cloudflare over HTTPS. No inbound UDP or public router port is required.")}</p>

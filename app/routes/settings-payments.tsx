@@ -1,3 +1,4 @@
+import {readPublicBillSettings,savePublicBillSettings,type PublicBillEnv} from "../lib/public-bill-lookup.server";
 import { noPopLabels, readPopDisplayLabels, validPopDisplayLabel } from "../lib/pop-display-labels.server";
 import {readPopRules,type PopRules} from "../lib/pop-finance.server";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -25,7 +26,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  ).all<{gateway:string;settlement_mode:string;updated_at:string}>()).results||[];
  const [branches,pops,scopes,merchants]=await Promise.all([env.DB.prepare("SELECT id,name,branch_code FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string;branch_code:string}>(),env.DB.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' AND branch_id IS NOT NULL ORDER BY name").all<{id:number;name:string;branch_id:number}>(),env.DB.prepare("SELECT provider,branch_id,pop_id,portal,enabled FROM payment_gateway_scopes ORDER BY branch_id,pop_id").all<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>(),env.DB.prepare("SELECT id,provider,account_name,branch_id,pop_id,environment,status,created_at FROM payment_merchant_accounts ORDER BY id DESC LIMIT 100").all<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>()]);
  const [popRules,popLabels]=await Promise.all([readPopRules(env.DB).catch(()=>null),readPopDisplayLabels(env.DB).catch(()=>noPopLabels)]);
- return response({success:true,popRules,popLabels:{pop_label:popLabels.pop,master_pop_label:popLabels.master,sub_pop_label:popLabels.sub},modes,branches:branches.results||[],pops:pops.results||[],scopes:scopes.results||[],merchants:merchants.results||[],
+ const billPortal=await readPublicBillSettings(env as PublicBillEnv,request);
+ return response({success:true,billPortal,popRules,popLabels:{pop_label:popLabels.pop,master_pop_label:popLabels.master,sub_pop_label:popLabels.sub},modes,branches:branches.results||[],pops:pops.results||[],scopes:scopes.results||[],merchants:merchants.results||[],
   credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
   canEdit:hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
   note:"Auto applies only after server-to-server merchant verification; it never trusts a redirect or customer-entered TrxID."});
@@ -39,6 +41,13 @@ export async function action({context,request}:ActionFunctionArgs){
   return response({success:false,error:"Admin settlement settings permission required"},403);
  const form=await request.formData();
  const intent=String(form.get("intent")||"settlement");
+ if(intent==="public_bill_portal"){
+  try{
+   const result=await savePublicBillSettings(env as PublicBillEnv,request,form,s.staffId);
+   return result.ok?response({success:true,message:"Bill lookup settings saved. Online checkout and router changes are not activated by this form."}):
+    response({success:false,error:result.error},result.status);
+  }catch{return response({success:false,error:"Portal configuration unavailable. Existing settings were not changed."},503);}
+ }
  if(intent==="pop_rules"){
   const mode=String(form.get("pop_mode")||""),cadence=String(form.get("pop_cadence")||"");
   const hold=String(form.get("pop_hold_percent")||"");const holdBps=Math.round(Number(hold)*100);
@@ -143,7 +152,7 @@ export default function PaymentSettings(){
  const [scopeBranch,setScopeBranch]=useState("");
  const [merchantBranch,setMerchantBranch]=useState("");
  const [merchantProvider,setMerchantProvider]=useState<string>("bkash");
- const data=useLoaderData<typeof loader>() as {success:boolean;popRules:PopRules|null;popLabels:Record<string,string>;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;error?:string;note:string};
+ const data=useLoaderData<typeof loader>() as {success:boolean;popRules:PopRules|null;popLabels:Record<string,string>;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;billPortal:Awaited<ReturnType<typeof readPublicBillSettings>>;credentialStorageReady:boolean;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  return <main style={{maxWidth:1050,margin:"0 auto",color:"#192a3d"}}>
@@ -160,6 +169,19 @@ export default function PaymentSettings(){
   </section>
   {actionData?.message&&<p role="status" style={{color:"#166534"}}>{actionData.message}</p>}
   {actionData?.error&&<p role="alert" style={{color:"#b42318"}}>{actionData.error}</p>}
+  <section id="public-bill-portal" style={{border:"1px solid #cbd5e1",padding:16,borderRadius:12,marginBottom:16}}>
+   <h2>Secure public bill lookup</h2>
+   <p>Enable the lookup page for this ISP only. Customers sign in to see their own bill. The page uses the existing published ERP branding. This setting does not enable a payment gateway or captive redirect.</p>
+   {!data.billPortal?.ready&&<p role="status">The approved hostname, isolated tenant bindings and rate limiting must be configured before launch.</p>}
+   {data.canEdit&&data.billPortal?.ready&&<Form method="post" key={data.billPortal.settings?.revision??0} style={{display:"grid",gap:10}}>
+    <input type="hidden" name="intent" value="public_bill_portal"/>
+    <input type="hidden" name="bill_portal_rev" value={data.billPortal.settings?.revision??0}/>
+    <label>Tenant slug <input name="bill_portal_slug" required maxLength={63} defaultValue={data.billPortal.settings?.tenant_slug}/></label>
+    <label><input type="checkbox" name="bill_portal_enabled" defaultChecked={data.billPortal.settings?.enabled===1}/> Enable bill lookup</label>
+    <button type="submit">Save portal settings</button>
+   </Form>}
+   {data.billPortal?.settings?.enabled===1&&<Link to={"/pay/"+encodeURIComponent(data.billPortal.settings.tenant_slug)}>Open lookup page</Link>}
+  </section>
   <section id="pop-settlement-rules" style={{border:"1px solid #cbd5e1",padding:16,borderRadius:12,marginBottom:16}}>
    <h2>{data.popLabels?.pop_label||"POP"} Settlement Rules</h2>
    <p>Internal company/commission allocation only, after independently verified payment posting. No bank transfer or new gateway activation.</p>

@@ -1,3 +1,6 @@
+import { readGatewayTenant } from "./lib/gateway-credential-vault";
+import { nativeHotspotCommandPaths,runDueHotspotReconcile,type NativeHotspotTransport } from "./lib/hotspot-lifecycle";
+import {servePublicBillLookup,type PublicBillEnv} from "../app/lib/public-bill-lookup.server";
 import { handlePopBandwidthPool } from "./lib/pop-bandwidth-pool";
 import { runDuePopSettlements } from "../app/lib/pop-finance.server";
 import { runWholesaleMonthlyBilling } from "../app/lib/wholesale-bandwidth.server";
@@ -1010,6 +1013,33 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  return Response.json({success:true,accepted:records.length,event_type:type},{headers});
 }
 
+// Local Hotspot uses the same certificate-validated RouterOS API-SSL framing
+// as existing ERP features. There is no fallback to public plain TCP.
+function nativeHotspotTransport(env:Env):NativeHotspotTransport{
+ return async (routerId,work)=>{
+  const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1 AND connection_mode='api_ssl'")
+    .bind(routerId).first<{host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number}>();
+  if(!router||!routerHostIsPublic(router.host)||!Number.isInteger(router.port)||router.port<1||router.port>65535)
+    throw new Error("Hotspot API-SSL transport unavailable");
+  const password=await decryptRouterPassword(router.password_ciphertext,(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY);
+  const socket=connect({hostname:router.host,port:router.port},{secureTransport:"on",allowHalfOpen:false});
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+   const task=async()=>{
+    const reader=new RouterSentenceReader(socket.readable.getReader()),writer=socket.writable.getWriter();
+    await routerCommand(writer,reader,["/login","=name="+router.username,"=password="+password]);
+    return work(words=>{
+      if(!nativeHotspotCommandPaths.includes(words[0]))return Promise.reject(new Error("Unsupported Hotspot router command"));
+      return routerCommand(writer,reader,words);
+    });
+   };
+   return await Promise.race([task(),new Promise<never>((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error("Hotspot API-SSL operation unconfirmed")),Math.max(5,Math.min(30,Number(router.timeout_seconds)||10))*1000);
+   })]);
+  }finally{if(timer)clearTimeout(timer);try{await socket.close();}catch{}}
+ };
+}
+
 // Reuse the existing RouterOS API-SSL framing; this adapter accepts
 // only the fixed operations needed for a verified POP pool.
 async function withNativePopPoolRouter<T>(env:Env,session:StaffSession,routerId:number,run:(command:(words:string[])=>Promise<Record<string,string>[]>)=>Promise<T>):Promise<T>{
@@ -1447,11 +1477,11 @@ const requestHandler = createRequestHandler(
   import.meta.env.MODE,
 );
 
-function securityHeaders(response: Response): Response {
+function securityHeaders(response: Response, privateReferrer=false): Response {
   const headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Referrer-Policy", privateReferrer?"no-referrer":"strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(self)");
   headers.set("Cache-Control", "no-store");
   // Release evidence: immutable GitHub commit on the custom domain; never expose tokens.
@@ -1798,6 +1828,9 @@ export default {
     const path = url.pathname;
     if (path === "/api/ipn/mfs-sms-ingest") return securityHeaders(await handleMfsSmsIngest(request,env as Env & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;MFS_SMS_INGEST_MODE?:string}));
     const page = documentPath(path);
+    const billLookup=/^\/api\/v1\/public\/([a-z0-9-]{1,63})\/lookup-bill$/.exec(path);
+    if(billLookup)return securityHeaders(await servePublicBillLookup(request,env as PublicBillEnv,billLookup[1]),true);
+    const isPublicBillingPage=/^\/pay\/[^/]+\/?$/.test(page)&&["GET","HEAD"].includes(request.method);
     if (path === "/__manifest") {
       // Older open tabs still ask for lazy route patches after a deployment.
       // Tell their router to load the current document and its bundled manifest.
@@ -1878,7 +1911,7 @@ export default {
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
+    } else if (!publicPaths.has(page) && !isPublicBillingPage && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {
@@ -1950,8 +1983,8 @@ export default {
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
-    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission}));
-    return securityHeaders(response);
+    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission,...(path==="/api/hotspot-settings"?{hotspotNativeTransport:nativeHotspotTransport(env)}:{})}));
+    return securityHeaders(response,isPublicBillingPage);
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -1997,6 +2030,12 @@ export default {
       // Scope is the current ERP tenant's DB. Opt-in/accounting guards live in
       // the existing services; one failure must not block other scheduled work.
       ctx.waitUntil(runDuePopSettlements(env.DB,event.scheduledTime).catch(()=>console.error("Scheduled POP allocation unavailable")));
+      const hotspotTenant=(env as Env & {HOTSPOT_RUNTIME_TENANT_ID?:string}).HOTSPOT_RUNTIME_TENANT_ID;
+      if(hotspotTenant) ctx.waitUntil((async()=>{
+        const tenantId=await readGatewayTenant(env.DB);
+        if(!tenantId||tenantId!==hotspotTenant)return;
+        await runDueHotspotReconcile({...env,tenantId},nativeHotspotTransport(env),new Date(event.scheduledTime));
+      })().catch(()=>console.error("Scheduled Hotspot reconciliation unavailable")));
       ctx.waitUntil(evaluateUpstreamVendorAlerts(env.DB,event.scheduledTime).catch(()=>console.error("Scheduled upstream observation unavailable")));
       if(new Date(event.scheduledTime).getUTCMinutes()===0){
         ctx.waitUntil(readHrmTimeZone(env.DB).then(zone=>runWholesaleMonthlyBilling(env.DB,hrmWorkDate(event.scheduledTime,zone)))

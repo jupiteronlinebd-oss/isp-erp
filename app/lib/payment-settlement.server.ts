@@ -160,6 +160,17 @@ async function approveOrReject(
   if(scope.pop_id && existing?.verified_at && existing.verification_source){
    try{await recordPostedPopPayment(db,p.id);}catch{ /* Bounded scheduled recovery handles missed records. */ }
   }
+  if(existing?.verified_at&&existing.verification_source?.startsWith("provider-server-verify:")){
+   // Only the canonical committed settlement can enqueue; unsupported or
+   // unavailable Hotspot never rolls payment back or repeats its ledger writes.
+   try{
+    const [{readGatewayTenant},{enqueueVerifiedHotspotSettlement}]=await Promise.all([
+     import("../../workers/lib/gateway-credential-vault"),import("../../workers/lib/hotspot-lifecycle")
+    ]);
+    const tenantId=await readGatewayTenant(db);
+    if(tenantId)await enqueueVerifiedHotspotSettlement({DB:db,tenantId},p.id);
+   }catch{/* The regular reconciliation re-reads canonical service state. */}
+  }
   return {payment_id:p.id,status:settlementStatus,customer_id:p.customer_id,
    service_restore:"Not automatically enabled: an authenticated billing-origin suspension and live router ACK must be verified before changing PPPoE state."};
  }
