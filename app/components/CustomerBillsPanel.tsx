@@ -133,7 +133,7 @@ function BillEditor({ customerId, data, editor, onClose, onSaved }: {
       amount: total, notes: notes.trim(), billing_period: period, due_date: dueDate || null, notify: false };
     try {
       const response = await fetch("/api/invoices", { method: invoice ? "PATCH" : "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      const result = await response.json(); if (!mounted.current) return;
+      const result = await response.json() as Record<string, any>; if (!mounted.current) return;
       if (!response.ok || !result.success) {
         if (response.status === 409 || response.status >= 500) setStale(true);
         throw Error(result.message || result.error || (bn ? "বিল সংরক্ষণ হয়নি।" : "The bill could not be saved."));

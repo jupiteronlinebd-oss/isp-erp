@@ -28,7 +28,7 @@ export default function ClientPortalManage() {
     setBusy(customerId); setNotice("");
     try {
       const response = await fetch("/api/client-portal/credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ customerId, intent, ...(password ? { password } : {}) }) });
-      const body = await response.json();
+      const body = await response.json() as any;
       if (!response.ok) throw new Error(body.error || "Could not update portal access");
       setNotice(body.message || "Updated"); window.location.reload();
     } catch (error) { setNotice(error instanceof Error ? error.message : "Request failed"); }

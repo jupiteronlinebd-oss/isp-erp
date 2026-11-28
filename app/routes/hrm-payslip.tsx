@@ -26,7 +26,7 @@ export async function loader({request,context,params}:LoaderFunctionArgs){
 }
 export default function PayrollPayslip(){
  const {t:translate}=useUiLanguage();
- const {payroll:p}=useLoaderData<typeof loader>();
+ const {payroll:p}=useLoaderData<typeof loader>() as {payroll:{id:number;staff_id:number;staff_name:string;department:string|null;month:string;basic_salary:number;overtime_pay:number;deductions:number;bonus:number;net_salary:number;present_days:number;absent_days:number;overtime_hours:number;status:string;approved_at:string|null;paid_date:string|null;payment_date:string|null;payment_method:string|null;payment_reference:string|null}};
  const t:React.CSSProperties={padding:"10px 11px",borderBottom:"1px solid #e1e7ee",fontSize:13};
  return <main style={{maxWidth:780,margin:"0 auto",color:"#18364d",background:"#fff",padding:25,borderRadius:13,border:"1px solid #dee6ee"}}>
   <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
@@ -46,7 +46,7 @@ export default function PayrollPayslip(){
   </tbody></table>
   <p style={{fontSize:12,color:"#64748b"}}>{translate("Recorded attendance")}: {p.present_days} {translate("present days")} · {p.absent_days} {translate("absent days")}. {translate("Mobile and biometric punches from the same date count as one salary day.")}</p>
   <section style={{marginTop:17,padding:14,background:"#f7fafc",borderRadius:9,fontSize:12,lineHeight:1.9}}>
-   <strong>{translate("Status")}: {translate(p.status.toLowerCase())}</strong><div>{translate("Approved at")}: {p.approved_at||t("Not approved")}</div>
+   <strong>{translate("Status")}: {translate(p.status.toLowerCase())}</strong><div>{translate("Approved at")}: {p.approved_at||translate("Not approved")}</div>
    {p.status==="paid"?<><div>{translate("Recorded Payment Date")}: {p.payment_date||p.paid_date||"—"}</div><div>{translate("Payment Method")}: {p.payment_method?translate(p.payment_method.replaceAll("_"," ")):"—"}</div><div>{translate("External Payment Reference")}: {p.payment_reference||"—"}</div></>:<div>{translate("Not marked paid. This payslip does not prove payment.")}</div>}
   </section>
   <p style={{fontSize:11,color:"#718096",marginTop:17}}>{translate("Generated from approved JupiterBD ERP HR records. Employer confirmation and actual payment evidence are maintained separately; this page is private and should not be shared publicly.")}</p>

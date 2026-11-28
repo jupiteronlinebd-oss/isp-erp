@@ -92,7 +92,7 @@ const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=us
   useEffect(()=>{
     let active=true;
     fetch("/api/client/nid",{credentials:"same-origin",cache:"no-store"})
-      .then(async response=>({ok:response.ok,data:await response.json()}))
+      .then(async response=>({ok:response.ok,data:await response.json() as any}))
       .then(({ok,data})=>{if(!active)return;if(!ok||!data.success){setNid("Unavailable");setNidError(data.error||"NID unavailable");return;}setNidAvailable(Boolean(data.available));setNid(data.maskedNid||"Not added yet");})
       .catch(()=>{if(active){setNid("Unavailable");setNidError("Could not load NID details.");}});
     return ()=>{active=false;};
@@ -105,7 +105,7 @@ const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=us
     navigator.geolocation.getCurrentPosition(async position=>{
       try{
         const response=await fetch("/api/client/location",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy})});
-        const data=await response.json();
+        const data=await response.json() as any;
         setLocationStatus(response.ok&&data.success?t("Your PPPoE connection was verified. Your location was updated securely."):(data.error||t("Could not update the location.")));
       }catch{setLocationStatus(t("Could not connect to the server. Please try again."));}
       finally{setLocationBusy(false);}
@@ -125,7 +125,7 @@ const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=us
     setBusy(true);
     try{
       const response=await fetch("/api/client/nid",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({password})});
-      const data=await response.json();
+      const data=await response.json() as any;
       if(!response.ok||!data.success){setNidError(data.error||"NID verification failed.");return;}
       setNid(String(data.nid));setRevealed(true);setPassword("");
     }catch{setNidError("Could not verify your identity. Please try again.");}

@@ -10,13 +10,13 @@ export default function HrmDeviceEnrollment(){
  const {t}=useUiLanguage();
  const [devices,setDevices]=useState<Device[]>([]),[selected,setSelected]=useState(0),[details,setDetails]=useState<Device|null>(null),[staff,setStaff]=useState<Staff[]>([]),[mappings,setMappings]=useState<Mapping[]>([]);
  const [externalId,setExternalId]=useState(""),[staffId,setStaffId]=useState(0),[token,setToken]=useState(""),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
- async function list(){const r=await fetch("/api/hrm/devices",{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unable to load device registry");setDevices((j.devices||[]).filter((d:Device)=>["ZKTeco","Hikvision"].includes(d.vendor)));}
- async function detail(id:number){const r=await fetch("/api/hrm/device-enrollment?device_id="+id,{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unable to load device enrollment");setDetails(j.device);setStaff(j.staff||[]);setMappings(j.mappings||[]);}
+ async function list(){const r=await fetch("/api/hrm/devices",{credentials:"same-origin",cache:"no-store"});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Unable to load device registry");setDevices((j.devices||[]).filter((d:Device)=>["ZKTeco","Hikvision"].includes(d.vendor)));}
+ async function detail(id:number){const r=await fetch("/api/hrm/device-enrollment?device_id="+id,{credentials:"same-origin",cache:"no-store"});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Unable to load device enrollment");setDetails(j.device);setStaff(j.staff||[]);setMappings(j.mappings||[]);}
  useEffect(()=>{void list().catch(e=>setError(String(e.message||e)));},[]);
  useEffect(()=>{setToken("");setDetails(null);if(selected)void detail(selected).catch(e=>setError(String(e.message||e)));},[selected]);
  async function act(body:Record<string,unknown>){
   setBusy(true);setError("");setNotice("");
-  try{const r=await fetch("/api/hrm/device-enrollment",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({device_id:selected,...body})});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Enrollment update failed");setNotice(j.message||"Saved");
+  try{const r=await fetch("/api/hrm/device-enrollment",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({device_id:selected,...body})});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Enrollment update failed");setNotice(j.message||"Saved");
    if(j.token)setToken(String(j.token));else if(body.operation==="rotate_token")setToken("");await detail(selected);await list();
   }catch(e){setError(String(e instanceof Error?e.message:e));}finally{setBusy(false);}
  }

@@ -1,7 +1,7 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-function decodeKey(value: string): Uint8Array {
+function decodeKey(value: string): Uint8Array<ArrayBuffer> {
   let raw: string;
   try { raw = atob(value); } catch { throw new Error("PPPOE_ENCRYPTION_KEY must be base64-encoded 32-byte key"); }
   const bytes = Uint8Array.from(raw, c => c.charCodeAt(0));

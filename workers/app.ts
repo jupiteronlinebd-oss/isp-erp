@@ -15,6 +15,7 @@ import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
 import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { readDailyBillingPreflight } from "../app/lib/daily-billing-preflight";
+// @ts-expect-error Existing JavaScript module has no declaration; covered by month-end regression tests.
 import { runMonthEndCustomerInactivity } from "../app/lib/customer-month-end-inactivity.server.mjs";
 import { sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
@@ -49,7 +50,7 @@ function routerEncodeSentence(words:string[]):Uint8Array {
   for(const part of parts){result.set(part,offset);offset+=part.length;}return result;
 }
 class RouterSentenceReader {
-  private buffer=new Uint8Array(0);private offset=0;
+  private buffer:Uint8Array=new Uint8Array(0);private offset=0;
   constructor(private reader:ReadableStreamDefaultReader<Uint8Array>){}
   private async byte():Promise<number>{while(this.offset>=this.buffer.length){const next=await this.reader.read();if(next.done)throw new Error("Router closed the API connection.");this.buffer=next.value;this.offset=0;}return this.buffer[this.offset++];}
   private async exact(size:number):Promise<Uint8Array>{const out=new Uint8Array(size);let written=0;while(written<size){if(this.offset>=this.buffer.length){const next=await this.reader.read();if(next.done)throw new Error("Router closed the API connection.");this.buffer=next.value;this.offset=0;}const count=Math.min(size-written,this.buffer.length-this.offset);out.set(this.buffer.subarray(this.offset,this.offset+count),written);this.offset+=count;written+=count;}return out;}
@@ -229,7 +230,7 @@ async function handleNetworkIngestCredentials(request:Request,env:Env,session:St
   let deviceIds:number[]|null=null;
   if(body?.device_ids!==undefined){
     if(!Array.isArray(body.device_ids)||body.device_ids.length>500)return Response.json({success:false,error:"device_ids must be an array of at most 500 device IDs."},{status:400});
-    deviceIds=[...new Set(body.device_ids.map(Number))];
+    deviceIds=[...new Set<number>((body.device_ids as unknown[]).map(Number))];
     if(deviceIds.some(id=>!Number.isSafeInteger(id)||id<=0))return Response.json({success:false,error:"Invalid device_ids."},{status:400});
     for(const id of deviceIds){const found=await env.DB.prepare("SELECT id,device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!found)return Response.json({success:false,error:"One or more network devices were not found."},{status:404});const manageKey=found.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!hasPermission(session,manageKey)||!await networkBranchPopAllowed(env.DB,session,found.branch_id==null?null:Number(found.branch_id),found.pop_id==null?null:Number(found.pop_id)))return Response.json({success:false,error:"A mapped device is outside your category permission or Branch/POP scope."},{status:403});if(Number(found.branch_id||0)!==Number(router.branch_id||0)||(found.pop_id!=null&&router.pop_id!=null&&Number(found.pop_id)!==Number(router.pop_id)))return Response.json({success:false,error:"Mapped device must belong to the same Branch and compatible POP as the MikroTik router."},{status:400});}
   }

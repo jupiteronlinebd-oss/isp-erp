@@ -9,7 +9,7 @@ const field:React.CSSProperties={minWidth:0,width:"100%",border:"1px solid #cad9
 const button:React.CSSProperties={border:0,borderRadius:8,padding:"10px 12px",background:"#154664",color:"#fff",fontSize:12,fontWeight:800,cursor:"pointer"};
 const tabs=["Documents","Permissions","Login & Security","Activity Log","Branch / POP"] as const;
 type Tab=typeof tabs[number];
-async function api(url:string,init?:RequestInit){const r=await fetch(url,{credentials:"same-origin",cache:"no-store",...init});const data=await r.json();if(!r.ok||!data.success)throw Error(data.error||"This operation is not permitted");return data;}
+async function api(url:string,init?:RequestInit){const r=await fetch(url,{credentials:"same-origin",cache:"no-store",...init});const data=await r.json() as Record<string, any>;if(!r.ok||!data.success)throw Error(data.error||"This operation is not permitted");return data;}
 function post(url:string,payload:unknown){return api(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});}
 export default function StaffProfileWorkspace({staff,onChanged,onClose}:{staff:Staff;onChanged?:()=>void;onClose:()=>void}){
  const {t}=useUiLanguage();

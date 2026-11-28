@@ -1,7 +1,7 @@
 import {digestHex,safeSecretEqual,type AuthEnv} from "./auth.server";
 import {getOracleHostBundle} from "./oracle-host-bundle.server";
 const encoder=new TextEncoder();
-function decodeKey(secret?:string):Uint8Array{
+function decodeKey(secret?:string):Uint8Array<ArrayBuffer>{
  if(!secret||!/^[0-9a-f]{64}$/i.test(secret))throw new Error("NID_ENCRYPTION_KEY must be configured before storing SNMP credentials.");
  return Uint8Array.from({length:32},(_,i)=>parseInt(secret.slice(i*2,i*2+2),16));
 }

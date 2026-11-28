@@ -35,7 +35,7 @@ export default function LegacyEmployeeImport(){
   try{
    const body=new FormData();body.set("file",file);
    const r=await fetch("/api/hrm/legacy-employee-imports",{method:"POST",credentials:"same-origin",body});
-   const j=await r.json();
+   const j=await r.json() as Record<string, any>;
    if(!r.ok||!j.success)throw Error(j.error||"Employee import failed");
    const n=j.summary||{};
    setMessage(t("Imported")+": "+Number(n.created_inactive||0)+" "+t("inactive staff profiles")+"; "+Number(n.linked_existing||0)+" "+t("linked to existing accounts")+"; "+Number(n.possible_match||0)+" "+t("require HR identity review")+"; "+Number(n.already_imported||0)+" "+t("already imported")+".");

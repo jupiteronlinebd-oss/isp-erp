@@ -14,11 +14,18 @@ db.exec(`
   CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
   CREATE TABLE finance_accounts(id INTEGER PRIMARY KEY,account_name,status);
   CREATE TABLE finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by);
-  CREATE TABLE payment_reference_registry(id INTEGER PRIMARY KEY,normalized_reference UNIQUE,source_type,source_id);
+  CREATE TABLE staff(id INTEGER PRIMARY KEY,name);
+  INSERT INTO staff VALUES(1,'Collector'),(2,'Approver');
   INSERT INTO customers VALUES(1,'TEST',NULL);
   INSERT INTO invoices VALUES(1,1,525,'unpaid',NULL,NULL);
   INSERT INTO finance_accounts VALUES(1,'cash','active');
 `);
+// Use the canonical matching tables and indexes, without reapplying legacy ALTERs or old triggers.
+const matchingMigration=readFileSync("migrations/0029_customer_payment_matching.sql","utf8");
+const matchingStart=matchingMigration.indexOf("CREATE TABLE IF NOT EXISTS payment_reference_registry (");
+const matchingEnd=matchingMigration.indexOf("CREATE TABLE IF NOT EXISTS payment_reassignment_requests (");
+assert.ok(matchingStart>=0&&matchingEnd>matchingStart,"Canonical matching schema must exist");
+db.exec(matchingMigration.slice(matchingStart,matchingEnd));
 function statement(sql,args=[]){
   const query=db.prepare(sql);
   return {bind:(...values)=>statement(sql,values),first:()=>query.get(...args),all:()=>({results:query.all(...args)}),run:()=>({meta:query.run(...args)})};
@@ -175,8 +182,7 @@ db.exec(`
  ALTER TABLE invoices ADD COLUMN invoice_number;
  ALTER TABLE invoices ADD COLUMN billing_period;
  UPDATE invoices SET invoice_number='BASE-004',billing_period='2026-11' WHERE id=4;
- CREATE TABLE staff(id INTEGER PRIMARY KEY,name);
- INSERT INTO staff VALUES(1,'Collector'),(2,'Approver');
+
 `);
 const receiptSource=readFileSync("app/routes/billing-payment-receipt.tsx","utf8").split("const money = ")[0]
  .replace(/^import .*;\s*$/gm,"").replace("export async function loader","async function loader");

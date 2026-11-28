@@ -18,7 +18,7 @@ export default function LeaveManagement(){
  const [policyDraft,setPolicyDraft]=useState<Record<string,string>>({});
  async function load(){
   try{const r=await fetch("/api/hrm/leave?"+new URLSearchParams({year:String(year),scope}),{credentials:"same-origin",cache:"no-store"});
-   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Could not load leave requests");
+   const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Could not load leave requests");
    setData(j);setPolicyDraft(Object.fromEntries((j.policies||[]).map((p:Policy)=>[p.leave_type,p.annual_days===null?"":String(p.annual_days)])));setError("");
   }catch(e){setError(e instanceof Error?e.message:"Unable to load leave requests");setData(null);}
  }
@@ -26,7 +26,7 @@ export default function LeaveManagement(){
  async function change(body:Record<string,unknown>){
   setBusy(true);setNotice("");setError("");
   try{const r=await fetch("/api/hrm/leave",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Request failed");setNotice(j.message||"Saved");
+   const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Request failed");setNotice(j.message||"Saved");
    await load();return true;
   }catch(e){setError(e instanceof Error?e.message:"Request failed");return false;}finally{setBusy(false);}
  }

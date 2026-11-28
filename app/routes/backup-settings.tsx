@@ -22,12 +22,12 @@ export default function BackupSettings(){
  const [form,setForm]=useState<any>({...initial,...data.settings, daily_enabled:Boolean(data.settings?.daily_enabled??0),weekly_enabled:Boolean(data.settings?.weekly_enabled??0),monthly_enabled:Boolean(data.settings?.monthly_enabled??0)});
  const [saving,setSaving]=useState(false),[message,setMessage]=useState("");
  const [preflight,setPreflight]=useState<any>(null),[checking,setChecking]=useState(true);
- useEffect(()=>{let active=true;fetch("/api/backup-preflight",{headers:{"Accept":"application/json"}}).then(async response=>{const result=await response.json();if(!response.ok||!result.success)throw new Error(result.error||"Preflight check failed");if(active)setPreflight(result);}).catch(error=>{if(active)setPreflight({ready:false,checks:{preflight:{status:"error",detail:error instanceof Error?error.message:"Preflight check failed"}}});}).finally(()=>{if(active)setChecking(false);});return()=>{active=false;};},[]);
+ useEffect(()=>{let active=true;fetch("/api/backup-preflight",{headers:{"Accept":"application/json"}}).then(async response=>{const result=await response.json() as any;if(!response.ok||!result.success)throw new Error(result.error||"Preflight check failed");if(active)setPreflight(result);}).catch(error=>{if(active)setPreflight({ready:false,checks:{preflight:{status:"error",detail:error instanceof Error?error.message:"Preflight check failed"}}});}).finally(()=>{if(active)setChecking(false);});return()=>{active=false;};},[]);
  const update=(key:string,value:any)=>setForm((old:any)=>({...old,[key]:value}));
  async function save(){
   setSaving(true);setMessage("");
   try{const response=await fetch("/api/backup-settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});
-   const result=await response.json();if(!response.ok||!result.success)throw new Error(result.error||"Save failed");
+   const result=await response.json() as any;if(!response.ok||!result.success)throw new Error(result.error||"Save failed");
    setMessage("Backup settings saved.");}
   catch(e){setMessage(e instanceof Error?e.message:"Could not save settings");}
   finally{setSaving(false);}

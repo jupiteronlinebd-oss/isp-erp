@@ -85,7 +85,7 @@ export default function SessionLocationGuard(){
        permissionTimers.add(timeout);
       })
      ]);
-     if(!current()||document.visibilityState==="hidden"){release();return;}
+     if(!current()){release();return;}
      if(permission?.state==="denied"){release();notice(true);void probe();return;}
     }catch{
      // A rejected Permissions API request is not session revocation.
@@ -96,7 +96,7 @@ export default function SessionLocationGuard(){
      }
     }
    }
-   if(!current()||document.visibilityState==="hidden"){release();return;}
+   if(!current()){release();return;}
    try{
     navigator.geolocation.getCurrentPosition(async position=>{
      if(!current())return;

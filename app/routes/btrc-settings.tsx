@@ -18,10 +18,10 @@ export default function BtrcSettings(){
  const {t}=useUiLanguage();
  const {haAdmin}=useLoaderData<typeof loader>();
  const [rows,setRows]=useState<Setting[]>([]),[loading,setLoading]=useState(true),[saving,setSaving]=useState<number|null>(null),[error,setError]=useState(""),[message,setMessage]=useState("");
- const load=()=>{setLoading(true);fetch("/api/btrc-accounting-settings",{cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Settings load failed");setRows(j.routers||[])}).catch(e=>setError(e.message)).finally(()=>setLoading(false))};
+ const load=()=>{setLoading(true);fetch("/api/btrc-accounting-settings",{cache:"no-store"}).then(async r=>{const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Settings load failed");setRows(j.routers||[])}).catch(e=>setError(e.message)).finally(()=>setLoading(false))};
  useEffect(()=>{load()},[]);
  const change=(id:number,key:keyof Setting,value:number)=>setRows(old=>old.map(x=>{if(x.router_id!==id)return x;if(key==="accounting_enabled"&&value===0)return {...x,accounting_enabled:0,session_enabled:0,usage_enabled:0,flow_enabled:0,nat_enabled:0,dns_enabled:0};return {...x,[key]:value}}));
- const save=async(row:Setting)=>{setSaving(row.router_id);setError("");setMessage("");try{const r=await fetch("/api/btrc-accounting-settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(row)});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setMessage("Saved settings for "+row.router_name)}catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setSaving(null)}};
+ const save=async(row:Setting)=>{setSaving(row.router_id);setError("");setMessage("");try{const r=await fetch("/api/btrc-accounting-settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(row)});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setMessage("Saved settings for "+row.router_name)}catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setSaving(null)}};
  const toggle=(row:Setting,key:"accounting_enabled"|"session_enabled"|"usage_enabled"|"flow_enabled"|"nat_enabled"|"dns_enabled",title:string)=><label style={{display:"flex",gap:8,alignItems:"center",fontSize:12,color:"#334155"}}><input type="checkbox" checked={!!row[key]} disabled={key!=="accounting_enabled"&&!row.accounting_enabled} onChange={e=>change(row.router_id,key,e.target.checked?1:0)}/>{t(title)}</label>;
  return <main style={{maxWidth:1200,margin:"0 auto",padding:18,color:"#1e293b"}}>
  <header style={{marginBottom:16}}><h1 style={{fontSize:24,margin:"0 0 5px"}}>{t("BTRC Accounting Settings")}</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Router-wise collection controls. New routers remain disabled until an authorized user enables collection.")}</p></header>
@@ -60,7 +60,7 @@ function HaBackupConfiguration(){
    let mounted=true;
    fetch("/api/btrc-ha-config",{credentials:"same-origin",cache:"no-store"})
      .then(async r=>{
-       const j=await r.json();
+       const j=await r.json() as any;
        if(!r.ok||!j.success)throw new Error(j.error||"BTRC HA settings are unavailable");
        if(mounted){setForm({...emptyHaDraft,...j.config});setLastSaved(j.updated_at||null)}
      })
@@ -76,7 +76,7 @@ function HaBackupConfiguration(){
        method:"POST",credentials:"same-origin",cache:"no-store",
        headers:{"Content-Type":"application/json"},body:JSON.stringify(form)
      });
-     const j=await r.json();
+     const j=await r.json() as any;
      if(!r.ok||!j.success)throw new Error(j.error||"Unable to save draft");
      setMessage(j.message||"Configuration draft saved.");
      setLastSaved(new Date().toISOString());
@@ -139,9 +139,9 @@ const defaultCollector:CollectorDraft={name:"Local DNSB-LOG",host:"",port:443,au
 function DNSBCollectorDraft(){
  const [form,setForm]=useState<CollectorDraft>(defaultCollector);
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
- useEffect(()=>{let live=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unable to load");if(live)setForm(j.config||defaultCollector)}).catch(e=>{if(live)setError(String(e.message||e))});return()=>{live=false}},[]);
+ useEffect(()=>{let live=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(async r=>{const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Unable to load");if(live)setForm(j.config||defaultCollector)}).catch(e=>{if(live)setError(String(e.message||e))});return()=>{live=false}},[]);
  const change=<K extends keyof CollectorDraft>(key:K,value:CollectorDraft[K])=>setForm(old=>({...old,[key]:value}));
- const save=async()=>{setBusy(true);setError("");setMessage("");try{const r=await fetch("/api/dnsb-collectors",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Save failed");setMessage("Draft saved. Local collector is NOT connected and Primary has NOT been activated.")}catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setBusy(false)}};
+ const save=async()=>{setBusy(true);setError("");setMessage("");try{const r=await fetch("/api/dnsb-collectors",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Save failed");setMessage("Draft saved. Local collector is NOT connected and Primary has NOT been activated.")}catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setBusy(false)}};
  return <section style={{...card,marginTop:18}} aria-label="DNSB-LOG Collector Management">
   <h2 style={{fontSize:20,margin:"0 0 5px"}}>DNSB-LOG · Collector Management</h2>
   <p style={{fontSize:12,color:"#92400e"}}>Registration draft only · Status: Not configured / Not verified. No password or API token is accepted here. Existing Oracle receiver and backup remain unchanged.</p>
@@ -166,11 +166,11 @@ function DNSBCollectorDraft(){
 function DnsbCollectorDraft(){
  const [form,setForm]=useState({name:"Local DNSB-LOG",host:"",port:443,auth_type:"password",username:"",tls:true,primary_requested:true});
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
- useEffect(()=>{let active=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(r=>r.json()).then(j=>{if(active&&j.success)setForm(j.config)}).catch(()=>{if(active)setError("Collector draft unavailable")});return()=>{active=false}},[]);
+ useEffect(()=>{let active=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(r=>r.json() as Promise<{success?:boolean;config:any}>).then(j=>{if(active&&j.success)setForm(j.config)}).catch(()=>{if(active)setError("Collector draft unavailable")});return()=>{active=false}},[]);
  const update=(key:string,value:string|number|boolean)=>setForm(old=>({...old,[key]:value}));
  const save=async()=>{setBusy(true);setError("");setNotice("");try{
   const r=await fetch("/api/dnsb-collectors",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});
-  const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setNotice(j.message);
+  const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setNotice(j.message);
  }catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setBusy(false)}};
  const field=(title:string,value:string,onChange:(v:string)=>void,placeholder:string)=><label style={{display:"grid",gap:5,fontSize:12,fontWeight:600}}>{title}<input style={input} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} autoComplete="off"/></label>;
  return <section style={{...card,marginTop:18}} aria-label="DNSB-LOG Collector Management">

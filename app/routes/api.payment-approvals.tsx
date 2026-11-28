@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import {getPaymentSettlementScope} from "../lib/payment-settlement.server";
+import {getPaymentSettlementScope,PaymentSettlementEngine,SettlementError} from "../lib/payment-settlement.server";
 
 export async function loader({context,request}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
@@ -33,6 +33,24 @@ export async function action({context,request}:ActionFunctionArgs) {
   if(!body || typeof body!=="object" || Array.isArray(body)) return Response.json({success:false,error:"Invalid request body"},{status:400});
   const input=body as Record<string,unknown>;
   const rawIds=Array.isArray(input.payment_ids)?input.payment_ids:null;
+  // Route assigned unmatched receipts through the canonical engine. Keep
+  // ordinary legacy bulk approval atomic; do not partially approve a mixed batch.
+  const candidateIds=rawIds?rawIds.map(Number):[Number(input.payment_id)];
+  if(candidateIds.length>0&&candidateIds.length<=100&&candidateIds.every(id=>Number.isSafeInteger(id)&&id>0)){
+    const assigned=await env.DB.prepare("SELECT DISTINCT p.id FROM payments p JOIN payment_reference_registry r ON r.source_type='payment' AND r.source_id=p.transaction_id JOIN unmatched_payments u ON lower(trim(u.transaction_reference))=r.normalized_reference WHERE p.id IN ("+candidateIds.map(()=>"?").join(",")+") AND u.status='assigned_pending' AND u.assigned_customer_id=p.customer_id AND u.assigned_invoice_id=p.invoice_id").bind(...candidateIds).all<{id:number}>();
+    if(assigned.results.length){
+      if(candidateIds.length!==1)return Response.json({success:false,error:"Approve assigned unmatched receipts individually; no payments changed."},{status:409});
+      if(input.decision!=="approve")return Response.json({success:false,error:"Assigned unmatched receipt requires settlement review for rejection."},{status:409});
+      try{
+        const result=await PaymentSettlementEngine.executeFinalSettlement(env.DB,candidateIds[0],session);
+        return Response.json({success:true,message:"Payment approved; router renewal requires authenticated ACK.",...result},{headers:{"Cache-Control":"no-store"}});
+      }catch(error){
+        if(error instanceof SettlementError)return Response.json({success:false,error:error.message},{status:error.status});
+        return Response.json({success:false,error:"Settlement could not be confirmed; review payment state before retrying"},{status:503});
+      }
+    }
+  }
+
   if(rawIds){
     const ids=rawIds.map(Number);
     if(ids.length<1||ids.length>100||ids.some((id)=>!Number.isSafeInteger(id)||id<=0)||new Set(ids).size!==ids.length)

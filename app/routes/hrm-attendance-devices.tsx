@@ -42,7 +42,7 @@ export default function HrmAttendanceDevices(){
    if(!vendor)throw Error("Enter the other vendor/brand name");
    const body={...form,vendor};
    const r=await fetch("/api/hrm/devices",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify(body)});
-   const j=await r.json();
+   const j=await r.json() as any;
    if(!r.ok||!j.success)throw Error(j.error||"Device registration failed");
    setNotice(j.message||"Device registered");setForm(fields);setShowAdd(false);await load();
   }catch(e){setError(e instanceof Error?e.message:"Could not register device");}finally{setBusy(false);}

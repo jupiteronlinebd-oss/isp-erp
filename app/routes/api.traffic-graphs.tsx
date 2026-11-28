@@ -171,7 +171,7 @@ export async function action({context,request}:ActionFunctionArgs){
  if(!isSameOrigin(request))return respond({success:false,error:"Cross-origin request blocked"},403);
  if(request.method!=="POST")return respond({success:false,error:"Method not allowed"},405);
  let body:Record<string,unknown>;
- try{const input=await request.json();if(!input||typeof input!=="object"||Array.isArray(input))throw Error();body=input;}catch{return respond({success:false,error:"JSON object required"},400);}
+ try{const input=await request.json();if(!input||typeof input!=="object"||Array.isArray(input))throw Error();body=input as Record<string,unknown>;}catch{return respond({success:false,error:"JSON object required"},400);}
  const type=getType(body.type),op=body.operation;
  if(op==="set_client_usage_access"){
   // Customer usage is independently session-scoped. This action only enables/disables that own-usage page.

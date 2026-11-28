@@ -13,7 +13,7 @@ export default function HrmCalendar(){
  const [editId,setEditId]=useState<number|null>(null),[form,setForm]=useState(blank);
  async function load(){
   const r=await fetch("/api/hrm/calendar?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"});
-  const d=await r.json();if(!r.ok||!d.success)throw Error(d.error||"Unable to load events");setData(d);setError("");
+  const d=await r.json() as any;if(!r.ok||!d.success)throw Error(d.error||"Unable to load events");setData(d);setError("");
  }
  useEffect(()=>{let active=true;void load().catch(e=>{if(active){setData(null);setError(e.message||"Calendar not available");}});return()=>{active=false;};},[month]);
  const events=data?.events||[];
@@ -21,7 +21,7 @@ export default function HrmCalendar(){
  const days=useMemo(()=>{const [year,mon]=month.split("-").map(Number),start=new Date(Date.UTC(year,mon-1,1)).getUTCDay(),total=new Date(Date.UTC(year,mon,0)).getUTCDate();return [...Array(start).fill(0),...Array.from({length:total},(_,i)=>i+1)];},[month]);
  async function action(body:Record<string,unknown>){
   setBusy(true);setError("");setNotice("");
-  try{const r=await fetch("/api/hrm/calendar",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const j=await r.json();
+  try{const r=await fetch("/api/hrm/calendar",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const j=await r.json() as any;
   if(!r.ok||!j.success)throw Error(j.error||"Calendar update failed");setNotice(j.message);setEditId(null);setForm(blank());await load();}
   catch(e){setError(e instanceof Error?e.message:"Calendar update failed");}finally{setBusy(false);}
  }

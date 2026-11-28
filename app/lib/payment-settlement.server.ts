@@ -52,16 +52,28 @@ async function ensurePayment(db:D1Database,paymentId:number){
  * A missing, archived or ambiguous code is treated as unmatched.
  */
 export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
+ // DB must be the authenticated installation's isolated business binding.
  const code=rawCode.trim();
- if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(code))
+ if(!/^[A-Za-z0-9+][A-Za-z0-9._/+ -]{0,63}$/.test(code))
   return {matched:false as const,reason:"invalid_code" as const};
- const rows=await db.prepare(
-  "SELECT id,client_code FROM customers WHERE client_code=? COLLATE NOCASE AND archived_at IS NULL LIMIT 2"
- ).bind(code).all<{id:number;client_code:string}>();
- const matches=rows.results||[];
- if(matches.length!==1)
-  return {matched:false as const,reason:matches.length?"ambiguous_code" as const:"unknown_code" as const};
- return {matched:true as const,customerId:matches[0].id,customerCode:matches[0].client_code};
+ type Match={id:number;client_code:string};
+ const result=(rows:Match[])=>rows.length===1
+  ? {matched:true as const,customerId:rows[0].id,customerCode:rows[0].client_code}
+  : {matched:false as const,reason:rows.length?"ambiguous_code" as const:"unknown_code" as const};
+ const current=(await db.prepare("SELECT id,client_code FROM customers WHERE trim(client_code)=? COLLATE NOCASE AND archived_at IS NULL LIMIT 2").bind(code).all<Match>()).results||[];
+ if(current.length)return result(current);
+ // A reserved code belonging to an archived owner must not fall through.
+ const legacy=(await db.prepare("SELECT l.customer_id AS id,c.client_code,c.archived_at FROM legacy_client_codes l LEFT JOIN customers c ON c.id=l.customer_id WHERE l.client_code=? COLLATE NOCASE LIMIT 2").bind(code).all<Match & {archived_at:string|null}>()).results||[];
+ if(legacy.length)return legacy.length===1&&legacy[0].archived_at===null&&legacy[0].client_code?result(legacy):{matched:false as const,reason:"unknown_code" as const};
+ const usernames=(await db.prepare("SELECT id,client_code FROM customers WHERE username=? COLLATE NOCASE AND archived_at IS NULL LIMIT 2").bind(code).all<Match>()).results||[];
+ if(usernames.length)return result(usernames);
+ const compact=code.replace(/[ -]/g,"").replace(/^\+/,"");
+ const mobile=/^8801[3-9][0-9]{8}$/.test(compact)?"0"+compact.slice(3):compact;
+ if(!/^01[3-9][0-9]{8}$/.test(mobile))return result([]);
+ const normalized="replace(replace(replace(trim(phone),' ',''),'-',''),'+','')";
+ const matches=(await db.prepare("SELECT id,client_code FROM customers WHERE archived_at IS NULL AND "+normalized+" IN (?,?) LIMIT 2").bind(mobile,"88"+mobile).all<Match>()).results||[];
+ if(matches.length>1)return {matched:false as const,reason:"ambiguous_code" as const,error:"Ambiguous / Multiple accounts found. Please enter your specific Client Code"};
+ return result(matches);
 }
 
 
@@ -120,6 +132,11 @@ async function approveOrReject(
    .bind(p.payment_method).first<{id:number}>();
   if(!account)throw new SettlementError("Active matching finance account required",409);
   const settlementStatus=autoVerified?"auto_settled":"manual_settled";
+  // Only an assigned unmatched receipt may use this additional renewal path.
+  // Preserve ordinary cash approvals and the independent maker/checker gate.
+  const assigned=await db.prepare("SELECT u.id FROM unmatched_payments u JOIN payment_reference_registry r ON r.source_type='payment' AND r.normalized_reference=lower(trim(u.transaction_reference)) JOIN payments p ON p.transaction_id=r.source_id WHERE p.id=? AND u.status='assigned_pending' AND u.assigned_customer_id=p.customer_id AND u.assigned_invoice_id=p.invoice_id LIMIT 2").bind(p.id).all<{id:number}>();
+  const receipt=assigned.results.length===1?assigned.results[0]:null;
+
   const statements=[
    db.prepare(
     "INSERT OR IGNORE INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,sender_number,transaction_id,requested_by) "+
@@ -151,11 +168,35 @@ async function approveOrReject(
     "SELECT ?,'payment.settlement.'||?,'payments','payment',?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)"
    ).bind(actor?.staffId??null,settlementStatus,String(p.id),audit({gateway,mode,status:settlementStatus,reason:reason.slice(0,500),branch_id:scope.branch_id,pop_id:scope.pop_id}),p.id,actor?.staffId??null)
   ];
+  if(receipt){
+   // Place expiry before the invoice status change, while the invoice is still
+   // open. changes() ties the write to this exact pending->completed transition.
+   statements.splice(2,0,db.prepare(`UPDATE customers SET expire_date=date(MAX(COALESCE(date(expire_date),date('now','+6 hours')),date('now','+6 hours')),
+     '+'||(SELECT pkg.duration_days FROM invoices i JOIN packages pkg ON pkg.id=i.package_id WHERE i.id=?)||' days'),updated_at=datetime('now')
+     WHERE id=? AND archived_at IS NULL AND COALESCE(is_vip,0)=0 AND changes()=1
+     AND (expire_date IS NULL OR trim(expire_date)='' OR date(expire_date) IS NOT NULL)
+     AND EXISTS(SELECT 1 FROM invoices i JOIN packages pkg ON pkg.id=i.package_id
+       WHERE i.id=? AND i.customer_id=customers.id AND i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
+       AND i.package_id=customers.package_id AND typeof(pkg.duration_days)='integer' AND pkg.duration_days BETWEEN 1 AND 3650
+       AND ROUND((SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=i.id AND customer_id=i.customer_id AND payment_status='completed')*100)>=ROUND(i.amount*100))`).bind(p.invoice_id,p.customer_id,p.invoice_id));
+   statements.push(db.prepare("UPDATE unmatched_payments SET status='resolved',updated_at=datetime('now') WHERE id=? AND status='assigned_pending' AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='manual_settled')").bind(receipt.id,p.id));
+  }
   const result=await db.batch(statements);
-  if(Number(result[1]?.meta?.changes||0)!==1||Number(result[4]?.meta?.changes||0)!==1)
+  if(Number(result[1]?.meta?.changes||0)!==1||Number(result[receipt?5:4]?.meta?.changes||0)!==1)
    throw new SettlementError("Concurrent settlement changed; review ledger before retrying",409);
-  return {payment_id:p.id,status:settlementStatus,customer_id:p.customer_id,
-   service_restore:"Not automatically enabled: an authenticated billing-origin suspension and live router ACK must be verified before changing PPPoE state."};
+  let renewal:{state:string;version?:number}={state:"NOT_APPLICABLE"};
+  if(receipt){
+   try{
+    const invoice=await db.prepare("SELECT status FROM invoices WHERE id=? AND customer_id=?").bind(p.invoice_id,p.customer_id).first<{status:string}>();
+    if(invoice?.status==="paid"&&p.transaction_id)renewal=await queueVerifiedPaymentRenewal(db,p.customer_id,p.invoice_id,p.transaction_id,Number(result[2]?.meta?.changes||0)===1);
+    else renewal={state:"NOT_FULLY_PAID"};
+   }catch{
+    renewal={state:"RENEWAL_REVIEW_REQUIRED"};
+    await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'SKIPPED_MANUAL_BLOCK','payments','payment',?,?)").bind(String(p.id),audit({reason:"Manual settlement renewal guard unavailable"})).run().catch(()=>{});
+   }
+  }
+  return {payment_id:p.id,status:settlementStatus,customer_id:p.customer_id,renewal,
+   service_restore:"Only authenticated Router Agent ACK confirms service restoration."};
  }
  // Rejection writes no payment to the finance ledger and never changes the router.
  const statements=[
@@ -195,6 +236,74 @@ export type VerifiedIncomingPayment={
   transactionId:string;senderNumber?:string;verificationSource:string;
   verifiedByServer:true;currency:"BDT";internalOrderId:string;
 };
+/** Queue renewal only for a provable, acknowledged scheduled billing OFF.
+ * The existing versioned queue and authenticated Router Agent ACK remain the
+ * sole network authority. Missing or conflicting manual state means no ON.
+ * Financial settlement is already durable; a network failure must not retry it.
+ */
+async function queueVerifiedPaymentRenewal(db:D1Database,customerId:number,invoiceId:number,paymentKey:string,expiryExtended:boolean){
+ const record=async(reason:string)=>db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'SKIPPED_MANUAL_BLOCK','payments','payment',?,?)")
+  .bind(paymentKey,audit({customer_id:customerId,invoice_id:invoiceId,reason})).run();
+ if(!expiryExtended){await record("Expiry renewal missing or ineligible");return {state:"SKIPPED_MANUAL_BLOCK" as const};}
+ const mapping=await linkedCustomerRouter(db,customerId);
+ if(!mapping){await record("Router mapping missing or ambiguous");return {state:"SKIPPED_MANUAL_BLOCK" as const};}
+ const current=await db.prepare("SELECT version,requested_pppoe_username FROM customer_connection_control WHERE customer_id=? AND desired_state='off' AND sync_state='synced' AND last_synced_state='off' AND requested_by_staff_id IS NULL")
+  .bind(customerId).first<{version:number;requested_pppoe_username:string|null}>();
+ if(!current?.requested_pppoe_username||!legalId(current.version)){await record("No acknowledged automatic billing OFF");return {state:"SKIPPED_MANUAL_BLOCK" as const};}
+ const next=current.version+1;
+ const routerId=mapping.router_id;
+ const result=await db.batch([
+  db.prepare(`UPDATE customer_connection_control SET desired_state='on',sync_state='pending',
+    version=version+1,requested_by_staff_id=NULL,requested_at=datetime('now'),
+    last_error=NULL,retry_count=0,next_retry_at=NULL
+    WHERE customer_id=? AND version=? AND desired_state='off' AND sync_state='synced'
+      AND last_synced_state='off' AND requested_by_staff_id IS NULL AND requested_pppoe_username=?
+      AND EXISTS(SELECT 1 FROM customer_connection_control_audit a
+        WHERE a.customer_id=customer_connection_control.customer_id AND a.version=customer_connection_control.version
+          AND a.action='requested' AND a.actor_staff_id IS NULL AND a.desired_state='off')
+      AND NOT EXISTS(SELECT 1 FROM customer_connection_control_audit a
+        WHERE a.customer_id=customer_connection_control.customer_id AND a.action='requested'
+          AND a.actor_staff_id IS NOT NULL AND a.desired_state='off')
+      AND EXISTS(SELECT 1 FROM customers c JOIN packages p ON p.id=c.package_id
+        JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
+        JOIN customer_mikrotik_service_state s ON s.customer_id=c.id
+        JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+        JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id AND t.is_active=1
+        WHERE c.id=customer_connection_control.customer_id AND c.archived_at IS NULL
+          AND lower(trim(c.status))='active' AND lower(trim(c.billing_status))='active'
+          AND lower(trim(c.protocol_type))='pppoe' AND date(c.expire_date)>date('now','+6 hours')
+          AND trim(c.username)=customer_connection_control.requested_pppoe_username
+          AND d.manual_override=0 AND d.desired_enabled=1 AND d.requested_by_staff_id IS NULL
+          AND s.service_enabled=0 AND s.router_id=r.id AND s.pppoe_username=trim(c.username)
+          AND r.id=? AND r.is_active=1 AND r.connection_mode='router_agent'
+          AND NOT EXISTS(SELECT 1 FROM customer_network_devices n WHERE n.customer_id=c.id AND n.status!='retired' AND n.router_id IS NOT NULL AND n.router_id<>r.id)
+          AND NOT EXISTS(SELECT 1 FROM customers o WHERE o.id<>c.id AND lower(trim(o.username))=lower(trim(c.username))))
+      AND EXISTS(SELECT 1 FROM invoices i JOIN payments p ON p.invoice_id=i.id AND p.customer_id=i.customer_id
+        WHERE i.id=? AND i.customer_id=customer_connection_control.customer_id AND i.status='paid'
+          AND i.archived_at IS NULL AND p.transaction_id=? AND p.payment_status='completed')
+      AND NOT EXISTS(SELECT 1 FROM invoices i WHERE i.customer_id=customer_connection_control.customer_id AND i.archived_at IS NULL
+        AND i.status IN ('unpaid','partial','overdue') AND (date(i.due_date) IS NULL OR date(i.due_date)<date('now','+6 hours')))
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands q WHERE q.customer_id=customer_connection_control.customer_id AND q.status='claimed')`)
+   .bind(customerId,current.version,current.requested_pppoe_username,routerId,invoiceId,paymentKey),
+  db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+    VALUES(NULL,CASE WHEN changes()=1 THEN 'payment.renewal.queued' ELSE 'SKIPPED_MANUAL_BLOCK' END,'payments','payment',?,?)`)
+   .bind(paymentKey,audit({customer_id:customerId,invoice_id:invoiceId,router_id:routerId,version:next})),
+  // Same queue, operation and deduplication contract as enqueueMikrotikAgentCommand.
+  db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
+    SELECT ?,?,'sync',0,'pending'
+    WHERE EXISTS(SELECT 1 FROM erp_audit_logs WHERE entity_type='payment' AND entity_id=? AND action='payment.renewal.queued')
+      AND EXISTS(SELECT 1 FROM customer_connection_control WHERE customer_id=? AND version=? AND desired_state='on' AND sync_state='pending')
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
+   .bind(routerId,customerId,paymentKey,customerId,next,routerId,customerId)
+ ]);
+ if(Number(result[0]?.meta?.changes||0)!==1)return {state:"SKIPPED_MANUAL_BLOCK" as const};
+ // Never manufacture an ACK. Only the authenticated agent may transition
+ // this exact command version to synced. Pending is a successful enqueue,
+ // not a promise that the customer's router is already enabled.
+ const ack=await db.prepare("SELECT sync_state,last_synced_state FROM customer_connection_control WHERE customer_id=? AND version=? AND desired_state='on'").bind(customerId,next).first<{sync_state:string;last_synced_state:string|null}>();
+ return {state:ack?.sync_state==="synced"&&ack.last_synced_state==="on"?"ACKNOWLEDGED" as const:ack?.sync_state==="failed"?"FAILED" as const:"PENDING_ACK" as const,version:next};
+}
+
 export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPayment){
  if(!validGateway(e.gateway)||!legalId(e.invoiceId)||!legalId(e.customerId)||!money(e.amount)||
     e.currency!=="BDT"||e.verifiedByServer!==true||
@@ -202,9 +311,73 @@ export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPay
     !/^[A-Za-z0-9._/-]{4,100}$/.test(e.internalOrderId)||
     !e.verificationSource?.startsWith("provider-server-verify:"))
   throw new SettlementError("Verified provider payment with signed merchant order evidence required",403);
- // No trusted merchant order/checkout attempt table is deployed yet.
- // Never assume invoice ID or a browser-supplied order ID is gateway proof.
- throw new SettlementError("Provider order verification adapter not configured; settlement disabled",503);
+ // Only a previously verified live order may be posted. The caller must be
+ // the server-owned provider verifier, never a browser or callback directly.
+ const order=await db.prepare("SELECT a.id,a.merchant_account_id,m.branch_id,m.pop_id,m.provider FROM payment_checkout_attempts a JOIN payment_merchant_accounts m ON m.id=a.merchant_account_id WHERE a.internal_order_id=? AND a.gateway=? AND a.invoice_id=? AND a.customer_id=? AND a.amount_minor=? AND a.currency='BDT' AND a.environment='live' AND a.provider_transaction_id=? AND a.status='verified' AND a.verified_at IS NOT NULL AND m.environment='live' AND m.status='verified'")
+  .bind(e.internalOrderId,e.gateway,e.invoiceId,e.customerId,Math.round(e.amount*100),e.transactionId).first<{id:number;merchant_account_id:number;branch_id:number;pop_id:number|null;provider:string}>();
+ if(!order)throw new SettlementError("Verified live order required",409);
+ const provider=e.gateway==="bkash"?"BKASH_PAYBILL":e.gateway==="nagad"?"NAGAD_PAYBILL":null;
+ if(!provider||order.provider!==provider)throw new SettlementError("Merchant provider mismatch",403);
+ const scope=await getPaymentSettlementScope(db,e.customerId,null);
+ if(!scope.branch_id||scope.branch_id!==order.branch_id||(order.pop_id!==null&&scope.pop_id!==order.pop_id))
+  throw new SettlementError("Merchant scope mismatch",403);
+ const permission=await db.prepare("SELECT enabled FROM payment_gateway_scopes WHERE provider=? AND branch_id=? AND portal='customer' AND (pop_id IS NULL OR pop_id=?) ORDER BY CASE WHEN pop_id IS NULL THEN 1 ELSE 0 END LIMIT 1").bind(provider,scope.branch_id,scope.pop_id).first<{enabled:number}>();
+ if(permission?.enabled!==1)throw new SettlementError("PayBill disabled for this scope",403);
+ if(await getSettlementMode(db,e.gateway)!=="auto")throw new SettlementError("Gateway requires manual settlement",409);
+ const accounts=(await db.prepare("SELECT id FROM finance_accounts WHERE account_name=? COLLATE NOCASE AND status='active' LIMIT 2").bind(e.gateway).all<{id:number}>()).results||[];
+ if(accounts.length!==1)throw new SettlementError("Unique active finance account required",409);
+ const reference=e.transactionId.toLowerCase();
+ // A single D1 transaction reserves the existing global reference, inserts
+ // the existing payment/settlement/ledger records and updates the invoice.
+ // An unconditional registry insert is the concurrency gate; a guarded
+ // payment insert that finds no eligible invoice causes the subsequent
+ // NOT NULL settlement insert to fail and roll back the entire batch.
+ const paymentKey=crypto.randomUUID();
+ const paymentLookup="(SELECT id FROM payments WHERE transaction_id=?)";
+ const paid="(SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=invoices.id AND customer_id=invoices.customer_id AND payment_status='completed')";
+ let expiryExtended=false;
+ try{
+  const settlementBatch=await db.batch([
+   db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'payment',?)").bind(reference,paymentKey),
+   db.prepare("INSERT INTO payments(invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id,reference,payment_status,approved_at) SELECT i.id,i.customer_id,?,0,?,?,?,'completed',datetime('now') FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=? AND i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') AND ROUND((i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0))*100)>=? AND NOT EXISTS(SELECT 1 FROM payments WHERE lower(trim(transaction_id))=? OR lower(trim(reference))=?) AND EXISTS(SELECT 1 FROM payment_checkout_attempts WHERE id=? AND status='verified' AND provider_transaction_id=?) AND EXISTS(SELECT 1 FROM payment_gateway_settlement_modes WHERE gateway=? AND settlement_mode='auto')")
+    .bind(e.amount,e.gateway,paymentKey,e.transactionId,e.invoiceId,e.customerId,Math.round(e.amount*100),reference,reference,order.id,e.transactionId,e.gateway),
+   db.prepare("INSERT INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,currency,transaction_id,verification_source,verified_at,approved_at) VALUES("+paymentLookup+",?,?,?,?,?,'auto','auto_settled',?,'BDT',?,?,datetime('now'),datetime('now'))")
+    .bind(paymentKey,e.invoiceId,e.customerId,scope.branch_id,scope.pop_id,e.gateway,e.amount,e.transactionId,e.verificationSource),
+   db.prepare("UPDATE invoices SET status=CASE WHEN ROUND("+paid+"*100)>=ROUND(amount*100) THEN 'paid' ELSE 'partial' END, paid_date=CASE WHEN ROUND("+paid+"*100)>=ROUND(amount*100) THEN datetime('now') ELSE NULL END WHERE id=? AND customer_id=?").bind(e.invoiceId,e.customerId),
+   // Extend only on the full-paid transition in this transaction. The
+   // reference reservation above makes retries unable to extend twice.
+   // Use the invoice's package duration, never a fixed 30-day assumption.
+   db.prepare(`UPDATE customers
+     SET expire_date=date(MAX(COALESCE(date(expire_date),date('now','+6 hours')),date('now','+6 hours')),
+       '+' || (SELECT p.duration_days FROM invoices i JOIN packages p ON p.id=i.package_id WHERE i.id=? AND i.customer_id=customers.id) || ' days'),
+       updated_at=datetime('now')
+     WHERE id=? AND archived_at IS NULL AND COALESCE(is_vip,0)=0
+       AND (expire_date IS NULL OR trim(expire_date)='' OR date(expire_date) IS NOT NULL)
+       AND EXISTS(SELECT 1 FROM invoices i JOIN packages p ON p.id=i.package_id
+         WHERE i.id=? AND i.customer_id=customers.id AND i.archived_at IS NULL AND i.status='paid'
+           AND i.package_id=customers.package_id AND typeof(p.duration_days)='integer' AND p.duration_days BETWEEN 1 AND 3650)
+       AND EXISTS(SELECT 1 FROM payments WHERE transaction_id=? AND customer_id=customers.id AND payment_status='completed')`)
+    .bind(e.invoiceId,e.customerId,e.invoiceId,paymentKey),
+   db.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) VALUES(?,'in',?,'BDT','customer_payment','payment',CAST("+paymentLookup+" AS TEXT),'Verified provider payment',NULL)").bind(accounts[0].id,e.amount,paymentKey),
+   db.prepare("UPDATE payment_checkout_attempts SET status='settled',updated_at=datetime('now') WHERE id=? AND status='verified'").bind(order.id),
+   db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.settlement.auto_settled','payments','payment',CAST("+paymentLookup+" AS TEXT),?)").bind(paymentKey,audit({gateway:e.gateway,amount:e.amount,order_id:order.id,customer_id:e.customerId}))
+  ]);
+  expiryExtended=Number(settlementBatch[4]?.meta?.changes||0)===1;
+ }catch{
+  throw new SettlementError("Duplicate reference or settlement conflict; review existing record before retrying",409);
+ }
+ const invoice=await db.prepare("SELECT status FROM invoices WHERE id=? AND customer_id=?").bind(e.invoiceId,e.customerId).first<{status:string}>();
+ let renewal:{state:string;version?:number}={state:"NOT_FULLY_PAID"};
+ if(invoice?.status==="paid"){
+  try{renewal=await queueVerifiedPaymentRenewal(db,e.customerId,e.invoiceId,paymentKey,expiryExtended);}
+  catch{
+   renewal={state:"RENEWAL_REVIEW_REQUIRED"};
+   // Preserve the committed payment even when a network schema or queue fails.
+   await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'SKIPPED_MANUAL_BLOCK','payments','payment',?,?)")
+    .bind(paymentKey,audit({customer_id:e.customerId,reason:"Renewal guard or queue unavailable; reconcile before retrying"})).run().catch(()=>{});
+  }
+ }
+ return {status:"auto_settled" as const,invoice_status:invoice?.status,payment_reference:paymentKey,customer_id:e.customerId,renewal};
 }
 
 /** Named façade for future verified merchant adapters and the existing Billing UI. */

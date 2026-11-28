@@ -18,7 +18,7 @@ export default function StaffOnboardingForm({onCreated}:{onCreated?:()=>void}){
   try{
    const payload={op:"create",...form,branch_id:Number(form.branch_id),pop_id:form.pop_id?Number(form.pop_id):null};
    const r=await fetch("/api/hrm/staff-onboarding",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-   const data=await r.json();
+   const data=await r.json() as Record<string, any>;
    if(!r.ok||!data.success)throw Error(data.error||"Employee profile could not be created");
    setNotice(t("Employee added to selected Branch/POP as inactive HR profile.")+" #"+data.staff_id+" · "+data.employee_code);
    setForm(initial);onCreated?.();

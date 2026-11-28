@@ -37,18 +37,18 @@ const {roles,staff,permissions}=useLoaderData<typeof loader>();
   const [notice,setNotice]=useState("");
   const [error,setError]=useState("");
   const [overrides,setOverrides]=useState<Record<string,boolean>>({});
-  const [levels,setLevels]=useState<Record<string,AccessLevel>>({});
+  const [levels,setLevels]=useState<Record<string,AccessLevel|"custom">>({});
   const selected=(permissions as any[]).filter(p=>p.role_key===roleKey);
   async function savePermission(permissionKey:string,allowed:boolean) {
     const response=await fetch("/api/roles/permissions",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({role_key:roleKey,permission_key:permissionKey,allowed})});
-    const result=await response.json();
+    const result=await response.json() as {success?:boolean;error?:string;message?:string};
     if(!response.ok||!result.success) throw new Error(result.error||"Could not save permission");
   }
   async function post(url:string,payload:Record<string,unknown>) {
     setSaving(url);setNotice("");setError("");
     try {
       const response=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-      const result=await response.json();
+      const result=await response.json() as {success?:boolean;error?:string;message?:string};
       if(!response.ok||!result.success) throw new Error(result.error||"Could not save changes");
       setNotice(result.message||"Saved successfully");
       if(url==="/api/staff/roles") window.location.reload();
@@ -96,10 +96,10 @@ const {roles,staff,permissions}=useLoaderData<typeof loader>();
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
           <h3 style={{fontSize:14,textTransform:"capitalize",margin:0}}>{module}</h3>
           <div style={{display:"flex",gap:7,alignItems:"center",flexWrap:"wrap"}}>
-            <select aria-label={module+" access level"} value={levels[module]||"custom"} onChange={e=>setLevels(o=>({...o,[module]:e.target.value as AccessLevel}))} style={{...control,width:"auto",minWidth:112,padding:7}}>
+            <select aria-label={module+" access level"} value={levels[module]||"custom"} onChange={e=>setLevels(o=>({...o,[module]:e.target.value as AccessLevel|"custom"}))} style={{...control,width:"auto",minWidth:112,padding:7}}>
               <option value="custom">{t("Custom")}</option><option value="none">{t("No Access")}</option><option value="read">{t("Read")}</option><option value="write">{t("Write")}</option><option value="full">{t("Full")}</option>
             </select>
-            <button disabled={!levels[module]||levels[module]==="custom"||!!saving} onClick={()=>applyLevel(module,levels[module])} style={smallButton}>{saving==="level:"+module?"Applying…":"Apply"}</button>
+            <button disabled={!levels[module]||levels[module]==="custom"||!!saving} onClick={()=>{const level=levels[module];if(level&&level!=="custom")void applyLevel(module,level);}} style={smallButton}>{saving==="level:"+module?"Applying…":"Apply"}</button>
           </div>
         </div>
         {items.map(p=>{const checked=overrides[p.permission_key]??(Number(p.allowed)===1);return <div key={p.permission_key} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"9px 0",borderBottom:"1px solid #f1f5f9"}}>

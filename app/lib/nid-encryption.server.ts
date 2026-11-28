@@ -1,5 +1,5 @@
 const VERSION = "v1";
-function keyBytes(secret?: string): Uint8Array {
+function keyBytes(secret?: string): Uint8Array<ArrayBuffer> {
   if (!secret || !/^[0-9a-f]{64}$/i.test(secret)) throw new Error("NID_ENCRYPTION_KEY must be configured as 64 hexadecimal characters.");
   const bytes = new Uint8Array(32);
   for (let i=0;i<32;i++) bytes[i]=parseInt(secret.slice(i*2,i*2+2),16);
@@ -8,7 +8,7 @@ function keyBytes(secret?: string): Uint8Array {
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
 }
-function fromHex(value: string): Uint8Array {
+function fromHex(value: string): Uint8Array<ArrayBuffer> {
   if (!/^(?:[0-9a-f]{2})+$/i.test(value)) throw new Error("Invalid encrypted NID format.");
   const out=new Uint8Array(value.length/2);
   for(let i=0;i<out.length;i++) out[i]=parseInt(value.slice(i*2,i*2+2),16);

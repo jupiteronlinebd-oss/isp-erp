@@ -186,7 +186,7 @@ function CustomerProfileBody({customerId}:{customerId:number}){
   const [tab,setTab]=useState<"details"|"invoices">("details"),[revision,setRevision]=useState(0);
   useEffect(()=>{const controller=new AbortController();setError(false);
     void fetch(`/api/customers?view=profile&customer_id=${customerId}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal})
-      .then(async response=>{const result=await response.json();if(!response.ok||!result.success||result.customer_id!==customerId)throw Error();setData({...result.customer,can_view_bills:result.canViewBilling===true});})
+      .then(async response=>{const result=await response.json() as Record<string, any>;if(!response.ok||!result.success||result.customer_id!==customerId)throw Error();setData({...result.customer,can_view_bills:result.canViewBilling===true});})
       .catch(()=>{if(!controller.signal.aborted)setError(true);});return()=>controller.abort();
   },[customerId,revision]);
   useEffect(()=>subscribeCustomerUpdates(update=>{if(update.customerId===customerId)setRevision(value=>value+1);}),[customerId]);
@@ -204,14 +204,14 @@ function CustomerMessageBody({customerId}:{customerId:number}){
   const requestId=useRef(crypto.randomUUID()),lock=useRef(false),mounted=useRef(true);
   useEffect(()=>{const controller=new AbortController();mounted.current=true;
     void fetch(`/api/sms-send?customer_id=${customerId}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal}).then(async response=>{
-      const result=await response.json();if(!response.ok||!result.success||result.customer_id!==customerId)throw Error(result.error||"Customer unavailable.");setData(result);
+      const result=await response.json() as Record<string, any>;if(!response.ok||!result.success||result.customer_id!==customerId)throw Error(result.error||"Customer unavailable.");setData(result as {customer_id:number;name?:string;client_code?:string;phone:string|null;can_send:boolean;gateway_ready:boolean});
     }).catch(error=>{if(!controller.signal.aborted)setError(error.message||"Customer unavailable.");});return()=>{mounted.current=false;controller.abort();};
   },[customerId]);
   async function send(){
     if(lock.current||status||!data?.can_send||!data.gateway_ready||!data.phone||!message.trim())return;
     lock.current=true;setBusy(true);setError("");
     try{const response=await fetch("/api/sms-send",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({customer_id:customerId,message:message.trim(),request_id:requestId.current})});
-      const result=await response.json();if(!mounted.current)return;
+      const result=await response.json() as Record<string, any>;if(!mounted.current)return;
       if(response.ok&&result.success&&result.customer_id===customerId){setStatus("accepted");}
       else{setError(result.error||"Message could not be submitted.");if(response.status>=500||result.status)setStatus(result.status||"unknown");}
     }catch{if(mounted.current){setStatus("unknown");setError("Delivery could not be confirmed. Check the gateway before sending again.");}}

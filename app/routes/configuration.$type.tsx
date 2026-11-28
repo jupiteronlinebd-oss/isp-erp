@@ -1,5 +1,5 @@
 import {getStaffSession,isSameOrigin,type AuthEnv} from "../lib/auth.server";
-import {captureFields,existingValues,fieldInput,fieldWrites,formSections} from "../lib/ui-fields.server";
+import {captureFields,existingValues,fieldInput as readFieldInput,fieldWrites,formSections} from "../lib/ui-fields.server";
 import {PublishedFields} from "../components/PublishedFields";
 import { useUiLanguage } from "../lib/use-ui-language";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -126,7 +126,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
      return Response.json({error:"Enter a valid name, speed, price, duration and status."},{status:400});
    try{
   const actor=await getStaffSession(context.cloudflare.env as AuthEnv,request);if(!actor)throw new Response("Unauthorized",{status:401});
-  let extra;try{extra=intent==="delete"?[]:await captureFields(db,"package",fieldInput(form));}catch(e){return Response.json({error:(e as Error).message},{status:400});}
+  let extra;try{extra=intent==="delete"?[]:await captureFields(db,"package",readFieldInput(form));}catch(e){return Response.json({error:(e as Error).message},{status:400});}
   if(intent==="delete"){
        if(!Number.isSafeInteger(id)||id<1) return Response.json({error:"Invalid package"},{status:400});
        const used=await db.prepare("SELECT id FROM customers WHERE package_id=? UNION ALL SELECT id FROM invoices WHERE package_id=? UNION ALL SELECT id FROM customer_requests WHERE requested_package_id=? LIMIT 1").bind(id,id,id).first();
@@ -161,17 +161,6 @@ export async function action({context,params,request}:ActionFunctionArgs){
    "connection-type":"connection_type",
    "protocol-type":"protocol_type"
   };
-  // A rename would orphan text-based customer references; keep the original
-  // identifier stable until a transactional migration is designed.
-  if(intent==="update" && customerColumns[type]){
-   const oldOption=await db.prepare("SELECT name FROM config_options WHERE id=? AND category=?").bind(id,type).first<{name:string}>();
-   const proposedName=String(form.get("name")||"").trim();
-   if(oldOption && oldOption.name!==proposedName){
-    const col=customerColumns[type];
-    const linked=await db.prepare(`SELECT id FROM customers WHERE lower(trim(coalesce(${col},'')))=lower(trim(?)) LIMIT 1`).bind(oldOption.name).first();
-    if(linked)return Response.json({error:"This label is linked to customers. Rename requires a coordinated customer-data migration; edit its description or status instead."},{status:409});
-   }
-  }
   const customerColumn=customerColumns[type];
   if(customerColumn){
    const used=await db.prepare(`SELECT id FROM customers WHERE lower(trim(coalesce(${customerColumn},'')))=lower(trim(?)) LIMIT 1`).bind(item.name).first();
@@ -210,6 +199,19 @@ export async function action({context,params,request}:ActionFunctionArgs){
    const old=await db.prepare("SELECT id,name,operational_id FROM config_options WHERE id=? AND category=?").bind(id,type).first<any>();
    if(!old) return Response.json({error:"Record not found"},{status:404});
    if(parentId===id) return Response.json({error:"A record cannot be its own parent"},{status:400});
+  // A rename would orphan text-based customer references; keep the original
+  // identifier stable until a transactional migration is designed.
+  const customerColumns: Record<string,string> = {"billing-status":"billing_status","client-type":"client_type","connection-type":"connection_type","protocol-type":"protocol_type"};
+  if(customerColumns[type]){
+   const oldOption=await db.prepare("SELECT name FROM config_options WHERE id=? AND category=?").bind(id,type).first<{name:string}>();
+   const proposedName=String(form.get("name")||"").trim();
+   if(oldOption && oldOption.name!==proposedName){
+    const col=customerColumns[type];
+    const linked=await db.prepare(`SELECT id FROM customers WHERE lower(trim(coalesce(${col},'')))=lower(trim(?)) LIMIT 1`).bind(oldOption.name).first();
+    if(linked)return Response.json({error:"This label is linked to customers. Rename requires a coordinated customer-data migration; edit its description or status instead."},{status:409});
+   }
+  }
+
    await db.prepare("UPDATE config_options SET name=?,code=?,description=?,status=?,parent_id=?,updated_at=datetime('now') WHERE id=? AND category=?")
     .bind(name,code||null,description||null,status,parentId,id,type).run();
    if(type==="zone" && old.operational_id){
@@ -227,7 +229,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
  return Response.redirect(new URL("/configuration/"+type,request.url).toString(),303);
 }
 
-type BoxItem={id:number;name:string;description:string|null;status:string;parent_id:number;parent_name:string;zone_id:number;zone_name:string};
+type BoxItem={code?:string|null;id:number;name:string;description:string|null;status:string;parent_id:number;parent_name:string;zone_id:number;zone_name:string};
 type BoxParent={id:number;name:string;zone_id:number;zone_name:string};
 
 function BoxConfiguration({items,parents}:{items:BoxItem[];parents:BoxParent[]}){
@@ -309,7 +311,7 @@ function PackageMikrotikProfileFields({routers,profiles,defaultRouterId="",defau
   try{
    const body=new FormData();body.set("router_id",routerId);
    const response=await fetch("/api/mikrotik/ppp-profiles",{method:"POST",body});
-   const data=await response.json();
+   const data=await response.json() as any;
    if(!response.ok||!data.success)throw new Error(data.error||"Sync failed");
    const next=(data.profiles||[]).map((p:any)=>({...p,router_id:Number(routerId)}));
    setProfileRows(next);setProfileName("");setMessage(data.source==="router_agent"?"Loaded "+data.count+" profile(s) reported by the connected Router Agent.":"Successfully synced "+data.count+" profile(s).");

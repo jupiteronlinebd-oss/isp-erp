@@ -62,6 +62,6 @@ export default function Customizer(){
  {tab===9?<BillReceiveDesignPreview config={config.billReceiveDesign??{}} bn={billLanguage==="bn"} night={night}/>:palette&&<div className="uc-sample" style={{background:palette.background,color:palette.text,fontFamily:config.theme.typography.fontFamily}}>
  <header style={{background:palette.header,color:palette.headerText}}>{logo&&<img src={logo} alt=""/>}<strong>{config.branding.companyName}</strong></header>
  <div style={{background:palette.sidebar,color:palette.sidebarText}}>{config.branding.tagline[language]}</div>
- <article style={{background:palette.card,...paintStyle(config.widgets.find(w=>w.visible)?.style||config.theme.defaultCard)}}><small>{l("Monthly bill","মাসিক বিল")}</small><strong style={{fontSize:config.theme.typography.cardNumber.size,fontWeight:config.theme.typography.cardNumber.weight}}>৳ 525</strong></article></div>}
+ <article style={{...Object.assign({background:palette.card},paintStyle(config.widgets.find(w=>w.visible)?.style||config.theme.defaultCard))}}><small>{l("Monthly bill","মাসিক বিল")}</small><strong style={{fontSize:config.theme.typography.cardNumber.size,fontWeight:config.theme.typography.cardNumber.weight}}>৳ 525</strong></article></div>}
  <small>{l("Sample data","নমুনা তথ্য")} · {l("Published revision","প্রকাশিত সংস্করণ")} {data.revision}</small></aside></div></main>;
 }

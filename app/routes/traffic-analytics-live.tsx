@@ -17,7 +17,7 @@ export default function TrafficAnalyticsLive(){
  const [router,setRouter]=useState("all"),[unit,setUnit]=useState<Unit>("Auto"),[range,setRange]=useState("last15"),[traffic,setTraffic]=useState("both"),[view,setView]=useState<View>("overview"),[refresh,setRefresh]=useState("30");
  const [loading,setLoading]=useState(true),[error,setError]=useState(""),[updated,setUpdated]=useState("");
  useEffect(()=>{let active=true;let timer:ReturnType<typeof setInterval>|undefined;
-  const load=async()=>{try{const r=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Telemetry unavailable");if(!active)return;
+  const load=async()=>{try{const r=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Telemetry unavailable");if(!active)return;
    setSamples((Array.isArray(j.trafficSamples)?j.trafficSamples:[]).filter((s:any)=>Number.isFinite(Number(s.rx_bps))&&Number.isFinite(Number(s.tx_bps))&&Number(s.rx_bps)>=0&&Number(s.tx_bps)>=0));
    setRouters(Array.isArray(j.routers)?j.routers:[]);setError("");setUpdated(new Date().toISOString());
   }catch(e){if(active)setError(e instanceof Error?e.message:"Telemetry unavailable");}finally{if(active)setLoading(false);}};
