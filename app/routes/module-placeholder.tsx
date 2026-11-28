@@ -129,7 +129,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
     let cancelled=false;const controller=new AbortController();
     async function refresh(){try{
       const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal:controller.signal,body:JSON.stringify({operation:"oracle_router_status",router_id:Number(oracleSelected)})});
-      const status=await response.json();
+      const status=await response.json() as any;
       if(!cancelled){
         const current=response.ok&&status.success===true&&status.router_id===Number(oracleSelected)?status:null;
         setOracleStatus(current);
@@ -393,7 +393,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       if(!window.confirm(t("Revoke only this staged Oracle test? Existing router connections remain unchanged.")))return;
       setPending(true);setResult(undefined);
       try{const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_router_revoke",router_id:selected.id})});
-        const payload=await response.json();if(!response.ok||!payload.success)throw Error(payload.error||"Oracle revoke failed.");
+        const payload=await response.json() as any;if(!response.ok||!payload.success)throw Error(payload.error||"Oracle revoke failed.");
         setOracleStatus(null);setResult({success:true,message:payload.message});
       }catch(e){setResult({error:e instanceof Error?e.message:"Oracle revoke failed."})}finally{setPending(false)}
       return;
@@ -404,7 +404,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
         const response=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"oracle_router_stage",router_id:selected.id,host,port,transport:oracleTransport,
           expected_routerboard_serial:oracleSerial,tls_server_name:oracleTransport==="api-ssl"?(String(form.get("tls_server_name")||"").trim()||null):null,username:String(form.get("username")||""),password:String(form.get("password")||""),
           read_only_confirmed:form.get("read_only_confirmed")==="on",source_restriction_confirmed:form.get("source_restriction_confirmed")==="on",private_route_confirmed:form.get("private_route_confirmed")==="on"})});
-        const payload=await response.json();if(!response.ok||!payload.success)throw Error(payload.error||"Oracle test request failed.");
+        const payload=await response.json() as any;if(!response.ok||!payload.success)throw Error(payload.error||"Oracle test request failed.");
         setOracleStatus(payload);setResult({success:true,message:payload.message});
         const password=element.querySelector<HTMLInputElement>('input[name="password"]');if(password)password.value="";
       }catch(e){setResult({error:e instanceof Error?e.message:"Oracle test request failed."})}finally{setPending(false)}
@@ -690,7 +690,7 @@ function AdminSecuritySettings(){
   </main>;
 }
 
-type HrmDevice={id:number;device_name:string;vendor:string;model:string|null;serial_number:string|null;device_uid:string;branch_name:string|null;location_name:string|null;connection_mode:string;status:string;last_sync_at:string|null};
+type HrmDevice={vendor_label?:string|null;firmware_version?:string|null;id:number;device_name:string;vendor:string;model:string|null;serial_number:string|null;device_uid:string;branch_name:string|null;location_name:string|null;connection_mode:string;status:string;last_sync_at:string|null};
 function StaffHrmPage(){
  const { t } = useUiLanguage();
  const [devices,setDevices]=useState<HrmDevice[]>([]);const [payroll,setPayroll]=useState<any[]>([]);const [attendance,setAttendance]=useState<any[]>([]);const [month,setMonth]=useState(new Date().toISOString().slice(0,7));const [notice,setNotice]=useState("");const [error,setError]=useState("");const [busy,setBusy]=useState(false);
@@ -722,9 +722,9 @@ function StaffHrmPage(){
  }
  function closeCamera(){streamRef.current?.getTracks().forEach(track=>track.stop());streamRef.current=null;setCameraOpen(false);}
 
- async function load(){setError("");try{const [d,p,ar]=await Promise.all([fetch("/api/hrm/devices",{credentials:"same-origin"}),fetch("/api/hrm/payroll?month="+encodeURIComponent(month),{credentials:"same-origin"}),fetch("/api/hrm/attendance?month="+encodeURIComponent(month),{credentials:"same-origin"})]);const [dj,pj,aj]=await Promise.all([d.json(),p.json(),ar.json()]);if(d.ok&&dj.success)setDevices(dj.devices||[]);if(p.ok&&pj.success)setPayroll(pj.payroll||[]);if(ar.ok&&aj.success)setAttendance(aj.attendance||[]);if(!ar.ok&&!d.ok&&!p.ok)throw new Error(aj.error||dj.error||pj.error||"HRM access is not enabled for this account.");}catch(e){setError(e instanceof Error?e.message:"HRM data could not be loaded.");}}
+ async function load(){setError("");try{const [d,p,ar]=await Promise.all([fetch("/api/hrm/devices",{credentials:"same-origin"}),fetch("/api/hrm/payroll?month="+encodeURIComponent(month),{credentials:"same-origin"}),fetch("/api/hrm/attendance?month="+encodeURIComponent(month),{credentials:"same-origin"})]);const [dj,pj,aj]=await Promise.all([d.json(),p.json(),ar.json()]) as [any,any,any];if(d.ok&&dj.success)setDevices(dj.devices||[]);if(p.ok&&pj.success)setPayroll(pj.payroll||[]);if(ar.ok&&aj.success)setAttendance(aj.attendance||[]);if(!ar.ok&&!d.ok&&!p.ok)throw new Error(aj.error||dj.error||pj.error||"HRM access is not enabled for this account.");}catch(e){setError(e instanceof Error?e.message:"HRM data could not be loaded.");}}
  useEffect(()=>{void load();},[month]);
- async function addDevice(e:React.FormEvent<HTMLFormElement>){e.preventDefault();setBusy(true);setNotice("");setError("");try{const r=await fetch("/api/hrm/devices",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Device registration failed.");setNotice(j.message);setForm({device_name:"",vendor:"ZKTeco",model:"",firmware_version:"",adapter_code:"",serial_number:"",device_uid:"",branch_name:"",location_name:""});await load();}catch(e){setError(e instanceof Error?e.message:"Device registration failed.");}finally{setBusy(false);}}
+ async function addDevice(e:React.FormEvent<HTMLFormElement>){e.preventDefault();setBusy(true);setNotice("");setError("");try{const r=await fetch("/api/hrm/devices",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Device registration failed.");setNotice(j.message);setForm({device_name:"",vendor:"ZKTeco",model:"",firmware_version:"",adapter_code:"",serial_number:"",device_uid:"",branch_name:"",location_name:""});await load();}catch(e){setError(e instanceof Error?e.message:"Device registration failed.");}finally{setBusy(false);}}
  async function punch(punch_type:"check_in"|"check_out"|"break_start"|"break_end"){
   if(!selfie||Date.now()-selfieAt>120000){setError(t("Take a new selfie before each Check-in, Lunch Out, Lunch In, and Check-out (within 2 minutes)."));return;}
   setBusy(true);setNotice("");setError("");
@@ -736,14 +736,14 @@ function StaffHrmPage(){
     form.set("accuracy",String(pos.coords.accuracy));form.set("position_timestamp",String(pos.timestamp));form.set("selfie_captured_at",String(selfieAt));
     form.set("selfie",new File([selfie],"live-attendance-selfie.jpg",{type:"image/jpeg"}));
     const r=await fetch("/api/hrm/attendance",{method:"POST",credentials:"same-origin",body:form});
-    const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Attendance punch failed.");
+    const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Attendance punch failed.");
     setNotice(j.message);setSelfie(null);setSelfieAt(0);setPreview("");
     await load();
    }catch(e){setError(e instanceof Error?e.message:"Attendance punch failed.");}finally{setBusy(false);}
   },e=>{setBusy(false);setError(e.code===1?t("Location permission must be allowed for attendance."):t("GPS location could not be determined. Turn on device location and try again."));},{enableHighAccuracy:true,maximumAge:0,timeout:15000});
  }
- async function approvePayroll(payroll_id:number){setBusy(true);setNotice("");setError("");try{const r=await fetch("/api/hrm/payroll/approve",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({payroll_id})});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Approval failed.");setNotice(j.message);await load();}catch(e){setError(e instanceof Error?e.message:"Approval failed.");}finally{setBusy(false);}}
- async function generate(){setBusy(true);setNotice("");setError("");try{const r=await fetch("/api/hrm/payroll",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({month})});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Payroll generation failed.");setNotice(j.message+" Created: "+j.created+", existing unchanged: "+j.existing);await load();}catch(e){setError(e instanceof Error?e.message:"Payroll generation failed.");}finally{setBusy(false);}}
+ async function approvePayroll(payroll_id:number){setBusy(true);setNotice("");setError("");try{const r=await fetch("/api/hrm/payroll/approve",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({payroll_id})});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Approval failed.");setNotice(j.message);await load();}catch(e){setError(e instanceof Error?e.message:"Approval failed.");}finally{setBusy(false);}}
+ async function generate(){setBusy(true);setNotice("");setError("");try{const r=await fetch("/api/hrm/payroll",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({month})});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Payroll generation failed.");setNotice(j.message+" Created: "+j.created+", existing unchanged: "+j.existing);await load();}catch(e){setError(e instanceof Error?e.message:"Payroll generation failed.");}finally{setBusy(false);}}
  const input:React.CSSProperties={width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #d5dee7",borderRadius:8,fontSize:13};const label:React.CSSProperties={display:"grid",gap:5,fontSize:12,fontWeight:700,color:"#405568"};
  return <main style={{maxWidth:1200,display:"grid",gap:16,color:"#18364d"}}><header><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / HRM")}</div><h1 style={{fontSize:25,margin:"7px 0"}}>{t("Staff, Attendance & Payroll")}</h1><p style={{fontSize:13,color:"#64748b",margin:0}}>{t("ZKTeco, Hikvision and mobile attendance source registration with controlled payroll draft generation.")}</p></header>
  {notice&&<p role="status" style={{padding:12,background:"#ecfdf5",color:"#047857",borderRadius:8,fontSize:13}}>{notice}</p>}{error&&<p role="alert" style={{padding:12,background:"#fff1f0",color:"#a33b35",borderRadius:8,fontSize:13}}>{error}</p>}
