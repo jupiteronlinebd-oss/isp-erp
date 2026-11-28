@@ -207,6 +207,74 @@ export type VerifiedIncomingPayment={
   transactionId:string;senderNumber?:string;verificationSource:string;
   verifiedByServer:true;currency:"BDT";internalOrderId:string;
 };
+/** Queue renewal only for a provable, acknowledged scheduled billing OFF.
+ * The existing versioned queue and authenticated Router Agent ACK remain the
+ * sole network authority. Missing or conflicting manual state means no ON.
+ * Financial settlement is already durable; a network failure must not retry it.
+ */
+async function queueVerifiedPaymentRenewal(db:D1Database,customerId:number,invoiceId:number,paymentKey:string,expiryExtended:boolean){
+ const record=async(reason:string)=>db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'SKIPPED_MANUAL_BLOCK','payments','payment',?,?)")
+  .bind(paymentKey,audit({customer_id:customerId,invoice_id:invoiceId,reason})).run();
+ if(!expiryExtended){await record("Expiry renewal missing or ineligible");return {state:"SKIPPED_MANUAL_BLOCK" as const};}
+ const mapping=await linkedCustomerRouter(db,customerId);
+ if(!mapping){await record("Router mapping missing or ambiguous");return {state:"SKIPPED_MANUAL_BLOCK" as const};}
+ const current=await db.prepare("SELECT version,requested_pppoe_username FROM customer_connection_control WHERE customer_id=? AND desired_state='off' AND sync_state='synced' AND last_synced_state='off' AND requested_by_staff_id IS NULL")
+  .bind(customerId).first<{version:number;requested_pppoe_username:string|null}>();
+ if(!current?.requested_pppoe_username||!legalId(current.version)){await record("No acknowledged automatic billing OFF");return {state:"SKIPPED_MANUAL_BLOCK" as const};}
+ const next=current.version+1;
+ const routerId=mapping.router_id;
+ const result=await db.batch([
+  db.prepare(`UPDATE customer_connection_control SET desired_state='on',sync_state='pending',
+    version=version+1,requested_by_staff_id=NULL,requested_at=datetime('now'),
+    last_error=NULL,retry_count=0,next_retry_at=NULL
+    WHERE customer_id=? AND version=? AND desired_state='off' AND sync_state='synced'
+      AND last_synced_state='off' AND requested_by_staff_id IS NULL AND requested_pppoe_username=?
+      AND EXISTS(SELECT 1 FROM customer_connection_control_audit a
+        WHERE a.customer_id=customer_connection_control.customer_id AND a.version=customer_connection_control.version
+          AND a.action='requested' AND a.actor_staff_id IS NULL AND a.desired_state='off')
+      AND NOT EXISTS(SELECT 1 FROM customer_connection_control_audit a
+        WHERE a.customer_id=customer_connection_control.customer_id AND a.action='requested'
+          AND a.actor_staff_id IS NOT NULL AND a.desired_state='off')
+      AND EXISTS(SELECT 1 FROM customers c JOIN packages p ON p.id=c.package_id
+        JOIN customer_mikrotik_service_desired d ON d.customer_id=c.id
+        JOIN customer_mikrotik_service_state s ON s.customer_id=c.id
+        JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
+        JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id AND t.is_active=1
+        WHERE c.id=customer_connection_control.customer_id AND c.archived_at IS NULL
+          AND lower(trim(c.status))='active' AND lower(trim(c.billing_status))='active'
+          AND lower(trim(c.protocol_type))='pppoe' AND date(c.expire_date)>date('now','+6 hours')
+          AND trim(c.username)=customer_connection_control.requested_pppoe_username
+          AND d.manual_override=0 AND d.desired_enabled=1 AND d.requested_by_staff_id IS NULL
+          AND s.service_enabled=0 AND s.router_id=r.id AND s.pppoe_username=trim(c.username)
+          AND r.id=? AND r.is_active=1 AND r.connection_mode='router_agent'
+          AND NOT EXISTS(SELECT 1 FROM customer_network_devices n WHERE n.customer_id=c.id AND n.status!='retired' AND n.router_id IS NOT NULL AND n.router_id<>r.id)
+          AND NOT EXISTS(SELECT 1 FROM customers o WHERE o.id<>c.id AND lower(trim(o.username))=lower(trim(c.username))))
+      AND EXISTS(SELECT 1 FROM invoices i JOIN payments p ON p.invoice_id=i.id AND p.customer_id=i.customer_id
+        WHERE i.id=? AND i.customer_id=customer_connection_control.customer_id AND i.status='paid'
+          AND i.archived_at IS NULL AND p.transaction_id=? AND p.payment_status='completed')
+      AND NOT EXISTS(SELECT 1 FROM invoices i WHERE i.customer_id=customer_connection_control.customer_id AND i.archived_at IS NULL
+        AND i.status IN ('unpaid','partial','overdue') AND (date(i.due_date) IS NULL OR date(i.due_date)<date('now','+6 hours')))
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands q WHERE q.customer_id=customer_connection_control.customer_id AND q.status='claimed')`)
+   .bind(customerId,current.version,current.requested_pppoe_username,routerId,invoiceId,paymentKey),
+  db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+    VALUES(NULL,CASE WHEN changes()=1 THEN 'payment.renewal.queued' ELSE 'SKIPPED_MANUAL_BLOCK' END,'payments','payment',?,?)`)
+   .bind(paymentKey,audit({customer_id:customerId,invoice_id:invoiceId,router_id:routerId,version:next})),
+  // Same queue, operation and deduplication contract as enqueueMikrotikAgentCommand.
+  db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
+    SELECT ?,?,'sync',0,'pending'
+    WHERE EXISTS(SELECT 1 FROM erp_audit_logs WHERE entity_type='payment' AND entity_id=? AND action='payment.renewal.queued')
+      AND EXISTS(SELECT 1 FROM customer_connection_control WHERE customer_id=? AND version=? AND desired_state='on' AND sync_state='pending')
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
+   .bind(routerId,customerId,paymentKey,customerId,next,routerId,customerId)
+ ]);
+ if(Number(result[0]?.meta?.changes||0)!==1)return {state:"SKIPPED_MANUAL_BLOCK" as const};
+ // Never manufacture an ACK. Only the authenticated agent may transition
+ // this exact command version to synced. Pending is a successful enqueue,
+ // not a promise that the customer's router is already enabled.
+ const ack=await db.prepare("SELECT sync_state,last_synced_state FROM customer_connection_control WHERE customer_id=? AND version=? AND desired_state='on'").bind(customerId,next).first<{sync_state:string;last_synced_state:string|null}>();
+ return {state:ack?.sync_state==="synced"&&ack.last_synced_state==="on"?"ACKNOWLEDGED" as const:ack?.sync_state==="failed"?"FAILED" as const:"PENDING_ACK" as const,version:next};
+}
+
 export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPayment){
  if(!validGateway(e.gateway)||!legalId(e.invoiceId)||!legalId(e.customerId)||!money(e.amount)||
     e.currency!=="BDT"||e.verifiedByServer!==true||
@@ -238,8 +306,9 @@ export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPay
  const paymentKey=crypto.randomUUID();
  const paymentLookup="(SELECT id FROM payments WHERE transaction_id=?)";
  const paid="(SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=invoices.id AND customer_id=invoices.customer_id AND payment_status='completed')";
+ let expiryExtended=false;
  try{
-  await db.batch([
+  const settlementBatch=await db.batch([
    db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'payment',?)").bind(reference,paymentKey),
    db.prepare("INSERT INTO payments(invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id,reference,payment_status,approved_at) SELECT i.id,i.customer_id,?,0,?,?,?,'completed',datetime('now') FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=? AND i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') AND ROUND((i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0))*100)>=? AND NOT EXISTS(SELECT 1 FROM payments WHERE lower(trim(transaction_id))=? OR lower(trim(reference))=?) AND EXISTS(SELECT 1 FROM payment_checkout_attempts WHERE id=? AND status='verified' AND provider_transaction_id=?) AND EXISTS(SELECT 1 FROM payment_gateway_settlement_modes WHERE gateway=? AND settlement_mode='auto')")
     .bind(e.amount,e.gateway,paymentKey,e.transactionId,e.invoiceId,e.customerId,Math.round(e.amount*100),reference,reference,order.id,e.transactionId,e.gateway),
@@ -264,11 +333,22 @@ export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPay
    db.prepare("UPDATE payment_checkout_attempts SET status='settled',updated_at=datetime('now') WHERE id=? AND status='verified'").bind(order.id),
    db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.settlement.auto_settled','payments','payment',CAST("+paymentLookup+" AS TEXT),?)").bind(paymentKey,audit({gateway:e.gateway,amount:e.amount,order_id:order.id,customer_id:e.customerId}))
   ]);
+  expiryExtended=Number(settlementBatch[4]?.meta?.changes||0)===1;
  }catch{
   throw new SettlementError("Duplicate reference or settlement conflict; review existing record before retrying",409);
  }
  const invoice=await db.prepare("SELECT status FROM invoices WHERE id=? AND customer_id=?").bind(e.invoiceId,e.customerId).first<{status:string}>();
- return {status:"auto_settled" as const,invoice_status:invoice?.status,payment_reference:paymentKey,customer_id:e.customerId};
+ let renewal:{state:string;version?:number}={state:"NOT_FULLY_PAID"};
+ if(invoice?.status==="paid"){
+  try{renewal=await queueVerifiedPaymentRenewal(db,e.customerId,e.invoiceId,paymentKey,expiryExtended);}
+  catch{
+   renewal={state:"RENEWAL_REVIEW_REQUIRED"};
+   // Preserve the committed payment even when a network schema or queue fails.
+   await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'SKIPPED_MANUAL_BLOCK','payments','payment',?,?)")
+    .bind(paymentKey,audit({customer_id:e.customerId,reason:"Renewal guard or queue unavailable; reconcile before retrying"})).run().catch(()=>{});
+  }
+ }
+ return {status:"auto_settled" as const,invoice_status:invoice?.status,payment_reference:paymentKey,customer_id:e.customerId,renewal};
 }
 
 /** Named façade for future verified merchant adapters and the existing Billing UI. */
