@@ -903,6 +903,12 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  const plainManifest=await (await manifest()).json();assert.equal(plainManifest.routers[0].collection,undefined);
  const optedManifest=await (await manifest("&collections=1")).json();assert.deepEqual(optedManifest.routers[0].collection,{revision:c.revision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true,ping_target:"192.0.2.9"});
  assert.equal(optedManifest.routers[0].credential,undefined);assert.equal(optedManifest.routers[0].ingest_token,undefined);
+ // An already-enrolled legacy grant remains wire-compatible until explicitly
+ // replaced; the newly required target is never synthesized into old manifests.
+ const {ping_target:oldTarget,...legacy}=JSON.parse(stored);legacy.revision="d".repeat(64);put(collectKey,legacy);
+ const oldManifest=await (await manifest("&collections=1")).json();assert.deepEqual(oldManifest.routers[0].collection,{revision:legacy.revision,device_id:7,bandwidth_interface:"ether1",ping_enabled:true});
+ const oldConfig=await (await machine("collection=1&revision="+legacy.revision)).json();assert.equal(oldConfig.success,true);assert.equal(oldConfig.ping_target,undefined);
+ db.prepare("UPDATE settings SET value=? WHERE key=?").run(stored,collectKey);
  assert.equal((await machine("collection=1&revision="+"f".repeat(64))).status,409);
  const sample={revision:c.revision,event_id:"f".repeat(64),source_timestamp:new Date().toISOString(),measured:{cpu_load_percent:15,memory_total_bytes:8192,memory_free_bytes:4096,active_pppoe_sessions:10,rx_bps:2500,tx_bps:1000,sample_seconds:3},ping:{target:"192.0.2.9",sent:3,received:2,packet_loss_percent:33.33,min_rtt_us:100,avg_rtt_us:150,max_rtt_us:200}};
  const send=(body=sample,token=cfg.ingest_token)=>machine("measurements=1",token,body);

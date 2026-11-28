@@ -380,6 +380,10 @@ def approved_ping_target(value):
     return value
 
 
+def measured_ping_command(target):
+    return ("/ping", "=address=" + approved_ping_target(target), "=count=3", "=interval=1s")
+
+
 def measured_ping(rows, target="1.1.1.1"):
     target = approved_ping_target(target)
     # The bounded command sends exactly three unicast requests. A partial,
@@ -501,7 +505,7 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                 result["measured"] = measured_metrics(r, read_metric)
                 # Do not duplicate full-table health/PPP/interface polls.
                 if ping:
-                    conn.sendall(sentence(("/ping", "=address=" + target, "=count=3", "=interval=1s")))
+                    conn.sendall(sentence(measured_ping_command(target)))
                     rows = reader.response()
                     result["ping"] = measured_ping(rows, target)
                     result["ping_reply_records"] = result["ping"]["received"]
@@ -1191,6 +1195,26 @@ def self_test():
     assert measured_ping(replies) == {"target": "1.1.1.1", "sent": 3, "received": 2,
                                       "packet_loss_percent": 33.33, "min_rtt_us": 453,
                                       "avg_rtt_us": 749.0, "max_rtt_us": 1045}
+    # An approved dynamic target changes both the exact wire command and
+    # the reply identity. Legacy diagnostic calls keep their prior behavior.
+    dynamic = "192.0.2.9"
+    assert measured_ping_command(dynamic) == ("/ping", "=address=" + dynamic, "=count=3", "=interval=1s")
+    assert measured_ping_command("1.1.1.1") == PING
+    dynamic_replies = [{**row, "host": dynamic} for row in replies]
+    assert measured_ping(dynamic_replies, dynamic) == {**measured_ping(replies), "target": dynamic}
+    for bad in ("127.0.0.1", "224.0.0.1", "192.0.02.9", "192.0.2.256", "192.0.2.9\n", "example.test", None):
+        try:
+            measured_ping_command(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid ping command target accepted")
+    try:
+        measured_ping(replies, dynamic)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("wrong ping reply identity accepted")
     lost = measured_ping([{"seq": str(i), "status": "timeout"} for i in range(3)])
     assert lost["received"] == 0 and lost["packet_loss_percent"] == 100
     assert all(lost[k] is None for k in ("min_rtt_us", "avg_rtt_us", "max_rtt_us"))
