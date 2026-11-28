@@ -118,3 +118,55 @@ assert.equal(A.native.prepare("SELECT count(*) n FROM erp_audit_logs WHERE actio
 assert.equal((await (await api.action(arg(A,"/api/hrm/payroll",{month:"2025-01"}))).json()).existing,2);
 assert.equal((await api.action(arg(A,"/api/hrm/payroll",{...advance,external_reference:"synthetic-voucher-B"}))).status,409);
 console.log("PASS: configured shift, grace, late thresholds, overtime/lunch, weekly holidays, paid leave, advance idempotency, tenant/Branch/POP and legacy payroll preservation");
+
+const R=database("Asia/Dhaka");
+R.native.exec(migration);
+R.native.exec(`
+ INSERT INTO staff VALUES
+ (10,'Resigned',19999,'2024-01-02',0),(11,'Suspended',20000,'2024-01-01',0),
+ (12,'Exited before month',20000,'2024-01-01',0),(13,'Rehired after month',80000,'2024-01-01',1),
+ (14,'Inactive with recorded work only',20000,'2024-01-01',0),
+ (15,'Inactive with no evidence',20000,'2024-01-01',0),(16,'Former with approved payroll',20000,'2024-01-01',0),
+ (17,'Former in another POP',20000,'2024-01-01',0),(18,'Rehired before month',22000,'2025-01-28',1),
+ (19,'Inactive in another branch',20000,'2024-01-01',0);
+ INSERT INTO staff_branch_scopes VALUES(10,5,7),(11,5,7),(12,5,7),(13,5,7),(14,5,7),(15,5,7),(16,5,7),(17,5,8),(18,5,7),(19,6,7);
+ INSERT INTO hrm_employment_periods VALUES
+ (10,'2024-01-02','2025-01-20'),(11,'2024-01-01',NULL),(12,'2024-01-01','2024-12-30'),
+ (13,'2024-01-01','2025-01-12'),(13,'2025-02-01',NULL),
+ (16,'2024-01-01','2025-01-13'),(17,'2024-01-01','2025-01-13'),
+ (18,'2024-01-01','2024-12-13'),(18,'2025-01-28',NULL),(19,'2024-01-01','2025-01-15');
+ INSERT INTO employee_attendance VALUES(14,'2025-01-12','present','2025-01-12T09:00:00+06:00','2025-01-12T17:00:00+06:00',8,0,0);
+ INSERT INTO payroll(id,staff_id,month,net_salary,status) VALUES(82,16,'2025-01',852,'approved');
+ `);
+assert.equal((await ruleApi.action(arg(R,"/api/hrm/payroll-rules",{policy:fixturePolicy,timeZone:"Asia/Dhaka",monthly_working_days:20,standard_work_hours:8,overtime_multiplier:1.5,late_grace_minutes:15,absent_deduction_enabled:true}))).status,200);
+const accessBefore=R.native.prepare("SELECT id,is_active FROM staff ORDER BY id").all();
+const payrollBefore=R.native.prepare("SELECT * FROM payroll WHERE id=82").get();
+const loadReviewRun=()=>api.action(arg(R,"/api/hrm/payroll",{month:"2025-01",operation:"generate"})).then(res=>res.json());
+const reviewRun=await loadReviewRun();
+assert.equal(reviewRun.success,true,JSON.stringify(reviewRun));
+assert.equal(reviewRun.created,1);
+assert.equal(reviewRun.existing,2);
+assert.deepEqual(reviewRun.reviews.map(r=>r.staffId),[10,11,13,14,18]);
+assert.equal(reviewRun.needsReview,5);
+assert.ok(reviewRun.reviews.every(r=>r.reason.includes("review")));
+assert.equal(R.native.prepare("SELECT count(*) n FROM payroll WHERE staff_id IN (10,11,12,13,14,15,17,18,19)").get().n,0);
+assert.deepEqual(R.native.prepare("SELECT * FROM payroll WHERE id=82").get(),payrollBefore);
+assert.deepEqual(R.native.prepare("SELECT id,is_active FROM staff ORDER BY id").all(),accessBefore);
+assert.deepEqual((await loadReviewRun()).reviews.map(r=>r.staffId),[10,11,13,14,18]);
+console.log("PASS: closed-month payroll reviews scoped exit, suspension, rehire and legacy attendance without creating guessed drafts or modifying approved rows");
+
+const Race=database("Asia/Dhaka");
+Race.native.exec(migration);
+assert.equal((await ruleApi.action(arg(Race,"/api/hrm/payroll-rules",{policy:fixturePolicy,timeZone:"Asia/Dhaka",monthly_working_days:20,standard_work_hours:8,overtime_multiplier:1.5,late_grace_minutes:15,absent_deduction_enabled:true}))).status,200);
+const raceBatch=Race.env.DB.batch.bind(Race.env.DB);
+Race.env.DB.batch=statements=>{
+ // The account is active again, but the payroll calculation used the old episode evidence.
+ Race.native.exec("INSERT INTO hrm_employment_periods VALUES(1,'2025-01-28','2025-01-30'),(1,'2025-02-01',NULL)");
+ return raceBatch(statements);
+};
+const raced=await (await api.action(arg(Race,"/api/hrm/payroll",{month:"2025-01",operation:"generate"}))).json();
+assert.equal(raced.created,0);
+assert.equal(raced.needsReview,1);
+assert.equal(raced.reviews[0].staffId,1);
+assert.equal(Race.native.prepare("SELECT count(*) n FROM payroll WHERE staff_id=1").get().n,0);
+console.log("PASS: dated employment is rechecked at the guarded payroll write");

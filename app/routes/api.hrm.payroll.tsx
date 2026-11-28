@@ -61,23 +61,46 @@ export async function action({request,context}:ActionFunctionArgs){
   const workHours=Number(rule.standard_work_hours),multiplier=Number(rule.overtime_multiplier),grace=Number(rule.late_grace_minutes),workingDays=Number(rule.monthly_working_days);
   if(!Number.isFinite(workHours)||workHours<=0||workHours>24||!Number.isFinite(multiplier)||multiplier<1||multiplier>5||
      !Number.isInteger(grace)||grace<0||grace>240||!Number.isInteger(workingDays)||workingDays<1||workingDays>31)return reply({success:false,error:"Review the saved payroll rule values before generating salary."},409);
-  const {results}=await env.DB.prepare(`SELECT s.id,s.salary,s.hire_date FROM staff s WHERE s.is_active=1 AND ${staffScope} AND (s.hire_date IS NULL OR s.hire_date='' OR s.hire_date<=?) ORDER BY s.id`).bind(broad,session.staffId,periodEnd).all<{id:number;salary:number;hire_date:string|null}>();
+  const {results}=await env.DB.prepare(`WITH period(month,start_day,end_day) AS (VALUES(?,?,?))
+   SELECT s.id,s.salary,s.hire_date,s.is_active,(${continuingEmployment}) AS continuing_employment
+   FROM staff s CROSS JOIN period WHERE ${staffScope} AND (
+    (s.is_active=1 AND (s.hire_date IS NULL OR s.hire_date='' OR s.hire_date<=period.end_day))
+    OR EXISTS(SELECT 1 FROM payroll existing WHERE existing.staff_id=s.id AND existing.month=period.month)
+    OR EXISTS(SELECT 1 FROM hrm_employment_periods e WHERE e.staff_id=s.id
+     AND e.start_date<=period.end_day AND (e.end_date IS NULL OR e.end_date>=period.start_day))
+    OR EXISTS(SELECT 1 FROM employee_attendance d WHERE d.staff_id=s.id AND d.date BETWEEN period.start_day AND period.end_day
+     AND (trim(COALESCE(d.check_in,''))<>'' OR lower(trim(d.status)) IN ('present','late')))
+   ) ORDER BY s.id`).bind(month,periodStart,periodEnd,broad,session.staffId)
+   .all<{id:number;salary:number;hire_date:string|null;is_active:number;continuing_employment:number}>();
   let created=0,existing=0,skippedNeedsRoster=0,needsReview=0,failed=0;
   const reviews:{staffId:number;reason:string}[]=[];
   const pendingReview=(staffId:number,reason:string)=>{needsReview++;if(reviews.length<50)reviews.push({staffId,reason});};
   const scopedStaff=results||[];
   for(let index=0;index<scopedStaff.length;index+=70){
-   const group=scopedStaff.slice(index,index+70),ids=group.map(r=>r.id),q=ids.map(()=>"?").join(",");
-   const [calendars,attendance,rosters,advances,previous]=await Promise.all([
+   const batch=scopedStaff.slice(index,index+70),batchIds=batch.map(r=>r.id),placeholders=batchIds.map(()=>"?").join(",");
+   const previous=await env.DB.prepare("SELECT staff_id FROM payroll WHERE month=? AND staff_id IN ("+placeholders+")")
+    .bind(month,...batchIds).all<{staff_id:number}>();
+   const prior=new Set((previous.results||[]).map(r=>r.staff_id));
+   const group=batch.filter(row=>{
+    if(prior.has(row.id)){existing++;return false;}
+    if(row.is_active!==1){pendingReview(row.id,"Inactive account with employment or attendance in this month; review with HR before calculating pay.");return false;}
+    if(row.continuing_employment!==1){
+     pendingReview(row.id,"Exit or rehire affects this salary month; review employment dates and pay with HR.");return false;
+    }
+    if(row.hire_date&&row.hire_date>periodEnd){
+     pendingReview(row.id,"Attendance or employment evidence precedes the recorded hire date; review with HR.");return false;
+    }
+    return true;
+   });
+   if(!group.length)continue;
+   const ids=group.map(r=>r.id),q=ids.map(()=>"?").join(",");
+   const [calendars,attendance,rosters,advances]=await Promise.all([
     loadAbsenceCalendars(env.DB,month,today,group,policy?.weeklyOffs),
     env.DB.prepare("SELECT staff_id,date,check_in,check_out,status,work_hours,break_minutes,overtime_hours FROM employee_attendance WHERE staff_id IN ("+q+") AND date BETWEEN ? AND ?").bind(...ids,periodStart,periodEnd).all<VerifiedShift&{staff_id:number;overtime_hours:number}>(),
     policy?Promise.resolve({results:[] as WeeklyRoster[]}):env.DB.prepare("SELECT staff_id,weekday,effective_from FROM hrm_weekly_off_roster WHERE staff_id IN ("+q+") AND effective_from<=?").bind(...ids,periodEnd).all<WeeklyRoster>(),
-    env.DB.prepare("SELECT id,staff_id,amount_minor FROM hrm_salary_advances WHERE recovery_month=? AND staff_id IN ("+q+") ORDER BY id").bind(month,...ids).all<{id:number;staff_id:number;amount_minor:number}>(),
-    env.DB.prepare("SELECT staff_id FROM payroll WHERE month=? AND staff_id IN ("+q+")").bind(month,...ids).all<{staff_id:number}>()
+    env.DB.prepare("SELECT id,staff_id,amount_minor FROM hrm_salary_advances WHERE recovery_month=? AND staff_id IN ("+q+") ORDER BY id").bind(month,...ids).all<{id:number;staff_id:number;amount_minor:number}>()
    ]);
-   const prior=new Set((previous.results||[]).map(r=>r.staff_id));
    for(const row of group){
-    if(prior.has(row.id)){existing++;continue;}
     const calendar=calendars.get(row.id);if(!calendar){pendingReview(row.id,"Attendance calendar unavailable");continue;}
     if(calendar.unconfiguredDates.length){skippedNeedsRoster++;continue;}
     if(calendar.unverifiedDates.length){pendingReview(row.id,"Attendance needs HR review");continue;}
@@ -118,12 +141,13 @@ export async function action({request,context}:ActionFunctionArgs){
     const detail=JSON.stringify({...snapshot,advanceIds:paid.map(a=>a.id)});
     try{
      const [saved]=await env.DB.batch([
-      env.DB.prepare(`INSERT OR IGNORE INTO payroll(staff_id,month,basic_salary,overtime_pay,deductions,bonus,net_salary,status,period_start,period_end,present_days,absent_days,overtime_hours,generated_at,generated_by)
-       SELECT s.id,?,?,?,?,?,?,'pending',?,?,?,?,?,datetime('now'),? FROM staff s
-       WHERE s.id=? AND s.is_active=1 AND COALESCE(s.salary,0)=? AND s.hire_date IS ? AND ${staffScope}
+      env.DB.prepare(`WITH period(start_day,end_day) AS (VALUES(?,?))
+       INSERT OR IGNORE INTO payroll(staff_id,month,basic_salary,overtime_pay,deductions,bonus,net_salary,status,period_start,period_end,present_days,absent_days,overtime_hours,generated_at,generated_by)
+       SELECT s.id,?,?,?,?,?,?,'pending',?,?,?,?,?,datetime('now'),? FROM staff s CROSS JOIN period
+       WHERE s.id=? AND s.is_active=1 AND COALESCE(s.salary,0)=? AND s.hire_date IS ? AND ${staffScope} AND ${continuingEmployment}
        AND (SELECT COALESCE(SUM(amount_minor),0) FROM hrm_salary_advances WHERE staff_id=s.id AND recovery_month=?)=?
        AND EXISTS(SELECT 1 FROM hrm_payroll_rules WHERE id=? AND is_default=1 AND is_active=1 AND calculation_policy_json IS ? AND monthly_working_days=? AND standard_work_hours=? AND overtime_multiplier=? AND late_grace_minutes=? AND absent_deduction_enabled=?)`)
-       .bind(month,salary,calc.overtimePay,calc.deductions,calc.bonus,calc.net,periodStart,periodEnd,present,absent,calc.overtimeHours,session.staffId,row.id,Number(row.salary||0),row.hire_date,broad,session.staffId,month,advanceMinor,rule.id,rule.calculation_policy_json,workingDays,workHours,multiplier,grace,rule.absent_deduction_enabled),
+       .bind(periodStart,periodEnd,month,salary,calc.overtimePay,calc.deductions,calc.bonus,calc.net,periodStart,periodEnd,present,absent,calc.overtimeHours,session.staffId,row.id,Number(row.salary||0),row.hire_date,broad,session.staffId,month,advanceMinor,rule.id,rule.calculation_policy_json,workingDays,workHours,multiplier,grace,rule.absent_deduction_enabled),
       env.DB.prepare("INSERT INTO hrm_payroll_calculations(payroll_id,absent_deduction,late_deduction,advance_deduction,inputs_json) SELECT id,?,?,?,? FROM payroll WHERE staff_id=? AND month=? AND changes()=1").bind(calc.absentDeduction,calc.lateDeduction,calc.advanceDeduction,detail,row.id,month),
       env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,'hrm.payroll.draft.generated','hrm','payroll',?,NULL,? WHERE changes()=1").bind(session.staffId,String(row.id),JSON.stringify({month,status:"pending",basic_salary:salary,...calc,present_days:present,absent_days:absent,...snapshot,advanceIds:paid.map(a=>a.id)}))
      ]);
@@ -139,6 +163,15 @@ export async function action({request,context}:ActionFunctionArgs){
 const staffScope=`(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes member JOIN staff_branch_scopes viewer
  ON member.branch_id=viewer.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
  WHERE member.staff_id=s.id AND viewer.staff_id=?))`;
+// Preserve the ordinary first-hire path. A closed episode touching this month
+// or a rehire after its start needs a historical salary basis, not today's rate.
+const continuingEmployment=`(
+ NOT EXISTS (SELECT 1 FROM hrm_employment_periods e WHERE e.staff_id=s.id AND e.end_date IS NOT NULL AND e.start_date<=period.end_day)
+ OR (
+  1=(SELECT COUNT(*) FROM hrm_employment_periods e WHERE e.staff_id=s.id AND e.end_date IS NULL AND e.start_date<=period.start_day)
+  AND NOT EXISTS(SELECT 1 FROM hrm_employment_periods e WHERE e.staff_id=s.id AND e.end_date IS NOT NULL
+    AND e.start_date<=period.end_day AND e.end_date>=period.start_day)
+ ))`;
 type Rule={id:number;monthly_working_days:number;standard_work_hours:number;overtime_multiplier:number;absent_deduction_enabled:number;late_grace_minutes:number;calculation_policy_json:string|null};
 const reply=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 function validDay(value:unknown):value is string{
