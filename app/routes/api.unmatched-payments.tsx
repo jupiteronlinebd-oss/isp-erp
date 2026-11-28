@@ -10,7 +10,10 @@ export async function loader({context,request}:LoaderFunctionArgs){
   const tenantId=await readGatewayTenant(env.DB);
   if(!tenantId)return Response.json({success:false,error:"Registered installation required"},{status:503,headers:{"Cache-Control":"no-store"}});
   try{
-   const {results}=await env.DB.prepare("SELECT receiver_id,event_id,environment,provider,transaction_id,amount_minor,customer_reference,payer_suffix,received_at_ms FROM payment_mfs_sms_evidence WHERE tenant_id=? ORDER BY received_at_ms DESC LIMIT 100").bind(tenantId).all();
+   // Evidence is restricted to the authenticated installation and assigned Branch/POP.
+   // Only super_admin has installation-wide access; a POP-only grant cannot read branch-wide evidence.
+   // Receiver provider/environment must still match for scoped review; historical scope changes need an immutable snapshot before enabling reassignment.
+   const {results}=await env.DB.prepare("SELECT e.receiver_id,e.event_id,e.environment,e.provider,e.transaction_id,e.amount_minor,e.customer_reference,e.payer_suffix,e.received_at_ms FROM payment_mfs_sms_evidence e WHERE e.tenant_id=? AND EXISTS(SELECT 1 FROM nms_connection_tenant t WHERE t.singleton=1 AND t.tenant_id=e.tenant_id) AND (?=1 OR EXISTS(SELECT 1 FROM payment_merchant_accounts a JOIN staff_branch_scopes sc ON sc.staff_id=? AND sc.branch_id=a.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=a.pop_id) WHERE a.id=e.receiver_id AND a.environment=e.environment AND a.provider=e.provider)) ORDER BY e.received_at_ms DESC,e.receiver_id,e.event_id LIMIT 100").bind(tenantId,s.role==="super_admin"?1:0,s.staffId).all();
    return Response.json({success:true,data:results},{headers:{"Cache-Control":"private, no-store"}});
   }catch{return Response.json({success:false,error:"MFS evidence inbox unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
  }

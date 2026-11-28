@@ -74,4 +74,26 @@ eq((await call(liveEvent)).status,201);eq((await call(liveEvent)).status,200);
 eq(db.prepare("SELECT environment FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(4)).environment,"live");
 db.exec("UPDATE payment_merchant_accounts SET status='disabled'");eq((await call()).status,403);
 eq(db.prepare("SELECT status FROM payments WHERE id=1").get().status,"pending");eq(db.prepare("SELECT status FROM invoices WHERE id=1").get().status,"unpaid");
+
+ // Execute the actual inbox query against an independent synthetic database.
+ // No production bindings, credentials, or financial records are used.
+ const inboxSource=readFileSync(new URL("../app/routes/api.unmatched-payments.tsx",import.meta.url),"utf8");
+ const inboxSql=inboxSource.match(/prepare\("(SELECT e\.receiver_id[^"\n]+)"\)\.bind\(tenantId,s\.role==="super_admin"\?1:0,s\.staffId\)\.all\(\)/)?.[1];
+ assert.ok(inboxSql,"MFS inbox must bind authenticated tenant, role and staff ID");
+ const inboxDb=new DatabaseSync(":memory:");
+ inboxDb.exec(`CREATE TABLE nms_connection_tenant(singleton INTEGER PRIMARY KEY,tenant_id TEXT); INSERT INTO nms_connection_tenant VALUES(1,'fixture-a');
+ CREATE TABLE payment_merchant_accounts(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,environment TEXT,provider TEXT,status TEXT);
+ CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+ CREATE TABLE payment_mfs_sms_evidence(tenant_id TEXT,receiver_id INTEGER,event_id TEXT,environment TEXT,provider TEXT,transaction_id TEXT,amount_minor INTEGER,customer_reference TEXT,payer_suffix TEXT,received_at_ms INTEGER);
+ INSERT INTO payment_merchant_accounts VALUES(1,1,NULL,'live','mfs_sms_bkash','disabled'),(2,1,11,'sandbox','mfs_sms_bkash','verified'),(3,1,12,'sandbox','mfs_sms_bkash','verified'),(4,2,21,'sandbox','mfs_sms_nagad','verified'),(5,1,11,'live','mfs_sms_nagad','verified');
+ INSERT INTO staff_branch_scopes VALUES(10,1,NULL),(11,1,11),(12,2,21),(13,1,11),(13,1,11);
+ INSERT INTO payment_mfs_sms_evidence VALUES('fixture-a',1,'event1','sandbox','mfs_sms_bkash','old-sandbox',1,'','',1),('fixture-a',1,'event2','live','mfs_sms_bkash','current-live',1,'','',2),('fixture-a',2,'event3','sandbox','mfs_sms_bkash','pop11',1,'','',3),('fixture-a',3,'event4','sandbox','mfs_sms_bkash','pop12',1,'','',4),('fixture-a',4,'event5','sandbox','mfs_sms_nagad','branch2',1,'','',5),('fixture-a',5,'event6','live','mfs_sms_bkash','old-provider',1,'','',6),('fixture-b',2,'event7','sandbox','mfs_sms_bkash','other-tenant',1,'','',7),('fixture-a',99,'event8','sandbox','mfs_sms_bkash','orphan',1,'','',8);`);
+ const inboxRows=(staff,superAdmin=0,tenant="fixture-a")=>inboxDb.prepare(inboxSql).all(tenant,superAdmin,staff).map(x=>x.transaction_id);
+ eq(inboxRows(10),["pop12","pop11","current-live"]);
+ eq(inboxRows(11),["pop11"]);eq(inboxRows(12),["branch2"]);eq(inboxRows(13),["pop11"]);eq(inboxRows(14),[]);
+ eq(inboxRows(14,1),["orphan","old-provider","branch2","pop12","pop11","current-live","old-sandbox"]);
+ eq(inboxRows(14,1,"fixture-b"),[]);eq(inboxRows(11,0,"fixture-b"),[]);
+ inboxDb.exec("DELETE FROM staff_branch_scopes WHERE staff_id=11");eq(inboxRows(11),[]);
+ inboxDb.exec("UPDATE nms_connection_tenant SET tenant_id='fixture-b' WHERE singleton=1");eq(inboxRows(14,1),[]);eq(inboxRows(14,1,"fixture-b"),["other-tenant"]);
+ inboxDb.close();
 console.log("PASS: signed MFS evidence, wrong tenant/receiver, invalid sender, timestamp window, replay/conflict and concurrent ACK, revocation, masked payer and unchanged financial rows; "+count+" assertions. No real gateway or network calls.");
