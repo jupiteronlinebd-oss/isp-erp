@@ -13,14 +13,14 @@ export default function HrmFinalSettlements(){
  const [data,setData]=useState<Data|null>(null),[error,setError]=useState(""),[notice,setNotice]=useState(""),[busy,setBusy]=useState(false);
  const [form,setForm]=useState({id:null as number|null,exit_event_id:"",leave_encashment:"0",severance_pay:"0",other_additions:"0",deductions:"0",notes:""});
  const [payment,setPayment]=useState({id:0,payment_method:"bank_transfer",payment_reference:"",payment_date:today()});
- async function load(){const r=await fetch("/api/hrm/final-settlements",{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Final settlement records unavailable");setData(j);setError("");}
+ async function load(){const r=await fetch("/api/hrm/final-settlements",{credentials:"same-origin",cache:"no-store"});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Final settlement records unavailable");setData(j);setError("");}
  useEffect(()=>{void load().catch(e=>setError(e.message||"Settlement records unavailable"));},[]);
  const net=[form.leave_encashment,form.severance_pay,form.other_additions].reduce((a,v)=>a+Number(v||0),0)-Number(form.deductions||0);
  const candidates=(data?.exits||[]).filter(e=>!e.settlement_id||form.id&&e.settlement_id===form.id);
  async function submit(body:Record<string,unknown>){
   setBusy(true);setError("");setNotice("");
   try{const r=await fetch("/api/hrm/final-settlements",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Could not update settlement");setNotice(j.message);
+   const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Could not update settlement");setNotice(j.message);
    await load();setForm({id:null,exit_event_id:"",leave_encashment:"0",severance_pay:"0",other_additions:"0",deductions:"0",notes:""});setPayment(v=>({...v,id:0,payment_reference:""}));
   }catch(e){setError(e instanceof Error?e.message:"Could not update settlement");}finally{setBusy(false);}
  }
