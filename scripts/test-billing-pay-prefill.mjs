@@ -79,6 +79,15 @@ console.log("PASS selected customer, exact outstanding invoice beyond 500 rows, 
 // Exercise the unlinked ledger too: toolbar GET forms previously sent an empty
 // customer_id (404) and dropped the selected period/zone. Use actual rendering
 // and resubmit its fields through the real loader, with only fixture SQLite.
+// Apply the canonical settlement schema to the isolated ledger fixture only.
+// Slice the table/index DDL from the real migration; RBAC seeds are outside this fixture.
+const settlementMigration=readFileSync("migrations/0137_payment_settlement_migration.sql","utf8");
+const settlementStart=settlementMigration.indexOf("CREATE TABLE IF NOT EXISTS payment_settlements (");
+const settlementEnd=settlementMigration.indexOf("-- All legacy payments remain untouched",settlementStart);
+assert.ok(settlementStart>=0&&settlementEnd>settlementStart,"Canonical settlement DDL must exist");
+db.exec("CREATE TABLE branches(id INTEGER PRIMARY KEY); CREATE TABLE pops(id INTEGER PRIMARY KEY);");
+db.exec(settlementMigration.slice(settlementStart,settlementEnd));
+db.exec("ALTER TABLE payments ADD COLUMN payer_phone TEXT");
 for(const column of ['customer_id','received_by','entry_by','approved_by','advance_amount','payment_method','transaction_id','reference','payment_date','approved_at','notes','created_at'])db.exec('ALTER TABLE payments ADD COLUMN '+column);
 db.exec(`
  ALTER TABLE config_options ADD COLUMN category;
