@@ -32,7 +32,11 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const visibleMerchants=(merchants.results||[]).filter(m=>allowed(m.branch_id,m.pop_id));
  const evidence=visibleMerchants.length?(await env.DB.prepare("SELECT entity_id,MAX(created_at) AS verified_at FROM erp_audit_logs WHERE action='payments.merchant.connection_test' AND entity_type='merchant_account' AND json_valid(after_json) AND json_extract(after_json,'$.result')='grant_token_verified' GROUP BY entity_id").all<{entity_id:string;verified_at:string}>()).results||[]:[];
  const evidenceById=new Map(evidence.map(r=>[String(r.entity_id),r.verified_at]));
- return response({success:true,modes,branches:(branches.results||[]).filter(b=>assigned===null||assigned.some(a=>a.branch_id===b.id)),pops:(pops.results||[]).filter(p=>allowed(p.branch_id,p.id)),scopes:(scopes.results||[]).filter(x=>allowed(x.branch_id,x.pop_id)),merchants:visibleMerchants.map(m=>({...m,last_verification_at:evidenceById.get(String(m.id))||null})),
+ // Receipt evidence is distinct from successful provider verification.
+ const callbacks=visibleMerchants.length?(await env.DB.prepare("SELECT a.merchant_account_id,MAX(e.created_at) AS callback_at FROM payment_checkout_events e JOIN payment_checkout_attempts a ON a.id=e.attempt_id WHERE e.event_type IN ('callback_received','webhook_received','ipn_received') GROUP BY a.merchant_account_id").all<{merchant_account_id:number;callback_at:string}>()).results||[]:[];
+ const callbackById=new Map(callbacks.map(r=>[r.merchant_account_id,r.callback_at]));
+
+ return response({success:true,modes,branches:(branches.results||[]).filter(b=>assigned===null||assigned.some(a=>a.branch_id===b.id)),pops:(pops.results||[]).filter(p=>allowed(p.branch_id,p.id)),scopes:(scopes.results||[]).filter(x=>allowed(x.branch_id,x.pop_id)),merchants:visibleMerchants.map(m=>({...m,last_verification_at:evidenceById.get(String(m.id))||null,last_callback_at:callbackById.get(m.id)||null})),
   callbackOrigin:new URL(request.url).origin,
   credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
   canEdit:hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
@@ -156,7 +160,7 @@ export default function PaymentSettings(){
  {id:"SHURJOPAY_WEBHOOK",name:"shurjoPay Webhook",category:"Webhook"}
  ];
 
- const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string;last_verification_at?:string|null}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;callbackOrigin:string;error?:string;note:string};
+ const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string;last_verification_at?:string|null;last_callback_at?:string|null}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;callbackOrigin:string;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  return <main style={{maxWidth:1050,margin:"0 auto",color:"#192a3d"}}>
@@ -179,7 +183,7 @@ export default function PaymentSettings(){
      <h3 style={{margin:"0 0 8px",color:"#0088CC"}}>{c.name}</h3><small>{c.category}</small>
      <p>{rows.length?rows.map(m=>m.environment.toUpperCase()+" · "+m.status).join(", "):"SANDBOX · Not configured"}</p>
      <p>Portal visibility: {scopes.some(x=>x.enabled===1)?"Enabled":"Disabled"}</p>
-     <p style={{fontSize:12}}>Last callback: Not Verified<br/>Last verification: {rows.some(m=>m.last_verification_at)?rows.map(m=>m.last_verification_at).filter(Boolean).sort().at(-1):"Not Verified"}</p>
+     <p style={{fontSize:12}}>Last callback: {rows.some(m=>m.last_callback_at)?"Received · "+rows.map(m=>m.last_callback_at).filter(Boolean).sort().at(-1):"Not Verified"}<br/>Last verification: {rows.some(m=>m.last_verification_at)?rows.map(m=>m.last_verification_at).filter(Boolean).sort().at(-1):"Not Verified"}</p>
      <button type="button" onClick={()=>{setMerchantProvider(c.id);setScopeProvider(c.id);setMerchantBranch(filterBranch);setScopeBranch(filterBranch);setDrawer(true);}} style={{background:"#0088CC",color:"#fff",padding:"9px 14px",border:0,borderRadius:8}}>Configure →</button>
     </article>
    })}</div>
