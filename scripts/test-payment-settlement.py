@@ -59,7 +59,11 @@ assert 'hasPermission(session,"billing.collect")' in settlements
 assert "getPaymentSettlementScope" in engine and "getPaymentSettlementScope" in api
 assert "finance_ledger_entries" in engine and "UPDATE invoices SET status" in engine
 assert "verifiedByServer" in engine and "provider-server-verify" in engine
-assert "Provider order verification adapter not configured" in engine
+assert "Verified live order required" in engine
+assert "Merchant scope mismatch" in engine
+assert "Gateway requires manual settlement" in engine
+assert "payment_reference_registry" in engine and "SKIPPED_MANUAL_BLOCK" in engine
+assert "PENDING_ACK" in engine and "last_synced_state" in engine
 assert "requestConnection(" not in engine and "restoreCustomer(" not in engine
 assert "DROP TABLE" not in sql and "DELETE FROM payments" not in sql
 print("PASS: additive idempotent migration; 6 manual defaults; old finance data preserved; unique settlement; RBAC/branch gate; provider fail-closed")
@@ -114,3 +118,43 @@ except sqlite3.IntegrityError:
     pass
 assert db.execute("SELECT payment_status FROM payments WHERE id=1").fetchone()[0]=="pending"
 print("PASS: inert checkout migration; unique orders/events; legacy payments unchanged")
+
+# Phase 1 source-contract checks supplement the isolated migration checks.
+# These do not claim full runtime integration or live provider/agent acceptance.
+route=(ROOT/"app/routes/api.paybill-payment.ts").read_text("utf8")
+verifier=(ROOT/"app/lib/payment-provider-verification.server.ts").read_text("utf8")
+collection=(ROOT/"app/routes/daily-collection.tsx").read_text("utf8")
+assert 'verification.kind==="callback_authenticated"' in route
+assert 'secret.verificationMode!=="callback"' in route
+assert 'matchesApiKey(header||alternate,secret.apiKey||"")' in route
+assert 'equalSecret(input.authorization,m.authorizationToken)' in verifier
+assert 'equalSecret(c.creditShortCode,m.creditShortCode)' in verifier
+assert 's==="Completed"||s==="Success"' in verifier
+assert 'identity.environment!=="live"' in route
+assert 'if(!match.matched)return review(match.reason)' in route
+assert 'no_unique_payable_invoice' in route
+assert 'payment_reference_registry' in route and 'unmatched_payments' in route
+assert 'verifiedByServer:true' in route
+assert 'provider-server-verify:authenticated-callback' in route
+assert 'Payment Received Successfully' in route
+assert 'PaymentSettlementEngine.executeFinalSettlement' in api
+assert 'duration_days' in engine and 'COALESCE(is_vip,0)=0' in engine
+assert "d.manual_override=0" in engine
+assert "requested_by_staff_id IS NULL" in engine
+assert 'ACKNOWLEDGED' in engine and 'PENDING_ACK' in engine
+assert 'Automatically Settled' in collection and 'Attention Required' in collection and 'Manually Settled' in collection
+# Database negative cases: sandbox, merchant/customer/amount mismatch, duplicate provider transaction.
+db.execute("UPDATE payment_checkout_attempts SET provider_transaction_id='SYNTHETIC-TX-1' WHERE id=1")
+for invalid in (
+    "INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,customer_id,invoice_id,amount_minor,environment,provider_transaction_id) VALUES('duplicate-tx',1,'bkash',1,1,100000,'sandbox','SYNTHETIC-TX-1')",
+    "INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,customer_id,invoice_id,amount_minor,environment) VALUES('zero-amount',1,'bkash',1,1,0,'sandbox')",
+    "INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,customer_id,invoice_id,amount_minor,environment) VALUES('wrong-env',1,'bkash',1,1,100000,'unknown')",
+):
+    try:
+        db.execute(invalid)
+        raise AssertionError("Invalid checkout accepted")
+    except sqlite3.IntegrityError:
+        pass
+assert db.execute("SELECT COUNT(*) FROM payment_checkout_attempts WHERE environment='live' AND status='verified' AND verified_at IS NOT NULL").fetchone()[0]==0
+assert db.execute("SELECT payment_status FROM payments WHERE id=1").fetchone()[0]=="pending"
+print("PASS: Phase 1 source contracts and isolated checkout constraints (not end-to-end settlement)")
