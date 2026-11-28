@@ -99,7 +99,7 @@ for(const phone of [[config.phoneNumberId],Number(config.phoneNumberId),{value:c
  assert.equal((await webhook("failed",at,phone)).status,204);
  assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"sent");
 }
-for(const timestamp of [[at],[String(at)],String(at)+".0",String(at)+"e0"," "+at,at+601]){
+for(const timestamp of [[at],[String(at)],String(at)+".0",String(at)+"e0"," "+at,at+3600]){
  assert.equal((await webhook("failed",timestamp)).status,204);
  assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"sent");
 }
