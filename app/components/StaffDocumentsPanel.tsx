@@ -27,7 +27,7 @@ export default function StaffDocumentsPanel({staffId,staffName}:{staffId:number;
    const form=new FormData();form.set("staff_id",String(staffId));form.set("document_type",type);form.set("title",title.trim());
    form.set("notes",notes);form.set("expires_on",expires);form.set("file",file);
    const r=await fetch("/api/hrm/staff-documents",{method:"POST",credentials:"same-origin",body:form});
-   const j=await r.json();
+   const j=await r.json() as Record<string, any>;
    if(!r.ok||!j.success)throw Error(j.error||"Private HR file upload failed");
    setNotice("Private document uploaded. Download and view permissions remain enforced.");
    setFile(null);setNotes("");setExpires("");await load();
