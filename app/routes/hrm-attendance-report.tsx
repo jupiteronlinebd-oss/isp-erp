@@ -25,7 +25,7 @@ export default function HrmAttendanceReport(){
   setSelected({id,name,username});setDetailDate("");setDetails([]);setDetailError("");setReviewDrafts({});setCanReviewDetail(false);setDetailBusy(true);
   try{
    const response=await fetch("/api/hrm/attendance-report?"+new URLSearchParams({month,staff_id:String(id)}),{credentials:"same-origin",cache:"no-store"});
-   const data=await response.json();
+   const data=await response.json() as any;
    if(!response.ok||!data.success)throw Error(data.error||"Attendance details unavailable");
    setDetails(data.records||[]);setCanReviewDetail(!!data.canReview);if(data.unconfigured_dates?.length){setMessage(data.unconfigured_dates.length+" past day(s) need a documented weekly-off roster before absence can be finalized.");}
   }catch(e){setDetailError(e instanceof Error?e.message:"Could not load attendance details");}
@@ -38,14 +38,14 @@ export default function HrmAttendanceReport(){
   setReviewBusy(true);setDetailError("");
   try{
    const response=await fetch("/api/hrm/attendance-report",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({intent:"review_day",staff_id:selected.id,work_date:row.date,decision,reason})});
-   const result=await response.json();if(!response.ok||!result.success)throw Error(result.error||"Attendance review failed");
+   const result=await response.json() as any;if(!response.ok||!result.success)throw Error(result.error||"Attendance review failed");
    setMessage(result.message||"Attendance review saved with audit history.");await openDetails(selected.id,selected.name,selected.username);
   }catch(e){setDetailError(e instanceof Error?e.message:"Attendance review failed");}finally{setReviewBusy(false);}
  }
 
  async function load(){
   try{const [a,b]=await Promise.all([fetch("/api/hrm/attendance-report?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"}),fetch("/api/hrm/payroll-rules",{credentials:"same-origin",cache:"no-store"})]);
-   const ra=await a.json(),rb=await b.json();
+   const ra=await a.json() as any,rb=await b.json() as any;
    if(!a.ok||!ra.success)throw Error(ra.error||"HR attendance report unavailable");
    setRows(ra.records||[]);setSummary(ra.summary);setCanExport(!!ra.canExport);setCanTrack(!!ra.canTrack);setError("");
    if(b.ok&&rb.success){setRule(rb.rule||null);setCanManage(!!rb.canManage);}
@@ -56,7 +56,7 @@ export default function HrmAttendanceReport(){
  async function saveRule(e:React.FormEvent<HTMLFormElement>){
   e.preventDefault();if(!rule)return;setBusy(true);setError("");setMessage("");
   try{const r=await fetch("/api/hrm/payroll-rules",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({...rule,absent_deduction_enabled:Boolean(Number(rule.absent_deduction_enabled))})});
-   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Could not update payroll rules");
+   const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Could not update payroll rules");
    setMessage(j.message||"Saved");await load();
   }catch(e){setError(e instanceof Error?e.message:"Unable to save settings");}finally{setBusy(false);}
  }
