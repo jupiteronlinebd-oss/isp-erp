@@ -41,3 +41,15 @@ Read /AI_RULES.md before any code change.
 - Fully automatic PPPoE restoration after payment is **not enabled** because the current billing and network state model must first distinguish billing-origin suspension from operator-imposed manual OFF and confirm a RouterOS ACK.
 - End-to-end provider sandbox testing and live POP/branch mapping validation are still required before a production go-live.
 - Existing network monitoring and CCTV FIFO storage are separate features; no customer or accounting records are eligible for telemetry cleanup.
+
+
+## Legacy PayBill compatibility discovery (2026-11-28)
+
+Observed metadata-only paths (HTTP 200 at the legacy origin, not evidence of successful settlement):
+- GET /api/bkash-billquery
+- GET /api/nagad-billquery
+- POST /api/bkashPaymentNotification
+
+The same existing api.pay resource module and PaymentSettlementEngine host the draft compatibility boundary. No tenant host, credential, customer data, provider status code, or API base URL is hardcoded. Unknown/redacted Nagad settlement and BillTransaction paths are intentionally not registered. The public aliases return 503 until an official provider adapter is installed; wrong methods return 405. The legacy /api/pay POST remains unchanged. The adapter interface requires a verified tenant deployment/host, independently provisioned DB, verified sandbox merchant, branch/POP and existing checkout attempt identity. It reuses the existing read-only inquiry and processIncomingPayment; the latter is still fail-closed, not a settlement implementation. No write, provider success acknowledgement, live credential change, router command or payment replay is performed.
+
+Before merge/activation: obtain the provider-approved request fields, authorization/signature and response contracts; establish verified tenant host/merchant assignment; validate callbacks server-to-server against the existing checkout attempt and atomic idempotent settlement; exercise actual provider sandbox, cross-tenant and branch/POP negative checks, duplicate/replay, failed/partial payment, manual/auto and audited billing-origin renewal. The captured response HTTP status alone does not establish a successful transaction. Do not reroute the old payment origin or modify registered live callbacks. Run the existing synthetic tenant-business-boundaries and payment-settlement tests and full build before release.
