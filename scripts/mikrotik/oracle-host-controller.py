@@ -383,6 +383,26 @@ def management_authorization_post(endpoint, installation_token, attempt_token, b
                                  installation_token, attempt_token, payload, binding, probe, connect)
 
 
+def management_ack_result(record, reply, *, allow_resolution=False):
+    """Validate an exact ACK or the narrow server-proven unconsumed rejection.
+
+    The original local result is preserved independently in the journal.
+    Never accept a different terminal outcome for a verified/consumed write.
+    """
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=True, allow_nan=False)
+    if type(reply) is dict and canonical(reply) == canonical(record):
+        return record["result"]
+    if allow_resolution and record["result"]["outcome"] == "write_outcome_unconfirmed":
+        terminal = {"binding": record["binding"], "result": {
+            **record["result"], "success": False, "outcome": "rejected_before_write"}}
+        expected = {"resolution": "unconsumed_permit", "terminal": terminal}
+        if type(reply) is dict and canonical(reply) == canonical(expected):
+            return terminal["result"]
+    raise ValueError("management ACK mismatch; retained")
+
+
 def management_exact_post(url, router_id, operation, mode, installation_token, attempt_token,
                           payload, expected, probe, connect):
     kind = "receipt" if operation == "management_ack" else "authorization"
@@ -397,8 +417,10 @@ def management_exact_post(url, router_id, operation, mode, installation_token, a
         response = conn.getresponse()
         if response.status in (408, 429) or 500 <= response.status <= 599:
             raise OSError(f"management {kind} temporarily unavailable; retain journal")
-        # No redirect following and no raw error bodies.
-        if response.status != 200:
+        # Never follow redirects or expose raw error bodies. Only a bounded,
+        # exact management conflict response can resolve an unconsumed permit.
+        resolution = operation == "management_ack" and response.status == 409
+        if response.status != 200 and not resolution:
             raise ValueError(f"management {kind} rejected; retain journal")
         raw = response.read(4097)
         if len(raw) > 4096:
@@ -407,7 +429,11 @@ def management_exact_post(url, router_id, operation, mode, installation_token, a
             reply = probe.strict_json(raw)
             canonical = lambda v: json.dumps(v, sort_keys=True, separators=(",", ":"),
                                              ensure_ascii=True, allow_nan=False)
-            if canonical(reply) != canonical(expected):
+            if resolution:
+                if canonical(reply) == canonical(expected):
+                    raise ValueError("unexpected conflict status")
+                management_ack_result(expected, reply, allow_resolution=True)
+            elif canonical(reply) != canonical(expected):
                 raise ValueError("exact response mismatch")
         except (ValueError, TypeError, UnicodeError):
             raise ValueError(f"invalid management {kind}; retain journal") from None
@@ -781,24 +807,22 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
                         {"binding": binding, "result": receipt(outcome)}):
                     raise ValueError("invalid management result; retained")
         if acked is not None:
-            if canonical(acked[0]) != canonical(record):
-                raise ValueError("management ACK mismatch; retained")
+            terminal = management_ack_result(record, acked[0], allow_resolution=builtin_ack)
             if builtin_ack:
                 retained_management_token(fd, name, binding, installation_token, attempt_token, probe)
                 remove_management_token(fd, name)
-            return record["result"]
+            return terminal
         if builtin_ack:
             retained_management_token(fd, name, binding, installation_token, attempt_token, probe, create=True)
         # Dedicated callback must authenticate and commit this exact attempt
         # idempotently. Lost ACK => resend only this credential-free result.
         expected = probe.strict_json(wire_bytes(record))
         ack = acknowledge(probe.strict_json(wire_bytes(record)))
-        if type(ack) is not dict or canonical(ack) != canonical(expected):
-            raise ValueError("management ACK mismatch; retained")
-        persist_pending(fd, name + ".acked", record)
+        terminal = management_ack_result(expected, ack, allow_resolution=builtin_ack)
+        persist_pending(fd, name + ".acked", ack)
         if builtin_ack:
             remove_management_token(fd, name)
-        return record["result"]
+        return terminal
 
 
 def execute_delivered_claim(state_root, endpoint, delivery, router, ip, ca, credential,
@@ -903,18 +927,16 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
         if result is None:
             persist_pending(fd, name + ".result", record)
         if acked is not None:
-            if canonical(acked[0]) != canonical(record):
-                raise ValueError("management ACK mismatch; retained")
+            terminal = management_ack_result(record, acked[0], allow_resolution=True)
             remove_management_token(fd, name)
-            return record["result"]
+            return terminal
         expected = probe.strict_json(wire_bytes(record))
         reply = send(endpoint, installation_token, attempt_token,
                      probe.strict_json(wire_bytes(record)), probe)
-        if type(reply) is not dict or canonical(reply) != canonical(expected):
-            raise ValueError("management ACK mismatch; retained")
-        persist_pending(fd, name + ".acked", record)
+        terminal = management_ack_result(expected, reply, allow_resolution=True)
+        persist_pending(fd, name + ".acked", reply)
         remove_management_token(fd, name)
-        return record["result"]
+        return terminal
 
 
 def resume_management_receipts(state_root, endpoint, installation_token, probe, *, send=None, clock=None, interval=60):

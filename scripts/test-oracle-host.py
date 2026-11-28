@@ -876,6 +876,47 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(send(), record)
         self.assertEqual(self.executions, [7])
 
+    def test_unconsumed_terminal_resolution_is_exact_and_not_success(self):
+        self.run_claim()
+        record = copy.deepcopy(self.acks[0])
+        record["result"].update(success=False, outcome="write_outcome_unconfirmed")
+        terminal = copy.deepcopy(record)
+        terminal["result"]["outcome"] = "rejected_before_write"
+        resolution = {"resolution": "unconsumed_permit", "terminal": terminal}
+        self.assertEqual(self.controller.management_ack_result(record, resolution,
+                         allow_resolution=True), terminal["result"])
+        with self.assertRaises(ValueError):
+            self.controller.management_ack_result(record, resolution)
+        for bad in (dict(resolution, resolution="unknown"), dict(resolution, extra=True),
+                    dict(resolution, terminal=dict(terminal, binding=dict(terminal["binding"], router_id=99))),
+                    dict(resolution, terminal=dict(terminal, result=dict(terminal["result"], success=True)))):
+            with self.assertRaises(ValueError):
+                self.controller.management_ack_result(record, bad, allow_resolution=True)
+        with self.assertRaises(ValueError):
+            self.controller.management_ack_result(self.acks[0], resolution, allow_resolution=True)
+        response = {"status": 409, "raw": self.controller.wire_bytes(resolution)}
+        class Connection:
+            def __init__(self, *args, **kwargs): pass
+            def request(self, *args, **kwargs): pass
+            def getresponse(self):
+                class Response:
+                    status = response["status"]
+                    def read(self, limit): return response["raw"][:limit]
+                return Response()
+            def close(self): pass
+        def send():
+            return self.controller.management_ack_post(self.endpoint, "c"*64, "d"*64,
+                                                       record, self.probe, connect=Connection)
+        self.assertEqual(send(), resolution)
+        response["status"] = 200
+        with self.assertRaises(ValueError):
+            send()
+        response["status"] = 409
+        response["raw"] = self.controller.wire_bytes(record)
+        with self.assertRaises(ValueError):
+            send()
+        self.assertEqual(self.executions, [7])
+
     def test_exact_management_authorization_transport_fails_closed(self):
         self.run_claim()
         binding = self.acks[0]["binding"]
@@ -1145,6 +1186,42 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.acks[0]["result"]["outcome"], "write_outcome_unconfirmed")
         self.assertEqual(self.executions, [])
         self.assertEqual(list((self.root/"router-management").glob("*.credential")), [])
+        self.assert_no_secret()
+
+    def test_late_unconsumed_resolution_retains_original_and_never_replays(self):
+        delivery = self.exact_delivery()
+        original = self.controller.persist_pending
+        def interrupt(fd, name, value):
+            if name.endswith(".json"):
+                raise SystemExit("fixture interrupted before intent publication")
+            return original(fd, name, value)
+        with patch.object(self.controller, "management_authorization_post",
+                          side_effect=lambda endpoint,key,attempt,binding,mode,probe: binding), \
+             patch.object(self.controller, "persist_pending", side_effect=interrupt):
+            with self.assertRaises(SystemExit):
+                self.delivered(delivery)
+        self.controller = load("oracle-host-controller")
+        responses = []
+        def send(endpoint, key, attempt, record, probe):
+            self.assertEqual(record["result"]["outcome"], "write_outcome_unconfirmed")
+            terminal = copy.deepcopy(record)
+            terminal["result"]["outcome"] = "rejected_before_write"
+            responses.append({"resolution": "unconsumed_permit", "terminal": terminal})
+            return responses[-1]
+        counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64,
+                                                            self.probe, send=send)
+        self.assertEqual(counts["management_receipts_acked"], 1)
+        state = self.root/"router-management"
+        result = json.loads(next(state.glob("*.result")).read_text())
+        self.assertEqual(result["result"]["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(json.loads(next(state.glob("*.acked")).read_text()), responses[0])
+        self.assertEqual(list(state.glob("*.credential")), [])
+        with patch.object(self.controller, "management_authorization_post") as authorize, \
+             patch.object(self.controller, "management_ack_post") as ack:
+            self.assertEqual(self.delivered(delivery)["outcome"], "rejected_before_write")
+            authorize.assert_not_called()
+            ack.assert_not_called()
+        self.assertEqual(self.executions, [])
         self.assert_no_secret()
 
     def test_credential_only_wrong_key_and_legacy_sidecar_remain_fenced(self):

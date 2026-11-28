@@ -824,7 +824,16 @@ async function oracleManagementAck(request:Request,env:OracleSyncEnv,url:URL,reg
   await env.DB.prepare(oracleManagementReceiptInsert).bind(ack.result.outcome,...args,ack.result.outcome).run();
   const receipt=await env.DB.prepare(oracleManagementReceiptRead).bind(...args).first<{outcome:string}>();
   if(!receipt)return noStore({success:false,error:"Exact authorized receipt unavailable"},403);
-  if(receipt.outcome!==ack.result.outcome)return noStore({success:false,error:"Terminal management receipt differs"},409);
+  if(receipt.outcome!==ack.result.outcome){
+   // Only an exact, immutable, unconsumed rejection can resolve a host's
+   // conservative uncertainty. Never resolve a claimed success or consumed
+   // permit by substituting a different outcome. Preserve the original receipt.
+   if(ack.result.outcome==="write_outcome_unconfirmed"&&receipt.outcome==="rejected_before_write"){
+    const terminal=await env.DB.prepare(oracleManagementReceiptRead+" AND d.authorized_at IS NULL AND r.outcome='rejected_before_write'").bind(...args).first<{outcome:string}>();
+    if(terminal?.outcome==="rejected_before_write")return noStore({resolution:"unconsumed_permit",terminal:{binding:ack.binding,result:{id:ack.result.id,control_version:ack.result.control_version,success:false,outcome:terminal.outcome}}},409);
+   }
+   return noStore({success:false,error:"Terminal management receipt differs"},409);
+  }
   // Existing host callback expects its exact credential-free record.
   return noStore(ack);
  }catch{return noStore({success:false,error:"Management receipt unavailable; retain journal"},503)}

@@ -458,6 +458,18 @@ def verify_oracle_attempt_reservation():
             assert db.execute("SELECT count(*) FROM customer_connection_control_audit").fetchone()[0]==audits
             db.execute("ROLLBACK TO stale_projection")
             db.execute("RELEASE stale_projection")
+    guard = re.search(r"const oracleManagementReceiptGuard=\x60(.*?)\x60;",source,re.S).group(1)
+    insert = re.search(r"const oracleManagementReceiptInsert=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
+    read = re.search(r"const oracleManagementReceiptRead=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
+    unconsumed = read + " AND d.authorized_at IS NULL AND r.outcome='rejected_before_write'"
+    auth_args=["a"*64,3,"b"*64,"e"*64,binding,"registration","reg"]
+    db.execute("SAVEPOINT consumed_rejection_resolution")
+    seed_consumed_permit()
+    assert db.execute(insert,["rejected_before_write",*auth_args,"rejected_before_write"]).rowcount==1
+    assert db.execute(read,auth_args).fetchone()==("rejected_before_write",)
+    assert db.execute(unconsumed,auth_args).fetchone() is None
+    db.execute("ROLLBACK TO consumed_rejection_resolution")
+    db.execute("RELEASE consumed_rejection_resolution")
     # An expired reservation can terminate only when no delivery was issued,
     # or both windows elapsed and its exact delivery was never consumed.
     expire = re.search(r"const oracleManagementExpireUnusedSQL=`(.*?)`;",source,re.S).group(1)
@@ -478,6 +490,8 @@ def verify_oracle_attempt_reservation():
     assert db.execute(expire,expire_args).rowcount==0
     assert db.execute(elapsed,expire_args).rowcount==0
     assert db.execute(both_elapsed,expire_args).rowcount==1
+    assert db.execute(unconsumed,auth_args).fetchone()==("rejected_before_write",)
+    assert db.execute(insert,["write_outcome_unconfirmed",*auth_args,"write_outcome_unconfirmed"]).rowcount==0
     assert db.execute(both_elapsed,expire_args).rowcount==0
     assert db.execute("SELECT outcome FROM mikrotik_oracle_command_attempts").fetchone()==("rejected_before_write",)
     assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==(None,)
@@ -508,10 +522,7 @@ def verify_oracle_attempt_reservation():
     # Exercise the actual authenticated ACK route's SQL with a synthetic
     # immutable delivery proof. This does not issue any real host credential.
     db.execute("SAVEPOINT delivery_receipt")
-    guard = re.search(r"const oracleManagementReceiptGuard=\x60(.*?)\x60;",source,re.S).group(1)
-    insert = re.search(r"const oracleManagementReceiptInsert=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
-    read = re.search(r"const oracleManagementReceiptRead=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
-    auth_args=["a"*64,3,"b"*64,"e"*64,binding,"registration","reg"]
+    assert db.execute(unconsumed,auth_args).fetchone() is None
     assert db.execute(insert,["verified",*auth_args,"verified"]).rowcount==0
     blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding.replace('"router_id":3','"router_id":8')))
     for bad in (binding.replace('"desired_state":"off"','"desired_state":"on"'),
@@ -576,6 +587,11 @@ def verify_oracle_attempt_reservation():
         db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
         assert db.execute(insert,[outcome,*auth_args,outcome]).rowcount==1
         assert db.execute(read,auth_args).fetchone()==(outcome,)
+        assert db.execute(unconsumed,auth_args).fetchone()==(("rejected_before_write",) if outcome=="rejected_before_write" else None)
+        for index in range(len(auth_args)):
+            wrong=auth_args.copy()
+            wrong[index]="wrong"
+            assert db.execute(unconsumed,wrong).fetchone() is None
         assert db.execute(authorize,authorize_args).rowcount==0
         assert db.execute(check,authorize_args).fetchone() is None
         assert db.execute(insert,[outcome,*auth_args,outcome]).rowcount==0
