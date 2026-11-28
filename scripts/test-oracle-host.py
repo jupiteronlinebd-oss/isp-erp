@@ -1038,6 +1038,22 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(retry.call_count, 4)
         self.assertEqual(len(list((self.root/"router-management").glob("*.credential"))), 6)
 
+    def test_receipt_discovery_retains_staging_and_unreadable_state(self):
+        with patch.object(Path, "lstat", side_effect=PermissionError("fixture")):
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+        self.assertEqual(counts["management_receipts_deferred"], 1)
+        name = hashlib.sha256(self.controller.wire_bytes([self.endpoint, 5, 7])).hexdigest() + ".json"
+        with self.controller.measurement_directory(self.root, "router-management") as fd:
+            self.controller.persist_pending(fd, name, {"binding": {"endpoint": self.endpoint,
+                "router_id": 5, "command_id": 7, "attempt": "a"*64}})
+            self.controller.persist_pending(fd, name + ".credential", {"fixture": True})
+            self.controller.persist_pending(fd, name + ".credential.staging", {"fixture": True})
+        with patch.object(self.controller, "retry_management_receipt") as retry:
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+        retry.assert_not_called()
+        self.assertEqual(counts, {"management_receipts_pending": 1, "management_receipts_acked": 0,
+                                 "management_receipts_deferred": 1})
+
     def test_mismatched_ack_never_reexecutes(self):
         self.bad_ack = True
         with self.assertRaises(ValueError):

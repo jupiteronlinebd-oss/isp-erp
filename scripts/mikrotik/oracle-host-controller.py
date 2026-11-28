@@ -829,7 +829,10 @@ def resume_management_receipts(state_root, endpoint, installation_token, probe, 
         (state_root / "router-management").lstat()
     except FileNotFoundError:
         return counts
-    candidates = []
+    except OSError:
+        counts["management_receipts_deferred"] = 1
+        return counts
+    slots, staged = set(), set()
     try:
         with measurement_directory(state_root, "router-management") as fd:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -838,16 +841,19 @@ def resume_management_receipts(state_root, endpoint, installation_token, probe, 
             with os.scandir(fd) as entries:
                 for entry in entries:
                     if re.fullmatch(r"[0-9a-f]{64}\.json\.credential(?:\.staging)?", entry.name):
-                        candidates.append(entry.name)
-            counts["management_receipts_pending"] = len(candidates)
-            candidates.sort()
+                        sidecar = entry.name.removesuffix(".staging")
+                        slots.add(sidecar)
+                        if sidecar != entry.name:
+                            staged.add(sidecar)
+            counts["management_receipts_pending"] = len(slots)
+            candidates = sorted(slots)
             if candidates:
                 now = clock() if clock else datetime.now(timezone.utc)
                 start = int(now.timestamp() // interval) % len(candidates)
                 candidates = (candidates[start:] + candidates[:start])[:4]
             attempts = []
             for sidecar in candidates:
-                if sidecar.endswith(".staging"):
+                if sidecar in staged:
                     continue
                 name = sidecar.removesuffix(".credential")
                 try:
