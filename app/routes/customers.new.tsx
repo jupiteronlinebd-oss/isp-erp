@@ -15,7 +15,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { customerAge, customerAgeToday, formatCustomerAge } from "../lib/customer-age";
 import { Form, Link, redirect, useLoaderData, useActionData, useFetcher } from "react-router";
 import React, { useEffect, useRef, useState } from "react";
-import CustomerKycOcr from "../components/CustomerKycOcr";
+import CustomerKycOcr, { CustomerContactCard } from "../components/CustomerKycOcr";
 import CustomerNidDocuments from "../components/CustomerNidDocuments";
 import CustomerOnboardingExtras from "../components/CustomerOnboardingExtras";
 import CustomerMacScanner from "../components/CustomerMacScanner";
@@ -23,7 +23,7 @@ import { encryptNid } from "../lib/nid-encryption.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer } from "../lib/db";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { nidBackHistoryStatement, validateCustomerImageUploads } from "../lib/customer-documents.server";
+import { nidBackHistoryStatement, validateCustomerImageUploads, contactCardStorageReady, readContactCardUpload, uploadContactCard, type PreparedContactCard } from "../lib/customer-documents.server";
 import { getCustomerOtpSecret, normalizeBangladeshMobile, releaseReservedCustomerOtp, reserveVerifiedCustomerOtp } from "../lib/customer-onboarding-otp.server";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -42,7 +42,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const canManageFields=canManageLocations || hasPermission(session,"customers.form.manage");
   const layout=await readEntryLayout(env.DB);
   const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
-  return { firstBillSettings:await activationReviewSettings(env), publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
+  return { contactCardsEnabled:hasPermission(session,"customers.nid.view")&&hasPermission(session,"customers.view")&&Boolean((env as Env & {CUSTOMER_DOCUMENTS?:R2Bucket}).CUSTOMER_DOCUMENTS)&&await contactCardStorageReady(env.DB), firstBillSettings:await activationReviewSettings(env), publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -131,6 +131,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
     const item=form.get(field.id);
     const value=typeof item==="string"?item.trim():item instanceof File && item.size>0?item.name:"";
     if(needed(field.id) && !value) return {field:field.id,error:"This field is required."};
+    if(field.id==="name_bn"){
+      if(item!==null&&(typeof item!=="string"||value.length>190||/[\u0000-\u001f\u007f]/.test(value))) return {field:field.id,error:"বাংলা নাম সর্বোচ্চ ১৯০ অক্ষরে এক লাইনে লিখুন।"};
+      input.name_bn=value.normalize("NFC");
+    }
     if(field.kind!=="standard" && value) {
       const error=customValueError(field,value);
       if(error || typeof item!=="string") return {field:field.id,error:error||"Invalid custom value."};
@@ -140,12 +144,13 @@ export async function action({ context, request }: ActionFunctionArgs) {
   for(const key of form.keys()) if(key.startsWith("custom_") && !rules.has(key)) return {error:"A custom field was removed. Review the updated form."};
   if (input.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(input.protocol_type))) return {field:"protocol_type",error:"Select a valid protocol."};
   const zoneId=Number(input.zone);
-  const zone=zoneId?await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(Number.isSafeInteger(zoneId)?zoneId:0).first<{id:number}>():null;
+  const zone=zoneId?await env.DB.prepare("SELECT id,name FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(Number.isSafeInteger(zoneId)?zoneId:0).first<{id:number;name:string}>():null;
+  let subZone:{id:number;name:string}|null=null;
   if (input.zone && !zone) return {field:"zone",error:"Select an active zone."};
   if (input.sub_zone || input.box_id) {
-    const sub=await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND parent_id=? AND category='sub-zone' AND status='active'").bind(Number(input.sub_zone)||0,zone?.id||0).first<{id:number}>();
-    if (!sub) return {field:"sub_zone",error:"Select a sub zone belonging to this zone."};
-    if (input.box_id && !await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND parent_id=? AND category='box' AND status='active'").bind(Number(input.box_id)||0,sub.id).first()) return {field:"box_id",error:"Select a box belonging to this sub zone."};
+    subZone=await env.DB.prepare("SELECT id,name FROM config_options WHERE id=? AND parent_id=? AND category='sub-zone' AND status='active'").bind(Number(input.sub_zone)||0,zone?.id||0).first<{id:number;name:string}>();
+    if (!subZone) return {field:"sub_zone",error:"Select a sub zone belonging to this zone."};
+    if (input.box_id && !await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND parent_id=? AND category='box' AND status='active'").bind(Number(input.box_id)||0,subZone.id).first()) return {field:"box_id",error:"Select a box belonging to this sub zone."};
   }
   const mobile = String(form.get("mobile_number") || "").trim();
   if (mobile && !String(input.phone || "").trim()) input.phone=mobile;
@@ -193,6 +198,9 @@ export async function action({ context, request }: ActionFunctionArgs) {
   for(const id of ["username","pppoe_secret"]) if(needed(id) && !String(input[id]||"").trim()) return {field:id,error:"This field is required."};
   const bucket = env.CUSTOMER_DOCUMENTS;
   const uploaded: string[] = [];
+  let cardInput:Awaited<ReturnType<typeof readContactCardUpload>>;
+  try{cardInput=await readContactCardUpload(env.DB,form,hasPermission(session,"customers.nid.view")&&hasPermission(session,"customers.view"),bucket);}
+  catch(error){return {error:error instanceof Error?error.message:"Could not prepare contact card."};}
   let customerCreated = false;
   let customerCreateAttempted = false;
   const paperlessEkyc = String(form.get("onboarding_ekyc") || "") === "1";
@@ -309,8 +317,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
       });
       uploaded.push(onboardingSignatureKey);
     }
+    let contactCard:PreparedContactCard|undefined;
+    if(cardInput){contactCard=await uploadContactCard(bucket!,cardInput,session.staffId);uploaded.push(contactCard.objectKey);}
     customerCreateAttempted = true;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),openingBill);
+    // Keep the validated names in the existing legacy-compatible location columns.
+    input.zone=zone?.name??null;input.sub_zone=subZone?.name??null;
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),openingBill,contactCard);
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
@@ -347,7 +359,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
     if (customerId > 0) {
       await env.DB.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?, 'customer_created', ?)")
-        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, ...(monthlyBillOverride!==undefined?{package_price:packageListPrice,monthly_bill:monthlyBillOverride}:{}), zone_id: zone?.id??null, sub_zone_id: Number(input.sub_zone)||null, nid_front_uploaded: Boolean(input.nid_photo_key), nid_back_uploaded: Boolean(nidBackObjectKey) })).run();
+        .bind(customerId, JSON.stringify({ created_by_staff_id: session.staffId, created_by_role: session.role, ...(monthlyBillOverride!==undefined?{package_price:packageListPrice,monthly_bill:monthlyBillOverride}:{}), zone_id: zone?.id??null, sub_zone_id: subZone?.id??null, nid_front_uploaded: Boolean(input.nid_photo_key), nid_back_uploaded: Boolean(nidBackObjectKey) })).run();
     }
     // Newly created PPPoE customers need a RouterOS provisioning command.
     // Reuse the existing outbound agent; do not alter telemetry or billing.
@@ -401,7 +413,7 @@ const inputStyle: React.CSSProperties = { width:"100%",minWidth:0,boxSizing:"bor
 
 function Field({label,name,type="text",required=false,placeholder="",multiline=false,defaultValue,children}:any) {
   return <label className={type==="file"?"client-form-field client-file-field":"client-form-field"}><span className="jos-field-caption">{label}{required&&<em className="client-required" aria-hidden="true"> *</em>}</span>
-    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...inputStyle,resize:"vertical",minHeight:name==="special_note"?36:76}}/> : <input name={name} type={type} step={type==="number"?"any":undefined} defaultValue={defaultValue} accept={type==="file"?"image/jpeg,image/png,image/webp":undefined} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
+    {children || (multiline ? <textarea name={name} required={required} placeholder={placeholder} rows={name==="special_note"?1:3} style={{...inputStyle,resize:"vertical",minHeight:name==="special_note"?36:76}}/> : <input name={name} type={type} maxLength={name==="name_bn"?190:undefined} step={type==="number"?"any":undefined} defaultValue={defaultValue} accept={type==="file"?"image/jpeg,image/png,image/webp":undefined} required={required} min={name==="billing_day"?1:undefined} max={name==="billing_day"?31:undefined} placeholder={placeholder} onClick={e=>{if(type==="date") (e.currentTarget as HTMLInputElement).showPicker?.();}} style={inputStyle}/>)}
     {type==="file" && <small>JPG, PNG, WebP · Max 5 MB</small>}
     <CustomerFieldMessage name={name} value={required}/>
   </label>;
@@ -612,7 +624,7 @@ function CustomerAgeField({required=false,label}:{required?:boolean;label:string
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
-  const { firstBillSettings,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const { contactCardsEnabled, firstBillSettings,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
   const choices=(category:string,fallback:string[])=>{const names=(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name));return names.length?names:fallback;};
   const result = useActionData<typeof action>();
   const locationFetcher = useFetcher();
@@ -629,6 +641,7 @@ export default function NewCustomerPage() {
   const [showPppoeSecret,setShowPppoeSecret] = useState(false);
    const [selectedPackageId,setSelectedPackageId] = useState("");
   const [kycBusy,setKycBusy] = useState(false);
+  const [cardBusy,setCardBusy]=useState(false);
   const filteredSubZones = subZones.filter((item:any)=>String(item.parent_id)===zoneId);
   const filteredBoxes = boxes.filter((item:any)=>String(item.parent_id)===subZoneId);
   const packageControl=useRef<HTMLSelectElement>(null);
@@ -654,7 +667,7 @@ export default function NewCustomerPage() {
   }
   const inputs:Record<string,React.ReactNode>={
     name:<Field required={required("name")} label={fieldLabel("name")} name="name"/>,
-    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn" placeholder="শুধু যাচাইয়ের জন্য, সংরক্ষিত হয় না"/>,
+    name_bn:<Field required={required("name_bn")} label={fieldLabel("name_bn")} name="name_bn"/>,
     father_name:<Field required={required("father_name")} label={fieldLabel("father_name")} name="father_name"/>,
     mother_name:<Field required={required("mother_name")} label={fieldLabel("mother_name")} name="mother_name"/>,
     gender:<Field required={required("gender")} label={fieldLabel("gender")} name="gender"><select required={required("gender")} name="gender" style={inputStyle}><option value="">{t("Select")}</option><option value="male">{t("Male")}</option><option value="female">{t("Female")}</option><option value="other">Other</option></select></Field>,
@@ -751,7 +764,7 @@ export default function NewCustomerPage() {
     <Form method="post" encType="multipart/form-data" onChange={e=>{
       const el=e.target;
       if(el instanceof HTMLSelectElement && conditionSources.includes(el.name)) setConditionValues(values=>({...values,[el.name]:el.value}));
-    }} onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
+    }} onSubmit={e=>{if(kycBusy||cardBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
 
       {result?.error && !("field" in result)&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
       <input type="hidden" name="entry_revision" value={layout.revision}/>
@@ -759,11 +772,12 @@ export default function NewCustomerPage() {
       {layout.sections.map(({id:section,label:title})=>
         <Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
       <PublishedFields sections={publishedSections}/>
+      {contactCardsEnabled&&<CustomerContactCard onBusyChange={setCardBusy}/>}
       {firstBillSettings&&<FirstBillActivationReview settings={firstBillSettings} wasBillable={false} isNew
         initial={{status:"active",billingStatus:"pending",billingDay:"",bill:String(selectedPackage?.price??"")}}/>}
       <div className="new-customer-action-bar" style={{display:"flex",justifyContent:"flex-end",alignItems:"center",gap:12,flexWrap:"wrap",padding:"14px 16px",background:"#fff",border:"1px solid #dce4f0",borderRadius:10,boxShadow:"0 1px 3px rgba(15,35,55,.06)",position:"sticky",bottom:8,zIndex:20}}><div style={{display:"flex",gap:10,alignItems:"center"}}>
         <Link to="/customers" style={{padding:"10px 20px",border:"1px solid #cbd5e1",borderRadius:7,color:"#334155",fontSize:13,fontWeight:700}}>Go to Client List</Link>
-        <button type="submit" disabled={kycBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:kycBusy?.5:1}}>{kycBusy?"Processing KYC…":"Save & Exit"}</button>
+        <button type="submit" disabled={kycBusy||cardBusy} style={{padding:"11px 24px",border:0,borderRadius:7,background:"#0759ed",color:"#fff",fontWeight:700,fontSize:13,opacity:(kycBusy||cardBusy)?.5:1}}>{kycBusy||cardBusy?"Processing image…":"Save & Exit"}</button>
       </div></div>
     </Form>
     </CustomerFieldIssues>

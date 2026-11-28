@@ -1,3 +1,4 @@
+import { insertContactCardAfterCustomerWrite, type PreparedContactCard } from "./customer-documents.server";
 import { activationInvoiceStatements } from "./activation-invoice-writer.server";
 import type { firstBill } from "./activation-invoice-plan";
 import {ipType,ipv4,type IpObservation} from "./ipam";
@@ -178,7 +179,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], openingBill?:{plan:ReturnType<typeof firstBill>;dueDay:number;monthlyBill:number}) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], openingBill?:{plan:ReturnType<typeof firstBill>;dueDay:number;monthlyBill:number},contactCard?:PreparedContactCard) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -272,7 +273,14 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new CustomerFieldError("username","PPPoE Username already exists.");
     throw new CustomerFieldError(existingUsername===clientCode.trim().toLowerCase()?"client_code":"username","Customer Code and PPPoE Username must not match another customer's identifier.");
   }
-  if(customValues && Object.keys(customValues).length) {
+  const zone=value("zone",120),subZone=value("sub_zone",120);
+  if(zone){columns.push("zone");values.push(zone);}
+  if(subZone){columns.push("sub_zone");values.push(subZone);}
+  const banglaName=value("name_bn",190);
+  if(banglaName){
+    if(await entryValueTable(db)!=="customer_entry_values")throw new CustomerFieldError("name_bn","বাংলা নামের স্টোরেজ প্রস্তুত নয়।");
+    extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data,name_bn) SELECT last_insert_rowid(),?,? WHERE changes()=1").bind(JSON.stringify(customValues||{}),banglaName),...extensions];
+  }else if(customValues && Object.keys(customValues).length) {
     if(await entryValueTable(db)==="customers"){columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
     else extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT last_insert_rowid(),? WHERE changes()=1").bind(JSON.stringify(customValues)),...extensions];
   }
@@ -290,7 +298,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
   const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
   const result=await (async()=>{
-    try{return extensions.length?(await db.batch([statement,...extensions]))[0]:await statement.run();}
+    try{return extensions.length||contactCard?(await db.batch([statement,...(contactCard?[insertContactCardAfterCustomerWrite(db,contactCard,null)]:[]),...extensions]))[0]:await statement.run();}
     catch(error){
       if(error instanceof Error&&error.message.includes("POP wallet has insufficient"))
         throw new CustomerFieldError("package_id","POP wallet has insufficient balance, or this package has no effective POP tariff.");

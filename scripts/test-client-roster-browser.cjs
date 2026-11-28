@@ -564,6 +564,7 @@ async function verifyClientFormParity(browser) {
       if(specifier==='react'||specifier==='react/jsx-runtime'||specifier==='react-dom')return require(specifier);
       if(specifier==='react-router')return router;
       if(specifier.endsWith('/use-ui-language'))return {useUiLanguage:()=>({language:'en',t:value=>value})};
+      if(specifier.endsWith('.css'))return {};
       // Server-only imports are unused in this render. A submit is impossible.
       if(specifier.includes('.server')||specifier.endsWith('/db')||specifier.endsWith('/customer-entry-storage')||specifier.endsWith('/customers.new'))return {};
       if(!specifier.startsWith('.'))throw Error('Unexpected form render import: '+specifier);
