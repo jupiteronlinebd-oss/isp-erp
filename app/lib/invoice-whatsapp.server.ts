@@ -25,7 +25,11 @@ type Row = {
   created_at:string;
 };
 export function invoiceWhatsappPhone(raw:unknown):string|null{
- const digits=String(raw||"").replace(/[^0-9]/g,"");
+ // Do not turn arbitrary text, multiple contacts or extension markers into a recipient.
+ if(typeof raw!=="string")return null;
+ const value=raw.trim();
+ if(!/^\+?[0-9 ()\.\t-]+$/.test(value)||value.length>64)return null;
+ const digits=value.replace(/[^0-9]/g,"");
  const phone=/^01[3-9]\d{8}$/.test(digits)?"88"+digits:digits;
  return /^8801[3-9]\d{8}$/.test(phone)?phone:null;
 }

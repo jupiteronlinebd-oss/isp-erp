@@ -48,6 +48,10 @@ const call=async(endpoint,options)=>{
 };
 for(const [params,reason] of [[{consent_phone:null},"no_consent"],[{phone:"01900000000"},"no_consent"],[{invoice_current:0},"unavailable_invoice"],[{created_at:"2025-01-01 00:00:00"},"before_activation"]])assert.equal((await wa.sendInvoiceWhatsapp(env,{...fixture,...params},call)).reason,reason);
 assert.equal((await wa.sendInvoiceWhatsapp({DB:adapter},fixture,call)).reason,"provider_setup");
+for(const [raw,expected] of [["01700000000","8801700000000"],["+880 1700-000000","8801700000000"],["(017) 0000-0000","8801700000000"],[" 017.0000.0000 ","8801700000000"],["8801700000000","8801700000000"],["01800000000","8801800000000"],["01900000000","8801900000000"],["01300000000","8801300000000"],["01200000000",null],["01700000000 ext",null],["call 01700000000",null],["01700/000000",null],["01700\n000000",null],["01700+000000",null],["01700000000,01800000000",null],["01700000000#",null],[["01700000000"],null],[8801700000000,null],[null,null],[{},null],["",null],["+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++",null]])assert.equal(wa.invoiceWhatsappPhone(raw),expected);
+for(const phone of ["call 01700000000","01700000000 ext","01700/000000","01700+000000"]){
+ assert.equal((await wa.sendInvoiceWhatsapp(env,{...fixture,phone},call)).reason,"missing_phone");
+}
 assert.equal(sends,0);
 assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,call)).status,"sent");assert.equal(sends,1);
 assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,async()=>new Response(null,{status:500}))).status,"unknown");
