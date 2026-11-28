@@ -33,3 +33,62 @@ export function permitsGateway(policy:ReadonlySet<string>,provider:string){
 export function merchantWithinValidity(row:{activation_at_ms:number|null;expiry_at_ms:number|null},now=Date.now()){
  return Number.isSafeInteger(row.activation_at_ms)&&Number(row.activation_at_ms)<=now&&(row.expiry_at_ms===null||(Number.isSafeInteger(row.expiry_at_ms)&&row.expiry_at_ms>now));
 }
+
+
+// Account-local scope overlay. Tenant identity originates only in trusted
+// installation bindings. Standalone identity is reserved and cannot be a
+// managed tenant slug.
+export type PaymentPortalType="customer_portal"|"pop_portal"|"bw_reseller_portal"|"pop_client_portal";
+export function paymentPortalTenant(env:PaymentPolicyEnv):string|null{
+ const id=env.PAYMENT_POLICY_TENANT_ID;
+ if(env.PAYMENT_POLICY_MODE==="owner_standalone"&&!id&&!env.PAYMENT_POLICY_DB)return "owner_standalone";
+ if(env.PAYMENT_POLICY_MODE==="central_managed"&&env.PAYMENT_POLICY_DB&&typeof id==="string"&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id))return id;
+ return null;
+}
+// Alias m is the stored merchant row. No rows means legacy customer flow
+// only. A disabled customer row is the explicit opt-in marker; disabling all
+// grants never restores legacy. A mismatched tenant row denies the account.
+export const merchantPortalScopeSql = `(
+ ? IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM payment_gateway_extended_scopes es WHERE es.merchant_account_id=m.id AND es.tenant_id<>?)
+ AND (
+   (?='customer_portal' AND NOT EXISTS(SELECT 1 FROM payment_gateway_extended_scopes es WHERE es.merchant_account_id=m.id))
+   OR EXISTS(SELECT 1 FROM payment_gateway_extended_scopes es
+     WHERE es.merchant_account_id=m.id AND es.tenant_id=? AND es.portal_type=? AND es.pop_id IS ? AND es.reseller_id IS ? AND es.is_enabled=1
+     AND (es.portal_type='customer_portal'
+       OR (es.portal_type IN ('pop_portal','pop_client_portal') AND EXISTS(SELECT 1 FROM pops pp WHERE pp.id=es.pop_id AND pp.branch_id=m.branch_id AND pp.status='active' AND pp.archived_at IS NULL AND (m.pop_id IS NULL OR m.pop_id=pp.id)))
+       OR (es.portal_type='bw_reseller_portal' AND m.pop_id IS NULL AND EXISTS(SELECT 1 FROM bw_resellers rr WHERE rr.id=es.reseller_id AND rr.status='active'))))
+ )
+)`;
+export function merchantPortalScopeBindings(env:PaymentPolicyEnv,portal:PaymentPortalType,pop:number|null,reseller:number|null){
+ const tenant=paymentPortalTenant(env);
+ return [tenant,tenant,portal,tenant,portal,pop,reseller] as const;
+}
+// Only trusted server-resolved principal/merchant/branch/POP/reseller values.
+// Never accept the portal or resource identity from caller JSON.
+export async function permitsMerchantPortal(env:PaymentPolicyEnv,merchantId:number,portal:PaymentPortalType,branch:number,pop:number|null,reseller:number|null){
+ const positive=(v:unknown)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>0;
+ if(!paymentPortalTenant(env)||!positive(merchantId)||!positive(branch)||(pop!==null&&!positive(pop))||
+    !(portal==="customer_portal"&&reseller===null||(portal==="pop_portal"||portal==="pop_client_portal")&&positive(pop)&&reseller===null||portal==="bw_reseller_portal"&&pop===null&&positive(reseller)))return false;
+ const mapPop=portal==="pop_portal"||portal==="pop_client_portal"?pop:null;
+ const mapReseller=portal==="bw_reseller_portal"?reseller:null;
+ const allowed=await env.DB.prepare("SELECT 1 AS allowed FROM payment_merchant_accounts m WHERE m.id=? AND m.branch_id=? AND (m.pop_id IS NULL OR m.pop_id IS ?) AND "+merchantPortalScopeSql)
+   .bind(merchantId,branch,pop,...merchantPortalScopeBindings(env,portal,mapPop,mapReseller)).first<{allowed:number}>();
+ return allowed?.allowed===1;
+}
+export type MerchantPortalGrant={portal_type:PaymentPortalType;pop_id:number|null;reseller_id:number|null;is_enabled:0|1};
+export function parseMerchantPortalGrants(value:FormDataEntryValue|null):MerchantPortalGrant[]|null{
+ if(typeof value!=="string"||value.length>8192)return null;
+ try{
+  const input:unknown=JSON.parse(value);
+  if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).sort().join(",")!=="customer,popClients,pops,resellers")return null;
+  const x=input as Record<string,unknown>;
+  const ids=(v:unknown):v is number[]=>Array.isArray(v)&&v.length<=100&&new Set(v).size===v.length&&v.every(n=>typeof n==="number"&&Number.isSafeInteger(n)&&n>0);
+  if(typeof x.customer!=="boolean"||!ids(x.pops)||!ids(x.popClients)||!ids(x.resellers)||x.pops.length+x.popClients.length+x.resellers.length>100)return null;
+  const grants:MerchantPortalGrant[]=[{portal_type:"customer_portal",pop_id:null,reseller_id:null,is_enabled:x.customer?1:0}];
+  for(const id of x.pops)grants.push({portal_type:"pop_portal",pop_id:id,reseller_id:null,is_enabled:1});
+  for(const id of x.popClients)grants.push({portal_type:"pop_client_portal",pop_id:id,reseller_id:null,is_enabled:1});
+  for(const id of x.resellers)grants.push({portal_type:"bw_reseller_portal",pop_id:null,reseller_id:id,is_enabled:1});
+  return grants;
+ }catch{return null}
+}

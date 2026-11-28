@@ -1,4 +1,4 @@
-import {readPaymentPolicy,permitsGateway,permitsFeature} from "../lib/payment-tenant-policy.server";
+import {readPaymentPolicy,permitsGateway,permitsFeature,permitsMerchantPortal} from "../lib/payment-tenant-policy.server";
 import type {LoaderFunctionArgs,ActionFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
@@ -60,7 +60,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   // Existing scope rows remain deny-by-default. Require an explicit customer
   // portal permission; exact POP overrides the branch default.
   const permission=await db.prepare("SELECT enabled FROM payment_gateway_scopes WHERE provider=? AND branch_id=? AND portal='customer' AND (pop_id IS NULL OR pop_id=?) ORDER BY CASE WHEN pop_id IS NULL THEN 1 ELSE 0 END LIMIT 1").bind(provider,scope.branch_id,scope.pop_id).first<{enabled:number}>();
-  if(permission?.enabled!==1)return reply(403,"PayBill disabled for this scope");
+  if(permission?.enabled!==1||!await permitsMerchantPortal(env,merchant.id,"customer_portal",scope.branch_id,scope.pop_id,null))return reply(403,"PayBill disabled for this scope");
   const customer=await db.prepare("SELECT name,client_code FROM customers WHERE id=? AND archived_at IS NULL").bind(result.customerId).first<{name:string;client_code:string}>();
   if(!customer)return reply(404,"Customer not available");
   // One invoice only: do not advertise an ambiguous allocation or cancelled debt.
