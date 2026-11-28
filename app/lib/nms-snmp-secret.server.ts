@@ -621,8 +621,8 @@ function normalizeOracleManagementAck(b:any){
  return {binding,result:{id:q.id,control_version:q.control_version,success:q.success,outcome:q.outcome}};
 }
 // Final pre-write gate for the existing immutable delivery proof.
-// Not exposed until credential verification, exclusive legacy drain and
-// delivery issuance are wired. Lost response must never authorize replay.
+// Delivery issuance remains disabled until credential verification and exclusive
+// legacy drain are wired. Lost response must never authorize replay.
 const oracleManagementCurrentIntentSQL=`a.generation=? AND a.revision=? AND a.test_revision=? AND a.grant_snapshot_hash=? AND a.outcome IS NULL
  AND datetime(a.reserved_at)>datetime('now','-5 minutes') AND datetime(a.reserved_at)<=datetime('now')
 
@@ -706,8 +706,8 @@ async function issueOraclePppoeDelivery(env:OracleSyncEnv,endpoint:string,router
 // The check shares every live scope/grant/queue predicate with the consume
 // and never extends, creates or reissues a permit. The 45-second ceiling
 // mirrors the existing bounded host RouterOS I/O budget; the host also uses
-// a monotonic deadline beginning before the consume request. No public
-// issuer/route until exclusive legacy drain and verified credential proof.
+// a monotonic deadline beginning before the consume request. No issuer route
+// until exclusive legacy drain and verified credential proof.
 async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullable<ReturnType<typeof normalizeOracleManagementAck>>["binding"],attemptToken:string,regRaw:string,reg:Registration,mode:"check"|"consume"){
  if(mode!=="check"&&mode!=="consume")return false;
  if(!hashPattern.test(attemptToken))return false;
@@ -737,8 +737,8 @@ async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullabl
  const result=await statement.run();
  return Number(result.meta?.changes)===1;
 }
-// Prepared transport contract; deliberately not registered in oracleRouterMachine
-// until verified credential proof, issuance and exclusive legacy drain are wired.
+// Exact transport contract for already issued attempts only. The issuer remains
+// unreachable until verified credential proof and exclusive legacy drain are wired.
 // Both modes require the already authenticated installation plus the exact
 // per-attempt token. A lost consume response must never be retried as a write.
 async function oracleManagementAuthorize(request:Request,env:OracleSyncEnv,url:URL,regRaw:string,reg:Registration){
@@ -994,11 +994,18 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
 // credentials or claim an ERP telemetry ingestion.
 export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const url=new URL(request.url);
- if(url.searchParams.get("measurements")==="1")return ingestOracleRouterMeasurement(request,env,url);
+ const managementAck=url.searchParams.has("management_ack"),managementAuthorize=url.searchParams.has("management_authorize");
+ // Management selectors must never fall through to collection or read-only
+ // credential/test delivery. Existing measurement bearer auth stays separate.
+ if(!managementAck&&!managementAuthorize&&url.searchParams.get("measurements")==="1")return ingestOracleRouterMeasurement(request,env,url);
  const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
  const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
  if(!token||!reg||regRaw===null||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
- if(url.searchParams.has("management_ack"))return oracleManagementAck(request,env,url,regRaw,reg);
+ if(managementAck&&managementAuthorize)return noStore({success:false,error:"Choose one Oracle management operation"},400);
+ if(managementAck)return oracleManagementAck(request,env,url,regRaw,reg);
+ // Only an existing immutable delivery and exact attempt token can consume
+ // permission. Issuance remains unreachable pending the independent gates.
+ if(managementAuthorize)return oracleManagementAuthorize(request,env,url,regRaw,reg);
  const manifest=url.searchParams.get("host_manifest")==="1",bundleRequest=url.searchParams.get("host_bundle")==="1";
  if(manifest||bundleRequest){
    if(request.method!=="GET")return noStore({success:false,error:"Method not allowed"},405);

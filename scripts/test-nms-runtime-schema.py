@@ -488,6 +488,28 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal(retainedBrowser.credential,undefined);
  assert.ok(!JSON.stringify(retainedBrowser).includes("fixture-new-pass"));
  assert.equal((await ra("oracle_router_stage",stage)).status,200);
+ // Management operations cannot leak a pending read-only credential or
+ // acknowledge a read-only test, even with the valid installation bearer.
+ const mg=async(query,method="GET",body,attemptToken,installation=key)=>{
+  const response=await oracleRouterMachine(new Request("https://erp.example.net/api/nms/agent-config?collector=oracle-router&router_id=3&"+query,{
+   method,headers:{Authorization:"Bearer "+installation,"Content-Type":"application/json",...(attemptToken?{"X-Oracle-Attempt-Token":attemptToken}:{})},
+   ...(method==="POST"?{body:JSON.stringify(body??{})}:{})}),env);
+  const result=await response.json();
+  assert.equal(result.credential,undefined);assert.equal(result.ciphertext,undefined);
+  return response.status;
+ };
+ for(const mode of ["check","consume"]){
+  const query="management_authorize="+mode;
+  assert.equal(await mg(query),405);
+  assert.equal(await mg(query,"POST",{}),403);
+  assert.equal(await mg(query,"POST",{},"f".repeat(64)),400);
+  assert.equal(await mg(query,"POST",{},"f".repeat(64),"f".repeat(64)),401);
+  for(const extra of ["&measurements=1","&collection=1","&host_manifest=1","&management_ack=1","&"+query]){
+   assert.equal(await mg(query+extra,"POST",{},"f".repeat(64)),400);
+  }
+ }
+ assert.equal(await mg("management_authorize=unknown"),400);
+ assert.equal(await mg("management_ack=1&measurements=1","POST",{},"f".repeat(64)),400);
  const firstRouter=await (await rm()).json();
  assert.equal(firstRouter.result,"pending");assert.equal(firstRouter.port,2208);assert.equal(firstRouter.credential.password,"fixture-router-pass");assert.equal(firstRouter.expected_routerboard_serial,"TEST-SERIAL");
  assert.equal(firstRouter.source_restriction_confirmed,true);assert.equal(firstRouter.private_route_confirmed,undefined);assert.equal(firstRouter.public_plain_api_confirmed,undefined);
