@@ -1,3 +1,4 @@
+import {encryptMerchant} from "../lib/payment-merchant-vault.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {Form,Link,useActionData,useLoaderData} from "react-router";
@@ -15,19 +16,6 @@ const LEGACY_PAYBILL_PATHS:Readonly<Record<string,readonly string[]>>={
  BKASH_PAYBILL:["/api/bkash-billquery","/api/bkash-billpayment"],
  NAGAD_PAYBILL:["/api/nagad-billquery","/api/nagad-billpayment"],
 };
-function hexBytes(hex:string):Uint8Array{if(!/^[a-f0-9]{64}$/i.test(hex))throw new Error("Invalid encryption key");return Uint8Array.from(hex.match(/../g)!,x=>parseInt(x,16));}
-function toHex(bytes:Uint8Array){return Array.from(bytes,x=>x.toString(16).padStart(2,"0")).join("");}
-function toBase64(bytes:Uint8Array){let s="";for(const b of bytes)s+=String.fromCharCode(b);return btoa(s);}
-async function encryptMerchant(data:unknown,hex:string,scope:readonly unknown[]){
- const encoder=new TextEncoder(),aad=encoder.encode(JSON.stringify(["payment-merchant-v1",...scope]));
- const root=await crypto.subtle.importKey("raw",hexBytes(hex),"HKDF",false,["deriveKey"]);
- const salt=crypto.getRandomValues(new Uint8Array(32));
- const key=await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt,info:aad},root,{name:"AES-GCM",length:256},false,["encrypt"]);
- const iv=crypto.getRandomValues(new Uint8Array(12));
- const encrypted=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad},key,encoder.encode(JSON.stringify(data)));
- // Versioned envelope in existing column; old raw AES-GCM drafts remain untouched.
- return {encrypted_credentials:"hkdf-v1:"+toHex(salt)+":"+toBase64(new Uint8Array(encrypted)),encryption_iv:toHex(iv)};
-}
 const response=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
