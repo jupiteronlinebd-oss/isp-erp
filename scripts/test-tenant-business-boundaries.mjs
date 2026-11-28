@@ -23,7 +23,7 @@ const auth=loadTs("app/lib/auth.server.ts");
 const clients=loadTs("app/lib/client-auth.server.ts",{"./auth.server":auth});
 const payment=loadTs("app/lib/payment-settlement.server.ts",{
  "./auth.server":auth,
- "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No settlement/router actions in this test")}},
+ "./customer-connection.server":{linkedCustomerRouter:async(db)=>{if(!db.testPaybillScope)throw Error("Unexpected router access");return db.testPaybillScope;}},
  "./payment-settlement.constants":loadTs("app/lib/payment-settlement.constants.ts")
 });
 const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts");
@@ -129,3 +129,77 @@ try{
  assert.equal((await clients.getClientSession(b.env,bearer(b,b.clientToken)))?.customerId,1);
  console.log("PASS synthetic A/B: duplicate customer/PPPoE/IP/record IDs, separate sessions, PayBill lookup, agent auth, encrypted credentials, custom ports and revocation");
 }finally{a.sqlite.close();b.sqlite.close()}
+
+
+// Legacy PayBill compatibility: exact captured paths, no public activation,
+// authenticated sandbox tenant/merchant boundaries, and a disabled writer.
+const routes=payment.LEGACY_PAYBILL_ENDPOINTS;
+assert.equal(routes.length,3);
+assert.equal(routes.find(e=>e.path==="/api/bkash-billquery")?.method,"GET");
+assert.equal(routes.find(e=>e.path==="/api/nagad-billquery")?.method,"GET");
+assert.equal(routes.find(e=>e.path==="/api/bkashPaymentNotification")?.method,"POST");
+const api=loadTs("app/routes/api.pay.tsx",{"../lib/payment-settlement.server":payment});
+const origin="https://erp.synthetic.example.test";
+const req=(path,method="GET")=>new Request(origin+path,{method});
+for(const endpoint of routes){
+ const r=req(endpoint.path,endpoint.method);
+ const response=endpoint.method==="GET"?await api.loader({request:r}):await api.action({request:r});
+ assert.equal(response.status,503);
+ assert.equal(response.headers.get("Cache-Control"),"no-store");
+ const wrong=await payment.dispatchLegacyPaybillRequest(req(endpoint.path,endpoint.method==="GET"?"POST":"GET"));
+ assert.equal(wrong.status,405);assert.equal(wrong.headers.get("Allow"),endpoint.method);
+}
+assert.equal(await payment.dispatchLegacyPaybillRequest(req("/BillTransaction/unverified/","POST")),null);
+assert.equal(await payment.dispatchLegacyPaybillRequest(req("/api/nagadPaymentNotification","POST")),null);
+assert.equal((await api.action({request:req("/api/pay","POST")})).status,503);
+let lookedUp=0,encoded=0,attemptReads=0,matchingAttempt=true;
+const denyAdapter={verify:async()=>null,encodeQuery:()=>{throw Error("unauthenticated query encoded")},encodeNotification:()=>{throw Error("unverified acknowledgement")}};
+assert.equal((await payment.dispatchLegacyPaybillRequest(req("/api/bkash-billquery"),denyAdapter)).status,401);
+const fakeDB={testPaybillScope:{router_id:1,branch_id:7,pop_id:8},prepare(sql){
+ return {bind(...args){return {
+  async first(){
+   if(sql.includes("payment_merchant_accounts")){
+    assert.equal(args[0],5);assert.equal(args[1],"BKASH_PAYBILL");assert.equal(args[2],"sandbox");
+    return {branch_id:7,pop_id:8};
+   }
+   if(sql.includes("payment_checkout_attempts")){attemptReads++;assert.equal(args[0],"synthetic-order");assert.equal(args[1],5);assert.equal(args[4],11);assert.equal(args[5],50000);return matchingAttempt?{id:19}:null;}
+   throw Error("Unexpected read: "+sql);
+  },
+  async all(){
+   lookedUp++;
+   if(sql.includes("FROM customers"))return {results:[{id:1,client_code:"SYNTHETIC"}]};
+   if(sql.includes("FROM invoices"))return {results:[{id:11,invoice_number:"INV-SYNTHETIC",amount:500,paid:0}]};
+   throw Error("Unexpected query: "+sql);
+  }
+ };}};
+}};
+const authMerchant={db:fakeDB,tenantId:"synthetic-tenant",verifiedHost:new URL(origin).hostname,merchantAccountId:5,provider:"BKASH_PAYBILL",environment:"sandbox"};
+const queryAdapter={
+ verify:async()=>({...authMerchant,kind:"query",customerCode:"SYNTHETIC"}),
+ encodeQuery(result){encoded++;if(!result.matched){assert.equal(result.reason,"unknown_code");assert.equal(result.invoices.length,0);return Response.json({fixture:false});}assert.equal(result.invoices[0].outstandingAmount,500);return Response.json({fixture:true});},
+ encodeNotification(){throw Error("Unexpected notification");}
+};
+assert.equal((await payment.dispatchLegacyPaybillRequest(req("/api/bkash-billquery"),queryAdapter)).status,200);
+assert.equal(lookedUp,2);assert.equal(encoded,1);
+const wrongHost={...queryAdapter,verify:async()=>({...authMerchant,verifiedHost:"other.example.test",kind:"query",customerCode:"SYNTHETIC"})};
+assert.equal((await payment.dispatchLegacyPaybillRequest(req("/api/bkash-billquery"),wrongHost)).status,401);
+assert.equal(lookedUp,2);
+const live={...queryAdapter,verify:async()=>({...authMerchant,environment:"live",kind:"query",customerCode:"SYNTHETIC"})};
+assert.equal((await payment.dispatchLegacyPaybillRequest(req("/api/bkash-billquery"),live)).status,403);
+assert.equal(lookedUp,2);
+fakeDB.testPaybillScope.pop_id=99;
+const scoped=await payment.dispatchLegacyPaybillRequest(req("/api/bkash-billquery"),queryAdapter);
+assert.equal(scoped.status,200);assert.equal((await scoped.json()).fixture,false);
+assert.equal(lookedUp,3,"no invoice query for out-of-scope customer");assert.equal(encoded,2);
+fakeDB.testPaybillScope.pop_id=8;
+const notificationAdapter={
+ ...queryAdapter,
+ verify:async()=>({...authMerchant,kind:"notification",payment:{gateway:"bkash",invoiceId:11,customerId:1,amount:500,transactionId:"synthetic-trx",verificationSource:"provider-server-verify:synthetic",verifiedByServer:true,currency:"BDT",internalOrderId:"synthetic-order"}}),
+ encodeNotification(){throw Error("Disabled engine must not acknowledge success");}
+};
+assert.equal((await payment.dispatchLegacyPaybillRequest(req("/api/bkashPaymentNotification","POST"),notificationAdapter)).status,503);
+assert.equal(attemptReads,1,"verified callback reached the existing order guard");
+matchingAttempt=false;
+assert.equal((await payment.dispatchLegacyPaybillRequest(req("/api/bkashPaymentNotification","POST"),notificationAdapter)).status,409);
+assert.equal(attemptReads,2,"missing or mismatched attempt rejected");
+console.log("PASS synthetic legacy PayBill: exact paths, methods, disabled public API, provider and tenant-host gates, sandbox-only merchant/POP scope, existing fail-closed settlement");

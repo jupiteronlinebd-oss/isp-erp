@@ -70,9 +70,11 @@ export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
  * funds. A verified provider transaction must still bind the selected invoice
  * and amount before the settlement engine can be invoked.
  */
-export async function resolvePaybillOutstandingInvoices(db:D1Database,rawCode:string){
+export async function resolvePaybillOutstandingInvoices(db:D1Database,rawCode:string,customerAllowed?:(customerId:number)=>Promise<boolean>){
  const customer=await resolvePaybillCustomerCode(db,rawCode);
  if(!customer.matched)return {...customer,invoices:[]};
+ // Authorize the resolved customer before querying any invoice data.
+ if(customerAllowed&&!(await customerAllowed(customer.customerId)))return {matched:false as const,reason:"unknown_code" as const,invoices:[]};
  const rows=await db.prepare(
   "SELECT i.id,i.invoice_number,i.amount,i.status,"+
   "COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p "+
@@ -207,8 +209,124 @@ export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPay
  throw new SettlementError("Provider order verification adapter not configured; settlement disabled",503);
 }
 
+
+/**
+ * Legacy PayBill compatibility contract. These are the only observed, complete
+ * paths; an unknown/redacted path is not registered. Provider payloads, signing
+ * rules and response codes must come from the merchant's official contract.
+ * No live callback is enabled by this layer.
+ */
+export const LEGACY_PAYBILL_ENDPOINTS=[
+ {path:"/api/bkash-billquery",method:"GET",gateway:"bkash",kind:"query"},
+ {path:"/api/nagad-billquery",method:"GET",gateway:"nagad",kind:"query"},
+ {path:"/api/bkashPaymentNotification",method:"POST",gateway:"bkash",kind:"notification"},
+] as const;
+export type LegacyPaybillEndpoint=(typeof LEGACY_PAYBILL_ENDPOINTS)[number];
+
+type VerifiedLegacyMerchant={
+ // These fields must be resolved by the trusted server adapter, never from a
+ // caller-supplied tenant header, customer code, DB identifier or merchant ID.
+ // db must be the independently provisioned tenant's verified business binding.
+ db:D1Database;tenantId:string;verifiedHost:string;merchantAccountId:number;
+ environment:"sandbox"|"live";provider:"BKASH_PAYBILL"|"NAGAD_PAYBILL"|"bkash";
+};
+type VerifiedLegacyIntent=VerifiedLegacyMerchant & (
+ {kind:"query";customerCode:string} |
+ {kind:"notification";payment:VerifiedIncomingPayment}
+);
+type PaybillInquiry=Awaited<ReturnType<typeof resolvePaybillOutstandingInvoices>>;
+
+export interface LegacyPaybillAdapter {
+ // Implement only after official provider onboarding: authenticate query calls,
+ // verify notification signatures AND independently query provider transaction
+ // status, bind verified tenant host and merchant/checkout ownership. Return
+ // null for any failed verification. Do not log or persist raw credentials.
+ verify(request:Request,endpoint:LegacyPaybillEndpoint):Promise<VerifiedLegacyIntent|null>;
+ // Provider-specific response encoding requires the approved wire contract.
+ encodeQuery(result:PaybillInquiry,endpoint:LegacyPaybillEndpoint):Response;
+ encodeNotification(result:unknown,endpoint:LegacyPaybillEndpoint):Response;
+}
+
+const compatibilityError=(status:number,code:string)=>Response.json(
+ {success:false,error:code},{status,headers:{"Cache-Control":"no-store"}}
+);
+function noCache(response:Response){
+ const headers=new Headers(response.headers);
+ headers.set("Cache-Control","no-store");
+ return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+}
+async function verifiedMerchantScope(verified:VerifiedLegacyMerchant,endpoint:LegacyPaybillEndpoint){
+ // The first increment is sandbox-only, even if an adapter is installed.
+ // Never infer a merchant from an arbitrary request parameter.
+ if(verified.environment!=="sandbox"||!verified.tenantId.trim()||!legalId(verified.merchantAccountId))
+  return null;
+ const expected=endpoint.gateway==="bkash"?"BKASH_PAYBILL":"NAGAD_PAYBILL";
+ if(verified.provider!==expected&&!(endpoint.kind==="notification"&&endpoint.gateway==="bkash"&&verified.provider==="bkash"))
+  return null;
+ return verified.db.prepare(
+  "SELECT branch_id,pop_id FROM payment_merchant_accounts WHERE id=? AND provider=? AND environment=? AND status='verified'"
+ ).bind(verified.merchantAccountId,verified.provider,verified.environment).first<{branch_id:number;pop_id:number|null}>();
+}
+async function inMerchantScope(db:D1Database,customerId:number,scope:{branch_id:number;pop_id:number|null}){
+ const link=await linkedCustomerRouter(db,customerId);
+ return Boolean(link&&legalId(scope.branch_id)&&link.branch_id===scope.branch_id&&
+  (scope.pop_id===null||link.pop_id===scope.pop_id));
+}
+
+/** Server-only compatibility boundary. No adapter is configured by the public
+ * routes until official authentication, tenant host binding, merchant scope,
+ * and response formats have been verified. The existing settlement core is
+ * still the only allowed financial writer and remains fail-closed.
+ */
+export async function dispatchLegacyPaybillRequest(request:Request,adapter?:LegacyPaybillAdapter):Promise<Response|null>{
+ const url=new URL(request.url);
+ const endpoint=LEGACY_PAYBILL_ENDPOINTS.find(e=>e.path===url.pathname);
+ if(!endpoint)return null;
+ if(request.method!==endpoint.method){
+  return new Response(null,{status:405,headers:{Allow:endpoint.method,"Cache-Control":"no-store"}});
+ }
+ if(!adapter)return compatibilityError(503,"provider_contract_not_configured");
+ try{
+  const verified=await adapter.verify(request,endpoint);
+  if(!verified||verified.kind!==endpoint.kind||verified.verifiedHost!==url.hostname||url.protocol!=="https:")
+   return compatibilityError(401,"provider_verification_required");
+  const scope=await verifiedMerchantScope(verified,endpoint);
+  if(!scope)return compatibilityError(403,"merchant_scope_not_verified");
+  const db=verified.db;
+  if(verified.kind==="query"){
+   const result=await resolvePaybillOutstandingInvoices(db,verified.customerCode,
+    customerId=>inMerchantScope(db,customerId,scope));
+   // Do not distinguish unknown, ambiguous and out-of-scope customer codes in
+   // a provider response. A branch-scoped merchant must not enumerate others.
+   return noCache(adapter.encodeQuery(result.matched?result:{matched:false,reason:"unknown_code",invoices:[]},endpoint));
+  }
+  const payment=verified.payment;
+  if(payment.gateway!==endpoint.gateway||payment.verifiedByServer!==true||
+     payment.currency!=="BDT"||!legalId(payment.customerId)||!legalId(payment.invoiceId)||
+     !money(payment.amount)||!payment.verificationSource?.startsWith("provider-server-verify:")||
+     !(await inMerchantScope(db,payment.customerId,scope)))
+   return compatibilityError(403,"provider_verification_required");
+  // Reuse the existing unique checkout attempt / provider-transaction identity,
+  // not a new ledger or an unverified transaction ID from the callback.
+  const attempt=await db.prepare(
+   "SELECT id FROM payment_checkout_attempts WHERE internal_order_id=? AND merchant_account_id=? AND gateway=? "+
+   "AND customer_id=? AND invoice_id=? AND amount_minor=? AND currency=? AND environment=? "+
+   "AND provider_transaction_id=? AND status='verified' AND verified_at IS NOT NULL"
+  ).bind(payment.internalOrderId,verified.merchantAccountId,payment.gateway,payment.customerId,
+   payment.invoiceId,Math.round(payment.amount*100),payment.currency,verified.environment,payment.transactionId).first<{id:number}>();
+  if(!attempt)return compatibilityError(409,"verified_checkout_attempt_required");
+  // The canonical engine currently returns 503, even with verified input.
+  // Never synthesize an acknowledgement, update an invoice, or renew service.
+  const result=await processIncomingPayment(db,payment);
+  return noCache(adapter.encodeNotification(result,endpoint));
+ }catch(error){
+  return compatibilityError(error instanceof SettlementError?error.status:503,"provider_processing_unavailable");
+ }
+}
+
 /** Named façade for future verified merchant adapters and the existing Billing UI. */
 export const PaymentSettlementEngine={
+ dispatchLegacyPaybillRequest,
  getSettlementMode,
  processIncomingPayment,
  executeFinalSettlement,
