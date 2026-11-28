@@ -1601,6 +1601,9 @@ type InvoiceNoticeRow = {
 
 async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
   const db=env.DB;
+  // A stale SMS claim may have reached the provider. Preserve the attempt count
+  // and existing schema; stop rather than replay it. Email behavior is unchanged.
+  await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes') AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes') ORDER BY id LIMIT ?)").bind(limit).run();
   const {results}=await db.prepare(`
     SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
       i.invoice_number,i.amount,i.due_date,i.status invoice_status,COALESCE(i.billing_period,substr(i.issue_date,1,7)) invoice_period,
@@ -1611,13 +1614,13 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
     JOIN customers c ON c.id=i.customer_id
-    WHERE (q.status IN ('queued','failed') AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
-       OR (q.status='sending' AND q.updated_at<datetime('now','-30 minutes'))
+    WHERE ((q.status='queued' OR (q.channel='email' AND q.status='failed')) AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
+       OR (q.channel='email' AND q.status='sending' AND q.updated_at<datetime('now','-30 minutes'))
     ORDER BY q.id LIMIT ?
   `).bind(limit).all<InvoiceNoticeRow>();
 
   for(const row of results||[]) {
-    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND ((status IN ('queued','failed') AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (status='sending' AND updated_at<datetime('now','-30 minutes')))`)
+    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND (((status='queued' OR (channel='email' AND status='failed')) AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (channel='email' AND status='sending' AND updated_at<datetime('now','-30 minutes')))`)
       .bind(row.id).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
@@ -1633,12 +1636,12 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
         result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,...finance}):{success:false,error:"Customer email missing"};
       }
     } catch(error) {
-      result={success:false,error:error instanceof Error?error.message:"Notification provider request failed"};
+      result={success:false,error:row.channel==="sms"?"SMS delivery uncertain; do not retry":error instanceof Error?error.message:"Notification provider request failed"};
     }
     const notConfigured=result.error?.toLowerCase().includes("not configured")===true;
     const status=result.success?"sent":notConfigured?"not_configured":"failed";
     const retryHours=[1,6,24][Math.min(attempts-1,2)];
-    const retryAt=status==="failed"&&attempts<4?`datetime('now','+${retryHours} hours)`:null;
+    const retryAt=row.channel==="email"&&status==="failed"&&attempts<4?`datetime('now','+${retryHours} hours)`:null;
     await db.batch([
       db.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
         .bind(row.invoice_id,row.channel,row.channel==="sms"?(row.phone||"missing"):(row.email||"missing"),status,result.error||null),
