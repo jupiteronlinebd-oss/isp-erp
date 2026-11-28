@@ -151,7 +151,7 @@ export async function action({request,context}:ActionFunctionArgs){
     orders.push(persisted);
    }
    if(orders.length!==1)return review("ambiguous_order");
-   const settled=await PaymentSettlementEngine.processIncomingPayment(env.DB,{
+   const settled=await PaymentSettlementEngine.processIncomingPayment(env,{
     gateway:claim.provider,invoiceId:orders[0].invoice_id,customerId:match.customerId,amount:Number(claim.amount),
     transactionId:claim.transaction_id,verificationSource:"provider-server-verify:authenticated-callback",
     verifiedByServer:true,currency:"BDT",internalOrderId:orders[0].internal_order_id
@@ -163,7 +163,7 @@ export async function action({request,context}:ActionFunctionArgs){
   const input={claim,merchant:identity,authorization,inquiry:liveInquiry};
   // The canonical intake independently verifies and reserves unmatched
   // references. A matched result does not post any money by itself.
-  const intake=await saveVerifiedUnmatchedPaybill(env.DB,input);
+  const intake=await saveVerifiedUnmatchedPaybill(env,input);
   if(intake.kind==="rejected")return reply(intake.status,intake.reason);
   if(intake.kind==="duplicate")return reply(409,"Transaction already recorded; reconciliation required");
   if(intake.kind==="unmatched")return received();
@@ -172,7 +172,7 @@ export async function action({request,context}:ActionFunctionArgs){
   const orders=(await env.DB.prepare("SELECT internal_order_id FROM payment_checkout_attempts WHERE merchant_account_id=? AND gateway=? AND environment='live' AND status='verified' AND verified_at IS NOT NULL AND provider_transaction_id=? AND customer_id=? AND amount_minor=? AND currency='BDT' LIMIT 2")
    .bind(identity.merchantId,claim.provider,claim.transaction_id,intake.customerId,Math.round(Number(claim.amount)*100)).all<{internal_order_id:string}>()).results||[];
   if(orders.length!==1)return reply(409,"Verified order binding required; reconciliation required");
-  const settled=await settleMatchedProviderPayment(env.DB,{...input,internalOrderId:orders[0].internal_order_id});
+  const settled=await settleMatchedProviderPayment(env,{...input,internalOrderId:orders[0].internal_order_id});
   if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial"))return reply(503,"Settlement not confirmed");
   return received();
  }catch(error){
