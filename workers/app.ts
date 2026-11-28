@@ -10,7 +10,7 @@ import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
 import { runCustomerSchedules } from "../app/lib/customer-scheduler.server";
-import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
+import { getStaffSession, beginStaffVerification, sessionVerifyReason, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
 import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
@@ -1463,14 +1463,16 @@ export default {
         // All protected navigation must distinguish a transient DB/KV outage
         // from a missing/revoked session. Otherwise a menu/card click can
         // silently convert a valid login into a redirect to /login.
+        beginStaffVerification(env as AuthEnv,request);
         session = await getStaffSession(env as AuthEnv, request, false, { throwOnError: true });
-      } catch {
+      } catch (error) {
+        const reason=sessionVerifyReason(error);
         const message = "Session verification temporarily unavailable; retry shortly";
         // Preserve the existing 401/403 behavior for genuinely invalid sessions
         // and permissions; never expose internal DB/KV errors or clear cookies.
         const retry = path.startsWith("/api/")
-          ? Response.json({ success: false, error: message, retryable: true }, { status: 503 })
-          : new Response(message, { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+          ? Response.json({ success: false, error: message, retryable: true }, { status: 503, headers:{"X-Verify-Reason":reason,"Retry-After":"10"} })
+          : new Response(message, { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8","X-Verify-Reason":reason,"Retry-After":"10" } });
         return securityHeaders(retry);
       }
       if (!session) {
