@@ -225,6 +225,58 @@ assert.equal(operations.validateStaffListPayload('/api/mobile/staff?module=btrc'
 const operationValidationSource = read('apps/mobile/src/app/operations.tsx');
 assert.match(operationValidationSource, /if \(!validateStaffListPayload\(path, result\)\) throw new Error/);
 assert.match(operationValidationSource, /if \(!validateStaffListPayload\('\/api\/customers', data\)\) throw new Error/);
+// Exercise the real transpiled route wrapper with a simulated React hook slot.
+// No component effects, network requests or private records are executed.
+{
+  let actor = { ...admin, staffId: 7 };
+  let loading = false;
+  let params = { module: 'billing' };
+  let slot;
+  const element = (type, props, key) => ({ type, props, key });
+  const route = loadTs('apps/mobile/src/app/operations.tsx', {
+    'react/jsx-runtime': { jsx: element, jsxs: element },
+    'expo-router': { useLocalSearchParams: () => params, router: {} },
+    react: { useState: initial => { if (slot === undefined) slot = initial; return [slot, next => { slot = next; }]; } },
+    'react-native': { StyleSheet: { create: value => value }, ActivityIndicator: 'spinner', Text: 'text', Pressable: 'button' },
+    'react-native-safe-area-context': { SafeAreaView: 'safe' },
+    '@/auth/auth-context': { useAuth: () => ({ identity: actor, loading }) },
+    '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
+    '@/lib/staff-modules': modules,
+    '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': { useMobileLanguage: () => ({ language: 'en' }) },
+    '@/components/mobile-menu-provider': {}, '@/lib/mobile-menu': loadTs('apps/mobile/src/lib/mobile-menu.ts', { './staff-modules': modules }),
+  }).default;
+  const first = route();
+  assert.equal(typeof first.type, 'function');
+  assert.equal(first.props.identity, actor);
+  assert.equal(route().key, first.key, 'Same verified identity preserves the mounted list');
+  actor = { ...actor }; // Fresh same-ID identity, including another installation.
+  assert.equal(route(), null, 'Identity transition renders no private list');
+  const second = route();
+  assert.notEqual(second.key, first.key);
+  assert.equal(second.props.identity, actor);
+  assert.equal(route().key, second.key);
+  actor = { ...staff(['payments.view']), staffId: 7 };
+  assert.equal(route(), null);
+  const limited = route();
+  assert.equal(typeof limited.type, 'function');
+  assert.notEqual(limited.key, second.key, 'Permission change retires the old selected tab/editor');
+  params = { module: 'billing', tab: 'payments' };
+  assert.notEqual(route().key, limited.key, 'Explicit route tab changes still remount');
+  actor = null;
+  assert.equal(route(), null);
+  assert.equal(route().type, 'safe');
+  actor = { ...admin, staffId: 7 };
+  assert.equal(route(), null);
+  const signedIn = route();
+  assert.notEqual(signedIn.key, first.key, 'Returning same-ID login never restores the old list');
+  assert.notEqual(signedIn.key, second.key);
+  loading = true;
+  assert.equal(route().type, 'safe');
+  loading = false;
+  actor = { ...staff([]), staffId: 7 };
+  assert.equal(route(), null);
+  assert.equal(route().type, 'safe', 'Unpermitted actor cannot mount a private list');
+}
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];
 const submitSupport = operations.createSupportSubmitter(async (path, init) => {

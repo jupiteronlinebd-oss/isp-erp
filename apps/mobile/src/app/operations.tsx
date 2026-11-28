@@ -331,11 +331,18 @@ export default function OperationsScreen() {
   const initialTab = params.tab === 'payments' || params.tab === 'invoices' ? params.tab : undefined;
   const { language } = useMobileLanguage();
   const t: Translate = label => language === 'bn' ? bn[label] || label : label;
+  const [session, setSession] = useState({ owner: identity, revision: 0 });
+  // Staff IDs are tenant-local. A new verified identity must never inherit
+  // old records, selected tabs, filters or a mounted support editor.
+  if (session.owner !== identity) {
+    setSession({ owner: identity, revision: session.revision + 1 });
+    return null;
+  }
   if (loading) return <SafeAreaView style={styles.center}><ActivityIndicator color="#0864c1"/></SafeAreaView>;
   if (!module || !canOpenStaffModule(identity, module) || module.key === 'hrm') {
     return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Module unavailable')}</Text><Text style={styles.muted}>{t('Your account cannot open this module.')}</Text><Pressable onPress={() => router.replace('/')} style={styles.button}><Text style={styles.buttonText}>{t('Back')}</Text></Pressable></SafeAreaView>;
   }
-  return <StaffRecords key={`${module.key}:${identity?.staffId}:${initialTab || ''}:${params.q || ''}`} identity={identity!} module={module} language={language} initialTab={initialTab} initialQuery={params.q}/>;
+  return <StaffRecords key={`${module.key}:${session.revision}:${initialTab || ''}:${params.q || ''}`} identity={identity!} module={module} language={language} initialTab={initialTab} initialQuery={params.q}/>;
 }
 
 function StaffRecords({ identity, module, language, initialTab, initialQuery }: { identity: MobileIdentity; module: StaffModule; language: string; initialTab?: string; initialQuery?: string }) {
