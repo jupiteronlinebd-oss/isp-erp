@@ -125,6 +125,7 @@ export default [
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("internet-expired", "routes/expiry-information.tsx"),
   route("pay/:tenantSlug", "routes/public-bill-lookup.tsx"),
+  route("hotspot/:tenantSlug", "routes/public-guest-hotspot.tsx"),
   route("api/hotspot-settings", "routes/api.hotspot-settings.ts"),
   route("login", "routes/login.tsx"),
   route("forgot-password", "routes/forgot-password.tsx"),

@@ -1,3 +1,4 @@
+import {servePublicGuestPackages} from "../app/lib/public-guest-hotspot.server";
 import {ingestHotspotObservation,pruneHotspotObservations} from "./lib/hotspot-observations";
 import { readGatewayTenant } from "./lib/gateway-credential-vault";
 import { nativeHotspotCommandPaths,runDueHotspotReconcile,type NativeHotspotTransport } from "./lib/hotspot-lifecycle";
@@ -1833,7 +1834,9 @@ export default {
     const page = documentPath(path);
     const billLookup=/^\/api\/v1\/public\/([a-z0-9-]{1,63})\/lookup-bill$/.exec(path);
     if(billLookup)return securityHeaders(await servePublicBillLookup(request,env as PublicBillEnv,billLookup[1]),true);
-    const isPublicBillingPage=/^\/pay\/[^/]+\/?$/.test(page)&&["GET","HEAD"].includes(request.method);
+    const guestPackages=/^\/api\/v1\/public\/([a-z0-9-]{1,63})\/hotspot-packages$/.exec(path);
+    if(guestPackages)return securityHeaders(await servePublicGuestPackages(request,env as PublicBillEnv,guestPackages[1]),true);
+    const isPublicBillingPage=/^\/(?:pay|hotspot)\/[^/]+\/?$/.test(page)&&["GET","HEAD"].includes(request.method);
     if (path === "/__manifest") {
       // Older open tabs still ask for lazy route patches after a deployment.
       // Tell their router to load the current document and its bundled manifest.

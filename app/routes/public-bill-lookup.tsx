@@ -29,7 +29,6 @@ export async function loader({ request, params, context }: LoaderFunctionArgs) {
   }, { headers: headersForLookup });
 }
 
-type Kind = "username" | "code" | "mobile";
 type Bill = {
   customerName: string; customerCode: string; username: string | null; maskedMobile: string | null;
   packageName: string | null; speed: string | null; connectionStatus: string | null; expiryDate: string | null;
@@ -99,12 +98,11 @@ function Lookup({ tenantSlug, companyName, logoPath, supportPhone, language, aut
 }) {
   const bn = language === "bn";
   const t = (bangla: string, english: string) => bn ? bangla : english;
-  const [kind, setKind] = useState<Kind>("code");
   const [identifier, setIdentifier] = useState("");
   const [result, setResult] = useState<Result>({state:"idle"});
   const pending = useRef<AbortController | null>(null);
 
-  async function lookup(input: {kind: Kind; identifier: string} | {kind:"mine"}) {
+  async function lookup(input: {query:string} | {kind:"mine"}) {
     pending.current?.abort();
     const abort = new AbortController();
     pending.current = abort;
@@ -151,7 +149,7 @@ function Lookup({ tenantSlug, companyName, logoPath, supportPhone, language, aut
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = identifier.trim();
-    if (value) void lookup({kind, identifier:value});
+    if (value) void lookup({query:value});
   }
   function clearResult() {
     pending.current?.abort();
@@ -181,19 +179,10 @@ function Lookup({ tenantSlug, companyName, logoPath, supportPhone, language, aut
       <p>{t("বিল দেখতে গ্রাহক অ্যাকাউন্টে সাইন ইন করতে হবে।",
         "Sign in to your customer account before viewing any bill details.")}</p>
       <form onSubmit={submit} className="bill-lookup__search" aria-busy={result.state==="loading"} autoComplete="off">
-        <label htmlFor="bill-lookup-kind">{t("যা দিয়ে খুঁজবেন", "Search by")}
-          <select id="bill-lookup-kind" value={kind} onChange={event => {
-            setKind(event.target.value as Kind); setIdentifier(""); clearResult();
-          }}>
-            <option value="code">{t("ক্লায়েন্ট কোড", "Client Code")}</option>
-            <option value="username">{t("ক্লায়েন্ট আইডি (PPPoE)", "Client ID (PPPoE)")}</option>
-            <option value="mobile">{t("নিবন্ধিত মোবাইল", "Registered Mobile")}</option>
-          </select>
-        </label>
-        <label htmlFor="bill-lookup-value">{t("মান লিখুন", "Enter identifier")}
+        <label htmlFor="bill-lookup-value">{t("Client ID, Code বা নিবন্ধিত মোবাইল", "Client ID, Code or registered mobile")}
           <input id="bill-lookup-value" value={identifier} onChange={event => {
             setIdentifier(event.target.value); clearResult();
-          }} inputMode={kind==="mobile" ? "tel" : "text"} autoCapitalize="none" spellCheck={false}
+          }} inputMode="text" autoCapitalize="none" spellCheck={false}
           required maxLength={120}/>
         </label>
         <button className="bill-lookup__button" type="submit" disabled={!identifier.trim() || result.state==="loading"}>

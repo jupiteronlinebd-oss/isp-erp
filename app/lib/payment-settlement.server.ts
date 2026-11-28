@@ -170,6 +170,11 @@ async function approveOrReject(
     const tenantId=await readGatewayTenant(db);
     if(tenantId)await enqueueVerifiedHotspotSettlement({DB:db,tenantId},p.id);
    }catch{/* The regular reconciliation re-reads canonical service state. */}
+   // Guest offers never provision from browser-supplied transaction IDs.
+   try{
+    const {recordGuestHotspotVerifiedPayment}=await import("../../workers/lib/hotspot-guest-payment");
+    await recordGuestHotspotVerifiedPayment(db,p.id);
+   }catch{/* Keep the posted money intact even when guest order support is unavailable. */}
   }
   return {payment_id:p.id,status:settlementStatus,customer_id:p.customer_id,
    service_restore:"Not automatically enabled: an authenticated billing-origin suspension and live router ACK must be verified before changing PPPoE state."};

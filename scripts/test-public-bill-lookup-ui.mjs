@@ -112,12 +112,11 @@ try {
     assert.deepEqual(posted.at(-1),{method:"POST",body:{kind:"mine"}});
     assert.equal(await page.getByText("Bill details",{exact:true}).count(),0);
     assert.equal(await page.getByRole("link",{name:"Sign in",exact:true}).getAttribute("href"),"/login");
-    for(const [kind,identifier] of [["code","CODE-A"],["username","user-a"],["mobile","01712345678"]]){
-      await page.getByLabel("Search by").selectOption(kind);
-      await page.getByLabel("Enter identifier").fill(identifier);
+    for(const identifier of ["CODE-A","user-a","01712345678"]){
+      await page.getByLabel("Client ID, Code or registered mobile").fill(identifier);
       await page.getByRole("button",{name:"Look up"}).click();
       await page.getByText("Verify your customer account",{exact:false}).waitFor();
-      assert.deepEqual(posted.at(-1),{method:"POST",body:{kind,identifier}});
+      assert.deepEqual(posted.at(-1),{method:"POST",body:{query:identifier}});
       assert.ok(!page.url().includes(identifier));
     }
     responseMode="verified";
@@ -136,7 +135,7 @@ try {
     await page.evaluate(()=>dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true})));
     await page.getByText("Verify your customer account", {exact:false}).waitFor();
     assert.equal(await page.getByRole("heading",{name:"Bill details"}).count(),0);
-    await page.getByLabel("Enter identifier").fill("01712345678");
+    await page.getByLabel("Client ID, Code or registered mobile").fill("01712345678");
     responseMode="unsafe";
     await page.getByRole("button",{name:"Look up"}).click();
     await page.getByText("Online payment is not currently available",{exact:false}).waitFor();

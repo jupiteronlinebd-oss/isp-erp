@@ -42,7 +42,7 @@
 .bill-lookup__company {font-weight:700;}
 .bill-lookup a:not(.bill-lookup__button) {color:var(--lookup-brand); text-decoration:underline;}
 .bill-lookup__support {margin-inline-start:auto;}
-.bill-lookup__search {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto; align-items:end; gap:.7rem; margin:1rem 0;}
+.bill-lookup__search {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:.7rem; margin:1rem 0;}
 .bill-lookup__search label {display:grid; gap:.3rem; font-weight:650; min-width:0;}
 .bill-lookup :is(input,select) {
   background: var(--lookup-bg); color: var(--lookup-ink);

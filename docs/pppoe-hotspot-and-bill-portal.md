@@ -111,3 +111,35 @@ It does not disconnect anybody. An hourly bounded retention job removes
 only this tenant's new session observations older than 90 days when the
 Hotspot runtime is configured. It does not remove alerts, accounting logs,
 or customer records. Monitor retention processing capacity before live use.
+
+## Guest hotspot catalogue and settlement boundary
+
+Apply `2026-11-28_hotspot_guest_offers.sql` after the observation migration.
+It adds disabled-by-default tenant/router-scoped guest offers (duration,
+optional byte limit and minor-unit price) and quote snapshots that reference
+existing customers, invoices and payments. It does not duplicate the
+payment ledger or create new identity, credential, phone or GPS stores.
+
+The read-only `/hotspot/{slug}` page and corresponding
+`GET /api/v1/public/{slug}/hotspot-packages` share the verified tenant
+origin, slug and branding of the existing bill portal. They list enabled
+offers only on eligible routers, never RouterOS profiles or credentials.
+There is no anonymous enrollment, buy button or OTP send on this page.
+
+After the canonical verified settlement commits, a guest order may move
+to `payment_verified` only if the tenant, customer, invoice, payment and
+settlement agree and the posted invoice and payment match the quoted BDT
+amount exactly. Replay cannot post twice. The service does not accept a
+browser TrxID or callback “Success” as proof, does not extend PPPoE, and
+does not create a Hotspot user. Starts and expiry remain unset until a
+future verified device provisioning path. Exact quote checks do not
+support split tenders, discounts, or overpayments for guest activation.
+
+Before accepting guest orders: review the applicable [BTRC ISP directives](https://btrc.gov.bd/pages/static-pages/6922dbac933eb65569e0bc0b),
+reuse the canonical OTP and KYC workflow with verified provider contracts,
+bind the device using authenticated router observations rather than browser
+parameters, implement merchant verification and rehearse wall-clock expiry
+and RouterOS readback. Aggregate bandwidth requires an explicit tested
+RouterOS shaping policy; `shared-users` limits simultaneous logins only.
+This feature's observation digest is not the existing CGNAT accounting
+ledger and cannot replace any applicable IP-log preservation requirement.
