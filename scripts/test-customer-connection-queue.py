@@ -448,11 +448,47 @@ def verify_oracle_attempt_reservation():
     for bad in (binding.replace('"desired_state":"off"','"desired_state":"on"'),
                 binding.replace('"username_hash":','"unbound_username_hash":')):
         blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,bad))
-    current_guard = re.search(r"const oracleManagementAuthorizationGuard=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
+    current_intent = re.search(r"const oracleManagementCurrentIntentSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
+    current_guard = re.search(r"const oracleManagementAuthorizationGuard=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementCurrentIntentSQL}",current_intent)
+    issue = re.search(r"const oracleManagementIssueSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementCurrentIntentSQL}",current_intent)
     authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementAuthorizationGuard}",current_guard)
     check = re.search(r"const oracleManagementCheckSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementAuthorizationGuard}",current_guard)
     authorize_args=["a"*64,"e"*64,binding,"b"*64,"c"*64,"d"*64,"f"*64,"registration","reg","test","test","management","management","approval","approval"]
     assert authorize.count("?")==check.count("?")==len(authorize_args)
+    issue_args=["e"*64,binding,"a"*64,3,7,"fixture-user","off",*authorize_args[3:]]
+    assert issue.count("?")==len(issue_args)
+    # The issuer cannot adopt an active dispatch, old grant/actor or changed intent.
+    assert db.execute(issue,issue_args).rowcount==0
+    db.execute("SAVEPOINT exact_issue")
+    db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
+    for index in range(2,len(issue_args)):
+        wrong=issue_args.copy()
+        wrong[index]="wrong"
+        assert db.execute(issue,wrong).rowcount==0, index
+    for change in (
+        "UPDATE settings SET value='revoked' WHERE key='approval'",
+        "UPDATE staff SET is_active=0 WHERE id=11",
+        "DELETE FROM staff_branch_scopes",
+        "DELETE FROM role_permissions WHERE permission_id=2",
+        "UPDATE customer_connection_control SET version=7 WHERE customer_id=1",
+        "UPDATE customer_connection_control SET desired_state='on' WHERE customer_id=1",
+        "UPDATE customers SET username='other' WHERE id=1",
+        "UPDATE customers SET mikrotik_router_id=8 WHERE id=1",
+        "UPDATE erp_mikrotik_routers SET pop_id=99 WHERE id=3",
+        "UPDATE network_ingest_routers SET is_active=0 WHERE id=7",
+    ):
+        db.execute("SAVEPOINT issue_change")
+        db.execute(change)
+        assert db.execute(issue,issue_args).rowcount==0, change
+        db.execute("ROLLBACK TO issue_change")
+        db.execute("RELEASE issue_change")
+    assert db.execute(issue,issue_args).rowcount==1
+    assert db.execute(issue,issue_args).rowcount==0
+    assert db.execute(issue,["9"*64,*issue_args[1:]]).rowcount==0
+    assert db.execute("SELECT token_hash,binding_json,authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==("e"*64,binding,None)
+    assert db.execute(check,authorize_args).fetchone()==(1,)
+    db.execute("ROLLBACK TO exact_issue")
+    db.execute("RELEASE exact_issue")
     # Synthetic expired/future issuance, with all immutable triggers intact.
     for offset in ("-3 minutes","+1 minute"):
         db.execute("SAVEPOINT expired_delivery")

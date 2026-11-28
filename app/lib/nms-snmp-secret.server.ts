@@ -623,18 +623,9 @@ function normalizeOracleManagementAck(b:any){
 // Final pre-write gate for the existing immutable delivery proof.
 // Not exposed until credential verification, exclusive legacy drain and
 // delivery issuance are wired. Lost response must never authorize replay.
-const oracleManagementAuthorizationGuard=`attempt=? AND token_hash=? AND binding_json=?
- AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a
- JOIN mikrotik_agent_commands q ON q.id=a.command_id
- JOIN customer_connection_control ctrl ON ctrl.customer_id=a.customer_id
- JOIN customers c ON c.id=a.customer_id LEFT JOIN packages p ON p.id=c.package_id
- JOIN erp_mikrotik_routers r ON r.id=a.router_id
- WHERE a.attempt=mikrotik_oracle_command_delivery.attempt
- AND a.generation=? AND a.revision=? AND a.test_revision=? AND a.grant_snapshot_hash=? AND a.outcome IS NULL
- AND a.desired_state=json_extract(mikrotik_oracle_command_delivery.binding_json,'$.desired_state')
+const oracleManagementCurrentIntentSQL=`a.generation=? AND a.revision=? AND a.test_revision=? AND a.grant_snapshot_hash=? AND a.outcome IS NULL
  AND datetime(a.reserved_at)>datetime('now','-5 minutes') AND datetime(a.reserved_at)<=datetime('now')
- AND datetime(mikrotik_oracle_command_delivery.issued_at)>datetime('now','-2 minutes') AND datetime(mikrotik_oracle_command_delivery.issued_at)<=datetime('now')
- AND datetime(mikrotik_oracle_command_delivery.issued_at)>=datetime(a.reserved_at)
+
  AND q.customer_id=a.customer_id AND q.router_id=a.router_id AND q.status='claimed'
  AND q.operation='sync' AND q.force_password=0 AND q.attempt_count=1
  AND ctrl.version=a.control_version AND ctrl.requested_by_staff_id=a.actor_staff_id
@@ -652,11 +643,65 @@ const oracleManagementAuthorizationGuard=`attempt=? AND token_hash=? AND binding
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
- AND ${oracleCurrentActorSQL})`;
+ AND ${oracleCurrentActorSQL}`;
+const oracleManagementAuthorizationGuard=`attempt=? AND token_hash=? AND binding_json=?
+ AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a
+ JOIN mikrotik_agent_commands q ON q.id=a.command_id
+ JOIN customer_connection_control ctrl ON ctrl.customer_id=a.customer_id
+ JOIN customers c ON c.id=a.customer_id LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=a.router_id
+ WHERE a.attempt=mikrotik_oracle_command_delivery.attempt
+
+ AND a.desired_state=json_extract(mikrotik_oracle_command_delivery.binding_json,'$.desired_state')
+ AND datetime(mikrotik_oracle_command_delivery.issued_at)>datetime('now','-2 minutes') AND datetime(mikrotik_oracle_command_delivery.issued_at)<=datetime('now')
+ AND datetime(mikrotik_oracle_command_delivery.issued_at)>=datetime(a.reserved_at)
+ AND ${oracleManagementCurrentIntentSQL})`;
+// Issue a single immutable delivery proof only for a still-current owned intent.
+// The same actor, settings, queue, freshness and mapping predicate is reused by CHECK/CONSUME.
+const oracleManagementIssueSQL=`INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json)
+ SELECT a.attempt,?,? FROM mikrotik_oracle_command_attempts a
+ JOIN mikrotik_agent_commands q ON q.id=a.command_id
+ JOIN customer_connection_control ctrl ON ctrl.customer_id=a.customer_id
+ JOIN customers c ON c.id=a.customer_id LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=a.router_id
+ WHERE a.attempt=? AND a.router_id=? AND a.telemetry_router_id=? AND a.pppoe_username=? AND a.desired_state=?
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_delivery d WHERE d.attempt=a.attempt)
+ AND ${oracleManagementCurrentIntentSQL}`;
 const oracleManagementAuthorizeSQL=`UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now') WHERE ${oracleManagementAuthorizationGuard} AND authorized_at IS NULL`;
 const oracleManagementCheckSQL=`SELECT 1 AS allowed FROM mikrotik_oracle_command_delivery WHERE ${oracleManagementAuthorizationGuard}
  AND (authorized_at IS NULL OR (datetime(authorized_at)>datetime('now','-45 seconds')
  AND datetime(authorized_at)<=datetime('now') AND datetime(authorized_at)>=datetime(issued_at)))`;
+// Internal issuer: no route invokes this until separate management-credential
+// verification, exclusive legacy drain and locally authorized delivery are wired.
+// No arbitrary endpoint/path/username supplied by a host. A lost response
+// leaves the existing reservation fenced; never mint a second attempt token.
+async function issueOraclePppoeDelivery(env:OracleSyncEnv,endpoint:string,routerId:number,attempt:string,regRaw:string,reg:Registration){
+ if(!Number.isSafeInteger(routerId)||routerId<1||!hashPattern.test(attempt))return null;
+ const row=await linkedOracleRouter(env.DB,routerId);
+ if(!row)return null;
+ const testKey=routerGrantKey(row.id),managementKey=routerManagementKey(row.id),approvalKey=routerManagementApprovalKey(row.id);
+ const [testRaw,managementRaw,approvalRaw]=await Promise.all([setting(env.DB,testKey),setting(env.DB,managementKey),setting(env.DB,approvalKey)]);
+ const g=routerGrant(testRaw),m=routerManagementGrant(managementRaw),a=parse<any>(approvalRaw);
+ if(!g||!m||!testRaw||!managementRaw||!approvalRaw||!protectedRouterTest(g,reg,row)||
+    m.generation!==reg.generation||m.binding!==routerBinding(row)||m.test_revision!==g.revision||
+    !a||a.approved!==true||a.capability!=="pppoe_state"||a.generation!==reg.generation||a.binding!==m.binding||
+    a.test_revision!==g.revision||a.management_revision!==m.revision||!Number.isSafeInteger(a.approved_by_staff_id)||a.approved_by_staff_id<1)return null;
+ const intent=await env.DB.prepare("SELECT command_id,customer_id,control_version,pppoe_username,desired_state FROM mikrotik_oracle_command_attempts WHERE attempt=? AND router_id=? AND telemetry_router_id=? AND outcome IS NULL")
+  .bind(attempt,row.id,row.telemetry_router_id).first<{command_id:number;customer_id:number;control_version:number;pppoe_username:string;desired_state:string}>();
+ if(!intent||typeof intent.pppoe_username!=="string"||intent.pppoe_username.length<1||intent.pppoe_username.length>128||
+    intent.pppoe_username.trim()!==intent.pppoe_username||/[\u0000-\u001f\u007f]/.test(intent.pppoe_username))return null;
+ const candidate={endpoint,router_id:row.id,telemetry_router_id:row.telemetry_router_id,command_id:intent.command_id,customer_id:intent.customer_id,control_version:intent.control_version,
+  attempt,revision:m.revision,desired_state:intent.desired_state,username_hash:await digestHex("oracle-pppoe-state-v1\n"+attempt+"\n"+intent.pppoe_username),
+  path:{ip:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,tls_server_name:g.tls_server_name??null,serial:g.expected_routerboard_serial}};
+ const validated=normalizeOracleManagementAck({binding:candidate,result:{id:intent.command_id,control_version:intent.control_version,success:false,outcome:"rejected_before_write"}});
+ if(!validated)return null;
+ const attemptToken=hexToken(),snapshotHash=await oracleManagementSnapshotHash(regRaw,testRaw,managementRaw,approvalRaw);
+ const result=await env.DB.prepare(oracleManagementIssueSQL).bind(await digestHex(attemptToken),JSON.stringify(validated.binding),attempt,row.id,row.telemetry_router_id,intent.pppoe_username,intent.desired_state,
+  reg.generation,m.revision,g.revision,snapshotHash,oracleKey,regRaw,testKey,testRaw,managementKey,managementRaw,approvalKey,approvalRaw).run();
+ if(Number(result.meta?.changes)!==1)return null;
+ return {binding:validated.binding,username:intent.pppoe_username,attempt_token:attemptToken};
+}
+
 // Server-side current claim check and one-shot prewrite authorization.
 // The check shares every live scope/grant/queue predicate with the consume
 // and never extends, creates or reissues a permit. The 45-second ceiling
