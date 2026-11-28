@@ -289,11 +289,17 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     const revoke = kind
       ? apiRequest(kind === 'staff' ? '/api/logout' : '/api/client/logout', { method: 'POST' }).catch(() => null)
       : null;
+    // Retire the visible actor even when Android SecureStore cannot delete
+    // the token. Never leave the old dashboard active with its checks disabled.
+    setIdentity(null);
     // Local logout must not wait for an unreliable network. A newer login's
     // clear/save are queued *after* this deletion, never erased by it.
     try {
       await clearMobileSession();
-      if (revision === sessionRevision.current) setIdentity(null);
+    } catch {
+      if (revision === sessionRevision.current) {
+        setError('Signed out locally. Secure storage could not be cleared; do not assume the saved session was removed. Sign in again when storage is available.');
+      }
     } finally {
       // Local logout must complete even when the remote revocation is delayed.
       if (manualTransition.current === revision) {

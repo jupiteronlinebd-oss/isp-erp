@@ -15,7 +15,7 @@ const staffBody = { success: true, user: { name: 'Staff fixture', role: 'staff',
 const clientBody = { success: true, customer: { name: 'Client fixture', customerCode: 'C22' } };
 const json = (body, status = 200) => Response.json(body, { status });
 
-function fixture({ os = 'android', saved = null, respond, foregroundPermissionGranted = true, beforePosition }) {
+function fixture({ os = 'android', saved = null, respond, foregroundPermissionGranted = true, beforePosition, beforeDelete }) {
   const requests = [];
   const secure = new Map(saved ? [[sessionKey, JSON.stringify(saved)]] : []);
   const hooks = [];
@@ -88,7 +88,7 @@ function fixture({ os = 'android', saved = null, respond, foregroundPermissionGr
     'expo-secure-store': {
       getItemAsync: async key => secure.get(key) || null,
       setItemAsync: async (key, data) => { secure.set(key, data); },
-      deleteItemAsync: async key => { secure.delete(key); },
+      deleteItemAsync: async key => { if (beforeDelete) await beforeDelete(); secure.delete(key); },
     },
   });
   const clear = api.clearMobileSession;
@@ -462,6 +462,37 @@ await delayedLogout.flush();
 assert.deepEqual(delayedLogout.saved, bound('client', TOKEN_B), 'Late old logout cannot erase fresh login');
 assert.equal(delayedLogout.value.identity?.kind, 'client', 'Late old logout cannot clear fresh actor');
 assert.equal(delayedLogout.value.error, '', 'Late old logout cannot show a stale error');
+
+// An unavailable secure store must not leave the old dashboard displayed
+// with its heartbeat/GPS generation invalidated. The retained storage is
+// explicitly uncertain if both deletion and server revocation fail.
+for (const kind of ['staff', 'client']) {
+  const identityPath = kind === 'staff' ? '/api/mobile/session' : '/api/client/me';
+  const logoutPath = kind === 'staff' ? '/api/logout' : '/api/client/logout';
+  const app = fixture({
+    saved: bound(kind, TOKEN_A),
+    beforeDelete: async () => { throw new Error('Secure storage unavailable'); },
+    respond: request => {
+      if (request.path === identityPath) return json(kind === 'staff' ? staffBody : clientBody);
+      if (request.path === logoutPath) {
+        assert.equal(request.authorization, `Bearer ${TOKEN_A}`);
+        throw new Error('Network offline');
+      }
+      throw new Error('Unexpected request after failed secure-store logout: ' + request.path);
+    },
+  });
+  await app.flush();
+  assert.equal(app.value.identity?.kind, kind);
+  await app.value.logout();
+  await app.flush();
+  assert.equal(app.value.identity, null, 'Storage failure must not leave the signed-out actor visible');
+  assert.equal(app.value.loading, false);
+  assert.match(app.value.error, /Secure storage could not be cleared/);
+  assert.deepEqual(app.saved, bound(kind, TOKEN_A), 'Failed deletion must not be reported as erased storage');
+  await app.foreground();
+  assert.equal(app.value.identity, null);
+  assert.deepEqual(app.requests.map(request => request.path), [identityPath, logoutPath]);
+}
 
 // A superseded login result must never overwrite a newer verified actor,
 // regardless of whether the old endpoint eventually succeeds or rejects.
