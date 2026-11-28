@@ -118,7 +118,7 @@ export default function NetworkTrafficGraphs(){
     if(range==="custom"){p.set("from",customFrom);p.set("to",customTo);}
     if(deviceId)p.set("device_id",deviceId);if(port||manualPort.trim())p.set("interface",port||manualPort.trim());if(folderId)p.set("folder_id",folderId);
     const r=await fetch("/api/network-traffic-graphs?"+p,{cache:"no-store",headers:{Accept:"application/json"}});
-    const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Graph request failed");
+    const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Graph request failed");
     if(active){setData(j);setError("");setUpdated(new Date().toISOString());}
    }catch(e){if(active){setError(e instanceof Error?e.message:"Unable to load graph");setData(null);setUpdated("");}}finally{if(active)setLoading(false);}};
   void load();const timer=window.setInterval(load,["hour","six","day"].includes(range)?30000:300000);return()=>{active=false;window.clearInterval(timer)};
@@ -145,7 +145,7 @@ export default function NetworkTrafficGraphs(){
  const save=async(operation:string,fields:Record<string,unknown>={})=>{
   setShareStatus("");
   setBusy(true);setError("");
-  try{const r=await fetch("/api/network-traffic-graphs",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,type,...fields})});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Could not save");setShareStatus(j.message||"Saved successfully");setReload(x=>x+1);return true;}catch(e){setError(e instanceof Error?e.message:"Could not save");return false;}finally{setBusy(false);}
+  try{const r=await fetch("/api/network-traffic-graphs",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation,type,...fields})});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Could not save");setShareStatus(j.message||"Saved successfully");setReload(x=>x+1);return true;}catch(e){setError(e instanceof Error?e.message:"Could not save");return false;}finally{setBusy(false);}
  };
  const addFolder=async()=>{if(!folderName.trim())return;const ok=await save("create_folder",{name:folderName.trim()});if(ok)setFolderName("");};
  const renameFolder=async()=>{if(!selectedFolder)return;const next=window.prompt("Folder name",selectedFolder.name);if(next&&next.trim()&&next.trim()!==selectedFolder.name)await save("rename_folder",{folder_id:selectedFolder.id,name:next.trim()});};
