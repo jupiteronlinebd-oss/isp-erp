@@ -893,6 +893,52 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.acks[0], self.acks[1])
         self.assert_no_secret()
 
+    def test_retained_ack_credential_is_private_bound_and_removed_after_receipt(self):
+        def run():
+            return self.controller.execute_claim_once(
+                self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
+                "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
+                lambda binding: binding, None, consume_authorization=self.permit,
+                installation_token="c"*64, attempt_token="d"*64)
+        self.fail_ack = True
+        with patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                run()
+        directory = self.root/"router-management"
+        sidecars = list(directory.glob("*.credential"))
+        self.assertEqual(len(sidecars), 1)
+        self.assertEqual(sidecars[0].stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b"c"*64, sidecars[0].read_bytes())
+        self.assertIn(b"d"*64, sidecars[0].read_bytes())
+        for path in directory.iterdir():
+            if path != sidecars[0]:
+                self.assertNotIn(b"d"*64, path.read_bytes())
+        self.controller = load("oracle-host-controller")
+        self.command.clear()
+        self.router.clear()
+        self.probe.execute_pppoe_sync = lambda *a, **kw: self.fail("receipt retry performed device I/O")
+        def send(endpoint, key, token, record, probe):
+            self.assertEqual(key, "c"*64)
+            self.assertEqual(token, "d"*64)
+            return self.ack(record)
+        def retry(key="c"*64, token=None):
+            return self.controller.retry_management_receipt(
+                self.root, self.endpoint, 5, 7, self.claim["attempt"], key, token, self.probe,
+                send=send)
+        with self.assertRaisesRegex(ValueError, "credential mismatch"):
+            retry("e"*64)
+        with self.assertRaisesRegex(ValueError, "credential mismatch"):
+            retry(token="e"*64)
+        self.assertEqual(len(self.acks), 1)
+        self.fail_ack = False
+        self.assertEqual(retry()["outcome"], "verified")
+        self.assertEqual(list(directory.glob("*.credential")), [])
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 2)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
     def retry_receipt(self, attempt=None):
         return self.controller.retry_management_receipt(
             self.root, self.endpoint, 5, 7, attempt or self.claim["attempt"],

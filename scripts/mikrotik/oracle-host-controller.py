@@ -537,10 +537,56 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
 # not claim commands itself, grant write permissions, or change host policy.
 # Keep terminal records until an explicit authenticated reconciliation/GC
 # protocol exists. An interrupted attempt can only report uncertainty.
+def retained_management_token(fd, name, binding, installation_token, attempt_token, probe, *, create=False):
+    """Use the existing private fsynced journal, with a separate scoped secret sidecar.
+
+    The host key and device credentials are never persisted here. The caller
+    holds the management directory lock; a different claim/key cannot reuse
+    a sidecar even when the process died before publishing the write intent.
+    """
+    if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
+            or (attempt_token is not None and (not isinstance(attempt_token, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+                or attempt_token == installation_token))):
+        raise ValueError("invalid scoped management credential")
+    identity = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":"),
+                                         ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest()
+    host_key = hashlib.sha256(("oracle-receipt-key-v1:" + installation_token).encode("ascii")).hexdigest()
+    sidecar = name + ".credential"
+    existing = read_pending(fd, sidecar, probe)
+    if existing is None:
+        if not create:
+            return attempt_token
+        if attempt_token is None:
+            raise ValueError("missing scoped management credential")
+        persist_pending(fd, sidecar, {"binding_hash": identity, "host_key_hash": host_key,
+                                      "attempt_token": attempt_token})
+        return attempt_token
+    record = existing[0]
+    if (type(record) is not dict or set(record) != {"binding_hash", "host_key_hash", "attempt_token"}
+            or record["binding_hash"] != identity or record["host_key_hash"] != host_key
+            or not isinstance(record["attempt_token"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", record["attempt_token"])
+            or record["attempt_token"] == installation_token
+            or (attempt_token is not None and not secrets.compare_digest(attempt_token, record["attempt_token"]))):
+        raise ValueError("retained management credential mismatch")
+    return record["attempt_token"]
+
+
+def remove_management_token(fd, name):
+    # Only call after an exact durable ACK is established under the same lock.
+    try:
+        os.unlink(name + ".credential", dir_fd=fd)
+    except FileNotFoundError:
+        return
+    os.fsync(fd)
+
+
 def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, claim,
                        command, router, ip, ca, credential, probe, authorize, acknowledge, *,
                        consume_authorization, installation_token=None, attempt_token=None):
-    if acknowledge is None:
+    builtin_ack = acknowledge is None
+    if builtin_ack:
         # Retain the exact issued credentials until the journal is ACKed.
         if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
                 or not isinstance(attempt_token, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
@@ -619,7 +665,8 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("management journal busy; retry receipt later") from exc
-        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging"):
+        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging",
+                      name + ".credential.staging"):
             try:
                 os.stat(stage, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
@@ -635,6 +682,9 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
                 raise ValueError("management journal missing intent")
             if not authorized():
                 raise ValueError("management claim no longer authorized")
+            # Retain only the scoped ACK credential before any possible write.
+            if builtin_ack:
+                retained_management_token(fd, name, binding, installation_token, attempt_token, probe, create=True)
             # Durable exclusive publication precedes any device I/O.
             persist_pending(fd, name, intent)
             try:
@@ -673,7 +723,12 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         if acked is not None:
             if canonical(acked[0]) != canonical(record):
                 raise ValueError("management ACK mismatch; retained")
+            if builtin_ack:
+                retained_management_token(fd, name, binding, installation_token, attempt_token, probe)
+                remove_management_token(fd, name)
             return record["result"]
+        if builtin_ack:
+            retained_management_token(fd, name, binding, installation_token, attempt_token, probe, create=True)
         # Dedicated callback must authenticate and commit this exact attempt
         # idempotently. Lost ACK => resend only this credential-free result.
         expected = probe.strict_json(wire_bytes(record))
@@ -681,6 +736,8 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         if type(ack) is not dict or canonical(ack) != canonical(expected):
             raise ValueError("management ACK mismatch; retained")
         persist_pending(fd, name + ".acked", record)
+        if builtin_ack:
+            remove_management_token(fd, name)
         return record["result"]
 
 
@@ -688,15 +745,16 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
                              installation_token, attempt_token, probe, *, send=None):
     """Resume an exact durable receipt without command, router credentials or device I/O.
 
-    The caller must retain the scoped attempt credential separately. This
-    never discovers a new command, authorizes a write or replaces an attempt.
+    Pass None for attempt_token to use the private retained scoped credential.
+    This never discovers a new command, authorizes a write or replaces an attempt.
     """
     probe.sync_endpoint(endpoint)
     if (any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in (router_id, command_id))
             or not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt)
             or not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
-            or not isinstance(attempt_token, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
-            or installation_token == attempt_token):
+            or (attempt_token is not None and (not isinstance(attempt_token, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+                or installation_token == attempt_token))):
         raise ValueError("exact management receipt identity and credentials required")
     if send is None:
         send = management_ack_post
@@ -709,7 +767,8 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("management journal busy; retry receipt later") from exc
-        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging"):
+        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging",
+                      name + ".credential.staging"):
             try:
                 os.stat(stage, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
@@ -738,12 +797,14 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
             record = result[0]
             if type(record) is not dict or canonical(record.get("binding")) != canonical(binding):
                 raise ValueError("management result binding changed; retained")
+        attempt_token = retained_management_token(fd, name, binding, installation_token, attempt_token, probe)
         management_receipt_payload(endpoint, installation_token, attempt_token, record, probe)
         if result is None:
             persist_pending(fd, name + ".result", record)
         if acked is not None:
             if canonical(acked[0]) != canonical(record):
                 raise ValueError("management ACK mismatch; retained")
+            remove_management_token(fd, name)
             return record["result"]
         expected = probe.strict_json(wire_bytes(record))
         reply = send(endpoint, installation_token, attempt_token,
@@ -751,6 +812,7 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
         if type(reply) is not dict or canonical(reply) != canonical(expected):
             raise ValueError("management ACK mismatch; retained")
         persist_pending(fd, name + ".acked", record)
+        remove_management_token(fd, name)
         return record["result"]
 
 
