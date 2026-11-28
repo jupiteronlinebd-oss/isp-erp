@@ -47,7 +47,7 @@ console.log("PASS: atomic five-attempt step-up limiter, tenant/actor separation,
  const select=source.match(/prepare\("(SELECT id,provider,account_name,branch_id,pop_id,environment,status,created_at FROM payment_merchant_accounts a[^"\n]+)"\)\.bind\(s\.role==="super_admin"\?1:0,s\.staffId\)/)?.[1];
  ok(insert);ok(select);
  const draftDb=new DatabaseSync(":memory:");
- draftDb.exec(`CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER,role TEXT); CREATE TABLE staff_auth(staff_id INTEGER,password_hash TEXT); CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER); CREATE TABLE nms_connection_tenant(singleton INTEGER PRIMARY KEY,tenant_id TEXT); CREATE TABLE branches(id INTEGER PRIMARY KEY,status TEXT); CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,status TEXT); CREATE TABLE payment_merchant_accounts(id INTEGER PRIMARY KEY,provider TEXT,account_name TEXT,branch_id INTEGER,pop_id INTEGER,environment TEXT,merchant_id TEXT,api_base_url TEXT,encrypted_credentials TEXT,encryption_iv TEXT,updated_by INTEGER,status TEXT DEFAULT 'draft',created_at TEXT); INSERT INTO staff VALUES(1,1,'admin'),(2,1,'admin'),(3,1,'super_admin'),(4,1,'admin'),(5,0,'admin'); INSERT INTO staff_auth SELECT id,'hash' FROM staff; INSERT INTO staff_branch_scopes VALUES(1,1,NULL),(2,1,11),(5,1,NULL); INSERT INTO branches VALUES(1,'active'),(2,'active'),(3,'inactive'); INSERT INTO pops VALUES(11,1,'active'),(12,1,'active'),(21,2,'active'),(13,1,'inactive'); INSERT INTO nms_connection_tenant VALUES(1,'fixture-a');`);
+ draftDb.exec(`CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER,role TEXT); CREATE TABLE staff_auth(staff_id INTEGER,password_hash TEXT); CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER); CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER); CREATE TABLE nms_connection_tenant(singleton INTEGER PRIMARY KEY,tenant_id TEXT); CREATE TABLE branches(id INTEGER PRIMARY KEY,status TEXT); CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,status TEXT); CREATE TABLE payment_merchant_accounts(id INTEGER PRIMARY KEY,provider TEXT,account_name TEXT,branch_id INTEGER,pop_id INTEGER,environment TEXT,merchant_id TEXT,api_base_url TEXT,encrypted_credentials TEXT,encryption_iv TEXT,updated_by INTEGER,status TEXT DEFAULT 'draft',created_at TEXT); INSERT INTO staff VALUES(1,1,'admin'),(2,1,'admin'),(3,1,'super_admin'),(4,1,'admin'),(5,0,'admin'); INSERT INTO staff_auth SELECT id,'hash' FROM staff; INSERT INTO staff_branch_scopes VALUES(1,1,NULL),(2,1,11),(5,1,NULL); INSERT INTO branches VALUES(1,'active'),(2,'active'),(3,'inactive'); INSERT INTO pops VALUES(11,1,'active'),(12,1,'active'),(21,2,'active'),(13,1,'inactive'); INSERT INTO nms_connection_tenant VALUES(1,'fixture-a');`);
  const create=(actor,branch,pop,tenant="fixture-a",hash="hash")=>Number(draftDb.prepare(insert).run("bkash","fixture",branch,pop,"sandbox","fixture-"+count,null,"encrypted","iv",actor,actor,hash,branch,pop,tenant,branch,pop,pop).changes);
  for(const [actor,branch,pop,expected] of [[1,1,null,1],[1,1,11,1],[1,2,21,0],[2,1,11,1],[2,1,null,0],[2,1,12,0],[3,2,21,1],[3,1,21,0],[3,3,null,0],[3,1,13,0],[4,1,11,0],[5,1,11,0]])eq(create(actor,branch,pop),expected);
  eq(create(3,1,11,"fixture-b"),0);eq(create(3,1,11,"fixture-a","stale"),0);
@@ -61,5 +61,14 @@ console.log("PASS: atomic five-attempt step-up limiter, tenant/actor separation,
  draftDb.exec("INSERT INTO staff_branch_scopes VALUES(3,2,21)");eq(visible(3,1),[[2,21]]);
  draftDb.exec("UPDATE staff SET is_active=0 WHERE id=3");eq(visible(3,1),[]);
  draftDb.exec("UPDATE staff SET is_active=0 WHERE id=1");eq(visible(1),[]);
+ // Login controls can change after the session/password was checked.
+ for(const [actor,superFlag,branch,pop] of [[1,0,1,11],[3,1,2,21]]){
+  draftDb.exec("UPDATE staff SET is_active=1 WHERE id="+actor);
+  if(superFlag)draftDb.exec("UPDATE staff SET role='super_admin' WHERE id=3");
+  draftDb.prepare("INSERT INTO hrm_staff_account_controls VALUES(?,0)").run(actor);
+  eq(visible(actor,superFlag),[]);eq(create(actor,branch,pop),0);
+  draftDb.prepare("UPDATE hrm_staff_account_controls SET login_enabled=1 WHERE staff_id=?").run(actor);
+  ok(visible(actor,superFlag).length>0);eq(create(actor,branch,pop),1);
+ }
  draftDb.close();
  console.log("PASS: merchant draft read/write scope, active Branch/POP, tenant marker, stale password and revoked scope; synthetic SQLite");

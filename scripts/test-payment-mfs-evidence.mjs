@@ -103,6 +103,7 @@ eq(db.prepare("SELECT status FROM payments WHERE id=1").get().status,"pending");
  inboxDb.exec(`CREATE TABLE nms_connection_tenant(singleton INTEGER PRIMARY KEY,tenant_id TEXT); INSERT INTO nms_connection_tenant VALUES(1,'fixture-a');
  CREATE TABLE payment_merchant_accounts(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,environment TEXT,provider TEXT,status TEXT);
  CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active INTEGER,role TEXT);
+ CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER);
  INSERT INTO staff VALUES(10,1,'admin'),(11,1,'admin'),(12,1,'admin'),(13,1,'admin'),(14,1,'super_admin'),(15,0,'admin'),(16,1,'staff');
  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
  CREATE TABLE payment_mfs_sms_evidence(tenant_id TEXT,receiver_id INTEGER,event_id TEXT,environment TEXT,provider TEXT,transaction_id TEXT,amount_minor INTEGER,customer_reference TEXT,payer_suffix TEXT,received_at_ms INTEGER);
@@ -133,5 +134,14 @@ eq(db.prepare("SELECT status FROM payments WHERE id=1").get().status,"pending");
  inboxDb.exec("UPDATE staff SET is_active=0 WHERE id=10");eq(inboxRows(10),[]);
  inboxDb.exec("UPDATE staff SET role='super_admin' WHERE id=14");
  inboxDb.exec("UPDATE nms_connection_tenant SET tenant_id='fixture-b' WHERE singleton=1");eq(inboxRows(14,1),[]);eq(inboxRows(14,1,"fixture-b"),["other-tenant"]);
+ // Revoked login is independent of active employment and role.
+ inboxDb.exec("UPDATE nms_connection_tenant SET tenant_id='fixture-a' WHERE singleton=1; UPDATE staff SET is_active=1 WHERE id=10");
+ for(const [actor,flag] of [[10,0],[14,1]]){
+  const before=inboxRows(actor,flag);assert.ok(before.length>0);
+  inboxDb.prepare("INSERT INTO hrm_staff_account_controls VALUES(?,0)").run(actor);
+  eq(inboxRows(actor,flag),[]);
+  inboxDb.prepare("UPDATE hrm_staff_account_controls SET login_enabled=1 WHERE staff_id=?").run(actor);
+  eq(inboxRows(actor,flag),before);
+ }
  inboxDb.close();
 console.log("PASS: signed MFS evidence, wrong tenant/receiver, invalid sender, timestamp window, replay/conflict and concurrent ACK, revocation, masked payer and unchanged financial rows; "+count+" assertions. No real gateway or network calls.");
