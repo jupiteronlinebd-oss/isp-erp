@@ -51,6 +51,24 @@ assert.equal((await wa.sendInvoiceWhatsapp({DB:adapter},fixture,call)).reason,"p
 assert.equal(sends,0);
 assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,call)).status,"sent");assert.equal(sends,1);
 assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,async()=>new Response(null,{status:500}))).status,"unknown");
+for(const status of [300,301,302,303,307,308,408,409,425,500,502,503,504]){
+ let calls=0;
+ const result=await wa.sendInvoiceWhatsapp(env,fixture,async(endpoint,options)=>{
+  calls++;assert.equal(options.redirect,"error");assert.equal(options.method,"POST");
+  assert.equal(options.signal.aborted,false);
+  assert.equal(endpoint,"https://graph.facebook.com/v25.0/123456789/messages");
+  return new Response(null,{status});
+ });
+ assert.equal(calls,1);assert.equal(result.status,"unknown");assert.equal(result.reason,"uncertain");
+}
+let redirectedCalls=0;
+const redirected=await wa.sendInvoiceWhatsapp(env,fixture,async()=>{
+ redirectedCalls++;return {redirected:true,status:200,ok:true,json:()=>{throw Error("Redirect body must not be trusted");}};
+});
+assert.equal(redirectedCalls,1);assert.equal(redirected.status,"unknown");
+const refused=await wa.sendInvoiceWhatsapp(env,fixture,async()=>{throw Error("Redirect refused");});
+assert.equal(refused.status,"unknown");
+
 assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,async()=>new Response(null,{status:400}))).reason,"provider_template");
 assert.equal(await wa.saveInvoiceWhatsappPreference(adapter,1,false),true);
 assert.equal((await wa.invoiceWhatsappPreference(adapter,1)).optedIn,false);

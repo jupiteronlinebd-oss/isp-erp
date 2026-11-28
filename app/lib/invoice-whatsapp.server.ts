@@ -70,9 +70,11 @@ export async function sendInvoiceWhatsapp(env: WhatsappEnv, row: Row, request: t
   const portal=monthlyInvoicePortalUrl(env.PUBLIC_APP_URL);
   try{
     const response=await request(`https://graph.facebook.com/${version}/${id}/messages`,{
-      method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},signal:AbortSignal.timeout(12000),
+      method:"POST",redirect:"error",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},signal:AbortSignal.timeout(12000),
       body:JSON.stringify({messaging_product:"whatsapp",recipient_type:"individual",to:phone,type:"template",template:{name:template,language:{code:lang},components:[{type:"body",parameters:[row.invoice_number, "BDT "+Number(row.amount).toFixed(2), row.due_date||"See customer portal", portal].map(text=>({type:"text",text}))}]}}),
     });
+    // Never follow redirects with invoice contents or treat an ambiguous transport outcome as a definite rejection.
+    if(response.redirected||response.status===408||response.status===409||response.status===425||(response.status>=300&&response.status<400)||response.status>=500)return {status:"unknown",reason:"uncertain"};
     if(response.status===401||response.status===403)return {status:"failed",reason:"provider_auth"};
     if(response.status===429)return {status:"failed",reason:"provider_limit"};
     if(response.status===400||response.status===404){
@@ -80,7 +82,6 @@ export async function sendInvoiceWhatsapp(env: WhatsappEnv, row: Row, request: t
       const providerCode=providerErrorCode(body?.error?.code);
       return {status:"failed",reason:providerCode===190||providerCode===200||providerCode===131031?"provider_auth":"provider_template",providerCode};
     }
-    if(response.status>=500)return {status:"unknown",reason:"uncertain"};
     if(!response.ok)return {status:"failed",reason:"provider_rejected"};
     const result=await response.json() as {messages?:{id?:string}[]};
     const providerId=result.messages?.[0]?.id;
