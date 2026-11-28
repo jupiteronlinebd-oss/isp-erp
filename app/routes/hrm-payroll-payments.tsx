@@ -12,13 +12,13 @@ export default function PayrollPayments(){
  const {t}=useUiLanguage();
  const [month,setMonth]=useState(monthBd),[data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [selected,setSelected]=useState(""),[method,setMethod]=useState("bank_transfer"),[reference,setReference]=useState(""),[date,setDate]=useState(dayBd),[note,setNote]=useState("");
- async function load(){const r=await fetch("/api/hrm/payroll-payments?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Salary payments unavailable");setData(j);setError("");}
+ async function load(){const r=await fetch("/api/hrm/payroll-payments?month="+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store"});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Salary payments unavailable");setData(j);setError("");}
  useEffect(()=>{let current=true;void load().catch(e=>{if(current){setData(null);setError(e.message||"Unable to load salary payments");}});return()=>{current=false;};},[month]);
  const row=data?.approved.find(x=>String(x.id)===selected);
  async function record(e:React.FormEvent<HTMLFormElement>){
   e.preventDefault();if(!row)return;setBusy(true);setError("");setNotice("");
   try{const r=await fetch("/api/hrm/payroll-payments",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({operation:"record",payroll_id:row.id,amount:Number(row.net_salary),payment_method:method,payment_reference:reference,payment_date:date,note})});
-   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Could not record salary payment");
+   const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Could not record salary payment");
    setNotice(j.message);setSelected("");setReference("");setNote("");await load();
   }catch(e){setError(e instanceof Error?e.message:"Could not save salary payment");}finally{setBusy(false);}
  }
