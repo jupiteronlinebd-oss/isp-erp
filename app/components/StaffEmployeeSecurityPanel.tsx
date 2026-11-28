@@ -15,7 +15,7 @@ const btn:React.CSSProperties={background:"#15415f",color:"#fff",border:0,border
 const input:React.CSSProperties={padding:"10px 11px",fontSize:13,border:"1px solid #cbd8e5",borderRadius:8,background:"#fff",width:"100%",minWidth:0,boxSizing:"border-box"};
 async function getJson<T>(url:string,options?:RequestInit):Promise<T>{
  const r=await fetch(url,{credentials:"same-origin",cache:"no-store",...options});
- const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Request failed");
+ const j=await r.json() as Record<string, any>;if(!r.ok||!j.success)throw Error(j.error||"Request failed");
  return j as T;
 }
 const action=(url:string,body:Record<string,unknown>)=>getJson<{success:boolean;message:string;one_time_password?:string}>(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
