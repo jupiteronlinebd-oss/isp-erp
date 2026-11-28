@@ -762,6 +762,27 @@ async function oracleManagementAuthorize(request:Request,env:OracleSyncEnv,url:U
  }catch{return noStore({success:false,error:"Management authorization unavailable"},503)}
 }
 
+// An expired reservation that never issued a delivery cannot have reached
+// the device. Reconcile ONLY that exact case with the existing terminal receipt
+// transaction; an issued attempt (even if its response was lost), a consumed
+// permit or an uncertain outcome must remain fenced for separate reconciliation.
+// This is an internal primitive, not a new route or automatic requeue.
+const oracleManagementExpireUnissuedSQL=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
+ SELECT a.attempt,a.command_id,a.customer_id,a.router_id,a.telemetry_router_id,a.control_version,a.generation,a.revision,a.test_revision,'rejected_before_write'
+ FROM mikrotik_oracle_command_attempts a JOIN mikrotik_agent_commands q ON q.id=a.command_id
+ WHERE a.attempt=? AND a.router_id=? AND a.generation=? AND a.outcome IS NULL
+ AND datetime(a.reserved_at)<=datetime('now','-5 minutes')
+ AND q.status='claimed' AND q.router_id=a.router_id AND q.customer_id=a.customer_id
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_delivery d WHERE d.attempt=a.attempt)
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=a.attempt)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
+async function expireUnissuedOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,attempt:string,regRaw:string,reg:Registration){
+ if(!Number.isSafeInteger(routerId)||routerId<1||!hashPattern.test(attempt))return false;
+ const result=await env.DB.prepare(oracleManagementExpireUnissuedSQL)
+  .bind(attempt,routerId,reg.generation,oracleKey,regRaw).run();
+ return Number(result.meta?.changes)===1;
+}
+
 const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=?
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
 const oracleManagementReceiptInsert=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)

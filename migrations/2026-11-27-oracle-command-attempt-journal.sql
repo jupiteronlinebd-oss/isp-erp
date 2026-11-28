@@ -208,3 +208,20 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_update
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_delete
  BEFORE DELETE ON mikrotik_oracle_command_delivery
  BEGIN SELECT RAISE(ABORT,'Oracle delivery proof requires reconciliation'); END;
+
+-- A verified result is never admitted by the journal without a consumed
+-- exact-attempt delivery proof. Keep this invariant below the HTTP handler
+-- so no alternate internal caller can bypass the prewrite authorization.
+-- Late ACK remains valid: compare the permit's original timestamps, not now.
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_verified_receipt_requires_permit
+ BEFORE INSERT ON mikrotik_oracle_command_receipts
+ WHEN NEW.outcome='verified' AND NOT EXISTS(
+ SELECT 1 FROM mikrotik_oracle_command_delivery d
+ JOIN mikrotik_oracle_command_attempts a ON a.attempt=d.attempt
+ WHERE a.attempt=NEW.attempt AND d.authorized_at IS NOT NULL
+ AND datetime(d.issued_at)>=datetime(a.reserved_at)
+ AND datetime(d.authorized_at)>=datetime(d.issued_at)
+ AND datetime(d.authorized_at)<datetime(d.issued_at,'+2 minutes')
+ AND datetime(d.authorized_at)<datetime(a.reserved_at,'+5 minutes')
+ AND datetime(d.authorized_at)<=datetime(NEW.recorded_at))
+ BEGIN SELECT RAISE(ABORT,'Verified Oracle receipt requires consumed delivery permit'); END;
