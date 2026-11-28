@@ -552,4 +552,38 @@ for (const oldStatus of [200, 401]) {
   assert.equal(app.value.loading, false);
 }
 
+// A cancelled GPS fix during explicit account selection must not revive an
+// older retained native identity, whether its last verification succeeded or
+// failed temporarily. No credentials may be sent without the new GPS fix.
+for (const kind of ['staff', 'client']) {
+  for (const previouslyVerified of [false, true]) {
+    const identityPath = kind === 'staff' ? '/api/mobile/session' : '/api/client/me';
+    let checks = 0;
+    const app = fixture({
+      saved: bound(kind, TOKEN_A),
+      beforePosition: async () => { throw new Error('GPS cancelled'); },
+      respond: request => {
+        if (request.path === identityPath) {
+          checks++;
+          return !previouslyVerified && checks === 1
+            ? json({ success: false, error: 'Temporary outage' }, 503)
+            : json(kind === 'staff' ? staffBody : clientBody);
+        }
+        throw new Error('Unexpected request after cancelled GPS: ' + request.path);
+      },
+    });
+    await app.flush();
+    assert.equal(app.value.identity?.kind ?? null, previouslyVerified ? kind : null);
+    await assert.rejects(app.login({ identifier: 'different-account', password: 'fixture' }), /GPS cancelled/);
+    assert.equal(app.saved, null, 'Explicit account selection retires the older local bearer even if GPS fails');
+    assert.equal(app.value.identity, null, 'Cancelled GPS cannot leave the older actor visible');
+    await app.foreground();
+    assert.equal(app.value.identity, null, 'Foreground cannot resurrect the retired account');
+    assert.equal(checks, 1, 'No old identity retry after explicit account selection');
+    assert.equal(app.requests.length, 1, 'Cancelled GPS never sends new credentials or old heartbeat');
+    assert.equal(app.value.loading, false);
+    assert.match(app.value.error, /GPS cancelled/);
+  }
+}
+
 console.log('Mobile auth runtime: web discovery, transient restore, foreground revalidation, confirmed revocation, new-login isolation, overlapping login ordering and verified identities passed');

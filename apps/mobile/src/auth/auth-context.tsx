@@ -227,12 +227,14 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     manualTransition.current = revision;
     setError('');
     try {
-      const location = await locationPayload();
-      if (revision !== sessionRevision.current) return;
+      // Explicit account selection retires the previous local actor before
+      // GPS can fail or background/foreground the app. A cancelled GPS fix
+      // must not cause a retained older actor to restore on the next launch.
       setRetryOnForeground(false);
       setIdentity(null);
-      // Retire any previous actor before submitting new credentials.
       await clearMobileSession();
+      if (revision !== sessionRevision.current) return;
+      const location = await locationPayload();
       if (revision !== sessionRevision.current) return;
       const response = await apiRequest('/api/mobile/unified-login', {
         method: 'POST',
