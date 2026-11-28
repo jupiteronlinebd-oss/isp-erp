@@ -82,8 +82,46 @@ export async function currentStaffPermissions(db:D1Database,staffId:number,role:
  for(const rule of overrides.results||[]){if(Number(rule.allowed)===1)effective.add(rule.permission_key);else effective.delete(rule.permission_key);}
  return [...effective];
 }
+// Memoize only explicitly registered read-only requests, never cross-request
+// authorization. React Router receives a derived Request; the Worker binds
+// that request to the original scope before dispatch.
+type VerificationScope={db:D1Database;cache:KVNamespace;token:string;promise?:Promise<StaffSession|null>};
+const verificationScopes=new WeakMap<Request,VerificationScope>();
+export function beginStaffVerification(env:AuthEnv,request:Request):void{
+ const token=readSessionToken(request);
+ if(token&&request.method==="GET")verificationScopes.set(request,{db:env.DB,cache:env.CACHE,token});
+}
+export function shareStaffVerification(original:Request,derived:Request):void{
+ const scope=verificationScopes.get(original);
+ if(scope&&derived.method==="GET"&&readSessionToken(derived)===scope.token)verificationScopes.set(derived,scope);
+}
+export function sessionVerifyReason(error:unknown):string{
+ const message=error instanceof Error?error.message:String(error);
+ if(/overload|too many resources/i.test(message))return "D1_OVERLOAD";
+ if(/LIKE or GLOB pattern too complex/i.test(message))return "D1_PATTERN_LIMIT";
+ if(/subrequest/i.test(message))return "SUBREQUEST_LIMIT";
+ if(/cpu time/i.test(message))return "CPU_LIMIT";
+ if(/KV.*(?:429|rate limit)|rate limit.*KV/i.test(message))return "KV_RATE_LIMIT";
+ if(/timeout|timed out/i.test(message))return "STORE_TIMEOUT";
+ if(/no such (?:column|table)/i.test(message))return "D1_SCHEMA";
+ if(/D1_ERROR/i.test(message))return "D1_ERROR";
+ if(/KV/i.test(message))return "KV_ERROR";
+ return "VERIFY_UNAVAILABLE";
+}
 export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false,options:{throwOnError?:boolean}={}):Promise<StaffSession|null>{
+ try{
+  const scope=verificationScopes.get(request);
+  if(!touchActivity&&scope&&scope.db===env.DB&&scope.cache===env.CACHE&&scope.token===readSessionToken(request)){
+   scope.promise??=verifyStaffSession(env,request,false,{throwOnError:true});
+   const result=await scope.promise;
+   return result?{...result,permissions:[...result.permissions]}:null;
+  }
+  return await verifyStaffSession(env,request,touchActivity,{throwOnError:true});
+ }catch(error){if(options.throwOnError)throw error;return null;}
+}
+async function verifyStaffSession(env:AuthEnv,request:Request,touchActivity=false,options:{throwOnError?:boolean}={}):Promise<StaffSession|null>{
  const token=readSessionToken(request);if(!token)return null;
+ let stage="kv_session";
  try{
   const key="auth:session:"+token;const [stored,revoked]=await Promise.all([env.CACHE.get(key),env.CACHE.get("auth:revoked:"+token)]);if(!stored||revoked==="1")return null;
   let parsed:{staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number;rememberMe?:boolean}|null;
@@ -91,6 +129,7 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
   if(!parsed||typeof parsed!=="object")return null;
   const staffId=Number(parsed.staffId);
   if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
+  stage="staff_account";
   const staff=await retrySessionRead(()=>env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>());
   if(!staff||Number(staff.is_active)!==1||Number(staff.login_enabled)!==1||
    !Number.isFinite(Number(parsed.createdAt))||Number(parsed.createdAt)<=Number(staff.revoked_after_ms)){
@@ -99,9 +138,11 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
   const admin=staff.role==="admin"||staff.role==="super_admin";
   // GPS delays revoke only explicitly blocked employees. The current role and
   // policy take effect immediately; alert/default monitoring is never a login TTL.
+  stage="geo_policy";
   const mode=parsed.geoEnforced&&!admin?await staffGeoPolicyMode(env,staffId):"disabled";
   if(mode==="block"){
    const digest=await digestHex(token);
+   stage="geo_freshness";
    const lastRecord=await retrySessionRead(()=>env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>());
    const last=Number(lastRecord?.last_verified_ms||0);
    if(!last||Date.now()-last>GEO_VERIFICATION_TTL_MS){
@@ -113,9 +154,11 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
    }
   }
   // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
+  stage="activity";
   if(touchActivity&&(!Number.isFinite(parsed.lastActivityAt)||Date.now()-Number(parsed.lastActivityAt)>=ACTIVITY_REFRESH_MS))await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
+  stage="permissions";
   return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:await currentStaffPermissions(env.DB,staffId,staff.role)};
- }catch(error){if(options.throwOnError)throw error;return null;}
+ }catch(error){console.error("staff_session_verify_failed",{stage,reason:sessionVerifyReason(error),ray:request.headers.get("CF-Ray")||undefined});if(options.throwOnError)throw error;return null;}
 }
 export async function getAdminSession(env:AuthEnv,request:Request):Promise<AdminSession|null>{return getStaffSession(env,request);}
 export function hasPermission(session:StaffSession,permission:string):boolean{return session.permissions.includes("*")||session.permissions.includes(permission);}
