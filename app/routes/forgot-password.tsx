@@ -12,7 +12,7 @@ export default function ForgotPasswordPage(){
   const path=completing?"/api/password-reset/complete":"/api/password-reset/request";
   const payload=completing?(channel==="mobile"&&!token?{channel:"mobile",identity,otp,password}:{token,password}):{channel,identity};
   const r=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-  const d=await r.json();setNotice(d.message||d.error||"Request completed.");
+  const d=await r.json() as any;setNotice(d.message||d.error||"Request completed.");
   if(r.ok&&channel==="mobile"&&!completing)setOtpSent(true);
   if(r.ok&&completing)window.setTimeout(()=>window.location.assign("/login"),1200);
  }catch{setNotice("Could not connect. Please try again.");}finally{setBusy(false);}}
