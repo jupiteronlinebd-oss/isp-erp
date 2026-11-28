@@ -296,6 +296,9 @@ FONTCONFIG_EOF
   node scripts/test-client-roster-browser.cjs
   node scripts/test-mobile-roster-dialog-layout.cjs
 )
+echo "Checking full ERP TypeScript compilation for $release_sha"
+npx --no-install react-router typegen
+npx --no-install tsc --noEmit
 npm run build
 node scripts/test-worker-navigation.mjs
 echo "Waiting for successful exact-release mobile lint/typecheck/export: $release_sha"
@@ -311,6 +314,7 @@ fi
 # build/client. Keep all original build:mobile gates and packaging order.
 node scripts/package-mobile-app.mjs
 test -s build/client/mobile-app/index.html
+npx --no-install wrangler deploy --dry-run
 echo "All configured release checks and ERP/mobile builds passed: $release_sha"
 # Workers Builds performs a separate version upload. Do not add wrangler deploy,
 # D1 migrations, secret rotation or device/collector operations here.

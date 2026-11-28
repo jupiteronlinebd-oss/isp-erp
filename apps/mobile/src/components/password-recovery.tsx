@@ -8,16 +8,16 @@ const strings = {
   en: {
     title: 'Password recovery', staff: 'Staff', customer: 'Customer', close: 'Back to sign in', alternative: 'Other staff recovery options (browser)',
     staffHint: 'Enter your registered staff email. Complete recovery using the secure link in the email.',
-    customerHint: 'Contact JupiterBD support to reset your customer password. Staff recovery does not reset customer accounts.',
+    customerHint: 'Contact your ISP support to reset your customer password. Staff recovery does not reset customer accounts.',
     email: 'Registered staff email', submit: 'Request recovery email', invalid: 'Enter a valid email address.',
-    notice: 'If your staff details match and email delivery is available, check your inbox for recovery instructions. If nothing arrives, contact JupiterBD support.',
+    notice: 'If your staff details match and email delivery is available, check your inbox for recovery instructions. If nothing arrives, contact your ISP support.',
   },
   bn: {
     title: 'পাসওয়ার্ড পুনরুদ্ধার', staff: 'স্টাফ', customer: 'গ্রাহক', close: 'লগইনে ফিরুন', alternative: 'স্টাফের অন্য রিকভারি অপশন (ব্রাউজার)',
     staffHint: 'স্টাফ অ্যাকাউন্টের নিবন্ধিত ইমেইল লিখুন। ইমেইলের নিরাপদ লিংক থেকে পাসওয়ার্ড পুনরুদ্ধার সম্পন্ন করুন।',
-    customerHint: 'গ্রাহকের পাসওয়ার্ড পুনরুদ্ধারের জন্য JupiterBD সাপোর্টে যোগাযোগ করুন। স্টাফ অপশন দিয়ে গ্রাহকের পাসওয়ার্ড বদলানো যাবে না।',
+    customerHint: 'গ্রাহকের পাসওয়ার্ড পুনরুদ্ধারের জন্য আপনার আইএসপির সাপোর্টে যোগাযোগ করুন। স্টাফ অপশন দিয়ে গ্রাহকের পাসওয়ার্ড বদলানো যাবে না।',
     email: 'স্টাফের নিবন্ধিত ইমেইল', submit: 'পুনরুদ্ধারের ইমেইল চাই', invalid: 'সঠিক ইমেইল ঠিকানা লিখুন।',
-    notice: 'স্টাফ অ্যাকাউন্টের তথ্য মিললে এবং ইমেইল পাঠানো সম্ভব হলে ইনবক্সে নির্দেশনা পাবেন। কিছু না এলে JupiterBD সাপোর্টে যোগাযোগ করুন।',
+    notice: 'স্টাফ অ্যাকাউন্টের তথ্য মিললে এবং ইমেইল পাঠানো সম্ভব হলে ইনবক্সে নির্দেশনা পাবেন। কিছু না এলে আপনার আইএসপির সাপোর্টে যোগাযোগ করুন।',
   },
 };
 export function PasswordRecovery({ language, onClose, onAlternativeRecovery }: { language: 'en' | 'bn'; onClose(): void; onAlternativeRecovery(): void }) {

@@ -32,5 +32,5 @@ export function InstallPwaButton() {
         : 'Chrome menu (⋮) খুলে Install app অথবা Add to Home screen নির্বাচন করুন।');
     }
   };
-  return <Pressable accessibilityRole="button" onPress={() => void install()} style={{alignSelf:'center',marginTop:12,paddingVertical:10,paddingHorizontal:15,borderRadius:9,borderWidth:1,borderColor:'#0789b5'}}><Text style={{color:'#0789b5',fontWeight:'800'}}>Install JupiterBD Mobile App</Text></Pressable>;
+  return <Pressable accessibilityRole="button" onPress={() => void install()} style={{alignSelf:'center',marginTop:12,paddingVertical:10,paddingHorizontal:15,borderRadius:9,borderWidth:1,borderColor:'#0789b5'}}><Text style={{color:'#0789b5',fontWeight:'800'}}>Install Mobile App</Text></Pressable>;
 }

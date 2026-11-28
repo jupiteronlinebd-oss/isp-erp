@@ -22,7 +22,7 @@ const asJson = async (response: Response) => response.json().catch(() => ({})) a
 async function locationPayload() {
   const existing = await Location.getForegroundPermissionsAsync();
   const permission = existing.granted || existing.canAskAgain === false ? existing : await Location.requestForegroundPermissionsAsync();
-  if (!permission.granted) throw new Error('Location permission is required to sign in to JupiterBD ERP.');
+  if (!permission.granted) throw new Error('Location permission is required to sign in to your ISP ERP.');
   const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
   return { latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy };
 }

@@ -1,7 +1,11 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
-export const ERP_ORIGIN = (process.env.EXPO_PUBLIC_ERP_ORIGIN || 'https://erp.jupiterbd.net').replace(/\/$/, '');
+// Hosted web uses its actual tenant origin. Native installations must receive
+// their verified ERP origin from installation/build configuration; never fall
+// back to a different ISP or attach a stored token to an unconfigured host.
+const webOrigin = Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin : '';
+export const ERP_ORIGIN = (webOrigin || process.env.EXPO_PUBLIC_ERP_ORIGIN || '').replace(/\/$/, '');
 const SESSION_KEY = 'jupiter-mobile-session-v1';
 export type ActorKind = 'staff' | 'client';
 export type MobileIdentity = { kind: ActorKind; name: string; role: string; permissions: string[]; customerCode?: string; staffId?: number };
@@ -75,3 +79,21 @@ export async function saveMobileSession(kind: ActorKind, token: unknown) {
   await secureStoreOperation(() => SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token, origin: ERP_ORIGIN } satisfies StoredSession)));
 }
 export async function storedActorKind(): Promise<ActorKind | null> { return (await readSession())?.kind || null; }
+
+export type MobileBrand = { companyName: string; tagline: { en: string; bn: string }; logoPath: string | null; logoHidden: boolean };
+/** Public, presentation-only lookup at the same validated tenant origin. No session or cookies. */
+export async function readMobileBrand(): Promise<MobileBrand | null> {
+  const response = await fetch(apiTarget('/api/mobile/unified-login?view=branding'), {
+    method: 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) return null;
+  const value = await response.json();
+  const validText = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v);
+  if (!value || value.success !== true || !validText(value.companyName, 160) || !value.companyName.trim() ||
+      !validText(value.tagline?.en, 200) || !validText(value.tagline?.bn, 200) ||
+      typeof value.logoHidden !== 'boolean' ||
+      !(value.logoPath === null || (typeof value.logoPath === 'string' && /^(?:\/jupiter-logo\.png|\/ui-assets\/a[a-f0-9-]{36})$/.test(value.logoPath)))) return null;
+  return { companyName: value.companyName, tagline: { en: value.tagline.en, bn: value.tagline.bn },
+    logoPath: value.logoPath, logoHidden: value.logoHidden };
+}

@@ -1,4 +1,4 @@
-import type { ActionFunctionArgs } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { action as staffLogin } from "./api.login";
 import { rejectStaffLoginAttempt } from "../lib/staff-login.server";
@@ -44,3 +44,32 @@ export async function action(args: ActionFunctionArgs) {
   return Response.json({...result,kind},{status:response.status,headers});
 }
 
+
+// The existing public login resource exposes only published, non-sensitive
+// presentation fields for the installation bound to this Worker. POST login
+// behavior, role resolution, credentials, and permissions are unchanged.
+export async function loader({ request, context }: LoaderFunctionArgs) {
+  const url = new URL(request.url);
+  const headers = { "Cache-Control": "private, no-store" };
+  if (request.method !== "GET" || url.searchParams.get("view") !== "branding")
+    return Response.json({success:false,error:"Method not allowed"},{status:405,headers});
+  try {
+    const { published } = await import("../lib/ui-settings.server");
+    const { defaultUi } = await import("../lib/ui-catalog");
+    const validateUi: (value: unknown) => void = (await import("../lib/ui-contract")).validateUi;
+    const env = context.cloudflare.env as AuthEnv;
+    const { revision, config } = await published(env.DB, env.CACHE);
+    // An unconfigured installation must not inherit another ISP's public identity.
+    if (!revision) return Response.json({success:false},{status:503,headers});
+    validateUi(config);
+    const brand = config.branding;
+    const logoPath = brand.logoMode === "uploaded" && brand.logoAsset && /^a[a-f0-9-]{36}$/.test(brand.logoAsset)
+      ? "/ui-assets/" + brand.logoAsset
+      : brand.logoMode === "builtin" && brand.companyName === defaultUi().branding.companyName
+        ? "/jupiter-logo.png" : null;
+    return Response.json({success:true, companyName:brand.companyName,
+      tagline:{en:brand.tagline.en,bn:brand.tagline.bn},logoPath,logoHidden:brand.logoMode === "hidden"},{headers});
+  } catch {
+    return Response.json({success:false},{status:503,headers});
+  }
+}

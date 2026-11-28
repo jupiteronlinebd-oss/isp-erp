@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS mikrotik_oracle_command_attempts (
  generation TEXT NOT NULL CHECK(length(generation)=64 AND generation NOT GLOB '*[^0-9a-f]*'),
  revision TEXT NOT NULL CHECK(length(revision)=64 AND revision NOT GLOB '*[^0-9a-f]*'),
  test_revision TEXT NOT NULL CHECK(length(test_revision)=64 AND test_revision NOT GLOB '*[^0-9a-f]*'),
+ grant_snapshot_hash TEXT NOT NULL CHECK(length(grant_snapshot_hash)=64 AND grant_snapshot_hash NOT GLOB '*[^0-9a-f]*'),
  reserved_at TEXT NOT NULL DEFAULT (datetime('now')),
  outcome TEXT CHECK(outcome IN ('verified','rejected_before_write','write_outcome_unconfirmed')),
  outcome_at TEXT,
@@ -46,7 +47,7 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_reserve_command
  UPDATE mikrotik_oracle_command_attempts SET command_id=last_insert_rowid() WHERE attempt=NEW.attempt;
  END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_attempt_immutable
- BEFORE UPDATE OF attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,reserved_at
+ BEFORE UPDATE OF attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,grant_snapshot_hash,reserved_at
  ON mikrotik_oracle_command_attempts
  BEGIN SELECT RAISE(ABORT,'Oracle attempt binding is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_command_immutable
@@ -191,7 +192,11 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_insert
  AND json_extract(NEW.binding_json,'$.customer_id')=a.customer_id
  AND json_extract(NEW.binding_json,'$.router_id')=a.router_id
  AND json_extract(NEW.binding_json,'$.telemetry_router_id')=a.telemetry_router_id
- AND json_extract(NEW.binding_json,'$.control_version')=a.control_version)
+ AND json_extract(NEW.binding_json,'$.control_version')=a.control_version
+ AND json_extract(NEW.binding_json,'$.desired_state')=a.desired_state
+ AND typeof(json_extract(NEW.binding_json,'$.username_hash'))='text'
+ AND length(json_extract(NEW.binding_json,'$.username_hash'))=64
+ AND json_extract(NEW.binding_json,'$.username_hash') NOT GLOB '*[^0-9a-f]*')
  BEGIN SELECT RAISE(ABORT,'Oracle delivery requires an exact unissued attempt'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_update
  BEFORE UPDATE ON mikrotik_oracle_command_delivery
@@ -203,3 +208,20 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_update
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_delete
  BEFORE DELETE ON mikrotik_oracle_command_delivery
  BEGIN SELECT RAISE(ABORT,'Oracle delivery proof requires reconciliation'); END;
+
+-- A verified result is never admitted by the journal without a consumed
+-- exact-attempt delivery proof. Keep this invariant below the HTTP handler
+-- so no alternate internal caller can bypass the prewrite authorization.
+-- Late ACK remains valid: compare the permit's original timestamps, not now.
+CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_verified_receipt_requires_permit
+ BEFORE INSERT ON mikrotik_oracle_command_receipts
+ WHEN NEW.outcome='verified' AND NOT EXISTS(
+ SELECT 1 FROM mikrotik_oracle_command_delivery d
+ JOIN mikrotik_oracle_command_attempts a ON a.attempt=d.attempt
+ WHERE a.attempt=NEW.attempt AND d.authorized_at IS NOT NULL
+ AND datetime(d.issued_at)>=datetime(a.reserved_at)
+ AND datetime(d.authorized_at)>=datetime(d.issued_at)
+ AND datetime(d.authorized_at)<datetime(d.issued_at,'+2 minutes')
+ AND datetime(d.authorized_at)<datetime(a.reserved_at,'+5 minutes')
+ AND datetime(d.authorized_at)<=datetime(NEW.recorded_at))
+ BEGIN SELECT RAISE(ABORT,'Verified Oracle receipt requires consumed delivery permit'); END;

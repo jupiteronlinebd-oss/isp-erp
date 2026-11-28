@@ -273,5 +273,28 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  assert.match(home,/menuConfig\?\.customNav \? menuLabel\(item,language,fallbackLabel\) : fallbackLabel/);
  assert.match(home,/accessibilityLabel=\{item.label\} accessibilityHint/);
  assert.match(readFileSync('apps/mobile/src/app/index.tsx','utf8'),/visibleNativeMenu\(identity,menuConfig\)/);
+ // The existing public unified-login resource exposes only presentation fields.
+ const brandRoute=load('app/routes/api.mobile.unified-login.tsx',{
+   '../lib/auth.server':{},'./api.login':{},'../lib/staff-login.server':{},'./api.client.login':{},
+   '../lib/ui-settings.server':{published:async db=>db.snapshot},
+   '../lib/ui-catalog':{defaultUi:()=>({branding:{companyName:'Legacy fixture ISP'}})},
+   '../lib/ui-contract':{validateUi:c=>{if(!c?.branding)throw Error('invalid')}}
+ });
+ const brandRequest=new Request('https://tenant.example.invalid/api/mobile/unified-login?view=branding');
+ const fixtureBrand={companyName:'Another fixture ISP',tagline:{en:'Test',bn:'নমুনা'},logoMode:'uploaded',logoAsset:'a12345678-1234-1234-1234-123456789012',address:'not-public',helpline:'not-in-projection'};
+ const invokeBrand=(branding,revision=1,req=brandRequest)=>brandRoute.loader({request:req,context:{cloudflare:{env:{DB:{snapshot:{revision,config:{branding,privateToken:'not-public'}}}}}}});
+ const brandResponse=await invokeBrand(fixtureBrand);
+ assert.equal(brandResponse.status,200);
+ const projected=await brandResponse.json();
+ assert.deepEqual(Object.keys(projected).sort(),['companyName','logoHidden','logoPath','success','tagline'].sort());
+ assert.equal(projected.companyName,fixtureBrand.companyName);
+ assert.equal(projected.logoPath,'/ui-assets/'+fixtureBrand.logoAsset);
+ assert.equal(brandResponse.headers.get('Cache-Control'),'private, no-store');
+ assert.equal((await (await invokeBrand({...fixtureBrand,logoMode:'builtin'})).json()).logoPath,null,'Another tenant must not inherit legacy artwork');
+ assert.equal((await (await invokeBrand({...fixtureBrand,companyName:'Legacy fixture ISP',logoMode:'builtin'})).json()).logoPath,'/jupiter-logo.png');
+ assert.equal((await (await invokeBrand({...fixtureBrand,logoMode:'hidden'})).json()).logoHidden,true);
+ assert.equal((await invokeBrand(fixtureBrand,0)).status,503);
+ assert.equal((await invokeBrand(fixtureBrand,1,new Request('https://tenant.example.invalid/api/mobile/unified-login'))).status,405);
+ console.log('PASS public brand projection, no inherited tenant logo or private config, exact resource method and no-store');
  console.log('PASS published ERP mobile menu: order, hidden parents, UI capabilities, native allowlist, staff rights, unauthenticated/503 fail-closed and no public route.');
 })().catch(error=>{console.error(error);process.exitCode=1});

@@ -14,11 +14,11 @@ let oldDeleteStarted;
 const pendingOldDelete = new Promise(resolve => { oldDeleteStarted = resolve; });
 const blockedOldDelete = new Promise(resolve => { releaseOldDelete = resolve; });
 const requests = [], destinations = [], transport = [];
-function load(origin, platform = 'android') {
+function load(origin, platform = 'android', webOrigin, body={success:true}) {
 const exports = {};
 vm.runInNewContext(compiled, {
-  exports, process: { env: { EXPO_PUBLIC_ERP_ORIGIN: origin } }, URL, Headers, FormData, Response, console,
-  fetch: async (url, init) => { requests.push(init.headers.get('Authorization')); destinations.push({url, redirect:init.redirect}); transport.push({credentials:init.credentials, cookie:init.headers.get('Cookie'), authorization:init.headers.get('Authorization')}); return Response.json({ success: true }); },
+  exports, process: { env: { EXPO_PUBLIC_ERP_ORIGIN: origin } }, window:webOrigin ? {location:{origin:webOrigin}} : undefined, URL, Headers, FormData, Response, console,
+  fetch: async (url, init) => { const headers=new Headers(init.headers); requests.push(headers.get('Authorization')); destinations.push({url, redirect:init.redirect}); transport.push({credentials:init.credentials, cookie:headers.get('Cookie'), authorization:headers.get('Authorization')}); return Response.json(body); },
   require(id) {
     if (id === 'react-native') return { Platform: { OS: platform } };
     if (id === 'expo-secure-store') return {
@@ -108,3 +108,18 @@ await load('https://erp.example.test','web').apiRequest('/api/mobile/session',{c
 assert.deepEqual(transport.at(-1),{credentials:'include',cookie:null,authorization:null});
 assert.equal(reads,beforeWebReads,'Web cookie transport does not read native SecureStore');
 console.log('PASS native bearer-only transport, no caller credentials, preserved web cookie mode (mock transport; device enforcement still required)');
+
+const priorBrandReads=reads, priorBrandRequests=requests.length;
+await assert.rejects(load(undefined).apiRequest('/api/mobile/session'), /configured HTTPS origin/);
+assert.equal(reads,priorBrandReads);assert.equal(requests.length,priorBrandRequests);
+await load('https://wrong.example.test','web','https://tenant-b.example.test').apiRequest('/api/mobile/session');
+assert.equal(destinations.at(-1).url,'https://tenant-b.example.test/api/mobile/session','Hosted web follows actual tenant origin');
+const sampleBrand={success:true,companyName:'Fixture ISP',tagline:{en:'Fixture',bn:'নমুনা'},logoPath:'/ui-assets/a12345678-1234-1234-1234-123456789012',logoHidden:false,privateToken:'must-not-return'};
+const projection=await load('https://tenant-b.example.test','android',undefined,sampleBrand).readMobileBrand();
+assert.equal(projection.companyName,'Fixture ISP');
+assert.equal(projection.logoPath,sampleBrand.logoPath);
+assert.equal(Object.hasOwn(projection,'privateToken'),false);
+assert.deepEqual(transport.at(-1),{credentials:'omit',cookie:null,authorization:null});
+assert.equal(reads,priorBrandReads,'Public branding must not read native bearer storage');
+assert.equal(await load('https://tenant-b.example.test','android',undefined,{...sampleBrand,logoPath:'https://evil.example.test/logo.png'}).readMobileBrand(),null);
+console.log('PASS configured tenant origin, no native fallback, same-origin hosted web, public brand projection and no credential forwarding');

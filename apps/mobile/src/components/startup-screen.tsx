@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, Platform, StyleSheet, View, type ImageResizeMode } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
-import { BrandLogo } from './brand';
+import { BrandLogo, useMobileBrand } from './brand';
 
 // This is the original portrait preview approved by the owner, without edits.
 const artwork = require('../../assets/images/startup-screen.png');
@@ -27,6 +27,8 @@ async function releaseNativeSplash() {
 }
 
 export function StartupScreen({ onFinished }: { onFinished: () => void }) {
+  const {brand,ready}=useMobileBrand();
+  const approvedArtwork=brand?.logoPath === '/jupiter-logo.png' && !brand.logoHidden;
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [imageSettled, setImageSettled] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
@@ -47,23 +49,23 @@ export function StartupScreen({ onFinished }: { onFinished: () => void }) {
   }, [finish]);
 
   useEffect(() => {
-    if (!laidOut || !imageSettled) return;
+    if (!laidOut || !ready || (approvedArtwork && !imageSettled)) return;
     // Release the OS splash only after the artwork is decoded and laid out.
     void releaseNativeSplash();
     const timer = setTimeout(finish, MIN_DISPLAY_MS);
     return () => clearTimeout(timer);
-  }, [laidOut, imageSettled, finish]);
+  }, [laidOut, imageSettled, finish, approvedArtwork, ready]);
 
   return <View
     style={styles.screen}
     accessible
     accessibilityRole="progressbar"
-    accessibilityLabel="Jupiter Online Services"
+    accessibilityLabel={brand?.companyName || "ISP ERP"}
     accessibilityState={{ busy: true }}
     onLayout={({ nativeEvent: { layout } }) => setViewport({ width: layout.width, height: layout.height })}
   >
     <StatusBar hidden animated={false}/>
-    {imageFailed ? <BrandLogo/> : <Image
+    {!approvedArtwork || imageFailed ? <BrandLogo/> : <Image
       source={artwork}
       style={styles.artwork}
       resizeMode={resizeModeFor(viewport.width, viewport.height)}

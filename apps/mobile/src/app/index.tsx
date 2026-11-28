@@ -11,13 +11,13 @@ import { useMobileLanguage } from '@/lib/mobile-language';
 import { useMobileMenu } from '@/components/mobile-menu-provider';
 import { branchPopTitle, menuLabel, visibleNativeMenu } from '@/lib/mobile-menu';
 import { AppIcon, type AppIconName } from '@/components/app-icon';
-import { BrandLogo } from '@/components/brand';
+import { BrandLogo, useMobileBrand } from '@/components/brand';
 import { MobileShell } from '@/components/mobile-shell';
 import { InstallPwaButton } from '@/components/install-pwa';
 import { PasswordRecovery } from '@/components/password-recovery';
 
 const bn: Record<string,string> = {
-  'Home':'হোম','Welcome back':'আবার স্বাগতম','Your ISP, in your hands.':'আপনার আইএসপি এখন হাতের মুঠোয়।','Sign in to your JupiterBD account':'আপনার JupiterBD অ্যাকাউন্টে লগ ইন করুন',
+  'Home':'হোম','Welcome back':'আবার স্বাগতম','Your ISP, in your hands.':'আপনার আইএসপি এখন হাতের মুঠোয়।','Sign in to your account':'আপনার অ্যাকাউন্টে লগ ইন করুন',
   'Client code / User name':'ক্লায়েন্ট কোড / ইউজার নেম','Password':'পাসওয়ার্ড','Log in':'লগ ইন','Signing in…':'লগ ইন হচ্ছে…','Show password':'পাসওয়ার্ড দেখুন','Hide password':'পাসওয়ার্ড লুকান',
   'Identity is required':'লগইন আইডি বা ক্লায়েন্ট কোড লিখুন','Password is required':'পাসওয়ার্ড লিখুন','Staff password recovery':'স্টাফ পাসওয়ার্ড পুনরুদ্ধার',
   'Customers: contact your ISP support to reset your portal password.':'গ্রাহক হলে পোর্টাল পাসওয়ার্ড পুনরায় সেট করতে আপনার আইএসপির অনুমোদিত সহায়তায় যোগাযোগ করুন।',
@@ -34,6 +34,8 @@ const bn: Record<string,string> = {
 export default function HomeScreen() {
   const { identity, loading, login, error: authError } = useAuth();
   const { language, setLanguage } = useMobileLanguage();
+  const {brand}=useMobileBrand();
+  const companyName=brand?.companyName || 'ISP ERP';
   const {config: menuConfig, refresh:refreshMenu}=useMobileMenu();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -75,7 +77,7 @@ export default function HomeScreen() {
     router.push({pathname:'/operations',params:{module:key,language}});
   };
   const openPasswordRecovery=()=>{if(!loginInFlight.current&&!busy)setRecoveryOpen(true);};
-  const openAlternativeRecovery=()=>{const target=`${ERP_ORIGIN}/forgot-password`;if(Platform.OS==='web'&&typeof window!=='undefined')window.location.assign(target);else void Linking.openURL(target).catch(()=>setMessage(language==='bn'?'রিকভারি পেজ খোলা যায়নি।':'Unable to open the recovery page.'));setRecoveryOpen(false);};
+  const openAlternativeRecovery=()=>{if(!ERP_ORIGIN){setMessage('ERP installation is not configured.');return;}const target=`${ERP_ORIGIN}/forgot-password`;if(Platform.OS==='web'&&typeof window!=='undefined')window.location.assign(target);else void Linking.openURL(target).catch(()=>setMessage(language==='bn'?'রিকভারি পেজ খোলা যায়নি।':'Unable to open the recovery page.'));setRecoveryOpen(false);};
   const submit=async()=>{
     if(loginInFlight.current || busy)return;
     setMessage('');
@@ -116,7 +118,7 @@ export default function HomeScreen() {
       {show:can('billing.view'),label:'Invoices',value:stats?.invoices,icon:'billing' as const,key:'billing' as const},
       {show:can('billing.view'),label:'Unpaid invoices',value:stats?.unpaidInvoices,icon:'collection' as const,key:'billing' as const},
     ].filter(item=>item.show);
-    return <MobileShell title="JupiterBD ERP" subtitle={t('Home')} activeTab="home"><ScrollView contentContainerStyle={styles.page} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>void refresh()} tintColor="#496f9d"/>} keyboardShouldPersistTaps="handled">
+    return <MobileShell title={companyName} subtitle={t('Home')} activeTab="home"><ScrollView contentContainerStyle={styles.page} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={()=>void refresh()} tintColor="#496f9d"/>} keyboardShouldPersistTaps="handled">
       <View style={styles.welcomeCard}><View style={styles.avatar}><Text style={styles.avatarText}>{identity.name.trim().slice(0,1).toUpperCase()}</Text></View><View style={styles.welcomeInfo}><Text style={styles.eyebrow}>{t('Welcome back')}</Text><Text style={styles.personName} numberOfLines={2}>{identity.name}</Text><Text style={styles.role}>{identity.role} · {t('Verified account')}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={language==='bn'?'অ্যাকাউন্ট':'Account'} onPress={()=>router.push('/account')} style={styles.accountButton}><AppIcon name="person" size={30}/></Pressable></View>
       {can('customers.view') && <View style={styles.searchBox}><AppIcon name="search" size={22}/><TextInput value={search} onChangeText={setSearch} placeholder={t('Search clients by name, code or phone')} placeholderTextColor="#8793a1" accessibilityLabel={t('Search clients by name, code or phone')} returnKeyType="search" maxLength={100} style={styles.searchInput} onSubmitEditing={()=>router.push({pathname:'/operations',params:{module:'customers',q:search.trim(),language}})}/><Pressable accessibilityRole="button" accessibilityLabel={t('Search')} onPress={()=>router.push({pathname:'/operations',params:{module:'customers',q:search.trim(),language}})} style={styles.searchAction}><AppIcon name="arrow" color="#fff" size={22}/></Pressable></View>}
       <View style={styles.sectionHeading}><Text style={styles.sectionTitle}>{t('Quick actions')}</Text><Pressable onPress={()=>void refresh()} accessibilityRole="button" accessibilityLabel={t('Refresh')} style={styles.refreshButton}>{refreshing?<ActivityIndicator size="small" color="#496f9d"/>:<AppIcon name="refresh" size={21}/>}</Pressable></View>
@@ -133,8 +135,8 @@ export default function HomeScreen() {
 
   return <SafeAreaView style={styles.loginSafe}><StatusBar style="dark"/><KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}><ScrollView contentContainerStyle={styles.loginPage} keyboardShouldPersistTaps="handled">
     <Pressable accessibilityRole="button" accessibilityLabel={language==='en'?'বাংলা ভাষা':'English language'} onPress={()=>setLanguage(language==='en'?'bn':'en')} style={styles.languageButton}><Text style={styles.languageText}>{language==='en'?'বাংলা':'EN'}</Text></Pressable>
-    <View style={styles.loginBrand}><BrandLogo style={styles.loginLogo}/><Text style={styles.productName}>JupiterBD ERP</Text><Text style={styles.loginTagline}>{t('Your ISP, in your hands.')}</Text></View>
-    <View style={styles.loginForm}><Text style={styles.loginTitle}>{t('Welcome back')}</Text><Text style={styles.loginSubtitle}>{t('Sign in to your JupiterBD account')}</Text>
+    <View style={styles.loginBrand}><BrandLogo style={styles.loginLogo}/><Text style={styles.productName}>{companyName}</Text><Text style={styles.loginTagline}>{brand?.tagline[language] || t('Your ISP, in your hands.')}</Text></View>
+    <View style={styles.loginForm}><Text style={styles.loginTitle}>{t('Welcome back')}</Text><Text style={styles.loginSubtitle}>{t('Sign in to your account')}</Text>
       <Text style={styles.fieldLabel}>{language==='bn'?'ইউজার আইডি':'User ID'}</Text><TextInput value={identifier} onChangeText={setIdentifier} placeholder={language==='bn'?'ইউজার আইডি':'User ID'} placeholderTextColor="#8a96a5" autoCapitalize="none" autoCorrect={false} autoComplete="username" maxLength={254} accessibilityLabel={language==='bn'?'ইউজার আইডি':'User ID'} style={styles.input}/>
       <Text style={styles.fieldLabel}>{t('Password')}</Text><View style={styles.passwordRow}><TextInput value={password} onChangeText={setPassword} placeholder={t('Password')} placeholderTextColor="#8a96a5" secureTextEntry={!showPassword} autoCapitalize="none" autoComplete="current-password" maxLength={256} onSubmitEditing={()=>void submit()} accessibilityLabel={t('Password')} style={styles.passwordInput}/><Pressable accessibilityRole="button" accessibilityLabel={t(showPassword?'Hide password':'Show password')} onPress={()=>setShowPassword(!showPassword)} style={styles.eyeButton}><AppIcon name={showPassword?'eyeOff':'eye'} size={22}/></Pressable></View>
       <Pressable onPress={openPasswordRecovery} disabled={busy} accessibilityRole="button" style={styles.recoveryButton}><Text style={styles.linkText}>{language==='bn'?'পাসওয়ার্ড ভুলে গেছেন?':'Forgot password?'}</Text></Pressable>
