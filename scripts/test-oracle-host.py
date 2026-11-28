@@ -1110,6 +1110,65 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.acks, [])
         self.assertEqual(self.executions, [])
 
+    def test_interrupted_credential_publication_recovers_uncertainty_without_write(self):
+        delivery = self.exact_delivery()
+        original = self.controller.persist_pending
+        def interrupt(fd, name, value):
+            if name.endswith(".json"):
+                raise SystemExit("fixture interrupted before intent publication")
+            return original(fd, name, value)
+        def authorize(endpoint, key, attempt, binding, mode, probe):
+            self.assertEqual(mode, "check")
+            return binding
+        with patch.object(self.controller, "management_authorization_post", side_effect=authorize), \
+             patch.object(self.controller, "persist_pending", side_effect=interrupt):
+            with self.assertRaises(SystemExit):
+                self.delivered(delivery)
+        self.assertEqual(self.executions, [])
+        self.controller = load("oracle-host-controller")
+        with patch.object(self.controller, "management_authorization_post") as check:
+            with self.assertRaisesRegex(ValueError, "receipt recovery required"):
+                self.delivered(delivery)
+            check.assert_not_called()
+        def send(endpoint, key, attempt, record, probe):
+            self.assertEqual((endpoint, key, attempt), (self.endpoint, "c"*64, "d"*64))
+            return self.ack(record)
+        self.fail_ack = True
+        counts = self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe, send=send)
+        self.assertEqual(counts["management_receipts_deferred"], 1)
+        self.fail_ack = False
+        counts = self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe, send=send)
+        self.assertEqual(counts["management_receipts_acked"], 1)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assertEqual(self.acks[0]["result"]["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.executions, [])
+        self.assertEqual(list((self.root/"router-management").glob("*.credential")), [])
+        self.assert_no_secret()
+
+    def test_credential_only_wrong_key_and_legacy_sidecar_remain_fenced(self):
+        binding = self.exact_delivery()["binding"]
+        name = hashlib.sha256(self.controller.wire_bytes([self.endpoint, 5, 7])).hexdigest() + ".json"
+        with self.controller.measurement_directory(self.root, "router-management") as fd:
+            self.controller.retained_management_token(fd, name, binding, "c"*64, "d"*64",
+                                                      self.probe, create=True)
+        with patch.object(self.controller, "management_ack_post") as send:
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "e"*64, self.probe)
+            self.assertEqual(counts["management_receipts_deferred"], 1)
+            send.assert_not_called()
+        sidecar = self.root/"router-management"/(name+".credential")
+        record = json.loads(sidecar.read_text())
+        record.pop("binding")
+        sidecar.write_text(json.dumps(record))
+        with patch.object(self.controller, "management_ack_post") as send:
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+            self.assertEqual(counts["management_receipts_deferred"], 1)
+            send.assert_not_called()
+        self.assertFalse((self.root/"router-management"/name).exists())
+        self.assertEqual(self.executions, [])
+        self.assertEqual(self.acks, [])
+
     def test_host_cycle_recovers_retained_receipt_before_manifest(self):
         self.fail_ack = True
         with patch.object(self.controller, "management_ack_post",

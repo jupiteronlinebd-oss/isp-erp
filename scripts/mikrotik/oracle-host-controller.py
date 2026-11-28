@@ -588,11 +588,15 @@ def retained_management_token(fd, name, binding, installation_token, attempt_tok
         if attempt_token is None:
             raise ValueError("missing scoped management credential")
         persist_pending(fd, sidecar, {"binding_hash": identity, "host_key_hash": host_key,
-                                      "attempt_token": attempt_token})
+                                      "attempt_token": attempt_token, "binding": binding})
         return attempt_token
     record = existing[0]
-    if (type(record) is not dict or set(record) != {"binding_hash", "host_key_hash", "attempt_token"}
+    if (type(record) is not dict or set(record) not in (
+                {"binding_hash", "host_key_hash", "attempt_token"},
+                {"binding_hash", "host_key_hash", "attempt_token", "binding"})
             or record["binding_hash"] != identity or record["host_key_hash"] != host_key
+            or ("binding" in record and hashlib.sha256(json.dumps(record["binding"], sort_keys=True,
+                separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest() != identity)
             or not isinstance(record["attempt_token"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", record["attempt_token"])
             or record["attempt_token"] == installation_token
@@ -732,6 +736,10 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         if saved is None:
             if result is not None or acked is not None:
                 raise ValueError("management journal missing intent")
+            # A credential-only slot may be an interrupted or damaged journal.
+            # Do not interpret missing intent as permission to execute again.
+            if read_pending(fd, name + ".credential", probe) is not None:
+                raise ValueError("management credential without intent; receipt recovery required")
             if not authorized():
                 raise ValueError("management claim no longer authorized")
             # Retain only the scoped ACK credential before any possible write.
@@ -860,8 +868,17 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
         result = read_pending(fd, name + ".result", probe)
         acked = read_pending(fd, name + ".acked", probe)
         if saved is None:
-            raise ValueError("management journal missing intent")
-        intent = saved[0]
+            # Only new-format scoped sidecars can recover a missing intent.
+            # Never infer that the device was not touched: report uncertainty.
+            if result is not None or acked is not None:
+                raise ValueError("management journal missing intent")
+            retained = read_pending(fd, name + ".credential", probe)
+            credential_record = retained[0] if retained is not None else None
+            if type(credential_record) is not dict or "binding" not in credential_record:
+                raise ValueError("management journal missing intent")
+            intent = {"binding": credential_record["binding"]}
+        else:
+            intent = saved[0]
         binding = intent.get("binding") if type(intent) is dict and set(intent) == {"binding"} else None
         if (type(binding) is not dict or binding.get("endpoint") != endpoint
                 or binding.get("router_id") != router_id or binding.get("command_id") != command_id
@@ -881,6 +898,8 @@ def retry_management_receipt(state_root, endpoint, router_id, command_id, attemp
                 raise ValueError("management result binding changed; retained")
         attempt_token = retained_management_token(fd, name, binding, installation_token, attempt_token, probe)
         management_receipt_payload(endpoint, installation_token, attempt_token, record, probe)
+        if saved is None:
+            persist_pending(fd, name, intent)
         if result is None:
             persist_pending(fd, name + ".result", record)
         if acked is not None:
@@ -940,7 +959,13 @@ def resume_management_receipts(state_root, endpoint, installation_token, probe, 
                 name = sidecar.removesuffix(".credential")
                 try:
                     saved = read_pending(fd, name, probe)
-                    intent = saved[0] if saved is not None else None
+                    if saved is not None:
+                        intent = saved[0]
+                    else:
+                        retained = read_pending(fd, sidecar, probe)
+                        credential_record = retained[0] if retained is not None else None
+                        intent = {"binding": credential_record["binding"]} if (
+                            type(credential_record) is dict and "binding" in credential_record) else None
                     binding = intent.get("binding") if type(intent) is dict and set(intent) == {"binding"} else None
                     if type(binding) is not dict or binding.get("endpoint") != endpoint:
                         continue
