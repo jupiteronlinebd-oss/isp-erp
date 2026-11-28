@@ -227,7 +227,7 @@ export default function PaymentSettings(){
     return <article key={c.id} style={{border:"1px solid #cbd5e1",borderRadius:12,padding:16,background:"#fff"}}>
      <h3 style={{margin:"0 0 8px",color:"#0088CC"}}>{c.name}</h3><small>{c.category}</small>
      <p>{rows.length?rows.map(m=>m.environment.toUpperCase()+" · "+m.status).join(", "):"SANDBOX · Not configured"}</p>
-     <p>Portal visibility: {scopes.some(x=>x.enabled===1)?"Enabled":"Disabled"}</p>
+     {rows.map(m=><p key={m.id} style={{fontSize:12}}>{m.account_name}: {m.activation_at_ms===null?"Activation not set":m.activation_at_ms>Date.now()?"Scheduled":"Started"} · {m.expiry_at_ms!==null&&m.expiry_at_ms<=Date.now()?"Expired":m.expiry_at_ms===null?"No expiry":"Expires "+new Date(m.expiry_at_ms).toISOString().slice(0,10)}<br/>Activation: {m.activation_at_ms===null?"Not set":new Date(m.activation_at_ms).toISOString().slice(0,10)} (UTC)</p>)}<p>Portal visibility: {scopes.some(x=>x.enabled===1)?"Enabled":"Disabled"}</p>
      <p style={{fontSize:12}}>Last callback: {rows.some(m=>m.last_callback_at)?"Received · "+rows.map(m=>m.last_callback_at).filter(Boolean).sort().at(-1):"Not Verified"}<br/>Last verification: {rows.some(m=>m.last_verification_at)?rows.map(m=>m.last_verification_at).filter(Boolean).sort().at(-1):"Not Verified"}</p>
      <button type="button" onClick={()=>{setMerchantProvider(c.id);setScopeProvider(c.id);setMerchantBranch(filterBranch);setScopeBranch(filterBranch);setDrawer(true);}} style={{background:"#0088CC",color:"#fff",padding:"9px 14px",border:0,borderRadius:8}}>Configure →</button>
     </article>
