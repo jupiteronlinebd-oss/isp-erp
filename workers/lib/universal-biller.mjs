@@ -71,7 +71,7 @@ export function createMockBiller({scope,secret,merchantId,mapping=MOCK_JSON_MAPP
   if(!await store.consumeNonce(scope,auth.nonce))throw Error('Replay');
   if(operation==='fetch-bill')return store.fetchBill(scope,request.customerCode);
   const verified=await verifyProvider(scope,request.orderId,request.trxId);
-  if(!verified||verified.tenantId!==scope.tenantId||verified.provider!==scope.provider||verified.accountRef!==scope.accountRef||names.some(k=>verified[k]!==request[k]))throw Error('Independent provider verification mismatch');
+  if(!verified||verified.settlementAllowed===false||own(verified,'evidenceStatus')||verified.tenantId!==scope.tenantId||verified.provider!==scope.provider||verified.accountRef!==scope.accountRef||names.some(k=>verified[k]!==request[k]))throw Error('Independent provider verification mismatch');
   return store.settleOnce(scope,request);
  };
 }
@@ -127,7 +127,7 @@ export async function verifyMockSslcommerzOrder({scope,expected,validationId,que
  // The provider response does not attest ERP customer/invoice or installation.
  // These are copied only from the stored expected order. Do not return card
  // data, raw responses, credentials or a claim of a live financial settlement.
- return {...order,status:'success'};
+ return {...order,evidenceStatus:'synthetic-payment-verified',settlementAllowed:false};
 }
 
 // shurjoPay verification response contract. Synthetic, no transport or settlement.
@@ -167,7 +167,7 @@ export async function verifyMockShurjopayOrder({scope,expected,providerOrderId,q
     (own(receipt,'transaction_status')&&!['Success','Successful','Completed'].includes(receipt.transaction_status)))throw Error('shurjoPay verification mismatch or review required');
  // Store/account identity is supplied by the independently scoped mock query,
  // not attested by this public response. Never expose raw card or payer data.
- return {...order,status:'success'};
+ return {...order,evidenceStatus:'synthetic-payment-verified',settlementAllowed:false};
 }
 
 // Stripe direct-account test-mode contract: retrieve PaymentIntent with
@@ -196,7 +196,7 @@ export async function verifyMockStripeOrder({scope,expected,queryIntent}){
     c.amount_captured!==order.amountMinor||c.amount_refunded!==0||c.paid!==true||c.captured!==true||
     c.refunded!==false||c.disputed!==false||c.review!==null||c.transfer_data!==null||c.on_behalf_of!==null)throw Error('Stripe verification mismatch or review required');
  // No raw payment object, customer data, client secret or claim of settlement.
- return {...order,status:'success'};
+ return {...order,evidenceStatus:'synthetic-payment-verified',settlementAllowed:false};
 }
 
 // Razorpay Orders/Payments readback contract: synthetic BDT-only scope.
@@ -227,7 +227,7 @@ export async function verifyMockRazorpayOrder({scope,expected,queryOrderAndPayme
     p.captured!==true||p.amount_refunded!==0||p.refund_status!==null||p.error_code!==null)
     throw Error('Razorpay verification mismatch or review required');
  // No raw provider data, financial ledger write, or activation.
- return {...order,status:'success'};
+ return {...order,evidenceStatus:'synthetic-payment-verified',settlementAllowed:false};
 }
 
 // PayPal REST Orders v2 sandbox evidence; no settlement or network transport.

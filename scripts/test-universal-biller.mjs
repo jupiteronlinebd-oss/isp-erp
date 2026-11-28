@@ -9,6 +9,9 @@ const fixtureStore=()=>{const nonces=new Set(),transactions=new Map(),invoices=n
 const run=async(provider)=>{const scope={tenantId:'fixture-a',provider,accountRef:'fixture-account',environment:'sandbox',synthetic:true};const store=fixtureStore();let verified={...base,tenantId:scope.tenantId,provider,accountRef:scope.accountRef};const handle=createMockBiller({scope,secret:key,merchantId:base.merchantId,store,verifyProvider:async()=>verified});let nonce=0;
  const send=async(op,body=base,override={},signScope=scope)=>{const raw=JSON.stringify(body),n='nonce-'+(++nonce),signature=await signMockBiller(signScope,key,op,now,n,raw);return handle(op,raw,{timestamp:now,nonce:n,signature,now,...override});};
  eq(await send('fetch-bill'),{invoiceId:'INV-1',outstandingMinor:60000});await rejects(()=>send('pay-bill',base,{signature:'0'.repeat(64)}));await rejects(()=>send('pay-bill',base,{now:now+300001}));await rejects(()=>send('pay-bill',base,{allowedIps:['192.0.2.1'],sourceIp:'192.0.2.2'}));await rejects(()=>send('pay-bill',base,{}, {...scope,tenantId:'fixture-b'}));await rejects(()=>send('pay-bill',{...base,merchantId:'OTHER'}));await rejects(()=>send('pay-bill',{...base,amountMinor:1}));eq(store.ledger.length,0);
+ verified={...verified,evidenceStatus:'synthetic-payment-verified',settlementAllowed:false};await rejects(()=>send('pay-bill'));eq(store.ledger.length,0);eq(store.outbox.length,0);
+ delete verified.settlementAllowed;await rejects(()=>send('pay-bill'));eq(store.ledger.length,0);delete verified.evidenceStatus;
+ verified.settlementAllowed=false;await rejects(()=>send('pay-bill'));eq(store.ledger.length,0);delete verified.settlementAllowed;
  const n='replay',raw=JSON.stringify(base),signature=await signMockBiller(scope,key,'pay-bill',now,n,raw),auth={timestamp:now,nonce:n,signature,now};eq(await handle('pay-bill',raw,auth),{duplicate:false,paid:true});await rejects(()=>handle('pay-bill',raw,auth));eq(await send('pay-bill'),{duplicate:true});eq(store.ledger.length,1);eq(store.outbox.length,1);eq(store.outbox[0].state,'queued-not-acked');eq(await send('fetch-bill'),{invoiceId:'INV-1',outstandingMinor:0});verified={...verified,amountMinor:1};await rejects(()=>send('pay-bill',{...base,amountMinor:1}));eq(store.ledger.length,1);
 };
 for(const provider of [...BILLER_PROVIDERS,...BANGLA_QR_PROVIDERS])await run(provider);
@@ -18,19 +21,20 @@ eq(crc16Ccitt('123456789'),'29B1');const tlv=(t,v)=>t+String(v.length).padStart(
 
  // SSLCommerz response fixtures use the documented validation fields, not the
  // callback body. Only an independently injected mock query may supply them.
+ const evidenceOnly=({status,...order})=>({...order,evidenceStatus:'synthetic-payment-verified',settlementAllowed:false});
  const sslScope={tenantId:'fixture-a',provider:'SSL_COMMERZ_PAYBILL',accountRef:'fixture-account',environment:'sandbox',synthetic:true};
  const sslOrder={...base,tenantId:sslScope.tenantId,provider:sslScope.provider,accountRef:sslScope.accountRef};
  const sslReceipt={status:'VALID',tran_id:base.orderId,val_id:'VAL-1',bank_tran_id:base.trxId,amount:'600.00',currency:'BDT',risk_level:'0',currency_type:'BDT',currency_amount:'600.00',APIConnect:'DONE',card_no:'SYNTHETIC'};
  const sslVerify=(receipt=sslReceipt,overrides={})=>verifyMockSslcommerzOrder({scope:sslScope,expected:sslOrder,validationId:'VAL-1',queryValidation:async(scope,id)=>{eq(scope,sslScope);eq(id,'VAL-1');return receipt;},...overrides});
- eq(await sslVerify(),sslOrder);
- eq(await sslVerify({...sslReceipt,status:'VALIDATED',risk_level:0}),sslOrder);
+ eq(await sslVerify(),evidenceOnly(sslOrder));
+ eq(await sslVerify({...sslReceipt,status:'VALIDATED',risk_level:0}),evidenceOnly(sslOrder));
  for(const changes of [{status:'FAILED'},{status:'CANCEL'},{status:'INVALID_TRANSACTION'},{risk_level:'1'},{risk_level:undefined},{tran_id:'OTHER'},{val_id:'OTHER'},{bank_tran_id:'OTHER'},{amount:'599.99'},{amount:'6e2'},{amount:600},{amount:'600.001'},{currency:'USD'},{currency_type:'USD'},{currency_amount:'599.99'},{APIConnect:'FAILED'}])await rejects(()=>sslVerify({...sslReceipt,...changes}));
  await rejects(()=>sslVerify(sslReceipt,{scope:{...sslScope,environment:'live'}}));
  await rejects(()=>sslVerify(sslReceipt,{expected:{...sslOrder,tenantId:'fixture-b'}}));
  await rejects(()=>sslVerify(sslReceipt,{expected:{...sslOrder,accountRef:'other-account'}}));
  await rejects(()=>sslVerify(sslReceipt,{queryValidation:async()=>{throw Error('synthetic timeout');}}));
  const sslMutable={...sslOrder};const sslResult=await sslVerify(sslReceipt,{expected:sslMutable,queryValidation:async()=>{sslMutable.amountMinor=1;sslMutable.customerCode='OTHER';return sslReceipt;}});
- eq(sslResult,sslOrder);eq(Object.hasOwn(sslResult,'card_no'),false);
+ eq(sslResult,evidenceOnly(sslOrder));eq(Object.hasOwn(sslResult,'status'),false);eq(Object.hasOwn(sslResult,'card_no'),false);
 
 
  // shurjoPay documented verification array and conservative synthetic success fixture.
@@ -38,17 +42,17 @@ eq(crc16Ccitt('123456789'),'29B1');const tlv=(t,v)=>t+String(v.length).padStart(
  const spOrder={...base,tenantId:spScope.tenantId,provider:spScope.provider,accountRef:spScope.accountRef,providerOrderId:'SP-1'};
  const spReceipt={sp_code:'1000',order_id:'SP-1',customer_order_id:base.orderId,bank_trx_id:base.trxId,currency:'BDT',amount:'600.0000',payable_amount:'600.0000',recived_amount:'600.0000',discount_amount:'0.0000',disc_percent:0,usd_amt:'0.0000',bank_status:'Success',transaction_status:'Completed',card_number:'SYNTHETIC'};
  const spVerify=(receipt=[spReceipt],overrides={})=>verifyMockShurjopayOrder({scope:spScope,expected:spOrder,providerOrderId:'SP-1',queryVerification:async(scope,id)=>{eq(scope,spScope);eq(id,'SP-1');return receipt;},...overrides});
- eq(await spVerify(),spOrder);
- eq(await spVerify([{...spReceipt,sp_code:1000,amount:600,payable_amount:'600',received_amount:'600.00'}]),spOrder);
+ eq(await spVerify(),evidenceOnly(spOrder));
+ eq(await spVerify([{...spReceipt,sp_code:1000,amount:600,payable_amount:'600',received_amount:'600.00'}]),evidenceOnly(spOrder));
  for(const changes of [{sp_code:'1001'},{sp_code:1002},{sp_code:undefined},{order_id:'OTHER'},{customer_order_id:'OTHER'},{bank_trx_id:'0'},{bank_trx_id:'OTHER'},{currency:'USD'},{amount:'599.99'},{amount:'600.0001'},{amount:'6e2'},{payable_amount:'599.00'},{recived_amount:'0.0000'},{received_amount:'599.99'},{discount_amount:'1.00'},{disc_percent:1},{usd_amt:'1.00'},{bank_status:'Cancel'},{transaction_status:'Cancelled'}])await rejects(()=>spVerify([{...spReceipt,...changes}]));
  const {recived_amount,...spCorrectSpelling}=spReceipt;
- eq(await spVerify([{...spCorrectSpelling,received_amount:'600.00'}]),spOrder);
+ eq(await spVerify([{...spCorrectSpelling,received_amount:'600.00'}]),evidenceOnly(spOrder));
  await rejects(()=>spVerify([spCorrectSpelling]));await rejects(()=>spVerify([]));await rejects(()=>spVerify([spReceipt,spReceipt]));await rejects(()=>spVerify(spReceipt));await rejects(()=>spVerify([null]));
  await rejects(()=>spVerify([spReceipt],{scope:{...spScope,environment:'live'}}));await rejects(()=>spVerify([spReceipt],{scope:{...spScope,synthetic:false}}));
  await rejects(()=>spVerify([spReceipt],{expected:{...spOrder,tenantId:'other'}}));await rejects(()=>spVerify([spReceipt],{expected:{...spOrder,accountRef:'other'}}));
  await rejects(()=>spVerify([spReceipt],{providerOrderId:'OTHER'}));await rejects(()=>spVerify([spReceipt],{queryVerification:async()=>{throw Error('synthetic timeout');}}));
  const spMutable={...spOrder};const spResult=await spVerify([spReceipt],{expected:spMutable,queryVerification:async()=>{spMutable.providerOrderId='OTHER';spMutable.amountMinor=1;return [spReceipt];}});
- eq(spResult,spOrder);eq(Object.hasOwn(spResult,'card_number'),false);
+ eq(spResult,evidenceOnly(spOrder));eq(Object.hasOwn(spResult,'status'),false);eq(Object.hasOwn(spResult,'card_number'),false);
 
 
  // Stripe direct merchant account, test mode, expanded Charge. Custom
@@ -59,11 +63,11 @@ eq(crc16Ccitt('123456789'),'29B1');const tlv=(t,v)=>t+String(v.length).padStart(
  const stripeIntent={object:'payment_intent',id:'pi_fixture',livemode:false,status:'succeeded',currency:'bdt',amount:60000,amount_received:60000,amount_capturable:0,metadata:{erp_order_id:base.orderId},review:null,transfer_data:null,on_behalf_of:null,latest_charge:stripeCharge,client_secret:'synthetic-not-a-key'};
  const stripeResult={accountId:'acct_fixture',intent:stripeIntent};
  const stripeVerify=(receipt=stripeResult,overrides={})=>verifyMockStripeOrder({scope:stripeScope,expected:stripeOrder,queryIntent:async(scope,account,id)=>{eq(scope,stripeScope);eq(account,'acct_fixture');eq(id,'pi_fixture');return receipt;},...overrides});
- const stripeVerified=await stripeVerify();eq(stripeVerified,stripeOrder);eq(Object.hasOwn(stripeVerified,'client_secret'),false);eq(Object.hasOwn(stripeVerified,'billing_details'),false);
+ const stripeVerified=await stripeVerify();eq(stripeVerified,evidenceOnly(stripeOrder));eq(Object.hasOwn(stripeVerified,'status'),false);eq(Object.hasOwn(stripeVerified,'client_secret'),false);eq(Object.hasOwn(stripeVerified,'billing_details'),false);
  for(const changes of [{object:'charge'},{id:'pi_other'},{livemode:true},{livemode:undefined},{status:'processing'},{status:'requires_capture'},{currency:'usd'},{amount:59999},{amount:'60000'},{amount_received:59999},{amount_capturable:1},{metadata:{erp_order_id:'OTHER'}},{metadata:null},{review:'prv_fixture'},{transfer_data:{destination:'acct_other'}},{on_behalf_of:'acct_other'},{latest_charge:'ch_fixture'},{latest_charge:null}])await rejects(()=>stripeVerify({...stripeResult,intent:{...stripeIntent,...changes}}));
  for(const changes of [{object:'payment_intent'},{id:'ch_other'},{payment_intent:'pi_other'},{livemode:true},{status:'failed'},{currency:'usd'},{amount:59999},{amount_captured:59999},{amount_refunded:1},{paid:false},{captured:false},{refunded:true},{disputed:true},{disputed:undefined},{review:'prv_fixture'},{transfer_data:{destination:'acct_other'}},{on_behalf_of:'acct_other'}])await rejects(()=>stripeVerify({...stripeResult,intent:{...stripeIntent,latest_charge:{...stripeCharge,...changes}}}));
  await rejects(()=>stripeVerify({...stripeResult,accountId:'acct_other'}));await rejects(()=>stripeVerify(null));await rejects(()=>stripeVerify(stripeResult,{scope:{...stripeScope,environment:'live'}}));await rejects(()=>stripeVerify(stripeResult,{scope:{...stripeScope,synthetic:false}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,tenantId:'other'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,accountRef:'other'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,merchantId:'wrong'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,providerOrderId:'wrong'}}));await rejects(()=>stripeVerify(stripeResult,{expected:{...stripeOrder,currency:'USD'}}));await rejects(()=>stripeVerify(stripeResult,{queryIntent:async()=>{throw Error('synthetic timeout');}}));
- const mutableStripeOrder={...stripeOrder};const immutableStripeResult=await stripeVerify(stripeResult,{expected:mutableStripeOrder,queryIntent:async()=>{mutableStripeOrder.amountMinor=1;mutableStripeOrder.providerOrderId='pi_other';return stripeResult;}});eq(immutableStripeResult,stripeOrder);
+ const mutableStripeOrder={...stripeOrder};const immutableStripeResult=await stripeVerify(stripeResult,{expected:mutableStripeOrder,queryIntent:async()=>{mutableStripeOrder.amountMinor=1;mutableStripeOrder.providerOrderId='pi_other';return stripeResult;}});eq(immutableStripeResult,evidenceOnly(stripeOrder));
 
 async function razorpayAssertions(eq,rejects,verifyMockRazorpayOrder,base){
  const scope={tenantId:'fixture-a',provider:'razorpay',accountRef:'fixture-account',environment:'sandbox',synthetic:true};
@@ -72,7 +76,7 @@ async function razorpayAssertions(eq,rejects,verifyMockRazorpayOrder,base){
  const payment={entity:'payment',id:'pay_fixture',order_id:'order_fixture',currency:'BDT',amount:60000,status:'captured',captured:true,amount_refunded:0,refund_status:null,error_code:null,email:'synthetic@example.invalid',contact:'synthetic'};
  const fixture={accountId:'acc_fixture',mode:'test',disputeCheck:'clear',order,payment};
  const verify=(receipt=fixture,overrides={})=>verifyMockRazorpayOrder({scope,expected,queryOrderAndPayment:async(s,merchant,id,trx)=>{eq(s,scope);eq(merchant,'acc_fixture');eq(id,'order_fixture');eq(trx,'pay_fixture');return receipt;},...overrides});
- const verified=await verify();eq(verified,expected);eq(Object.hasOwn(verified,'email'),false);eq(Object.hasOwn(verified,'contact'),false);
+ const verified=await verify();eq(verified,evidenceOnly(expected));eq(Object.hasOwn(verified,'status'),false);eq(Object.hasOwn(verified,'email'),false);eq(Object.hasOwn(verified,'contact'),false);
  for(const changes of [{entity:'payment'},{id:'order_other'},{receipt:'OTHER'},{receipt:null},{status:'attempted'},{currency:'INR'},{amount:59999},{amount:'60000'},{amount_paid:59999},{amount_due:1},{amount_due:undefined}])await rejects(()=>verify({...fixture,order:{...order,...changes}}));
  for(const changes of [{entity:'order'},{id:'pay_other'},{order_id:'order_other'},{currency:'USD'},{amount:59999},{amount:'60000'},{status:'authorized'},{status:'refunded'},{captured:false},{captured:undefined},{amount_refunded:1},{amount_refunded:undefined},{refund_status:'partial'},{refund_status:undefined},{error_code:'BAD_REQUEST_ERROR'},{error_code:undefined}])await rejects(()=>verify({...fixture,payment:{...payment,...changes}}));
  for(const changes of [{accountId:'acc_other'},{mode:'live'},{mode:undefined},{disputeCheck:'open'},{disputeCheck:'unknown'},{disputeCheck:undefined},{order:null},{payment:null}])await rejects(()=>verify({...fixture,...changes}));
@@ -84,7 +88,7 @@ async function razorpayAssertions(eq,rejects,verifyMockRazorpayOrder,base){
  eq(calls,0);
  await rejects(()=>verify(fixture,{queryOrderAndPayment:async()=>{throw Error('synthetic timeout');}}));
  const mutable={...expected};
- eq(await verify(fixture,{expected:mutable,queryOrderAndPayment:async()=>{mutable.amountMinor=1;mutable.trxId='pay_other';return fixture;}}),expected);
+ eq(await verify(fixture,{expected:mutable,queryOrderAndPayment:async()=>{mutable.amountMinor=1;mutable.trxId='pay_other';return fixture;}}),evidenceOnly(expected));
 }
 await razorpayAssertions(eq,rejects,verifyMockRazorpayOrder,base);
 

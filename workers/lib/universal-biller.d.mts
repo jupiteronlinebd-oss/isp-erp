@@ -8,19 +8,19 @@ export function crc16Ccitt(text:string):string;
 
 export type SyntheticSslcommerzScope={tenantId:string;provider:"SSL_COMMERZ_PAYBILL";accountRef:string;environment:"sandbox";synthetic:true};
 export type SyntheticSslcommerzOrder=Pick<SyntheticSslcommerzScope,"tenantId"|"provider"|"accountRef">&{customerCode:string;invoiceId:string;orderId:string;merchantId:string;trxId:string;amountMinor:number;currency:"BDT"};
-export function verifyMockSslcommerzOrder(args:{scope:SyntheticSslcommerzScope;expected:SyntheticSslcommerzOrder;validationId:string;queryValidation:(scope:SyntheticSslcommerzScope,validationId:string)=>Promise<unknown>}):Promise<SyntheticSslcommerzOrder&{status:"success"}>;
+export function verifyMockSslcommerzOrder(args:{scope:SyntheticSslcommerzScope;expected:SyntheticSslcommerzOrder;validationId:string;queryValidation:(scope:SyntheticSslcommerzScope,validationId:string)=>Promise<unknown>}):Promise<SyntheticSslcommerzOrder&{evidenceStatus:"synthetic-payment-verified";settlementAllowed:false}>;
 
 export type SyntheticShurjopayScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"SHURJOPAY_PAYBILL"};
 export type SyntheticShurjopayOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"SHURJOPAY_PAYBILL";providerOrderId:string};
-export function verifyMockShurjopayOrder(args:{scope:SyntheticShurjopayScope;expected:SyntheticShurjopayOrder;providerOrderId:string;queryVerification:(scope:SyntheticShurjopayScope,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticShurjopayOrder&{status:"success"}>;
+export function verifyMockShurjopayOrder(args:{scope:SyntheticShurjopayScope;expected:SyntheticShurjopayOrder;providerOrderId:string;queryVerification:(scope:SyntheticShurjopayScope,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticShurjopayOrder&{evidenceStatus:"synthetic-payment-verified";settlementAllowed:false}>;
 
 export type SyntheticStripeScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"stripe"};
 export type SyntheticStripeOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"stripe";providerOrderId:string};
-export function verifyMockStripeOrder(args:{scope:SyntheticStripeScope;expected:SyntheticStripeOrder;queryIntent:(scope:SyntheticStripeScope,merchantId:string,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticStripeOrder&{status:"success"}>;
+export function verifyMockStripeOrder(args:{scope:SyntheticStripeScope;expected:SyntheticStripeOrder;queryIntent:(scope:SyntheticStripeScope,merchantId:string,providerOrderId:string)=>Promise<unknown>}):Promise<SyntheticStripeOrder&{evidenceStatus:"synthetic-payment-verified";settlementAllowed:false}>;
 
 export type SyntheticRazorpayScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"razorpay"};
 export type SyntheticRazorpayOrder=Omit<SyntheticSslcommerzOrder,"provider">&{provider:"razorpay";providerOrderId:string};
-export function verifyMockRazorpayOrder(args:{scope:SyntheticRazorpayScope;expected:SyntheticRazorpayOrder;queryOrderAndPayment:(scope:SyntheticRazorpayScope,merchantId:string,providerOrderId:string,trxId:string)=>Promise<unknown>}):Promise<SyntheticRazorpayOrder&{status:"success"}>;
+export function verifyMockRazorpayOrder(args:{scope:SyntheticRazorpayScope;expected:SyntheticRazorpayOrder;queryOrderAndPayment:(scope:SyntheticRazorpayScope,merchantId:string,providerOrderId:string,trxId:string)=>Promise<unknown>}):Promise<SyntheticRazorpayOrder&{evidenceStatus:"synthetic-payment-verified";settlementAllowed:false}>;
 
 export type SyntheticPayPalScope=Omit<SyntheticSslcommerzScope,"provider">&{provider:"paypal"};
 export type SyntheticPayPalOrder=Omit<SyntheticSslcommerzOrder,"provider"|"currency">&{provider:"paypal";providerOrderId:string;currency:"USD"|"EUR"|"GBP"};
