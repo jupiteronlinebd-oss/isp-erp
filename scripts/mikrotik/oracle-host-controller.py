@@ -357,32 +357,60 @@ def management_ack_post(endpoint, installation_token, attempt_token, record, pro
                         connect=http.client.HTTPSConnection):
     """Send the exact existing durable journal receipt, never a device command."""
     url, payload = management_receipt_payload(endpoint, installation_token, attempt_token, record, probe)
-    binding = record["binding"]
+    return management_exact_post(url, record["binding"]["router_id"], "management_ack", 1,
+                                 installation_token, attempt_token, payload, record, probe, connect)
+
+
+def management_authorization_post(endpoint, installation_token, attempt_token, binding, mode, probe,
+                                  connect=http.client.HTTPSConnection):
+    """One exact check or consume request; never retry a lost consume response.
+
+    This transport is deliberately not activated by the host cycle until the
+    server's protected delivery/credential-verification gate is integrated.
+    """
+    if mode not in ("check", "consume"):
+        raise ValueError("invalid management authorization mode")
+    if type(binding) is not dict:
+        raise ValueError("invalid management authorization binding")
+    # Reuse the exact binding validator. The local validation wrapper is
+    # never transmitted as a receipt or represented as a router result.
+    wrapper = {"binding": binding, "result": {"id": binding.get("command_id"),
+               "control_version": binding.get("control_version"), "success": False,
+               "outcome": "rejected_before_write"}}
+    url, _ = management_receipt_payload(endpoint, installation_token, attempt_token, wrapper, probe)
+    payload = wire_bytes(binding)
+    return management_exact_post(url, binding["router_id"], "management_authorize", mode,
+                                 installation_token, attempt_token, payload, binding, probe, connect)
+
+
+def management_exact_post(url, router_id, operation, mode, installation_token, attempt_token,
+                          payload, expected, probe, connect):
+    kind = "receipt" if operation == "management_ack" else "authorization"
     conn = connect(url.hostname, port=url.port or 443, timeout=12)
     try:
-        selector = urlencode({"collector": "oracle-router", "router_id": binding["router_id"],
-                              "management_ack": 1})
+        selector = urlencode({"collector": "oracle-router", "router_id": router_id,
+                              operation: mode})
         conn.request("POST", url.path + "?" + selector, body=payload,
                      headers={"Authorization": "Bearer " + installation_token,
                               "X-Oracle-Attempt-Token": attempt_token,
                               "Accept": "application/json", "Content-Type": "application/json"})
         response = conn.getresponse()
         if response.status in (408, 429) or 500 <= response.status <= 599:
-            raise OSError("management receipt temporarily unavailable; retain journal")
+            raise OSError(f"management {kind} temporarily unavailable; retain journal")
         # No redirect following and no raw error bodies.
         if response.status != 200:
-            raise ValueError("management receipt rejected; retain journal")
+            raise ValueError(f"management {kind} rejected; retain journal")
         raw = response.read(4097)
         if len(raw) > 4096:
-            raise ValueError("invalid management receipt; retain journal")
+            raise ValueError(f"invalid management {kind}; retain journal")
         try:
             reply = probe.strict_json(raw)
             canonical = lambda v: json.dumps(v, sort_keys=True, separators=(",", ":"),
                                              ensure_ascii=True, allow_nan=False)
-            if canonical(reply) != canonical(record):
-                raise ValueError("receipt mismatch")
+            if canonical(reply) != canonical(expected):
+                raise ValueError("exact response mismatch")
         except (ValueError, TypeError, UnicodeError):
-            raise ValueError("invalid management receipt; retain journal") from None
+            raise ValueError(f"invalid management {kind}; retain journal") from None
         return reply
     finally:
         conn.close()

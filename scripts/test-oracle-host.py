@@ -876,6 +876,52 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(send(), record)
         self.assertEqual(self.executions, [7])
 
+    def test_exact_management_authorization_transport_fails_closed(self):
+        self.run_claim()
+        binding = self.acks[0]["binding"]
+        calls = []
+        response = {"status": 200, "raw": self.controller.wire_bytes(binding)}
+        class Connection:
+            def __init__(self, host, **kwargs):
+                calls.append(("connect", host, kwargs))
+            def request(self, method, path, **kwargs):
+                calls.append((method, path, kwargs))
+            def getresponse(self):
+                class Response:
+                    status = response["status"]
+                    def read(self, limit):
+                        return response["raw"][:limit]
+                return Response()
+            def close(self):
+                calls.append(("close",))
+        def send(mode="check", value=binding, key="c"*64, attempt="d"*64):
+            return self.controller.management_authorization_post(self.endpoint, key, attempt,
+                value, mode, self.probe, connect=Connection)
+        for mode in ("check", "consume"):
+            self.assertEqual(send(mode), binding)
+            self.assertEqual(calls[-2][0:2], ("POST", "/api/nms/agent-config?collector=oracle-router&router_id=5&management_authorize="+mode))
+            self.assertEqual(self.probe.strict_json(calls[-2][2]["body"]), binding)
+            self.assertEqual(calls[-2][2]["headers"]["X-Oracle-Attempt-Token"], "d"*64)
+        before = len(calls)
+        for mode, value, key in (("retry", binding, "c"*64), ("check", dict(binding, extra=True), "c"*64),
+                ("check", dict(binding, endpoint="https://other.invalid/api/nms/agent-config"), "c"*64),
+                ("check", binding, "d"*64)):
+            with self.assertRaises(ValueError):
+                send(mode, value, key)
+        self.assertEqual(len(calls), before)
+        for status in (302, 403, 409, 429, 503):
+            response["status"] = status
+            before = len(calls)
+            with self.assertRaises(OSError if status in (429, 503) else ValueError):
+                send("consume")
+            self.assertEqual(len(calls)-before, 3)
+        response["status"] = 200
+        for raw in (b"{}", b"x"*4097, self.controller.wire_bytes(dict(binding, extra=True))):
+            response["raw"] = raw
+            with self.assertRaises(ValueError):
+                send("consume")
+        self.assertEqual(self.executions, [7])
+
     def test_builtin_ack_transport_retries_receipt_only(self):
         def run():
             return self.controller.execute_claim_once(

@@ -692,6 +692,31 @@ async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullabl
  const result=await statement.run();
  return Number(result.meta?.changes)===1;
 }
+// Prepared transport contract; deliberately not registered in oracleRouterMachine
+// until verified credential proof, issuance and exclusive legacy drain are wired.
+// Both modes require the already authenticated installation plus the exact
+// per-attempt token. A lost consume response must never be retried as a write.
+async function oracleManagementAuthorize(request:Request,env:OracleSyncEnv,url:URL,regRaw:string,reg:Registration){
+ const query=url.searchParams,keys=["collector","router_id","management_authorize"];
+ const mode=query.get("management_authorize");
+ if([...query.keys()].length!==keys.length||keys.some(k=>query.getAll(k).length!==1)||query.get("collector")!=="oracle-router"||(mode!=="check"&&mode!=="consume"))return noStore({success:false,error:"Exact management authorization selector required"},400);
+ if(request.method!=="POST")return noStore({success:false,error:"POST required"},405);
+ if((request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return noStore({success:false,error:"JSON required"},415);
+ const token=request.headers.get("X-Oracle-Attempt-Token");
+ if(!token||!hashPattern.test(token))return noStore({success:false,error:"Attempt authorization required"},403);
+ const parsed=await readOracleRouterJson(request,4096);
+ if(!parsed.ok)return noStore({success:false,error:"Invalid management authorization"},parsed.large?413:400);
+ const b=parsed.body;
+ // The result wrapper exists only to reuse the canonical binding validator.
+ // No synthetic result is stored, projected or returned.
+ const validated=normalizeOracleManagementAck({binding:b,result:{id:b?.command_id,control_version:b?.control_version,success:false,outcome:"rejected_before_write"}});
+ if(!validated||String(validated.binding.router_id)!==query.get("router_id"))return noStore({success:false,error:"Invalid management authorization binding"},400);
+ try{
+  if(!await authorizeOraclePppoeDelivery(env,validated.binding,token,regRaw,reg,mode))return noStore({success:false,error:"Exact management authorization unavailable"},403);
+  return noStore(validated.binding);
+ }catch{return noStore({success:false,error:"Management authorization unavailable"},503)}
+}
+
 const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=?
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
 const oracleManagementReceiptInsert=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
