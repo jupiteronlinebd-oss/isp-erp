@@ -333,6 +333,16 @@ await assert.rejects(deliverSnmpBatch(switchUrl,deviceIngest,sw,{oracleRevision:
 }}),/ACK does not match/);
 // An existing configured collector must stop before upload/retry if the ERP
 // revokes or changes its grant. The receipt contains no device credentials.
+// Same device/count/time/revision is not sufficient to release the durable spool.
+for(const digest of [undefined,"0".repeat(64),"exact"]){
+ const opts={oracleRevision:revision,beforeAttempt:async()=>{},fetcher:async(_u,o)=>{
+   const requested=o.headers["X-Oracle-Payload-SHA256"];
+   assert.match(requested,/^[a-f0-9]{64}$/);
+   return response({success:true,device_id:sw.device_id,accepted:sw.ports.length,source_timestamp:sw.source_timestamp,oracle_revision:revision,...(digest===undefined?{}:{payload_sha256:digest==="exact"?requested:digest})});
+ }};
+ if(digest==="exact")await deliverSnmpBatch(switchUrl,deviceIngest,sw,opts);
+ else await assert.rejects(deliverSnmpBatch(switchUrl,deviceIngest,sw,opts),e=>/payload digest/.test(e.message)&&e.retryable===(digest===undefined));
+}
 const collectionReceipt={success:true,device_id:7,kind:"switch",revision,approved:true};
 let checks=0;
 const guard=oracleCollectionGuard(active,"switch",syncKey,{fetcher:async(u,o)=>{
@@ -617,7 +627,7 @@ for(const kind of ['olt','switch']){
   assert.equal(req.headers['X-Oracle-Grant-Revision'],revision);
   posts.push(req.body);
   return Response.json({success:true,device_id:7,accepted:1,
-   [kind==='olt'?'timestamp':'source_timestamp']:stamp,oracle_revision:revision});
+   [kind==='olt'?'timestamp':'source_timestamp']:stamp,oracle_revision:revision,payload_sha256:req.headers['X-Oracle-Payload-SHA256']});
  };
  const args={fetcher,pause:async()=>{},now:()=>start,isRunning:()=>!stopped,
   verify:async()=>{verified++;return deviceReady},
@@ -656,7 +666,7 @@ const fetcher=async(u,o)=>{
  calls.push(o.body);
  if(offline)throw Error('offline');
  const b=JSON.parse(o.body);
- return Response.json({success:true,device_id:b.device_id,accepted:b.ports.length,source_timestamp:b.source_timestamp,oracle_revision:revision});
+ return Response.json({success:true,device_id:b.device_id,accepted:b.ports.length,source_timestamp:b.source_timestamp,oracle_revision:revision,payload_sha256:o.headers['X-Oracle-Payload-SHA256']});
 };
 const sync={allowCollect:true,approved:true,revision,ingestToken:token,device:{device_id:7,snmp_version:'v3'},collectorEndpoint:'https://erp.example.test/api/switch/collector'};
 const opt={fetcher,pause:async()=>{},now:()=>clock,beforeAttempt:guard};
@@ -740,7 +750,7 @@ let sent=[],failSecond=true;
 const oltOpts={pause:async()=>{},beforeAttempt:async()=>{},fetcher:async(_url,req)=>{
  const b=JSON.parse(req.body);sent.push(req.body);
  if(failSecond&&b.readings[0].key==='onu2')throw Error('offline');
- return Response.json({success:true,device_id:7,accepted:b.readings.length,timestamp:b.source_timestamp,oracle_revision:revision});
+ return Response.json({success:true,device_id:7,accepted:b.readings.length,timestamp:b.source_timestamp,oracle_revision:revision,payload_sha256:req.headers['X-Oracle-Payload-SHA256']});
 }};
 try{
  const initial=await createOracleSnmpSpool(oltDir,oltSync,'olt',token,oltOpts);
@@ -804,7 +814,7 @@ const count=t=>sqlite.prepare("SELECT count(*) n FROM "+t).get().n;
   const config=await secret.oracleSyncMachine(new Request("https://erp.example.test/api/nms/agent-config?collector=oracle&device_id="+id+"&collection=1",{headers:{Authorization:"Bearer "+key}}),env);
   assert.equal(config.status,200);const token=(await config.json()).ingest_token;assert.match(token,/^[a-f0-9]{64}$/);assert.notEqual(token,key);
   const payload={device_id:id,snmp_version:"v2c",source_timestamp:stamp,...(kind==="olt"?{readings:[{type:"onu",key:"onu1",status:"online"}]}:{ports:[{if_index:1,status:"up"}]})};
-  const send=(bearer=token,rev=revision,body=payload)=>action({request:new Request("https://erp.example.test/api/"+kind+"/collector",{method:"POST",headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json",...(rev===null?{}:{"X-Oracle-Grant-Revision":rev})},body:JSON.stringify(body)}),context:{cloudflare:{env}}});
+  const send=(bearer=token,rev=revision,body=payload,digest)=>action({request:new Request("https://erp.example.test/api/"+kind+"/collector",{method:"POST",headers:{Authorization:"Bearer "+bearer,"Content-Type":"application/json",...(rev===null?{}:{"X-Oracle-Grant-Revision":rev}),...(digest===undefined?{}:{"X-Oracle-Payload-SHA256":digest})},body:JSON.stringify(body)}),context:{cloudflare:{env}}});
   const baseline=tables.map(count);
   // Untrusted managed headers do not bypass bounded UTF-8 reads, including
   // missing/understated length. No grant lookup or database write is needed.
@@ -833,9 +843,17 @@ const count=t=>sqlite.prepare("SELECT count(*) n FROM "+t).get().n;
    [()=>sqlite.prepare("UPDATE network_devices SET pop_id=3 WHERE id=?").run(id),()=>sqlite.prepare("UPDATE network_devices SET pop_id=2 WHERE id=?").run(id)],
    [()=>sqlite.prepare("UPDATE nms_device_settings SET snmp_port=1161 WHERE device_id=?").run(id),()=>sqlite.prepare("UPDATE nms_device_settings SET snmp_port=161 WHERE device_id=?").run(id)]
   ]){race=mutate;assert.equal((await send()).status,409);assert.deepEqual(tables.map(count),baseline);restore()}
-  const ok=await send();assert.equal(ok.status,200);assert.equal((await ok.json()).oracle_revision,revision);
+  const digest=crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  assert.equal((await send(token,revision,payload,"0".repeat(64))).status,409);
+  assert.equal((await send(token,revision,payload,"bad")).status,422);
+  assert.equal((await send(legacy,null,payload,digest)).status,422);
+  assert.deepEqual(tables.map(count),baseline);
+  const ok=await send(token,revision,payload,digest);assert.equal(ok.status,200);
+  const exact=await ok.json();assert.equal(exact.oracle_revision,revision);assert.equal(exact.payload_sha256,digest);
+  const digestRetry=await send(token,revision,payload,digest);assert.equal(digestRetry.status,200);
+  assert.equal((await digestRetry.json()).payload_sha256,digest);
   assert.deepEqual(tables.map(count),baseline.map(n=>n+1));
-  assert.equal((await send()).status,200);assert.deepEqual(tables.map(count),baseline.map(n=>n+1));
+  const legacyManaged=await send();assert.equal(legacyManaged.status,200);assert.equal((await legacyManaged.json()).payload_sha256,undefined);assert.deepEqual(tables.map(count),baseline.map(n=>n+1));
   put(grantKey,{...grant,approved:false});assert.equal((await send()).status,409);
   // The legacy collector protocol remains independent of managed grants.
   assert.equal((await send(legacy,null)).status,200);

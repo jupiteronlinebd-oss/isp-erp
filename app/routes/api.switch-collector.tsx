@@ -11,6 +11,7 @@ export async function action({request,context}:ActionFunctionArgs){
   const env=context.cloudflare.env as {DB:D1Database;SWITCH_COLLECTOR_TOKEN?:string;NID_ENCRYPTION_KEY?:string};
   const expected=env.SWITCH_COLLECTOR_TOKEN||"";
   const managedRevision=request.headers.get("X-Oracle-Grant-Revision");
+  const requestedHash=request.headers.get("X-Oracle-Payload-SHA256");
   if(managedRevision===null&&expected.length<32)return response({success:false,error:"Switch collector receiver not configured"},503);
   const auth=/^Bearer\s+(.+)$/i.exec(request.headers.get("Authorization")||"");
   if(!auth||(managedRevision===null?!safeSecretEqual(auth[1],expected):safeSecretEqual(auth[1],expected)))return response({success:false,error:"Unauthorized collector"},401);
@@ -19,8 +20,11 @@ export async function action({request,context}:ActionFunctionArgs){
   if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))
     return response({success:false,error:"JSON required"},415);
   if(Number(request.headers.get("Content-Length")||0)>160000)return response({success:false,error:"Payload too large"},413);
-  const parsed=await readNmsIngestBody(request,160000);
+  // Legacy senders retain their exact old contract; a digest is accepted only on managed requests.
+  if(requestedHash!==null&&(managedRevision===null||!/^[a-f0-9]{64}$/.test(requestedHash)))return response({success:false,error:"Invalid Oracle payload digest"},422);
+  const parsed=await readNmsIngestBody(request,160000,requestedHash!==null);
   if(parsed.ok===false)return response({success:false,error:parsed.reason==="too_large"?"Payload too large":"Invalid JSON"},parsed.reason==="too_large"?413:400);
+  if(requestedHash!==null&&parsed.payloadHash!==requestedHash)return response({success:false,error:"Oracle payload digest mismatch"},409);
   const data:unknown=parsed.body;
   if(!data||typeof data!=="object"||Array.isArray(data))return response({success:false,error:"Invalid payload"},422);
   try{
@@ -32,7 +36,7 @@ export async function action({request,context}:ActionFunctionArgs){
       writeGuard=authorization.guard;
     }
     const result=await ingestSwitchSnmpPayload(env.DB,payload,writeGuard);
-    return response({success:true,...result,...(managedRevision!==null?{oracle_revision:managedRevision}:{})});
+    return response({success:true,...result,...(managedRevision!==null?{oracle_revision:managedRevision}:{}),...(requestedHash!==null?{payload_sha256:requestedHash}:{})});
   }catch(error){
     if(error instanceof SwitchSnmpReplayConflict)
       return response({success:false,error:error.message},409);

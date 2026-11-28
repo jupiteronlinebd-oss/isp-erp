@@ -272,6 +272,7 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
   if(oracleRevision!==undefined&&(typeof oracleRevision!=="string"||!/^[a-f0-9]{64}$/.test(oracleRevision)||!/^[a-f0-9]{64}$/.test(token)||typeof beforeAttempt!=="function"))
     throw new Error("Exact Oracle ingest revision, device token and authorization guard required");
   const body = JSON.stringify(batch); // identical observation and timestamp on retry
+  const payloadHash=oracleRevision!==undefined?createHash("sha256").update(body,"utf8").digest("hex"):undefined;
   for (let attempt=1; attempt<=maxAttempts; attempt++) {
     // A revoked or changed ERP grant stops delivery, including retry after an
     // interrupted ACK. Never retry a denied permission as a transport failure.
@@ -280,7 +281,7 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
     try {
       response = await fetcher(url, {
         method:"POST", redirect:"error",
-        headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json",...(oracleRevision!==undefined?{"X-Oracle-Grant-Revision":oracleRevision}:{})},
+        headers:{Authorization:"Bearer "+token,"Content-Type":"application/json",Accept:"application/json",...(oracleRevision!==undefined?{"X-Oracle-Grant-Revision":oracleRevision,"X-Oracle-Payload-SHA256":payloadHash}:{})},
         body, signal:AbortSignal.timeout(20000)
       });
     } catch {
@@ -306,6 +307,11 @@ export async function deliverSnmpBatch(endpoint, token, batch, {fetcher=fetch, p
       if (ack?.success !== true || ack.device_id !== batch.device_id ||
           ack.accepted !== count || (isOlt ? ack.timestamp : ack.source_timestamp) !== stamp || (oracleRevision!==undefined&&ack.oracle_revision!==oracleRevision))
         throw new SnmpDeliveryFailure("Collector ACK does not match batch",false);
+      // A successful older receiver may omit the digest. Keep the exact spool
+      // for retry after a coordinated upgrade; never clear it on an unbound ACK.
+      if(payloadHash!==undefined&&ack.payload_sha256!==payloadHash){
+        throw new SnmpDeliveryFailure("Collector ACK payload digest missing or mismatched",ack.payload_sha256===undefined);
+      }
       return ack;
     }
     // Drain/cancel without exposing response contents. Authentication and
