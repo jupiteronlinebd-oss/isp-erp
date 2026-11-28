@@ -158,3 +158,24 @@ for invalid in (
 assert db.execute("SELECT COUNT(*) FROM payment_checkout_attempts WHERE environment='live' AND status='verified' AND verified_at IS NOT NULL").fetchone()[0]==0
 assert db.execute("SELECT payment_status FROM payments WHERE id=1").fetchone()[0]=="pending"
 print("PASS: Phase 1 source contracts and isolated checkout constraints (not end-to-end settlement)")
+
+# Apply new migrations to the isolated existing fixture, not production.
+db.executescript((ROOT/"migrations/2026-11-29-payment-gateway-rbac.sql").read_text("utf8"))
+db.executescript((ROOT/"migrations/2026-11-29-payment-merchant-validity.sql").read_text("utf8"))
+assert db.execute("SELECT activation_at_ms,expiry_at_ms FROM payment_merchant_accounts WHERE id=1").fetchone()==(None,None)
+assert db.execute("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('payment.view','payment.configure','payment.approve_settlement','payment.reveal_secret')").fetchone()[0]==4
+assert db.execute("SELECT COUNT(*) FROM role_permissions r JOIN permissions p ON p.id=r.permission_id WHERE p.permission_key='payment.reveal_secret' AND r.allowed=1").fetchone()[0]==0
+portal=(ROOT/"app/routes/client-portal.tsx").read_text("utf8")
+import re
+query=re.search(r'env.DB.prepare\("(SELECT DISTINCT m.provider FROM payment_merchant_accounts[^"]+)"\)',portal).group(1)
+db.execute("INSERT INTO payment_merchant_accounts(provider,account_name,branch_id,pop_id,environment,merchant_id,encrypted_credentials,encryption_iv,status,activation_at_ms,expiry_at_ms) VALUES('NAGAD_PAYBILL','Synthetic',1,1,'live','[encrypted]','fixture','fixture','verified',100,200)")
+db.execute("INSERT INTO payment_gateway_scopes(provider,branch_id,pop_id,portal,enabled) VALUES('NAGAD_PAYBILL',1,NULL,'customer',1)")
+assert db.execute(query,(1,1,150,150,1)).fetchall()==[('NAGAD_PAYBILL',)]
+assert db.execute(query,(1,1,200,200,1)).fetchall()==[]
+assert db.execute(query,(1,1,99,99,1)).fetchall()==[]
+assert db.execute(query,(1,2,150,150,2)).fetchall()==[]
+db.execute("INSERT INTO payment_gateway_scopes(provider,branch_id,pop_id,portal,enabled) VALUES('NAGAD_PAYBILL',1,1,'customer',0)")
+assert db.execute(query,(1,1,150,150,1)).fetchall()==[]
+for table in protected_tables:
+    assert db.execute("SELECT * FROM "+table).fetchall()==before[table],table
+print("PASS: RBAC migration, validity boundaries, portal exact POP denial, no legacy data changes")

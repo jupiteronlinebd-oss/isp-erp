@@ -5,7 +5,7 @@ import {getPaymentSettlementScope,PaymentSettlementEngine,SettlementError} from 
 export async function loader({context,request}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
   const session=await getStaffSession(env,request);
-  if(!session || !hasPermission(session,"payments.approve")) return Response.json({success:false,error:"Payment approval permission required"},{status:403});
+  if(!session || !hasPermission(session,"payments.approve") || !hasPermission(session,"payment.approve_settlement")) return Response.json({success:false,error:"Payment approval permission required"},{status:403});
   const {results}=await env.DB.prepare(
     "SELECT p.id,p.invoice_id,p.customer_id,(p.amount+p.advance_amount) AS amount,p.advance_amount,p.payment_method,p.transaction_id,p.reference,p.payment_date,p.entry_by,p.received_by,"+
     "c.name AS customer_name,i.invoice_number FROM payments p "+

@@ -1,3 +1,4 @@
+import {readPaymentPolicy,permitsGateway,permitsFeature,type PaymentPolicyEnv} from "./payment-tenant-policy.server";
 /**
  * JupiterBD PaymentSettlementEngine.
  *
@@ -304,7 +305,10 @@ async function queueVerifiedPaymentRenewal(db:D1Database,customerId:number,invoi
  return {state:ack?.sync_state==="synced"&&ack.last_synced_state==="on"?"ACKNOWLEDGED" as const:ack?.sync_state==="failed"?"FAILED" as const:"PENDING_ACK" as const,version:next};
 }
 
-export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPayment){
+export async function processIncomingPayment(env:PaymentPolicyEnv,e:VerifiedIncomingPayment){
+ const db=env.DB;
+ const policy=await readPaymentPolicy(env);
+ if(!permitsFeature(policy,"live_mode")||!permitsFeature(policy,"auto_settlement_renewal"))throw new SettlementError("Central settlement policy denied",403);
  if(!validGateway(e.gateway)||!legalId(e.invoiceId)||!legalId(e.customerId)||!money(e.amount)||
     e.currency!=="BDT"||e.verifiedByServer!==true||
     !/^[A-Za-z0-9._/-]{4,100}$/.test(e.transactionId)||
@@ -313,11 +317,11 @@ export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPay
   throw new SettlementError("Verified provider payment with signed merchant order evidence required",403);
  // Only a previously verified live order may be posted. The caller must be
  // the server-owned provider verifier, never a browser or callback directly.
- const order=await db.prepare("SELECT a.id,a.merchant_account_id,m.branch_id,m.pop_id,m.provider FROM payment_checkout_attempts a JOIN payment_merchant_accounts m ON m.id=a.merchant_account_id WHERE a.internal_order_id=? AND a.gateway=? AND a.invoice_id=? AND a.customer_id=? AND a.amount_minor=? AND a.currency='BDT' AND a.environment='live' AND a.provider_transaction_id=? AND a.status='verified' AND a.verified_at IS NOT NULL AND m.environment='live' AND m.status='verified'")
-  .bind(e.internalOrderId,e.gateway,e.invoiceId,e.customerId,Math.round(e.amount*100),e.transactionId).first<{id:number;merchant_account_id:number;branch_id:number;pop_id:number|null;provider:string}>();
+ const order=await db.prepare("SELECT a.id,a.merchant_account_id,m.branch_id,m.pop_id,m.provider FROM payment_checkout_attempts a JOIN payment_merchant_accounts m ON m.id=a.merchant_account_id WHERE a.internal_order_id=? AND a.gateway=? AND a.invoice_id=? AND a.customer_id=? AND a.amount_minor=? AND a.currency='BDT' AND a.environment='live' AND a.provider_transaction_id=? AND a.status='verified' AND a.verified_at IS NOT NULL AND m.environment='live' AND m.status='verified' AND m.activation_at_ms IS NOT NULL AND m.activation_at_ms<=? AND (m.expiry_at_ms IS NULL OR m.expiry_at_ms>?)")
+  .bind(e.internalOrderId,e.gateway,e.invoiceId,e.customerId,Math.round(e.amount*100),e.transactionId,Date.now(),Date.now()).first<{id:number;merchant_account_id:number;branch_id:number;pop_id:number|null;provider:string}>();
  if(!order)throw new SettlementError("Verified live order required",409);
  const provider=e.gateway==="bkash"?"BKASH_PAYBILL":e.gateway==="nagad"?"NAGAD_PAYBILL":null;
- if(!provider||order.provider!==provider)throw new SettlementError("Merchant provider mismatch",403);
+ if(!provider||!permitsGateway(policy,provider)||order.provider!==provider)throw new SettlementError("Merchant provider mismatch",403);
  const scope=await getPaymentSettlementScope(db,e.customerId,null);
  if(!scope.branch_id||scope.branch_id!==order.branch_id||(order.pop_id!==null&&scope.pop_id!==order.pop_id))
   throw new SettlementError("Merchant scope mismatch",403);
@@ -339,7 +343,7 @@ export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPay
  try{
   const settlementBatch=await db.batch([
    db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'payment',?)").bind(reference,paymentKey),
-   db.prepare("INSERT INTO payments(invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id,reference,payment_status,approved_at) SELECT i.id,i.customer_id,?,0,?,?,?,'completed',datetime('now') FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=? AND i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') AND ROUND((i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0))*100)>=? AND NOT EXISTS(SELECT 1 FROM payments WHERE lower(trim(transaction_id))=? OR lower(trim(reference))=?) AND EXISTS(SELECT 1 FROM payment_checkout_attempts WHERE id=? AND status='verified' AND provider_transaction_id=?) AND EXISTS(SELECT 1 FROM payment_gateway_settlement_modes WHERE gateway=? AND settlement_mode='auto')")
+   db.prepare("INSERT INTO payments(invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id,reference,payment_status,approved_at) SELECT i.id,i.customer_id,?,0,?,?,?,'completed',datetime('now') FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=? AND i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') AND ROUND((i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0))*100)>=? AND NOT EXISTS(SELECT 1 FROM payments WHERE lower(trim(transaction_id))=? OR lower(trim(reference))=?) AND EXISTS(SELECT 1 FROM payment_checkout_attempts a JOIN payment_merchant_accounts m ON m.id=a.merchant_account_id WHERE a.id=? AND a.status='verified' AND a.provider_transaction_id=? AND m.status='verified' AND m.environment='live' AND m.activation_at_ms<=CAST(strftime('%s','now') AS INTEGER)*1000 AND (m.expiry_at_ms IS NULL OR m.expiry_at_ms>CAST(strftime('%s','now') AS INTEGER)*1000)) AND EXISTS(SELECT 1 FROM payment_gateway_settlement_modes WHERE gateway=? AND settlement_mode='auto')")
     .bind(e.amount,e.gateway,paymentKey,e.transactionId,e.invoiceId,e.customerId,Math.round(e.amount*100),reference,reference,order.id,e.transactionId,e.gateway),
    db.prepare("INSERT INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,currency,transaction_id,verification_source,verified_at,approved_at) VALUES("+paymentLookup+",?,?,?,?,?,'auto','auto_settled',?,'BDT',?,?,datetime('now'),datetime('now'))")
     .bind(paymentKey,e.invoiceId,e.customerId,scope.branch_id,scope.pop_id,e.gateway,e.amount,e.transactionId,e.verificationSource),

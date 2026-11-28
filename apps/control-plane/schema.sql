@@ -79,3 +79,11 @@ END;
 CREATE TRIGGER IF NOT EXISTS saas_pending_config_no_delete BEFORE DELETE ON saas_pending_config_revisions BEGIN
  SELECT RAISE(ABORT,'configuration revisions are immutable');
 END;
+
+-- Central payment entitlement policy. Missing grants deny access. No secrets here.
+CREATE TABLE IF NOT EXISTS saas_payment_grants (
+ tenant_id TEXT NOT NULL REFERENCES saas_tenants(tenant_id) ON DELETE RESTRICT,
+ grant_key TEXT NOT NULL CHECK(grant_key IN ('gateway.bkash','gateway.bkash_paybill','gateway.nagad','gateway.nagad_paybill','gateway.upay','gateway.sslcommerz','gateway.rocket','gateway.merchant_webhook','feature.configure_credentials','feature.live_mode','feature.auto_settlement_renewal','feature.paybill_webhook','feature.manual_approval')),
+ enabled INTEGER NOT NULL DEFAULT 0 CHECK(typeof(enabled)='integer' AND enabled IN (0,1)),
+ PRIMARY KEY(tenant_id,grant_key)
+);

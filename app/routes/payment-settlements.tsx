@@ -41,7 +41,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
   "AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR (r.pop_id IS NOT NULL AND sc.pop_id=r.pop_id))))) "+
   "ORDER BY p.created_at DESC,p.id DESC LIMIT 200";
  const rows=await env.DB.prepare(sql).bind(adminSession(session)?1:0,session.staffId).all<SettlementRow>();
- return send({success:true,tab,rows:rows.results||[],canSettle:hasPermission(session,"billing.collect"),
+ return send({success:true,tab,rows:rows.results||[],canSettle:hasPermission(session,"billing.collect")&&hasPermission(session,"payment.approve_settlement"),
   note:"Payments/invoices remain the source of truth. No PPPoE enable command is issued without verified billing-origin suspension and a safe Router Agent sync."});
 }
 export async function action({context,request}:ActionFunctionArgs){
@@ -49,7 +49,7 @@ export async function action({context,request}:ActionFunctionArgs){
  if(!isSameOrigin(request))return send({success:false,error:"Same origin required"},403);
  const env=context.cloudflare.env as AuthEnv,session=await getStaffSession(env,request);
  if(!session)return send({success:false,error:"Login required"},401);
- if(!hasPermission(session,"billing.collect"))return send({success:false,error:"billing.collect permission required"},403);
+ if(!hasPermission(session,"billing.collect")||!hasPermission(session,"payment.approve_settlement"))return send({success:false,error:"billing.collect permission required"},403);
  const form=await request.formData(),id=Number(form.get("payment_id")),op=String(form.get("operation")||"");
  if(!Number.isSafeInteger(id)||id<1||!["approve","reject"].includes(op))
   return send({success:false,error:"Invalid payment/operation"},400);

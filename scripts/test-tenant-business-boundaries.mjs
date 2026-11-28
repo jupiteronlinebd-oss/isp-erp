@@ -21,8 +21,10 @@ function loadTs(path,imports={}){
 }
 const auth=loadTs("app/lib/auth.server.ts");
 const clients=loadTs("app/lib/client-auth.server.ts",{"./auth.server":auth});
+const policy=loadTs("app/lib/payment-tenant-policy.server.ts");
 const payment=loadTs("app/lib/payment-settlement.server.ts",{
  "./auth.server":auth,
+ "./payment-tenant-policy.server":policy,
  "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No settlement/router actions in this test")}},
  "./payment-settlement.constants":loadTs("app/lib/payment-settlement.constants.ts")
 });
@@ -129,3 +131,14 @@ try{
  assert.equal((await clients.getClientSession(b.env,bearer(b,b.clientToken)))?.customerId,1);
  console.log("PASS synthetic A/B: duplicate customer/PPPoE/IP/record IDs, separate sessions, PayBill lookup, agent auth, encrypted credentials, custom ports and revocation");
 }finally{a.sqlite.close();b.sqlite.close()}
+
+const standalone=await policy.readPaymentPolicy({PAYMENT_POLICY_MODE:"owner_standalone"});
+assert.equal(policy.permitsGateway(standalone,"NAGAD_PAYBILL"),true);
+assert.equal(policy.permitsGateway(await policy.readPaymentPolicy({PAYMENT_POLICY_MODE:"central_managed"}),"NAGAD_PAYBILL"),false);
+assert.equal(policy.permitsGateway(await policy.readPaymentPolicy({PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_TENANT_ID:"external"}),"bkash"),false);
+assert.equal(policy.permitsGateway(new Set(["gateway.nagad_paybill"]),"NAGAD_PAYBILL"),false);
+assert.equal(policy.merchantWithinValidity({activation_at_ms:100,expiry_at_ms:200},199),true);
+assert.equal(policy.merchantWithinValidity({activation_at_ms:100,expiry_at_ms:200},200),false);
+assert.equal(policy.merchantWithinValidity({activation_at_ms:null,expiry_at_ms:null},200),false);
+assert.equal(policy.merchantWithinValidity({activation_at_ms:201,expiry_at_ms:null},200),false);
+console.log("PASS payment policy fallback, managed deny, PayBill feature and validity boundaries");

@@ -1,3 +1,4 @@
+import {readPaymentPolicy,permitsGateway,permitsFeature,type PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {resolvePaybillCustomerCode,PaymentSettlementEngine,SettlementError} from "./payment-settlement.server";
 import {verifyProviderPayment,type InquiryAdapter,type MerchantIdentity,type PaymentClaim} from "./payment-provider-verification.server";
 
@@ -8,7 +9,7 @@ import {verifyProviderPayment,type InquiryAdapter,type MerchantIdentity,type Pay
  * Existing status 'unmatched' is the UI's Attention Required state.
  */
 export async function saveVerifiedUnmatchedPaybill(
- db:D1Database,
+ env:PaymentPolicyEnv,
  input:{claim:PaymentClaim;merchant:MerchantIdentity;authorization:string;inquiry:InquiryAdapter}
 ):Promise<
  | {kind:"unmatched";receiptNumber:string}
@@ -16,14 +17,18 @@ export async function saveVerifiedUnmatchedPaybill(
  | {kind:"duplicate"}
  | {kind:"rejected";status:number;reason:string}
 >{
+ const db=env.DB;
  const {claim,merchant}=input;
+ const policy=await readPaymentPolicy(env);
+ const allowed=permitsGateway(policy,claim.provider==="bkash"?"BKASH_PAYBILL":"NAGAD_PAYBILL")&&permitsFeature(policy,"live_mode")&&permitsFeature(policy,"auto_settlement_renewal");
+ if(!allowed)return {kind:"rejected",status:403,reason:"Central policy denied"};
  if(merchant.environment!=="live")return {kind:"rejected",status:403,reason:"Live evidence required"};
  const verification=await verifyProviderPayment({...input,mode:"inquiry"});
  if(verification.kind!=="live_verified"||verification.transactionId!==claim.transaction_id)
   return {kind:"rejected",status:verification.kind==="rejected"?verification.status:503,reason:"Independent live verification required"};
  const provider=claim.provider==="bkash"?"BKASH_PAYBILL":"NAGAD_PAYBILL";
- const account=await db.prepare("SELECT id FROM payment_merchant_accounts WHERE id=? AND provider=? AND environment='live' AND status='verified'")
-  .bind(merchant.merchantId,provider).first<{id:number}>();
+ const account=await db.prepare("SELECT id FROM payment_merchant_accounts WHERE id=? AND provider=? AND environment='live' AND status='verified' AND activation_at_ms<=? AND (expiry_at_ms IS NULL OR expiry_at_ms>?)")
+  .bind(merchant.merchantId,provider,Date.now(),Date.now()).first<{id:number}>();
  if(!account)return {kind:"rejected",status:403,reason:"Merchant unavailable"};
  const tx=claim.transaction_id.trim(),reference=tx.toLowerCase();
  const existing=await db.prepare("SELECT id FROM payment_reference_registry WHERE normalized_reference=?").bind(reference).first();
@@ -61,23 +66,27 @@ export async function saveVerifiedUnmatchedPaybill(
  * The engine currently rejects posting until its atomic order boundary is ready.
  */
 export async function settleMatchedProviderPayment(
- db:D1Database,
+ env:PaymentPolicyEnv,
  input:{claim:PaymentClaim;merchant:MerchantIdentity;authorization:string;inquiry:InquiryAdapter;internalOrderId:string}
 ){
+ const db=env.DB;
  const {claim,merchant}=input;
+ const policy=await readPaymentPolicy(env);
+ const allowed=permitsGateway(policy,claim.provider==="bkash"?"BKASH_PAYBILL":"NAGAD_PAYBILL")&&permitsFeature(policy,"live_mode")&&permitsFeature(policy,"auto_settlement_renewal");
+ if(!allowed)throw new SettlementError("Central policy denied",403);
  if(merchant.environment!=="live")throw new SettlementError("Live evidence required",403);
  const verification=await verifyProviderPayment({...input,mode:"inquiry"});
  if(verification.kind!=="live_verified"||verification.transactionId!==claim.transaction_id)
   throw new SettlementError("Independent live verification required",503);
  const provider=claim.provider==="bkash"?"BKASH_PAYBILL":"NAGAD_PAYBILL";
- const account=await db.prepare("SELECT id FROM payment_merchant_accounts WHERE id=? AND provider=? AND environment='live' AND status='verified'").bind(merchant.merchantId,provider).first();
+ const account=await db.prepare("SELECT id FROM payment_merchant_accounts WHERE id=? AND provider=? AND environment='live' AND status='verified' AND activation_at_ms<=? AND (expiry_at_ms IS NULL OR expiry_at_ms>?)").bind(merchant.merchantId,provider,Date.now(),Date.now()).first();
  if(!account)throw new SettlementError("Merchant unavailable",403);
  const match=await resolvePaybillCustomerCode(db,claim.client_code);
  if(!match.matched)throw new SettlementError("Customer requires unmatched review",409);
  const order=await db.prepare("SELECT invoice_id,customer_id,amount_minor,currency,provider_transaction_id FROM payment_checkout_attempts WHERE internal_order_id=? AND merchant_account_id=? AND gateway=? AND environment='live' AND status='verified'").bind(input.internalOrderId,merchant.merchantId,claim.provider).first<{invoice_id:number;customer_id:number;amount_minor:number;currency:string;provider_transaction_id:string}>();
  if(!order||order.customer_id!==match.customerId||order.amount_minor!==Math.round(Number(claim.amount)*100)||order.currency!=="BDT"||order.provider_transaction_id!==claim.transaction_id)
   throw new SettlementError("Verified order binding required",409);
- return PaymentSettlementEngine.processIncomingPayment(db,{
+ return PaymentSettlementEngine.processIncomingPayment(env,{
  gateway:claim.provider,invoiceId:order.invoice_id,customerId:match.customerId,
  amount:Number(claim.amount),transactionId:claim.transaction_id,
  verificationSource:verification.verificationSource,verifiedByServer:true,
