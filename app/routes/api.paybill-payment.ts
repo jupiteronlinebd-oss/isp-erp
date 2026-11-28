@@ -1,5 +1,6 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
+import {verifyProviderPayment,type MerchantIdentity,type PaymentClaim} from "../lib/payment-provider-verification.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 
 /** Observed legacy payload shape. Shape validation is NOT proof of payment.
@@ -34,15 +35,7 @@ export function validatePaybillPayload(input:unknown,fields:readonly string[]):b
  return Boolean(String(row.client_code).trim())&&String(row.client_code).length<=64&&Boolean(String(row.creditShortCode).trim());
 }
 export async function loader(_args:LoaderFunctionArgs){return reply(405,"POST required");}
-type PaymentEnv=AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;PAYBILL_PAYMENT_ORIGIN?:string;PAYBILL_PAYMENT_AUTH_CONTRACT?:string;PAYBILL_PAYMENT_ENVIRONMENT?:string};
-async function equalSecret(a:string,b:string):Promise<boolean>{
- if(!a||!b||a.length>8192||b.length>8192)return false;
- const enc=new TextEncoder();
- const [x,y]=await Promise.all([crypto.subtle.digest("SHA-256",enc.encode(a)),crypto.subtle.digest("SHA-256",enc.encode(b))]);
- const aa=new Uint8Array(x),bb=new Uint8Array(y);let diff=0;
- for(let i=0;i<aa.length;i++)diff|=aa[i]^bb[i];
- return diff===0;
-}
+type PaymentEnv=AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;PAYBILL_PAYMENT_ORIGIN?:string;PAYBILL_PAYMENT_AUTH_CONTRACT?:string;PAYBILL_PAYMENT_ENVIRONMENT?:string;PAYBILL_PAYMENT_VERIFICATION_MODE?:string};
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST")return reply(405,"POST required");
  const path=new URL(request.url).pathname;
@@ -71,18 +64,30 @@ export async function action({request,context}:ActionFunctionArgs){
  try{
   const merchants=(await env.DB.prepare("SELECT id,provider,branch_id,pop_id,environment,account_name,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE provider=? AND environment=? AND status='verified' LIMIT 101").bind(provider,environment).all<MerchantEnvelope & {id:number}>()).results||[];
   if(merchants.length>100)return reply(503,"Merchant configuration requires review");
-  let matches=0;
+  const mode=env.PAYBILL_PAYMENT_VERIFICATION_MODE;
+  if(mode!=="callback"&&mode!=="inquiry")return reply(503,"Provider verification mode not configured");
+  const claim:PaymentClaim={
+   provider:provider==="BKASH_PAYBILL"?"bkash":"nagad",
+   transaction_id:row.transaction_id,creditShortCode:row.creditShortCode,
+   transaction_status:row.transaction_status,amount:row.amount,currency:row.currency,client_code:row.client_code
+  };
+  const candidates=[];
   for(const merchant of merchants){
    const secret=await decryptMerchant(merchant,env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY);
-   const tokenOk=await equalSecret(authorization,secret.authorizationToken||"");
-   const shortCodeOk=await equalSecret(row.creditShortCode,secret.creditShortCode||"");
-   if(tokenOk&&shortCodeOk)matches++;
+   const identity:MerchantIdentity={provider:claim.provider,merchantId:merchant.id,
+    creditShortCode:secret.creditShortCode||"",authorizationToken:secret.authorizationToken||"",environment};
+   // No fixture or inquiry adapter may originate from callback JSON.
+   const verification=await verifyProviderPayment({claim,merchant:identity,authorization,mode});
+   if(verification.kind!=="rejected"||verification.status!==401)candidates.push(verification);
   }
-  if(matches!==1)return reply(401,"Unauthorized");
+  if(candidates.length!==1)return reply(401,"Unauthorized");
+  const verification=candidates[0];
+  if(verification.kind==="rejected")return reply(verification.status,verification.reason);
+  // The adapter currently has no independently trusted live inquiry implementation.
+  // Neither authenticated callback claims nor sandbox evidence authorize ledger writes.
+  if(verification.kind!=="live_verified")return reply(503,"Independent live transaction verification required");
+  // Do not acknowledge success until the canonical atomic settlement boundary
+  // supports verified provider orders and a durable reconciliation record.
+  return reply(503,"Verified settlement integration not configured");
  }catch{return reply(503,"Merchant verification temporarily unavailable");}
- // Authentication alone cannot verify the claimed transaction_status or funds.
- // No trusted verification evidence exists here. Do not call the settlement
- // engine, reserve a transaction ID, record unmatched funds or acknowledge
- // success until independently verified and durably recorded.
- return reply(503,"Provider payment verification not configured");
 }
