@@ -53,6 +53,11 @@ function projectedRow(row:UpstreamRow & Record<string,unknown>,option:PriceOptio
  const price=verifiedUpstreamVat(row);
  return {...result,unit_price:price?(option==="with_vat"?price.totalUnitPrice:price.baseUnitPrice):null,buying_price:price?(option==="with_vat"?price.totalPayable:price.baseAmount):null};
 }
+const importOperationPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+async function upstreamUploadHash(month:string,csv:string){
+ const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify([month,csv])));
+ return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
+}
 const validMonth=(v:string)=>/^\d{4}-(0[1-9]|1[0-2])$/.test(v);
 const validDate=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v;
 function parseCsv(text:string){
@@ -102,15 +107,42 @@ export async function action({request,context}:ActionFunctionArgs){
   const rows=parseCsv(raw);if(rows.length<2)return {ok:false,message:"Header সহ অন্তত একটি CSV data row দিন।"};
   const header=rows[0].map(x=>x.toLowerCase());const idx=HEADERS.map(h=>header.indexOf(h));if(idx.some(i=>i<0))return {ok:false,message:"CSV header নমুনা ফাইলের ৯টি field name-এর সঙ্গে মিলছে না।"};
   const data=rows.slice(1);if(data.length>2000)return {ok:false,message:"একবারে সর্বোচ্চ ২,০০০টি row import করা যাবে।"};
-  const stmts=[];let bad=0;
-  for(const row of data){const r:Record<string,string>={};HEADERS.forEach((h,i)=>r[h]=row[idx[i]]||"");r.activation_date=normalizeDate(r.activation_date);r.from_date=normalizeDate(r.from_date);r.to_date=normalizeDate(r.to_date);r.report_month=reportMonth;if(!validate(r)){bad++;continue;}stmts.push(env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(r.operator_type,r.operator_name,Number(r.bandwidth_allocation),Number(r.unit_price),r.bw_distribution_point,r.activation_date,r.from_date,r.to_date,Number(r.buying_price),reportMonth,session.staffId));}
-  if(stmts.length){
-   try{
-    const receipts=await env.DB.batch(stmts);
-    if(!Array.isArray(receipts)||receipts.length!==stmts.length||!receipts.every(verifiedUpstreamInsert))throw Error("Unverified import receipts");
-   }catch{throw unverifiedUpstreamWrite();}
+  const operation=String(form.get("import_operation")||"");
+  if(!importOperationPattern.test(operation))return {ok:false,message:"Refresh the report and submit again. No rows were imported."};
+  const hash=await upstreamUploadHash(reportMonth,raw);
+  const guard="NOT EXISTS (SELECT 1 FROM btrc_upstream_import_receipts WHERE staff_id=? AND operation_id=?)";
+  const stmts:D1PreparedStatement[]=[];let bad=0;
+  for(const row of data){
+   const r:Record<string,string>={};HEADERS.forEach((h,i)=>r[h]=row[idx[i]]||"");r.activation_date=normalizeDate(r.activation_date);r.from_date=normalizeDate(r.from_date);r.to_date=normalizeDate(r.to_date);r.report_month=reportMonth;
+   if(!validate(r)){bad++;continue;}
+   stmts.push(env.DB.prepare("INSERT INTO btrc_upstream_records (operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price,report_month,created_by) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE "+guard)
+    .bind(r.operator_type,r.operator_name,Number(r.bandwidth_allocation),Number(r.unit_price),r.bw_distribution_point,r.activation_date,r.from_date,r.to_date,Number(r.buying_price),reportMonth,session.staffId,session.staffId,operation));
   }
-  return {ok:bad===0,message:stmts.length+"টি row import হয়েছে; "+bad+"টি invalid row বাদ গেছে।"};
+  if(!stmts.length)return {ok:false,message:"0টি row import হয়েছে; "+bad+"টি invalid row বাদ গেছে।"};
+  try{
+   // D1 batch runs in one transaction: failed rows roll back the receipt; if
+   // a receipt already exists, every purchase INSERT is a no-op.
+   const receipts=await env.DB.batch([
+    ...stmts,
+    env.DB.prepare("INSERT OR IGNORE INTO btrc_upstream_import_receipts (staff_id,operation_id,payload_sha256,imported_rows,invalid_rows) VALUES (?,?,?,?,?)")
+     .bind(session.staffId,operation,hash,stmts.length,bad),
+    env.DB.prepare("SELECT payload_sha256,imported_rows,invalid_rows FROM btrc_upstream_import_receipts WHERE staff_id=? AND operation_id=?")
+     .bind(session.staffId,operation)
+   ]);
+   if(!Array.isArray(receipts)||receipts.length!==stmts.length+2||receipts.some(r=>r?.success!==true))throw Error("Unverified import receipts");
+   const changes=receipts[stmts.length].meta?.changes;
+   if((changes!==0&&changes!==1)||receipts.slice(0,stmts.length).some(r=>r.meta?.changes!==changes))throw Error("Unverified changes");
+   const final=receipts[stmts.length+1].results;
+   const saved=final?.[0] as {payload_sha256?:string;imported_rows?:number;invalid_rows?:number}|undefined;
+   if(!saved||final?.length!==1||typeof saved.payload_sha256!=="string")throw Error("Missing import receipt");
+   if(saved.payload_sha256!==hash)return {ok:false,message:"This upload ID already belongs to a different CSV. No new rows were imported."};
+   if(saved.imported_rows!==stmts.length||saved.invalid_rows!==bad)throw Error("Unverified import counts");
+   return {ok:bad===0,message:saved.imported_rows+"টি row import হয়েছে; "+saved.invalid_rows+"টি invalid row বাদ গেছে।"};
+  }catch{
+   // Keep the same token on an uncertain result, including a lost response
+   // after commit. An identical retry can recover the verified receipt.
+   return {ok:false,importRetryOperation:operation,importRetryMonth:reportMonth,message:"Import could not be verified. Retry the same CSV from this form to check its result without importing it twice."};
+  }
  }
  return {ok:false,message:"Unknown action."};
 }
@@ -183,7 +215,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   }
   const months=await readUpstreamRows(env.DB.prepare("SELECT report_month,COUNT(*) AS total FROM btrc_upstream_records GROUP BY report_month ORDER BY report_month DESC LIMIT 60").all<{report_month:string;total:number}>());
   const summary={total:rows.length,bandwidth:rows.reduce((s,r)=>s+Number(r.bandwidth_allocation||0),0),buying:vatMissing?null:rows.reduce((s,r)=>s+Math.round(Number(r.buying_price)*100),0)/100};
-  return {directory,directoryOpen,canViewDirectory,month,rows:rows.slice(0,2000),months,summary,canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing};
+  return {directory,directoryOpen,canViewDirectory,month,importOperation:canManage?crypto.randomUUID():null,rows:rows.slice(0,2000),months,summary,canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing};
  }
  if(exporting){
   const rows=await readUpstreamRows(env.DB.prepare("SELECT "+legacyFields+" FROM btrc_upstream_records WHERE report_month=? ORDER BY operator_name,id").bind(month).all<UpstreamRow>());
@@ -200,7 +232,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
     typeof aggregate.buying!=="number"||!Number.isFinite(aggregate.buying)){
   throw new Response("Upstream summary unavailable. No verified totals produced.",{status:503,headers:{"Cache-Control":"no-store"}});
  }
- return {directory,directoryOpen,canViewDirectory,month,rows,months,summary:aggregate,canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing:0};
+ return {directory,directoryOpen,canViewDirectory,month,importOperation:canManage?crypto.randomUUID():null,rows,months,summary:aggregate,canManage,canExport,canViewVat,vatSchemaPending,vatOption,vatMissing:0};
 }
 export default function BtrcUpstreamReport(){
  const {t}=useUiLanguage();
@@ -224,7 +256,7 @@ export default function BtrcUpstreamReport(){
   {d.vatSchemaPending?<p role="status">{t("VAT setup is not ready. Existing purchase records and CSV remain available.")}</p>:null}
   {d.vatMissing>0?<p role="status">{d.vatMissing} {t("records lack verified VAT amounts. VAT CSV and monthly buying total are unavailable; original records are unchanged.")}</p>:null}
   {d.canManage?<section style={panel}><h2 style={{fontSize:16,margin:"0 0 12px"}}>{t("Add Upstream Record")}</h2><Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}><input type="hidden" name="intent" value="add"/><label style={label}>{t("Report Month")}<input type="month" name="report_month" defaultValue={d.month} required style={input}/></label><label style={label}>{t("Operator Type")}<input name="operator_type" list={d.directory?"vendor-dir-category":undefined} placeholder="IIG" required style={input}/></label><label style={label}>{t("Operator Name")}<input name="operator_name" list={d.directory?"vendor-dir-vendor":undefined} required style={input}/></label><label style={label}>{t("Bandwidth Allocation (Mbps)")}<input type="number" min="0" step="0.01" name="bandwidth_allocation" list={d.directory?"vendor-dir-bandwidth":undefined} value={bandwidth} onChange={e=>setBandwidth(e.target.value)} required style={input}/></label><label style={label}>{t("Unit Price")}<input type="number" min="0" step="0.01" name="unit_price" value={unitPrice} onChange={e=>setUnitPrice(e.target.value)} required style={input}/></label><label style={label}>{t("Bandwidth Distribution Point")}<input name="bw_distribution_point" defaultValue="NOC" required style={input}/></label><label style={label}>{t("Activation Date")}<input type="date" name="activation_date" required style={input}/></label><label style={label}>{t("From Date")}<input type="date" name="from_date" required style={input}/></label><label style={label}>{t("To Date")}<input type="date" name="to_date" required style={input}/></label><label style={label}>{t("Buying Price Mode")}<select name="price_mode" value={priceMode} onChange={e=>{if(e.target.value==="manual"){setManualPrice(autoPrice);setPriceMode("manual");}else setPriceMode("auto");}} style={input}><option value="auto">{t("Auto")}</option><option value="manual">{t("Manual")}</option></select></label><label style={label}>{t("Buying Price (BDT)")}{priceMode==="auto"?<input key="auto" name="buying_price" value={autoPrice} readOnly style={input}/>:<input key="manual" type="number" min="0" step="0.01" name="buying_price" value={manualPrice} onChange={e=>setManualPrice(e.target.value)} required style={input}/>}</label>{d.canViewVat?<><label style={label}>{t("VAT Mode")}<select name="vat_mode" value={vatMode} onChange={e=>setVatMode(e.target.value as VatMode)} style={input}><option value="disabled">{t("VAT Disabled")}</option><option value="included">{t("VAT Included")}</option><option value="excluded">{t("VAT Excluded")}</option></select></label>{vatMode!=="disabled"?<label style={label}>{t("VAT Rate (%)")}<input type="number" min="0" max="100" step="0.01" name="vat_percent" value={vatRate} onChange={e=>setVatRate(e.target.value)} required style={input}/></label>:null}</>:null}{d.canViewVat?<small style={{gridColumn:"1 / -1"}}>{t("The selected VAT mode applies to both the entered unit price and buying price. Totals use saved amounts; rounded unit prices may not multiply exactly to the total.")}</small>:null}{d.canViewVat&&vatPreview?<div aria-live="polite" style={{gridColumn:"1 / -1"}}>{t("Base Amount")}: ৳{vatPreview.base_amount.toFixed(2)} · VAT: ৳{vatPreview.vat_amount.toFixed(2)} · {t("Total Payable")}: ৳{vatPreview.total_amount.toFixed(2)}</div>:null}<div style={{display:"flex",alignItems:"end"}}><button style={btn}>{t("Save Record")}</button></div></Form></section>:null}
-  {d.canManage?<section style={panel}><h2 style={{fontSize:16,margin:"0 0 8px"}}>{t("Bulk Import (Excel-compatible CSV)")}</h2><p style={{fontSize:12,color:"#687d8b"}}>{t("Open the Excel workbook, use Save As → CSV UTF-8, then paste the CSV content below. The header must match the nine field names in the sample workbook.")}</p><Form method="post" style={{display:"grid",gap:9}}><input type="hidden" name="intent" value="import"/><input type="hidden" name="report_month" value={d.month}/><textarea name="csv" required rows={5} placeholder="operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price" style={{...input,height:"auto",padding:10,fontFamily:"monospace",fontSize:11}}/><button style={{...btn,justifySelf:"start"}}>{t("Import CSV Rows")}</button></Form></section>:null}
+  {d.canManage?<section style={panel}><h2 style={{fontSize:16,margin:"0 0 8px"}}>{t("Bulk Import (Excel-compatible CSV)")}</h2><p style={{fontSize:12,color:"#687d8b"}}>{t("Open the Excel workbook, use Save As → CSV UTF-8, then paste the CSV content below. The header must match the nine field names in the sample workbook.")}</p><Form method="post" style={{display:"grid",gap:9}}><input type="hidden" name="intent" value="import"/><input type="hidden" name="report_month" value={d.month}/><input type="hidden" name="import_operation" value={result?.importRetryMonth===d.month?result.importRetryOperation:d.importOperation??""}/><textarea name="csv" required rows={5} placeholder="operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price" style={{...input,height:"auto",padding:10,fontFamily:"monospace",fontSize:11}}/><button style={{...btn,justifySelf:"start"}}>{t("Import CSV Rows")}</button></Form></section>:null}
   <section style={panel}><div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><b>{d.month} · Upstream Records · {t(priceLabel(d.vatOption))}</b><small>{t("Showing")} {d.rows.length} {t("rows (max 2,000)")}</small></div><div style={{overflow:"auto",maxHeight:620,marginTop:10}}><table style={{borderCollapse:"collapse",minWidth:1150,width:"100%",fontSize:11}}><thead style={{position:"sticky",top:0,background:"#24465d",color:"#fff"}}><tr>{HEADERS.map(h=><th key={h} style={{padding:9,textAlign:"left",whiteSpace:"nowrap"}}>{t(({operator_type:"Operator Type",operator_name:"Operator Name",bandwidth_allocation:"Bandwidth Allocation",unit_price:"Unit Price",bw_distribution_point:"Bandwidth Distribution Point",activation_date:"Activation Date",from_date:"From Date",to_date:"To Date",buying_price:"Buying Price"} as Record<string,string>)[h]||h)}</th>)}</tr></thead><tbody>{d.rows.map(r=><tr key={r.id}>{HEADERS.map(h=><td key={h} style={{padding:8,borderBottom:"1px solid #e8eef2",whiteSpace:"nowrap"}}>{String(r[h]??"—")}</td>)}</tr>)}{!d.rows.length?<tr><td colSpan={9} style={{padding:20,textAlign:"center"}}>{t("No upstream records for this month. Add a record or import CSV.")}</td></tr>:null}</tbody></table></div></section>
   <small style={{color:"#718096"}}>{t("Data is stored as monthly upstream purchase records. The provided sample workbook is a format example; its example rows are not automatically treated as verified live purchases.")}</small>
  </main>;

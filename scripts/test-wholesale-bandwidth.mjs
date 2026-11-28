@@ -9,7 +9,7 @@ function load(path, bindings={}) {
   const source=readFileSync(new URL("../"+path,import.meta.url),"utf8");
   const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true,fileName:path});
   assert.equal(code.diagnostics.length,0,path);
-  vm.runInNewContext(code.outputText,{exports,crypto,URL,Request,Response,FormData,require:specifier=>bindings[specifier]});
+  vm.runInNewContext(code.outputText,{exports,crypto,TextEncoder,URL,Request,Response,FormData,require:specifier=>bindings[specifier]});
   return exports;
 }
 const vat=load("app/lib/billing-vat.ts"), statuses=load("app/lib/billing-status.ts");
@@ -43,7 +43,8 @@ function fixture() {
    bind(...values){return wrap(query,values)},
    async all(){return {success:true,results:sql.prepare(query).all(...args)}},
    async first(){return sql.prepare(query).get(...args)??null},
-   execute(){return {success:true,meta:{changes:sql.prepare(query).run(...args).changes}}},
+   execute(){if(query.startsWith("SELECT "))return {success:true,results:sql.prepare(query).all(...args),meta:{changes:0}};
+    return {success:true,meta:{changes:sql.prepare(query).run(...args).changes}}},
    async run(){return this.execute()}
  }}
  return {db,sql};
@@ -110,7 +111,7 @@ assert.equal((await route.loader(routeArgs(new Request(inputQuery)))).canManage,
 await assert.rejects(route.loader(routeArgs(new Request(inputQuery.replace("customer=1","customer=2")))),r=>r.status===404);
 actor.permissions=["billing.view"];
 await assert.rejects(route.loader(routeArgs(new Request(inputQuery))),r=>r.status===403);
-actor.permissions.push("btrc.upstream.view","billing.create_invoice","btrc.upstream.manage","billing.vat.view");
+actor.permissions.push("btrc.upstream.view","billing.create_invoice","btrc.upstream.manage","btrc.upstream.export","billing.vat.view");
 const agreement=new URLSearchParams({intent:"approve",customer:"1",pool:"10",category:"IIG",buyer_kind:"corporate",
  first_month:"2025-02",last_month:"2025-03",due_day:"31",mbps:"25",rate:"300",confirm:"yes",tenant:"untrusted"});
 const post=(origin,data=agreement)=>new Request(inputQuery,{method:"POST",body:data,headers:{Origin:origin}});
@@ -157,3 +158,73 @@ assert.equal(raced.skipped,1);
 assert.deepEqual(gated.sql.prepare("SELECT * FROM invoices ORDER BY id").all(),oldInvoices);
 assert.deepEqual(gated.sql.prepare("SELECT * FROM wholesale_bandwidth_invoice_runs").all(),oldRuns);
 console.log("PASS: both Active only, bad status excluded before issuing and at write time, existing invoices and terms preserved");
+
+const sourceImport=load("app/routes/btrc-upstream-report.tsx",{
+ "react/jsx-runtime":{},"react-router":{},react:{},
+ "../lib/billing-vat":vat,"../lib/use-ui-language":{},
+ "../lib/auth.server":{getAdminSession:async()=>actor,getStaffSession:async()=>actor,
+  hasPermission:(s,p)=>s.permissions.includes(p),isSameOrigin:r=>r.headers.get("Origin")===new URL(r.url).origin},
+ "../lib/upstream-vendor-directory.server":{},
+ "../lib/btrc-client-report-data":{csvCell:x=>String(x??"")}
+});
+const csvFixture=fixture();
+const importMigration=readFileSync(new URL("../migrations/2026-11-28_upstream_csv_import_receipts.sql",import.meta.url),"utf8");
+csvFixture.sql.exec(importMigration);csvFixture.sql.exec(importMigration);
+csvFixture.sql.exec("ALTER TABLE btrc_upstream_records ADD COLUMN created_by INTEGER; ALTER TABLE btrc_upstream_records ADD COLUMN created_at TEXT DEFAULT 'fixture'");
+const csvUrl="https://test.invalid/reports/btrc-upstream";
+const upstreamHeaders="operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price";
+const csvRow="IIG,Provider,50,220,POP,2025-02-10,2025-02-10,2025-02-28,11000";
+const addRow="IIG,Manual,100,200,POP,2025-01-01,2025-02-01,2025-02-28,20000";
+const upstreamForm=(db,body,origin=new URL(csvUrl).origin)=>sourceImport.action({
+ request:new Request(csvUrl,{method:"POST",headers:{Origin:origin},body:new URLSearchParams(body)}),
+ context:{cloudflare:{env:{DB:db}}}
+});
+const csvCount=(sql)=>sql.prepare("SELECT COUNT(*) n FROM btrc_upstream_records").get().n;
+const reportMonth="2025-02";
+const fields=Object.fromEntries(upstreamHeaders.split(",").map((header,i)=>[header,addRow.split(",")[i]]));
+assert.equal((await upstreamForm(csvFixture.db,{intent:"add",report_month:reportMonth,price_mode:"auto",vat_mode:"disabled",...fields})).ok,true);
+assert.equal(await create(csvFixture.db,{purchaseId:21}),true);
+assert.equal((await run(csvFixture.db,"2025-02-28")).created,1);
+const verified=await report(csvFixture.db,reportMonth);
+assert.equal(verified.margin,250000);
+const op=crypto.randomUUID();
+const formFor=(row,key=op)=>({intent:"import",report_month:reportMonth,import_operation:key,csv:upstreamHeaders+"\n"+row});
+const batchOriginal=csvFixture.db.batch;
+csvFixture.db.batch=async list=>{await batchOriginal(list);throw Error("receipt lost after commit");};
+const lost=await upstreamForm(csvFixture.db,formFor(csvRow));
+assert.equal(lost.ok,false);
+assert.equal(lost.importRetryOperation,op);
+assert.equal(csvCount(csvFixture.sql),4);
+csvFixture.db.batch=batchOriginal;
+assert.equal((await upstreamForm(csvFixture.db,formFor(csvRow))).ok,true);
+assert.equal(csvCount(csvFixture.sql),4,"retry returns the original receipt without duplicating purchases");
+assert.match((await upstreamForm(csvFixture.db,formFor(csvRow.replace("220","221")))).message,/different CSV/);
+assert.equal(csvCount(csvFixture.sql),4);
+const afterRetry=await report(csvFixture.db,reportMonth);
+assert.equal(afterRetry.margin,verified.margin);
+assert.equal((await upstreamForm(csvFixture.db,formFor("IIG,Manual,50,220,POP,2025-02-10,2025-02-10,2025-02-28,11000",crypto.randomUUID()))).ok,true);
+const overlap=await report(csvFixture.db,reportMonth);
+assert.equal(overlap.invoiceId,verified.invoiceId);
+assert.equal(overlap.revenue,verified.revenue);
+assert.equal(overlap.margin,null);
+const copies=await Promise.all([upstreamForm(csvFixture.db,formFor(csvRow)),upstreamForm(csvFixture.db,formFor(csvRow))]);
+assert.equal(copies.every(result=>result.ok),true);
+assert.equal(csvCount(csvFixture.sql),5,"concurrent retry remains idempotent");
+assert.equal((await upstreamForm(csvFixture.db,formFor(csvRow,crypto.randomUUID()))).ok,true);
+assert.equal(csvCount(csvFixture.sql),6,"a separate intentional upload can contain the same bytes");
+await assert.rejects(upstreamForm(csvFixture.db,formFor(csvRow),"https://external.invalid"),err=>err.status===403);
+const isolated=fixture();
+isolated.sql.exec("ALTER TABLE btrc_upstream_records ADD COLUMN created_by INTEGER;");
+isolated.sql.exec(importMigration);
+assert.equal((await upstreamForm(isolated.db,formFor(csvRow))).ok,true);
+assert.equal(csvCount(isolated.sql),3,"receipts do not cross tenant DBs");
+const failing=crypto.randomUUID();
+csvFixture.sql.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON btrc_upstream_import_receipts BEGIN SELECT RAISE(ABORT,'test'); END;");
+assert.equal((await upstreamForm(csvFixture.db,formFor(csvRow,failing))).ok,false);
+assert.equal(csvCount(csvFixture.sql),6,"receipt failure rolls back the purchase batch");
+console.log("PASS: real import action recovers a lost receipt, separates new uploads and tenants, rolls back on receipt failure, and leaves genuine overlap unverified");
+const csvExport=await sourceImport.loader({
+ request:new Request(csvUrl+"?month="+reportMonth+"&format=csv"),
+ context:{cloudflare:{env:{DB:csvFixture.db}}}
+});
+assert.equal((await csvExport.text()).replace(/^\uFEFF/,"").split("\r\n")[0],upstreamHeaders);
