@@ -27,7 +27,7 @@ export async function handleMfsSmsIngest(request:Request,env:Env,now=Date.now())
  // Inactive by default. Even explicitly enabled intake only records evidence.
  if(env.MFS_SMS_INGEST_MODE!=="review-only")return reply(503,{success:false,error:"MFS evidence intake disabled"});
  const url=new URL(request.url);
- if(url.protocol!=="https:"||url.pathname!=="/api/ipn/mfs-sms-ingest"||url.search||!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))return reply(400,{success:false,error:"Invalid MFS evidence request"});
+ if(url.protocol!=="https:"||url.pathname!=="/api/ipn/mfs-sms-ingest"||url.search||request.headers.get("Content-Type")?.split(";",1)[0].trim().toLowerCase()!=="application/json")return reply(400,{success:false,error:"Invalid MFS evidence request"});
  const ref=request.headers.get("X-MFS-Device")??"",stamp=request.headers.get("X-MFS-Timestamp")??"",eventId=request.headers.get("X-MFS-Event")??"",signature=request.headers.get("X-MFS-Signature")??"";
  if(!ref.startsWith("vault:")||!uuid.test(ref.slice(6))||!uuid.test(eventId)||! /^\d{13}$/.test(stamp)||! /^[0-9a-f]{64}$/.test(signature)||!Number.isSafeInteger(now)||Math.abs(now-Number(stamp))>300000)return denied();
  const tenantId=await readGatewayTenant(env.DB),secret=env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY;
@@ -37,7 +37,9 @@ export async function handleMfsSmsIngest(request:Request,env:Env,now=Date.now())
   // A receiver is a purpose-separated record in the existing gateway vault,
   // never an active merchant checkout account. Only explicitly verified rows
   // may supply a receiver key; normal draft creation does not enable intake.
-  const row=await env.DB.prepare("SELECT id,provider,environment,merchant_id,branch_id,pop_id,api_base_url,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE merchant_id=? AND status='verified' AND provider IN ('mfs_sms_bkash','mfs_sms_nagad','mfs_sms_rocket','mfs_sms_upay') LIMIT 1").bind(ref).first<{id:number;provider:string;environment:"sandbox"|"live";merchant_id:string;branch_id:number;pop_id:number|null;api_base_url:string|null;encrypted_credentials:string;encryption_iv:string}>();
+  // Duplicate verified receiver identities are ambiguous even across provider/purpose.
+  const uniqueReceiver="NOT EXISTS(SELECT 1 FROM payment_merchant_accounts b WHERE b.merchant_id=a.merchant_id AND b.id<>a.id AND b.status='verified')";
+  const row=await env.DB.prepare("SELECT id,provider,environment,merchant_id,branch_id,pop_id,api_base_url,encrypted_credentials,encryption_iv FROM payment_merchant_accounts a WHERE merchant_id=? AND status='verified' AND provider IN ('mfs_sms_bkash','mfs_sms_nagad','mfs_sms_rocket','mfs_sms_upay') AND "+uniqueReceiver+" LIMIT 1").bind(ref).first<{id:number;provider:string;environment:"sandbox"|"live";merchant_id:string;branch_id:number;pop_id:number|null;api_base_url:string|null;encrypted_credentials:string;encryption_iv:string}>();
   if(!row||!Object.hasOwn(senders,row.provider)||row.merchant_id!==ref)return denied();
   const scope:GatewayCredentialScope={tenantId,purpose:"ipn",provider:row.provider,environment:row.environment,accountRef:ref,branchId:row.branch_id,popId:row.pop_id,apiBaseUrl:row.api_base_url};
   let key:CryptoKey;try{
@@ -51,13 +53,13 @@ export async function handleMfsSmsIngest(request:Request,env:Env,now=Date.now())
   if(!data||typeof data!=="object"||Array.isArray(data)||Object.keys(data).length!==5||!["sender","trxId","amountMinor","customerReference","payerPhone"].every(k=>Object.hasOwn(data,k))||data.sender!==senders[row.provider]||typeof data.trxId!=="string"||! /^[A-Za-z0-9_-]{4,80}$/.test(data.trxId)||!Number.isSafeInteger(data.amountMinor)||data.amountMinor<1||data.amountMinor>10000000000||typeof data.customerReference!=="string"||! /^[A-Za-z0-9._/-]{0,64}$/.test(data.customerReference)||typeof data.payerPhone!=="string"||! /^(?:[0-9]{7,15})?$/.test(data.payerPhone))return reply(400,{success:false,error:"Invalid MFS evidence fields"});
   // No raw SMS or full payer phone is retained. Only the review reference and
   // masked last four digits are stored. Never call the settlement service here.
-  const guard="EXISTS(SELECT 1 FROM payment_merchant_accounts a WHERE a.id=? AND a.merchant_id=? AND a.provider=? AND a.environment=? AND a.status='verified' AND a.encrypted_credentials=? AND a.encryption_iv=? AND a.branch_id=? AND a.pop_id IS ? AND a.api_base_url IS ?) AND EXISTS(SELECT 1 FROM nms_connection_tenant WHERE singleton=1 AND tenant_id=?)";
+  const guard="EXISTS(SELECT 1 FROM payment_merchant_accounts a WHERE a.id=? AND a.merchant_id=? AND a.provider=? AND a.environment=? AND a.status='verified' AND a.encrypted_credentials=? AND a.encryption_iv=? AND a.branch_id=? AND a.pop_id IS ? AND a.api_base_url IS ? AND "+uniqueReceiver+") AND EXISTS(SELECT 1 FROM nms_connection_tenant WHERE singleton=1 AND tenant_id=?)";
   const guardArgs=[row.id,ref,row.provider,row.environment,row.encrypted_credentials,row.encryption_iv,row.branch_id,row.pop_id,row.api_base_url,tenantId];
   const inserted=await env.DB.prepare("INSERT OR IGNORE INTO payment_mfs_sms_evidence(tenant_id,receiver_id,environment,provider,event_id,body_sha256,transaction_id,amount_minor,customer_reference,payer_suffix,received_at_ms) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE "+guard).bind(tenantId,row.id,row.environment,row.provider,eventId,signed.bodyDigest,data.trxId,data.amountMinor,data.customerReference,data.payerPhone.slice(-4),now,...guardArgs).run();
   if(inserted.meta.changes===1)return reply(201,{success:true,ack:eventId,status:"unverified_evidence"});
   // Exact retries receive the same ACK; a reused nonce or transaction with
   // different content is rejected. The unique keys survive process restart.
-  const prior=await env.DB.prepare("SELECT 1 AS matched FROM payment_mfs_sms_evidence WHERE tenant_id=? AND receiver_id=? AND event_id=? AND body_sha256=? AND "+guard).bind(tenantId,row.id,eventId,signed.bodyDigest,...guardArgs).first<{matched:number}>();
+  const prior=await env.DB.prepare("SELECT 1 AS matched FROM payment_mfs_sms_evidence WHERE tenant_id=? AND receiver_id=? AND event_id=? AND body_sha256=? AND environment=? AND provider=? AND "+guard).bind(tenantId,row.id,eventId,signed.bodyDigest,row.environment,row.provider,...guardArgs).first<{matched:number}>();
   if(prior?.matched===1)return reply(200,{success:true,ack:eventId,status:"unverified_evidence",duplicate:true});
   return reply(409,{success:false,error:"Conflicting or revoked MFS evidence"});
  }catch{return reply(503,{success:false,error:"MFS evidence intake unavailable"});}
