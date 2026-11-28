@@ -115,18 +115,30 @@ async function testStaleRefreshClosure(){
   '@/lib/mobile-menu':native
  },{setInterval:()=>1,clearInterval:()=>{}});
  const render=()=>{cursor=0;return module.MobileMenuProvider({children:null}).props.value;};
+ // React can dispose an effect before its deferred initial request starts.
+ render();
+ const cleanupCancelled=effect();
+ cleanupCancelled();
+ await Promise.resolve();
+ assert.equal(pending.length,0,'Disposed setup cannot start a menu request');
  const first=render(),cleanupFirst=effect();
+ assert.equal(pending.length,0,'Initial refresh is deferred outside effect setup');
+ await Promise.resolve();
  assert.equal(pending.length,1);
  cleanupFirst();
  identity=second;
  render();
  const cleanupSecond=effect();
  try{
-  assert.equal(pending.length,2);
+  // An explicit retry can win before the deferred initial request starts.
+  const currentInitial=render().refresh();
+  await Promise.resolve();
+  assert.equal(pending.length,2,'Deferred setup cannot supersede an explicit refresh');
   const stale=first.refresh();
   assert.equal(pending.length,2,'Stale closure must not start a request or supersede current actor');
   await stale;
   pending[1]({ok:true,json:async()=>({...serverMenu,revision:8})});
+  await currentInitial;
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(snapshot.owner,second);
   assert.equal(snapshot.config.revision,8);

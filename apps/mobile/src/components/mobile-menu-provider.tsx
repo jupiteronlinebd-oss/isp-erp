@@ -44,11 +44,15 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
     } catch { /* Offline: retain this login's last verified menu only. */ }
   },[identity]);
   useEffect(()=>{
-    generation.current++;
-    requestSequence.current++;
+    const startGeneration=++generation.current;
+    const startSequence=++requestSequence.current;
     activeOwner.current=identity?.kind==='staff' ? identity : null;
     if(identity?.kind!=='staff')return;
-    void refresh();
+    // Schedule the initial request outside effect setup. A cancelled setup or
+    // a newer explicit refresh must not start another request from this task.
+    void Promise.resolve().then(()=>{
+      if(generation.current===startGeneration && requestSequence.current===startSequence)return refresh();
+    });
     const subscription=AppState.addEventListener('change',state=>{
       if(state==='active')void refresh();
     });
