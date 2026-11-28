@@ -1448,7 +1448,17 @@ export default {
     }
 
     if (isClientOnlyPath) {
-      const client = await getClientSession(env as AuthEnv, request);
+      let client: Awaited<ReturnType<typeof getClientSession>>;
+      try {
+        client = await getClientSession(env as AuthEnv, request, { throwOnError: true });
+      } catch {
+        const message = "Session verification temporarily unavailable; retry shortly";
+        const headers = { "Cache-Control": "no-store" };
+        const retry = path.startsWith("/api/")
+          ? Response.json({ success: false, error: message, retryable: true }, { status: 503, headers })
+          : new Response(message, { status: 503, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
+        return securityHeaders(retry);
+      }
       if (!client) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Client authentication required" }, { status: 401 }));
         return signInRedirect(request, "/login", page !== path);
