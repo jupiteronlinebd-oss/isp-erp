@@ -1255,7 +1255,7 @@ class ManagementJournalTests(unittest.TestCase):
         binding = self.exact_delivery()["binding"]
         name = hashlib.sha256(self.controller.wire_bytes([self.endpoint, 5, 7])).hexdigest() + ".json"
         with self.controller.measurement_directory(self.root, "router-management") as fd:
-            self.controller.retained_management_token(fd, name, binding, "c"*64, "d"*64",
+            self.controller.retained_management_token(fd, name, binding, "c"*64, "d"*64,
                                                       self.probe, create=True)
         with patch.object(self.controller, "management_ack_post") as send:
             counts = self.controller.resume_management_receipts(self.root, self.endpoint, "e"*64, self.probe)
