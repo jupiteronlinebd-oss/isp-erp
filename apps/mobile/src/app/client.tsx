@@ -115,9 +115,17 @@ function FilterChip({ title, selected, onPress }: { title: string; selected: boo
 export default function ClientMobileScreen(){
   const {identity,logout}=useAuth();
   const t = useCustomerText();
+  const [session,setSession]=useState({owner:identity,revision:0});
+  // Customer codes are tenant-local, not a globally unique session identity.
+  // Reset the mounted dashboard on every verified actor transition, including
+  // a fresh login with the same code. The transitional render has no private UI.
+  if(session.owner!==identity){
+    setSession({owner:identity,revision:session.revision+1});
+    return null;
+  }
   if(identity?.kind!=='client'||!identity.customerCode)return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Customer account required')}</Text><Pressable accessibilityRole="button" onPress={()=>router.replace('/')}><Text style={styles.link}>{t('Back to sign in')}</Text></Pressable></SafeAreaView>;
   // Do not retain another account's invoices, tickets or draft input in a mounted route.
-  return <CustomerDashboard key={identity.customerCode} identity={identity} logout={logout}/>;
+  return <CustomerDashboard key={session.revision} identity={identity} logout={logout}/>;
 }
 function CustomerDashboard({identity,logout}: {identity: MobileIdentity; logout: () => Promise<void>}){
   const { language, setLanguage } = useMobileLanguage();

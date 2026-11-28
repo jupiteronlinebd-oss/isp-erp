@@ -279,11 +279,12 @@ console.log('Native customer refresh ordering, unmount cancellation and ticket d
 
 // Render the route wrapper with controlled identities. The inner component
 // must not mount (and thus cannot read customer data) for unauthorized actors.
-// React's keyed reconciliation remounts all inner state when the code changes.
-let routeIdentity = null;
+// React's keyed reconciliation remounts all inner state when the verified
+// identity changes, even when two tenant-local customer codes are identical.
+let routeIdentity = null, routeState, routeRerender = false;
 const customerElement = (type, props, key) => ({ type, props, key });
 const customerRoute = loadTs('apps/mobile/src/app/client.tsx', {
-  'react': {},
+  'react': {useState(initial){if(routeState===undefined)routeState=initial;return [routeState,next=>{routeState=next;routeRerender=true;}];}},
   'react/jsx-runtime': { jsx: customerElement, jsxs: customerElement },
   'react-native': { SafeAreaView: 'SafeAreaView', View: 'View', Text: 'Text', Pressable: 'Pressable', StyleSheet: { create: styles => styles } },
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
@@ -294,22 +295,38 @@ const customerRoute = loadTs('apps/mobile/src/app/client.tsx', {
   '@/components/app-icon': {},
   '@/lib/mobile-language': { useMobileLanguage: () => ({ language: 'en' }) },
 }).default;
+const renderCustomer=()=>{
+  routeRerender=false;
+  const element=customerRoute();
+  if(!routeRerender)return element;
+  assert.equal(element,null,'Transition must not render private content');
+  routeRerender=false;
+  const current=customerRoute();
+  assert.equal(routeRerender,false,'Identity update stabilizes after one rerender');
+  return current;
+};
 for (const unauthorized of [null, staff(['*']), { kind: 'client', name: 'Missing code' }]) {
   routeIdentity = unauthorized;
-  assert.equal(customerRoute().type, 'SafeAreaView', 'Unverified customer must not mount dashboard');
+  assert.equal(renderCustomer().type, 'SafeAreaView', 'Unverified customer must not mount dashboard');
 }
 routeIdentity = { kind: 'client', name: 'Customer A', customerCode: 'A' };
-const firstCustomer = customerRoute();
+const firstActor=routeIdentity;
+const firstCustomer = renderCustomer();
 assert.equal(typeof firstCustomer.type, 'function');
-assert.equal(firstCustomer.key, 'A');
 assert.equal(firstCustomer.props.identity, routeIdentity);
+assert.equal(renderCustomer().key,firstCustomer.key,'Same login preserves dashboard state');
 routeIdentity = { kind: 'client', name: 'Customer B', customerCode: 'B' };
-const nextCustomer = customerRoute();
+const nextCustomer = renderCustomer();
 assert.equal(nextCustomer.type, firstCustomer.type);
-assert.equal(nextCustomer.key, 'B');
 assert.notEqual(nextCustomer.key, firstCustomer.key, 'Account switch must remount private dashboard state');
-routeIdentity = null;
-assert.equal(customerRoute().type, 'SafeAreaView', 'Logout must unmount private dashboard state');
+routeIdentity = { kind: 'client', name: 'Same code, new login', customerCode: 'B' };
+const sameCode=renderCustomer();
+assert.notEqual(sameCode.key,nextCustomer.key,'A new verified actor with the same code must remount');
+assert.equal(sameCode.props.identity,routeIdentity);
+routeIdentity=null;
+assert.equal(renderCustomer().type,'SafeAreaView','Logout must unmount private dashboard state');
+routeIdentity=firstActor;
+assert.notEqual(renderCustomer().key,firstCustomer.key,'Reusing an old identity object after logout must not restore its dashboard');
 assert.match(clientSource, /if\(!active\.current\)return;const requestId/);
 assert.match(clientSource, /active\.current=false;clearTimeout\(timer\);requestSequence\.current\+\+/);
 assert.match(clientSource, /await asJson\(r\);if\(!active\.current\|\|requestId!==requestSequence\.current\)return;if\(!r\.ok/);
