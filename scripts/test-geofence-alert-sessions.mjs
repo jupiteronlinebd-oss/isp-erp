@@ -345,6 +345,53 @@ test('real Worker retains explicit outside-area block enforcement and account re
   const r=await revoked.workerCall();assert.equal(r.status,401);assert.equal(r.body.should_logout,true);assert.equal(revoked.cache.has(sessionKey),false);
  }finally{revoked.close()}
 });
+test('isolated ISP staging requires exact origin and matching D1, KV and every R2 identity before dispatch',async()=>{
+ const a=await fixture(),b=await fixture();
+ try{
+  const stage=(f,id,host)=>{
+   Object.assign(f.env,{TENANT_STAGE_ID:id,TENANT_STAGE_ORIGIN:host});
+   f.sqlite.exec("CREATE TABLE saas_stage_identity(singleton INTEGER PRIMARY KEY,tenant_id TEXT,origin TEXT)");
+   f.sqlite.prepare("INSERT INTO saas_stage_identity VALUES(1,?,?)").run(id,host);
+   f.cache.set("saas:stage-identity:v1",JSON.stringify([id,host]));
+   for(const key of ["CUSTOMER_DOCUMENTS","BRAND_ASSETS","BACKUPS","MOBILE_APP_DOWNLOADS"])f.env[key]={get:async name=>{
+    assert.equal(name,".saas-stage/identity-v1");
+    const value=JSON.stringify([id,host]);
+    return {size:Buffer.byteLength(value),text:async()=>value};
+   }};
+  };
+  stage(a,"isp-a",origin);stage(b,"isp-b","https://erp-b.example.invalid");
+  const count=()=>dispatched;
+  const before=count();
+  const ok=await a.workerCall();assert.equal(ok.status,200);assert.equal(count(),before+1);
+  const after=count();
+  assert.equal((await b.workerCall({headers:{"X-Forwarded-Host":"erp-b.example.invalid","X-Tenant-ID":"isp-b"}})).status,421);
+  assert.equal(count(),after);
+  const badEnv={...a.env,DB:b.env.DB};
+  const fetchWith=async e=>worker.fetch(a.request(),e,{waitUntil(){throw Error("No background work")}});
+  assert.equal((await fetchWith(badEnv)).status,503);
+  assert.equal((await fetchWith({...a.env,CACHE:b.env.CACHE})).status,503);
+  for(const key of ["CUSTOMER_DOCUMENTS","BRAND_ASSETS","BACKUPS","MOBILE_APP_DOWNLOADS"]){
+   assert.equal((await fetchWith({...a.env,[key]:b.env[key]})).status,503);
+   assert.equal((await fetchWith({...a.env,[key]:undefined})).status,503);
+   assert.equal((await fetchWith({...a.env,[key]:{get:async()=>null}})).status,503);
+   const value=JSON.stringify(["isp-a",origin]);
+   const wrong=value.replace("isp-a","isp-b");
+   assert.equal((await fetchWith({...a.env,[key]:{get:async()=>({size:wrong.length,text:async()=>wrong})}})).status,503);
+   let oversizedRead=false;
+   assert.equal((await fetchWith({...a.env,[key]:{get:async()=>({size:1000000,text:async()=>{oversizedRead=true;return value}})}})).status,503);
+   assert.equal(oversizedRead,false,"Oversized marker must not be read");
+  }
+  assert.equal((await fetchWith({...a.env,TENANT_STAGE_ORIGIN:undefined})).status,503);
+  assert.equal((await fetchWith({...a.env,TENANT_STAGE_ORIGIN:"https://127.0.0.1"})).status,503);
+  a.cache.delete("saas:stage-identity:v1");
+  assert.equal((await a.workerCall()).status,503);
+  assert.equal(count(),after,"Wrong stage binding must not dispatch business routes");
+  const beforeQueries=a.queries.length;
+  await worker.scheduled({cron:"*/5 * * * *",scheduledTime:now},a.env,{waitUntil(){throw Error("Staging must not schedule jobs")}});
+  assert.equal(a.queries.length,beforeQueries);
+  a.unchangedSession();b.unchangedSession();
+ }finally{a.close();b.close()}
+});
 let failed=0;
 for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}
 console.log(`${cases.length-failed}/${cases.length} real session/location policy regressions passed`);

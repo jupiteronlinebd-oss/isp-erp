@@ -4,6 +4,10 @@ on:
     paths:
       - 'scripts/tenant-installation-preflight.mjs'
       - 'scripts/test-tenant-installation-preflight.mjs'
+      - 'scripts/tenant-stage-config.mjs'
+      - 'scripts/test-tenant-stage-config.mjs'
+      - 'scripts/tenant-stage-identity.sql'
+      - 'wrangler.jsonc'
       - '.github/workflows/tenant-installation-preflight.yml'
   workflow_dispatch:
 permissions:
@@ -18,3 +22,4 @@ jobs:
         with:
           node-version: '22'
       - run: node scripts/test-tenant-installation-preflight.mjs
+      - run: node scripts/test-tenant-stage-config.mjs
