@@ -80,7 +80,6 @@ assert.ok(bodyRead > tokenLookup, "rejects unauthorized tokens before consuming 
 console.log("PASS: NMS ingest body limit, UTF-8/JSON validation and auth-before-body contract");
 
 const { stripTypeScriptTypes } = await import("node:module");
-const { createHash } = await import("node:crypto");
 const source = stripTypeScriptTypes(ingestRoute)
   .replace(/^import .*$/gm, "")
   .replace("export async function action", "return async function action");
