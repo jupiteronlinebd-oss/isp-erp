@@ -26,7 +26,7 @@ export default function OracleSetupCard() {
         headers: { "Content-Type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ operation: "oracle_sync_status" }),
       });
-      const payload = await response.json();
+      const payload = await response.json() as Record<string, any>;
       if (!active.current || current !== sequence.current) return;
       if (!response.ok || payload.success !== true || typeof payload.registered !== "boolean" ||
           !payload.host || typeof payload.host.connected !== "boolean") throw new Error("status_unavailable");
@@ -74,7 +74,7 @@ export default function OracleSetupCard() {
         headers: { "Content-Type": "application/json" }, signal: controller.signal,
         body: JSON.stringify({ operation: "oracle_sync_installer" }),
       });
-      payload = await response.json();
+      payload = await response.json() as Record<string, any>;
       if (!active.current || current !== sequence.current) return;
       if (!response.ok || payload.success !== true || !payload.installer || typeof payload.installer !== "object") throw new Error("installer_unavailable");
       generated = await buildOracleHostInstaller({ origin: window.location.origin, payload: payload.installer });
