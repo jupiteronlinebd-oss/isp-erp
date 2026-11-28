@@ -612,8 +612,17 @@ def remove_management_token(fd, name):
 
 def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, claim,
                        command, router, ip, ca, credential, probe, authorize, acknowledge, *,
-                       consume_authorization, installation_token=None, attempt_token=None):
+                       consume_authorization, installation_token=None, attempt_token=None,
+                       issued_binding=None):
     builtin_ack = acknowledge is None
+    native_authorization = authorize is None and consume_authorization is None
+    # Production delivery must use both authenticated exact authorization
+    # operations and the exact ACK. Do not mix injected and native decisions.
+    if native_authorization:
+        if not builtin_ack or type(issued_binding) is not dict:
+            raise ValueError("exact issued management binding and native ACK required")
+    elif issued_binding is not None or authorize is None or consume_authorization is None:
+        raise ValueError("ambiguous management authorization transport")
     if builtin_ack:
         # Retain the exact issued credentials until the journal is ACKed.
         if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
@@ -624,6 +633,12 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
             return management_ack_post(endpoint, installation_token, attempt_token, record, probe)
     elif installation_token is not None or attempt_token is not None:
         raise ValueError("ambiguous management ACK transport")
+    if native_authorization:
+        def authorize(binding):
+            return management_authorization_post(endpoint, installation_token, attempt_token, binding, "check", probe)
+
+        def consume_authorization(binding):
+            return management_authorization_post(endpoint, installation_token, attempt_token, binding, "consume", probe)
     if (type(claim) is not dict or set(claim) != {"attempt", "revision"}
             or any(not isinstance(claim[k], str) or not re.fullmatch(r"[0-9a-f]{64}", claim[k])
                    for k in claim)
@@ -672,6 +687,15 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
     def receipt(outcome):
         return {"id": command["id"], "control_version": command["control_version"],
                 "success": outcome == "verified", "outcome": outcome}
+
+    # Compare the locally derived path and state intent to the exact server
+    # delivery even when a durable journal already exists. No authorization,
+    # journal or router I/O is permitted on a mismatched delivery.
+    if native_authorization:
+        management_receipt_payload(endpoint, installation_token, attempt_token,
+                                   {"binding": issued_binding, "result": receipt("rejected_before_write")}, probe)
+        if canonical(issued_binding) != canonical(binding):
+            raise ValueError("issued management binding mismatch")
 
     def exact_decision(callback):
         # Do not give a callback a mutable reference to the nested path in
@@ -767,6 +791,36 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         if builtin_ack:
             remove_management_token(fd, name)
         return record["result"]
+
+
+def execute_delivered_claim(state_root, endpoint, delivery, router, ip, ca, credential,
+                            installation_token, probe):
+    """Execute only the state-only intent from a validated exact server delivery.
+
+    The caller must already have resolved the locally permitted router path
+    and separately verified management credential. This adapter does not
+    discover targets, accept provisioning fields or enable the host poller.
+    """
+    if type(delivery) is not dict or set(delivery) != {"binding", "username", "attempt_token"}:
+        raise ValueError("invalid exact management delivery")
+    binding = delivery["binding"]
+    if type(binding) is not dict:
+        raise ValueError("invalid exact management delivery binding")
+    attempt_token = delivery["attempt_token"]
+    # Validate before any local path or command processing.
+    management_receipt_payload(endpoint, installation_token, attempt_token,
+                               {"binding": binding, "result": {"id": binding.get("command_id"),
+                                "control_version": binding.get("control_version"), "success": False,
+                                "outcome": "rejected_before_write"}}, probe)
+    command = {"id": binding["command_id"], "customer_id": binding["customer_id"],
+               "control_version": binding["control_version"], "username": delivery["username"],
+               "enabled": binding["desired_state"] == "on", "service": "pppoe", "password": "",
+               "profile": "", "profile_warning": "", "force_password": False}
+    return execute_claim_once(state_root, endpoint, binding["router_id"], binding["telemetry_router_id"],
+                              {"attempt": binding["attempt"], "revision": binding["revision"]},
+                              command, router, ip, ca, credential, probe, None, None,
+                              consume_authorization=None, installation_token=installation_token,
+                              attempt_token=attempt_token, issued_binding=binding)
 
 
 def retry_management_receipt(state_root, endpoint, router_id, command_id, attempt,

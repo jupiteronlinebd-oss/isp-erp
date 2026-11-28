@@ -922,6 +922,81 @@ class ManagementJournalTests(unittest.TestCase):
                 send("consume")
         self.assertEqual(self.executions, [7])
 
+    def exact_delivery(self):
+        username = self.command["username"]
+        username_hash = self.controller.hashlib.sha256(("oracle-pppoe-state-v1\n" +
+                         self.claim["attempt"] + "\n" + username).encode("utf-8")).hexdigest()
+        return {"binding": {"endpoint": self.endpoint, "router_id": 5, "telemetry_router_id": 9,
+                "command_id": 7, "customer_id": 11, "control_version": 3, **self.claim,
+                "desired_state": "off", "username_hash": username_hash,
+                "path": {"ip": "10.2.3.4", "port": 2207, "transport": "api", "access_mode": "private",
+                         "tls_server_name": None, "serial": "FIXTURE-123"}},
+                "username": username, "attempt_token": "d"*64}
+
+    def delivered(self, delivery):
+        return self.controller.execute_delivered_claim(
+            self.root, self.endpoint, delivery, self.router, "10.2.3.4", None,
+            ("fixture-user", "PRIVATE-CREDENTIAL"), "c"*64, self.probe)
+
+    def test_native_delivery_exact_check_consume_and_ack_only_retry(self):
+        delivery = self.exact_delivery()
+        modes = []
+        def authorize(endpoint, key, attempt, binding, mode, probe):
+            self.assertEqual((endpoint, key, attempt), (self.endpoint, "c"*64, "d"*64))
+            self.assertEqual(binding, delivery["binding"])
+            modes.append(mode)
+            return binding
+        self.fail_ack = True
+        with patch.object(self.controller, "management_authorization_post", side_effect=authorize), \
+             patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                self.delivered(delivery)
+            self.assertEqual(modes, ["check", "check", "consume", "check"])
+            self.fail_ack = False
+            self.assertEqual(self.delivered(delivery)["outcome"], "verified")
+            self.assertEqual(self.delivered(delivery)["outcome"], "verified")
+        self.assertEqual(modes, ["check", "check", "consume", "check"])
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 2)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def test_native_delivery_mismatched_intent_never_touches_router_or_journal(self):
+        delivery = self.exact_delivery()
+        changes = [dict(delivery, username="other-customer"), dict(delivery, password="not-allowed"),
+                   dict(delivery, binding=dict(delivery["binding"], telemetry_router_id=10)),
+                   dict(delivery, binding=dict(delivery["binding"], path=dict(delivery["binding"]["path"], port=65535))),
+                   dict(delivery, binding=dict(delivery["binding"], username_hash="e"*64)),
+                   dict(delivery, attempt_token="c"*64)]
+        with patch.object(self.controller, "management_authorization_post") as authorize, \
+             patch.object(self.controller, "management_ack_post") as ack:
+            for changed in changes:
+                with self.subTest(changed=changed):
+                    with self.assertRaises(ValueError):
+                        self.delivered(changed)
+            authorize.assert_not_called()
+            ack.assert_not_called()
+        self.assertFalse((self.root/"router-management").exists())
+        self.assertEqual(self.executions, [])
+
+    def test_native_delivery_lost_consume_never_replays(self):
+        delivery = self.exact_delivery()
+        modes = []
+        def authorize(endpoint, key, attempt, binding, mode, probe):
+            modes.append(mode)
+            if mode == "consume":
+                raise OSError("fixture lost consume response")
+            return binding
+        with patch.object(self.controller, "management_authorization_post", side_effect=authorize), \
+             patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            self.assertEqual(self.delivered(delivery)["outcome"], "write_outcome_unconfirmed")
+            self.assertEqual(self.delivered(delivery)["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(modes, ["check", "check", "consume"])
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 1)
+
     def test_builtin_ack_transport_retries_receipt_only(self):
         def run():
             return self.controller.execute_claim_once(
