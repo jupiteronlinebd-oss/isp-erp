@@ -561,6 +561,15 @@ assert.equal(linked.referencedMonthsAvailable,false);
 sqlite.exec(fs.readFileSync("migrations/0162_payment_referenced_months.sql","utf8"));
 assert.equal((await request("customer_id=7")).referencedMonthsAvailable,true);
 assert.deepEqual(await (await request(receiptQuery)).json(),{customer_id:7,billing_period:null,receipt_payment_id:716},"Receipt lookup shape does not change when the add-on is enabled");
+// Apply the canonical settlement schema to the isolated ledger fixture only.
+// Slice the table/index DDL from the real migration; RBAC seeds are outside this fixture.
+const settlementMigration=fs.readFileSync("migrations/0137_payment_settlement_migration.sql","utf8");
+const settlementStart=settlementMigration.indexOf("CREATE TABLE IF NOT EXISTS payment_settlements (");
+const settlementEnd=settlementMigration.indexOf("-- All legacy payments remain untouched",settlementStart);
+assert.ok(settlementStart>=0&&settlementEnd>settlementStart,"Canonical settlement DDL must exist");
+sqlite.exec("CREATE TABLE branches(id INTEGER PRIMARY KEY); CREATE TABLE pops(id INTEGER PRIMARY KEY);");
+sqlite.exec(settlementMigration.slice(settlementStart,settlementEnd));
+sqlite.exec("ALTER TABLE payments ADD COLUMN payer_phone TEXT");
 for(const column of ["received_by","entry_by","approved_by","advance_amount","payment_method","transaction_id","reference","notes","created_at"])
   sqlite.exec("ALTER TABLE payments ADD COLUMN "+column);
 sqlite.exec(`
