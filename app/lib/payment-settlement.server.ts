@@ -132,6 +132,11 @@ async function approveOrReject(
    .bind(p.payment_method).first<{id:number}>();
   if(!account)throw new SettlementError("Active matching finance account required",409);
   const settlementStatus=autoVerified?"auto_settled":"manual_settled";
+  // Only an assigned unmatched receipt may use this additional renewal path.
+  // Preserve ordinary cash approvals and the independent maker/checker gate.
+  const assigned=await db.prepare("SELECT u.id FROM unmatched_payments u JOIN payment_reference_registry r ON r.source_type='payment' AND r.normalized_reference=lower(trim(u.transaction_reference)) JOIN payments p ON p.transaction_id=r.source_id WHERE p.id=? AND u.status='assigned_pending' AND u.assigned_customer_id=p.customer_id AND u.assigned_invoice_id=p.invoice_id LIMIT 2").bind(p.id).all<{id:number}>();
+  const receipt=assigned.results.length===1?assigned.results[0]:null;
+
   const statements=[
    db.prepare(
     "INSERT OR IGNORE INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,sender_number,transaction_id,requested_by) "+
@@ -163,11 +168,35 @@ async function approveOrReject(
     "SELECT ?,'payment.settlement.'||?,'payments','payment',?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=? AND payment_status='completed' AND approved_by IS ?)"
    ).bind(actor?.staffId??null,settlementStatus,String(p.id),audit({gateway,mode,status:settlementStatus,reason:reason.slice(0,500),branch_id:scope.branch_id,pop_id:scope.pop_id}),p.id,actor?.staffId??null)
   ];
+  if(receipt){
+   // Place expiry before the invoice status change, while the invoice is still
+   // open. changes() ties the write to this exact pending->completed transition.
+   statements.splice(2,0,db.prepare(`UPDATE customers SET expire_date=date(MAX(COALESCE(date(expire_date),date('now','+6 hours')),date('now','+6 hours')),
+     '+'||(SELECT pkg.duration_days FROM invoices i JOIN packages pkg ON pkg.id=i.package_id WHERE i.id=?)||' days'),updated_at=datetime('now')
+     WHERE id=? AND archived_at IS NULL AND COALESCE(is_vip,0)=0 AND changes()=1
+     AND (expire_date IS NULL OR trim(expire_date)='' OR date(expire_date) IS NOT NULL)
+     AND EXISTS(SELECT 1 FROM invoices i JOIN packages pkg ON pkg.id=i.package_id
+       WHERE i.id=? AND i.customer_id=customers.id AND i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
+       AND i.package_id=customers.package_id AND typeof(pkg.duration_days)='integer' AND pkg.duration_days BETWEEN 1 AND 3650
+       AND ROUND((SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=i.id AND customer_id=i.customer_id AND payment_status='completed')*100)>=ROUND(i.amount*100))`).bind(p.invoice_id,p.customer_id,p.invoice_id));
+   statements.push(db.prepare("UPDATE unmatched_payments SET status='resolved',updated_at=datetime('now') WHERE id=? AND status='assigned_pending' AND EXISTS(SELECT 1 FROM payment_settlements WHERE payment_id=? AND status='manual_settled')").bind(receipt.id,p.id));
+  }
   const result=await db.batch(statements);
-  if(Number(result[1]?.meta?.changes||0)!==1||Number(result[4]?.meta?.changes||0)!==1)
+  if(Number(result[1]?.meta?.changes||0)!==1||Number(result[receipt?5:4]?.meta?.changes||0)!==1)
    throw new SettlementError("Concurrent settlement changed; review ledger before retrying",409);
-  return {payment_id:p.id,status:settlementStatus,customer_id:p.customer_id,
-   service_restore:"Not automatically enabled: an authenticated billing-origin suspension and live router ACK must be verified before changing PPPoE state."};
+  let renewal:{state:string;version?:number}={state:"NOT_APPLICABLE"};
+  if(receipt){
+   try{
+    const invoice=await db.prepare("SELECT status FROM invoices WHERE id=? AND customer_id=?").bind(p.invoice_id,p.customer_id).first<{status:string}>();
+    if(invoice?.status==="paid"&&p.transaction_id)renewal=await queueVerifiedPaymentRenewal(db,p.customer_id,p.invoice_id,p.transaction_id,Number(result[2]?.meta?.changes||0)===1);
+    else renewal={state:"NOT_FULLY_PAID"};
+   }catch{
+    renewal={state:"RENEWAL_REVIEW_REQUIRED"};
+    await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'SKIPPED_MANUAL_BLOCK','payments','payment',?,?)").bind(String(p.id),audit({reason:"Manual settlement renewal guard unavailable"})).run().catch(()=>{});
+   }
+  }
+  return {payment_id:p.id,status:settlementStatus,customer_id:p.customer_id,renewal,
+   service_restore:"Only authenticated Router Agent ACK confirms service restoration."};
  }
  // Rejection writes no payment to the finance ledger and never changes the router.
  const statements=[
