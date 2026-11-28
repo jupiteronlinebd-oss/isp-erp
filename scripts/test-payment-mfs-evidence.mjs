@@ -23,18 +23,18 @@ const env={DB:d1,PAYMENT_CREDENTIAL_ENCRYPTION_KEY:secret,MFS_SMS_INGEST_MODE:"r
 const event=(n)=>String(n).padStart(8,"0")+"-1111-4111-8111-111111111111";
 const data={sender:"bKash",trxId:"FIXTURE123",amountMinor:50000,customerReference:"CLIENT-TEST",payerPhone:"8801700001234"};
 let count=0;const eq=(a,b)=>{assert.deepEqual(a,b);count++;};
-async function signed({body=data,n=1,stamp=String(now),signTenant=tenantId,signRef=ref,device=ref,signature,rawBody,contentType="application/json",version=null,signEnvironment="sandbox",signProvider=scope.provider}={}){
+async function signed({body=data,n=1,stamp=String(now),signTenant=tenantId,signRef=ref,device=ref,signature,rawBody,contentType="application/json",version=null,signEnvironment="sandbox",signProvider=scope.provider,signBranch=scope.branchId,signPop=scope.popId,unscopedV2=false}={}){
  const raw=new TextEncoder().encode(rawBody??JSON.stringify(body)),eventId=event(n);
  // Independent Node digest, canonical signing tuple and HMAC implementation.
  const digest=createHash("sha256").update(raw).digest("hex");
- const fields=version==="2"?["mfs-sms-evidence-v2",signTenant,signRef,signEnvironment,signProvider,stamp,eventId,digest]:["mfs-sms-evidence-v1",signTenant,signRef,stamp,eventId,digest];
+ const fields=version==="2"?["mfs-sms-evidence-v2",signTenant,signRef,signEnvironment,signProvider,...(unscopedV2?[]:[signBranch,signPop]),stamp,eventId,digest]:["mfs-sms-evidence-v1",signTenant,signRef,stamp,eventId,digest];
  const sig=signature??createHmac("sha256",Buffer.from(ipnSecret,"hex")).update(JSON.stringify(fields)).digest("hex");
  return new Request("https://fixture.example.test/api/ipn/mfs-sms-ingest",{method:"POST",headers:{"Content-Type":contentType,"X-MFS-Device":device,"X-MFS-Timestamp":stamp,"X-MFS-Event":eventId,"X-MFS-Signature":sig,...(version===null?{}:{"X-MFS-Signature-Version":version})},body:raw});
 }
 const call=async(options={},e=env)=>handleMfsSmsIngest(await signed(options),e,now);
 const vectorRaw=new TextEncoder().encode(JSON.stringify(data));
-const vector=await mfsEvidenceSigningBytes(tenantId,ref,String(now),event(1),vectorRaw,scope);
-eq(new TextDecoder().decode(vector.message),JSON.stringify(["mfs-sms-evidence-v2",tenantId,ref,scope.environment,scope.provider,String(now),event(1),createHash("sha256").update(vectorRaw).digest("hex")]));
+const vector=await mfsEvidenceSigningBytes(tenantId,ref,String(now),event(1),vectorRaw,{...scope,branch_id:scope.branchId,pop_id:scope.popId});
+eq(new TextDecoder().decode(vector.message),JSON.stringify(["mfs-sms-evidence-v2",tenantId,ref,scope.environment,scope.provider,scope.branchId,scope.popId,String(now),event(1),createHash("sha256").update(vectorRaw).digest("hex")]));
 eq((await call({}, {...env,MFS_SMS_INGEST_MODE:undefined})).status,503);
 eq((await call({signature:"00".repeat(32)})).status,403);
 eq((await call({signTenant:"fixture-b"})).status,403);
@@ -55,6 +55,9 @@ eq((await call({version:"2"})).status,200);
 for(const version of ["","0","3","1, 2","02","v2"])eq((await call({version})).status,403);
 eq((await call({version:"2",signEnvironment:"live"})).status,403);
 eq((await call({version:"2",signProvider:"mfs_sms_nagad"})).status,403);
+eq((await call({version:"2",signBranch:2})).status,403);
+eq((await call({version:"2",signPop:11})).status,403);
+eq((await call({version:"2",unscopedV2:true})).status,403);
 eq((await call({n:2})).status,409);eq((await call({body:{...data,trxId:"FIXTURE456"}})).status,409);
 eq(db.prepare("SELECT COUNT(*) AS n FROM payment_mfs_sms_evidence").get().n,1);
 const saved=db.prepare("SELECT * FROM payment_mfs_sms_evidence").get();eq(saved.payer_suffix,"1234");eq(JSON.stringify(saved).includes(data.payerPhone),false);eq(saved.customer_reference,data.customerReference);eq(saved.branch_scope_id,1);eq(saved.pop_scope_id,null);
@@ -80,8 +83,11 @@ eq(db.prepare("SELECT environment FROM payment_mfs_sms_evidence WHERE event_id=?
 db.exec("INSERT INTO pops VALUES(11)");
 const movedSealed=await sealGatewayCredentials(secret,{...scope,environment:"live",popId:11},{ipnSecret});
 db.prepare("UPDATE payment_merchant_accounts SET pop_id=11,encrypted_credentials=?,encryption_iv=? WHERE id=1").run(movedSealed.encrypted_credentials,movedSealed.encryption_iv);
-eq((await call(liveEvent)).status,409);
-const movedEvent={...liveEvent,n:5,body:{...data,trxId:"FIXTUREMOVED"}};
+eq((await call(liveEvent)).status,403);
+// Even a previously unseen event signed under the old scope cannot be moved.
+const movedEvent={...liveEvent,n:5,body:{...data,trxId:"FIXTUREMOVED"},signPop:11};
+eq((await call({...movedEvent,signPop:null})).status,403);
+eq((await call({...liveEvent,signPop:11})).status,409);
 eq((await call(movedEvent)).status,201);eq((await call(movedEvent)).status,200);
 eq(db.prepare("SELECT pop_scope_id FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(4)).pop_scope_id,null);
 eq(db.prepare("SELECT pop_scope_id FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(5)).pop_scope_id,11);

@@ -19,11 +19,12 @@ async function readBounded(request:Request){
 // tenant, receiver, timestamp and event ID. This authenticates evidence from a
 // device, NOT the underlying financial transaction or an SMS sender identity.
 // V1 remains compatible with sandbox receivers only. V2 binds the provider
-// and environment so even a reused receiver key cannot turn a sandbox event
-// (including an event never previously submitted) into live evidence.
-export async function mfsEvidenceSigningBytes(tenantId:string,deviceRef:string,timestamp:string,eventId:string,raw:Uint8Array,scope?:Pick<GatewayCredentialScope,"environment"|"provider">){
+// and environment plus registered Branch/POP, so even a reused receiver key
+// cannot move an unsubmitted event across environments or registered scopes.
+// V2 is a draft-only contract; native enrollment must use this final tuple.
+export async function mfsEvidenceSigningBytes(tenantId:string,deviceRef:string,timestamp:string,eventId:string,raw:Uint8Array,scope?:Pick<GatewayCredentialScope,"environment"|"provider">&{branch_id:number;pop_id:number|null}){
  const bodyDigest=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",raw)));
- const fields=scope?["mfs-sms-evidence-v2",tenantId,deviceRef,scope.environment,scope.provider,timestamp,eventId,bodyDigest]:["mfs-sms-evidence-v1",tenantId,deviceRef,timestamp,eventId,bodyDigest];
+ const fields=scope?["mfs-sms-evidence-v2",tenantId,deviceRef,scope.environment,scope.provider,scope.branch_id,scope.pop_id,timestamp,eventId,bodyDigest]:["mfs-sms-evidence-v1",tenantId,deviceRef,timestamp,eventId,bodyDigest];
  return {bodyDigest,message:encoder.encode(JSON.stringify(fields))};
 }
 export async function handleMfsSmsIngest(request:Request,env:Env,now=Date.now()):Promise<Response>{
