@@ -469,6 +469,14 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
             or router.get("erp_inventory_router_id") != router_id
             or router.get("telemetry_router_id") != telemetry_router_id):
         raise ValueError("explicit scoped management claim required")
+    # Snapshot the caller input before callbacks or any device I/O.
+    command = dict(command)
+    username, enabled = command.get("username"), command.get("enabled")
+    if (not isinstance(username, str) or not 1 <= len(username) <= 128
+            or username.strip() != username or any(ord(ch) < 32 or ord(ch) == 127 for ch in username)
+            or type(enabled) is not bool):
+        raise ValueError("invalid state-only command intent")
+    username_hash = hashlib.sha256(("oracle-pppoe-state-v1\n" + claim["attempt"] + "\n" + username).encode("utf-8")).hexdigest()
     ids = (router_id, telemetry_router_id, command.get("id"), command.get("customer_id"),
            command.get("control_version"))
     if any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in ids):
@@ -482,6 +490,7 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
     binding = {"endpoint": endpoint, "router_id": router_id, "telemetry_router_id": telemetry_router_id,
                "command_id": command["id"], "customer_id": command["customer_id"],
                "control_version": command["control_version"], **claim,
+               "desired_state": "on" if enabled else "off", "username_hash": username_hash,
                "path": {"ip": ip, "port": port, "transport": transport,
                         "access_mode": router.get("access_mode", "private"),
                         "tls_server_name": router.get("tls_server_name"), "serial": serial}}

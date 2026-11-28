@@ -678,7 +678,8 @@ class ManagementJournalTests(unittest.TestCase):
         self.endpoint = policy()["endpoint"]
         self.claim = {"attempt": "a"*64, "revision": "b"*64}
         self.command = {"id": 7, "customer_id": 11, "control_version": 3,
-                        "username": "fixture-customer", "password": "PRIVATE-PASSWORD"}
+                        "username": "fixture-customer", "password": "", "service": "pppoe",
+                        "profile": "", "profile_warning": "", "enabled": False, "force_password": False}
         self.router = {"allow_pppoe_changes": True, "erp_inventory_router_id": 5,
                        "telemetry_router_id": 9, "transport": "api", "port": 2207,
                        "access_mode": "private", "private_route_confirmed": True,
@@ -804,6 +805,24 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.run_claim()["outcome"], "verified")
         self.assertEqual(self.executions, [7])
         self.assertEqual(len(self.acks), 1)
+        self.assert_no_secret()
+
+    def test_changed_username_or_state_cannot_reuse_journal(self):
+        self.fail_ack = True
+        with self.assertRaises(OSError):
+            self.run_claim()
+        self.fail_ack = False
+        for field, value in (("username", "other-customer"), ("enabled", True)):
+            with self.subTest(field=field):
+                old = self.command[field]
+                self.command[field] = value
+                with self.assertRaisesRegex(ValueError, "management claim changed"):
+                    self.run_claim()
+                self.command[field] = old
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(self.run_claim()["outcome"], "verified")
+        self.assertEqual(self.acks[0]["binding"]["desired_state"], "off")
+        self.assertEqual(len(self.acks[0]["binding"]["username_hash"]), 64)
         self.assert_no_secret()
 
     def test_mismatched_ack_never_reexecutes(self):

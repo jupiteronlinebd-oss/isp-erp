@@ -192,7 +192,11 @@ CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_insert
  AND json_extract(NEW.binding_json,'$.customer_id')=a.customer_id
  AND json_extract(NEW.binding_json,'$.router_id')=a.router_id
  AND json_extract(NEW.binding_json,'$.telemetry_router_id')=a.telemetry_router_id
- AND json_extract(NEW.binding_json,'$.control_version')=a.control_version)
+ AND json_extract(NEW.binding_json,'$.control_version')=a.control_version
+ AND json_extract(NEW.binding_json,'$.desired_state')=a.desired_state
+ AND typeof(json_extract(NEW.binding_json,'$.username_hash'))='text'
+ AND length(json_extract(NEW.binding_json,'$.username_hash'))=64
+ AND json_extract(NEW.binding_json,'$.username_hash') NOT GLOB '*[^0-9a-f]*')
  BEGIN SELECT RAISE(ABORT,'Oracle delivery requires an exact unissued attempt'); END;
 CREATE TRIGGER IF NOT EXISTS trg_mikrotik_oracle_delivery_update
  BEFORE UPDATE ON mikrotik_oracle_command_delivery

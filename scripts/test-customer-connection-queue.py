@@ -437,14 +437,17 @@ def verify_oracle_attempt_reservation():
     # Exercise the actual authenticated ACK route's SQL with a synthetic
     # immutable delivery proof. This does not issue any real host credential.
     db.execute("SAVEPOINT delivery_receipt")
-    import json
+    import json, hashlib
     guard = re.search(r"const oracleManagementReceiptGuard=\x60(.*?)\x60;",source,re.S).group(1)
     insert = re.search(r"const oracleManagementReceiptInsert=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
     read = re.search(r"const oracleManagementReceiptRead=\x60(.*?)\x60;",source,re.S).group(1).replace("${oracleManagementReceiptGuard}",guard)
-    binding=json.dumps({"endpoint":"https://fixture.invalid/api/nms/agent-config","router_id":3,"telemetry_router_id":7,"command_id":owned[0],"customer_id":1,"control_version":6,"attempt":"a"*64,"revision":"c"*64,"path":{"ip":"10.0.0.5","port":2208,"transport":"api-ssl","access_mode":"private","tls_server_name":"fixture.invalid","serial":"FIXTURE1"}},separators=(",",":"))
+    binding=json.dumps({"endpoint":"https://fixture.invalid/api/nms/agent-config","router_id":3,"telemetry_router_id":7,"command_id":owned[0],"customer_id":1,"control_version":6,"attempt":"a"*64,"revision":"c"*64,"desired_state":"off","username_hash":hashlib.sha256(("oracle-pppoe-state-v1\n"+"a"*64+"\nfixture-user").encode()).hexdigest(),"path":{"ip":"10.0.0.5","port":2208,"transport":"api-ssl","access_mode":"private","tls_server_name":"fixture.invalid","serial":"FIXTURE1"}},separators=(",",":"))
     auth_args=["a"*64,3,"b"*64,"e"*64,binding,"registration","reg"]
-    assert db.execute(insert,["verified",*auth_args]).rowcount==0
+    assert db.execute(insert,["verified",*auth_args,"verified"]).rowcount==0
     blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding.replace('"router_id":3','"router_id":8')))
+    for bad in (binding.replace('"desired_state":"off"','"desired_state":"on"'),
+                binding.replace('"username_hash":','"unbound_username_hash":')):
+        blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,bad))
     current_guard = re.search(r"const oracleManagementAuthorizationGuard=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
     authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementAuthorizationGuard}",current_guard)
     check = re.search(r"const oracleManagementCheckSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementAuthorizationGuard}",current_guard)
@@ -460,7 +463,22 @@ def verify_oracle_attempt_reservation():
         db.execute("ROLLBACK TO expired_delivery")
         db.execute("RELEASE expired_delivery")
     db.execute("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
-    assert db.execute(insert,["verified",*auth_args]).rowcount==0
+    assert db.execute(insert,["verified",*auth_args,"verified"]).rowcount==0
+    # Exact failure/uncertainty before consume closes the reservation without
+    # granting a permit. Uncertainty must remain fenced even after remapping.
+    for outcome in ("rejected_before_write","write_outcome_unconfirmed"):
+        db.execute("SAVEPOINT preconsume_receipt")
+        db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
+        assert db.execute(insert,[outcome,*auth_args,outcome]).rowcount==1
+        assert db.execute(read,auth_args).fetchone()==(outcome,)
+        assert db.execute(authorize,authorize_args).rowcount==0
+        assert db.execute(check,authorize_args).fetchone() is None
+        assert db.execute(insert,[outcome,*auth_args,outcome]).rowcount==0
+        assert db.execute(insert,["verified",*auth_args,"verified"]).rowcount==0
+        assert db.execute(read,auth_args).fetchone()==(outcome,)
+        assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==(None,)
+        db.execute("ROLLBACK TO preconsume_receipt")
+        db.execute("RELEASE preconsume_receipt")
     blocked("UPDATE mikrotik_oracle_command_delivery SET token_hash=?",("f"*64,))
     blocked("DELETE FROM mikrotik_oracle_command_delivery")
     blocked("INSERT OR REPLACE INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,binding))
@@ -532,13 +550,13 @@ def verify_oracle_attempt_reservation():
     for index in range(len(auth_args)):
         wrong=auth_args.copy()
         wrong[index]=99 if isinstance(wrong[index],int) else "wrong"
-        assert db.execute(insert,["verified",*wrong]).rowcount==0
+        assert db.execute(insert,["verified",*wrong,"verified"]).rowcount==0
         assert db.execute(read,wrong).fetchone() is None
-    assert db.execute(insert,["verified",*auth_args]).rowcount==1
+    assert db.execute(insert,["verified",*auth_args,"verified"]).rowcount==1
     assert db.execute(read,auth_args).fetchone()==("verified",)
     assert db.execute(check,authorize_args).fetchone() is None
-    assert db.execute(insert,["verified",*auth_args]).rowcount==0
-    assert db.execute(insert,["write_outcome_unconfirmed",*auth_args]).rowcount==0
+    assert db.execute(insert,["verified",*auth_args,"verified"]).rowcount==0
+    assert db.execute(insert,["write_outcome_unconfirmed",*auth_args,"write_outcome_unconfirmed"]).rowcount==0
     assert db.execute(read,auth_args).fetchone()==("verified",)
     db.execute("UPDATE settings SET value='rotated' WHERE key='registration'")
     assert db.execute(read,auth_args).fetchone() is None

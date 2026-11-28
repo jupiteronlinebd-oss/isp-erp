@@ -601,12 +601,13 @@ function boundedNumber(v:unknown,min:number,max:number,integer=false):v is numbe
 function normalizeOracleManagementAck(b:any){
  if(!exactObjectKeys(b,["binding","result"]))return null;
  const v=b.binding,p=v?.path,q=b.result;
- if(!exactObjectKeys(v,["endpoint","router_id","telemetry_router_id","command_id","customer_id","control_version","attempt","revision","path"])||
+ if(!exactObjectKeys(v,["endpoint","router_id","telemetry_router_id","command_id","customer_id","control_version","attempt","revision","desired_state","username_hash","path"])||
  !exactObjectKeys(p,["ip","port","transport","access_mode","tls_server_name","serial"])||
  !exactObjectKeys(q,["id","control_version","success","outcome"]))return null;
  if(typeof v.endpoint!=="string"||v.endpoint.length>2048||!v.endpoint.startsWith("https://")||
  ![v.router_id,v.telemetry_router_id,v.command_id,v.customer_id,v.control_version].every(n=>boundedNumber(n,1,Number.MAX_SAFE_INTEGER,true))||
  typeof v.attempt!=="string"||!hashPattern.test(v.attempt)||typeof v.revision!=="string"||!hashPattern.test(v.revision)||
+ !["on","off"].includes(v.desired_state)||typeof v.username_hash!=="string"||!hashPattern.test(v.username_hash)||
  typeof p.ip!=="string"||!ipv4Mode(p.ip)||!boundedNumber(p.port,1,65535,true)||!["api","api-ssl"].includes(p.transport)||
  !["private","dst_nat"].includes(p.access_mode)||ipv4Mode(p.ip)!==p.access_mode||
  (p.access_mode==="dst_nat"&&p.transport!=="api-ssl")||
@@ -616,7 +617,7 @@ function normalizeOracleManagementAck(b:any){
  try{const endpoint=new URL(v.endpoint);if(/\s/.test(v.endpoint)||endpoint.protocol!=="https:"||!endpoint.hostname||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||endpoint.pathname!=="/api/nms/agent-config")return null;}catch{return null}
  // Fixed order, typed primitive fields only. The issuance handler must store
  // this same serialization from the server-verified immutable claim.
- const binding={endpoint:v.endpoint,router_id:v.router_id,telemetry_router_id:v.telemetry_router_id,command_id:v.command_id,customer_id:v.customer_id,control_version:v.control_version,attempt:v.attempt,revision:v.revision,path:{ip:p.ip,port:p.port,transport:p.transport,access_mode:p.access_mode,tls_server_name:p.tls_server_name,serial:p.serial}};
+ const binding={endpoint:v.endpoint,router_id:v.router_id,telemetry_router_id:v.telemetry_router_id,command_id:v.command_id,customer_id:v.customer_id,control_version:v.control_version,attempt:v.attempt,revision:v.revision,desired_state:v.desired_state,username_hash:v.username_hash,path:{ip:p.ip,port:p.port,transport:p.transport,access_mode:p.access_mode,tls_server_name:p.tls_server_name,serial:p.serial}};
  return {binding,result:{id:q.id,control_version:q.control_version,success:q.success,outcome:q.outcome}};
 }
 // Final pre-write gate for the existing immutable delivery proof.
@@ -630,6 +631,7 @@ const oracleManagementAuthorizationGuard=`attempt=? AND token_hash=? AND binding
  JOIN erp_mikrotik_routers r ON r.id=a.router_id
  WHERE a.attempt=mikrotik_oracle_command_delivery.attempt
  AND a.generation=? AND a.revision=? AND a.test_revision=? AND a.grant_snapshot_hash=? AND a.outcome IS NULL
+ AND a.desired_state=json_extract(mikrotik_oracle_command_delivery.binding_json,'$.desired_state')
  AND datetime(a.reserved_at)>datetime('now','-5 minutes') AND datetime(a.reserved_at)<=datetime('now')
  AND datetime(mikrotik_oracle_command_delivery.issued_at)>datetime('now','-2 minutes') AND datetime(mikrotik_oracle_command_delivery.issued_at)<=datetime('now')
  AND datetime(mikrotik_oracle_command_delivery.issued_at)>=datetime(a.reserved_at)
@@ -676,6 +678,13 @@ async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullabl
  const p=binding.path;
  if(p.ip!==g.host||p.port!==g.port||p.transport!==g.transport||p.access_mode!==g.access_mode||
     p.tls_server_name!==(g.tls_server_name??null)||p.serial!==g.expected_routerboard_serial)return false;
+ // Bind the immutable reserved subscriber and intended state, not merely
+ // the queue ID. Attempt-salted hash keeps the raw username out of the
+ // host journal and ACK (it is a pseudonym, not a credential).
+ const intent=await env.DB.prepare("SELECT pppoe_username,desired_state FROM mikrotik_oracle_command_attempts WHERE attempt=? AND command_id=? AND router_id=? AND customer_id=? AND control_version=?")
+  .bind(binding.attempt,binding.command_id,binding.router_id,binding.customer_id,binding.control_version).first<{pppoe_username:string;desired_state:string}>();
+ if(!intent||intent.desired_state!==binding.desired_state||
+    await digestHex("oracle-pppoe-state-v1\n"+binding.attempt+"\n"+intent.pppoe_username)!==binding.username_hash)return false;
  const snapshotHash=await oracleManagementSnapshotHash(regRaw,testRaw,managementRaw,approvalRaw);
  const statement=env.DB.prepare(mode==="check"?oracleManagementCheckSQL:oracleManagementAuthorizeSQL).bind(binding.attempt,await digestHex(attemptToken),JSON.stringify(binding),
   reg.generation,m.revision,g.revision,snapshotHash,oracleKey,regRaw,testKey,testRaw,managementKey,managementRaw,approvalKey,approvalRaw);
@@ -683,17 +692,19 @@ async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullabl
  const result=await statement.run();
  return Number(result.meta?.changes)===1;
 }
-const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=? AND d.authorized_at IS NOT NULL
+const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=?
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
 const oracleManagementReceiptInsert=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
  SELECT a.attempt,a.command_id,a.customer_id,a.router_id,a.telemetry_router_id,a.control_version,a.generation,a.revision,a.test_revision,?
  FROM mikrotik_oracle_command_attempts a JOIN mikrotik_oracle_command_delivery d ON d.attempt=a.attempt
  WHERE ${oracleManagementReceiptGuard} AND a.outcome IS NULL
+  AND (? IN ('rejected_before_write','write_outcome_unconfirmed') OR d.authorized_at IS NOT NULL)
  AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=a.attempt)`;
 const oracleManagementReceiptRead=`SELECT r.outcome FROM mikrotik_oracle_command_attempts a
  JOIN mikrotik_oracle_command_delivery d ON d.attempt=a.attempt
  JOIN mikrotik_oracle_command_receipts r ON r.attempt=a.attempt
- WHERE ${oracleManagementReceiptGuard} AND r.outcome=a.outcome`;
+ WHERE ${oracleManagementReceiptGuard} AND r.outcome=a.outcome
+ AND (r.outcome<>'verified' OR d.authorized_at IS NOT NULL)`;
 async function oracleManagementAck(request:Request,env:OracleSyncEnv,url:URL,regRaw:string,reg:Registration){
  const query=url.searchParams,keys=["collector","router_id","management_ack"];
  if([...query.keys()].length!==keys.length||keys.some(k=>query.getAll(k).length!==1)||query.get("collector")!=="oracle-router"||query.get("management_ack")!=="1")return noStore({success:false,error:"Exact management ACK selector required"},400);
@@ -711,7 +722,9 @@ async function oracleManagementAck(request:Request,env:OracleSyncEnv,url:URL,reg
   // duplicates read the existing result; mismatched outcomes never replace it.
   // Revoking the device grant after execution does not erase historical
   // evidence, but a revoked installation key cannot publish or read a receipt.
-  await env.DB.prepare(oracleManagementReceiptInsert).bind(ack.result.outcome,...args).run();
+  // A failed/uncertain pre-consume attempt may terminate without a permit.
+  // Only verified success needs a consumed permit; uncertainty remains fenced.
+  await env.DB.prepare(oracleManagementReceiptInsert).bind(ack.result.outcome,...args,ack.result.outcome).run();
   const receipt=await env.DB.prepare(oracleManagementReceiptRead).bind(...args).first<{outcome:string}>();
   if(!receipt)return noStore({success:false,error:"Exact authorized receipt unavailable"},403);
   if(receipt.outcome!==ack.result.outcome)return noStore({success:false,error:"Terminal management receipt differs"},409);
