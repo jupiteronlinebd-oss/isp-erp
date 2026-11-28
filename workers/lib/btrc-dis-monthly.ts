@@ -1,10 +1,9 @@
-type BtrcDisDb = {
-  prepare(sql: string): {
-    bind(...values: unknown[]): any;
-    all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
-    run(): Promise<unknown>;
-  };
+type BtrcDisStatement = {
+  bind(...values: unknown[]): BtrcDisStatement;
+  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+  run(): Promise<unknown>;
 };
+type BtrcDisDb = { prepare(sql: string): BtrcDisStatement };
 
 const DIS_HEADERS = [
   "Sl","Month","Year","Client's Username","Client Type","Client Mobile No.",
