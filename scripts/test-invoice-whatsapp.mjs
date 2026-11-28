@@ -70,6 +70,18 @@ const refused=await wa.sendInvoiceWhatsapp(env,fixture,async()=>{throw Error("Re
 assert.equal(refused.status,"unknown");
 
 assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,async()=>new Response(null,{status:400}))).reason,"provider_template");
+for(const messages of [null,{},{"0":{id:"wamid.fixture-delivery"}},[],[null],[{id:1}],[{id:"wamid.fixture-delivery"},{id:"wamid.other"}]]){
+ const result=await wa.sendInvoiceWhatsapp(env,fixture,async()=>Response.json({messages}));
+ assert.equal(result.status,"unknown");assert.equal(result.providerId,undefined);
+}
+for(const code of [true,[190],["190"]," 190","1.9e2","0xbe",190.1]){
+ const result=await wa.sendInvoiceWhatsapp(env,fixture,async()=>Response.json({error:{code}},{status:400}));
+ assert.equal(result.reason,"provider_template");assert.equal(result.providerCode,null);
+}
+for(const code of [190,"190"]){
+ const result=await wa.sendInvoiceWhatsapp(env,fixture,async()=>Response.json({error:{code}},{status:400}));
+ assert.equal(result.reason,"provider_auth");assert.equal(result.providerCode,190);
+}
 assert.equal(await wa.saveInvoiceWhatsappPreference(adapter,1,false),true);
 assert.equal((await wa.invoiceWhatsappPreference(adapter,1)).optedIn,false);
 const url="https://erp.example.invalid/api/whatsapp/invoice-webhook";
@@ -83,7 +95,15 @@ const webhook=async(state,timestamp,phone=config.phoneNumberId)=>{
 };
 assert.equal((await webhook("failed",at,"999999999")).status,204);
 assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"sent");
-assert.equal((await webhook("failed",at)).status,204);
+for(const phone of [[config.phoneNumberId],Number(config.phoneNumberId),{value:config.phoneNumberId}]){
+ assert.equal((await webhook("failed",at,phone)).status,204);
+ assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"sent");
+}
+for(const timestamp of [[at],[String(at)],String(at)+".0",String(at)+"e0"," "+at,at+601]){
+ assert.equal((await webhook("failed",timestamp)).status,204);
+ assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"sent");
+}
+assert.equal((await webhook("failed",String(at))).status,204);
 assert.equal(db.prepare("SELECT reason FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().reason,"delivery_failed");
 assert.equal((await webhook("sent",at-1)).status,204);
 assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"failed");

@@ -50,9 +50,25 @@ export async function saveInvoiceWhatsappPreference(db:D1Database,customerId:num
  .bind(on?phone:null,on?1:0,customerId,customer.phone).run();
  return Number(result.meta?.changes)===1;
 }
+function positiveProviderInteger(value:unknown,max:number):number|null {
+ const code=typeof value==="number"?value:typeof value==="string"&&/^[1-9]\d*$/.test(value)?Number(value):NaN;
+ return Number.isSafeInteger(code)&&code>0&&code<=max?code:null;
+}
 function providerErrorCode(value:unknown):number|null {
- const code=Number(value);
- return Number.isSafeInteger(code)&&code>0&&code<=999999999?code:null;
+ return positiveProviderInteger(value,999999999);
+}
+function receiptTimestamp(value:unknown,nowSeconds:number):number|null {
+ const at=positiveProviderInteger(value,nowSeconds+600);
+ return at!==null&&at>=1600000000?at:null;
+}
+function singleProviderMessageId(value:unknown):string|null {
+ if(!value||typeof value!=="object"||Array.isArray(value))return null;
+ const messages=(value as {messages?:unknown}).messages;
+ if(!Array.isArray(messages)||messages.length!==1)return null;
+ const message=messages[0];
+ if(!message||typeof message!=="object"||Array.isArray(message))return null;
+ const id=message.id;
+ return typeof id==="string"&&/^wamid\.[A-Za-z0-9+/=_-]{1,246}$/.test(id)?id:null;
 }
 type Result={status:"sent"|"failed"|"skipped"|"not_configured"|"unknown"; reason?:string; providerId?:string; providerCode?:number|null};
 export async function sendInvoiceWhatsapp(env: WhatsappEnv, row: Row, request: typeof fetch=fetch):Promise<Result>{
@@ -83,10 +99,8 @@ export async function sendInvoiceWhatsapp(env: WhatsappEnv, row: Row, request: t
       return {status:"failed",reason:providerCode===190||providerCode===200||providerCode===131031?"provider_auth":"provider_template",providerCode};
     }
     if(!response.ok)return {status:"failed",reason:"provider_rejected"};
-    const result=await response.json() as {messages?:{id?:string}[]};
-    const providerId=result.messages?.[0]?.id;
-    return typeof providerId==="string"&&/^wamid\.[A-Za-z0-9+/=_-]{1,246}$/.test(providerId)
-      ?{status:"sent",providerId}:{status:"unknown",reason:"uncertain"};
+    const providerId=singleProviderMessageId(await response.json());
+    return providerId?{status:"sent",providerId}:{status:"unknown",reason:"uncertain"};
   }catch{return {status:"unknown",reason:"uncertain"};}
 }
 export async function dispatchInvoiceWhatsapp(env: WhatsappEnv, limit=12):Promise<void>{
@@ -161,10 +175,10 @@ export async function invoiceWhatsappWebhook(request:Request,env:WhatsappEnv):Pr
  const events:{id:string;status:string;at:number;reason:string|null;code:number|null}[]=[];
  for(const entry of Array.isArray(parsed.entry)?parsed.entry:[]){
  for(const change of Array.isArray(entry?.changes)?entry.changes:[]){
-  if(change?.field!=="messages"||String(change?.value?.metadata?.phone_number_id)!==config.phoneNumberId)continue;
+  if(change?.field!=="messages"||change?.value?.metadata?.phone_number_id!==config.phoneNumberId)continue;
   for(const receipt of Array.isArray(change?.value?.statuses)?change.value.statuses:[]){
-   const id=receipt?.id,status=receipt?.status,at=Number(receipt?.timestamp);
-   if(typeof id!=="string"||!/^wamid\.[A-Za-z0-9+/=_-]{1,246}$/.test(id)||!["sent","delivered","read","failed"].includes(status)||!Number.isSafeInteger(at)||at<1600000000||at>Math.floor(Date.now()/1000)+600)continue;
+   const id=receipt?.id,status=receipt?.status,at=receiptTimestamp(receipt?.timestamp,Math.floor(Date.now()/1000));
+   if(typeof id!=="string"||!/^wamid\.[A-Za-z0-9+/=_-]{1,246}$/.test(id)||!["sent","delivered","read","failed"].includes(status)||at===null)continue;
    if(events.length>=100)return new Response(null,{status:413});
    events.push({id,status,at,reason:status==="failed"?"delivery_failed":null,code:status==="failed"?providerErrorCode(receipt?.errors?.[0]?.code):null});
   }
