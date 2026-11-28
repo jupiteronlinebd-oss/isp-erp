@@ -84,6 +84,13 @@ const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.
 // Use one device and registration snapshot for grant authorization, approval and ACK.
 const deviceSnapshotSQL="EXISTS(SELECT 1 FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=? AND lower(coalesce(d.device_type,d.type,''))=? AND coalesce(d.management_host,d.ip_address) IS ? AND s.snmp_port IS ? AND s.snmp_version IS ? AND s.connection_mode IS ? AND s.snmp_credential_ciphertext IS ? AND d.branch_id IS ? AND d.pop_id IS ? AND d.status IS ? AND s.polling_enabled IS ?)";
 const registrationSnapshotSQL="EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)";
+// One database read snapshot at the last credential/receipt delivery boundary.
+// This does not revoke data already delivered to a host; receiver mutations
+// must independently recheck the exact grant in their own transaction.
+async function oracleSnapshotMatches(db:D1Database,guards:string[],args:(string|number|null)[]){
+ const result=await db.prepare("SELECT 1 AS current_snapshot WHERE "+guards.join(" AND ")).bind(...args).first<{current_snapshot:number}>();
+ return result?.current_snapshot===1;
+}
 const deviceSnapshotArgs=(r:DeviceRow)=>[r.id,r.kind,r.host,r.port,r.version,r.mode,r.ciphertext,r.branch_id,r.pop_id,r.status,r.polling_enabled];
 // A managed collector receives a device/revision-bound bearer, not the global
 // host key or legacy collector bearer. No new persisted secret is necessary.
@@ -206,27 +213,28 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  const url=new URL(request.url),id=Number(url.searchParams.get("device_id"));
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Device ID required"},400);
  const key=grantKey(id),raw=await setting(env.DB,key),g=grant(raw);
- if(!g||g.generation!==reg.generation)return noStore({success:false,error:"Device not authorized"},403);
+ if(!g||raw===null||regRaw===null||g.generation!==reg.generation)return noStore({success:false,error:"Device not authorized"},403);
  const r=await rowFor(env.DB,id),c=await candidateOrNull(env,r,g.expected_sys_name,g.expected_sys_object_id,g.authorization_nonce);
- if(!c||c.revision!==g.revision)return noStore({success:false,error:"Saved settings changed or unsupported; reauthorize in ERP"},409);
+ if(!r||!c||c.revision!==g.revision)return noStore({success:false,error:"Saved settings changed or unsupported; reauthorize in ERP"},409);
  if(request.method==="GET"){
    // No list/export: this token is limited to explicitly granted device revisions.
-   // Re-read authorization after decryption; do not hand out an old grant after
-   // a concurrent revocation or registration change.
-   if(await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,key)!==raw)
-     return noStore({success:false,error:"Permission changed; retry configuration"},409);
+   // Check registration, exact grant and full device configuration together
+   // after decrypting and (for collection) deriving the scoped ingest token.
+   const current=()=>oracleSnapshotMatches(env.DB,[registrationSnapshotSQL,registrationSnapshotSQL,deviceSnapshotSQL],
+    [oracleKey,regRaw,key,raw,...deviceSnapshotArgs(r)]);
    if(url.searchParams.get("receipt_only")==="1"){
      // A delivery recheck needs no device credentials, host or SNMP community.
      // It is a snapshot, not a receiver-side transactional authorization lock.
      const revision=url.searchParams.get("revision");
      if(!revision||!hashPattern.test(revision)||revision!==g.revision||!g.approved||g.last_result!=="passed")
        return noStore({success:false,error:"Current approved collection revision required"},409);
+     if(!await current())return noStore({success:false,error:"Permission changed; retry configuration"},409);
      return noStore({success:true,device_id:id,kind:c.kind,revision:g.revision,approved:true});
    }
    const collect=url.searchParams.get("collection")==="1"&&g.approved===true&&g.last_result==="passed";
    const ingestToken=collect?await oracleSnmpIngestToken(env.NID_ENCRYPTION_KEY,g,id,c.kind as "olt"|"switch"):undefined;
    // Receipt-only and test-only requests never expose an ingest bearer.
-   if(collect&&(await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,key)!==raw))return noStore({success:false,error:"Permission changed; retry configuration"},409);
+   if(!await current())return noStore({success:false,error:"Permission changed; retry configuration"},409);
    return noStore({success:true,...c,approved:g.approved===true,...(ingestToken?{ingest_token:ingestToken}:{})});
  }
  if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);
@@ -567,12 +575,12 @@ async function oracleRouterMeasurementToken(secret:string|undefined,c:RouterColl
 }
 async function oracleRouterCollectionConfig(env:OracleSyncEnv,row:RouterLink,regRaw:string|null,reg:Registration|null,testRaw:string|null,g:RouterGrant,request:Request){
  const key=routerCollectionKey(row.id),raw=await setting(env.DB,key),c=await currentRouterCollection(env,row,reg,g,raw);
- if(!c||new URL(request.url).searchParams.get("revision")!==c.revision)return noStore({success:false,error:"Current exact collection authorization required."},409);
+ if(!c||regRaw===null||testRaw===null||raw===null||new URL(request.url).searchParams.get("revision")!==c.revision)return noStore({success:false,error:"Current exact collection authorization required."},409);
  let credential:any,ingest_token:string;
  try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY);ingest_token=await oracleRouterMeasurementToken(env.NID_ENCRYPTION_KEY,c,row)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
  if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))return noStore({success:false,error:"Oracle credential unavailable"},503);
- const current=await linkedOracleRouter(env.DB,row.id);
- if(!current||routerBinding(current)!==routerBinding(row)||await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,routerGrantKey(row.id))!==testRaw||await setting(env.DB,key)!==raw||!await collectionDeviceMatches(env.DB,row,c.device_id))
+ if(!await oracleSnapshotMatches(env.DB,[registrationSnapshotSQL,registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL,routerCollectionDeviceSQL],
+  [oracleKey,regRaw,routerGrantKey(row.id),testRaw,key,raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)]))
   return noStore({success:false,error:"Collection authorization changed."},409);
  return noStore({success:true,router_id:row.id,telemetry_router_id:row.telemetry_router_id,device_id:c.device_id,revision:c.revision,test_revision:c.test_revision,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,
   host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...routerPathAttestations(g),
@@ -1049,14 +1057,17 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const id=Number(url.searchParams.get("router_id"));
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Router ID required"},400);
  const row=await linkedOracleRouter(env.DB,id),key=routerGrantKey(id),raw=await setting(env.DB,key),g=routerGrant(raw);
- if(!row||!g||g.generation!==reg.generation||g.binding!==routerBinding(row))return noStore({success:false,error:"Oracle router candidate unavailable; reauthorize in ERP."},403);
+ if(!row||!g||raw===null||g.generation!==reg.generation||g.binding!==routerBinding(row))return noStore({success:false,error:"Oracle router candidate unavailable; reauthorize in ERP."},403);
+ const current=()=>oracleSnapshotMatches(env.DB,[registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL],
+  [oracleKey,regRaw,key,raw,...routerSnapshotArgs(row)]);
  const receipt={success:true,router_id:id,telemetry_router_id:row.telemetry_router_id,revision:g.revision,result:g.last_result,reason:g.reason,verified_at:g.verified_at,collection_active:false,erp_ingest_verified:false};
  if(request.method==="GET"){
    if(url.searchParams.get("collection")==="1")return oracleRouterCollectionConfig(env,row,regRaw,reg,raw,g,request);
-   if(g.last_result!=="pending")return noStore(receipt);
+   if(g.last_result!=="pending")return await current()?noStore(receipt):noStore({success:false,error:"Candidate or router mapping changed"},409);
    let credential:any;
    try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
    if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))return noStore({success:false,error:"Oracle credential unavailable"},503);
+   if(!await current())return noStore({success:false,error:"Candidate or router mapping changed"},409);
    return noStore({...receipt,host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...routerPathAttestations(g),credential:{username:credential.username,password:credential.password}});
  }
  if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);
@@ -1067,10 +1078,10 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).sort().join(",")!=="reason,result,revision"||
    b.revision!==g.revision||!["passed","failed"].includes(b.result)||!routerReasons.includes(b.reason)||(b.result==="passed")!==(b.reason==="verified"))
    return noStore({success:false,error:"ACK revision or result mismatch"},409);
- if(g.last_result!=="pending")return b.result===g.last_result&&b.reason===g.reason?noStore(receipt):noStore({success:false,error:"Terminal test already recorded"},409);
+ if(g.last_result!=="pending")return b.result===g.last_result&&b.reason===g.reason&&await current()?noStore(receipt):noStore({success:false,error:"Terminal test already recorded or candidate changed"},409);
  const next:RouterGrant={...g,last_result:b.result,reason:b.reason,verified_at:new Date().toISOString()};
- const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.mikrotik_router_id=r.id AND t.is_active=1 WHERE r.id=? AND t.id=? AND r.is_active=1 AND r.branch_id IS ? AND r.pop_id IS ?)")
-   .bind(JSON.stringify(next),key,raw,oracleKey,regRaw,id,row.telemetry_router_id,row.branch_id,row.pop_id).run();
+ const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND "+registrationSnapshotSQL+" AND "+routerSnapshotSQL)
+   .bind(JSON.stringify(next),key,raw,oracleKey,regRaw,...routerSnapshotArgs(row)).run();
  if(Number(updated.meta?.changes)!==1)return noStore({success:false,error:"Candidate or router mapping changed during test"},409);
  return noStore({...receipt,result:next.last_result,reason:next.reason,verified_at:next.verified_at});
 }

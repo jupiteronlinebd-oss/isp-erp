@@ -224,7 +224,7 @@ new Function("require","module","exports",ts.transpileModule(source,{compilerOpt
 const {encryptNmsSnmpCredential,decryptNmsSnmpCredential,oracleSyncAdmin,oracleSyncMachine,oracleRouterAdmin,oracleRouterMachine,withOracleRouterTestStatuses}=mod.exports;
 const kv=new Map(),rows=new Map(),routers=new Map(),audits=[];
 const scopes=new Map();
-let beforeScopedWrite=null,beforeDeviceAck=null,beforeManagementWrite=null;
+let beforeScopedWrite=null,beforeDeviceAck=null,beforeManagementWrite=null,beforeSnapshotRead=null,beforeRouterAck=null;
 function inScope(staff,id,branch,pop,kind){
  const row=rows.get(id),scope=scopes.get(staff);
  return !!row&&!!scope&&row.branch_id===scope.branch&&(scope.pop===null||row.pop_id===scope.pop)&&
@@ -233,6 +233,16 @@ function inScope(staff,id,branch,pop,kind){
 let lastChanges=0,batchQueue=Promise.resolve();
 function statement(sql,args=[]){
  return {bind(...a){return statement(sql,a)},async first(){
+  if(sql.startsWith("SELECT 1 AS current_snapshot WHERE ")){
+   if(beforeSnapshotRead){const cb=beforeSnapshotRead;beforeSnapshotRead=null;cb()}
+   if(kv.get(args[0])!==args[1]||kv.get(args[2])!==args[3])return null;
+   if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings")){
+    const row=rows.get(args[4]);return row&&[row.id,row.kind,row.host,row.port,row.version,row.mode,row.ciphertext,row.branch_id,row.pop_id,row.status,row.polling_enabled].every((v,i)=>v===args[4+i])?{current_snapshot:1}:null;
+   }
+   assert.ok(sql.includes("SELECT min(t2.id)"));
+   const row=routers.get(args[4]);
+   return row&&[row.id,row.telemetry_router_id,row.branch_id,row.pop_id].every((v,i)=>v===args[4+i])?{current_snapshot:1}:null;
+  }
   if(sql.startsWith("SELECT value FROM settings"))return kv.has(args[0])?{value:kv.get(args[0])}:null;
   if(sql.includes("FROM network_devices d LEFT JOIN nms_device_settings"))return (!sql.includes("staff_branch_scopes")||inScope(args[1],args[0]))?(rows.has(args[0])?{...rows.get(args[0])}:null):null;
   if(sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t"))return routers.get(args[0])||null;
@@ -249,7 +259,14 @@ function statement(sql,args=[]){
   if(snapshotGuard&&beforeDeviceAck){const cb=beforeDeviceAck;beforeDeviceAck=null;cb()}
   const managementGuard=sql.includes("FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.id=(SELECT min(t2.id)")&&sql.includes("EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)");
   if(managementGuard&&beforeManagementWrite){const cb=beforeManagementWrite;beforeManagementWrite=null;cb()}
+  const routerAckGuard=!managementGuard&&sql.includes("SELECT min(t2.id)");
+  if(routerAckGuard&&beforeRouterAck){const cb=beforeRouterAck;beforeRouterAck=null;cb()}
   function guards(start){
+   if(routerAckGuard){
+    if(kv.get(args[start])!==args[start+1])return false;
+    const row=routers.get(args[start+2]);
+    return !!row&&[row.id,row.telemetry_router_id,row.branch_id,row.pop_id].every((v,i)=>v===args[start+2+i]);
+   }
    if(managementGuard){
     if(kv.get(args[start])!==args[start+1]||kv.get(args[start+2])!==args[start+3])return false;
     const row=routers.get(args[start+4]);
@@ -300,6 +317,9 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  rows.get(7).port=161;
  assert.equal((await authorize()).status,200);
  const first=await (await machine(7)).json();assert.equal(first.approved,false);assert.equal(first.credential.community,"fixture-credential");
+ beforeSnapshotRead=()=>{rows.get(7).port=1161};
+ const staleDevice=await machine(7);assert.equal(staleDevice.status,409);assert.equal((await staleDevice.json()).credential,undefined);
+ rows.get(7).port=161;
  const collectionReceipt=(id,revision,token=key)=>oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id="+id+"&receipt_only=1&revision="+revision,{headers:{Authorization:"Bearer "+token}}),env);
  assert.equal((await collectionReceipt(7,first.revision)).status,409);
  assert.equal((await collectionReceipt(8,first.revision)).status,403);
@@ -335,6 +355,13 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const managedConfig=await (await oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id=7&collection=1",{headers:{Authorization:"Bearer "+key}}),env)).json();
  assert.match(managedConfig.ingest_token,/^[a-f0-9]{64}$/);assert.notEqual(managedConfig.ingest_token,key);
  assert.equal((await (await machine(7)).json()).ingest_token,undefined);
+ beforeSnapshotRead=()=>{rows.get(7).status="archived"};
+ const staleReceipt=await collectionReceipt(7,first.revision);assert.equal(staleReceipt.status,409);
+ rows.get(7).status="unknown";
+ beforeSnapshotRead=()=>{rows.get(7).pop_id=2};
+ const staleCollection=await oracleSyncMachine(new Request("https://erp.jupiterbd.net/api/nms/agent-config?collector=oracle&device_id=7&collection=1",{headers:{Authorization:"Bearer "+key}}),env);
+ assert.equal(staleCollection.status,409);const staleCollectionBody=await staleCollection.json();assert.equal(staleCollectionBody.credential,undefined);assert.equal(staleCollectionBody.ingest_token,undefined);
+ rows.get(7).pop_id=1;
  const approvedReceipt=await collectionReceipt(7,first.revision);
  assert.equal(approvedReceipt.status,200);
  assert.deepEqual(await approvedReceipt.json(),{success:true,device_id:7,kind:"switch",revision:first.revision,approved:true});
@@ -526,7 +553,18 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  assert.equal(browser.state,"pending");assert.equal(browser.credentials_saved,true);assert.equal(browser.credential,undefined);assert.equal(browser.ciphertext,undefined);assert.equal(browser.serial_verification,"not_tested");
  assert.ok(!JSON.stringify([...kv]).includes("fixture-router-pass"));
  const a={revision:firstRouter.revision,result:"passed",reason:"verified"};
+ beforeSnapshotRead=()=>{routers.get(3).telemetry_router_id=29};
+ const staleRouter=await rm();assert.equal(staleRouter.status,409);assert.equal((await staleRouter.json()).credential,undefined);
+ routers.get(3).telemetry_router_id=30;
+ beforeSnapshotRead=()=>kv.set("nms.oracle.sync.registration.v1","changed-registration");
+ const staleRegistration=await rm();assert.equal(staleRegistration.status,409);assert.equal((await staleRegistration.json()).credential,undefined);
+ kv.set("nms.oracle.sync.registration.v1",originalRegistration);
+ beforeRouterAck=()=>{routers.get(3).telemetry_router_id=29};
+ assert.equal((await rm(3,a)).status,409);assert.equal(kv.get("nms.oracle.sync.router.v1.3"),storedTls);
+ routers.get(3).telemetry_router_id=30;
  assert.equal((await rm(3,a)).status,200);
+ beforeSnapshotRead=()=>{routers.get(3).pop_id=99};
+ assert.equal((await rm(3,a)).status,409);routers.get(3).pop_id=1;
  assert.equal((await rm(3,a)).status,200);
  assert.equal((await rm(3,{...a,result:"failed",reason:"tcp_unreachable"})).status,409);
  const passed=await (await rm()).json();assert.equal(passed.result,"passed");assert.equal(passed.credential,undefined);assert.equal(passed.erp_ingest_verified,false);
