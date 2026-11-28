@@ -369,8 +369,24 @@ def ping_duration_us(value):
         raise ValueError("ping duration out of range")
     return duration
 
-def measured_ping(rows):
-    # The fixed command sends exactly three unicast requests. A partial,
+def approved_ping_target(value):
+    # Canonical IPv4 only: never accept DNS, CLI fragments or additional words.
+    if not isinstance(value, str):
+        raise ValueError("invalid ping target")
+    address = ipaddress.IPv4Address(value)
+    first = address.packed[0]
+    if str(address) != value or first == 0 or first == 127 or first >= 224:
+        raise ValueError("invalid ping target")
+    return value
+
+
+def measured_ping_command(target):
+    return ("/ping", "=address=" + approved_ping_target(target), "=count=3", "=interval=1s")
+
+
+def measured_ping(rows, target="1.1.1.1"):
+    target = approved_ping_target(target)
+    # The bounded command sends exactly three unicast requests. A partial,
     # unsupported or contradictory reply is not evidence of packet loss.
     if len(rows) != 3:
         raise ValueError("incomplete ping observation")
@@ -381,16 +397,16 @@ def measured_ping(rows):
         status = row.get("status", "")
         host = row.get("host")
         if status == "timeout":
-            if row.get("time") not in (None, "") or host not in (None, "", "1.1.1.1"):
+            if row.get("time") not in (None, "") or host not in (None, "", target):
                 raise ValueError("contradictory timeout")
-        elif status in ("", "echo reply") and host == "1.1.1.1":
+        elif status in ("", "echo reply") and host == target:
             times.append(ping_duration_us(row.get("time")))
         else:
             raise ValueError("unsupported ping reply")
         if "sent" in row or "received" in row:
             if row.get("sent") != str(seq + 1) or row.get("received") != str(len(times)):
                 raise ValueError("contradictory cumulative ping counts")
-    return {"target": "1.1.1.1", "sent": 3, "received": len(times),
+    return {"target": target, "sent": 3, "received": len(times),
             "packet_loss_percent": round((3 - len(times)) * 100 / 3, 2),
             "min_rtt_us": min(times) if times else None,
             "avg_rtt_us": round(sum(times) / len(times), 3) if times else None,
@@ -413,6 +429,8 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
     transport, port, _ = connection_plan({**r, "alternate_management_hosts": []}, ip, test_only=test_only)
     if measure:
         measurement_config(r)
+        if ping:
+            target = approved_ping_target(r.get("ping_target", "1.1.1.1"))
     user, password = credential if credential is not None else (os.environ.get(r["username_env"]), os.environ.get(r["password_env"]))
     if not user or not password or len(user) > 256 or len(password) > 1024:
         raise ValueError("credentials unavailable")
@@ -487,9 +505,9 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
                 result["measured"] = measured_metrics(r, read_metric)
                 # Do not duplicate full-table health/PPP/interface polls.
                 if ping:
-                    conn.sendall(sentence(PING))
+                    conn.sendall(sentence(measured_ping_command(target)))
                     rows = reader.response()
-                    result["ping"] = measured_ping(rows)
+                    result["ping"] = measured_ping(rows, target)
                     result["ping_reply_records"] = result["ping"]["received"]
                 return result
             for key, flag, cmd in (
@@ -516,12 +534,14 @@ def probe(r, ip, ca, ping, measure=False, *, dial=socket.create_connection,
 # device-scoped, attempt-specific durable claim and authorization callback.
 # Never use this as an arbitrary RouterOS API proxy or retry an uncertain write.
 def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
-                       dial=socket.create_connection, tls_context=ssl.create_default_context):
+                       consume_authorization, state_only=True, dial=socket.create_connection,
+                       tls_context=ssl.create_default_context, permit_clock=time.monotonic):
     attempted = False
     base = {}
     try:
-        if type(command) is not dict or not callable(authorize):
-            raise ValueError("explicit command and claim authorization required")
+        if (type(command) is not dict or not callable(authorize)
+                or not callable(consume_authorization) or not callable(permit_clock)):
+            raise ValueError("explicit command, current claim check and one-shot permit required")
         command = dict(command)
         expected_keys = {"id", "customer_id", "username", "password", "service",
                          "profile", "profile_warning", "enabled", "force_password", "control_version"}
@@ -546,8 +566,12 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
         warning = field(command["profile_warning"], 240)
         enabled, force = command["enabled"], command["force_password"]
         if (command["service"] != "pppoe" or type(enabled) is not bool or
-                type(force) is not bool or (force and not password)):
+                type(force) is not bool or (force and not password) or type(state_only) is not bool):
             raise ValueError("invalid PPPoE command")
+        # The current ERP approval is pppoe_state only. Provisioning, profile
+        # and password changes require a separate future capability grant.
+        if state_only and (force or password or profile or warning):
+            raise ValueError("state-only capability cannot provision or change credentials/profile")
         if r.get("allow_pppoe_changes") is not True:
             raise ValueError("local PPPoE management not enabled")
         serial = expected_serial(r)
@@ -572,9 +596,18 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
                 raise ValueError("TLS certificate verification required")
         elif ca is not None:
             raise ValueError("unexpected TLS configuration")
+        permit_deadline = None
+
         def check_claim():
+            # Current authorization is a non-consuming check, not the
+            # one-shot server permit. Check expiry on both sides of the
+            # network call so a slow response cannot extend a permit.
+            if permit_deadline is not None and permit_clock() >= permit_deadline:
+                raise ValueError("management permit expired")
             if authorize() is not True:
                 raise ValueError("command authorization changed")
+            if permit_deadline is not None and permit_clock() >= permit_deadline:
+                raise ValueError("management permit expired")
         check_claim()
         with connect_tcp(ip, dial, port=port) as tcp:
             channel = (context.wrap_socket(tcp, server_hostname=r.get("tls_server_name") or ip)
@@ -589,6 +622,13 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
                 identity = read(IDENTITY)
                 if len(identity) != 1 or identity[0].get("serial-number") != serial:
                     raise ValueError("management router identity mismatch")
+                # The ERP issues the immutable permit only once, after the
+                # authenticated device identity matches. Never retry this
+                # callback, even after a timeout or a lost response.
+                permit_deadline = permit_clock() + MAX_SECONDS
+                if consume_authorization() is not True:
+                    raise ValueError("management permit unavailable")
+                check_claim()
                 def write(words):
                     nonlocal attempted
                     check_claim()
@@ -625,6 +665,8 @@ def execute_pppoe_sync(r, ip, ca, credential, command, authorize, *,
                     return ids
                 desired_disabled = "no" if enabled else "yes"
                 initial = lookup()
+                if state_only and (initial is None or initial["service"] != "pppoe"):
+                    raise ValueError("state-only capability requires existing exact PPPoE secret")
                 kick = not enabled
                 if initial is None:
                     if not password or not profile:
@@ -1153,6 +1195,26 @@ def self_test():
     assert measured_ping(replies) == {"target": "1.1.1.1", "sent": 3, "received": 2,
                                       "packet_loss_percent": 33.33, "min_rtt_us": 453,
                                       "avg_rtt_us": 749.0, "max_rtt_us": 1045}
+    # An approved dynamic target changes both the exact wire command and
+    # the reply identity. Legacy diagnostic calls keep their prior behavior.
+    dynamic = "192.0.2.9"
+    assert measured_ping_command(dynamic) == ("/ping", "=address=" + dynamic, "=count=3", "=interval=1s")
+    assert measured_ping_command("1.1.1.1") == PING
+    dynamic_replies = [{**row, "host": dynamic} for row in replies]
+    assert measured_ping(dynamic_replies, dynamic) == {**measured_ping(replies), "target": dynamic}
+    for bad in ("127.0.0.1", "224.0.0.1", "192.0.02.9", "192.0.2.256", "192.0.2.9\n", "example.test", None):
+        try:
+            measured_ping_command(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid ping command target accepted")
+    try:
+        measured_ping(replies, dynamic)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("wrong ping reply identity accepted")
     lost = measured_ping([{"seq": str(i), "status": "timeout"} for i in range(3)])
     assert lost["received"] == 0 and lost["packet_loss_percent"] == 100
     assert all(lost[k] is None for k in ("min_rtt_us", "avg_rtt_us", "max_rtt_us"))

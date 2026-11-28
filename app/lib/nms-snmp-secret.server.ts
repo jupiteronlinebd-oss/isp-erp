@@ -84,6 +84,13 @@ const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.
 // Use one device and registration snapshot for grant authorization, approval and ACK.
 const deviceSnapshotSQL="EXISTS(SELECT 1 FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id WHERE d.id=? AND lower(coalesce(d.device_type,d.type,''))=? AND coalesce(d.management_host,d.ip_address) IS ? AND s.snmp_port IS ? AND s.snmp_version IS ? AND s.connection_mode IS ? AND s.snmp_credential_ciphertext IS ? AND d.branch_id IS ? AND d.pop_id IS ? AND d.status IS ? AND s.polling_enabled IS ?)";
 const registrationSnapshotSQL="EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)";
+// One database read snapshot at the last credential/receipt delivery boundary.
+// This does not revoke data already delivered to a host; receiver mutations
+// must independently recheck the exact grant in their own transaction.
+async function oracleSnapshotMatches(db:D1Database,guards:string[],args:(string|number|null)[]){
+ const result=await db.prepare("SELECT 1 AS current_snapshot WHERE "+guards.join(" AND ")).bind(...args).first<{current_snapshot:number}>();
+ return result?.current_snapshot===1;
+}
 const deviceSnapshotArgs=(r:DeviceRow)=>[r.id,r.kind,r.host,r.port,r.version,r.mode,r.ciphertext,r.branch_id,r.pop_id,r.status,r.polling_enabled];
 // A managed collector receives a device/revision-bound bearer, not the global
 // host key or legacy collector bearer. No new persisted secret is necessary.
@@ -206,27 +213,28 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  const url=new URL(request.url),id=Number(url.searchParams.get("device_id"));
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Device ID required"},400);
  const key=grantKey(id),raw=await setting(env.DB,key),g=grant(raw);
- if(!g||g.generation!==reg.generation)return noStore({success:false,error:"Device not authorized"},403);
+ if(!g||raw===null||regRaw===null||g.generation!==reg.generation)return noStore({success:false,error:"Device not authorized"},403);
  const r=await rowFor(env.DB,id),c=await candidateOrNull(env,r,g.expected_sys_name,g.expected_sys_object_id,g.authorization_nonce);
- if(!c||c.revision!==g.revision)return noStore({success:false,error:"Saved settings changed or unsupported; reauthorize in ERP"},409);
+ if(!r||!c||c.revision!==g.revision)return noStore({success:false,error:"Saved settings changed or unsupported; reauthorize in ERP"},409);
  if(request.method==="GET"){
    // No list/export: this token is limited to explicitly granted device revisions.
-   // Re-read authorization after decryption; do not hand out an old grant after
-   // a concurrent revocation or registration change.
-   if(await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,key)!==raw)
-     return noStore({success:false,error:"Permission changed; retry configuration"},409);
+   // Check registration, exact grant and full device configuration together
+   // after decrypting and (for collection) deriving the scoped ingest token.
+   const current=()=>oracleSnapshotMatches(env.DB,[registrationSnapshotSQL,registrationSnapshotSQL,deviceSnapshotSQL],
+    [oracleKey,regRaw,key,raw,...deviceSnapshotArgs(r)]);
    if(url.searchParams.get("receipt_only")==="1"){
      // A delivery recheck needs no device credentials, host or SNMP community.
      // It is a snapshot, not a receiver-side transactional authorization lock.
      const revision=url.searchParams.get("revision");
      if(!revision||!hashPattern.test(revision)||revision!==g.revision||!g.approved||g.last_result!=="passed")
        return noStore({success:false,error:"Current approved collection revision required"},409);
+     if(!await current())return noStore({success:false,error:"Permission changed; retry configuration"},409);
      return noStore({success:true,device_id:id,kind:c.kind,revision:g.revision,approved:true});
    }
    const collect=url.searchParams.get("collection")==="1"&&g.approved===true&&g.last_result==="passed";
    const ingestToken=collect?await oracleSnmpIngestToken(env.NID_ENCRYPTION_KEY,g,id,c.kind as "olt"|"switch"):undefined;
    // Receipt-only and test-only requests never expose an ingest bearer.
-   if(collect&&(await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,key)!==raw))return noStore({success:false,error:"Permission changed; retry configuration"},409);
+   if(!await current())return noStore({success:false,error:"Permission changed; retry configuration"},409);
    return noStore({success:true,...c,approved:g.approved===true,...(ingestToken?{ingest_token:ingestToken}:{})});
  }
  if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);
@@ -407,9 +415,17 @@ const oracleCurrentActorSQL=`EXISTS(SELECT 1 FROM staff actor LEFT JOIN hrm_staf
  EXISTS(SELECT 1 FROM hrm_staff_permission_overrides o WHERE o.staff_id=actor.id AND o.permission_id=perm.id AND o.allowed=1)
  OR (NOT EXISTS(SELECT 1 FROM hrm_staff_permission_overrides o WHERE o.staff_id=actor.id AND o.permission_id=perm.id)
  AND EXISTS(SELECT 1 FROM staff_role_assignments sa JOIN roles rr ON rr.id=sa.role_id JOIN role_permissions rp ON rp.role_id=rr.id WHERE sa.staff_id=actor.id AND rp.permission_id=perm.id AND rp.allowed=1))))))))`;
+// Hash exact stored settings rather than just the revision identifiers. A
+// restage/reapproval with the same visible IDs must not authorize an old intent.
+// Never persist raw settings, encrypted credentials or installation keys in
+// the attempt journal. All four raw values are separately compared in SQL
+// to close the read/hash/write race.
+async function oracleManagementSnapshotHash(regRaw:string,testRaw:string,managementRaw:string,approvalRaw:string){
+ return digestHex(JSON.stringify(["oracle-management-v1",regRaw,testRaw,managementRaw,approvalRaw]));
+}
 const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
- (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision)
- SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?
+ (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,grant_snapshot_hash)
+ SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?,?
  FROM customer_connection_control ctrl JOIN customers c ON c.id=ctrl.customer_id
  LEFT JOIN packages p ON p.id=c.package_id
  JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)
@@ -445,8 +461,8 @@ export async function reserveOraclePppoeAttempt(env:OracleSyncEnv,routerId:numbe
     m.generation!==reg.generation||m.binding!==routerBinding(row)||m.test_revision!==g.revision||
     !a||a.approved!==true||a.capability!=="pppoe_state"||a.generation!==reg.generation||a.binding!==m.binding||
     a.test_revision!==g.revision||a.management_revision!==m.revision||!Number.isSafeInteger(a.approved_by_staff_id)||a.approved_by_staff_id<1)return null;
- const attempt=hexToken();
- const result=await env.DB.prepare(reserveOracleAttemptSQL).bind(attempt,row.id,row.telemetry_router_id,reg.generation,m.revision,g.revision,
+ const attempt=hexToken(),snapshotHash=await oracleManagementSnapshotHash(regRaw,testRaw,managementRaw,approvalRaw);
+ const result=await env.DB.prepare(reserveOracleAttemptSQL).bind(attempt,row.id,row.telemetry_router_id,reg.generation,m.revision,g.revision,snapshotHash,
   customerId,version,actor,desired,row.id,row.id,dispatchLockToken,oracleKey,regRaw,routerGrantKey(row.id),testRaw,
   routerManagementKey(row.id),managementRaw,approvalKey,approvalRaw,...routerSnapshotArgs(row)).run();
  if(Number(result.meta?.changes)!==1)return null;
@@ -464,10 +480,16 @@ const routerCollectionScopeSQL="d.mikrotik_router_id=? AND lower(coalesce(d.devi
 const routerCollectionDeviceSQL="EXISTS(SELECT 1 FROM network_devices d WHERE d.id=? AND "+routerCollectionScopeSQL+")";
 const routerCollectionDeviceArgs=(row:RouterLink,deviceId:number)=>[deviceId,row.id,row.branch_id,row.pop_id];
 const validRouterInterface=(v:unknown):v is string=>typeof v==="string"&&v.length>=1&&v.length<=128&&v.trim()===v&&!/[\u0000-\u001f\u007f]/.test(v);
-type RouterCollectionGrant={generation:string;binding:string;test_revision:string;revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean};
+// Only exact canonical unicast IPv4 literals are allowed in this read-only
+// RouterOS ping operation. Legacy grants retain their existing target; new
+// grants must explicitly authorize their own target.
+const validOraclePingTarget=(v:unknown):v is string=>typeof v==="string"&&/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/.test(v)&&v.split(".").every(x=>Number(x)<=255)&&Number(v.split(".")[0])>0&&Number(v.split(".")[0])<224&&Number(v.split(".")[0])!==127;
+type RouterCollectionGrant={generation:string;binding:string;test_revision:string;revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean;ping_target?:string};
+const oraclePingTarget=(c:RouterCollectionGrant)=>c.ping_target??"1.1.1.1";
+const oraclePingFields=(c:RouterCollectionGrant)=>c.ping_target===undefined?{}:{ping_target:c.ping_target};
 function routerCollectionGrant(raw:string|null):RouterCollectionGrant|null{
  const g=parse<RouterCollectionGrant>(raw);
- return g&&hashPattern.test(g.generation)&&hashPattern.test(g.test_revision)&&hashPattern.test(g.revision)&&typeof g.binding==="string"&&Number.isSafeInteger(g.device_id)&&g.device_id>0&&validRouterInterface(g.bandwidth_interface)&&typeof g.ping_enabled==="boolean"?g:null;
+ return g&&hashPattern.test(g.generation)&&hashPattern.test(g.test_revision)&&hashPattern.test(g.revision)&&typeof g.binding==="string"&&Number.isSafeInteger(g.device_id)&&g.device_id>0&&validRouterInterface(g.bandwidth_interface)&&typeof g.ping_enabled==="boolean"&&(g.ping_target===undefined||g.ping_enabled&&validOraclePingTarget(g.ping_target))?g:null;
 }
 async function collectionDeviceMatches(db:D1Database,row:RouterLink,deviceId:number){
  const found=await db.prepare("SELECT "+routerCollectionDeviceSQL+" AS allowed").bind(...routerCollectionDeviceArgs(row,deviceId)).first<{allowed:number}>();
@@ -479,7 +501,7 @@ async function currentRouterCollection(env:OracleSyncEnv,row:RouterLink,reg:Regi
 }
 function oracleRouterMetricKeys(c:RouterCollectionGrant){
  return ["cpu_load_percent","memory_total_bytes","memory_free_bytes","active_pppoe_sessions","rx_bps","tx_bps","sample_seconds",
-  ...(c.ping_enabled?["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"].map(field=>"ping_1.1.1.1_"+field):[])];
+  ...(c.ping_enabled?["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"].map(field=>"ping_"+oraclePingTarget(c)+"_"+field):[])];
 }
 // Read back only the latest complete, exact event of the current grant. A
 // recent receipt is evidence of ERP ingest, not proof that the host is still
@@ -537,17 +559,17 @@ async function oracleRouterCollectionAdmin(env:OracleSyncEnv,staffId:number,body
   try{
    const readback=await readOracleRouterMeasurement(env,row,c,regRaw,testRaw,raw);
    if(!readback)return noStore({success:false,error:"Collection authorization changed; refresh."},409);
-   return noStore({success:true,state:"authorized",revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,collection_active:false,...readback});
+   return noStore({success:true,state:"authorized",revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,...oraclePingFields(c),collection_active:false,...readback});
   }catch{return noStore({success:false,error:"Measurement readback unavailable"},503)}
  }
  if(op!=="oracle_router_collection_authorize")return noStore({success:false,error:"Unknown Oracle collection operation."},400);
  if(!reg||regRaw===null||!g||testRaw===null||!protectedRouterTest(g,reg,row)||!fresh(g.verified_at)||body.test_revision!==g.revision)
   return noStore({success:false,error:"Fresh exact protected API test and independently verified RouterBOARD serial required."},409);
- if(body.collection_confirmed!==true||!Number.isSafeInteger(body.device_id)||body.device_id<1||!validRouterInterface(body.bandwidth_interface)||typeof body.ping_enabled!=="boolean")
-  return noStore({success:false,error:"Explicit read-only collection confirmation, linked NMS device and verified interface required."},400);
+ if(body.collection_confirmed!==true||!Number.isSafeInteger(body.device_id)||body.device_id<1||!validRouterInterface(body.bandwidth_interface)||typeof body.ping_enabled!=="boolean"||(body.ping_enabled?!validOraclePingTarget(body.ping_target):body.ping_target!==undefined))
+  return noStore({success:false,error:"Explicit read-only collection confirmation, linked NMS device, verified interface and a valid IPv4 ping target when enabled required."},400);
  if(!await collectionDeviceMatches(env.DB,row,body.device_id))return noStore({success:false,error:"NMS device must belong to this router and Branch/POP."},409);
- const c:RouterCollectionGrant={generation:reg.generation,binding:routerBinding(row),test_revision:g.revision,device_id:body.device_id,bandwidth_interface:body.bandwidth_interface,ping_enabled:body.ping_enabled,
-  revision:await digestHex(JSON.stringify([reg.generation,routerBinding(row),g.revision,body.device_id,body.bandwidth_interface,body.ping_enabled,hexToken()]))};
+ const c:RouterCollectionGrant={generation:reg.generation,binding:routerBinding(row),test_revision:g.revision,device_id:body.device_id,bandwidth_interface:body.bandwidth_interface,ping_enabled:body.ping_enabled,...(body.ping_enabled?{ping_target:body.ping_target}:{}),
+  revision:await digestHex(JSON.stringify([reg.generation,routerBinding(row),g.revision,body.device_id,body.bandwidth_interface,body.ping_enabled,body.ping_target??null,hexToken()]))};
  if(!await saveControl(env.DB,key,raw,c,staffId,op,row.id,undefined,undefined,{row,registration:regRaw,testRaw,collectionDeviceId:c.device_id}))
   return noStore({success:false,error:"Router, device or test changed during authorization."},409);
  return noStore({success:true,state:"authorized",revision:c.revision,device_id:c.device_id,collection_active:false,erp_ingest_verified:false});
@@ -559,14 +581,14 @@ async function oracleRouterMeasurementToken(secret:string|undefined,c:RouterColl
 }
 async function oracleRouterCollectionConfig(env:OracleSyncEnv,row:RouterLink,regRaw:string|null,reg:Registration|null,testRaw:string|null,g:RouterGrant,request:Request){
  const key=routerCollectionKey(row.id),raw=await setting(env.DB,key),c=await currentRouterCollection(env,row,reg,g,raw);
- if(!c||new URL(request.url).searchParams.get("revision")!==c.revision)return noStore({success:false,error:"Current exact collection authorization required."},409);
+ if(!c||regRaw===null||testRaw===null||raw===null||new URL(request.url).searchParams.get("revision")!==c.revision)return noStore({success:false,error:"Current exact collection authorization required."},409);
  let credential:any,ingest_token:string;
  try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY);ingest_token=await oracleRouterMeasurementToken(env.NID_ENCRYPTION_KEY,c,row)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
  if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))return noStore({success:false,error:"Oracle credential unavailable"},503);
- const current=await linkedOracleRouter(env.DB,row.id);
- if(!current||routerBinding(current)!==routerBinding(row)||await setting(env.DB,oracleKey)!==regRaw||await setting(env.DB,routerGrantKey(row.id))!==testRaw||await setting(env.DB,key)!==raw||!await collectionDeviceMatches(env.DB,row,c.device_id))
+ if(!await oracleSnapshotMatches(env.DB,[registrationSnapshotSQL,registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL,routerCollectionDeviceSQL],
+  [oracleKey,regRaw,routerGrantKey(row.id),testRaw,key,raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)]))
   return noStore({success:false,error:"Collection authorization changed."},409);
- return noStore({success:true,router_id:row.id,telemetry_router_id:row.telemetry_router_id,device_id:c.device_id,revision:c.revision,test_revision:c.test_revision,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,
+ return noStore({success:true,router_id:row.id,telemetry_router_id:row.telemetry_router_id,device_id:c.device_id,revision:c.revision,test_revision:c.test_revision,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,...oraclePingFields(c),
   host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...routerPathAttestations(g),
   credential:{username:credential.username,password:credential.password},ingest_token,collection_active:false,erp_ingest_verified:false});
 }
@@ -593,12 +615,13 @@ function boundedNumber(v:unknown,min:number,max:number,integer=false):v is numbe
 function normalizeOracleManagementAck(b:any){
  if(!exactObjectKeys(b,["binding","result"]))return null;
  const v=b.binding,p=v?.path,q=b.result;
- if(!exactObjectKeys(v,["endpoint","router_id","telemetry_router_id","command_id","customer_id","control_version","attempt","revision","path"])||
+ if(!exactObjectKeys(v,["endpoint","router_id","telemetry_router_id","command_id","customer_id","control_version","attempt","revision","desired_state","username_hash","path"])||
  !exactObjectKeys(p,["ip","port","transport","access_mode","tls_server_name","serial"])||
  !exactObjectKeys(q,["id","control_version","success","outcome"]))return null;
  if(typeof v.endpoint!=="string"||v.endpoint.length>2048||!v.endpoint.startsWith("https://")||
  ![v.router_id,v.telemetry_router_id,v.command_id,v.customer_id,v.control_version].every(n=>boundedNumber(n,1,Number.MAX_SAFE_INTEGER,true))||
  typeof v.attempt!=="string"||!hashPattern.test(v.attempt)||typeof v.revision!=="string"||!hashPattern.test(v.revision)||
+ !["on","off"].includes(v.desired_state)||typeof v.username_hash!=="string"||!hashPattern.test(v.username_hash)||
  typeof p.ip!=="string"||!ipv4Mode(p.ip)||!boundedNumber(p.port,1,65535,true)||!["api","api-ssl"].includes(p.transport)||
  !["private","dst_nat"].includes(p.access_mode)||ipv4Mode(p.ip)!==p.access_mode||
  (p.access_mode==="dst_nat"&&p.transport!=="api-ssl")||
@@ -608,20 +631,191 @@ function normalizeOracleManagementAck(b:any){
  try{const endpoint=new URL(v.endpoint);if(/\s/.test(v.endpoint)||endpoint.protocol!=="https:"||!endpoint.hostname||endpoint.username||endpoint.password||endpoint.search||endpoint.hash||endpoint.pathname!=="/api/nms/agent-config")return null;}catch{return null}
  // Fixed order, typed primitive fields only. The issuance handler must store
  // this same serialization from the server-verified immutable claim.
- const binding={endpoint:v.endpoint,router_id:v.router_id,telemetry_router_id:v.telemetry_router_id,command_id:v.command_id,customer_id:v.customer_id,control_version:v.control_version,attempt:v.attempt,revision:v.revision,path:{ip:p.ip,port:p.port,transport:p.transport,access_mode:p.access_mode,tls_server_name:p.tls_server_name,serial:p.serial}};
+ const binding={endpoint:v.endpoint,router_id:v.router_id,telemetry_router_id:v.telemetry_router_id,command_id:v.command_id,customer_id:v.customer_id,control_version:v.control_version,attempt:v.attempt,revision:v.revision,desired_state:v.desired_state,username_hash:v.username_hash,path:{ip:p.ip,port:p.port,transport:p.transport,access_mode:p.access_mode,tls_server_name:p.tls_server_name,serial:p.serial}};
  return {binding,result:{id:q.id,control_version:q.control_version,success:q.success,outcome:q.outcome}};
 }
-const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=? AND d.authorized_at IS NOT NULL
+// Final pre-write gate for the existing immutable delivery proof.
+// Delivery issuance remains disabled until credential verification and exclusive
+// legacy drain are wired. Lost response must never authorize replay.
+const oracleManagementCurrentIntentSQL=`a.generation=? AND a.revision=? AND a.test_revision=? AND a.grant_snapshot_hash=? AND a.outcome IS NULL
+ AND datetime(a.reserved_at)>datetime('now','-5 minutes') AND datetime(a.reserved_at)<=datetime('now')
+
+ AND q.customer_id=a.customer_id AND q.router_id=a.router_id AND q.status='claimed'
+ AND q.operation='sync' AND q.force_password=0 AND q.attempt_count=1
+ AND ctrl.version=a.control_version AND ctrl.requested_by_staff_id=a.actor_staff_id
+ AND ctrl.desired_state=a.desired_state AND ctrl.requested_pppoe_username=a.pppoe_username
+ AND ctrl.sync_state='pending' AND ctrl.retry_count=0 AND ctrl.next_retry_at IS NULL
+ AND c.archived_at IS NULL AND lower(trim(c.protocol_type))='pppoe' AND trim(c.username)=a.pppoe_username
+ AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=a.router_id
+ AND r.is_active=1 AND r.branch_id IS a.branch_id AND r.pop_id IS a.pop_id
+ AND a.telemetry_router_id=(SELECT min(t.id) FROM network_ingest_routers t WHERE t.mikrotik_router_id=r.id AND t.is_active=1)
+ AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>a.router_id)
+ AND NOT EXISTS(SELECT 1 FROM customers other WHERE other.id<>c.id AND lower(trim(other.username))=lower(trim(c.username)))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands other WHERE other.customer_id=c.id AND other.id<>q.id AND other.status IN ('pending','claimed'))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_dispatch_locks l WHERE l.customer_id=c.id AND l.expires_at>datetime('now'))
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND ${oracleCurrentActorSQL}`;
+const oracleManagementAuthorizationGuard=`attempt=? AND token_hash=? AND binding_json=?
+ AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a
+ JOIN mikrotik_agent_commands q ON q.id=a.command_id
+ JOIN customer_connection_control ctrl ON ctrl.customer_id=a.customer_id
+ JOIN customers c ON c.id=a.customer_id LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=a.router_id
+ WHERE a.attempt=mikrotik_oracle_command_delivery.attempt
+
+ AND a.desired_state=json_extract(mikrotik_oracle_command_delivery.binding_json,'$.desired_state')
+ AND datetime(mikrotik_oracle_command_delivery.issued_at)>datetime('now','-2 minutes') AND datetime(mikrotik_oracle_command_delivery.issued_at)<=datetime('now')
+ AND datetime(mikrotik_oracle_command_delivery.issued_at)>=datetime(a.reserved_at)
+ AND ${oracleManagementCurrentIntentSQL})`;
+// Issue a single immutable delivery proof only for a still-current owned intent.
+// The same actor, settings, queue, freshness and mapping predicate is reused by CHECK/CONSUME.
+const oracleManagementIssueSQL=`INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json)
+ SELECT a.attempt,?,? FROM mikrotik_oracle_command_attempts a
+ JOIN mikrotik_agent_commands q ON q.id=a.command_id
+ JOIN customer_connection_control ctrl ON ctrl.customer_id=a.customer_id
+ JOIN customers c ON c.id=a.customer_id LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=a.router_id
+ WHERE a.attempt=? AND a.router_id=? AND a.telemetry_router_id=? AND a.pppoe_username=? AND a.desired_state=?
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_delivery d WHERE d.attempt=a.attempt)
+ AND ${oracleManagementCurrentIntentSQL}`;
+const oracleManagementAuthorizeSQL=`UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now') WHERE ${oracleManagementAuthorizationGuard} AND authorized_at IS NULL`;
+const oracleManagementCheckSQL=`SELECT 1 AS allowed FROM mikrotik_oracle_command_delivery WHERE ${oracleManagementAuthorizationGuard}
+ AND (authorized_at IS NULL OR (datetime(authorized_at)>datetime('now','-45 seconds')
+ AND datetime(authorized_at)<=datetime('now') AND datetime(authorized_at)>=datetime(issued_at)))`;
+// Internal issuer: no route invokes this until separate management-credential
+// verification, exclusive legacy drain and locally authorized delivery are wired.
+// No arbitrary endpoint/path/username supplied by a host. A lost response
+// leaves the existing reservation fenced; never mint a second attempt token.
+async function issueOraclePppoeDelivery(env:OracleSyncEnv,endpoint:string,routerId:number,attempt:string,regRaw:string,reg:Registration){
+ if(!Number.isSafeInteger(routerId)||routerId<1||!hashPattern.test(attempt))return null;
+ const row=await linkedOracleRouter(env.DB,routerId);
+ if(!row)return null;
+ const testKey=routerGrantKey(row.id),managementKey=routerManagementKey(row.id),approvalKey=routerManagementApprovalKey(row.id);
+ const [testRaw,managementRaw,approvalRaw]=await Promise.all([setting(env.DB,testKey),setting(env.DB,managementKey),setting(env.DB,approvalKey)]);
+ const g=routerGrant(testRaw),m=routerManagementGrant(managementRaw),a=parse<any>(approvalRaw);
+ if(!g||!m||!testRaw||!managementRaw||!approvalRaw||!protectedRouterTest(g,reg,row)||
+    m.generation!==reg.generation||m.binding!==routerBinding(row)||m.test_revision!==g.revision||
+    !a||a.approved!==true||a.capability!=="pppoe_state"||a.generation!==reg.generation||a.binding!==m.binding||
+    a.test_revision!==g.revision||a.management_revision!==m.revision||!Number.isSafeInteger(a.approved_by_staff_id)||a.approved_by_staff_id<1)return null;
+ const intent=await env.DB.prepare("SELECT command_id,customer_id,control_version,pppoe_username,desired_state FROM mikrotik_oracle_command_attempts WHERE attempt=? AND router_id=? AND telemetry_router_id=? AND outcome IS NULL")
+  .bind(attempt,row.id,row.telemetry_router_id).first<{command_id:number;customer_id:number;control_version:number;pppoe_username:string;desired_state:string}>();
+ if(!intent||typeof intent.pppoe_username!=="string"||intent.pppoe_username.length<1||intent.pppoe_username.length>128||
+    intent.pppoe_username.trim()!==intent.pppoe_username||/[\u0000-\u001f\u007f]/.test(intent.pppoe_username))return null;
+ const candidate={endpoint,router_id:row.id,telemetry_router_id:row.telemetry_router_id,command_id:intent.command_id,customer_id:intent.customer_id,control_version:intent.control_version,
+  attempt,revision:m.revision,desired_state:intent.desired_state,username_hash:await digestHex("oracle-pppoe-state-v1\n"+attempt+"\n"+intent.pppoe_username),
+  path:{ip:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,tls_server_name:g.tls_server_name??null,serial:g.expected_routerboard_serial}};
+ const validated=normalizeOracleManagementAck({binding:candidate,result:{id:intent.command_id,control_version:intent.control_version,success:false,outcome:"rejected_before_write"}});
+ if(!validated)return null;
+ const attemptToken=hexToken(),snapshotHash=await oracleManagementSnapshotHash(regRaw,testRaw,managementRaw,approvalRaw);
+ const result=await env.DB.prepare(oracleManagementIssueSQL).bind(await digestHex(attemptToken),JSON.stringify(validated.binding),attempt,row.id,row.telemetry_router_id,intent.pppoe_username,intent.desired_state,
+  reg.generation,m.revision,g.revision,snapshotHash,oracleKey,regRaw,testKey,testRaw,managementKey,managementRaw,approvalKey,approvalRaw).run();
+ if(Number(result.meta?.changes)!==1)return null;
+ return {binding:validated.binding,username:intent.pppoe_username,attempt_token:attemptToken};
+}
+
+// Server-side current claim check and one-shot prewrite authorization.
+// The check shares every live scope/grant/queue predicate with the consume
+// and never extends, creates or reissues a permit. The 45-second ceiling
+// mirrors the existing bounded host RouterOS I/O budget; the host also uses
+// a monotonic deadline beginning before the consume request. No issuer route
+// until exclusive legacy drain and verified credential proof.
+async function authorizeOraclePppoeDelivery(env:OracleSyncEnv,binding:NonNullable<ReturnType<typeof normalizeOracleManagementAck>>["binding"],attemptToken:string,regRaw:string,reg:Registration,mode:"check"|"consume"){
+ if(mode!=="check"&&mode!=="consume")return false;
+ if(!hashPattern.test(attemptToken))return false;
+ const row=await linkedOracleRouter(env.DB,binding.router_id);
+ if(!row||row.telemetry_router_id!==binding.telemetry_router_id)return false;
+ const testKey=routerGrantKey(row.id),managementKey=routerManagementKey(row.id),approvalKey=routerManagementApprovalKey(row.id);
+ const [testRaw,managementRaw,approvalRaw]=await Promise.all([setting(env.DB,testKey),setting(env.DB,managementKey),setting(env.DB,approvalKey)]);
+ const g=routerGrant(testRaw),m=routerManagementGrant(managementRaw),a=parse<any>(approvalRaw);
+ if(!g||!m||!testRaw||!managementRaw||!approvalRaw||!protectedRouterTest(g,reg,row)||
+    m.generation!==reg.generation||m.binding!==routerBinding(row)||m.test_revision!==g.revision||binding.revision!==m.revision||
+    !a||a.approved!==true||a.capability!=="pppoe_state"||a.generation!==reg.generation||a.binding!==m.binding||
+    a.test_revision!==g.revision||a.management_revision!==m.revision||!Number.isSafeInteger(a.approved_by_staff_id)||a.approved_by_staff_id<1)return false;
+ const p=binding.path;
+ if(p.ip!==g.host||p.port!==g.port||p.transport!==g.transport||p.access_mode!==g.access_mode||
+    p.tls_server_name!==(g.tls_server_name??null)||p.serial!==g.expected_routerboard_serial)return false;
+ // Bind the immutable reserved subscriber and intended state, not merely
+ // the queue ID. Attempt-salted hash keeps the raw username out of the
+ // host journal and ACK (it is a pseudonym, not a credential).
+ const intent=await env.DB.prepare("SELECT pppoe_username,desired_state FROM mikrotik_oracle_command_attempts WHERE attempt=? AND command_id=? AND router_id=? AND customer_id=? AND control_version=?")
+  .bind(binding.attempt,binding.command_id,binding.router_id,binding.customer_id,binding.control_version).first<{pppoe_username:string;desired_state:string}>();
+ if(!intent||intent.desired_state!==binding.desired_state||
+    await digestHex("oracle-pppoe-state-v1\n"+binding.attempt+"\n"+intent.pppoe_username)!==binding.username_hash)return false;
+ const snapshotHash=await oracleManagementSnapshotHash(regRaw,testRaw,managementRaw,approvalRaw);
+ const statement=env.DB.prepare(mode==="check"?oracleManagementCheckSQL:oracleManagementAuthorizeSQL).bind(binding.attempt,await digestHex(attemptToken),JSON.stringify(binding),
+  reg.generation,m.revision,g.revision,snapshotHash,oracleKey,regRaw,testKey,testRaw,managementKey,managementRaw,approvalKey,approvalRaw);
+ if(mode==="check")return (await statement.first<{allowed:number}>())?.allowed===1;
+ const result=await statement.run();
+ return Number(result.meta?.changes)===1;
+}
+// Exact transport contract for already issued attempts only. The issuer remains
+// unreachable until verified credential proof and exclusive legacy drain are wired.
+// Both modes require the already authenticated installation plus the exact
+// per-attempt token. A lost consume response must never be retried as a write.
+async function oracleManagementAuthorize(request:Request,env:OracleSyncEnv,url:URL,regRaw:string,reg:Registration){
+ const query=url.searchParams,keys=["collector","router_id","management_authorize"];
+ const mode=query.get("management_authorize");
+ if([...query.keys()].length!==keys.length||keys.some(k=>query.getAll(k).length!==1)||query.get("collector")!=="oracle-router"||(mode!=="check"&&mode!=="consume"))return noStore({success:false,error:"Exact management authorization selector required"},400);
+ if(request.method!=="POST")return noStore({success:false,error:"POST required"},405);
+ if((request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return noStore({success:false,error:"JSON required"},415);
+ const token=request.headers.get("X-Oracle-Attempt-Token");
+ if(!token||!hashPattern.test(token))return noStore({success:false,error:"Attempt authorization required"},403);
+ const parsed=await readOracleRouterJson(request,4096);
+ if(!parsed.ok)return noStore({success:false,error:"Invalid management authorization"},parsed.large?413:400);
+ const b=parsed.body;
+ // The result wrapper exists only to reuse the canonical binding validator.
+ // No synthetic result is stored, projected or returned.
+ const validated=normalizeOracleManagementAck({binding:b,result:{id:b?.command_id,control_version:b?.control_version,success:false,outcome:"rejected_before_write"}});
+ if(!validated||String(validated.binding.router_id)!==query.get("router_id"))return noStore({success:false,error:"Invalid management authorization binding"},400);
+ try{
+  if(!await authorizeOraclePppoeDelivery(env,validated.binding,token,regRaw,reg,mode))return noStore({success:false,error:"Exact management authorization unavailable"},403);
+  return noStore(validated.binding);
+ }catch{return noStore({success:false,error:"Management authorization unavailable"},503)}
+}
+
+// Reconcile only an expired reservation that never issued a delivery or whose
+// exact delivery is durably unconsumed after BOTH authorization windows elapsed.
+// A consumed, malformed or uncertain permit remains fenced, even after expiry.
+// This predicate and terminal receipt commit atomically with permit consumption.
+// Internal only: do not schedule or expose until exclusive legacy drain,
+// credential verification and terminal host receipt conflict handling are wired.
+// Never automatically requeue or resolve a consumed/uncertain attempt.
+const oracleManagementExpireUnusedSQL=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
+ SELECT a.attempt,a.command_id,a.customer_id,a.router_id,a.telemetry_router_id,a.control_version,a.generation,a.revision,a.test_revision,'rejected_before_write'
+ FROM mikrotik_oracle_command_attempts a JOIN mikrotik_agent_commands q ON q.id=a.command_id
+ WHERE a.attempt=? AND a.router_id=? AND a.generation=? AND a.outcome IS NULL
+ AND datetime(a.reserved_at)<=datetime('now','-5 minutes')
+ AND q.status='claimed' AND q.router_id=a.router_id AND q.customer_id=a.customer_id
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_delivery d WHERE d.attempt=a.attempt AND (
+ d.authorized_at IS NOT NULL OR datetime(d.issued_at) IS NULL
+ OR datetime(d.issued_at)<datetime(a.reserved_at)
+ OR datetime(d.issued_at)>=datetime(a.reserved_at,'+5 minutes')
+ OR datetime(d.issued_at)>datetime('now','-2 minutes')))
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=a.attempt)
+ AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
+async function expireUnusedOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,attempt:string,regRaw:string,reg:Registration){
+ if(!Number.isSafeInteger(routerId)||routerId<1||!hashPattern.test(attempt))return false;
+ const result=await env.DB.prepare(oracleManagementExpireUnusedSQL)
+  .bind(attempt,routerId,reg.generation,oracleKey,regRaw).run();
+ return Number(result.meta?.changes)===1;
+}
+
+const oracleManagementReceiptGuard=`a.attempt=? AND a.router_id=? AND a.generation=? AND d.token_hash=? AND d.binding_json=?
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
 const oracleManagementReceiptInsert=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
  SELECT a.attempt,a.command_id,a.customer_id,a.router_id,a.telemetry_router_id,a.control_version,a.generation,a.revision,a.test_revision,?
  FROM mikrotik_oracle_command_attempts a JOIN mikrotik_oracle_command_delivery d ON d.attempt=a.attempt
  WHERE ${oracleManagementReceiptGuard} AND a.outcome IS NULL
+  AND (? IN ('rejected_before_write','write_outcome_unconfirmed') OR d.authorized_at IS NOT NULL)
  AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=a.attempt)`;
 const oracleManagementReceiptRead=`SELECT r.outcome FROM mikrotik_oracle_command_attempts a
  JOIN mikrotik_oracle_command_delivery d ON d.attempt=a.attempt
  JOIN mikrotik_oracle_command_receipts r ON r.attempt=a.attempt
- WHERE ${oracleManagementReceiptGuard} AND r.outcome=a.outcome`;
+ WHERE ${oracleManagementReceiptGuard} AND r.outcome=a.outcome
+ AND (r.outcome<>'verified' OR d.authorized_at IS NOT NULL)`;
 async function oracleManagementAck(request:Request,env:OracleSyncEnv,url:URL,regRaw:string,reg:Registration){
  const query=url.searchParams,keys=["collector","router_id","management_ack"];
  if([...query.keys()].length!==keys.length||keys.some(k=>query.getAll(k).length!==1)||query.get("collector")!=="oracle-router"||query.get("management_ack")!=="1")return noStore({success:false,error:"Exact management ACK selector required"},400);
@@ -639,10 +833,21 @@ async function oracleManagementAck(request:Request,env:OracleSyncEnv,url:URL,reg
   // duplicates read the existing result; mismatched outcomes never replace it.
   // Revoking the device grant after execution does not erase historical
   // evidence, but a revoked installation key cannot publish or read a receipt.
-  await env.DB.prepare(oracleManagementReceiptInsert).bind(ack.result.outcome,...args).run();
+  // A failed/uncertain pre-consume attempt may terminate without a permit.
+  // Only verified success needs a consumed permit; uncertainty remains fenced.
+  await env.DB.prepare(oracleManagementReceiptInsert).bind(ack.result.outcome,...args,ack.result.outcome).run();
   const receipt=await env.DB.prepare(oracleManagementReceiptRead).bind(...args).first<{outcome:string}>();
   if(!receipt)return noStore({success:false,error:"Exact authorized receipt unavailable"},403);
-  if(receipt.outcome!==ack.result.outcome)return noStore({success:false,error:"Terminal management receipt differs"},409);
+  if(receipt.outcome!==ack.result.outcome){
+   // Only an exact, immutable, unconsumed rejection can resolve a host's
+   // conservative uncertainty. Never resolve a claimed success or consumed
+   // permit by substituting a different outcome. Preserve the original receipt.
+   if(ack.result.outcome==="write_outcome_unconfirmed"&&receipt.outcome==="rejected_before_write"){
+    const terminal=await env.DB.prepare(oracleManagementReceiptRead+" AND d.authorized_at IS NULL AND r.outcome='rejected_before_write'").bind(...args).first<{outcome:string}>();
+    if(terminal?.outcome==="rejected_before_write")return noStore({resolution:"unconsumed_permit",terminal:{binding:ack.binding,result:{id:ack.result.id,control_version:ack.result.control_version,success:false,outcome:terminal.outcome}}},409);
+   }
+   return noStore({success:false,error:"Terminal management receipt differs"},409);
+  }
   // Existing host callback expects its exact credential-free record.
   return noStore(ack);
  }catch{return noStore({success:false,error:"Management receipt unavailable; retain journal"},503)}
@@ -658,10 +863,10 @@ function normalizeOracleRouterMeasurement(b:any,c:RouterCollectionGrant){
  const metrics:{key:string;value:number|null}[]=fields.map(key=>({key,value:m[key]}));
  if(c.ping_enabled){
   const p=b.ping;
-  if(!exactObjectKeys(p,["target","sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])||p.target!=="1.1.1.1"||p.sent!==3||!boundedNumber(p.received,0,3,true)||!boundedNumber(p.packet_loss_percent,0,100)||p.packet_loss_percent!==Math.round((3-p.received)*10000/3)/100)return null;
+  if(!exactObjectKeys(p,["target","sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])||p.target!==oraclePingTarget(c)||p.sent!==3||!boundedNumber(p.received,0,3,true)||!boundedNumber(p.packet_loss_percent,0,100)||p.packet_loss_percent!==Math.round((3-p.received)*10000/3)/100)return null;
   if(p.received===0){if(p.min_rtt_us!==null||p.avg_rtt_us!==null||p.max_rtt_us!==null)return null}
   else if(!boundedNumber(p.min_rtt_us,0,10000000,true)||!boundedNumber(p.max_rtt_us,p.min_rtt_us,10000000,true)||!boundedNumber(p.avg_rtt_us,p.min_rtt_us,p.max_rtt_us))return null;
-  for(const field of ["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])metrics.push({key:"ping_1.1.1.1_"+field,value:p[field]});
+  for(const field of ["sent","received","packet_loss_percent","min_rtt_us","avg_rtt_us","max_rtt_us"])metrics.push({key:"ping_"+oraclePingTarget(c)+"_"+field,value:p[field]});
  }
  return {event_id:b.event_id,source_timestamp:b.source_timestamp,metrics};
 }
@@ -718,8 +923,13 @@ async function ingestOracleRouterMeasurement(request:Request,env:OracleSyncEnv,u
   const meta="oracle:v1:"+c.revision+":"+sample.event_id+":"+payloadHash;
   const guard="("+[registrationSnapshotSQL,registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL,routerCollectionDeviceSQL].join(" AND ")+")";
   const args=[oracleKey,regRaw,testKey,testRaw,key,raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)];
-  const conflict="EXISTS(SELECT 1 FROM nms_metric_samples s WHERE s.device_id=? AND s.entity_kind='device' AND s.entity_key=? AND s.source_timestamp=? AND (s.agent_id IS NOT NULL OR s.metric_text IS NOT ? OR NOT EXISTS(SELECT 1 FROM json_each(?) r WHERE json_extract(r.value,'$.key')=s.metric_key AND json_extract(r.value,'$.value') IS s.metric_value)))";
-  const conflictArgs=[c.device_id,entity,stamp,meta,metrics];
+  // The event is immutable within its device/source/revision while any
+  // of its metric rows are retained. A retry cannot turn an older reading
+  // into a fresh observation merely by changing its source timestamp.
+  // Preserve the existing retention boundary and the exact same-time ACK.
+  const eventPrefix="oracle:v1:"+c.revision+":"+sample.event_id+":";
+  const conflict="(EXISTS(SELECT 1 FROM nms_metric_samples s WHERE s.device_id=? AND s.entity_kind='device' AND s.entity_key=? AND s.source_timestamp=? AND (s.agent_id IS NOT NULL OR s.metric_text IS NOT ? OR NOT EXISTS(SELECT 1 FROM json_each(?) r WHERE json_extract(r.value,'$.key')=s.metric_key AND json_extract(r.value,'$.value') IS s.metric_value))) OR EXISTS(SELECT 1 FROM nms_metric_samples s WHERE s.device_id=? AND s.entity_kind='device' AND s.entity_key=? AND s.source_timestamp<>? AND substr(s.metric_text,1,length(?))=?))";
+  const conflictArgs=[c.device_id,entity,stamp,meta,metrics,c.device_id,entity,stamp,eventPrefix,eventPrefix];
   const result=await env.DB.batch([
    env.DB.prepare("SELECT "+guard+" AS authorized,"+conflict+" AS conflict").bind(...args,...conflictArgs),
    env.DB.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,agent_id) SELECT ?,'device',?,json_extract(r.value,'$.key'),json_extract(r.value,'$.value'),?,?,NULL FROM json_each(?) r WHERE "+guard+" AND NOT "+conflict+" ON CONFLICT(device_id,entity_kind,entity_key,metric_key,source_timestamp) DO NOTHING").bind(c.device_id,entity,meta,stamp,metrics,...args,...conflictArgs),
@@ -728,7 +938,7 @@ async function ingestOracleRouterMeasurement(request:Request,env:OracleSyncEnv,u
   const check=result[0]?.results?.[0] as {authorized?:number;conflict?:number}|undefined;
   if(check?.authorized===0)return noStore({success:false,error:"Measurement authorization changed"},409);
   if(check?.authorized!==1)throw Error("Missing authorization result");
-  if(check.conflict===1)return noStore({success:false,error:"Conflicting measurement at existing timestamp"},409);
+  if(check.conflict===1)return noStore({success:false,error:"Conflicting retained measurement event or timestamp"},409);
   if(check.conflict!==0||Number((result[2]?.results?.[0] as any)?.retained)!==sample.metrics.length)throw Error("Missing exact measurement commit");
   return noStore({success:true,router_id:id,device_id:c.device_id,revision:c.revision,event_id:sample.event_id,source_timestamp:stamp,accepted_metrics:sample.metrics.length,payload_hash:payloadHash});
  }catch{return noStore({success:false,error:"Measurement storage unavailable"},503)}
@@ -803,11 +1013,18 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
 // credentials or claim an ERP telemetry ingestion.
 export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const url=new URL(request.url);
- if(url.searchParams.get("measurements")==="1")return ingestOracleRouterMeasurement(request,env,url);
+ const managementAck=url.searchParams.has("management_ack"),managementAuthorize=url.searchParams.has("management_authorize");
+ // Management selectors must never fall through to collection or read-only
+ // credential/test delivery. Existing measurement bearer auth stays separate.
+ if(!managementAck&&!managementAuthorize&&url.searchParams.get("measurements")==="1")return ingestOracleRouterMeasurement(request,env,url);
  const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")||"")?.[1];
  const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
  if(!token||!reg||regRaw===null||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
- if(url.searchParams.has("management_ack"))return oracleManagementAck(request,env,url,regRaw,reg);
+ if(managementAck&&managementAuthorize)return noStore({success:false,error:"Choose one Oracle management operation"},400);
+ if(managementAck)return oracleManagementAck(request,env,url,regRaw,reg);
+ // Only an existing immutable delivery and exact attempt token can consume
+ // permission. Issuance remains unreachable pending the independent gates.
+ if(managementAuthorize)return oracleManagementAuthorize(request,env,url,regRaw,reg);
  const manifest=url.searchParams.get("host_manifest")==="1",bundleRequest=url.searchParams.get("host_bundle")==="1";
  if(manifest||bundleRequest){
    if(request.method!=="GET")return noStore({success:false,error:"Method not allowed"},405);
@@ -821,7 +1038,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
    const scanned=(page.results||[]).slice(0,50);
    // Old controllers and launcher discovery never receive collection data.
    // An opted-in controller discovers only the current exact approved grant.
-   const collections=new Map<number,{revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean}>();
+   const collections=new Map<number,{revision:string;device_id:number;bandwidth_interface:string;ping_enabled:boolean;ping_target?:string}>();
    if(url.searchParams.get("collections")==="1"){
      const eligible=scanned.filter(row=>protectedRouterTest(routerGrant(row.grant_value),reg,row));
      if(eligible.length){
@@ -830,7 +1047,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
        const grants=new Map((found.results||[]).map(row=>[row.key,row.value]));
        for(const row of eligible){
          const c=await currentRouterCollection(env,row,reg,routerGrant(row.grant_value),grants.get(routerCollectionKey(row.id))??null);
-         if(c)collections.set(row.id,{revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled});
+         if(c)collections.set(row.id,{revision:c.revision,device_id:c.device_id,bandwidth_interface:c.bandwidth_interface,ping_enabled:c.ping_enabled,...oraclePingFields(c)});
        }
      }
    }
@@ -851,14 +1068,17 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const id=Number(url.searchParams.get("router_id"));
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Router ID required"},400);
  const row=await linkedOracleRouter(env.DB,id),key=routerGrantKey(id),raw=await setting(env.DB,key),g=routerGrant(raw);
- if(!row||!g||g.generation!==reg.generation||g.binding!==routerBinding(row))return noStore({success:false,error:"Oracle router candidate unavailable; reauthorize in ERP."},403);
+ if(!row||!g||raw===null||g.generation!==reg.generation||g.binding!==routerBinding(row))return noStore({success:false,error:"Oracle router candidate unavailable; reauthorize in ERP."},403);
+ const current=()=>oracleSnapshotMatches(env.DB,[registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL],
+  [oracleKey,regRaw,key,raw,...routerSnapshotArgs(row)]);
  const receipt={success:true,router_id:id,telemetry_router_id:row.telemetry_router_id,revision:g.revision,result:g.last_result,reason:g.reason,verified_at:g.verified_at,collection_active:false,erp_ingest_verified:false};
  if(request.method==="GET"){
    if(url.searchParams.get("collection")==="1")return oracleRouterCollectionConfig(env,row,regRaw,reg,raw,g,request);
-   if(g.last_result!=="pending")return noStore(receipt);
+   if(g.last_result!=="pending")return await current()?noStore(receipt):noStore({success:false,error:"Candidate or router mapping changed"},409);
    let credential:any;
    try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
    if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))return noStore({success:false,error:"Oracle credential unavailable"},503);
+   if(!await current())return noStore({success:false,error:"Candidate or router mapping changed"},409);
    return noStore({...receipt,host:g.host,port:g.port,transport:g.transport,access_mode:g.access_mode,expected_routerboard_serial:g.expected_routerboard_serial,tls_server_name:g.tls_server_name,...routerPathAttestations(g),credential:{username:credential.username,password:credential.password}});
  }
  if(request.method!=="POST")return noStore({success:false,error:"Method not allowed"},405);
@@ -869,10 +1089,10 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).sort().join(",")!=="reason,result,revision"||
    b.revision!==g.revision||!["passed","failed"].includes(b.result)||!routerReasons.includes(b.reason)||(b.result==="passed")!==(b.reason==="verified"))
    return noStore({success:false,error:"ACK revision or result mismatch"},409);
- if(g.last_result!=="pending")return b.result===g.last_result&&b.reason===g.reason?noStore(receipt):noStore({success:false,error:"Terminal test already recorded"},409);
+ if(g.last_result!=="pending")return b.result===g.last_result&&b.reason===g.reason&&await current()?noStore(receipt):noStore({success:false,error:"Terminal test already recorded or candidate changed"},409);
  const next:RouterGrant={...g,last_result:b.result,reason:b.reason,verified_at:new Date().toISOString()};
- const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) AND EXISTS(SELECT 1 FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.mikrotik_router_id=r.id AND t.is_active=1 WHERE r.id=? AND t.id=? AND r.is_active=1 AND r.branch_id IS ? AND r.pop_id IS ?)")
-   .bind(JSON.stringify(next),key,raw,oracleKey,regRaw,id,row.telemetry_router_id,row.branch_id,row.pop_id).run();
+ const updated=await env.DB.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=? AND "+registrationSnapshotSQL+" AND "+routerSnapshotSQL)
+   .bind(JSON.stringify(next),key,raw,oracleKey,regRaw,...routerSnapshotArgs(row)).run();
  if(Number(updated.meta?.changes)!==1)return noStore({success:false,error:"Candidate or router mapping changed during test"},409);
  return noStore({...receipt,result:next.last_result,reason:next.reason,verified_at:next.verified_at});
 }

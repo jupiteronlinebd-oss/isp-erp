@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { readNmsIngestBody } from "../app/lib/nms-ingest-body.server.mjs";
 
 const LIMIT = 1_048_576;
@@ -21,6 +22,12 @@ const multibyte = await readNmsIngestBody(streamRequest([encoder.encode('{"name"
 assert.equal(multibyte.ok, true, "decodes valid multibyte UTF-8 by byte count");
 assert.equal(multibyte.body.name, "বাংলা");
 
+const digestBytes=encoder.encode('{ "name": "বাংলা" }');
+const hashed=await readNmsIngestBody(streamRequest([digestBytes.subarray(0,9),digestBytes.subarray(9)]),1024,true);
+assert.equal(hashed.ok,true);
+assert.equal(hashed.payloadHash,createHash("sha256").update(digestBytes).digest("hex"));
+assert.equal((await readNmsIngestBody(streamRequest([digestBytes]),1024)).payloadHash,undefined);
+assert.deepEqual(await readNmsIngestBody(streamRequest([digestBytes]),digestBytes.length-1,true),{ok:false,reason:"too_large"});
 const exactBody = `"${"a".repeat(LIMIT - 2)}"`;
 assert.equal(encoder.encode(exactBody).byteLength, LIMIT);
 const exact = await readNmsIngestBody(streamRequest([encoder.encode(exactBody)]));
@@ -73,7 +80,6 @@ assert.ok(bodyRead > tokenLookup, "rejects unauthorized tokens before consuming 
 console.log("PASS: NMS ingest body limit, UTF-8/JSON validation and auth-before-body contract");
 
 const { stripTypeScriptTypes } = await import("node:module");
-const { createHash } = await import("node:crypto");
 const source = stripTypeScriptTypes(ingestRoute)
   .replace(/^import .*$/gm, "")
   .replace("export async function action", "return async function action");

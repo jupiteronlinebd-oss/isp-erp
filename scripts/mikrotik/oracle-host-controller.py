@@ -232,7 +232,7 @@ def measurement_ack(inv, descriptor, body, clock=None, *, allow_stale=False):
     if descriptor["ping_enabled"]:
         p = body["ping"]
         if (not isinstance(p, dict) or set(p) != {"target", *ping_fields}
-                or p["target"] != "1.1.1.1" or type(p["sent"]) is not int or p["sent"] != 3
+                or p["target"] != descriptor.get("ping_target", "1.1.1.1") or type(p["sent"]) is not int or p["sent"] != 3
                 or type(p["received"]) is not int or not 0 <= p["received"] <= 3
                 or not number(p["packet_loss_percent"], 0, 100)
                 or p["packet_loss_percent"] != round((3-p["received"])*100/3, 2)):
@@ -244,7 +244,7 @@ def measurement_ack(inv, descriptor, body, clock=None, *, allow_stale=False):
                   and number(p["max_rtt_us"], p["min_rtt_us"], 10000000, True)
                   and number(p["avg_rtt_us"], p["min_rtt_us"], p["max_rtt_us"])):
             raise ValueError("invalid measured ping RTT")
-        metrics.extend({"key": "ping_1.1.1.1_"+k, "value": canonical(p[k])}
+        metrics.extend({"key": "ping_"+p["target"]+"_"+k, "value": canonical(p[k])}
                        for k in ping_fields)
     digest = hashlib.sha256(wire_bytes([descriptor["revision"], inv,
               descriptor["device_id"], body["event_id"], stamp, metrics])).hexdigest()
@@ -303,6 +303,141 @@ def measurement_receipt(endpoint, inv, token, expected, probe, connect=http.clie
             return probe.strict_json(raw)
         except (ValueError, UnicodeError):
             raise MeasurementRejected("invalid measurement receipt") from None
+    finally:
+        conn.close()
+
+
+def management_receipt_payload(endpoint, installation_token, attempt_token, record, probe):
+    """Validate the existing exact receipt locally without any network I/O."""
+    url = probe.sync_endpoint(endpoint)
+    if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
+            or not isinstance(attempt_token, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+            or installation_token == attempt_token):
+        raise ValueError("separate installation and attempt credentials required")
+    if type(record) is not dict or set(record) != {"binding", "result"}:
+        raise ValueError("invalid management receipt")
+    binding, result = record["binding"], record["result"]
+    if (type(binding) is not dict or set(binding) != {"endpoint", "router_id", "telemetry_router_id",
+            "command_id", "customer_id", "control_version", "attempt", "revision", "desired_state",
+            "username_hash", "path"} or binding["endpoint"] != endpoint
+            or any(type(binding[k]) is not int or not 1 <= binding[k] <= 9007199254740991
+                   for k in ("router_id", "telemetry_router_id", "command_id", "customer_id", "control_version"))
+            or any(not isinstance(binding[k], str) or not re.fullmatch(r"[0-9a-f]{64}", binding[k])
+                   for k in ("attempt", "revision", "username_hash"))
+            or binding["desired_state"] not in ("on", "off")
+            or type(binding["path"]) is not dict or set(binding["path"]) != {
+                "ip", "port", "transport", "access_mode", "tls_server_name", "serial"}
+            or type(result) is not dict or set(result) != {"id", "control_version", "success", "outcome"}
+            or type(result["id"]) is not int or result["id"] != binding["command_id"]
+            or type(result["control_version"]) is not int or result["control_version"] != binding["control_version"]
+            or result["outcome"] not in ("verified", "rejected_before_write", "write_outcome_unconfirmed")
+            or result["success"] is not (result["outcome"] == "verified")):
+        raise ValueError("invalid management receipt binding")
+    path = binding["path"]
+    if (not isinstance(path["ip"], str) or len(path["ip"]) > 15
+            or type(path["port"]) is not int or not 1 <= path["port"] <= 65535
+            or path["transport"] not in ("api", "api-ssl")
+            or path["access_mode"] not in ("private", "dst_nat")
+            or (path["access_mode"] == "dst_nat" and path["transport"] != "api-ssl")
+            or not isinstance(path["serial"], str) or not 1 <= len(path["serial"]) <= 128
+            or (path["tls_server_name"] is not None and (path["transport"] != "api-ssl"
+                or not isinstance(path["tls_server_name"], str) or not 1 <= len(path["tls_server_name"]) <= 253))):
+        raise ValueError("invalid management receipt path")
+    try:
+        ipaddress.IPv4Address(path["ip"])
+    except ValueError:
+        raise ValueError("invalid management receipt path") from None
+    payload = wire_bytes(record)
+    if len(payload) > 4096:
+        raise ValueError("management receipt too large")
+    return url, payload
+
+
+def management_ack_post(endpoint, installation_token, attempt_token, record, probe,
+                        connect=http.client.HTTPSConnection):
+    """Send the exact existing durable journal receipt, never a device command."""
+    url, payload = management_receipt_payload(endpoint, installation_token, attempt_token, record, probe)
+    return management_exact_post(url, record["binding"]["router_id"], "management_ack", 1,
+                                 installation_token, attempt_token, payload, record, probe, connect)
+
+
+def management_authorization_post(endpoint, installation_token, attempt_token, binding, mode, probe,
+                                  connect=http.client.HTTPSConnection):
+    """One exact check or consume request; never retry a lost consume response.
+
+    This transport is deliberately not activated by the host cycle until the
+    server's protected delivery/credential-verification gate is integrated.
+    """
+    if mode not in ("check", "consume"):
+        raise ValueError("invalid management authorization mode")
+    if type(binding) is not dict:
+        raise ValueError("invalid management authorization binding")
+    # Reuse the exact binding validator. The local validation wrapper is
+    # never transmitted as a receipt or represented as a router result.
+    wrapper = {"binding": binding, "result": {"id": binding.get("command_id"),
+               "control_version": binding.get("control_version"), "success": False,
+               "outcome": "rejected_before_write"}}
+    url, _ = management_receipt_payload(endpoint, installation_token, attempt_token, wrapper, probe)
+    payload = wire_bytes(binding)
+    return management_exact_post(url, binding["router_id"], "management_authorize", mode,
+                                 installation_token, attempt_token, payload, binding, probe, connect)
+
+
+def management_ack_result(record, reply, *, allow_resolution=False):
+    """Validate an exact ACK or the narrow server-proven unconsumed rejection.
+
+    The original local result is preserved independently in the journal.
+    Never accept a different terminal outcome for a verified/consumed write.
+    """
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=True, allow_nan=False)
+    if type(reply) is dict and canonical(reply) == canonical(record):
+        return record["result"]
+    if allow_resolution and record["result"]["outcome"] == "write_outcome_unconfirmed":
+        terminal = {"binding": record["binding"], "result": {
+            **record["result"], "success": False, "outcome": "rejected_before_write"}}
+        expected = {"resolution": "unconsumed_permit", "terminal": terminal}
+        if type(reply) is dict and canonical(reply) == canonical(expected):
+            return terminal["result"]
+    raise ValueError("management ACK mismatch; retained")
+
+
+def management_exact_post(url, router_id, operation, mode, installation_token, attempt_token,
+                          payload, expected, probe, connect):
+    kind = "receipt" if operation == "management_ack" else "authorization"
+    conn = connect(url.hostname, port=url.port or 443, timeout=12)
+    try:
+        selector = urlencode({"collector": "oracle-router", "router_id": router_id,
+                              operation: mode})
+        conn.request("POST", url.path + "?" + selector, body=payload,
+                     headers={"Authorization": "Bearer " + installation_token,
+                              "X-Oracle-Attempt-Token": attempt_token,
+                              "Accept": "application/json", "Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status in (408, 429) or 500 <= response.status <= 599:
+            raise OSError(f"management {kind} temporarily unavailable; retain journal")
+        # Never follow redirects or expose raw error bodies. Only a bounded,
+        # exact management conflict response can resolve an unconsumed permit.
+        resolution = operation == "management_ack" and response.status == 409
+        if response.status != 200 and not resolution:
+            raise ValueError(f"management {kind} rejected; retain journal")
+        raw = response.read(4097)
+        if len(raw) > 4096:
+            raise ValueError(f"invalid management {kind}; retain journal")
+        try:
+            reply = probe.strict_json(raw)
+            canonical = lambda v: json.dumps(v, sort_keys=True, separators=(",", ":"),
+                                             ensure_ascii=True, allow_nan=False)
+            if resolution:
+                if canonical(reply) == canonical(expected):
+                    raise ValueError("unexpected conflict status")
+                management_ack_result(expected, reply, allow_resolution=True)
+            elif canonical(reply) != canonical(expected):
+                raise ValueError("exact response mismatch")
+        except (ValueError, TypeError, UnicodeError):
+            raise ValueError(f"invalid management {kind}; retain journal") from None
+        return reply
     finally:
         conn.close()
 
@@ -456,17 +591,102 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
 # not claim commands itself, grant write permissions, or change host policy.
 # Keep terminal records until an explicit authenticated reconciliation/GC
 # protocol exists. An interrupted attempt can only report uncertainty.
+def retained_management_token(fd, name, binding, installation_token, attempt_token, probe, *, create=False):
+    """Use the existing private fsynced journal, with a separate scoped secret sidecar.
+
+    The host key and device credentials are never persisted here. The caller
+    holds the management directory lock; a different claim/key cannot reuse
+    a sidecar even when the process died before publishing the write intent.
+    """
+    if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
+            or (attempt_token is not None and (not isinstance(attempt_token, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+                or attempt_token == installation_token))):
+        raise ValueError("invalid scoped management credential")
+    identity = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":"),
+                                         ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest()
+    host_key = hashlib.sha256(("oracle-receipt-key-v1:" + installation_token).encode("ascii")).hexdigest()
+    sidecar = name + ".credential"
+    existing = read_pending(fd, sidecar, probe)
+    if existing is None:
+        if not create:
+            return attempt_token
+        if attempt_token is None:
+            raise ValueError("missing scoped management credential")
+        persist_pending(fd, sidecar, {"binding_hash": identity, "host_key_hash": host_key,
+                                      "attempt_token": attempt_token, "binding": binding})
+        return attempt_token
+    record = existing[0]
+    if (type(record) is not dict or set(record) not in (
+                {"binding_hash", "host_key_hash", "attempt_token"},
+                {"binding_hash", "host_key_hash", "attempt_token", "binding"})
+            or record["binding_hash"] != identity or record["host_key_hash"] != host_key
+            or ("binding" in record and hashlib.sha256(json.dumps(record["binding"], sort_keys=True,
+                separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")).hexdigest() != identity)
+            or not isinstance(record["attempt_token"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", record["attempt_token"])
+            or record["attempt_token"] == installation_token
+            or (attempt_token is not None and not secrets.compare_digest(attempt_token, record["attempt_token"]))):
+        raise ValueError("retained management credential mismatch")
+    return record["attempt_token"]
+
+
+def remove_management_token(fd, name):
+    # Only call after an exact durable ACK is established under the same lock.
+    try:
+        os.unlink(name + ".credential", dir_fd=fd)
+    except FileNotFoundError:
+        return
+    os.fsync(fd)
+
+
 def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, claim,
-                       command, router, ip, ca, credential, probe, authorize, acknowledge):
+                       command, router, ip, ca, credential, probe, authorize, acknowledge, *,
+                       consume_authorization, installation_token=None, attempt_token=None,
+                       issued_binding=None):
+    builtin_ack = acknowledge is None
+    native_authorization = authorize is None and consume_authorization is None
+    # Production delivery must use both authenticated exact authorization
+    # operations and the exact ACK. Do not mix injected and native decisions.
+    if native_authorization:
+        if not builtin_ack or type(issued_binding) is not dict:
+            raise ValueError("exact issued management binding and native ACK required")
+    elif issued_binding is not None or authorize is None or consume_authorization is None:
+        raise ValueError("ambiguous management authorization transport")
+    if builtin_ack:
+        # Retain the exact issued credentials until the journal is ACKed.
+        if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
+                or not isinstance(attempt_token, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+                or installation_token == attempt_token):
+            raise ValueError("exact management ACK credentials required")
+        def acknowledge(record):
+            return management_ack_post(endpoint, installation_token, attempt_token, record, probe)
+    elif installation_token is not None or attempt_token is not None:
+        raise ValueError("ambiguous management ACK transport")
+    if native_authorization:
+        def authorize(binding):
+            return management_authorization_post(endpoint, installation_token, attempt_token, binding, "check", probe)
+
+        def consume_authorization(binding):
+            return management_authorization_post(endpoint, installation_token, attempt_token, binding, "consume", probe)
     if (type(claim) is not dict or set(claim) != {"attempt", "revision"}
             or any(not isinstance(claim[k], str) or not re.fullmatch(r"[0-9a-f]{64}", claim[k])
                    for k in claim)
             or type(command) is not dict or type(router) is not dict
             or not callable(authorize) or not callable(acknowledge)
+            or not callable(consume_authorization)
             or router.get("allow_pppoe_changes") is not True
             or router.get("erp_inventory_router_id") != router_id
             or router.get("telemetry_router_id") != telemetry_router_id):
         raise ValueError("explicit scoped management claim required")
+    # Snapshot the caller input before callbacks or any device I/O.
+    command = dict(command)
+    username, enabled = command.get("username"), command.get("enabled")
+    if (not isinstance(username, str) or not 1 <= len(username) <= 128
+            or username.strip() != username or any(ord(ch) < 32 or ord(ch) == 127 for ch in username)
+            or type(enabled) is not bool):
+        raise ValueError("invalid state-only command intent")
+    username_hash = hashlib.sha256(("oracle-pppoe-state-v1\n" + claim["attempt"] + "\n" + username).encode("utf-8")).hexdigest()
     ids = (router_id, telemetry_router_id, command.get("id"), command.get("customer_id"),
            command.get("control_version"))
     if any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in ids):
@@ -480,6 +700,7 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
     binding = {"endpoint": endpoint, "router_id": router_id, "telemetry_router_id": telemetry_router_id,
                "command_id": command["id"], "customer_id": command["customer_id"],
                "control_version": command["control_version"], **claim,
+               "desired_state": "on" if enabled else "off", "username_hash": username_hash,
                "path": {"ip": ip, "port": port, "transport": transport,
                         "access_mode": router.get("access_mode", "private"),
                         "tls_server_name": router.get("tls_server_name"), "serial": serial}}
@@ -497,9 +718,26 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         return {"id": command["id"], "control_version": command["control_version"],
                 "success": outcome == "verified", "outcome": outcome}
 
-    def authorized():
-        decision = authorize(dict(binding))
+    # Compare the locally derived path and state intent to the exact server
+    # delivery even when a durable journal already exists. No authorization,
+    # journal or router I/O is permitted on a mismatched delivery.
+    if native_authorization:
+        management_receipt_payload(endpoint, installation_token, attempt_token,
+                                   {"binding": issued_binding, "result": receipt("rejected_before_write")}, probe)
+        if canonical(issued_binding) != canonical(binding):
+            raise ValueError("issued management binding mismatch")
+
+    def exact_decision(callback):
+        # Do not give a callback a mutable reference to the nested path in
+        # the journal binding. Verify against the original exact identity.
+        decision = callback(probe.strict_json(wire_bytes(binding)))
         return type(decision) is dict and canonical(decision) == canonical(binding)
+
+    def authorized():
+        return exact_decision(authorize)
+
+    def consume_once():
+        return exact_decision(consume_authorization)
 
     with measurement_directory(state_root, "router-management") as fd:
         # Another controller must not interpret an in-flight intent as a
@@ -509,7 +747,8 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("management journal busy; retry receipt later") from exc
-        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging"):
+        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging",
+                      name + ".credential.staging"):
             try:
                 os.stat(stage, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
@@ -523,12 +762,21 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         if saved is None:
             if result is not None or acked is not None:
                 raise ValueError("management journal missing intent")
+            # A credential-only slot may be an interrupted or damaged journal.
+            # Do not interpret missing intent as permission to execute again.
+            if read_pending(fd, name + ".credential", probe) is not None:
+                raise ValueError("management credential without intent; receipt recovery required")
             if not authorized():
                 raise ValueError("management claim no longer authorized")
+            # Retain only the scoped ACK credential before any possible write.
+            if builtin_ack:
+                retained_management_token(fd, name, binding, installation_token, attempt_token, probe, create=True)
             # Durable exclusive publication precedes any device I/O.
             persist_pending(fd, name, intent)
             try:
-                observed = probe.execute_pppoe_sync(router, ip, ca, credential, command, authorized)
+                observed = probe.execute_pppoe_sync(
+                    router, ip, ca, credential, command, authorized,
+                    consume_authorization=consume_once, state_only=True)
                 outcome = observed.get("outcome")
                 if (outcome not in outcomes or observed.get("id") != command["id"]
                         or type(observed.get("id")) is not int
@@ -559,17 +807,235 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
                         {"binding": binding, "result": receipt(outcome)}):
                     raise ValueError("invalid management result; retained")
         if acked is not None:
-            if canonical(acked[0]) != canonical(record):
-                raise ValueError("management ACK mismatch; retained")
-            return record["result"]
+            terminal = management_ack_result(record, acked[0], allow_resolution=builtin_ack)
+            if builtin_ack:
+                retained_management_token(fd, name, binding, installation_token, attempt_token, probe)
+                remove_management_token(fd, name)
+            return terminal
+        if builtin_ack:
+            retained_management_token(fd, name, binding, installation_token, attempt_token, probe, create=True)
         # Dedicated callback must authenticate and commit this exact attempt
         # idempotently. Lost ACK => resend only this credential-free result.
         expected = probe.strict_json(wire_bytes(record))
         ack = acknowledge(probe.strict_json(wire_bytes(record)))
-        if type(ack) is not dict or canonical(ack) != canonical(expected):
-            raise ValueError("management ACK mismatch; retained")
-        persist_pending(fd, name + ".acked", record)
-        return record["result"]
+        terminal = management_ack_result(expected, ack, allow_resolution=builtin_ack)
+        persist_pending(fd, name + ".acked", ack)
+        if builtin_ack:
+            remove_management_token(fd, name)
+        return terminal
+
+
+def execute_delivered_claim(state_root, endpoint, delivery, router, ip, ca, credential,
+                            installation_token, probe):
+    """Execute only the state-only intent from a validated exact server delivery.
+
+    The caller must already have resolved the locally permitted router path
+    and separately verified management credential. This adapter does not
+    discover targets, accept provisioning fields or enable the host poller.
+    """
+    if type(delivery) is not dict or set(delivery) != {"binding", "username", "attempt_token"}:
+        raise ValueError("invalid exact management delivery")
+    binding = delivery["binding"]
+    if type(binding) is not dict:
+        raise ValueError("invalid exact management delivery binding")
+    attempt_token = delivery["attempt_token"]
+    # Validate before any local path or command processing.
+    management_receipt_payload(endpoint, installation_token, attempt_token,
+                               {"binding": binding, "result": {"id": binding.get("command_id"),
+                                "control_version": binding.get("control_version"), "success": False,
+                                "outcome": "rejected_before_write"}}, probe)
+    command = {"id": binding["command_id"], "customer_id": binding["customer_id"],
+               "control_version": binding["control_version"], "username": delivery["username"],
+               "enabled": binding["desired_state"] == "on", "service": "pppoe", "password": "",
+               "profile": "", "profile_warning": "", "force_password": False}
+    return execute_claim_once(state_root, endpoint, binding["router_id"], binding["telemetry_router_id"],
+                              {"attempt": binding["attempt"], "revision": binding["revision"]},
+                              command, router, ip, ca, credential, probe, None, None,
+                              consume_authorization=None, installation_token=installation_token,
+                              attempt_token=attempt_token, issued_binding=binding)
+
+
+def published_management_stage(fd, name, probe):
+    """A staging alias is recoverable only if already published as the same inode."""
+    staged = read_pending(fd, name + ".staging", probe)
+    if staged is None:
+        return None
+    current = read_pending(fd, name, probe)
+    if current is None or current[1] != staged[1]:
+        raise ValueError("unpublished or conflicting management stage; retained")
+    return staged[1]
+
+
+def clear_published_management_stages(fd, name, probe):
+    # Receipt recovery only, under the directory lock. Never promote an
+    # unpublished intent/credential/result or infer that a write did not run.
+    stages = [(entry, published_management_stage(fd, entry, probe))
+              for entry in (name, name + ".result", name + ".acked", name + ".credential")]
+    # Persist the already-existing final links before removing any aliases.
+    if any(inode is not None for _, inode in stages):
+        os.fsync(fd)
+    for entry, inode in stages:
+        if inode is None:
+            continue
+        if published_management_stage(fd, entry, probe) != inode:
+            raise ValueError("management stage changed; retained")
+        os.unlink(entry + ".staging", dir_fd=fd)
+        os.fsync(fd)
+
+
+def retry_management_receipt(state_root, endpoint, router_id, command_id, attempt,
+                             installation_token, attempt_token, probe, *, send=None):
+    """Resume an exact durable receipt without command, router credentials or device I/O.
+
+    Pass None for attempt_token to use the private retained scoped credential.
+    This never discovers a new command, authorizes a write or replaces an attempt.
+    """
+    probe.sync_endpoint(endpoint)
+    if (any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in (router_id, command_id))
+            or not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt)
+            or not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
+            or (attempt_token is not None and (not isinstance(attempt_token, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+                or installation_token == attempt_token))):
+        raise ValueError("exact management receipt identity and credentials required")
+    if send is None:
+        send = management_ack_post
+    name = hashlib.sha256(wire_bytes([endpoint, router_id, command_id])).hexdigest() + ".json"
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=True, allow_nan=False).encode("ascii")
+    with measurement_directory(state_root, "router-management") as fd:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("management journal busy; retry receipt later") from exc
+        clear_published_management_stages(fd, name, probe)
+        saved = read_pending(fd, name, probe)
+        result = read_pending(fd, name + ".result", probe)
+        acked = read_pending(fd, name + ".acked", probe)
+        if saved is None:
+            # Only new-format scoped sidecars can recover a missing intent.
+            # Never infer that the device was not touched: report uncertainty.
+            if result is not None or acked is not None:
+                raise ValueError("management journal missing intent")
+            retained = read_pending(fd, name + ".credential", probe)
+            credential_record = retained[0] if retained is not None else None
+            if type(credential_record) is not dict or "binding" not in credential_record:
+                raise ValueError("management journal missing intent")
+            intent = {"binding": credential_record["binding"]}
+        else:
+            intent = saved[0]
+        binding = intent.get("binding") if type(intent) is dict and set(intent) == {"binding"} else None
+        if (type(binding) is not dict or binding.get("endpoint") != endpoint
+                or binding.get("router_id") != router_id or binding.get("command_id") != command_id
+                or binding.get("attempt") != attempt):
+            raise ValueError("management receipt binding changed; retained")
+        if result is None:
+            if acked is not None:
+                raise ValueError("management journal missing result")
+            # An interrupted durable intent may have reached the device.
+            # Publish uncertainty only; never reconstruct or execute the command.
+            record = {"binding": binding, "result": {"id": command_id,
+                      "control_version": binding.get("control_version"),
+                      "success": False, "outcome": "write_outcome_unconfirmed"}}
+        else:
+            record = result[0]
+            if type(record) is not dict or canonical(record.get("binding")) != canonical(binding):
+                raise ValueError("management result binding changed; retained")
+        attempt_token = retained_management_token(fd, name, binding, installation_token, attempt_token, probe)
+        management_receipt_payload(endpoint, installation_token, attempt_token, record, probe)
+        if saved is None:
+            persist_pending(fd, name, intent)
+        if result is None:
+            persist_pending(fd, name + ".result", record)
+        if acked is not None:
+            terminal = management_ack_result(record, acked[0], allow_resolution=True)
+            remove_management_token(fd, name)
+            return terminal
+        expected = probe.strict_json(wire_bytes(record))
+        reply = send(endpoint, installation_token, attempt_token,
+                     probe.strict_json(wire_bytes(record)), probe)
+        terminal = management_ack_result(expected, reply, allow_resolution=True)
+        persist_pending(fd, name + ".acked", reply)
+        remove_management_token(fd, name)
+        return terminal
+
+
+def resume_management_receipts(state_root, endpoint, installation_token, probe, *, send=None, clock=None, interval=60):
+    """Bounded receipt-only boot/poll recovery using the existing private journal.
+
+    Never discover device credentials or issue a device command. A changed
+    endpoint, absent intent, corrupt sidecar or busy journal remains deferred.
+    """
+    counts = {"management_receipts_pending": 0, "management_receipts_acked": 0,
+              "management_receipts_deferred": 0}
+    probe.sync_endpoint(endpoint)
+    try:
+        (state_root / "router-management").lstat()
+    except FileNotFoundError:
+        return counts
+    except OSError:
+        counts["management_receipts_deferred"] = 1
+        return counts
+    slots, staged = set(), set()
+    try:
+        with measurement_directory(state_root, "router-management") as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Only retained scoped credentials denote recoverable work.
+            # Completed journals without a credential are never resent.
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    if re.fullmatch(r"[0-9a-f]{64}\.json\.credential(?:\.staging)?", entry.name):
+                        sidecar = entry.name.removesuffix(".staging")
+                        slots.add(sidecar)
+                        if sidecar != entry.name:
+                            staged.add(sidecar)
+            counts["management_receipts_pending"] = len(slots)
+            candidates = sorted(slots)
+            if candidates:
+                now = clock() if clock else datetime.now(timezone.utc)
+                start = int(now.timestamp() // interval) % len(candidates)
+                candidates = (candidates[start:] + candidates[:start])[:4]
+            attempts = []
+            for sidecar in candidates:
+                name = sidecar.removesuffix(".credential")
+                try:
+                    if sidecar in staged:
+                        # A crash after the final hardlink was published may
+                        # leave its staging alias. Only that same inode is
+                        # eligible for receipt-only recovery.
+                        published_management_stage(fd, sidecar, probe)
+                    saved = read_pending(fd, name, probe)
+                    if saved is not None:
+                        intent = saved[0]
+                    else:
+                        retained = read_pending(fd, sidecar, probe)
+                        credential_record = retained[0] if retained is not None else None
+                        intent = {"binding": credential_record["binding"]} if (
+                            type(credential_record) is dict and "binding" in credential_record) else None
+                    binding = intent.get("binding") if type(intent) is dict and set(intent) == {"binding"} else None
+                    if type(binding) is not dict or binding.get("endpoint") != endpoint:
+                        continue
+                    router_id, command_id, attempt = (binding.get(k) for k in ("router_id", "command_id", "attempt"))
+                    if name != hashlib.sha256(wire_bytes([endpoint, router_id, command_id])).hexdigest() + ".json":
+                        continue
+                    attempts.append((router_id, command_id, attempt))
+                except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError):
+                    continue
+    except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError):
+        counts["management_receipts_deferred"] = max(1, counts["management_receipts_pending"])
+        return counts
+    # Release discovery lock; the existing receipt function independently
+    # locks and revalidates every file, binding and credential before sending.
+    for router_id, command_id, attempt in attempts:
+        try:
+            retry_management_receipt(state_root, endpoint, router_id, command_id, attempt,
+                                     installation_token, None, probe, send=send)
+            counts["management_receipts_acked"] += 1
+        except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
+            continue
+    counts["management_receipts_deferred"] = counts["management_receipts_pending"] - counts["management_receipts_acked"]
+    return counts
 
 
 def collect_router(config, token, item, probe, fetch, run, send=measurement_post,
@@ -578,13 +1044,17 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
     if (config.get("allow_router_collection") is not True
             or item.get("result") != "passed"
             or not isinstance(descriptor, dict)
-            or set(descriptor) != {"revision", "device_id", "bandwidth_interface", "ping_enabled"}
+            or set(descriptor) - {"ping_target"} != {"revision", "device_id", "bandwidth_interface", "ping_enabled"}
             or not isinstance(descriptor["revision"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", descriptor["revision"])
             or type(descriptor["device_id"]) is not int or not 1 <= descriptor["device_id"] <= 9007199254740991
             or type(descriptor["ping_enabled"]) is not bool
             or not isinstance(descriptor["bandwidth_interface"], str)):
         raise ValueError("explicit protected router collection required")
+    if "ping_target" in descriptor:
+        if not descriptor["ping_enabled"]:
+            raise ValueError("ping target without authorization")
+        probe.approved_ping_target(descriptor["ping_target"])
     inv, tid = item["router_id"], item["telemetry_router_id"]
     grant = fetch(config["endpoint"], token, {"router_id": inv, "collection": 1,
                                              "revision": descriptor["revision"]}, probe)
@@ -593,6 +1063,7 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
             or grant.get("test_revision") != item["revision"]
             or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False
             or any(grant.get(k) != v for k, v in descriptor.items())
+            or grant.get("ping_target") != descriptor.get("ping_target")
             or any(grant.get(k) != item.get(k) for k in ("host", "port", "transport", "access_mode",
                 "tls_server_name", "expected_routerboard_serial", "private_route_confirmed",
                 "source_restriction_confirmed", "public_plain_api_confirmed"))):
@@ -611,6 +1082,8 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
     r, ip, ca, credential = probe.candidate_for_local(local, grant)
     r.update(read_router_health=True, read_pppoe_active=True, read_interface_traffic=True,
              bandwidth_interface=descriptor["bandwidth_interface"])
+    if "ping_target" in descriptor:
+        r["ping_target"] = descriptor["ping_target"]
     probe.measurement_config(r)
     probe.connection_plan(r, ip)
     binding = {"endpoint": config["endpoint"], "router_id": inv, "telemetry_router_id": tid,
@@ -638,7 +1111,8 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
 
 
 def cycle(config, token, version, probe, manifest=host_request, request=None, run=None,
-          measurement_fetch=None, measurement_send=None, state_root=STATE_ROOT, clock=None):
+          measurement_fetch=None, measurement_send=None, state_root=STATE_ROOT, clock=None,
+          management_send=None):
     policy(config, probe)
     request = request or probe.sync_request
     run = run or probe.probe
@@ -648,6 +1122,13 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
     seen, telemetry, cursor, generation = set(), set(), 0, None
     summary = {"state": "checked", "version": version, "routers": 0,
                "passed": 0, "failed": 0, "unavailable": 0, "collection_active": False}
+    # Receipt recovery is independent of current grants and collection policy.
+    # Run before manifest I/O, including when a router was removed or revoked.
+    recovery = resume_management_receipts(state_root, config["endpoint"], token, probe,
+                                          send=management_send, clock=clock,
+                                          interval=config.get("poll_interval_seconds", 60))
+    if recovery["management_receipts_pending"] or recovery["management_receipts_deferred"]:
+        summary.update(recovery)
     if collection_enabled:
         summary.update(measurements_committed=0, measurements_replayed=0, measurements_unavailable=0)
     for _ in range(21):

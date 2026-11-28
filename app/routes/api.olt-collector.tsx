@@ -24,6 +24,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const env = context.cloudflare.env as IngestEnv;
   const expected = env.OLT_COLLECTOR_TOKEN || "";
   const managedRevision=request.headers.get("X-Oracle-Grant-Revision");
+  const requestedHash=request.headers.get("X-Oracle-Payload-SHA256");
   if (managedRevision===null && expected.length < 32) return respond({ success: false, error: "OLT collector receiver not configured" }, 503);
   const auth = /^Bearer (.+)$/i.exec(request.headers.get("Authorization") || "");
   if (!auth || (managedRevision===null ? !safeSecretEqual(auth[1], expected) : safeSecretEqual(auth[1],expected))) {
@@ -37,8 +38,11 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (Number(request.headers.get("Content-Length") || 0) > 65536) {
     return respond({ success: false, error: "Payload too large" }, 413);
   }
-  const parsed=await readNmsIngestBody(request,65536);
+  // Legacy senders retain their exact old contract; a digest is accepted only on managed requests.
+  if(requestedHash!==null&&(managedRevision===null||!/^[a-f0-9]{64}$/.test(requestedHash)))return respond({success:false,error:"Invalid Oracle payload digest"},422);
+  const parsed=await readNmsIngestBody(request,65536,requestedHash!==null);
   if(parsed.ok===false)return respond({success:false,error:parsed.reason==="too_large"?"Payload too large":"Invalid JSON"},parsed.reason==="too_large"?413:400);
+  if(requestedHash!==null&&parsed.payloadHash!==requestedHash)return respond({success:false,error:"Oracle payload digest mismatch"},409);
   const data=parsed.body as any;
   const deviceId = data?.device_id;
   if (!Number.isSafeInteger(deviceId) || deviceId < 1) return respond({ success: false, error: "Invalid device ID" }, 422);
@@ -137,5 +141,5 @@ export async function action({ request, context }: ActionFunctionArgs) {
     console.warn("OLT SNMP observation storage unavailable");
     return respond({ success: false, error: "Could not store OLT observations" }, 503);
   }
-  return respond({ success: true, device_id: deviceId, accepted: verified.length, timestamp,...(managedRevision!==null?{oracle_revision:managedRevision}:{}) });
+  return respond({ success: true, device_id: deviceId, accepted: verified.length, timestamp,...(managedRevision!==null?{oracle_revision:managedRevision}:{}),...(requestedHash!==null?{payload_sha256:requestedHash}:{}) });
 }

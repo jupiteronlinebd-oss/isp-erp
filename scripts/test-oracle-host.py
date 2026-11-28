@@ -56,7 +56,8 @@ class PppoeExecutorTests(unittest.TestCase):
                         "profile_warning": "", "enabled": True, "force_password": False,
                         "control_version": 4}
 
-    def run_fixture(self, replies, command=None, router=None, authorize=lambda: True):
+    def run_fixture(self, replies, command=None, router=None, authorize=lambda: True,
+                    consume=lambda: True, permit_clock=lambda: 0, state_only=False):
         probe = self.probe
         events = []
         incoming = io.BytesIO(b"".join(probe.sentence(words) for words in replies))
@@ -71,7 +72,9 @@ class PppoeExecutorTests(unittest.TestCase):
             return Socket()
         result = probe.execute_pppoe_sync(router or self.router, "10.2.3.4", None,
                                           ("fixture-management", "fixture-secret"),
-                                          command or self.command, authorize, dial=dial)
+                                          command or self.command, authorize, dial=dial,
+                                          consume_authorization=consume, permit_clock=permit_clock,
+                                          state_only=state_only)
         self.assertNotIn("fixture-password", json.dumps(result))
         self.assertNotIn("fixture-secret", json.dumps(result))
         return result, events
@@ -85,6 +88,31 @@ class PppoeExecutorTests(unittest.TestCase):
         if value is not None:
             row.append("=password=" + value)
         return row
+
+    def test_state_only_cannot_create_convert_or_change_profile_password(self):
+        command = {**self.command, "password": "", "profile": ""}
+        for extra in ({"password": "fixture-password"}, {"profile": "HOME"},
+                      {"force_password": True, "password": "fixture-password"},
+                      {"profile_warning": "unapproved profile"}):
+            r, events = self.run_fixture([], command={**command, **extra}, state_only=True)
+            self.assertEqual(r["outcome"], "rejected_before_write")
+            self.assertEqual(events, [])
+        login = [["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"]]
+        for rows in ([["!done"]], [self.secret(), ["!done"]]):
+            if len(rows) > 1:
+                rows[0] = [word.replace("=service=pppoe", "=service=any") for word in rows[0]]
+            r, events = self.run_fixture(login + rows, command=command, state_only=True)
+            self.assertEqual(r["outcome"], "rejected_before_write")
+            self.assertFalse(any(b"/ppp/secret/add" in e or b"/ppp/secret/set" in e or
+                                 b"/ppp/active/remove" in e for e in events if isinstance(e, bytes)))
+        r, events = self.run_fixture(login + [self.secret("true", "UNCHANGED"), ["!done"], ["!done"],
+                                     self.secret("false", "UNCHANGED"), ["!done"], ["!done"]],
+                                     command=command, state_only=True)
+        self.assertTrue(r["success"])
+        writes = [e for e in events if isinstance(e, bytes) and b"/ppp/secret/set" in e]
+        self.assertEqual(len(writes), 1)
+        for forbidden in (b"=password=", b"=profile=", b"=service="):
+            self.assertNotIn(forbidden, writes[0])
 
     def test_create_and_readback(self):
         r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
@@ -173,6 +201,30 @@ class PppoeExecutorTests(unittest.TestCase):
         self.assertEqual(r["outcome"], "rejected_before_write")
         self.assertFalse(any(b"/ppp/secret/set" in e for e in events if isinstance(e, bytes)))
 
+    def test_one_shot_permit_and_current_checks_are_distinct(self):
+        calls = []
+        def consume():
+            calls.append("permit")
+            return len(calls) == 1
+        r, events = self.run_fixture([["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"],
+                                      self.secret("true"), ["!done"], ["!done"],
+                                      self.secret(), ["!done"], ["!done"]], consume=consume)
+        self.assertEqual(r["outcome"], "verified")
+        self.assertEqual(calls, ["permit"])
+        self.assertEqual(sum(b"/ppp/secret/set" in e for e in events if isinstance(e, bytes)), 1)
+
+    def test_missing_or_expired_permit_never_writes(self):
+        def lost():
+            raise OSError("permit response lost")
+        for consume, clock in ((lambda: False, lambda: 0), (lost, lambda: 0),
+                               (lambda: True, iter([0, self.probe.MAX_SECONDS]).__next__)):
+            with self.subTest(consume=consume):
+                r, events = self.run_fixture(
+                    [["!done"], ["!re", "=serial-number=FIXTURE-123"], ["!done"]],
+                    consume=consume, permit_clock=clock)
+                self.assertEqual(r["outcome"], "rejected_before_write")
+                self.assertFalse(any(b"/ppp/secret/" in e for e in events if isinstance(e, bytes)))
+
     def test_untrusted_command_and_duplicate_secret(self):
         for command in ({**self.command, "service": "any"},
                         {**self.command, "force_password": True, "password": ""},
@@ -190,7 +242,8 @@ class PppoeExecutorTests(unittest.TestCase):
             {**self.router, "access_mode": "dst_nat", "source_restriction_confirmed": True,
              "allow_public_plain_api": True, "public_plain_api_confirmed": True},
             "8.8.8.8", None, ("fixture-management", "fixture-secret"), self.command,
-            lambda: True, dial=lambda *args, **kwargs: self.fail("public plaintext dial"))
+            lambda: True, state_only=False, consume_authorization=lambda: self.fail("public plaintext permit"),
+            dial=lambda *args, **kwargs: self.fail("public plaintext dial"))
         self.assertEqual(result["outcome"], "rejected_before_write")
 
 
@@ -556,6 +609,33 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(self.reads, [])
         self.assertEqual(self.sends, [])
 
+    def test_explicit_ping_target_and_exact_grant(self):
+        target = "192.0.2.9"
+        self.descriptor["ping_target"] = target
+        self.grant["ping_target"] = "192.0.2.10"
+        with self.assertRaises(ValueError):
+            self.collect()
+        self.assertEqual(self.reads, [])
+        self.grant["ping_target"] = target
+        original = self.read
+        def dynamic_read(router, ip, ca, ping, **kwargs):
+            self.assertEqual(router["ping_target"], target)
+            result = original(router, ip, ca, ping, **kwargs)
+            result["ping"]["target"] = target
+            return result
+        self.read = dynamic_read
+        self.assertEqual(self.collect(), "collected")
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(self.probe.strict_json(self.sends[0])["ping"]["target"], target)
+
+    def test_invalid_explicit_ping_target_never_polls(self):
+        for target in ("127.0.0.1", "224.0.0.1", "192.0.02.9", "192.0.2.256", "192.0.2.9\n"):
+            self.descriptor["ping_target"] = self.grant["ping_target"] = target
+            with self.assertRaises(ValueError):
+                self.collect()
+        self.assertEqual(self.reads, [])
+        self.assertEqual(self.sends, [])
+
     def test_terminal_receipt_mismatch_retains_and_blocks(self):
         self.failure = "bad_ack"
         with self.assertRaises(self.controller.MeasurementRejected):
@@ -625,20 +705,24 @@ class ManagementJournalTests(unittest.TestCase):
         self.endpoint = policy()["endpoint"]
         self.claim = {"attempt": "a"*64, "revision": "b"*64}
         self.command = {"id": 7, "customer_id": 11, "control_version": 3,
-                        "username": "fixture-customer", "password": "PRIVATE-PASSWORD"}
+                        "username": "fixture-customer", "password": "", "service": "pppoe",
+                        "profile": "", "profile_warning": "", "enabled": False, "force_password": False}
         self.router = {"allow_pppoe_changes": True, "erp_inventory_router_id": 5,
                        "telemetry_router_id": 9, "transport": "api", "port": 2207,
                        "access_mode": "private", "private_route_confirmed": True,
                        "expected_routerboard_serial": "FIXTURE-123"}
-        self.executions, self.acks = [], []
+        self.executions, self.acks, self.permits = [], [], []
         self.fail_ack = False
         self.bad_ack = False
         self.crash = False
         self.authorized = True
         self.probe.execute_pppoe_sync = self.execute
 
-    def execute(self, router, ip, ca, credential, command, authorize):
+    def execute(self, router, ip, ca, credential, command, authorize, *, consume_authorization, state_only):
+        self.assertIs(state_only, True)
         self.executions.append(command["id"])
+        self.assertTrue(authorize())
+        self.assertTrue(consume_authorization())
         self.assertTrue(authorize())
         if self.crash:
             raise SystemExit("fixture interrupted after device I/O")
@@ -657,7 +741,12 @@ class ManagementJournalTests(unittest.TestCase):
         return self.controller.execute_claim_once(
             self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
             "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
-            lambda binding: binding if self.authorized else {}, self.ack)
+            lambda binding: binding if self.authorized else {}, self.ack,
+            consume_authorization=self.permit)
+
+    def permit(self, binding):
+        self.permits.append(copy.deepcopy(binding))
+        return binding if len(self.permits) == 1 else {}
 
     def assert_no_secret(self):
         for path in (self.root/"router-management").iterdir():
@@ -676,6 +765,7 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.executions, [7])
         self.assertEqual(len(self.acks), 2)
         self.assertEqual(self.acks[0], self.acks[1])
+        self.assertEqual(len(self.permits), 1)
         self.assert_no_secret()
 
     def test_interrupted_after_intent_is_uncertain_and_never_reexecuted(self):
@@ -703,15 +793,24 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.executions, [])
         self.assertEqual(self.acks, [])
 
+    def test_callback_cannot_mutate_journal_path(self):
+        self.permit = lambda binding: (binding["path"].update(port=65535) or binding)
+        result = self.run_claim()
+        self.assertEqual(result["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.acks[0]["binding"]["path"]["port"], 2207)
+        self.assertEqual(self.run_claim()["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.executions, [7])
+
     def test_concurrent_controller_does_not_report_false_uncertainty(self):
         original = self.probe.execute_pppoe_sync
 
-        def concurrent(router, ip, ca, credential, command, authorize):
+        def concurrent(router, ip, ca, credential, command, authorize, *, consume_authorization, state_only):
             # Intent already fsynced, but first write has not finished.
             with self.assertRaisesRegex(ValueError, "management journal busy"):
                 self.run_claim()
             self.assertEqual(self.acks, [])
-            return original(router, ip, ca, credential, command, authorize)
+            return original(router, ip, ca, credential, command, authorize,
+                            consume_authorization=consume_authorization, state_only=state_only)
 
         self.probe.execute_pppoe_sync = concurrent
         self.assertEqual(self.run_claim()["outcome"], "verified")
@@ -734,6 +833,565 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.executions, [7])
         self.assertEqual(len(self.acks), 1)
         self.assert_no_secret()
+
+    def test_changed_username_or_state_cannot_reuse_journal(self):
+        self.fail_ack = True
+        with self.assertRaises(OSError):
+            self.run_claim()
+        self.fail_ack = False
+        for field, value in (("username", "other-customer"), ("enabled", True)):
+            with self.subTest(field=field):
+                old = self.command[field]
+                self.command[field] = value
+                with self.assertRaisesRegex(ValueError, "management claim changed"):
+                    self.run_claim()
+                self.command[field] = old
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(self.run_claim()["outcome"], "verified")
+        self.assertEqual(self.acks[0]["binding"]["desired_state"], "off")
+        self.assertEqual(len(self.acks[0]["binding"]["username_hash"]), 64)
+        self.assert_no_secret()
+
+    def test_exact_management_ack_transport_and_retained_errors(self):
+        self.run_claim()
+        record = self.acks[0]
+        calls = []
+        response = {"status": 200, "raw": self.controller.wire_bytes(record)}
+        class Connection:
+            def __init__(self, host, **kwargs):
+                calls.append(("connect", host, kwargs))
+            def request(self, method, path, **kwargs):
+                calls.append((method, path, kwargs))
+            def getresponse(self):
+                class Response:
+                    status = response["status"]
+                    def read(self, limit):
+                        return response["raw"][:limit]
+                return Response()
+            def close(self):
+                calls.append(("close",))
+        def send(value=record, key="c"*64, attempt="d"*64):
+            return self.controller.management_ack_post(self.endpoint, key, attempt, value,
+                                                       self.probe, connect=Connection)
+        self.assertEqual(send(), record)
+        self.assertEqual(calls[1][0:2], ("POST", "/api/nms/agent-config?collector=oracle-router&router_id=5&management_ack=1"))
+        headers = calls[1][2]["headers"]
+        self.assertEqual(headers["Authorization"], "Bearer " + "c"*64)
+        self.assertEqual(headers["X-Oracle-Attempt-Token"], "d"*64)
+        self.assertNotIn(b"fixture-customer", calls[1][2]["body"])
+        self.assertNotIn(b"PRIVATE-", calls[1][2]["body"])
+        self.assertEqual(calls[-1], ("close",))
+        before = len(calls)
+        for bad in (dict(record, password="fixture"), dict(record, binding=dict(record["binding"], endpoint="https://other.invalid/api/nms/agent-config"))):
+            with self.assertRaises(ValueError):
+                send(bad)
+        with self.assertRaises(ValueError):
+            send(key="d"*64)
+        self.assertEqual(len(calls), before)
+        for status in (302, 403, 409, 429, 503):
+            response["status"] = status
+            with self.assertRaises(OSError if status in (429, 503) else ValueError):
+                send()
+            self.assertEqual(calls[-1], ("close",))
+        response["status"] = 200
+        for raw in (b"{}", b"x"*4097, self.controller.wire_bytes(dict(record, extra=True))):
+            response["raw"] = raw
+            with self.assertRaises(ValueError):
+                send()
+            self.assertEqual(calls[-1], ("close",))
+        response["raw"] = self.controller.wire_bytes(record)
+        self.assertEqual(send(), record)
+        self.assertEqual(self.executions, [7])
+
+    def test_unconsumed_terminal_resolution_is_exact_and_not_success(self):
+        self.run_claim()
+        record = copy.deepcopy(self.acks[0])
+        record["result"].update(success=False, outcome="write_outcome_unconfirmed")
+        terminal = copy.deepcopy(record)
+        terminal["result"]["outcome"] = "rejected_before_write"
+        resolution = {"resolution": "unconsumed_permit", "terminal": terminal}
+        self.assertEqual(self.controller.management_ack_result(record, resolution,
+                         allow_resolution=True), terminal["result"])
+        with self.assertRaises(ValueError):
+            self.controller.management_ack_result(record, resolution)
+        for bad in (dict(resolution, resolution="unknown"), dict(resolution, extra=True),
+                    dict(resolution, terminal=dict(terminal, binding=dict(terminal["binding"], router_id=99))),
+                    dict(resolution, terminal=dict(terminal, result=dict(terminal["result"], success=True)))):
+            with self.assertRaises(ValueError):
+                self.controller.management_ack_result(record, bad, allow_resolution=True)
+        with self.assertRaises(ValueError):
+            self.controller.management_ack_result(self.acks[0], resolution, allow_resolution=True)
+        response = {"status": 409, "raw": self.controller.wire_bytes(resolution)}
+        class Connection:
+            def __init__(self, *args, **kwargs): pass
+            def request(self, *args, **kwargs): pass
+            def getresponse(self):
+                class Response:
+                    status = response["status"]
+                    def read(self, limit): return response["raw"][:limit]
+                return Response()
+            def close(self): pass
+        def send():
+            return self.controller.management_ack_post(self.endpoint, "c"*64, "d"*64,
+                                                       record, self.probe, connect=Connection)
+        self.assertEqual(send(), resolution)
+        response["status"] = 200
+        with self.assertRaises(ValueError):
+            send()
+        response["status"] = 409
+        response["raw"] = self.controller.wire_bytes(record)
+        with self.assertRaises(ValueError):
+            send()
+        self.assertEqual(self.executions, [7])
+
+    def test_exact_management_authorization_transport_fails_closed(self):
+        self.run_claim()
+        binding = self.acks[0]["binding"]
+        calls = []
+        response = {"status": 200, "raw": self.controller.wire_bytes(binding)}
+        class Connection:
+            def __init__(self, host, **kwargs):
+                calls.append(("connect", host, kwargs))
+            def request(self, method, path, **kwargs):
+                calls.append((method, path, kwargs))
+            def getresponse(self):
+                class Response:
+                    status = response["status"]
+                    def read(self, limit):
+                        return response["raw"][:limit]
+                return Response()
+            def close(self):
+                calls.append(("close",))
+        def send(mode="check", value=binding, key="c"*64, attempt="d"*64):
+            return self.controller.management_authorization_post(self.endpoint, key, attempt,
+                value, mode, self.probe, connect=Connection)
+        for mode in ("check", "consume"):
+            self.assertEqual(send(mode), binding)
+            self.assertEqual(calls[-2][0:2], ("POST", "/api/nms/agent-config?collector=oracle-router&router_id=5&management_authorize="+mode))
+            self.assertEqual(self.probe.strict_json(calls[-2][2]["body"]), binding)
+            self.assertEqual(calls[-2][2]["headers"]["X-Oracle-Attempt-Token"], "d"*64)
+        before = len(calls)
+        for mode, value, key in (("retry", binding, "c"*64), ("check", dict(binding, extra=True), "c"*64),
+                ("check", dict(binding, endpoint="https://other.invalid/api/nms/agent-config"), "c"*64),
+                ("check", binding, "d"*64)):
+            with self.assertRaises(ValueError):
+                send(mode, value, key)
+        self.assertEqual(len(calls), before)
+        for status in (302, 403, 409, 429, 503):
+            response["status"] = status
+            before = len(calls)
+            with self.assertRaises(OSError if status in (429, 503) else ValueError):
+                send("consume")
+            self.assertEqual(len(calls)-before, 3)
+        response["status"] = 200
+        for raw in (b"{}", b"x"*4097, self.controller.wire_bytes(dict(binding, extra=True))):
+            response["raw"] = raw
+            with self.assertRaises(ValueError):
+                send("consume")
+        self.assertEqual(self.executions, [7])
+
+    def exact_delivery(self):
+        username = self.command["username"]
+        username_hash = self.controller.hashlib.sha256(("oracle-pppoe-state-v1\n" +
+                         self.claim["attempt"] + "\n" + username).encode("utf-8")).hexdigest()
+        return {"binding": {"endpoint": self.endpoint, "router_id": 5, "telemetry_router_id": 9,
+                "command_id": 7, "customer_id": 11, "control_version": 3, **self.claim,
+                "desired_state": "off", "username_hash": username_hash,
+                "path": {"ip": "10.2.3.4", "port": 2207, "transport": "api", "access_mode": "private",
+                         "tls_server_name": None, "serial": "FIXTURE-123"}},
+                "username": username, "attempt_token": "d"*64}
+
+    def delivered(self, delivery):
+        return self.controller.execute_delivered_claim(
+            self.root, self.endpoint, delivery, self.router, "10.2.3.4", None,
+            ("fixture-user", "PRIVATE-CREDENTIAL"), "c"*64, self.probe)
+
+    def test_native_delivery_exact_check_consume_and_ack_only_retry(self):
+        delivery = self.exact_delivery()
+        modes = []
+        def authorize(endpoint, key, attempt, binding, mode, probe):
+            self.assertEqual((endpoint, key, attempt), (self.endpoint, "c"*64, "d"*64))
+            self.assertEqual(binding, delivery["binding"])
+            modes.append(mode)
+            return binding
+        self.fail_ack = True
+        with patch.object(self.controller, "management_authorization_post", side_effect=authorize), \
+             patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                self.delivered(delivery)
+            self.assertEqual(modes, ["check", "check", "consume", "check"])
+            self.fail_ack = False
+            self.assertEqual(self.delivered(delivery)["outcome"], "verified")
+            self.assertEqual(self.delivered(delivery)["outcome"], "verified")
+        self.assertEqual(modes, ["check", "check", "consume", "check"])
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 2)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def test_native_delivery_mismatched_intent_never_touches_router_or_journal(self):
+        delivery = self.exact_delivery()
+        changes = [dict(delivery, username="other-customer"), dict(delivery, password="not-allowed"),
+                   dict(delivery, binding=dict(delivery["binding"], telemetry_router_id=10)),
+                   dict(delivery, binding=dict(delivery["binding"], path=dict(delivery["binding"]["path"], port=65535))),
+                   dict(delivery, binding=dict(delivery["binding"], username_hash="e"*64)),
+                   dict(delivery, attempt_token="c"*64)]
+        with patch.object(self.controller, "management_authorization_post") as authorize, \
+             patch.object(self.controller, "management_ack_post") as ack:
+            for changed in changes:
+                with self.subTest(changed=changed):
+                    with self.assertRaises(ValueError):
+                        self.delivered(changed)
+            authorize.assert_not_called()
+            ack.assert_not_called()
+        self.assertFalse((self.root/"router-management").exists())
+        self.assertEqual(self.executions, [])
+
+    def test_native_delivery_lost_consume_never_replays(self):
+        delivery = self.exact_delivery()
+        modes = []
+        def authorize(endpoint, key, attempt, binding, mode, probe):
+            modes.append(mode)
+            if mode == "consume":
+                raise OSError("fixture lost consume response")
+            return binding
+        with patch.object(self.controller, "management_authorization_post", side_effect=authorize), \
+             patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            self.assertEqual(self.delivered(delivery)["outcome"], "write_outcome_unconfirmed")
+            self.assertEqual(self.delivered(delivery)["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(modes, ["check", "check", "consume"])
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 1)
+
+    def test_builtin_ack_transport_retries_receipt_only(self):
+        def run():
+            return self.controller.execute_claim_once(
+                self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
+                "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
+                lambda binding: binding, None, consume_authorization=self.permit,
+                installation_token="c"*64, attempt_token="d"*64)
+        self.fail_ack = True
+        with patch.object(self.controller, "management_ack_post", side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                run()
+            self.fail_ack = False
+            self.assertEqual(run()["outcome"], "verified")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def test_retained_ack_credential_is_private_bound_and_removed_after_receipt(self):
+        def run():
+            return self.controller.execute_claim_once(
+                self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
+                "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
+                lambda binding: binding, None, consume_authorization=self.permit,
+                installation_token="c"*64, attempt_token="d"*64)
+        self.fail_ack = True
+        with patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                run()
+        directory = self.root/"router-management"
+        sidecars = list(directory.glob("*.credential"))
+        self.assertEqual(len(sidecars), 1)
+        self.assertEqual(sidecars[0].stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b"c"*64, sidecars[0].read_bytes())
+        self.assertIn(b"d"*64, sidecars[0].read_bytes())
+        for path in directory.iterdir():
+            if path != sidecars[0]:
+                self.assertNotIn(b"d"*64, path.read_bytes())
+        self.controller = load("oracle-host-controller")
+        self.command.clear()
+        self.router.clear()
+        self.probe.execute_pppoe_sync = lambda *a, **kw: self.fail("receipt retry performed device I/O")
+        def send(endpoint, key, token, record, probe):
+            self.assertEqual(key, "c"*64)
+            self.assertEqual(token, "d"*64)
+            return self.ack(record)
+        def retry(key="c"*64, token=None):
+            return self.controller.retry_management_receipt(
+                self.root, self.endpoint, 5, 7, self.claim["attempt"], key, token, self.probe,
+                send=send)
+        with self.assertRaisesRegex(ValueError, "credential mismatch"):
+            retry("e"*64)
+        with self.assertRaisesRegex(ValueError, "credential mismatch"):
+            retry(token="e"*64)
+        self.assertEqual(len(self.acks), 1)
+        self.fail_ack = False
+        self.assertEqual(retry()["outcome"], "verified")
+        self.assertEqual(list(directory.glob("*.credential")), [])
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 2)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def retry_receipt(self, attempt=None):
+        return self.controller.retry_management_receipt(
+            self.root, self.endpoint, 5, 7, attempt or self.claim["attempt"],
+            "c"*64, "d"*64, self.probe,
+            send=lambda endpoint, key, token, record, probe: self.ack(record))
+
+    def test_receipt_only_after_credential_or_grant_revocation(self):
+        self.fail_ack = True
+        with self.assertRaises(OSError):
+            self.run_claim()
+        self.controller = load("oracle-host-controller")
+        self.fail_ack = False
+        self.authorized = False
+        self.command.clear()
+        self.router.clear()
+        self.probe.execute_pppoe_sync = lambda *a, **kw: self.fail("receipt retry performed device I/O")
+        with self.assertRaisesRegex(ValueError, "binding changed"):
+            self.retry_receipt("e"*64)
+        self.assertEqual(len(self.acks), 1)
+        self.assertEqual(self.retry_receipt()["outcome"], "verified")
+        self.assertEqual(self.retry_receipt()["outcome"], "verified")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 2)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def test_receipt_only_recovers_interrupted_intent(self):
+        self.crash = True
+        with self.assertRaises(SystemExit):
+            self.run_claim()
+        self.controller = load("oracle-host-controller")
+        self.command.clear()
+        self.router.clear()
+        self.probe.execute_pppoe_sync = lambda *a, **kw: self.fail("receipt retry performed device I/O")
+        self.fail_ack = True
+        with self.assertRaises(OSError):
+            self.retry_receipt()
+        self.fail_ack = False
+        self.assertEqual(self.retry_receipt()["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def test_receipt_only_does_not_create_missing_intent(self):
+        with self.assertRaisesRegex(ValueError, "missing intent"):
+            self.retry_receipt()
+        self.assertEqual(list((self.root/"router-management").iterdir()), [])
+        self.assertEqual(self.acks, [])
+        self.assertEqual(self.executions, [])
+
+    def test_interrupted_credential_publication_recovers_uncertainty_without_write(self):
+        delivery = self.exact_delivery()
+        original = self.controller.persist_pending
+        def interrupt(fd, name, value):
+            if name.endswith(".json"):
+                raise SystemExit("fixture interrupted before intent publication")
+            return original(fd, name, value)
+        def authorize(endpoint, key, attempt, binding, mode, probe):
+            self.assertEqual(mode, "check")
+            return binding
+        with patch.object(self.controller, "management_authorization_post", side_effect=authorize), \
+             patch.object(self.controller, "persist_pending", side_effect=interrupt):
+            with self.assertRaises(SystemExit):
+                self.delivered(delivery)
+        self.assertEqual(self.executions, [])
+        self.controller = load("oracle-host-controller")
+        with patch.object(self.controller, "management_authorization_post") as check:
+            with self.assertRaisesRegex(ValueError, "receipt recovery required"):
+                self.delivered(delivery)
+            check.assert_not_called()
+        def send(endpoint, key, attempt, record, probe):
+            self.assertEqual((endpoint, key, attempt), (self.endpoint, "c"*64, "d"*64))
+            return self.ack(record)
+        self.fail_ack = True
+        counts = self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe, send=send)
+        self.assertEqual(counts["management_receipts_deferred"], 1)
+        self.fail_ack = False
+        counts = self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe, send=send)
+        self.assertEqual(counts["management_receipts_acked"], 1)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assertEqual(self.acks[0]["result"]["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.executions, [])
+        self.assertEqual(list((self.root/"router-management").glob("*.credential")), [])
+        self.assert_no_secret()
+
+    def test_late_unconsumed_resolution_retains_original_and_never_replays(self):
+        delivery = self.exact_delivery()
+        original = self.controller.persist_pending
+        def interrupt(fd, name, value):
+            if name.endswith(".json"):
+                raise SystemExit("fixture interrupted before intent publication")
+            return original(fd, name, value)
+        with patch.object(self.controller, "management_authorization_post",
+                          side_effect=lambda endpoint,key,attempt,binding,mode,probe: binding), \
+             patch.object(self.controller, "persist_pending", side_effect=interrupt):
+            with self.assertRaises(SystemExit):
+                self.delivered(delivery)
+        self.controller = load("oracle-host-controller")
+        responses = []
+        def send(endpoint, key, attempt, record, probe):
+            self.assertEqual(record["result"]["outcome"], "write_outcome_unconfirmed")
+            terminal = copy.deepcopy(record)
+            terminal["result"]["outcome"] = "rejected_before_write"
+            responses.append({"resolution": "unconsumed_permit", "terminal": terminal})
+            return responses[-1]
+        counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64,
+                                                            self.probe, send=send)
+        self.assertEqual(counts["management_receipts_acked"], 1)
+        state = self.root/"router-management"
+        result = json.loads(next(state.glob("*.result")).read_text())
+        self.assertEqual(result["result"]["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(json.loads(next(state.glob("*.acked")).read_text()), responses[0])
+        self.assertEqual(list(state.glob("*.credential")), [])
+        with patch.object(self.controller, "management_authorization_post") as authorize, \
+             patch.object(self.controller, "management_ack_post") as ack:
+            self.assertEqual(self.delivered(delivery)["outcome"], "rejected_before_write")
+            authorize.assert_not_called()
+            ack.assert_not_called()
+        self.assertEqual(self.executions, [])
+        self.assert_no_secret()
+
+    def test_credential_only_wrong_key_and_legacy_sidecar_remain_fenced(self):
+        binding = self.exact_delivery()["binding"]
+        name = hashlib.sha256(self.controller.wire_bytes([self.endpoint, 5, 7])).hexdigest() + ".json"
+        with self.controller.measurement_directory(self.root, "router-management") as fd:
+            self.controller.retained_management_token(fd, name, binding, "c"*64, "d"*64,
+                                                      self.probe, create=True)
+        with patch.object(self.controller, "management_ack_post") as send:
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "e"*64, self.probe)
+            self.assertEqual(counts["management_receipts_deferred"], 1)
+            send.assert_not_called()
+        sidecar = self.root/"router-management"/(name+".credential")
+        record = json.loads(sidecar.read_text())
+        record.pop("binding")
+        sidecar.write_text(json.dumps(record))
+        with patch.object(self.controller, "management_ack_post") as send:
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+            self.assertEqual(counts["management_receipts_deferred"], 1)
+            send.assert_not_called()
+        self.assertFalse((self.root/"router-management"/name).exists())
+        self.assertEqual(self.executions, [])
+        self.assertEqual(self.acks, [])
+
+    def test_host_cycle_recovers_retained_receipt_before_manifest(self):
+        self.fail_ack = True
+        with patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                self.controller.execute_claim_once(
+                    self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
+                    "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
+                    lambda binding: binding, None, consume_authorization=self.permit,
+                    installation_token="c"*64, attempt_token="d"*64)
+        self.controller = load("oracle-host-controller")
+        self.command.clear()
+        self.router.clear()
+        self.probe.execute_pppoe_sync = lambda *a, **kw: self.fail("receipt recovery performed device I/O")
+        def send(endpoint, key, attempt, record, probe):
+            self.assertEqual((endpoint, key, attempt), (self.endpoint, "c"*64, "d"*64))
+            return self.ack(record)
+        def manifest(*args):
+            self.assertEqual(len(self.acks), 2)
+            raise OSError("fixture manifest unavailable")
+        self.fail_ack = False
+        with self.assertRaises(OSError):
+            self.controller.cycle(policy(), "c"*64, "b"*64, self.probe,
+                                  manifest=manifest, state_root=self.root, management_send=send)
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assertEqual(list((self.root/"router-management").glob("*.credential")), [])
+        self.assertEqual(self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe, send=send)["management_receipts_pending"], 0)
+        self.assertEqual(len(self.acks), 2)
+
+    def test_receipt_discovery_is_bounded_and_does_not_create_missing_state(self):
+        counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+        self.assertEqual(counts, {"management_receipts_pending": 0, "management_receipts_acked": 0,
+                                 "management_receipts_deferred": 0})
+        self.assertFalse((self.root/"router-management").exists())
+        with self.controller.measurement_directory(self.root, "router-management") as fd:
+            for i in range(6):
+                name = hashlib.sha256(self.controller.wire_bytes([self.endpoint, 5, i+1])).hexdigest() + ".json"
+                self.controller.persist_pending(fd, name, {"binding": {"endpoint": self.endpoint,
+                    "router_id": 5, "command_id": i+1, "attempt": "a"*64}})
+                self.controller.persist_pending(fd, name + ".credential", {"fixture": True})
+        with patch.object(self.controller, "retry_management_receipt", side_effect=OSError("fixture outage")) as retry:
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+        self.assertEqual(counts, {"management_receipts_pending": 6, "management_receipts_acked": 0,
+                                 "management_receipts_deferred": 6})
+        self.assertEqual(retry.call_count, 4)
+        self.assertEqual(len(list((self.root/"router-management").glob("*.credential"))), 6)
+
+    def test_receipt_recovery_clears_only_already_published_staging_aliases(self):
+        self.fail_ack = True
+        delivery = self.exact_delivery()
+        with patch.object(self.controller, "management_authorization_post",
+                          side_effect=lambda endpoint,key,attempt,binding,mode,probe: (
+                              self.permit(binding) if mode == "consume" else binding)), \
+             patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint,key,attempt,record,probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                self.delivered(delivery)
+        state = self.root/"router-management"
+        intent = next(state.glob("*.json"))
+        for suffix in ("", ".result", ".credential"):
+            final = state/(intent.name + suffix)
+            os.link(final, final.with_name(final.name + ".staging"))
+        self.controller = load("oracle-host-controller")
+        self.fail_ack = False
+        counts = self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe,
+            send=lambda endpoint,key,attempt,record,probe: self.ack(record))
+        self.assertEqual(counts["management_receipts_acked"], 1)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(list(state.glob("*.staging")), [])
+        self.assertEqual(list(state.glob("*.credential")), [])
+        self.assert_no_secret()
+
+    def test_published_ack_alias_recovery_never_resends_or_replays(self):
+        delivery = self.exact_delivery()
+        original = self.controller.persist_pending
+        def interrupt(fd, name, value):
+            original(fd, name, value)
+            if name.endswith(".acked"):
+                os.link(name, name + ".staging", src_dir_fd=fd, dst_dir_fd=fd)
+                raise SystemExit("fixture interrupted after ACK publication")
+        with patch.object(self.controller, "management_authorization_post",
+                          side_effect=lambda endpoint,key,attempt,binding,mode,probe: (
+                              self.permit(binding) if mode == "consume" else binding)), \
+             patch.object(self.controller, "management_ack_post",
+                          side_effect=lambda endpoint,key,attempt,record,probe: self.ack(record)), \
+             patch.object(self.controller, "persist_pending", side_effect=interrupt):
+            with self.assertRaises(SystemExit):
+                self.delivered(delivery)
+        self.controller = load("oracle-host-controller")
+        state = self.root/"router-management"
+        counts = self.controller.resume_management_receipts(
+            self.root, self.endpoint, "c"*64, self.probe,
+            send=lambda *args: self.fail("published ACK was resent"))
+        self.assertEqual(counts["management_receipts_acked"], 1)
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 1)
+        self.assertEqual(list(state.glob("*.staging")), [])
+        self.assertEqual(list(state.glob("*.credential")), [])
+        self.assert_no_secret()
+
+    def test_receipt_discovery_retains_staging_and_unreadable_state(self):
+        with patch.object(Path, "lstat", side_effect=PermissionError("fixture")):
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+        self.assertEqual(counts["management_receipts_deferred"], 1)
+        name = hashlib.sha256(self.controller.wire_bytes([self.endpoint, 5, 7])).hexdigest() + ".json"
+        with self.controller.measurement_directory(self.root, "router-management") as fd:
+            self.controller.persist_pending(fd, name, {"binding": {"endpoint": self.endpoint,
+                "router_id": 5, "command_id": 7, "attempt": "a"*64}})
+            self.controller.persist_pending(fd, name + ".credential", {"fixture": True})
+            self.controller.persist_pending(fd, name + ".credential.staging", {"fixture": True})
+        with patch.object(self.controller, "retry_management_receipt") as retry:
+            counts = self.controller.resume_management_receipts(self.root, self.endpoint, "c"*64, self.probe)
+        retry.assert_not_called()
+        self.assertEqual(counts, {"management_receipts_pending": 1, "management_receipts_acked": 0,
+                                 "management_receipts_deferred": 1})
 
     def test_mismatched_ack_never_reexecutes(self):
         self.bad_ack = True
