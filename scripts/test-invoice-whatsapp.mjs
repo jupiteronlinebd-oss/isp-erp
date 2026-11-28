@@ -52,6 +52,15 @@ for(const [raw,expected] of [["01700000000","8801700000000"],["+880 1700-000000"
 for(const phone of ["call 01700000000","01700000000 ext","01700/000000","01700+000000"]){
  assert.equal((await wa.sendInvoiceWhatsapp(env,{...fixture,phone},call)).reason,"missing_phone");
 }
+// Calendar-invalid activation and invoice dates must never authorize delivery.
+for(const liveFrom of ["2026-02-29T00:00:00Z","2026-02-30T00:00:00Z","2026-04-31T00:00:00Z","2026-11-28T24:00:00Z"]){
+ assert.equal(wa.parseInvoiceWhatsappConfig(JSON.stringify({...config,liveFrom})),null);
+ assert.equal((await wa.sendInvoiceWhatsapp({...env,WHATSAPP_INVOICE_API:JSON.stringify({...config,liveFrom})},fixture,call)).reason,"provider_setup");
+}
+for(const created_at of ["2026-02-30 00:00:00","2026-11-28T24:00:00Z",new Date(Date.now()+60000).toISOString(),null,42,""]){
+ assert.equal((await wa.sendInvoiceWhatsapp(env,{...fixture,created_at},call)).reason,"before_activation");
+}
+assert.equal(wa.parseInvoiceWhatsappConfig(JSON.stringify({...config,liveFrom:"2024-02-29T00:00:00Z"})).liveFromMs,Date.parse("2024-02-29T00:00:00Z"));
 assert.equal(sends,0);
 assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,call)).status,"sent");assert.equal(sends,1);
 assert.equal((await wa.sendInvoiceWhatsapp(env,fixture,async()=>new Response(null,{status:500}))).status,"unknown");

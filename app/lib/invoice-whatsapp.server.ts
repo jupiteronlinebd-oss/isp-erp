@@ -5,6 +5,15 @@ type WhatsappEnv = {
   PUBLIC_APP_URL?:string;
 };
 type Config={accessToken:string;phoneNumberId:string;graphVersion:string;template:string;language:string;appSecret:string;verifyToken:string;liveFromMs:number|null};
+// Accept canonical UTC and legacy SQLite UTC timestamps, never normalized invalid dates.
+function invoiceUtcTimestamp(raw:unknown):number|null {
+ if(typeof raw!=="string")return null;
+ const match=/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z?$/.exec(raw);
+ if(!match)return null;
+ const canonical=match[1]+"T"+match[2]+"."+(match[3]||"").padEnd(3,"0")+"Z";
+ const ms=Date.parse(canonical);
+ return Number.isFinite(ms)&&new Date(ms).toISOString()===canonical?ms:null;
+}
 export function parseInvoiceWhatsappConfig(raw?: string): Config|null {
   if(!raw)return null;
   try{
@@ -13,9 +22,9 @@ export function parseInvoiceWhatsappConfig(raw?: string): Config|null {
     const accessToken=field("accessToken"),phoneNumberId=field("phoneNumberId"),graphVersion=field("graphVersion");
     const template=field("template")||"jupiterbd_invoice_ready",language=field("language")||"en_US";
     const appSecret=field("appSecret"),verifyToken=field("verifyToken");
-    const starts=field("liveFrom"),liveFromMs=starts?Date.parse(starts):null;
+    const starts=field("liveFrom"),liveFromMs=starts?invoiceUtcTimestamp(starts):null;
     if(!accessToken||accessToken.length>5000||!/^\d{6,25}$/.test(phoneNumberId)||!/^v[1-9]\d*\.0$/.test(graphVersion)||!(/^[a-z0-9_]{1,128}$/).test(template)||!(/^[a-z]{2,3}(?:_[A-Z]{2})?$/).test(language)||!appSecret||!verifyToken||verifyToken.length<20)return null;
-    if(starts&&(!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(starts)||!Number.isFinite(liveFromMs)))return null;
+    if(starts&&(!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(starts)||liveFromMs===null))return null;
     return {accessToken,phoneNumberId,graphVersion,template,language,appSecret,verifyToken,liveFromMs};
   }catch{return null;}
 }
@@ -79,9 +88,10 @@ export async function sendInvoiceWhatsapp(env: WhatsappEnv, row: Row, request: t
   const config=parseInvoiceWhatsappConfig(env.WHATSAPP_INVOICE_API);
   if(!config)return {status:"not_configured",reason:"provider_setup"};
   if(config.liveFromMs===null||config.liveFromMs>Date.now())return {status:"skipped",reason:"disabled"};
-  const created=Date.parse(row.created_at.replace(" ","T")+(row.created_at.endsWith("Z")?"":"Z"));
-  if(!Number.isFinite(created)||created<config.liveFromMs)return {status:"skipped",reason:"before_activation"};
-  if(Date.now()-created>86400000)return {status:"skipped",reason:"expired"};
+  const created=invoiceUtcTimestamp(row.created_at);
+  const now=Date.now();
+  if(created===null||created<config.liveFromMs||created>now)return {status:"skipped",reason:"before_activation"};
+  if(now-created>86400000)return {status:"skipped",reason:"expired"};
   if(row.invoice_current!==1||row.customer_current!==1)return {status:"skipped",reason:"unavailable_invoice"};
   const phone=invoiceWhatsappPhone(row.phone);
   if(!phone)return {status:"skipped",reason:"missing_phone"};
