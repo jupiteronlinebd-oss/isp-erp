@@ -8,6 +8,7 @@ export default function OracleSetupCard() {
   const { t } = useUiLanguage();
   const [status, setStatus] = useState<OracleHostStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const [plainPolicy, setPlainPolicy] = useState<"keep"|"enable"|"disable">("keep");
   const [notice, setNotice] = useState("");
   const active = useRef(false);
   const sequence = useRef(0);
@@ -77,7 +78,8 @@ export default function OracleSetupCard() {
       payload = await response.json();
       if (!active.current || current !== sequence.current) return;
       if (!response.ok || payload.success !== true || !payload.installer || typeof payload.installer !== "object") throw new Error("installer_unavailable");
-      generated = await buildOracleHostInstaller({ origin: window.location.origin, payload: payload.installer });
+      generated = await buildOracleHostInstaller({ origin: window.location.origin, payload: payload.installer,
+        ...(plainPolicy === "keep" ? {} : { allow_public_plain_api: plainPolicy === "enable" }) });
       payload.installer.oracle_key = null;
       if (!active.current || current !== sequence.current) return;
       const file = new Blob([generated.script], { type: "text/x-shellscript;charset=utf-8" });
@@ -115,6 +117,14 @@ export default function OracleSetupCard() {
     <h2 style={{ margin: 0, fontSize: 17 }}>{t("Oracle setup (one time)")}</h2>
     <p style={{ margin: 0, fontSize: 13 }}>{t("Run one setup script on Oracle Ubuntu for this ERP. Afterwards, saved router connections and IP or port changes sync automatically.")}</p>
     <div role="status" style={{ fontSize: 13 }}><strong>{t(status === null ? notice ? "Oracle status unavailable" : "Checking Oracle connection…" : !status.registered ? "Oracle setup not started" : status.host.connected ? "Oracle config sync connected" : "Waiting for Oracle config sync")}</strong>{lastSeenLabel && <div>{t("Last Oracle config sync")}: {lastSeenLabel}</div>}</div>
+    <label style={{display:"grid",gap:5,fontSize:13}}>{t("Oracle local public plain API policy")}
+      <select name="oracle-public-plain-api-policy" value={plainPolicy} disabled={busy} onChange={e=>setPlainPolicy(e.target.value as "keep"|"enable"|"disable")}>
+        <option value="keep">{t("Keep current policy (disabled for a new host)")}</option>
+        <option value="enable">{t("Allow source-restricted public plain API tests")}</option>
+        <option value="disable">{t("Disable public plain API tests")}</option>
+      </select>
+      <small>{t("Public plain API is unencrypted. An authorized Oracle administrator must run the private setup once to approve this policy; router-by-router installs are not needed. Existing keys are reused.")}</small>
+    </label>
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
       <button name="oracle-setup-download" type="button" disabled={busy} style={button} onClick={() => void downloadInstaller()}>{t(busy ? "Preparing setup…" : "Download Oracle setup")}</button>
       <button name="oracle-setup-status" type="button" disabled={busy} onClick={() => void readStatus()}>{t("Refresh status")}</button>

@@ -217,8 +217,13 @@ assert 'const supportsProfileWarning = agentVersion !== null' in router_agent
 assert 'Number(agentVersion[2]) >= 4' in router_agent
 assert 'if (profileWarning && !supportsProfileWarning)' in router_agent
 assert "SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL" in router_agent
-assert "last_error LIKE 'Selected PPPoE profile is not in the latest profile sync%'" in router_agent
-assert "last_error LIKE 'No MikroTik PPPoE profile is mapped to this client%'" in router_agent
+# D1 limits LIKE/GLOB patterns to 50 bytes; preserve the two exact retry
+# prefixes and the authenticated router / failed-only scope without LIKE.
+assert "instr(lower(last_error),'selected pppoe profile is not in the latest profile sync')=1" in router_agent
+assert "instr(lower(last_error),'no mikrotik pppoe profile is mapped to this client')=1" in router_agent
+assert "WHERE router_id=? AND status='failed' AND" in router_agent
+assert "last_error LIKE 'Selected PPPoE profile is not in the latest profile sync%'" not in router_agent
+assert "last_error LIKE 'No MikroTik PPPoE profile is mapped to this client%'" not in router_agent
 assert 'if (profileWarning && !["1.4", "1.5"].includes(version))' not in router_agent
 print("PASS: RouterOS agent 1.17 profile-warning fallback is enabled without affecting earlier agents")
 

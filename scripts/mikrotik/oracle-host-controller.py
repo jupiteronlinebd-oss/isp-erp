@@ -80,7 +80,8 @@ def load_probe():
 def policy(value, probe):
     if (not isinstance(value, dict) or value.get("schema") != 1
             or value.get("mode") != "read-only" or value.get("allow_pppoe_changes") is not False
-            or type(value.get("allow_public_api_ssl")) is not bool):
+            or type(value.get("allow_public_api_ssl")) is not bool
+            or type(value.get("allow_public_plain_api", False)) is not bool):
         raise ValueError("invalid host policy")
     probe.sync_endpoint(value.get("endpoint"))
     networks = value.get("private_networks")
@@ -129,12 +130,20 @@ def local_for_grant(config, grant, probe):
     transport, access = grant.get("transport"), grant.get("access_mode")
     if transport not in ("api", "api-ssl") or access not in ("private", "dst_nat"):
         raise ValueError("unsupported transport")
-    if access == "dst_nat" and (transport != "api-ssl" or config["allow_public_api_ssl"] is not True):
-        raise ValueError("public path rejected by host policy")
+    public_plain = access == "dst_nat" and transport == "api"
+    if access == "dst_nat":
+        if transport == "api-ssl" and config["allow_public_api_ssl"] is not True:
+            raise ValueError("public TLS path rejected by host policy")
+        if public_plain and (config.get("allow_public_plain_api") is not True
+                             or grant.get("public_plain_api_confirmed") is not True
+                             or grant.get("source_restriction_confirmed") is not True):
+            raise ValueError("public plain API requires local opt-in and explicit attestations")
     local = {"enabled": True, "erp_inventory_router_id": inv, "telemetry_router_id": tid,
              "expected_routerboard_serial": probe.optional_test_serial(grant),
              "allowed_transport": transport, "allow_public_dst_nat": access == "dst_nat",
              "private_networks": config["private_networks"], "allow_pppoe_changes": False}
+    if public_plain:
+        local["allow_public_plain_api"] = True
     server_name = grant.get("tls_server_name")
     if transport == "api-ssl":
         local["ca_certificate_path"] = config["ca_certificate_path"]
@@ -143,7 +152,7 @@ def local_for_grant(config, grant, probe):
     elif server_name is not None:
         raise ValueError("plain API cannot use TLS server name")
     # Validate without creating a socket; this includes optional serial, CIDRs,
-    # source/path rules, public TLS, hostname syntax and the explicit mapping.
+    # source/path rules, public opt-in, hostname syntax and the explicit mapping.
     probe.enrollment({"enabled": True, "mode": "read-only", "oracle_sync": "test",
                       "endpoint": config["endpoint"], "routers": [local]})
     return local
@@ -195,7 +204,8 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
                     summary[grant["result"]] += 1
                     continue
                 if (any(grant.get(key) != item.get(key) for key in
-                        ("transport", "access_mode", "host", "port", "tls_server_name"))
+                        ("transport", "access_mode", "host", "port", "tls_server_name",
+                         "public_plain_api_confirmed", "source_restriction_confirmed"))
                         or probe.optional_test_serial(grant) != probe.optional_test_serial(item)):
                     raise ValueError("manifest superseded; retry next cycle")
                 local = local_for_grant(config, grant, probe)
