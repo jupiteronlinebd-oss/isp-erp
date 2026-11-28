@@ -15,7 +15,7 @@ import { CustomerSearch } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getDashboardStats } from "./lib/db";
-import { getStaffSession, hasPermission, type AuthEnv } from "./lib/auth.server";
+import { getStaffSession, sessionVerifyReason, hasPermission, type AuthEnv } from "./lib/auth.server";
 import { permittedStaffDocumentAction } from "./lib/hrm-staff-document-access.server";
 import { readSoftwareSubscription } from "./lib/software-subscription";
 import { useEffect, useRef, useState } from "react";
@@ -64,7 +64,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // Fail closed on session-store/DB outages without falsely declaring logout.
   // An actually missing or revoked session still returns null as before.
   const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
-    .catch(() => { throw new Response("Session verification temporarily unavailable", {status:503}); });
+    .catch((error) => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"X-Verify-Reason":sessionVerifyReason(error),"Retry-After":"10"}}); });
   if (!session) return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
