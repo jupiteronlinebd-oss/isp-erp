@@ -893,6 +893,56 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(self.acks[0], self.acks[1])
         self.assert_no_secret()
 
+    def retry_receipt(self, attempt=None):
+        return self.controller.retry_management_receipt(
+            self.root, self.endpoint, 5, 7, attempt or self.claim["attempt"],
+            "c"*64, "d"*64, self.probe,
+            send=lambda endpoint, key, token, record, probe: self.ack(record))
+
+    def test_receipt_only_after_credential_or_grant_revocation(self):
+        self.fail_ack = True
+        with self.assertRaises(OSError):
+            self.run_claim()
+        self.controller = load("oracle-host-controller")
+        self.fail_ack = False
+        self.authorized = False
+        self.command.clear()
+        self.router.clear()
+        self.probe.execute_pppoe_sync = lambda *a, **kw: self.fail("receipt retry performed device I/O")
+        with self.assertRaisesRegex(ValueError, "binding changed"):
+            self.retry_receipt("e"*64)
+        self.assertEqual(len(self.acks), 1)
+        self.assertEqual(self.retry_receipt()["outcome"], "verified")
+        self.assertEqual(self.retry_receipt()["outcome"], "verified")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(len(self.acks), 2)
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def test_receipt_only_recovers_interrupted_intent(self):
+        self.crash = True
+        with self.assertRaises(SystemExit):
+            self.run_claim()
+        self.controller = load("oracle-host-controller")
+        self.command.clear()
+        self.router.clear()
+        self.probe.execute_pppoe_sync = lambda *a, **kw: self.fail("receipt retry performed device I/O")
+        self.fail_ack = True
+        with self.assertRaises(OSError):
+            self.retry_receipt()
+        self.fail_ack = False
+        self.assertEqual(self.retry_receipt()["outcome"], "write_outcome_unconfirmed")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
+    def test_receipt_only_does_not_create_missing_intent(self):
+        with self.assertRaisesRegex(ValueError, "missing intent"):
+            self.retry_receipt()
+        self.assertEqual(list((self.root/"router-management").iterdir()), [])
+        self.assertEqual(self.acks, [])
+        self.assertEqual(self.executions, [])
+
     def test_mismatched_ack_never_reexecutes(self):
         self.bad_ack = True
         with self.assertRaises(ValueError):

@@ -307,9 +307,8 @@ def measurement_receipt(endpoint, inv, token, expected, probe, connect=http.clie
         conn.close()
 
 
-def management_ack_post(endpoint, installation_token, attempt_token, record, probe,
-                        connect=http.client.HTTPSConnection):
-    """Send the exact existing durable journal receipt, never a device command."""
+def management_receipt_payload(endpoint, installation_token, attempt_token, record, probe):
+    """Validate the existing exact receipt locally without any network I/O."""
     url = probe.sync_endpoint(endpoint)
     if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
             or not isinstance(attempt_token, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
@@ -351,6 +350,14 @@ def management_ack_post(endpoint, installation_token, attempt_token, record, pro
     payload = wire_bytes(record)
     if len(payload) > 4096:
         raise ValueError("management receipt too large")
+    return url, payload
+
+
+def management_ack_post(endpoint, installation_token, attempt_token, record, probe,
+                        connect=http.client.HTTPSConnection):
+    """Send the exact existing durable journal receipt, never a device command."""
+    url, payload = management_receipt_payload(endpoint, installation_token, attempt_token, record, probe)
+    binding = record["binding"]
     conn = connect(url.hostname, port=url.port or 443, timeout=12)
     try:
         selector = urlencode({"collector": "oracle-router", "router_id": binding["router_id"],
@@ -672,6 +679,76 @@ def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, cla
         expected = probe.strict_json(wire_bytes(record))
         ack = acknowledge(probe.strict_json(wire_bytes(record)))
         if type(ack) is not dict or canonical(ack) != canonical(expected):
+            raise ValueError("management ACK mismatch; retained")
+        persist_pending(fd, name + ".acked", record)
+        return record["result"]
+
+
+def retry_management_receipt(state_root, endpoint, router_id, command_id, attempt,
+                             installation_token, attempt_token, probe, *, send=None):
+    """Resume an exact durable receipt without command, router credentials or device I/O.
+
+    The caller must retain the scoped attempt credential separately. This
+    never discovers a new command, authorizes a write or replaces an attempt.
+    """
+    probe.sync_endpoint(endpoint)
+    if (any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in (router_id, command_id))
+            or not isinstance(attempt, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt)
+            or not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
+            or not isinstance(attempt_token, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+            or installation_token == attempt_token):
+        raise ValueError("exact management receipt identity and credentials required")
+    if send is None:
+        send = management_ack_post
+    name = hashlib.sha256(wire_bytes([endpoint, router_id, command_id])).hexdigest() + ".json"
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=True, allow_nan=False).encode("ascii")
+    with measurement_directory(state_root, "router-management") as fd:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("management journal busy; retry receipt later") from exc
+        for stage in (name + ".staging", name + ".result.staging", name + ".acked.staging"):
+            try:
+                os.stat(stage, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise ValueError("interrupted management journal; reconciliation required")
+        saved = read_pending(fd, name, probe)
+        result = read_pending(fd, name + ".result", probe)
+        acked = read_pending(fd, name + ".acked", probe)
+        if saved is None:
+            raise ValueError("management journal missing intent")
+        intent = saved[0]
+        binding = intent.get("binding") if type(intent) is dict and set(intent) == {"binding"} else None
+        if (type(binding) is not dict or binding.get("endpoint") != endpoint
+                or binding.get("router_id") != router_id or binding.get("command_id") != command_id
+                or binding.get("attempt") != attempt):
+            raise ValueError("management receipt binding changed; retained")
+        if result is None:
+            if acked is not None:
+                raise ValueError("management journal missing result")
+            # An interrupted durable intent may have reached the device.
+            # Publish uncertainty only; never reconstruct or execute the command.
+            record = {"binding": binding, "result": {"id": command_id,
+                      "control_version": binding.get("control_version"),
+                      "success": False, "outcome": "write_outcome_unconfirmed"}}
+        else:
+            record = result[0]
+            if type(record) is not dict or canonical(record.get("binding")) != canonical(binding):
+                raise ValueError("management result binding changed; retained")
+        management_receipt_payload(endpoint, installation_token, attempt_token, record, probe)
+        if result is None:
+            persist_pending(fd, name + ".result", record)
+        if acked is not None:
+            if canonical(acked[0]) != canonical(record):
+                raise ValueError("management ACK mismatch; retained")
+            return record["result"]
+        expected = probe.strict_json(wire_bytes(record))
+        reply = send(endpoint, installation_token, attempt_token,
+                     probe.strict_json(wire_bytes(record)), probe)
+        if type(reply) is not dict or canonical(reply) != canonical(expected):
             raise ValueError("management ACK mismatch; retained")
         persist_pending(fd, name + ".acked", record)
         return record["result"]
