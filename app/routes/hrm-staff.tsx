@@ -22,7 +22,7 @@ export default function HrmStaffDirectory(){
  async function openLifecycle(st:Staff){
   setError("");setLifecycle(null);setLifecycleStaff(st);
   try{const r=await fetch("/api/hrm/staff-lifecycle?staff_id="+encodeURIComponent(String(st.id)),{credentials:"same-origin",cache:"no-store"});
-   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Employment history unavailable");
+   const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Employment history unavailable");
    setLifecycle(j);setTransition({operation:j.staff.current_status==="suspended"?"resume":j.staff.current_status==="active"?"resign":"rejoin",effective_date:new Date(Date.now()+21600000).toISOString().slice(0,10),reason:"",salary:""});
   }catch(e){setError(e instanceof Error?e.message:"Employment history unavailable");}
  }
@@ -31,18 +31,18 @@ export default function HrmStaffDirectory(){
   try{const payload:Record<string,unknown>={staff_id:lifecycleStaff.id,...transition};
    if(transition.operation!=="rejoin"||transition.salary.trim()==="")delete payload.salary;else payload.salary=Number(transition.salary);
    const r=await fetch("/api/hrm/staff-lifecycle",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Lifecycle change failed");
+   const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Lifecycle change failed");
    setNotice(j.message);setLifecycleStaff(null);setLifecycle(null);await load();
   }catch(e){setError(e instanceof Error?e.message:"Lifecycle change failed");}finally{setBusy(false);}
  }
 
- async function load(){try{const r=await fetch("/api/hrm/staff",{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Staff directory unavailable");setData(j);setError("");}catch(e){setError(e instanceof Error?e.message:"Unable to load staff");setData(null);}}
+ async function load(){try{const r=await fetch("/api/hrm/staff",{credentials:"same-origin",cache:"no-store"});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Staff directory unavailable");setData(j);setError("");}catch(e){setError(e instanceof Error?e.message:"Unable to load staff");setData(null);}}
  useEffect(()=>{void load();},[]);
  const filtered=useMemo(()=>(data?.staff||[]).filter(x=>[x.name,x.email,x.employee_code||"",x.phone||"",x.department||"",x.position_name||"",x.branches||""].join(" ").toLowerCase().includes(search.toLowerCase())),[data,search]);
  async function save(e:React.FormEvent<HTMLFormElement>){e.preventDefault();if(!edit)return;setBusy(true);setError("");setNotice("");
   try{const payload:Record<string,unknown>={staff_id:edit.id,name:edit.name,phone:edit.phone||"",department:edit.department||"operations",hire_date:(edit.hire_date||"").slice(0,10)};
    if(data?.canSalaryManage&&edit.salary!==null)payload.salary=edit.salary;
-   const r=await fetch("/api/hrm/staff",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unable to save HR profile");setEdit(null);setNotice(j.message);await load();
+   const r=await fetch("/api/hrm/staff",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Unable to save HR profile");setEdit(null);setNotice(j.message);await load();
   }catch(e){setError(e instanceof Error?e.message:"Unable to save profile");}finally{setBusy(false);}
  }
  return <main style={{maxWidth:1230,margin:"0 auto",display:"grid",gap:15,color:"#173047"}}>
