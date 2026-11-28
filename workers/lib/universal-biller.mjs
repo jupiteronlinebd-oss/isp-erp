@@ -299,3 +299,41 @@ export async function verifyMockBkashCheckout({scope,expected,queryStatus}){
   // No raw payer data and no status:'success': this is provisional evidence only.
   return {...order,evidenceStatus:'synthetic-checkout-verified',settlementAllowed:false};
 }
+
+// Provisional Nagad checkout status fixture: not a PayBill or live merchant adapter.
+// Public examples are not an authoritative merchant-version contract.
+export async function verifyMockNagadCheckout({scope,expected,queryStatus}){
+  const ref=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9+/_-]{0,253}={0,2}$/.test(v);
+  if(!scope||scope.provider!=='nagad'||scope.environment!=='sandbox'||scope.synthetic!==true||
+    !safeId(scope.tenantId)||!safeId(scope.accountRef)||typeof queryStatus!=='function'||
+    !expected||expected.tenantId!==scope.tenantId||expected.provider!==scope.provider||expected.accountRef!==scope.accountRef||
+    !['customerCode','invoiceId','orderId','merchantId'].every(k=>safeId(expected[k]))||
+    typeof expected.providerAttemptId!=='string'||!/^[A-Za-z0-9]{5,20}$/.test(expected.providerAttemptId)||
+    !ref(expected.providerOrderId)||!ref(expected.trxId)||!validAmount(expected.amountMinor)||expected.currency!=='BDT')
+      throw Error('Invalid synthetic Nagad checkout evidence');
+  const order=Object.freeze(Object.fromEntries(['tenantId','provider','accountRef','customerCode','invoiceId','orderId','merchantId','trxId','providerOrderId','providerAttemptId','amountMinor','currency'].map(k=>[k,expected[k]])));
+  const context=Object.freeze({tenantId:order.tenantId,provider:order.provider,accountRef:order.accountRef,environment:'sandbox',synthetic:true});
+  // Query only the stored provider reference. No callback fields or checkout mutation.
+  const result=await queryStatus(context,order.merchantId,order.providerOrderId);
+  const p=result?.payment;
+  const minor=v=>{
+    if(typeof v!=='string'||!/^(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,2})?$/.test(v))return NaN;
+    const [whole,fraction='']=v.split('.');
+    return Number(whole)*100+Number(fraction.padEnd(2,'0'));
+  };
+  // The fixture envelope attests account/mode/currency/verification and review;
+  // these are NOT assertions about native provider response fields.
+  if(result?.accountId!==order.merchantId||result.mode!=='sandbox'||result.contract!=='nagad-checkout-fixture'||
+    result.currencyCode!=='050'||result.authenticatedReadback!==true||result.refundCheck!=='clear'||result.disputeCheck!=='clear'||
+    !p||typeof p!=='object'||Array.isArray(p)||p.merchantId!==order.merchantId||
+    p.orderId!==order.providerAttemptId||p.paymentRefId!==order.providerOrderId||p.issuerPaymentRefNo!==order.trxId||
+    p.status!=='Success'||p.statusCode!=='000'||minor(p.amount)!==order.amountMinor||
+    p.cancelIssuerDateTime!==null||p.cancelIssuerRefNo!==null||
+    (own(p,'currencyCode')&&p.currencyCode!=='050')||
+    (own(p,'paymentReferenceId')&&p.paymentReferenceId!==p.paymentRefId)||
+    (own(p,'payment_ref_id')&&p.payment_ref_id!==p.paymentRefId)||
+    (own(p,'order_id')&&p.order_id!==p.orderId)||
+    (own(p,'issuer_payment_ref')&&p.issuer_payment_ref!==p.issuerPaymentRefNo))
+      throw Error('Nagad verification mismatch or review required');
+  return {...order,evidenceStatus:'synthetic-checkout-verified',settlementAllowed:false};
+}
