@@ -36,6 +36,7 @@ export async function loader(a:LoaderFunctionArgs) {
     .bind(customer.id,currentMonth,...scopeArgs).all<{id:number;category:string;first_month:string;last_month:string;stopped_after_month:string|null}>():null;
   if (term && !term.success) throw new Response("Agreements temporarily unavailable.",{status:503});
   return {ready:true as const,customer,month,sourceMonth:rawSource,currentMonth,canManage,terms:term?.results||[],
+    categories:wholesaleCategories,
     pools:customer&&canManage?await wholesalePools(db,rawSource):[],
     report:customer?await readWholesaleReport(db,month,customer.id,scope,scopeArgs,hasPermission(session,"billing.vat.view")):null};
 }
@@ -93,7 +94,7 @@ export default function WholesaleBilling(){
         <Form method="post" style={{display:"grid",gap:8,maxWidth:480}}>
           <input type="hidden" name="intent" value="approve" /><input type="hidden" name="customer" value={customer.id} />
           <label>Buyer type <select name="buyer_kind"><option value="corporate">Corporate</option><option value="sub_isp">Sub-ISP</option></select></label>
-          <label>Category <select name="category">{wholesaleCategories.map(c=><option key={c}>{c}</option>)}</select></label>
+          <label>Category <select name="category">{data.categories.map(c=><option key={c}>{c}</option>)}</select></label>
           <label>Existing Upstream pool <select name="pool" required><option value="">Select pool for the same category</option>{data.pools.map(p=><option key={p.id} value={p.id}>{p.operator_type} · {p.operator_name} · {p.bw_distribution_point}</option>)}</select></label>
           <label>Committed Mbps <input name="mbps" inputMode="decimal" required /></label>
           <label>Agreed monthly invoice rate per Mbps (BDT) <input name="rate" inputMode="decimal" required /></label>
