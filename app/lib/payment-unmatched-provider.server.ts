@@ -1,4 +1,4 @@
-import {resolvePaybillCustomerCode} from "./payment-settlement.server";
+import {resolvePaybillCustomerCode,PaymentSettlementEngine,SettlementError} from "./payment-settlement.server";
 import {verifyProviderPayment,type InquiryAdapter,type MerchantIdentity,type PaymentClaim} from "./payment-provider-verification.server";
 
 /**
@@ -54,4 +54,33 @@ export async function saveVerifiedUnmatchedPaybill(
   if(conflict)return {kind:"duplicate"};
   throw new Error("Verified unmatched payment could not be recorded");
  }
+}
+
+/** Delegate only independently verified, pre-bound live orders to the existing
+ * settlement engine. No invoice selection from callback-controlled IDs.
+ * The engine currently rejects posting until its atomic order boundary is ready.
+ */
+export async function settleMatchedProviderPayment(
+ db:D1Database,
+ input:{claim:PaymentClaim;merchant:MerchantIdentity;authorization:string;inquiry:InquiryAdapter;internalOrderId:string}
+){
+ const {claim,merchant}=input;
+ if(merchant.environment!=="live")throw new SettlementError("Live evidence required",403);
+ const verification=await verifyProviderPayment({...input,mode:"inquiry"});
+ if(verification.kind!=="live_verified"||verification.transactionId!==claim.transaction_id)
+  throw new SettlementError("Independent live verification required",503);
+ const provider=claim.provider==="bkash"?"BKASH_PAYBILL":"NAGAD_PAYBILL";
+ const account=await db.prepare("SELECT id FROM payment_merchant_accounts WHERE id=? AND provider=? AND environment='live' AND status='verified'").bind(merchant.merchantId,provider).first();
+ if(!account)throw new SettlementError("Merchant unavailable",403);
+ const match=await resolvePaybillCustomerCode(db,claim.client_code);
+ if(!match.matched)throw new SettlementError("Customer requires unmatched review",409);
+ const order=await db.prepare("SELECT invoice_id,customer_id,amount_minor,currency,provider_transaction_id FROM payment_checkout_attempts WHERE internal_order_id=? AND merchant_account_id=? AND gateway=? AND environment='live' AND status='verified'").bind(input.internalOrderId,merchant.merchantId,claim.provider).first<{invoice_id:number;customer_id:number;amount_minor:number;currency:string;provider_transaction_id:string}>();
+ if(!order||order.customer_id!==match.customerId||order.amount_minor!==Math.round(Number(claim.amount)*100)||order.currency!=="BDT"||order.provider_transaction_id!==claim.transaction_id)
+  throw new SettlementError("Verified order binding required",409);
+ return PaymentSettlementEngine.processIncomingPayment(db,{
+ gateway:claim.provider,invoiceId:order.invoice_id,customerId:match.customerId,
+ amount:Number(claim.amount),transactionId:claim.transaction_id,
+ verificationSource:verification.verificationSource,verifiedByServer:true,
+ currency:"BDT",internalOrderId:input.internalOrderId
+ });
 }
