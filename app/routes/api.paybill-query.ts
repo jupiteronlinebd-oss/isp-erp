@@ -1,3 +1,4 @@
+import {readPaymentPolicy,permitsGateway,permitsFeature} from "../lib/payment-tenant-policy.server";
 import type {LoaderFunctionArgs,ActionFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
@@ -21,10 +22,13 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as QueryEnv,url=new URL(request.url);
  const provider=url.pathname==="/api/bkash-billquery"?"BKASH_PAYBILL":url.pathname==="/api/nagad-billquery"?"NAGAD_PAYBILL":null;
  if(!provider)return reply(404,"Unknown provider");
+ const policy=await readPaymentPolicy(env);
+ if(!permitsGateway(policy,provider))return reply(403,"Gateway denied by central policy");
  // The observed header names do not establish their authentication semantics.
  // This explicit opt-in is for an independently approved exact-header contract;
  // no default live activation, host inference or caller-selected environment.
  const environment=env.PAYBILL_QUERY_ENVIRONMENT;
+ if(environment==="live"&&!permitsFeature(policy,"live_mode"))return reply(403,"Live mode denied");
  if(!env.PAYBILL_QUERY_ORIGIN||url.origin!==env.PAYBILL_QUERY_ORIGIN||
     url.protocol!=="https:"||env.PAYBILL_QUERY_AUTH_CONTRACT!=="exact-header-and-api-key-v1"||
     (environment!=="sandbox"&&environment!=="live")||!env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY)
@@ -35,7 +39,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   return reply(401,"Unauthorized");
  try{
   const db=env.DB;
-  const rows=(await db.prepare("SELECT id,provider,branch_id,pop_id,environment,account_name,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE provider=? AND environment=? AND status='verified' LIMIT 101").bind(provider,environment).all<Merchant>()).results||[];
+  const rows=(await db.prepare("SELECT id,provider,branch_id,pop_id,environment,account_name,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE provider=? AND environment=? AND status='verified' AND activation_at_ms IS NOT NULL AND activation_at_ms<=? AND (expiry_at_ms IS NULL OR expiry_at_ms>?) LIMIT 101").bind(provider,environment,Date.now(),Date.now()).all<Merchant>()).results||[];
   if(rows.length>100)return reply(503,"Merchant configuration requires review");
   const matched:Merchant[]=[];
   for(const row of rows){
