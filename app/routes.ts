@@ -137,6 +137,7 @@ export default [
   route("api/portal/login", "routes/api.portal.login.tsx"),
   route("api/client/login", "routes/api.client.login.tsx"),
   route("api/hrm/devices", "routes/api.hrm.devices.tsx"),
+  route("api/hrm/device-connectors", "routes/api.hrm.device-connectors.ts"),
   route("api/hrm/adapters", "routes/api.hrm.adapters.tsx"),
   route("api/hrm/payroll", "routes/api.hrm.payroll.tsx"),
   route("api/hrm/attendance", "routes/api.hrm.attendance.tsx"),

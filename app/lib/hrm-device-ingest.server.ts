@@ -1,3 +1,4 @@
+import type {AcceptedPhysicalConnector} from "./hrm-device-connector.server";
 import {digestHex} from "./auth.server";
 import {attendancePunchDay,readHrmTimeZone,reconcileAttendanceDay} from "./hrm-attendance-reconcile.server";
 import {hrmLocalStamp} from "./hrm-punch-state";
@@ -7,15 +8,18 @@ const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache
 const safeEquals=(a:string,b:string)=>{let mismatch=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)mismatch|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return mismatch===0;};
 
 /** Authenticated outbound push endpoint for enrolled ZKTeco/Hikvision connectors. No inbound LAN exposure. */
-export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv):Promise<Response>{
+export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv, connector?:AcceptedPhysicalConnector):Promise<Response>{
  if(request.method!=="POST")return json({success:false,error:"POST required"},405);
  const auth=request.headers.get("Authorization")||"",found=/^Bearer ([0-9a-f]{64})$/i.exec(auth);
- if(!found)return json({success:false,error:"Unauthorized"},401);
- const uid=(request.headers.get("X-HRM-Device-Uid")||"").trim();
+ if(!found&&!connector)return json({success:false,error:"Unauthorized"},401);
+ const uid=connector?.deviceUid??(request.headers.get("X-HRM-Device-Uid")||"").trim();
  if(!uid||uid.length>120)return json({success:false,error:"Device identifier required"},400);
  const device=await env.DB.prepare("SELECT id,device_name,device_uid,vendor,branch_name,location_name,device_token_hash,ingest_enabled FROM hrm_attendance_devices WHERE device_uid=? LIMIT 1").bind(uid).first<{id:number;device_name:string;device_uid:string;vendor:string;branch_name:string|null;location_name:string|null;device_token_hash:string|null;ingest_enabled:number}>();
- const supplied=await digestHex(found[1].toLowerCase());
- if(!device?.device_token_hash||!safeEquals(supplied,device.device_token_hash)||device.ingest_enabled!==1||!["ZKTeco","Hikvision"].includes(device.vendor))
+ const supplied=connector?null:await digestHex(found![1].toLowerCase());
+ if(!device||(!connector?(!device.device_token_hash||!safeEquals(supplied!,device.device_token_hash)||device.ingest_enabled!==1||!["ZKTeco","Hikvision"].includes(device.vendor)):
+   (device.id!==connector.deviceId||device.vendor==="Mobile GPS"||!await env.DB.prepare(`SELECT 1 FROM biometric_attendance_devices p JOIN nms_connection_tenant t ON t.singleton=1 AND t.tenant_id=p.tenant_id
+     WHERE p.tenant_id=? AND p.device_id=? AND p.is_active=1 AND p.revision=? AND p.device_token_hash=?`)
+      .bind(connector.tenantId,connector.deviceId,connector.revision,connector.tokenHash).first())))
   return json({success:false,error:"Unauthorized"},401);
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return json({success:false,error:"JSON required"},415);
  const declared=Number(request.headers.get("Content-Length")||0);
@@ -25,6 +29,7 @@ export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv):Pr
  // Dedicated authenticated connector heartbeat. A punch is not evidence of current hardware reachability.
  // Only an on-premises connector which just probed the PHYSICAL terminal may use this event.
  if(input.event_type==="heartbeat"){
+  if(connector)return json({success:false,error:"Use the device connector heartbeat"},400);
   const reachable=input.device_reachable,probeAt=input.probed_at,method=input.probe_method;
   if(typeof reachable!=="boolean"||typeof probeAt!=="string"||!["tcp_connect","api_handshake","device_protocol"].includes(String(method)))
    return json({success:false,error:"Heartbeat requires device_reachable boolean, probed_at ISO timestamp, and physical probe_method"},400);
@@ -53,7 +58,12 @@ export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv):Pr
  const time=Date.parse(at),now=Date.now();
  if(!Number.isFinite(time)||time>now+120000||time<now-31*86400000)
   return json({success:false,error:"Device event timestamp outside permitted 31-day window"},400);
- const mapping=await env.DB.prepare("SELECT m.staff_id,s.is_active FROM hrm_device_employee_mappings m JOIN staff s ON s.id=m.staff_id WHERE m.device_id=? AND m.external_employee_id=?").bind(device.id,externalId).first<{staff_id:number;is_active:number}>();
+ const mapping=await (connector?env.DB.prepare(`SELECT m.staff_id,s.is_active FROM hrm_device_employee_mappings m JOIN staff s ON s.id=m.staff_id
+  JOIN hrm_biometric_staff_ids k ON k.staff_id=m.staff_id AND k.device_user_id=m.external_employee_id AND k.tenant_id=?
+  JOIN biometric_attendance_devices p ON p.device_id=m.device_id AND p.tenant_id=k.tenant_id
+  WHERE m.device_id=? AND m.external_employee_id=? AND (p.assigned_branch_id IS NULL OR EXISTS(
+   SELECT 1 FROM staff_branch_scopes a WHERE a.staff_id=m.staff_id AND a.branch_id=p.assigned_branch_id))`).bind(connector.tenantId,device.id,externalId):
+  env.DB.prepare("SELECT m.staff_id,s.is_active FROM hrm_device_employee_mappings m JOIN staff s ON s.id=m.staff_id WHERE m.device_id=? AND m.external_employee_id=?").bind(device.id,externalId)).first<{staff_id:number;is_active:number}>();
  if(!mapping||mapping.is_active!==1)return json({success:false,error:"Device employee ID not mapped to an active staff record"},422);
  const duplicate=await env.DB.prepare("SELECT id,processing_status FROM hrm_attendance_events WHERE device_id=? AND external_event_id=? LIMIT 1").bind(device.id,eventId).first<{id:number;processing_status:string}>();
  if(duplicate)return json({success:true,duplicate:true,event_id:duplicate.id,processing_status:duplicate.processing_status});
@@ -64,10 +74,22 @@ export async function handleHrmDeviceIngest(request:Request,env:HrmIngestEnv):Pr
  const manualConflict=await env.DB.prepare("SELECT id FROM employee_attendance WHERE staff_id=? AND date=? AND lower(status) IN ('absent','leave','on_leave') LIMIT 1").bind(mapping.staff_id,day).first();
  const status=locked||manualConflict||earlierOpen?"pending":"processed";
  const when=hrmLocalStamp(time,timezone);
- const metadata=JSON.stringify({attendance_work_date:day,device_uid:device.device_uid,device_name:device.device_name,branch_name:device.branch_name,location_name:device.location_name,external_employee_id:externalId,verification:"enrolled_outbound_bearer",received_at:new Date().toISOString(),note:status==="pending"?"Requires HR review: payroll locked, attendance status conflict, or prior shift remains open":undefined});
+ const metadata=JSON.stringify({attendance_work_date:day,device_uid:device.device_uid,device_name:device.device_name,branch_name:device.branch_name,location_name:device.location_name,external_employee_id:externalId,verification:connector?"tenant_bound_physical_connector":"enrolled_outbound_bearer",...(connector?{punch_source:"BIOMETRIC_DEVICE",device_connector_id:device.id}:{}),received_at:new Date().toISOString(),note:status==="pending"?"Requires HR review: payroll locked, attendance status conflict, or prior shift remains open":undefined});
  let result;
  try{
-  result=await env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,external_event_id,staff_id,occurred_at,punch_type,source,raw_payload_json,processing_status) VALUES(?,?,?,?,?,?,?,?)").bind(device.id,eventId,mapping.staff_id,when,punch,device.vendor,metadata,status).run();
+  const source=connector&&!["ZKTeco","Hikvision"].includes(device.vendor)?"BIOMETRIC_DEVICE":device.vendor;
+  const values=[device.id,eventId,mapping.staff_id,when,punch,source,metadata,status];
+  result=await (connector?env.DB.prepare(`INSERT INTO hrm_attendance_events(device_id,external_event_id,staff_id,occurred_at,punch_type,source,raw_payload_json,processing_status)
+    SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM biometric_attendance_devices p
+      JOIN nms_connection_tenant t ON t.singleton=1 AND t.tenant_id=p.tenant_id
+      JOIN hrm_biometric_staff_ids k ON k.tenant_id=p.tenant_id AND k.staff_id=? AND k.device_user_id=?
+      JOIN hrm_device_employee_mappings m ON m.device_id=p.device_id AND m.external_employee_id=k.device_user_id AND m.staff_id=k.staff_id
+      JOIN staff s ON s.id=m.staff_id AND s.is_active=1
+      WHERE p.tenant_id=? AND p.device_id=? AND p.revision=? AND p.device_token_hash=? AND p.is_active=1
+       AND (p.assigned_branch_id IS NULL OR EXISTS(SELECT 1 FROM staff_branch_scopes a WHERE a.staff_id=s.id AND a.branch_id=p.assigned_branch_id)))`)
+    .bind(...values,mapping.staff_id,externalId,connector.tenantId,device.id,connector.revision,connector.tokenHash):
+   env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,external_event_id,staff_id,occurred_at,punch_type,source,raw_payload_json,processing_status) VALUES(?,?,?,?,?,?,?,?)").bind(...values)).run();
+  if(connector&&Number(result.meta?.changes)!==1)return json({success:false,error:"Connector authorization or mapping changed"},401);
  }catch{
   const again=await env.DB.prepare("SELECT id,processing_status FROM hrm_attendance_events WHERE device_id=? AND external_event_id=?").bind(device.id,eventId).first<{id:number;processing_status:string}>();
   if(again)return json({success:true,duplicate:true,event_id:again.id,processing_status:again.processing_status});

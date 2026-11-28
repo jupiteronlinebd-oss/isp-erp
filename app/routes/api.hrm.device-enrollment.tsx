@@ -31,7 +31,13 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!deviceId)return json({success:false,error:"Valid device ID required"},400);
  const device=await env.DB.prepare("SELECT id,vendor,device_name,device_uid,status,ingest_enabled FROM hrm_attendance_devices WHERE id=?").bind(deviceId).first<{id:number;vendor:string;device_name:string;device_uid:string;status:string;ingest_enabled:number}>();
  if(!device)return json({success:false,error:"Device not found"},404);
- if(!["ZKTeco","Hikvision"].includes(device.vendor))return json({success:false,error:"Authenticated connector ingestion is enabled for verified ZKTeco/Hikvision devices only"},400);
+ let physical:{tenant_id:string;assigned_branch_id:number|null}|null=null;
+ if(op==="map"){
+  physical=await env.DB.prepare(`SELECT p.tenant_id,p.assigned_branch_id FROM biometric_attendance_devices p JOIN nms_connection_tenant t
+   ON t.singleton=1 AND t.tenant_id=p.tenant_id WHERE p.device_id=?`).bind(deviceId).first<{tenant_id:string;assigned_branch_id:number|null}>()
+   .catch(error=>{if(!/no such table.*biometric_attendance_devices/i.test(String(error)))throw error;return null;});
+ }
+ if(!["ZKTeco","Hikvision"].includes(device.vendor)&&!physical)return json({success:false,error:"Register a supported secure physical connector before mapping"},400);
  const scope=admin(s)?true:Boolean(await env.DB.prepare("SELECT 1 AS ok FROM staff_branch_scopes sc JOIN hrm_attendance_devices d ON sc.branch_id=(SELECT id FROM branches WHERE name=d.branch_name LIMIT 1) WHERE sc.staff_id=? AND d.id=? LIMIT 1").bind(s.staffId,deviceId).first());
  if(!scope)return json({success:false,error:"Device outside authorized Branch scope"},403);
  if(op==="map"){
@@ -41,7 +47,16 @@ export async function action({request,context}:ActionFunctionArgs){
   if(!staff||Number(staff.is_active)!==1)return json({success:false,error:"Only active staff can be mapped"},409);
   const staffScoped=admin(s)?true:Boolean(await env.DB.prepare("SELECT 1 AS ok FROM staff_branch_scopes a JOIN staff_branch_scopes b ON a.branch_id=b.branch_id AND (a.pop_id IS NULL OR a.pop_id=b.pop_id) WHERE a.staff_id=? AND b.staff_id=? LIMIT 1").bind(s.staffId,staffId).first());
   if(!staffScoped)return json({success:false,error:"Staff not in assigned Branch scope"},403);
-  try{await env.DB.prepare("INSERT INTO hrm_device_employee_mappings(device_id,external_employee_id,staff_id,created_by) VALUES(?,?,?,?) ON CONFLICT(device_id,external_employee_id) DO UPDATE SET staff_id=excluded.staff_id,created_by=excluded.created_by,created_at=datetime('now')").bind(deviceId,external,staffId,s.staffId).run();}
+  if(physical&&(!admin(s)||!/^\d{1,32}$/.test(external)))return json({success:false,error:"Secure device mapping requires a tenant administrator and a numeric machine ID"},403);
+  if(physical?.assigned_branch_id&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=?").bind(staffId,physical.assigned_branch_id).first())return json({success:false,error:"Staff outside the connector branch"},403);
+  const map=env.DB.prepare("INSERT INTO hrm_device_employee_mappings(device_id,external_employee_id,staff_id,created_by) VALUES(?,?,?,?) ON CONFLICT(device_id,external_employee_id) DO UPDATE SET staff_id=excluded.staff_id,created_by=excluded.created_by,created_at=datetime('now')").bind(deviceId,external,staffId,s.staffId);
+  try{
+   if(physical)await env.DB.batch([
+    env.DB.prepare("INSERT INTO hrm_biometric_staff_ids(tenant_id,staff_id,device_user_id) VALUES(?,?,?) ON CONFLICT(tenant_id,staff_id) DO UPDATE SET device_user_id=excluded.device_user_id").bind(physical.tenant_id,staffId,external),
+    map,
+   ]);
+   else await map.run();
+  }
   catch{return json({success:false,error:"Duplicate device employee mapping: one external ID and one staff record per device"},409);}
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'hrm.device.map','hrm','attendance_device',?,?)").bind(s.staffId,String(deviceId),JSON.stringify({external_employee_id:external,staff_id:staffId})).run();
   return json({success:true,message:"Device employee mapping saved"});

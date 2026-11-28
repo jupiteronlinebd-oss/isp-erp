@@ -1,3 +1,4 @@
+import {serveAttendanceConnector,connectorEndpoint} from "../app/lib/hrm-device-connector.server";
 import {servePublicGuestPackages} from "../app/lib/public-guest-hotspot.server";
 import {ingestHotspotObservation,pruneHotspotObservations} from "./lib/hotspot-observations";
 import { readGatewayTenant } from "./lib/gateway-credential-vault";
@@ -1828,6 +1829,8 @@ export default {
 
     const url = new URL(request.url);
     const path = url.pathname;
+    if(path===connectorEndpoint||/^\/iclock\/(?:cdata|getrequest)(?:\/|$)/.test(path))
+      return securityHeaders(await serveAttendanceConnector(request,env),true);
     if (path === "/api/ipn/mfs-sms-ingest") return securityHeaders(await handleMfsSmsIngest(request,env as Env & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;MFS_SMS_INGEST_MODE?:string}));
     const hotspotObservation=/^\/api\/v1\/hotspot\/log-session\/(\d+)$/.exec(path);
     if(hotspotObservation)return securityHeaders(await ingestHotspotObservation(request,env,Number(hotspotObservation[1])));

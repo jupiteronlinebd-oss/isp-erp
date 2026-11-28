@@ -1,3 +1,4 @@
+import { AttendanceConnectorWizard } from "../components/AttendanceConnectorWizard";
 import {useEffect,useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 type Device={
@@ -26,6 +27,7 @@ export default function HrmAttendanceDevices(){
  const [devices,setDevices]=useState<Device[]>([]),[counts,setCounts]=useState<DeviceResponse["counts"]|null>(null);
  const [form,setForm]=useState(fields),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[search,setSearch]=useState("");
  const [showAdd,setShowAdd]=useState(false),[synced,setSynced]=useState("");
+ const [connector,setConnector]=useState<{id?:number;uid?:string}|null>(null);
  async function load(){
   try{
    const r=await fetch("/api/hrm/devices",{credentials:"same-origin",cache:"no-store"});
@@ -40,11 +42,14 @@ export default function HrmAttendanceDevices(){
   try{
    const vendor=form.vendor==="Other"?form.other_vendor.trim():form.vendor;
    if(!vendor)throw Error("Enter the other vendor/brand name");
-   const body={...form,vendor};
+   const uid=form.device_uid.trim()||form.serial_number.trim();
+   const body={...form,vendor,device_uid:uid};
    const r=await fetch("/api/hrm/devices",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify(body)});
    const j=await r.json();
    if(!r.ok||!j.success)throw Error(j.error||"Device registration failed");
-   setNotice(j.message||"Device registered");setForm(fields);setShowAdd(false);await load();
+   setNotice(j.message||"Device registered");setForm(fields);setShowAdd(false);
+   if(vendor!=="Mobile GPS")setConnector({uid});
+   await load();
   }catch(e){setError(e instanceof Error?e.message:"Could not register device");}finally{setBusy(false);}
  }
  const filtered=devices.filter(d=>(d.device_name+" "+d.vendor_label+" "+d.device_uid+" "+(d.branch_name||"")+" "+d.connection_status).toLowerCase().includes(search.toLowerCase()));
@@ -86,19 +91,19 @@ export default function HrmAttendanceDevices(){
     </div>
    </div>
    {showAdd?<form onSubmit={e=>void add(e)} style={{display:"grid",gap:12,padding:13,background:"#f6f9fc",borderRadius:11,marginTop:13}}>
-    <h3 style={{fontSize:16,margin:0}}>{t("Register hardware")}</h3>
+    <h3 style={{fontSize:16,margin:0}}>{t("Step 1 · Register hardware")}</h3>
     <div className="hrm-device-form">
      {label("Device name","device_name",true,"Head Office Attendance 01")}
      <label style={{display:"grid",gap:5,fontSize:12,fontWeight:750}}>{t("Vendor / Brand")}
       <select style={input} value={form.vendor} onChange={e=>setForm(v=>({...v,vendor:e.target.value}))}>
-       <option>ZKTeco</option><option>Hikvision</option><option>{t("Other")}</option><option>{t("Mobile GPS")}</option>
+       <option value="ZKTeco">ZKTeco</option><option value="Hikvision">Hikvision</option><option value="Other">{t("Other")}</option><option value="Mobile GPS">{t("Mobile GPS")}</option>
       </select>
      </label>
      {form.vendor==="Other"?label("Other vendor / brand","other_vendor",true,"Brand name"):null}
      {label("Device model","model",false,"e.g. K40 or DS-K1T")}
      {label("Firmware version","firmware_version")}
-     {label("Serial number","serial_number")}
-     {label("Unique device ID","device_uid",true,"Device's unique ID / SN")}
+     {label("Serial number","serial_number",form.vendor!=="Mobile GPS"&&!form.device_uid.trim())}
+     {label("Unique device ID","device_uid",form.vendor==="Mobile GPS"||!form.serial_number.trim(),"Leave empty to use the serial number")}
      {label("Branch","branch_name",false,"Registered ERP branch")}
      {label("Location / Office","location_name")}
      {label("Connector adapter code (optional)","adapter_code")}
@@ -106,6 +111,7 @@ export default function HrmAttendanceDevices(){
     <p style={{fontSize:12,color:"#854d0e",margin:0}}>{t("A newly registered device starts as Pending. Registering it does not test or connect a private LAN terminal. Connectors must be separately enrolled and send authenticated reachability probes.")}</p>
     <button disabled={busy} type="submit" style={{...button,justifySelf:"start"}}>{t(busy?"Registering…":"Register Device")}</button>
    </form>:null}
+   {connector&&<AttendanceConnectorWizard key={connector.id??connector.uid} initialDeviceId={connector.id} initialUid={connector.uid} onDismiss={()=>setConnector(null)} onUpdated={()=>void load()}/>}
    <div style={{display:"flex",gap:10,alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",margin:"15px 0"}}>
     <label style={{fontSize:12,fontWeight:750,display:"grid",gap:5,minWidth:0,flex:"1 1 225px"}}>{t("Search device / status / branch")}
      <input style={input} placeholder={t("Name, UID, branch, Online, Offline…")} value={search} onChange={e=>setSearch(e.target.value)}/>
@@ -125,6 +131,7 @@ export default function HrmAttendanceDevices(){
       <div><b>{t("Last attendance sync")}:</b> {tz(d.last_sync_at)}</div>
       <div><b>{t("Reason")}:</b> {t(d.reason)}</div>
       {d.last_error?<div style={{color:"#a12626"}}>{d.last_error}</div>:null}
+      {d.vendor!=="Mobile GPS"&&<button type="button" style={{...button,justifySelf:"start"}} onClick={()=>setConnector({id:d.id})}>{t("Connector setup")}</button>}
      </div>
     </article>)}
    </div>
@@ -137,7 +144,7 @@ export default function HrmAttendanceDevices(){
       <td style={{padding:10}}>{d.branch_name||"—"}<div>{d.location_name||"—"}</div></td>
       <td style={{padding:10}}><span style={{background:(badgeColors[d.connection_status]||badgeColors.pending).bg,color:(badgeColors[d.connection_status]||badgeColors.pending).fg,padding:"5px 10px",borderRadius:99,fontWeight:800}}>{t(d.status_label)}</span><div style={{marginTop:5,color:"#64748b"}}>{t(d.reason)}</div></td>
       <td style={{padding:10}}>{tz(d.last_probe_at)}</td><td style={{padding:10}}>{tz(d.last_sync_at)}</td>
-      <td style={{padding:10}}>{d.last_error||"—"}</td>
+      <td style={{padding:10}}>{d.last_error||"—"}{d.vendor!=="Mobile GPS"&&<div style={{marginTop:6}}><button type="button" style={button} onClick={()=>setConnector({id:d.id})}>{t("Connector setup")}</button></div>}</td>
      </tr>)}</tbody>
     </table>
    </div>
