@@ -11,6 +11,8 @@ export function readClientSessionToken(request: Request): string | null {
   const authorization = request.headers.get("Authorization") || "";
   const bearer = /^Bearer\s+([0-9a-f]{64})$/i.exec(authorization)?.[1];
   if (bearer) return bearer;
+  // Native callers use their SecureStore bearer only; never restore a cookie.
+  if (request.headers.get("X-Jupiter-Mobile") === "1") return null;
   const cookie = request.headers.get("Cookie") || "";
   const item = cookie.split(";").map((v) => v.trim()).find((v) => v.startsWith(COOKIE_NAME + "="));
   const token = item?.slice(COOKIE_NAME.length + 1);
