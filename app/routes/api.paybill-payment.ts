@@ -3,7 +3,7 @@ import type {AuthEnv} from "../lib/auth.server";
 import {verifyProviderPayment,unavailableInquiryAdapter,type MerchantIdentity,type PaymentClaim,type InquiryAdapter} from "../lib/payment-provider-verification.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 import {saveVerifiedUnmatchedPaybill,settleMatchedProviderPayment} from "../lib/payment-unmatched-provider.server";
-import {SettlementError} from "../lib/payment-settlement.server";
+import {SettlementError,PaymentSettlementEngine,resolvePaybillCustomerCode} from "../lib/payment-settlement.server";
 
 /** Observed legacy payload shape. Shape validation is NOT proof of payment.
  * Independent provider inquiry remains required before any financial write.
@@ -95,6 +95,7 @@ export async function action({request,context}:ActionFunctionArgs){
    // The captured POST shape did not contain an API key. A separate header
    // is required for the new Mode A contract; never accept conflicting keys.
    if(mode==="callback"){
+    if(secret.verificationMode!=="callback")continue;
     const header=request.headers.get("apiKey")||"";
     const alternate=request.headers.get("X-API-Key")||"";
     if(header&&alternate&&header!==alternate)continue;
@@ -107,10 +108,25 @@ export async function action({request,context}:ActionFunctionArgs){
   if(candidates.length!==1)return reply(401,"Unauthorized");
   const {verification,identity}=candidates[0];
   if(verification.kind==="rejected")return reply(verification.status,verification.reason);
-  // Static shared credentials authenticate a sender, not a particular
-  // transaction body. Keep financial posting fail-closed until the provider
-  // contract supplies trusted transaction evidence (or approved inquiry).
-  if(verification.kind==="callback_authenticated")return reply(503,"Callback authenticated; financial verification contract not enabled");
+  // The installation owner confirms the aggregator's authenticated callback
+  // contract. Only the explicit encrypted merchant Mode A, verified live
+  // merchant, exact HTTPS origin, token, API key, shortcode and success
+  // status can reach this branch. Do not disguise callback evidence as inquiry.
+  if(verification.kind==="callback_authenticated"){
+   if(identity.environment!=="live"||verification.transactionId!==claim.transaction_id)return reply(403,"Live callback required");
+   const match=await resolvePaybillCustomerCode(env.DB,claim.client_code);
+   if(!match.matched)return reply(409,"Callback customer requires reconciliation");
+   const orders=(await env.DB.prepare("SELECT internal_order_id,invoice_id FROM payment_checkout_attempts WHERE merchant_account_id=? AND gateway=? AND environment='live' AND status='verified' AND verified_at IS NOT NULL AND provider_transaction_id=? AND customer_id=? AND amount_minor=? AND currency='BDT' LIMIT 2")
+    .bind(identity.merchantId,claim.provider,claim.transaction_id,match.customerId,Math.round(Number(claim.amount)*100)).all<{internal_order_id:string;invoice_id:number}>()).results||[];
+   if(orders.length!==1)return reply(409,"Verified order binding required; reconciliation required");
+   const settled=await PaymentSettlementEngine.processIncomingPayment(env.DB,{
+    gateway:claim.provider,invoiceId:orders[0].invoice_id,customerId:match.customerId,amount:Number(claim.amount),
+    transactionId:claim.transaction_id,verificationSource:"provider-server-verify:authenticated-callback",
+    verifiedByServer:true,currency:"BDT",internalOrderId:orders[0].internal_order_id
+   });
+   if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial"))return reply(503,"Settlement not confirmed");
+   return received();
+  }
   if(verification.kind!=="live_verified"||identity.environment!=="live")return reply(503,"Independent live transaction verification required");
   const input={claim,merchant:identity,authorization,inquiry:liveInquiry};
   // The canonical intake independently verifies and reserves unmatched
