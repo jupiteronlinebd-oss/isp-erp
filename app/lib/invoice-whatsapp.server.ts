@@ -75,7 +75,7 @@ function receiptTimestamp(value:unknown,nowSeconds:number):number|null {
  return at!==null&&at>=1600000000?at:null;
 }
 function singleProviderMessageId(value:unknown):string|null {
- if(!value||typeof value!=="object"||Array.isArray(value))return null;
+ if(!value||typeof value!=="object"||Array.isArray(value)||Object.hasOwn(value,"error"))return null;
  const messages=(value as {messages?:unknown}).messages;
  if(!Array.isArray(messages)||messages.length!==1)return null;
  const message=messages[0];
@@ -138,8 +138,16 @@ export async function dispatchInvoiceWhatsapp(env: WhatsappEnv, limit=12):Promis
       FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id
       LEFT JOIN customer_notification_consent x ON x.customer_id=c.id WHERE i.id=?`).bind(job.invoice_id).first<Row>();
     const result:Result=row?await sendInvoiceWhatsapp(env,row):{status:"skipped",reason:"unavailable_invoice"};
-    await db.prepare("UPDATE invoice_whatsapp_delivery SET status=?,reason=?,provider_message_id=?,provider_error_code=?,updated_at=datetime('now') WHERE invoice_id=? AND status='sending'")
-      .bind(result.status,result.reason||null,result.providerId||null,result.providerCode||null,job.invoice_id).run();
+    const saved=await db.prepare(`UPDATE invoice_whatsapp_delivery SET status=?,reason=?,provider_message_id=?,provider_error_code=?,updated_at=datetime('now')
+      WHERE invoice_id=? AND status='sending' AND (? IS NULL OR NOT EXISTS (
+        SELECT 1 FROM invoice_whatsapp_delivery WHERE provider_message_id=? AND invoice_id<>?))`)
+      .bind(result.status,result.reason||null,result.providerId||null,result.providerCode||null,job.invoice_id,result.providerId||null,result.providerId||null,job.invoice_id).run();
+    // A reused provider ID must never be attached to another invoice. The send may
+    // already have happened: leave it unconfirmed and continue without replay.
+    if(result.providerId&&Number(saved.meta?.changes)===0){
+      await db.prepare("UPDATE invoice_whatsapp_delivery SET status='unknown',reason='uncertain',updated_at=datetime('now') WHERE invoice_id=? AND status='sending'")
+        .bind(job.invoice_id).run();
+    }
   }
 }
 
