@@ -143,3 +143,34 @@ and RouterOS readback. Aggregate bandwidth requires an explicit tested
 RouterOS shaping policy; `shared-users` limits simultaneous logins only.
 This feature's observation digest is not the existing CGNAT accounting
 ledger and cannot replace any applicable IP-log preservation requirement.
+
+
+### Guest release acceptance: elapsed validity, aggregate cap, accounting
+
+- **Elapsed offer**: With a synthetic one-hour order, record its start only
+  after verified device provisioning at 12:00 UTC. Disconnect at 12:05,
+  attempt to reconnect at 13:01, and verify both that the router denies it
+  and that the independent ERP expiry job revokes a session still connected
+  at 13:00. Repeat after a collector restart and duplicate payment receipt;
+  neither may rebase the original expiry. RouterOS
+  [`limit-uptime`](https://manual.mikrotik.com/docs/cli-reference/ip/hotspot/user/)
+  counts connected time; it is not the wall-clock expiry.
+- **Household cap**: Check the number of simultaneous accepted logins and
+  aggregate throughput separately with two concurrent synthetic devices.
+  [`shared-users`](https://manual.mikrotik.com/docs/authentication-authorization-accounting/hotspot-captive-portal/)
+  is not proof that their combined traffic is shaped. Verify other customers'
+  profiles and queues are unchanged and the rollback restores only owned rules.
+- **Accounting preservation**: Never run the short Hotspot observation/KV
+  cache expiry against the sole CGNAT or accounting archive. Before enabling
+  accounting deletion, establish the currently applicable retention schedule,
+  scoped preservation holds and restore/export tests. A fixed 90-day TTL is
+  not three calendar months (Nov 28 to Feb 28 is 92 days).
+- **License verification**: The
+  [published 2020 ISP guideline](https://lims.btrc.gov.bd/uploads/service_guideline/Regulatory%20and%20Licensing%20Guideline%20for%20Internet%20Service%20Provider%20%28ISP%29%20in%20Bangladesh.pdf)
+  discusses Wi-Fi permission in §19, specified record retention and
+  preservation on request in §25.4, and cybercafé registers in §38. The
+  cybercafé clause is not by itself evidence of a general Hotspot GPS,
+  fingerprint or NID requirement. Confirm the current license, applicable
+  subsequent rules and the current [IP-log directive](https://btrc.gov.bd/pages/static-pages/6922dbac933eb65569e0bc0b)
+  before making compliance claims. These are production acceptance cases,
+  not lab results or legal sign-off.
