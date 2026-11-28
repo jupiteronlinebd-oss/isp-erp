@@ -14,10 +14,11 @@ let oldDeleteStarted;
 const pendingOldDelete = new Promise(resolve => { oldDeleteStarted = resolve; });
 const blockedOldDelete = new Promise(resolve => { releaseOldDelete = resolve; });
 const requests = [], destinations = [], transport = [];
-function load(origin, platform = 'android') {
+function load(origin, platform = 'android', browserLocation = platform === 'web' ? new URL(origin) : undefined) {
 const exports = {};
 vm.runInNewContext(compiled, {
   exports, process: { env: { EXPO_PUBLIC_ERP_ORIGIN: origin } }, URL, Headers, FormData, Response, console,
+  window: browserLocation ? { location: browserLocation } : undefined,
   fetch: async (url, init) => { requests.push(init.headers.get('Authorization')); destinations.push({url, redirect:init.redirect}); transport.push({credentials:init.credentials, cookie:init.headers.get('Cookie'), authorization:init.headers.get('Authorization')}); return Response.json({ success: true }); },
   require(id) {
     if (id === 'react-native') return { Platform: { OS: platform } };
@@ -108,3 +109,22 @@ await load('https://erp.example.test','web').apiRequest('/api/mobile/session',{c
 assert.deepEqual(transport.at(-1),{credentials:'include',cookie:null,authorization:null});
 assert.equal(reads,beforeWebReads,'Web cookie transport does not read native SecureStore');
 console.log('PASS native bearer-only transport, no caller credentials, preserved web cookie mode (mock transport; device enforcement still required)');
+
+// A served PWA belongs to its actual trusted HTTPS origin, not a native build's
+// environment. Neither HTTP nor SSR may fall back to that other installation.
+const browserReads = reads;
+const portableWeb = load('https://different-build.example.test', 'web', new URL('https://self-host.example.test:8443/mobile-app/'));
+assert.equal(portableWeb.ERP_ORIGIN, 'https://self-host.example.test:8443');
+await portableWeb.apiRequest('/api/mobile/unified-login', {method:'POST',body:JSON.stringify({identifier:'fixture',password:'fixture-only'})});
+assert.deepEqual(destinations.at(-1), {url:'https://self-host.example.test:8443/api/mobile/unified-login',redirect:'error'});
+assert.deepEqual(transport.at(-1), {credentials:'include',cookie:null,authorization:null});
+assert.equal(reads,browserReads);
+const beforeRejectedWeb = requests.length;
+for (const location of [new URL('http://self-host.example.test/mobile-app/'), null]) {
+  const untrustedWeb = load('https://different-build.example.test','web',location);
+  assert.equal(untrustedWeb.ERP_ORIGIN,'');
+  await assert.rejects(untrustedWeb.apiRequest('/api/mobile/unified-login'), /HTTPS origin/);
+}
+assert.equal(requests.length,beforeRejectedWeb);
+assert.equal(reads,browserReads);
+console.log('PASS web/PWA origin binding: native config ignored, custom HTTPS port preserved, HTTP and SSR fail closed');

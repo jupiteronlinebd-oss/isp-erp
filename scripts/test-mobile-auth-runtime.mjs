@@ -64,6 +64,7 @@ function fixture({ os = 'android', saved = null, respond, foregroundPermissionGr
   const timeout = (callback, delay) => { const id = ++timerId; timers.set(id, { callback, delay }); return id; };
   const globals = {
     Response, Request, Headers, FormData, URL, console, process: { env: { EXPO_PUBLIC_ERP_ORIGIN: fixtureOrigin } },
+    window: os === 'web' ? { location: new URL(fixtureOrigin) } : undefined,
     setTimeout: timeout, clearTimeout: id => timers.delete(id),
     setInterval: () => ++timerId, clearInterval() {},
     fetch: async (url, init) => {

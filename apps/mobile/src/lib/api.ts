@@ -1,7 +1,12 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
-export const ERP_ORIGIN = (process.env.EXPO_PUBLIC_ERP_ORIGIN || 'https://erp.jupiterbd.net').replace(/\/$/, '');
+// The bundled web/PWA shell may be served by a different authorized ERP installation.
+// Never send browser logins or recovery requests to the native build's configured host.
+// SSR and insecure browser origins cannot initiate authenticated API traffic.
+export const ERP_ORIGIN = Platform.OS === 'web'
+  ? (typeof window !== 'undefined' && window.location.protocol === 'https:' ? window.location.origin : '')
+  : (process.env.EXPO_PUBLIC_ERP_ORIGIN || 'https://erp.jupiterbd.net').replace(/\/$/, '');
 const SESSION_KEY = 'jupiter-mobile-session-v1';
 export type ActorKind = 'staff' | 'client';
 export type MobileIdentity = { kind: ActorKind; name: string; role: string; permissions: string[]; customerCode?: string; staffId?: number };
