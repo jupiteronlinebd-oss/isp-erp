@@ -70,9 +70,11 @@ export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
  * funds. A verified provider transaction must still bind the selected invoice
  * and amount before the settlement engine can be invoked.
  */
-export async function resolvePaybillOutstandingInvoices(db:D1Database,rawCode:string){
+export async function resolvePaybillOutstandingInvoices(db:D1Database,rawCode:string,customerAllowed?:(customerId:number)=>Promise<boolean>){
  const customer=await resolvePaybillCustomerCode(db,rawCode);
  if(!customer.matched)return {...customer,invoices:[]};
+ // Authorize the resolved customer before querying any invoice data.
+ if(customerAllowed&&!(await customerAllowed(customer.customerId)))return {matched:false as const,reason:"unknown_code" as const,invoices:[]};
  const rows=await db.prepare(
   "SELECT i.id,i.invoice_number,i.amount,i.status,"+
   "COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p "+
@@ -292,10 +294,11 @@ export async function dispatchLegacyPaybillRequest(request:Request,adapter?:Lega
   if(!scope)return compatibilityError(403,"merchant_scope_not_verified");
   const db=verified.db;
   if(verified.kind==="query"){
-   const result=await resolvePaybillOutstandingInvoices(db,verified.customerCode);
-   if(result.matched&&!(await inMerchantScope(db,result.customerId,scope)))
-    return compatibilityError(403,"merchant_scope_not_verified");
-   return noCache(adapter.encodeQuery(result,endpoint));
+   const result=await resolvePaybillOutstandingInvoices(db,verified.customerCode,
+    customerId=>inMerchantScope(db,customerId,scope));
+   // Do not distinguish unknown, ambiguous and out-of-scope customer codes in
+   // a provider response. A branch-scoped merchant must not enumerate others.
+   return noCache(adapter.encodeQuery(result.matched?result:{matched:false,reason:"unknown_code",invoices:[]},endpoint));
   }
   const payment=verified.payment;
   if(payment.gateway!==endpoint.gateway||payment.verifiedByServer!==true||
