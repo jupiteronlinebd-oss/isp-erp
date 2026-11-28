@@ -917,8 +917,13 @@ async function ingestOracleRouterMeasurement(request:Request,env:OracleSyncEnv,u
   const meta="oracle:v1:"+c.revision+":"+sample.event_id+":"+payloadHash;
   const guard="("+[registrationSnapshotSQL,registrationSnapshotSQL,registrationSnapshotSQL,routerSnapshotSQL,routerCollectionDeviceSQL].join(" AND ")+")";
   const args=[oracleKey,regRaw,testKey,testRaw,key,raw,...routerSnapshotArgs(row),...routerCollectionDeviceArgs(row,c.device_id)];
-  const conflict="EXISTS(SELECT 1 FROM nms_metric_samples s WHERE s.device_id=? AND s.entity_kind='device' AND s.entity_key=? AND s.source_timestamp=? AND (s.agent_id IS NOT NULL OR s.metric_text IS NOT ? OR NOT EXISTS(SELECT 1 FROM json_each(?) r WHERE json_extract(r.value,'$.key')=s.metric_key AND json_extract(r.value,'$.value') IS s.metric_value)))";
-  const conflictArgs=[c.device_id,entity,stamp,meta,metrics];
+  // The event is immutable within its device/source/revision while any
+  // of its metric rows are retained. A retry cannot turn an older reading
+  // into a fresh observation merely by changing its source timestamp.
+  // Preserve the existing retention boundary and the exact same-time ACK.
+  const eventPrefix="oracle:v1:"+c.revision+":"+sample.event_id+":";
+  const conflict="(EXISTS(SELECT 1 FROM nms_metric_samples s WHERE s.device_id=? AND s.entity_kind='device' AND s.entity_key=? AND s.source_timestamp=? AND (s.agent_id IS NOT NULL OR s.metric_text IS NOT ? OR NOT EXISTS(SELECT 1 FROM json_each(?) r WHERE json_extract(r.value,'$.key')=s.metric_key AND json_extract(r.value,'$.value') IS s.metric_value))) OR EXISTS(SELECT 1 FROM nms_metric_samples s WHERE s.device_id=? AND s.entity_kind='device' AND s.entity_key=? AND s.source_timestamp<>? AND substr(s.metric_text,1,length(?))=?))";
+  const conflictArgs=[c.device_id,entity,stamp,meta,metrics,c.device_id,entity,stamp,eventPrefix,eventPrefix];
   const result=await env.DB.batch([
    env.DB.prepare("SELECT "+guard+" AS authorized,"+conflict+" AS conflict").bind(...args,...conflictArgs),
    env.DB.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,agent_id) SELECT ?,'device',?,json_extract(r.value,'$.key'),json_extract(r.value,'$.value'),?,?,NULL FROM json_each(?) r WHERE "+guard+" AND NOT "+conflict+" ON CONFLICT(device_id,entity_kind,entity_key,metric_key,source_timestamp) DO NOTHING").bind(c.device_id,entity,meta,stamp,metrics,...args,...conflictArgs),
@@ -927,7 +932,7 @@ async function ingestOracleRouterMeasurement(request:Request,env:OracleSyncEnv,u
   const check=result[0]?.results?.[0] as {authorized?:number;conflict?:number}|undefined;
   if(check?.authorized===0)return noStore({success:false,error:"Measurement authorization changed"},409);
   if(check?.authorized!==1)throw Error("Missing authorization result");
-  if(check.conflict===1)return noStore({success:false,error:"Conflicting measurement at existing timestamp"},409);
+  if(check.conflict===1)return noStore({success:false,error:"Conflicting retained measurement event or timestamp"},409);
   if(check.conflict!==0||Number((result[2]?.results?.[0] as any)?.retained)!==sample.metrics.length)throw Error("Missing exact measurement commit");
   return noStore({success:true,router_id:id,device_id:c.device_id,revision:c.revision,event_id:sample.event_id,source_timestamp:stamp,accepted_metrics:sample.metrics.length,payload_hash:payloadHash});
  }catch{return noStore({success:false,error:"Measurement storage unavailable"},503)}

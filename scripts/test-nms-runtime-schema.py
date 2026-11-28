@@ -912,6 +912,13 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  beforeBatch=()=>put(collectKey,{revoked:true});assert.equal((await send()).status,409);assert.equal(count(),0);db.prepare("UPDATE settings SET value=? WHERE key=?").run(stored,collectKey);
  const first=await send();assert.equal(first.status,200);const receipt=await first.json();assert.equal(receipt.accepted_metrics,13);assert.equal(receipt.event_id,sample.event_id);assert.equal(count(),13);
  assert.deepEqual(await (await send()).json(),receipt);assert.equal(count(),13);
+ const shifted=new Date(Date.parse(sample.source_timestamp)+1000).toISOString();
+ assert.equal((await send({...sample,source_timestamp:shifted})).status,409);assert.equal(count(),13);
+ assert.equal((await send({...sample,source_timestamp:shifted,measured:{...sample.measured,rx_bps:2501}})).status,409);assert.equal(count(),13);
+ // Partial retained metric history must still fence a retimestamped event.
+ db.prepare("DELETE FROM nms_metric_samples WHERE metric_key='cpu_load_percent'").run();
+ assert.equal((await send({...sample,source_timestamp:shifted})).status,409);assert.equal(count(),12);
+ assert.deepEqual(await (await send()).json(),receipt);assert.equal(count(),13);
  const exactQuery=(overrides={})=>"measurements=1&receipt_only=1&"+new URLSearchParams({revision:receipt.revision,event_id:receipt.event_id,source_timestamp:receipt.source_timestamp,payload_hash:receipt.payload_hash,...overrides});
  const lookup=(overrides={},token=cfg.ingest_token)=>machine(exactQuery(overrides),token);
  assert.deepEqual(await (await lookup()).json(),receipt);
