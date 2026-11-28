@@ -18,6 +18,7 @@ INSERT INTO erp_mikrotik_routers VALUES(1,'Router A',1),(2,'Inactive',0);
 INSERT INTO packages VALUES(1,1),(2,2);
 INSERT INTO customers VALUES(1,1,NULL),(2,1,'2025-01-01');`);
 sqlite.exec(readFileSync(migration,"utf8"));
+sqlite.exec(readFileSync("migrations/2026-11-28_hotspot_observations.sql","utf8"));
 const DB={
  prepare(sql){
   return {bind(...args){return {
@@ -42,7 +43,7 @@ const modules={
  },
  "../lib/customer-connection.server":{linkedCustomerRouter:async()=>({router_id:1})},
  "../../workers/lib/gateway-credential-vault":{readGatewayTenant:async()=>tenant},
- "../../workers/lib/hotspot-lifecycle":{listHotspotProfiles:async(ctx,routerId)=>{
+ "../../workers/lib/hotspot-lifecycle":{validHotspotDeviceLimit:n=>Number.isInteger(n)&&n>=1&&n<=32,listHotspotProfiles:async(ctx,routerId)=>{
   ++routerReads;assert.equal(ctx.tenantId,"test-a");assert.equal(routerId,1);
   return routerAvailable?{profiles:["One device","সিঙ্গেল"]}:{profiles:[],error:"ROUTER_UNAVAILABLE"};
  }}

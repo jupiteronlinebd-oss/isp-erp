@@ -73,7 +73,9 @@ assert.equal((await lookup(mine,{method:"GET"})).status,405);
 assert.equal((await lookup(mine,{},"isp-b")).status,404);
 assert.equal((await lookup(mine,{},slug,now,{...env,CACHE:{get:async()=>JSON.stringify(["isp-b",origin])}})).status,404);
 for(const id of ["A-1","not-found","A-2"]) assert.deepEqual(await (await lookup({kind:"code",identifier:id},{cookie:""})).json(),{status:"verification_required"});
-for(const body of [mine,{kind:"username",identifier:"LOGIN-A"},{kind:"code",identifier:"a-1"},{kind:"mobile",identifier:"01712-345678"}]){
+assert.deepEqual(await (await lookup({query:"A-2"},{cookie:""})).json(),{status:"verification_required"});
+assert.deepEqual(await (await lookup({query:"A-2"})).json(),{status:"no_match"});
+for(const body of [mine,{query:"01712345678"},{kind:"username",identifier:"LOGIN-A"},{kind:"code",identifier:"a-1"},{kind:"mobile",identifier:"01712-345678"}]){
  const r=await lookup(body);assert.equal(r.status,200);assert.match(r.headers.get("Cache-Control"),/no-store/);const raw=await r.text();
  assert.doesNotMatch(raw,/1712345678|Private address|Other|01812345678/);
  const out=JSON.parse(raw);assert.equal(out.status,"verified");

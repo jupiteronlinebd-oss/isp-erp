@@ -2,7 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { linkedCustomerRouter } from "../lib/customer-connection.server";
 import { readGatewayTenant } from "../../workers/lib/gateway-credential-vault";
-import { listHotspotProfiles, type HotspotContext, type NativeHotspotTransport } from "../../workers/lib/hotspot-lifecycle";
+import { listHotspotProfiles, validHotspotDeviceLimit, type HotspotContext, type NativeHotspotTransport } from "../../workers/lib/hotspot-lifecycle";
 
 type Target = "package" | "customer" | "router";
 type Operation = Target | "routers" | "profiles";
@@ -56,10 +56,10 @@ async function router(db: D1Database, tenant: string, routerId: number) {
 }
 async function pack(db: D1Database, tenant: string, packageId: number) {
   return db.prepare(`SELECT p.id,p.mikrotik_router_id routerId,COALESCE(h.allow_free_hotspot,0) enabled,
-    h.hotspot_profile_name profile,COALESCE(h.revision,0) revision
+    h.hotspot_profile_name profile,COALESCE(h.max_hotspot_devices,1) maxDevices,COALESCE(h.revision,0) revision
     FROM packages p LEFT JOIN hotspot_package_policies h ON h.package_id=p.id AND h.tenant_id=?
     WHERE p.id=? AND ${identity}`).bind(tenant,packageId,tenant).first<{
-    id:number; routerId:number|null; enabled:number; profile:string|null; revision:number;
+    id:number; routerId:number|null; enabled:number; profile:string|null; maxDevices:number; revision:number;
   }>();
 }
 async function customer(db: D1Database, tenant: string, customerId: number) {
@@ -117,7 +117,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
     if(policy.target==="profiles"){
       const item=await router(db,tenantId,rowId);
       if(!item||!item.enabled)return failure("Select a router with an enabled local Hotspot policy.",409);
-      const {profiles,error}=await listHotspotProfiles(ctx,rowId,native);
+      const maxDevices=input.maxDevices??1;
+      if(!validHotspotDeviceLimit(maxDevices))return failure("Invalid device limit.",400);
+      const {profiles,error}=await listHotspotProfiles(ctx,rowId,native,maxDevices);
       if(error)return failure("Hotspot profiles could not be verified on the configured router.",503);
       return data({ok:true,state:profiles});
     }
@@ -131,21 +133,23 @@ export async function action({ request, context }: ActionFunctionArgs) {
       const row=await pack(db,tenantId,rowId);
       if(!row)return failure("Package unavailable.",404);
       const profile=enabled ? nativeString(input.profile) : null;
+      const maxDevices=input.maxDevices??row.maxDevices;
+      if(!validHotspotDeviceLimit(maxDevices))return failure("Invalid device limit.",400);
       if(enabled&&(!row.routerId||!profile))return failure("Select a verified Hotspot profile on the package's saved router.",400);
       if(enabled){
         const supported=await router(db,tenantId,row.routerId!);
         if(!supported?.enabled)return failure("Local Hotspot is not configured on this package's router.",409);
-        const {profiles,error}=await listHotspotProfiles(ctx,row.routerId!,native);
+        const {profiles,error}=await listHotspotProfiles(ctx,row.routerId!,native,maxDevices);
         if(error)return failure("Hotspot profiles could not be verified on the configured router.",503);
-        if(!profiles.includes(profile!))return failure("Hotspot profile unavailable or not single-session.",409);
+        if(!profiles.includes(profile!))return failure("Hotspot profile unavailable or does not match the device limit.",409);
       }
-      mutation=db.prepare(`INSERT INTO hotspot_package_policies(tenant_id,package_id,allow_free_hotspot,hotspot_profile_name)
-        SELECT ?,?,?,? WHERE ${identity} AND EXISTS(SELECT 1 FROM packages WHERE id=? AND mikrotik_router_id IS ?)
+      mutation=db.prepare(`INSERT INTO hotspot_package_policies(tenant_id,package_id,allow_free_hotspot,hotspot_profile_name,max_hotspot_devices)
+        SELECT ?,?,?,?,? WHERE ${identity} AND EXISTS(SELECT 1 FROM packages WHERE id=? AND mikrotik_router_id IS ?)
         AND COALESCE((SELECT revision FROM hotspot_package_policies WHERE tenant_id=? AND package_id=?),0)=?
         ON CONFLICT(tenant_id,package_id) DO UPDATE SET allow_free_hotspot=excluded.allow_free_hotspot,
-        hotspot_profile_name=excluded.hotspot_profile_name,revision=hotspot_package_policies.revision+1`)
-        .bind(tenantId,rowId,enabled,profile,tenantId,rowId,row.routerId,tenantId,rowId,rev);
-      values={enabled,profile};
+        hotspot_profile_name=excluded.hotspot_profile_name,max_hotspot_devices=excluded.max_hotspot_devices,revision=hotspot_package_policies.revision+1`)
+        .bind(tenantId,rowId,enabled,profile,maxDevices,tenantId,rowId,row.routerId,tenantId,rowId,rev);
+      values={enabled,profile,maxDevices};
     }else if(policy.target==="router"){
       const row=await router(db,tenantId,rowId);
       if(!row)return failure("Active router unavailable.",404);

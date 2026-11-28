@@ -3,7 +3,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 
 type Target = "package" | "customer" | "router";
 type State = {
-  revision:number; enabled:number; routerId?:number|null; profile?:string|null;
+  revision:number; enabled:number; routerId?:number|null; profile?:string|null; maxDevices?:number;
   packageEnabled?:number; username?:string|null; status?:string; checkedAt?:number|null;
   errorCode?:string|null; server?:string|null; routerIdentity?:string|null; pool?:string|null; expiredProfile?:string|null; redirect?:number;
 };
@@ -35,8 +35,9 @@ function HotspotSettingsRecord({target,id}:{target:Target;id:number}){
   const [record,setRecord]=useState<State|null>(null),[message,setMessage]=useState("");
   const [busy,setBusy]=useState(false),[fault,setFault]=useState(false),[show,setShow]=useState(false);
   const [enabled,setEnabled]=useState(false),[profile,setProfile]=useState(""),[profiles,setProfiles]=useState<string[]>([]);
+  const [maxDevices,setMaxDevices]=useState(1);
   const mounted=useRef(false);
-  function install(value:State){setRecord(value);setEnabled(Boolean(value.enabled));setProfile(value.profile||"");}
+  function install(value:State){setRecord(value);setEnabled(Boolean(value.enabled));setProfile(value.profile||"");setMaxDevices(value.maxDevices??1);}
   useEffect(()=>{
     mounted.current=true;
     const abort=new AbortController();
@@ -46,11 +47,11 @@ function HotspotSettingsRecord({target,id}:{target:Target;id:number}){
     return ()=>{mounted.current=false;abort.abort();};
   },[target,id]);
   async function refreshProfiles(){
-    if(!record?.routerId||busy)return;
+    if(!record?.routerId||busy||!Number.isInteger(maxDevices)||maxDevices<1||maxDevices>32)return;
     setBusy(true);setFault(false);setMessage("");
     try{
-      const {state}=await post<string[]>({target:"profiles",id:record.routerId});
-      if(mounted.current){setProfiles(state);if(!state.includes(profile))setProfile("");if(!state.length)setMessage("No verified single-session Hotspot profiles were found.");}
+      const {state}=await post<string[]>({target:"profiles",id:record.routerId,maxDevices});
+      if(mounted.current){setProfiles(state);if(!state.includes(profile))setProfile("");if(!state.length)setMessage("No verified Hotspot profiles match this device limit.");}
     }catch(error){if(mounted.current){setMessage((error as Error).message);setFault(true);}}
     finally{if(mounted.current)setBusy(false);}
   }
@@ -59,7 +60,7 @@ function HotspotSettingsRecord({target,id}:{target:Target;id:number}){
     const f=new FormData(event.currentTarget);
     setBusy(true);setFault(false);setMessage("");
     try {
-      const result=await post<State>({target,id,enabled,revision:record.revision,profile,
+      const result=await post<State>({target,id,enabled,revision:record.revision,profile,...(target==="package"?{maxDevices}:{}),
         ...(target==="router"?{server:String(f.get("server")||""),routerIdentity:String(f.get("routerIdentity")||""),pool:String(f.get("pool")||""),
           expiredProfile:String(f.get("expiredProfile")||""),redirect:f.get("redirect")==="on"}:{})});
       if(mounted.current){install(result.state);setMessage(result.message||"Saved.");}
@@ -77,6 +78,8 @@ function HotspotSettingsRecord({target,id}:{target:Target;id:number}){
         {t(target==="router"?"Allow local Hotspot on this router":"Enable Free Hotspot Access")}</label>
       {target==="package"&&<>
         <small>{t("Save the package’s MikroTik router before selecting its Hotspot profile.")}</small>
+        <label>{t("Maximum simultaneous Hotspot devices")}<input type="number" min={1} max={32} required value={maxDevices}
+          onChange={e=>{setMaxDevices(Number(e.target.value));setProfile("");setProfiles([]);}} style={control}/></label>
         <button type="button" disabled={!record.routerId||busy} onClick={()=>void refreshProfiles()} style={{justifySelf:"start"}}>
           {t("Read Hotspot profiles from the router")}</button>
         <label>{t("Hotspot profile")}<select required={enabled} disabled={busy} value={profile}

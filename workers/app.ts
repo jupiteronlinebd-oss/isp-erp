@@ -1,3 +1,4 @@
+import {ingestHotspotObservation,pruneHotspotObservations} from "./lib/hotspot-observations";
 import { readGatewayTenant } from "./lib/gateway-credential-vault";
 import { nativeHotspotCommandPaths,runDueHotspotReconcile,type NativeHotspotTransport } from "./lib/hotspot-lifecycle";
 import {servePublicBillLookup,type PublicBillEnv} from "../app/lib/public-bill-lookup.server";
@@ -1827,6 +1828,8 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/api/ipn/mfs-sms-ingest") return securityHeaders(await handleMfsSmsIngest(request,env as Env & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;MFS_SMS_INGEST_MODE?:string}));
+    const hotspotObservation=/^\/api\/v1\/hotspot\/log-session\/(\d+)$/.exec(path);
+    if(hotspotObservation)return securityHeaders(await ingestHotspotObservation(request,env,Number(hotspotObservation[1])));
     const page = documentPath(path);
     const billLookup=/^\/api\/v1\/public\/([a-z0-9-]{1,63})\/lookup-bill$/.exec(path);
     if(billLookup)return securityHeaders(await servePublicBillLookup(request,env as PublicBillEnv,billLookup[1]),true);
@@ -2034,6 +2037,7 @@ export default {
       if(hotspotTenant) ctx.waitUntil((async()=>{
         const tenantId=await readGatewayTenant(env.DB);
         if(!tenantId||tenantId!==hotspotTenant)return;
+        if(new Date(event.scheduledTime).getUTCMinutes()===0)ctx.waitUntil(pruneHotspotObservations(env).catch(()=>console.warn("Hotspot retention unavailable")));
         await runDueHotspotReconcile({...env,tenantId},nativeHotspotTransport(env),new Date(event.scheduledTime));
       })().catch(()=>console.error("Scheduled Hotspot reconciliation unavailable")));
       ctx.waitUntil(evaluateUpstreamVendorAlerts(env.DB,event.scheduledTime).catch(()=>console.error("Scheduled upstream observation unavailable")));

@@ -42,7 +42,7 @@ The existing five-minute schedule only runs Hotspot reconciliation if
 `HOTSPOT_RUNTIME_TENANT_ID` equals the installed DB tenant ID. Leave it unset
 until a lab RouterOS readback and rollback exercise is complete. For a local
 Hotspot, use the ERP's configured approved HTTPS REST or certificate-validated API-SSL path, an exact router identity
-and server, and a profile with one shared login. Existing PPPoE credentials
+and server, and a profile matching the package device limit (one by default). Existing PPPoE credentials
 are decrypted only server-side when required. The reconciler verifies device
 ownership and result; an unverified outcome is never shown as applied.
 The native adapter uses the ERP's existing API-SSL framing with a fixed
@@ -77,3 +77,37 @@ extend customer expiry. Only the existing service-window policy can do that.
   are not claimed. No live provider, live router or customer data was used.
 
 Reference: [MikroTik HotSpot and captive portal](https://help.mikrotik.com/docs/spaces/ROS/pages/56459266/HotSpot%2B-%2BCaptive%2Bportal).
+
+## Package device limits and collector observations
+
+Apply `2026-11-28_hotspot_observations.sql` after the initial Hotspot
+migration. Existing packages retain a limit of 1. In Package Edit, set the
+number of **simultaneous** devices and select an existing RouterOS Hotspot
+profile whose observed `shared-users` equals that number. ERP never edits
+another package's shared profile or adopts a same-name unmanaged account.
+
+The same bill endpoint also accepts `{"query":"..."}` for compatibility
+with the sample form. It still requires a verified customer session and
+compares with **that customer's** identifier only. There is no browser
+payment initiation by customer ID.
+
+Session observation is off by default. The server-to-server endpoint
+`POST /api/v1/hotspot/log-session/{registrationId}` accepts an existing
+ingest bearer token for the exact active router registration and explicitly
+enabled `hotspot_observation_routers` row. Provision its separate
+`HOTSPOT_OBSERVATION_HMAC_KEY` (32 random bytes encoded as hex) in the verified
+tenant worker. Do not put either secret in captive portal HTML. Provide
+`event_id`, `hotspot_username`, `client_mac` and `nas_port_or_interface`
+only. The server derives tenant/customer/router IDs. It stores a per-account
+keyed MAC digest and a matching AP zone or Unknown, never raw client MAC or
+precise GPS. No browser collector, automatic location prompt, pre-ticked
+consent or legal statement is introduced. No staff location/alert screen
+or approval workflow is enabled in this increment.
+
+One open alert per customer can be recorded when distinct MAC digests
+in a rolling 24 hours exceed the selected limit plus two. This is a
+review signal, not proof of sharing: randomized MACs can inflate counts.
+It does not disconnect anybody. An hourly bounded retention job removes
+only this tenant's new session observations older than 90 days when the
+Hotspot runtime is configured. It does not remove alerts, accounting logs,
+or customer records. Monitor retention processing capacity before live use.

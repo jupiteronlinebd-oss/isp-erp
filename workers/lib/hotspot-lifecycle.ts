@@ -43,6 +43,7 @@ const nameOk=(value:unknown):value is string=>typeof value==="string"&&
 const routerIdWord=(id:unknown):id is string=>typeof id==="string"&&/^\*[A-Fa-f\d]{1,16}$/.test(id);
 const off=(x:unknown)=>x==="no"||x===false||x==="false";
 const on=(x:unknown)=>x==="yes"||x===true||x==="true";
+export const validHotspotDeviceLimit=(n:unknown):n is number=>typeof n==="number"&&Number.isInteger(n)&&n>=1&&n<=32;
 const withFields=(values:Write)=>Object.entries(values).map(([key,value])=>"="+key+"="+value);
 const queryWords=(filter:Filters={})=>Object.entries(filter).map(([key,value])=>"?"+key+"="+value);
 
@@ -121,8 +122,8 @@ const routerPolicy=(ctx:HotspotContext,id:number)=>ctx.DB.prepare(
 ).bind(ctx.tenantId,id).first<RouterPolicy>();
 
 /** Profiles for the authenticated settings UI; passwords/addresses are never returned. */
-export async function listHotspotProfiles(ctx:HotspotContext,routerId:number,withNative?:NativeHotspotTransport):Promise<{profiles:string[];error?:string}>{
- if(!tenantOk(ctx.tenantId)||!numberId(routerId))return {profiles:[],error:"HOTSPOT_INVALID_SCOPE"};
+export async function listHotspotProfiles(ctx:HotspotContext,routerId:number,withNative?:NativeHotspotTransport,maxDevices=1):Promise<{profiles:string[];error?:string}>{
+ if(!tenantOk(ctx.tenantId)||!numberId(routerId)||!validHotspotDeviceLimit(maxDevices))return {profiles:[],error:"HOTSPOT_INVALID_SCOPE"};
  try{
   const p=await routerPolicy(ctx,routerId);
   if(p?.allow_local_hotspot!==1||!nameOk(p.hotspot_server_name))return fail("HOTSPOT_CONFIGURATION_UNVERIFIED");
@@ -130,7 +131,7 @@ export async function listHotspotProfiles(ctx:HotspotContext,routerId:number,wit
   return await (await deviceFor(ctx,routerId,withNative))(async(device,verifyConfig)=>{
     await verifyIdentity(device,p.hotspot_router_identity);
     await localServer(device,server);
-    const profiles=(await device.list("userProfile")).filter(row=>String(row["shared-users"])==="1").map(row=>row.name).filter(nameOk);
+    const profiles=(await device.list("userProfile")).filter(row=>String(row["shared-users"])===String(maxDevices)).map(row=>row.name).filter(nameOk);
     await verifyConfig();
     if(JSON.stringify(await routerPolicy(ctx,routerId))!==JSON.stringify(p))return fail("HOTSPOT_CONFIGURATION_CHANGED");
     return {profiles:[...new Set(profiles)].sort((a,b)=>a.localeCompare(b))};
@@ -138,7 +139,7 @@ export async function listHotspotProfiles(ctx:HotspotContext,routerId:number,wit
  }catch(error){return {profiles:[],error:codeFor(error)};}
 }
 
-type ManagedAccount={username:string;server:string;marker:string;profile:string|null;enabled:boolean;password?:string};
+type ManagedAccount={maxDevices:number;username:string;server:string;marker:string;profile:string|null;enabled:boolean;password?:string};
 async function findManaged(device:HotspotDevice,d:ManagedAccount){
  // Router-level collision: never adopt a same-name record or an externally
  // created duplicate. Server-side query limits sensitive router inventory.
@@ -153,7 +154,7 @@ export async function applyLocalHotspot(device:HotspotDevice,desired:ManagedAcco
  if(desired.enabled){
   if(!nameOk(desired.profile))return fail("HOTSPOT_CONFIGURATION_UNVERIFIED");
   const profile=await one(device,"userProfile",desired.profile);
-  if(String(profile["shared-users"])!=="1")return fail("HOTSPOT_PROFILE_SHARED_USERS_MISMATCH");
+  if(!validHotspotDeviceLimit(desired.maxDevices)||String(profile["shared-users"])!==String(desired.maxDevices))return fail("HOTSPOT_PROFILE_SHARED_USERS_MISMATCH");
  }
  const existing=await findManaged(device,desired);
  if(desired.enabled&&desired.profile){
@@ -198,9 +199,9 @@ const customer=(ctx:HotspotContext,customerId:number)=>ctx.DB.prepare(`SELECT c.
  control.desired_state AS control,legacy.desired_enabled AS legacy_enabled FROM customers c
  LEFT JOIN customer_connection_control control ON control.customer_id=c.id
  LEFT JOIN customer_mikrotik_service_desired legacy ON legacy.customer_id=c.id WHERE c.id=?`).bind(customerId).first<Customer>();
-type PackagePolicy={allow_free_hotspot:number;hotspot_profile_name:string|null;revision:number};
+type PackagePolicy={allow_free_hotspot:number;hotspot_profile_name:string|null;max_hotspot_devices:number;revision:number};
 const packagePolicy=(ctx:HotspotContext,id:number|null)=>id===null?Promise.resolve(null):ctx.DB.prepare(`
- SELECT hp.allow_free_hotspot,hp.hotspot_profile_name,hp.revision FROM hotspot_package_policies hp
+ SELECT hp.allow_free_hotspot,hp.hotspot_profile_name,hp.max_hotspot_devices,hp.revision FROM hotspot_package_policies hp
  JOIN packages p ON p.id=hp.package_id AND p.is_active=1 WHERE hp.tenant_id=? AND hp.package_id=?`)
  .bind(ctx.tenantId,id).first<PackagePolicy>();
 const normalized=(s:string|null)=>String(s??"").trim().toLowerCase();
@@ -324,7 +325,7 @@ export async function reconcileHotspotCustomer(ctx:HotspotContext,customerId:num
     bound=true;
    };
    try {
-    await applyLocalHotspot(device,{username,server,profile:policy?.hotspot_profile_name??null,enabled:desired==="active",password:secret,
+    await applyLocalHotspot(device,{maxDevices:policy?.max_hotspot_devices??1,username,server,profile:policy?.hotspot_profile_name??null,enabled:desired==="active",password:secret,
       marker:"erp-hotspot:"+lease.ownership_key},beforeWrite);
    } catch(error) {
     // A known managed row may be removed by a router rollback. Recreate only
@@ -333,7 +334,7 @@ export async function reconcileHotspotCustomer(ctx:HotspotContext,customerId:num
     try{secret=await decryptPppoeSecret(c.pppoe_secret_ciphertext,ctx.PPPOE_ENCRYPTION_KEY);}
     catch{return fail("HOTSPOT_SOURCE_SECRET_UNAVAILABLE");}
     if(!secret||secret.length>256)return fail("HOTSPOT_SOURCE_SECRET_UNAVAILABLE");
-    await applyLocalHotspot(device,{username,server,profile:policy?.hotspot_profile_name??null,enabled:true,password:secret,
+    await applyLocalHotspot(device,{maxDevices:policy?.max_hotspot_devices??1,username,server,profile:policy?.hotspot_profile_name??null,enabled:true,password:secret,
       marker:"erp-hotspot:"+lease.ownership_key},beforeWrite);
    }
    await verifyWriteScope();

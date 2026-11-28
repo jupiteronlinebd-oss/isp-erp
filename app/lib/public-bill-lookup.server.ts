@@ -83,7 +83,7 @@ export const maskRegisteredMobile=(v:unknown)=>{
  const n=typeof v==="string"?normalizeMobile(v):null;
  return n?n.slice(0,3)+"****"+n.slice(-3):null;
 };
-type Lookup={kind:"mine"}|{kind:"username"|"code"|"mobile";identifier:string};
+type Lookup={kind:"mine"}|{kind:"username"|"code"|"mobile"|"query";identifier:string};
 async function decode(request:Request):Promise<Lookup|null>{
  if((request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase()!=="application/json")return null;
  if(Number(request.headers.get("Content-Length")||0)>maxBody)return null;
@@ -99,6 +99,10 @@ async function decode(request:Request):Promise<Lookup|null>{
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
   const input=value as Record<string,unknown>;
   if(input.kind==="mine"&&Object.keys(input).length===1)return {kind:"mine"};
+  if(Object.keys(input).length===1&&typeof input.query==="string"){
+   const identifier=input.query.trim();
+   return identifier&&identifier.length<=128&&!/[\x00-\x1f\x7f]/.test(identifier)?{kind:"query",identifier}:null;
+  }
   if(!["username","code","mobile"].includes(String(input.kind))||typeof input.identifier!=="string")return null;
   const id=input.identifier.trim();
   if(!id||id.length>128||/[\x00-\x1f\x7f]/.test(id))return null;
@@ -147,8 +151,11 @@ export async function servePublicBillLookup(request:Request,env:PublicBillEnv,sl
   const row=await owner.first<CustomerProjection>();
   if(!row)return reply({status:"verification_required"});
   if(lookup.kind!=="mine"){
-   const a=lookup.kind==="mobile"?normalizeMobile(row.phone||""):lookup.kind==="code"?normalized(row.client_code):normalized(row.pppoe_username);
-   if(!a||a!==normalized(lookup.identifier))return reply({status:"no_match"});
+   const matchesText=(value:string|null)=>Boolean(normalized(value))&&normalized(value)===normalized(lookup.identifier);
+   const phone=normalizeMobile(row.phone||"");
+   const mobile=phone!==null&&phone===normalizeMobile(lookup.identifier);
+   const match=lookup.kind==="mobile"?mobile:lookup.kind==="code"?matchesText(row.client_code):lookup.kind==="username"?matchesText(row.pppoe_username):mobile||matchesText(row.client_code)||matchesText(row.pppoe_username);
+   if(!match)return reply({status:"no_match"});
   }
   const zone=await readHrmTimeZone(env.DB);
   const day=workDate(now,zone),month=day.slice(0,7);

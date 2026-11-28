@@ -27,7 +27,8 @@ function fixtures(){
  (12,1,10,'manual_settled',NULL,'staff'),(13,2,10,'auto_settled','2026-12-01T10:00:00Z','provider-server-verify:fixture'),(14,1,10,'auto_settled','2026-12-01T10:00:00Z','provider-server-verify:fixture');`);
  local.exec(migration);
  local.exec(migration);
- local.exec(`INSERT INTO hotspot_package_policies VALUES('tenant-a',4,1,'one-only',1),('tenant-a',5,0,NULL,1),('tenant-b',4,1,'tenant-b-own',1);
+ local.exec(readFileSync('migrations/2026-11-28_hotspot_observations.sql','utf8'));
+ local.exec(`INSERT INTO hotspot_package_policies(tenant_id,package_id,allow_free_hotspot,hotspot_profile_name,revision) VALUES('tenant-a',4,1,'one-only',1),('tenant-a',5,0,NULL,1),('tenant-b',4,1,'tenant-b-own',1);
  INSERT INTO hotspot_router_policies(tenant_id,router_id,allow_local_hotspot,hotspot_server_name,hotspot_router_identity)
  VALUES('tenant-a',7,1,'portal-subscribers','fixture-router');
  INSERT INTO hotspot_customer_access(tenant_id,customer_id,hotspot_enabled,ownership_key) VALUES('tenant-a',10,1,'${crypto.randomUUID()}');`);
@@ -118,6 +119,7 @@ assert.equal((await run(before)).error,"HOTSPOT_RADIUS_ADAPTER_UNVERIFIED");
 assert.equal(device.writes.length,0);
 device.radius="false";
 device.shared="2";
+assert.equal((await listHotspotProfiles(ctx,7,device.transport,2)).profiles.join(","),"one-only");
 assert.equal((await run(before)).error,"HOTSPOT_PROFILE_SHARED_USERS_MISMATCH");
 assert.equal(device.writes.length,0);
 device.shared="1";
@@ -157,6 +159,10 @@ assert.equal(device.users[0].disabled,"yes","Explicit OFF remains authoritative"
 local.exec("UPDATE customer_connection_control SET desired_state='on';");
 assert.equal((await run(after)).state,"active");
 assert.equal(device.users[0].disabled,"no");
+local.exec("UPDATE hotspot_package_policies SET max_hotspot_devices=2 WHERE tenant_id='tenant-a' AND package_id=4");
+device.shared="2";
+assert.equal((await run(after)).state,"active");
+assert.ok(!device.writes.some(([path])=>path.includes("/profile/set")));
 local.exec("UPDATE customers SET pppoe_secret_ciphertext='cipher-b';");
 device.onWrite=()=>{throw Error("Synthetic uncertain router reply; never log raw passwords");};
 assert.equal((await run(after)).error,"HOTSPOT_ROUTER_UNCONFIRMED");
