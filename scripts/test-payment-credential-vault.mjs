@@ -54,5 +54,12 @@ console.log("PASS: atomic five-attempt step-up limiter, tenant/actor separation,
  const visible=(actor,superAdmin=0)=>draftDb.prepare(select).all(superAdmin,actor).map(x=>[x.branch_id,x.pop_id]);
  eq(visible(1),[[1,11],[1,11],[1,null]]);eq(visible(2),[[1,11],[1,11]]);eq(visible(4),[]);eq(visible(3,1),[[2,21],[1,11],[1,11],[1,null]]);
  draftDb.exec("DELETE FROM staff_branch_scopes WHERE staff_id=2");eq(create(2,1,11),0);eq(visible(2),[]);
+ // The request's cached role alone cannot grant tenant-wide visibility after demotion.
+ eq(visible(5),[]);eq(visible(99,1),[]);eq(visible(1,1),[[1,11],[1,11],[1,null]]);
+ eq(visible(3),[]);
+ draftDb.exec("UPDATE staff SET role='admin' WHERE id=3");eq(visible(3,1),[]);
+ draftDb.exec("INSERT INTO staff_branch_scopes VALUES(3,2,21)");eq(visible(3,1),[[2,21]]);
+ draftDb.exec("UPDATE staff SET is_active=0 WHERE id=3");eq(visible(3,1),[]);
+ draftDb.exec("UPDATE staff SET is_active=0 WHERE id=1");eq(visible(1),[]);
  draftDb.close();
  console.log("PASS: merchant draft read/write scope, active Branch/POP, tenant marker, stale password and revoked scope; synthetic SQLite");
