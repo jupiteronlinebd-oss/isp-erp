@@ -48,6 +48,9 @@ function runPortableManifestTests(validate,assert){
   for(const key of ["installationId","tenantId","credentialScope","whiteLabelAppId"])bad(m=>m.tenants[2][key]=m.tenants[0][key],"duplicate");
   bad(m=>m.tenants[0].endpoint.host=m.tenants[2].domains[0],"duplicate hostname");
   bad(m=>{m.tenants[0].endpoint.host="203.0.113.5";m.tenants[1].endpoint.host="203.0.113.5"},"duplicate public endpoint");
+  const forwarded=make();forwarded.tenants[0].endpoint.host="203.0.113.5";forwarded.tenants[1].endpoint.host="203.0.113.5";forwarded.tenants[1].endpoint.port=8444;good(forwarded);
+  const numericLabel=make();numericLabel.tenants[0].endpoint.host="node.0x7f.example.test";good(numericLabel);
+  for(const host of ["0x7f.0x0.0x0.0x1","127.0.0.0x1","erp.example.0x1","erp.example.0x","xn--.example.test","erp.xn--a.test"])bad(m=>m.tenants[0].endpoint.host=host,"canonical DNS or IPv4");
   bad(m=>m.tenants[1].storage.kvId=m.tenants[0].storage.sqliteId,"duplicate local storage");
   bad(m=>m.tenants[1].storage.objects.BACKUPS=m.tenants[1].storage.objects.CUSTOMER_DOCUMENTS,"duplicate local storage");
   bad(m=>m.tenants[0].storage.sqliteId="/var/lib/erp/database.sqlite","invalid identifier");

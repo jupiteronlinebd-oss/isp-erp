@@ -1,3 +1,9 @@
+function canonicalInstallationDnsHostname(value) {
+  if (typeof value !== "string" || value.length > 253 || !value.includes(".") ||
+    !/[a-z]/.test(value.split(".").at(-1)) || !value.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.exec(label)?.[0]===label)) return false;
+  // Reject alternate IPv4 spellings and invalid DNS/IDNA labels consistently.
+  try { return new URL("https://" + value).hostname === value; } catch { return false; }
+}
 // Offline declaration preflight only. This cannot attest to actual Cloudflare
 // resource ownership, TLS, deployed bindings, secret isolation or request security.
 // Never include credentials or customer records in the manifest.
@@ -12,12 +18,7 @@ export function validateInstallationManifest(manifest) {
     return true;
   };
   const slug = value => typeof value === "string" && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value);
-  const hostname = value => {
-    if (typeof value !== "string" || value.length > 253 || !value.includes(".") ||
-      !/[a-z]/.test(value.split(".").at(-1)) || !value.split(".").every(slug)) return false;
-    // Reject alternate IPv4 spellings that the WHATWG URL parser normalizes.
-    try { return new URL("https://" + value).hostname === value; } catch { return false; }
-  };
+  const hostname = canonicalInstallationDnsHostname;
   const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
   const kvId = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
   const packageId = value => typeof value === "string" && value.length <= 150 && /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/.test(value);
@@ -78,7 +79,7 @@ function validatePortableInstallationManifest(manifest) {
   const slug=v=>match(v,/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
   const uuid=v=>match(v,/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)&&v!=="00000000-0000-0000-0000-000000000000";
   const appId=v=>typeof v==="string"&&v.length<=150&&match(v,/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/);
-  const dns=v=>typeof v==="string"&&v.length<=253&&v.includes(".")&&/[a-z]/.test(v.split(".").at(-1))&&v.split(".").every(slug);
+  const dns=canonicalInstallationDnsHostname;
   const ipv4=v=>typeof v==="string"&&v.split(".").length===4&&v.split(".").every(x=>match(x,/^(0|[1-9][0-9]{0,2})$/)&&Number(x)<=255)&&Number(v.split(".")[0])>0&&Number(v.split(".")[0])<224;
   const privateIp=v=>{if(!ipv4(v))return false;const [a,b]=v.split(".").map(Number);return a===10||a===127||(a===172&&b>=16&&b<=31)||(a===192&&b===168);};
   const done=()=>({ok:errors.length===0,deployAllowed:false,errors});
