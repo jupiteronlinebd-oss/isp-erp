@@ -134,6 +134,30 @@ async function testStaleRefreshClosure(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(snapshot.owner,second,'Late result cannot overwrite current actor');
   assert.equal(snapshot.config.revision,8);
+  const current=render();
+  const unavailable=current.refresh();
+  pending[2]({ok:false,status:503});
+  await unavailable;
+  assert.equal(snapshot.config.revision,8,'Temporary outage retains same-login verified menu');
+  const older=current.refresh();
+  const newer=current.refresh();
+  pending[4]({ok:true,status:200,json:async()=>({...serverMenu,revision:9})});
+  await newer;
+  pending[3]({ok:false,status:401});
+  await older;
+  assert.equal(snapshot.config.revision,9,'Stale rejection cannot erase newer valid menu');
+  const revoked=current.refresh();
+  pending[5]({ok:false,status:401});
+  await revoked;
+  assert.equal(snapshot,null,'Current authentication rejection clears menu');
+  const restored=current.refresh();
+  pending[6]({ok:true,status:200,json:async()=>({...serverMenu,revision:10})});
+  await restored;
+  assert.equal(snapshot.config.revision,10,'Verified retry restores menu');
+  const forbidden=current.refresh();
+  pending[7]({ok:false,status:403});
+  await forbidden;
+  assert.equal(snapshot,null,'Current authorization rejection clears menu');
  }finally{cleanupSecond();}
 }
 const config={navigation:{items}};

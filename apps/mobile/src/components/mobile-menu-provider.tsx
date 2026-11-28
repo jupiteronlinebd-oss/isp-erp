@@ -32,6 +32,12 @@ export function MobileMenuProvider({children}:PropsWithChildren) {
     const requestId=++requestSequence.current;
     try {
       const response=await apiRequest('/api/mobile/menu');
+      // An explicit authentication/authorization rejection is not an
+      // offline outage. Revoke only the current login's latest snapshot.
+      if(response.status===401 || response.status===403){
+        if(mine===generation.current && requestId===requestSequence.current)setSnapshot(null);
+        return;
+      }
       if(!response.ok)return;
       const next=parseNativeMenu(await response.json());
       if(next && mine===generation.current && requestId===requestSequence.current)setSnapshot({owner:identity,config:next});
