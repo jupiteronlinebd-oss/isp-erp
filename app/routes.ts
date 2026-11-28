@@ -225,6 +225,10 @@ export default [
   route("api/orders", "routes/api.orders.tsx"),
   route("api/package-history", "routes/api.package-history.tsx"),
   route("api/pay", "routes/api.pay.tsx"),
+  // Legacy PayBill URL compatibility, same resource module, unique route IDs.
+  route("api/bkash-billquery", "routes/api.pay.tsx", { id: "legacy-bkash-billquery" }),
+  route("api/nagad-billquery", "routes/api.pay.tsx", { id: "legacy-nagad-billquery" }),
+  route("api/bkashPaymentNotification", "routes/api.pay.tsx", { id: "legacy-bkash-payment-notification" }),
   route("api/profile", "routes/api.profile.tsx"),
   route("api/sms-logs", "routes/api.sms-logs.tsx"),
   route("api/sms-send", "routes/api.sms-send.tsx"),
