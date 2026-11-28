@@ -15,7 +15,7 @@ const staffBody = { success: true, user: { name: 'Staff fixture', role: 'staff',
 const clientBody = { success: true, customer: { name: 'Client fixture', customerCode: 'C22' } };
 const json = (body, status = 200) => Response.json(body, { status });
 
-function fixture({ os = 'android', saved = null, respond, foregroundPermissionGranted = true }) {
+function fixture({ os = 'android', saved = null, respond, foregroundPermissionGranted = true, beforePosition }) {
   const requests = [];
   const secure = new Map(saved ? [[sessionKey, JSON.stringify(saved)]] : []);
   const hooks = [];
@@ -101,7 +101,10 @@ function fixture({ os = 'android', saved = null, respond, foregroundPermissionGr
       Accuracy: { Balanced: 3 },
       requestForegroundPermissionsAsync: async () => ({ granted: true }),
       getForegroundPermissionsAsync: async () => ({ granted: foregroundPermissionGranted }),
-      getCurrentPositionAsync: async () => ({ coords: { latitude: 23.7, longitude: 90.4, accuracy: 10 }, timestamp: Date.now() }),
+      getCurrentPositionAsync: async () => {
+        if (beforePosition) await beforePosition();
+        return { coords: { latitude: 23.7, longitude: 90.4, accuracy: 10 }, timestamp: Date.now() };
+      },
     },
     '@/lib/api': api,
     './staff-session-policy': load('apps/mobile/src/auth/staff-session-policy.ts', {}),
@@ -505,6 +508,48 @@ for (const oldStatus of [200, 401]) {
   assert.equal(app.value.error, '', 'Stale sign-in failure must not show a false error banner');
   assert.deepEqual(app.requests.map(request => request.path),
     ['/api/mobile/unified-login', '/api/mobile/unified-login', '/api/client/me']);
+}
+
+
+ // A GPS permission dialog can background and foreground the Android app
+ // while an explicit new login is waiting for a fix. An older retained
+ // session must not supersede the user's explicit account selection.
+{
+  let releasePosition;
+  const pendingPosition = new Promise(resolve => { releasePosition = resolve; });
+  let oldIdentityChecks = 0;
+  const app = fixture({
+    saved: bound('staff', TOKEN_A),
+    beforePosition: () => pendingPosition,
+    respond: request => {
+      if (request.path === '/api/mobile/session') {
+        oldIdentityChecks++;
+        return oldIdentityChecks === 1 ? json({ error: 'Temporary outage' }, 503) : json(staffBody);
+      }
+      if (request.path === '/api/mobile/unified-login') {
+        assert.equal(request.authorization, null);
+        return json({ success: true, kind: 'client', mobileToken: TOKEN_B });
+      }
+      if (request.path === '/api/client/me') {
+        assert.equal(request.authorization, `Bearer ${TOKEN_B}`);
+        return json(clientBody);
+      }
+      throw Error('Unexpected request during account transition: ' + request.path);
+    },
+  });
+  await app.flush();
+  assert.equal(app.value.identity, null);
+  const explicitLogin = app.value.login({ identifier: 'new-client', password: 'fixture' });
+  await app.flush();
+  await app.foreground();
+  assert.equal(oldIdentityChecks, 1, 'Passive foreground restore must not supersede a GPS-delayed explicit login');
+  assert.equal(app.value.identity, null, 'The retained old actor cannot become visible during a new login');
+  releasePosition();
+  await explicitLogin;
+  await app.flush();
+  assert.equal(app.value.identity?.kind, 'client');
+  assert.deepEqual(app.saved, bound('client', TOKEN_B));
+  assert.equal(app.value.loading, false);
 }
 
 console.log('Mobile auth runtime: web discovery, transient restore, foreground revalidation, confirmed revocation, new-login isolation, overlapping login ordering and verified identities passed');

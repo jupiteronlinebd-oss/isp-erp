@@ -66,7 +66,11 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   const [retryOnForeground, setRetryOnForeground] = useState(false);
   // Invalidate older restore requests when the user starts a new login/logout.
   const sessionRevision = useRef(0);
+  // Foreground recovery is passive: a GPS permission prompt may emit an
+  // AppState active event during an explicit login. It must not supersede it.
+  const manualTransition = useRef<number | null>(null);
   const restore = useCallback(async () => {
+    if (manualTransition.current !== null) return;
     const revision = ++sessionRevision.current;
     try {
       const kind = await storedActorKind();
@@ -220,6 +224,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     // Invalidate any older sign-in, restore or logout before asynchronous GPS
     // and server work. The last initiated auth transition wins.
     const revision = ++sessionRevision.current;
+    manualTransition.current = revision;
     setError('');
     try {
       const location = await locationPayload();
@@ -264,10 +269,16 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       if (revision !== sessionRevision.current) return;
       setError(error instanceof Error ? error.message : 'Sign in failed.');
       throw error;
+    } finally {
+      if (manualTransition.current === revision) {
+        manualTransition.current = null;
+        setLoading(false);
+      }
     }
   }, []);
   const logout = useCallback(async () => {
     const revision = ++sessionRevision.current;
+    manualTransition.current = revision;
     setRetryOnForeground(false);
     const kind = identity?.kind;
     // Start old-token revocation before queueing the local SecureStore clear.
@@ -278,8 +289,16 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       : null;
     // Local logout must not wait for an unreliable network. A newer login's
     // clear/save are queued *after* this deletion, never erased by it.
-    await clearMobileSession();
-    if (revision === sessionRevision.current) setIdentity(null);
+    try {
+      await clearMobileSession();
+      if (revision === sessionRevision.current) setIdentity(null);
+    } finally {
+      // Local logout must complete even when the remote revocation is delayed.
+      if (manualTransition.current === revision) {
+        manualTransition.current = null;
+        setLoading(false);
+      }
+    }
     if (revoke) await revoke;
   }, [identity]);
   const value = useMemo(() => ({ identity, loading, error, login, logout }), [identity, loading, error, login, logout]);
