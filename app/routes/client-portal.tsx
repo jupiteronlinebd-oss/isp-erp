@@ -1,3 +1,5 @@
+import {readPaymentPolicy,permitsGateway,permitsFeature} from "../lib/payment-tenant-policy.server";
+import {getPaymentSettlementScope} from "../lib/payment-settlement.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
 import { redirect, useFetcher, useLoaderData, useRevalidator } from "react-router";
@@ -51,7 +53,18 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
       WHERE m.customer_id=? AND t.customer_id=? AND lower(t.status) IN ('open','in_progress','pending')
       ORDER BY m.created_at DESC,m.id DESC LIMIT 300`,[session.customerId,session.customerId]),
   ]);
-  return {customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
+
+  let paymentProviders:string[]=[];
+  try{
+    const policy=await readPaymentPolicy(env);
+    const scope=await getPaymentSettlementScope(env.DB,session.customerId,null);
+    if(scope.branch_id&&permitsFeature(policy,"live_mode")&&permitsFeature(policy,"auto_settlement_renewal")){
+      const now=Date.now();
+      const rows=await env.DB.prepare("SELECT DISTINCT m.provider FROM payment_merchant_accounts m WHERE m.branch_id=? AND (m.pop_id IS NULL OR m.pop_id=?) AND m.environment='live' AND m.status='verified' AND m.activation_at_ms<=? AND (m.expiry_at_ms IS NULL OR m.expiry_at_ms>?) AND (SELECT enabled FROM payment_gateway_scopes s WHERE s.provider=m.provider AND s.branch_id=m.branch_id AND s.portal='customer' AND (s.pop_id IS NULL OR s.pop_id=?) ORDER BY CASE WHEN s.pop_id IS NULL THEN 1 ELSE 0 END LIMIT 1)=1 AND m.provider IN ('BKASH_PAYBILL','NAGAD_PAYBILL')").bind(scope.branch_id,scope.pop_id,now,now,scope.pop_id).all<{provider:string}>();
+      paymentProviders=rows.results.filter(r=>permitsGateway(policy,r.provider)).map(r=>r.provider);
+    }
+  }catch{ /* Payment availability fails closed without disabling the portal. */ }
+  return {paymentProviders,customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
 }
 export async function action({request,context}:ActionFunctionArgs){
   const headers={"Cache-Control":"no-store"};
@@ -74,7 +87,7 @@ export async function action({request,context}:ActionFunctionArgs){
 }
 export default function ClientPortalPage() {
     const { t } = useUiLanguage();
-const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=useLoaderData<typeof loader>();
+const {paymentProviders,customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=useLoaderData<typeof loader>();
   const chatFetcher=useFetcher<any>();
   const revalidator=useRevalidator();
   const [drafts,setDrafts]=useState<Record<number,string>>({});
@@ -162,6 +175,7 @@ const {customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=us
           <p style={{fontSize:11,color:"#64748b",padding:"0 14px"}}>{t("Creation Date/Time is system-generated and cannot be edited from Customer Portal. Joining Date is the service activation date.")}</p>
         </section>
         <section style={{background:"#fff",border:"1px solid #dbe3eb",borderRadius:10,padding:16,overflow:"hidden"}}>
+          {paymentProviders.length>0&&<div style={{marginBottom:14}}><h2 style={{fontSize:16}}>{t("Available PayBill providers")}</h2>{paymentProviders.map(p=><p key={p}>{p==="BKASH_PAYBILL"?"bKash PayBill":"Nagad PayBill"}</p>)}<small>{t("Use your client code in the provider app. Online checkout is not available here.")}</small></div>}
           <h2 style={{fontSize:16,margin:"0 0 5px"}}>{t("Support Chat")}</h2><p style={{fontSize:12,color:"#64748b",margin:"0 0 12px"}}>{t("Reply to your currently open support tickets. Messages are visible to you and authorized support staff.")}</p>
           {tickets.length?(tickets as any[]).map((ticket:any)=>{const conversation=messagesByTicket[Number(ticket.id)]||[];return <article key={ticket.id} style={{border:"1px solid #e3eaf0",borderRadius:9,padding:11,marginTop:9}}><div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}><strong>{ticket.ticket_number||`Ticket #${ticket.id}`} · {ticket.subject}</strong><span style={{fontSize:11,color:"#64748b"}}>{t(String(ticket.status))}</span></div><div style={{display:"grid",gap:7,margin:"10px 0"}}>{conversation.length?conversation.map((entry:any)=><div key={entry.id} style={{padding:8,borderRadius:7,background:entry.sender_type==="customer"?"#edf7fc":"#f3f5f8",fontSize:12}}><b>{entry.sender_name}</b><small style={{float:"right",color:"#718096"}}>{String(entry.created_at||"").replace("T"," ").slice(0,16)}</small><div style={{whiteSpace:"pre-wrap",marginTop:4}}>{entry.body}</div></div>):<div style={{fontSize:12,color:"#718096"}}>{t("No replies yet.")}</div>}</div><chatFetcher.Form method="post" action="/client" style={{display:"flex",gap:8,flexWrap:"wrap"}}><input type="hidden" name="intent" value="reply"/><input type="hidden" name="ticket_id" value={ticket.id}/><textarea aria-label={t("Message to support")} name="message" maxLength={2000} required value={drafts[Number(ticket.id)]||""} onChange={event=>setDrafts(current=>({...current,[Number(ticket.id)]:event.target.value}))} placeholder={t("Write a message")} style={{flex:"1 1 220px",minWidth:0,padding:10,border:"1px solid #cbd5e1",borderRadius:7}}/><button disabled={chatFetcher.state!=="idle"} style={{padding:"9px 12px",border:0,borderRadius:7,background:"#21465e",color:"#fff",fontWeight:700}}>{chatFetcher.state!=="idle"?t("Sending…"):t("Send reply")}</button></chatFetcher.Form>{chatFetcher.data?.error&&<p role="alert" style={{fontSize:12,color:"#b42318"}}>{t(chatFetcher.data.error)}</p>}</article>;}):<div style={{padding:10,background:"#f8fafc",borderRadius:7,fontSize:12,color:"#64748b"}}>{t("There are no active tickets. Contact support to open a ticket.")}</div>}
         </section>
