@@ -205,6 +205,7 @@ export default function App() {
     if(location.pathname!=="/login")document.title=brand.companyName+" | ISP ERP";
   },[brand,location.pathname]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const toggleSidebar=()=>setSidebarOpen(value=>!value);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const preferencesMenu = useRef<HTMLDivElement>(null);
   const preferencesTrigger = useRef<HTMLButtonElement>(null);
@@ -318,7 +319,7 @@ export default function App() {
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
       <button type="button" aria-label="Close navigation menu" className={"j-sidebar-backdrop" + (sidebarOpen ? " j-backdrop-open" : "")} onClick={() => setSidebarOpen(false)} />
-      <aside className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
+      <aside id="erp-main-navigation" className={"j-sidebar" + (sidebarOpen ? " j-sidebar-open" : "")}>
         <a href="/" className="j-brand" aria-label="JupiterBD ERP dashboard">
           {brand?.logoMode!=="hidden"&&<span className="j-brand-mark" aria-hidden="true"><img className="j-brand-logo" src={brand?imageUrl(brand.logoMode,brand.logoAsset,"/jupiter-logo.svg"):"/jupiter-logo.svg?v=20261122-ref"} alt="" /></span>}
           <div className="j-brand-identity"><div className="j-brand-name">{brand?.companyName||"JupiterBD ERP"}</div><div className="j-brand-sub">{brand?(brand.tagline[uiLanguage]||brand.tagline.en):"Jupiter Online Services"}</div></div>
@@ -460,7 +461,7 @@ export default function App() {
       <section className="j-main">
         <header className="j-topbar" data-dashboard={location.pathname==="/"}>
           
-          <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
+          <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-controls="erp-main-navigation" aria-expanded={sidebarOpen} onClick={toggleSidebar}>{sidebarOpen ? "×" : "☰"}</button>
           {hasDirectorySearch&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {canSearchERP && !hasInlineErpSearch && (location.pathname!=="/" || !dashboardHasSearch) && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
@@ -500,7 +501,7 @@ export default function App() {
         </header>
         <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
           {!standardMonitoring&&networkNavigation}
-          <Outlet context={{ stats, dashboardTitle, roleLabel, rosterNetworkNavigation:standardMonitoring?networkNavigation:undefined }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
+          <Outlet context={{ stats, dashboardTitle, roleLabel, sidebarOpen, toggleSidebar, rosterNetworkNavigation:standardMonitoring?networkNavigation:undefined }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
     </div>
   );

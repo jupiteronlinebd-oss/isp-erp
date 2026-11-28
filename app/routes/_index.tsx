@@ -605,7 +605,7 @@ export default function DashboardPage() {
     olt:isSuperUser || (allowedCards.has("network.view") && allowedCards.has("network.olt.view")),
     inventory:canViewModule("inventory"),reports:isSuperUser || ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key=>allowedCards.has(key))
   };
-  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string}|null>();
+  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string;sidebarOpen?:boolean;toggleSidebar?:()=>void}|null>();
   const roleDashboard=shell?.dashboardTitle ?? tr("Dashboard");
   const visibleMenu=(sharedLayout.topMenu ?? defaultTopMenu).filter(id=>menuAccess[id]);
   const canSetOrder=loadedLayout!==null && ["admin","super_admin"].includes(dashboardData.dashboardRole);
@@ -688,7 +688,7 @@ export default function DashboardPage() {
       .jbd-kpi:nth-child(3){background:linear-gradient(135deg,#e64d5b,#c72f4a)}
       .jbd-kpi:nth-child(4){background:linear-gradient(135deg,#7842bd,#602e9e)}
       .jbd-bottom-nav{display:none}
-      @media(max-width:850px){.jbd-bottom-nav{display:grid!important;position:fixed;z-index:1000;left:0;right:0;bottom:0;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #d9e3ed;box-shadow:0 -4px 16px #16365a18}.jbd-bottom-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#243b59;text-decoration:none;font-size:10px;font-weight:800;min-width:0}.jbd-bottom-nav a span:first-child{font-size:22px;line-height:1.1}.jbd-bottom-nav a.active{color:#0877d5}.jbd-dashboard{padding-bottom:90px}}
+      @media(max-width:850px){.jbd-bottom-nav{display:grid!important;position:fixed;z-index:1000;left:0;right:0;bottom:0;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid #d9e3ed;box-shadow:0 -4px 16px #16365a18}.jbd-bottom-nav :is(a,button){display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#243b59;text-decoration:none;font-size:10px;font-weight:800;min-width:0}.jbd-bottom-nav button{border:0;background:transparent;cursor:pointer;font-family:inherit}.jbd-bottom-nav :is(a,button) span:first-child{font-size:22px;line-height:1.1}.jbd-bottom-nav a.active{color:#0877d5}.jbd-dashboard{padding-bottom:90px}}
       @media(max-width:560px){.jbd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
       /* Approved JupiterBD reference: navy technology banner and white KPI cards. */
@@ -718,7 +718,6 @@ export default function DashboardPage() {
       @media(max-width:560px){.jbd-hero{min-height:90px}.jbd-kpi-label{font-size:12px}.jbd-kpi-value{font-size:21px}.jbd-kpi-note{font-size:10px}}
       /* Reference-inspired palette and spacing; preserve existing ERP shell/navigation. */
       @media(max-width:850px){
-        .j-shell:has(.jbd-dashboard) .j-sidebar{display:none!important}
         .j-shell:has(.jbd-dashboard) .j-menu-toggle{display:flex!important}
         .j-shell:has(.jbd-dashboard) .j-content{padding:8px 6px 18px}
       }
@@ -1181,7 +1180,7 @@ export default function DashboardPage() {
       {(isSuperUser || allowedCards.has("billing.view")) && <Link to="/billing/list"><span>▤</span><span>{tr("Billing")}</span></Link>}
       {(isSuperUser || allowedCards.has("network.view")) && <Link to="/network"><span>⌁</span><span>{tr("Network")}</span></Link>}
       {(menuAccess.reports) && <Link to="/modules/reports"><span>▥</span><span>{tr("Reports")}</span></Link>}
-      {(canViewModule("settings")) && <Link to="/modules/settings"><span>•••</span><span>{tr("More")}</span></Link>}
+      {canViewModule("settings")&&(shell?.toggleSidebar?<button type="button" aria-controls="erp-main-navigation" aria-expanded={!!shell.sidebarOpen} onClick={shell.toggleSidebar}><span aria-hidden="true">•••</span><span>{tr("More")}</span></button>:<Link to="/modules/settings"><span aria-hidden="true">•••</span><span>{tr("More")}</span></Link>)}
     </nav>
   </div>;
 }
