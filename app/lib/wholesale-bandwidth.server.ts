@@ -1,9 +1,10 @@
+import { ACTIVE_BILLING_STATUS_SQL } from "./billing-status";
 import { verifiedUpstreamVat } from "./billing-vat";
 
 export const wholesaleCategories = ["IIG", "GGC", "FNA", "BDIX"] as const;
 const monthPattern = /^20\d{2}-(?:0[1-9]|1[0-2])$/;
 export const isWholesaleMonth = (s: string) => monthPattern.test(s);
-export const wholesaleEligible = "c.archived_at IS NULL AND lower(trim(c.status))='active' AND c.monthly_bill=0";
+export const wholesaleEligible = `c.archived_at IS NULL AND lower(trim(c.status))='active' AND c.monthly_bill=0 AND ${ACTIVE_BILLING_STATUS_SQL}`;
 export type Agreement = { id: number; customer_id: number; buyer_kind: string; category: string; operator_name: string; distribution_point: string; mbps_milli: number; rate_paisa: number; first_month: string; last_month: string; due_day: number; stopped_after_month?: string | null };
 type SaleLine = Pick<Agreement, "id" | "category" | "operator_name" | "distribution_point" | "mbps_milli" | "rate_paisa"> & { value: number };
 type Run = { customer_id: number; billing_month: string; invoice_id: number; lines_json: string; amount: number; status: string; archived_at: string | null };

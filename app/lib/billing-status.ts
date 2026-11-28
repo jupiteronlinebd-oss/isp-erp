@@ -26,4 +26,5 @@ export function isNonBillableStatus(value: unknown): boolean {
 
 // Shared by the recurring preview and generation queries (customer alias c).
 // Only the explicitly Active billing status can incur a new monthly charge.
-export const RECURRING_MONTHLY_CHARGE_SQL = "round(coalesce(c.monthly_bill, 0), 2) > 0 AND lower(trim(coalesce(c.billing_status, ''))) = 'active'";
+export const ACTIVE_BILLING_STATUS_SQL = "lower(trim(coalesce(c.billing_status, ''))) = 'active'";
+export const RECURRING_MONTHLY_CHARGE_SQL = `round(coalesce(c.monthly_bill, 0), 2) > 0 AND ${ACTIVE_BILLING_STATUS_SQL}`;

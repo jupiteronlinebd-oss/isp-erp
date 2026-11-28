@@ -12,14 +12,17 @@ function load(path, bindings={}) {
   vm.runInNewContext(code.outputText,{exports,crypto,URL,Request,Response,FormData,require:specifier=>bindings[specifier]});
   return exports;
 }
-const vat=load("app/lib/billing-vat.ts"), lib=load("app/lib/wholesale-bandwidth.server.ts",{"./billing-vat":vat});
+const vat=load("app/lib/billing-vat.ts"), statuses=load("app/lib/billing-status.ts");
+const lib=load("app/lib/wholesale-bandwidth.server.ts",{"./billing-vat":vat,"./billing-status":statuses});
+assert.equal(statuses.RECURRING_MONTHLY_CHARGE_SQL,
+  "round(coalesce(c.monthly_bill, 0), 2) > 0 AND lower(trim(coalesce(c.billing_status, ''))) = 'active'");
 const run=lib.runWholesaleMonthlyBilling,report=(db,month,cid=1,access=true)=>lib.readWholesaleReport(db,month,cid,"",[],access);
 const create=(db,inputs={})=>lib.createWholesaleAgreement(db,{customer_id:1,buyer_kind:"corporate",category:"IIG",purchaseId:10,
   first_month:"2025-02",last_month:"2025-03",due_day:31,mbps_milli:25000,rate_paisa:30000,...inputs},9,"",[]);
 function fixture() {
  const sql=new DatabaseSync(":memory:");
  sql.exec(`PRAGMA foreign_keys=ON;
- CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,status TEXT,monthly_bill REAL,archived_at TEXT,client_code TEXT);
+ CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,status TEXT,billing_status TEXT,monthly_bill REAL,archived_at TEXT,client_code TEXT);
  CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number TEXT UNIQUE,customer_id INTEGER,amount REAL,status TEXT,issue_date TEXT,due_date TEXT,notes TEXT,billing_period TEXT,archived_at TEXT, UNIQUE(customer_id,billing_period));
  CREATE TABLE activation_invoice_coverage(customer_id INTEGER,start_date TEXT,end_date TEXT);
  CREATE TABLE btrc_upstream_records(id INTEGER PRIMARY KEY,operator_type TEXT,operator_name TEXT,bw_distribution_point TEXT,report_month TEXT,
@@ -27,7 +30,7 @@ function fixture() {
    base_amount_paisa INTEGER,vat_amount_paisa INTEGER,total_amount_paisa INTEGER);
  INSERT INTO btrc_upstream_records VALUES(10,'IIG','Provider','POP','2025-02',100,'2025-01-01','2025-02-01','2025-02-28',200,20000,'auto','excluded',10,2000000,200000,2200000);
  INSERT INTO btrc_upstream_records VALUES(20,'GGC','Provider','POP','2025-02',100,'2025-01-01','2025-02-01','2025-02-28',50,5000,'auto','disabled',0,500000,0,500000);
- INSERT INTO customers(id,name,status,monthly_bill,archived_at) VALUES(1,'Corporate','active',0,NULL),(2,'Sub ISP','active',0,NULL),(3,'Retail','active',100,NULL),(4,'Inactive','inactive',0,NULL),(5,'Existing','active',0,NULL);
+ INSERT INTO customers(id,name,status,billing_status,monthly_bill,archived_at) VALUES(1,'Corporate','active','active',0,NULL),(2,'Sub ISP','active','active',0,NULL),(3,'Retail','active','active',100,NULL),(4,'Inactive','inactive','active',0,NULL),(5,'Existing','active','active',0,NULL);
  INSERT INTO invoices VALUES(1,'OLD',5,500,'paid','2025-02-03','2025-02-20','seed',NULL,NULL);
  `);
  const migration=readFileSync(new URL("../migrations/2026-11-28_wholesale_bandwidth.sql",import.meta.url),"utf8");
@@ -117,3 +120,40 @@ assert.equal((await route.action(routeArgs(post("https://test.invalid",outOfScop
 assert.equal((await route.action(routeArgs(post("https://test.invalid")))).ok,true);
 assert.equal((await route.loader(routeArgs(new Request(inputQuery)))).report.cost,550000);
 console.log("PASS: tenant-bound wholesale agreements, canonical invoicing, dates, atomic audit, no duplicate or history overwrite, verified and missing upstream-cost cases");
+
+// Wholesale is billed by its agreement at zero retail price, not exempt from
+// the same explicit Active Billing Status required by ordinary billing.
+const gated=fixture();
+const setBilling=gated.sql.prepare("UPDATE customers SET billing_status=? WHERE id=1");
+for(const status of ["free","personal","inactive","left",null,"", "unknown"]){
+ setBilling.run(status);
+ assert.equal(await create(gated.db),false,"cannot approve new terms when billing status is "+String(status));
+}
+setBilling.run(" AcTiVe ");
+assert.equal(await create(gated.db),true);
+assert.equal((await run(gated.db,"2025-02-28")).created,1);
+const oldInvoices=gated.sql.prepare("SELECT * FROM invoices ORDER BY id").all();
+const oldRuns=gated.sql.prepare("SELECT * FROM wholesale_bandwidth_invoice_runs").all();
+const oldTerms=gated.sql.prepare("SELECT * FROM wholesale_bandwidth_agreements").all();
+for(const status of ["free","personal","inactive","left",null]){
+ setBilling.run(status);
+ const blocked=await run(gated.db,"2025-03-31");
+ assert.equal(blocked.created,0,"cannot issue a new invoice when billing status is "+String(status));
+ assert.equal(blocked.skipped,0,"ineligible customers never enter the candidate batch");
+ assert.deepEqual(gated.sql.prepare("SELECT * FROM invoices ORDER BY id").all(),oldInvoices);
+ assert.deepEqual(gated.sql.prepare("SELECT * FROM wholesale_bandwidth_invoice_runs").all(),oldRuns);
+ assert.deepEqual(gated.sql.prepare("SELECT * FROM wholesale_bandwidth_agreements").all(),oldTerms);
+ assert.equal((await report(gated.db,"2025-02")).invoiceId,oldRuns[0].invoice_id);
+}
+setBilling.run("active");
+const realBatch=gated.db.batch.bind(gated.db);
+gated.db.batch=list=>{
+ setBilling.run("free"); // The customer changed after selection, before the first INSERT.
+ return realBatch(list);
+};
+const raced=await run(gated.db,"2025-03-31");
+assert.equal(raced.created,0);
+assert.equal(raced.skipped,1);
+assert.deepEqual(gated.sql.prepare("SELECT * FROM invoices ORDER BY id").all(),oldInvoices);
+assert.deepEqual(gated.sql.prepare("SELECT * FROM wholesale_bandwidth_invoice_runs").all(),oldRuns);
+console.log("PASS: both Active only, bad status excluded before issuing and at write time, existing invoices and terms preserved");
