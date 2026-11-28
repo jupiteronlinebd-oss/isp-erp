@@ -246,6 +246,20 @@ export async function processIncomingPayment(db:D1Database,e:VerifiedIncomingPay
    db.prepare("INSERT INTO payment_settlements(payment_id,invoice_id,customer_id,branch_id,pop_id,gateway,settlement_mode,status,amount,currency,transaction_id,verification_source,verified_at,approved_at) VALUES("+paymentLookup+",?,?,?,?,?,'auto','auto_settled',?,'BDT',?,?,datetime('now'),datetime('now'))")
     .bind(paymentKey,e.invoiceId,e.customerId,scope.branch_id,scope.pop_id,e.gateway,e.amount,e.transactionId,e.verificationSource),
    db.prepare("UPDATE invoices SET status=CASE WHEN ROUND("+paid+"*100)>=ROUND(amount*100) THEN 'paid' ELSE 'partial' END, paid_date=CASE WHEN ROUND("+paid+"*100)>=ROUND(amount*100) THEN datetime('now') ELSE NULL END WHERE id=? AND customer_id=?").bind(e.invoiceId,e.customerId),
+   // Extend only on the full-paid transition in this transaction. The
+   // reference reservation above makes retries unable to extend twice.
+   // Use the invoice's package duration, never a fixed 30-day assumption.
+   db.prepare(`UPDATE customers
+     SET expire_date=date(MAX(COALESCE(date(expire_date),date('now','+6 hours')),date('now','+6 hours')),
+       '+' || (SELECT p.duration_days FROM invoices i JOIN packages p ON p.id=i.package_id WHERE i.id=? AND i.customer_id=customers.id) || ' days'),
+       updated_at=datetime('now')
+     WHERE id=? AND archived_at IS NULL AND COALESCE(is_vip,0)=0
+       AND (expire_date IS NULL OR trim(expire_date)='' OR date(expire_date) IS NOT NULL)
+       AND EXISTS(SELECT 1 FROM invoices i JOIN packages p ON p.id=i.package_id
+         WHERE i.id=? AND i.customer_id=customers.id AND i.archived_at IS NULL AND i.status='paid'
+           AND i.package_id=customers.package_id AND typeof(p.duration_days)='integer' AND p.duration_days BETWEEN 1 AND 3650)
+       AND EXISTS(SELECT 1 FROM payments WHERE transaction_id=? AND customer_id=customers.id AND payment_status='completed')`)
+    .bind(e.invoiceId,e.customerId,e.invoiceId,paymentKey),
    db.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) VALUES(?,'in',?,'BDT','customer_payment','payment',CAST("+paymentLookup+" AS TEXT),'Verified provider payment',NULL)").bind(accounts[0].id,e.amount,paymentKey),
    db.prepare("UPDATE payment_checkout_attempts SET status='settled',updated_at=datetime('now') WHERE id=? AND status='verified'").bind(order.id),
    db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.settlement.auto_settled','payments','payment',CAST("+paymentLookup+" AS TEXT),?)").bind(paymentKey,audit({gateway:e.gateway,amount:e.amount,order_id:order.id,customer_id:e.customerId}))
