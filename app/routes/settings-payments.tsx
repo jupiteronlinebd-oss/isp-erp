@@ -26,7 +26,13 @@ export async function loader({context,request}:LoaderFunctionArgs){
   "SELECT gateway,settlement_mode,updated_at FROM payment_gateway_settlement_modes ORDER BY gateway"
  ).all<{gateway:string;settlement_mode:string;updated_at:string}>()).results||[];
  const [branches,pops,scopes,merchants]=await Promise.all([env.DB.prepare("SELECT id,name,branch_code FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string;branch_code:string}>(),env.DB.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' AND branch_id IS NOT NULL ORDER BY name").all<{id:number;name:string;branch_id:number}>(),env.DB.prepare("SELECT provider,branch_id,pop_id,portal,enabled FROM payment_gateway_scopes ORDER BY branch_id,pop_id").all<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>(),env.DB.prepare("SELECT id,provider,account_name,branch_id,pop_id,environment,status,created_at FROM payment_merchant_accounts ORDER BY id DESC LIMIT 100").all<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>()]);
- return response({success:true,modes,branches:branches.results||[],pops:pops.results||[],scopes:scopes.results||[],merchants:merchants.results||[],
+ // Never expose unassigned branch/POP merchant metadata to a tenant-local admin.
+ const assigned=s.role==="super_admin"?null:(await env.DB.prepare("SELECT branch_id,pop_id FROM staff_branch_scopes WHERE staff_id=?").bind(s.staffId).all<{branch_id:number;pop_id:number|null}>()).results||[];
+ const allowed=(branch:number,pop:number|null)=>assigned===null||assigned.some(a=>a.branch_id===branch&&(a.pop_id===null||a.pop_id===pop));
+ const visibleMerchants=(merchants.results||[]).filter(m=>allowed(m.branch_id,m.pop_id));
+ const evidence=visibleMerchants.length?(await env.DB.prepare("SELECT entity_id,MAX(created_at) AS verified_at FROM erp_audit_logs WHERE action='payments.merchant.connection_test' AND entity_type='merchant_account' AND json_valid(after_json) AND json_extract(after_json,'$.result')='grant_token_verified' GROUP BY entity_id").all<{entity_id:string;verified_at:string}>()).results||[]:[];
+ const evidenceById=new Map(evidence.map(r=>[String(r.entity_id),r.verified_at]));
+ return response({success:true,modes,branches:(branches.results||[]).filter(b=>assigned===null||assigned.some(a=>a.branch_id===b.id)),pops:(pops.results||[]).filter(p=>allowed(p.branch_id,p.id)),scopes:(scopes.results||[]).filter(x=>allowed(x.branch_id,x.pop_id)),merchants:visibleMerchants.map(m=>({...m,last_verification_at:evidenceById.get(String(m.id))||null})),
   callbackOrigin:new URL(request.url).origin,
   credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
   canEdit:hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
@@ -150,7 +156,7 @@ export default function PaymentSettings(){
  {id:"SHURJOPAY_WEBHOOK",name:"shurjoPay Webhook",category:"Webhook"}
  ];
 
- const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;callbackOrigin:string;error?:string;note:string};
+ const data=useLoaderData<typeof loader>() as {success:boolean;branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string;last_verification_at?:string|null}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;callbackOrigin:string;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  return <main style={{maxWidth:1050,margin:"0 auto",color:"#192a3d"}}>
@@ -173,7 +179,7 @@ export default function PaymentSettings(){
      <h3 style={{margin:"0 0 8px",color:"#0088CC"}}>{c.name}</h3><small>{c.category}</small>
      <p>{rows.length?rows.map(m=>m.environment.toUpperCase()+" · "+m.status).join(", "):"SANDBOX · Not configured"}</p>
      <p>Portal visibility: {scopes.some(x=>x.enabled===1)?"Enabled":"Disabled"}</p>
-     <p style={{fontSize:12}}>Last callback: Not verified in this view<br/>Last verification: Not verified in this view</p>
+     <p style={{fontSize:12}}>Last callback: Not Verified<br/>Last verification: {rows.some(m=>m.last_verification_at)?rows.map(m=>m.last_verification_at).filter(Boolean).sort().at(-1):"Not Verified"}</p>
      <button type="button" onClick={()=>{setMerchantProvider(c.id);setScopeProvider(c.id);setMerchantBranch(filterBranch);setScopeBranch(filterBranch);setDrawer(true);}} style={{background:"#0088CC",color:"#fff",padding:"9px 14px",border:0,borderRadius:8}}>Configure →</button>
     </article>
    })}</div>
