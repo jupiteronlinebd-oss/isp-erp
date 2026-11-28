@@ -307,6 +307,80 @@ def measurement_receipt(endpoint, inv, token, expected, probe, connect=http.clie
         conn.close()
 
 
+def management_ack_post(endpoint, installation_token, attempt_token, record, probe,
+                        connect=http.client.HTTPSConnection):
+    """Send the exact existing durable journal receipt, never a device command."""
+    url = probe.sync_endpoint(endpoint)
+    if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
+            or not isinstance(attempt_token, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+            or installation_token == attempt_token):
+        raise ValueError("separate installation and attempt credentials required")
+    if type(record) is not dict or set(record) != {"binding", "result"}:
+        raise ValueError("invalid management receipt")
+    binding, result = record["binding"], record["result"]
+    if (type(binding) is not dict or set(binding) != {"endpoint", "router_id", "telemetry_router_id",
+            "command_id", "customer_id", "control_version", "attempt", "revision", "desired_state",
+            "username_hash", "path"} or binding["endpoint"] != endpoint
+            or any(type(binding[k]) is not int or not 1 <= binding[k] <= 9007199254740991
+                   for k in ("router_id", "telemetry_router_id", "command_id", "customer_id", "control_version"))
+            or any(not isinstance(binding[k], str) or not re.fullmatch(r"[0-9a-f]{64}", binding[k])
+                   for k in ("attempt", "revision", "username_hash"))
+            or binding["desired_state"] not in ("on", "off")
+            or type(binding["path"]) is not dict or set(binding["path"]) != {
+                "ip", "port", "transport", "access_mode", "tls_server_name", "serial"}
+            or type(result) is not dict or set(result) != {"id", "control_version", "success", "outcome"}
+            or type(result["id"]) is not int or result["id"] != binding["command_id"]
+            or type(result["control_version"]) is not int or result["control_version"] != binding["control_version"]
+            or result["outcome"] not in ("verified", "rejected_before_write", "write_outcome_unconfirmed")
+            or result["success"] is not (result["outcome"] == "verified")):
+        raise ValueError("invalid management receipt binding")
+    path = binding["path"]
+    if (not isinstance(path["ip"], str) or len(path["ip"]) > 15
+            or type(path["port"]) is not int or not 1 <= path["port"] <= 65535
+            or path["transport"] not in ("api", "api-ssl")
+            or path["access_mode"] not in ("private", "dst_nat")
+            or (path["access_mode"] == "dst_nat" and path["transport"] != "api-ssl")
+            or not isinstance(path["serial"], str) or not 1 <= len(path["serial"]) <= 128
+            or (path["tls_server_name"] is not None and (path["transport"] != "api-ssl"
+                or not isinstance(path["tls_server_name"], str) or not 1 <= len(path["tls_server_name"]) <= 253))):
+        raise ValueError("invalid management receipt path")
+    try:
+        ipaddress.IPv4Address(path["ip"])
+    except ValueError:
+        raise ValueError("invalid management receipt path") from None
+    payload = wire_bytes(record)
+    if len(payload) > 4096:
+        raise ValueError("management receipt too large")
+    conn = connect(url.hostname, port=url.port or 443, timeout=12)
+    try:
+        selector = urlencode({"collector": "oracle-router", "router_id": binding["router_id"],
+                              "management_ack": 1})
+        conn.request("POST", url.path + "?" + selector, body=payload,
+                     headers={"Authorization": "Bearer " + installation_token,
+                              "X-Oracle-Attempt-Token": attempt_token,
+                              "Accept": "application/json", "Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status in (408, 429) or 500 <= response.status <= 599:
+            raise OSError("management receipt temporarily unavailable; retain journal")
+        # No redirect following and no raw error bodies.
+        if response.status != 200:
+            raise ValueError("management receipt rejected; retain journal")
+        raw = response.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("invalid management receipt; retain journal")
+        try:
+            reply = probe.strict_json(raw)
+            canonical = lambda v: json.dumps(v, sort_keys=True, separators=(",", ":"),
+                                             ensure_ascii=True, allow_nan=False)
+            if canonical(reply) != canonical(record):
+                raise ValueError("receipt mismatch")
+        except (ValueError, TypeError, UnicodeError):
+            raise ValueError("invalid management receipt; retain journal") from None
+        return reply
+    finally:
+        conn.close()
+
+
 @contextmanager
 def measurement_directory(root, directory="router-measurements"):
     if directory not in ("router-measurements", "router-management"):
@@ -458,7 +532,17 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
 # protocol exists. An interrupted attempt can only report uncertainty.
 def execute_claim_once(state_root, endpoint, router_id, telemetry_router_id, claim,
                        command, router, ip, ca, credential, probe, authorize, acknowledge, *,
-                       consume_authorization):
+                       consume_authorization, installation_token=None, attempt_token=None):
+    if acknowledge is None:
+        # Retain the exact issued credentials until the journal is ACKed.
+        if (not isinstance(installation_token, str) or not re.fullmatch(r"[0-9a-f]{64}", installation_token)
+                or not isinstance(attempt_token, str) or not re.fullmatch(r"[0-9a-f]{64}", attempt_token)
+                or installation_token == attempt_token):
+            raise ValueError("exact management ACK credentials required")
+        def acknowledge(record):
+            return management_ack_post(endpoint, installation_token, attempt_token, record, probe)
+    elif installation_token is not None or attempt_token is not None:
+        raise ValueError("ambiguous management ACK transport")
     if (type(claim) is not dict or set(claim) != {"attempt", "revision"}
             or any(not isinstance(claim[k], str) or not re.fullmatch(r"[0-9a-f]{64}", claim[k])
                    for k in claim)

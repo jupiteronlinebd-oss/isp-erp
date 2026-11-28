@@ -825,6 +825,74 @@ class ManagementJournalTests(unittest.TestCase):
         self.assertEqual(len(self.acks[0]["binding"]["username_hash"]), 64)
         self.assert_no_secret()
 
+    def test_exact_management_ack_transport_and_retained_errors(self):
+        self.run_claim()
+        record = self.acks[0]
+        calls = []
+        response = {"status": 200, "raw": self.controller.wire_bytes(record)}
+        class Connection:
+            def __init__(self, host, **kwargs):
+                calls.append(("connect", host, kwargs))
+            def request(self, method, path, **kwargs):
+                calls.append((method, path, kwargs))
+            def getresponse(self):
+                class Response:
+                    status = response["status"]
+                    def read(self, limit):
+                        return response["raw"][:limit]
+                return Response()
+            def close(self):
+                calls.append(("close",))
+        def send(value=record, key="c"*64, attempt="d"*64):
+            return self.controller.management_ack_post(self.endpoint, key, attempt, value,
+                                                       self.probe, connect=Connection)
+        self.assertEqual(send(), record)
+        self.assertEqual(calls[1][0:2], ("POST", "/api/nms/agent-config?collector=oracle-router&router_id=5&management_ack=1"))
+        headers = calls[1][2]["headers"]
+        self.assertEqual(headers["Authorization"], "Bearer " + "c"*64)
+        self.assertEqual(headers["X-Oracle-Attempt-Token"], "d"*64)
+        self.assertNotIn(b"fixture-customer", calls[1][2]["body"])
+        self.assertNotIn(b"PRIVATE-", calls[1][2]["body"])
+        self.assertEqual(calls[-1], ("close",))
+        before = len(calls)
+        for bad in (dict(record, password="fixture"), dict(record, binding=dict(record["binding"], endpoint="https://other.invalid/api/nms/agent-config"))):
+            with self.assertRaises(ValueError):
+                send(bad)
+        with self.assertRaises(ValueError):
+            send(key="d"*64)
+        self.assertEqual(len(calls), before)
+        for status in (302, 403, 409, 429, 503):
+            response["status"] = status
+            with self.assertRaises(OSError if status in (429, 503) else ValueError):
+                send()
+            self.assertEqual(calls[-1], ("close",))
+        response["status"] = 200
+        for raw in (b"{}", b"x"*4097, self.controller.wire_bytes(dict(record, extra=True))):
+            response["raw"] = raw
+            with self.assertRaises(ValueError):
+                send()
+            self.assertEqual(calls[-1], ("close",))
+        response["raw"] = self.controller.wire_bytes(record)
+        self.assertEqual(send(), record)
+        self.assertEqual(self.executions, [7])
+
+    def test_builtin_ack_transport_retries_receipt_only(self):
+        def run():
+            return self.controller.execute_claim_once(
+                self.root, self.endpoint, 5, 9, self.claim, self.command, self.router,
+                "10.2.3.4", None, ("fixture-user", "PRIVATE-CREDENTIAL"), self.probe,
+                lambda binding: binding, None, consume_authorization=self.permit,
+                installation_token="c"*64, attempt_token="d"*64)
+        self.fail_ack = True
+        with patch.object(self.controller, "management_ack_post", side_effect=lambda endpoint, key, attempt, record, probe: self.ack(record)):
+            with self.assertRaises(OSError):
+                run()
+            self.fail_ack = False
+            self.assertEqual(run()["outcome"], "verified")
+        self.assertEqual(self.executions, [7])
+        self.assertEqual(self.acks[0], self.acks[1])
+        self.assert_no_secret()
+
     def test_mismatched_ack_never_reexecutes(self):
         self.bad_ack = True
         with self.assertRaises(ValueError):
