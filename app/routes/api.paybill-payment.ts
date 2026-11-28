@@ -1,4 +1,4 @@
-import {readPaymentPolicy,permitsGateway,permitsFeature} from "../lib/payment-tenant-policy.server";
+import {readPaymentPolicy,permitsGateway,permitsFeature,permitsMerchantPortal} from "../lib/payment-tenant-policy.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
 import {verifyProviderPayment,unavailableInquiryAdapter,type MerchantIdentity,type PaymentClaim,type InquiryAdapter} from "../lib/payment-provider-verification.server";
@@ -137,6 +137,7 @@ export async function action({request,context}:ActionFunctionArgs){
    const scope=await getPaymentSettlementScope(env.DB,match.customerId,null);
    const merchant=merchants.find(m=>m.id===identity.merchantId);
    if(!merchant||!scope.branch_id||scope.branch_id!==merchant.branch_id||(merchant.pop_id!==null&&scope.pop_id!==merchant.pop_id))return review("merchant_scope_mismatch");
+   if(!await permitsMerchantPortal(env,identity.merchantId,"customer_portal",scope.branch_id,scope.pop_id,null))return review("merchant_portal_scope_denied");
    const orders=(await env.DB.prepare("SELECT internal_order_id,invoice_id FROM payment_checkout_attempts WHERE merchant_account_id=? AND gateway=? AND environment='live' AND status='verified' AND verified_at IS NOT NULL AND provider_transaction_id=? AND customer_id=? AND amount_minor=? AND currency='BDT' LIMIT 2")
     .bind(identity.merchantId,claim.provider,tx,match.customerId,Math.round(amount*100)).all<{internal_order_id:string;invoice_id:number}>()).results||[];
    if(!orders.length){

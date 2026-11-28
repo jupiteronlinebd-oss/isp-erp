@@ -1,6 +1,6 @@
 import {PaymentProviderLogo} from "../lib/payment-provider-logo";
 import {logoSources} from "../lib/payment-logo.server";
-import {readPaymentPolicy,permitsGateway,permitsFeature} from "../lib/payment-tenant-policy.server";
+import {readPaymentPolicy,permitsGateway,permitsFeature,merchantPortalScopeSql,merchantPortalScopeBindings} from "../lib/payment-tenant-policy.server";
 import {getPaymentSettlementScope} from "../lib/payment-settlement.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useState } from "react";
@@ -62,7 +62,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
     const scope=await getPaymentSettlementScope(env.DB,session.customerId,null);
     if(scope.branch_id&&permitsFeature(policy,"live_mode")&&permitsFeature(policy,"auto_settlement_renewal")){
       const now=Date.now();
-      const rows=await env.DB.prepare("SELECT DISTINCT m.provider FROM payment_merchant_accounts m WHERE m.branch_id=? AND (m.pop_id IS NULL OR m.pop_id=?) AND m.environment='live' AND m.status='verified' AND m.activation_at_ms<=? AND (m.expiry_at_ms IS NULL OR m.expiry_at_ms>?) AND (SELECT enabled FROM payment_gateway_scopes s WHERE s.provider=m.provider AND s.branch_id=m.branch_id AND s.portal='customer' AND (s.pop_id IS NULL OR s.pop_id=?) ORDER BY CASE WHEN s.pop_id IS NULL THEN 1 ELSE 0 END LIMIT 1)=1 AND m.provider IN ('BKASH_PAYBILL','NAGAD_PAYBILL')").bind(scope.branch_id,scope.pop_id,now,now,scope.pop_id).all<{provider:string}>();
+      const rows=await env.DB.prepare("SELECT DISTINCT m.provider FROM payment_merchant_accounts m WHERE m.branch_id=? AND (m.pop_id IS NULL OR m.pop_id=?) AND m.environment='live' AND m.status='verified' AND m.activation_at_ms<=? AND (m.expiry_at_ms IS NULL OR m.expiry_at_ms>?) AND (SELECT enabled FROM payment_gateway_scopes s WHERE s.provider=m.provider AND s.branch_id=m.branch_id AND s.portal='customer' AND (s.pop_id IS NULL OR s.pop_id=?) ORDER BY CASE WHEN s.pop_id IS NULL THEN 1 ELSE 0 END LIMIT 1)=1 AND m.provider IN ('BKASH_PAYBILL','NAGAD_PAYBILL') AND "+merchantPortalScopeSql).bind(scope.branch_id,scope.pop_id,now,now,scope.pop_id,...merchantPortalScopeBindings(env,"customer_portal",null,null)).all<{provider:string}>();
       paymentProviders=rows.results.filter(r=>permitsGateway(policy,r.provider)).map(r=>r.provider);
     }
   }catch{ /* Payment availability fails closed without disabling the portal. */ }
