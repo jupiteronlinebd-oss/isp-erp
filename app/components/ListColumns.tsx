@@ -204,7 +204,7 @@ function CustomerMessageBody({customerId}:{customerId:number}){
   const requestId=useRef(crypto.randomUUID()),lock=useRef(false),mounted=useRef(true);
   useEffect(()=>{const controller=new AbortController();mounted.current=true;
     void fetch(`/api/sms-send?customer_id=${customerId}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal}).then(async response=>{
-      const result=await response.json() as Record<string, any>;if(!response.ok||!result.success||result.customer_id!==customerId)throw Error(result.error||"Customer unavailable.");setData(result);
+      const result=await response.json() as Record<string, any>;if(!response.ok||!result.success||result.customer_id!==customerId)throw Error(result.error||"Customer unavailable.");setData(result as {customer_id:number;name?:string;client_code?:string;phone:string|null;can_send:boolean;gateway_ready:boolean});
     }).catch(error=>{if(!controller.signal.aborted)setError(error.message||"Customer unavailable.");});return()=>{mounted.current=false;controller.abort();};
   },[customerId]);
   async function send(){
