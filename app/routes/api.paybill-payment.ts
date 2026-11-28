@@ -18,6 +18,15 @@ const received=()=>Response.json({Status:"Success",Status_Code:"200",Status_Msg:
 // Only a reviewed server-owned provider adapter may replace this fail-closed
 // boundary. Never derive independent evidence from the incoming callback.
 const liveInquiry:InquiryAdapter=unavailableInquiryAdapter;
+// Match the encrypted merchant API key without early byte mismatch exits.
+async function matchesApiKey(received:string,expected:string):Promise<boolean>{
+ if(!received||!expected||received.length>8192||expected.length>8192)return false;
+ const enc=new TextEncoder();
+ const [a,b]=await Promise.all([crypto.subtle.digest("SHA-256",enc.encode(received)),crypto.subtle.digest("SHA-256",enc.encode(expected))]);
+ const x=new Uint8Array(a),y=new Uint8Array(b);let diff=0;
+ for(let i=0;i<x.length;i++)diff|=x[i]^y[i];
+ return diff===0;
+}
 const maxBytes=16384;
 async function boundedJson(request:Request):Promise<unknown>{
  if(!request.body)throw new Error("Missing body");
@@ -69,8 +78,8 @@ export async function action({request,context}:ActionFunctionArgs){
  try{
   const merchants=(await env.DB.prepare("SELECT id,provider,branch_id,pop_id,environment,account_name,encrypted_credentials,encryption_iv FROM payment_merchant_accounts WHERE provider=? AND environment=? AND status='verified' LIMIT 101").bind(provider,environment).all<MerchantEnvelope & {id:number}>()).results||[];
   if(merchants.length>100)return reply(503,"Merchant configuration requires review");
-  const mode=env.PAYBILL_PAYMENT_VERIFICATION_MODE;
-  if(mode!=="callback"&&mode!=="inquiry")return reply(503,"Provider verification mode not configured");
+  const defaultMode=env.PAYBILL_PAYMENT_VERIFICATION_MODE;
+  if(defaultMode!=="callback"&&defaultMode!=="inquiry")return reply(503,"Provider verification mode not configured");
   const claim:PaymentClaim={
    provider:provider==="BKASH_PAYBILL"?"bkash":"nagad",
    transaction_id:row.transaction_id,creditShortCode:row.creditShortCode,
@@ -81,6 +90,16 @@ export async function action({request,context}:ActionFunctionArgs){
    const secret=await decryptMerchant(merchant,env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY);
    const identity:MerchantIdentity={provider:claim.provider,merchantId:merchant.id,
     creditShortCode:secret.creditShortCode||"",authorizationToken:secret.authorizationToken||"",environment};
+   const mode=secret.verificationMode||defaultMode;
+   if(mode!=="callback"&&mode!=="inquiry")continue;
+   // The captured POST shape did not contain an API key. A separate header
+   // is required for the new Mode A contract; never accept conflicting keys.
+   if(mode==="callback"){
+    const header=request.headers.get("apiKey")||"";
+    const alternate=request.headers.get("X-API-Key")||"";
+    if(header&&alternate&&header!==alternate)continue;
+    if(!await matchesApiKey(header||alternate,secret.apiKey||""))continue;
+   }
    // No fixture or inquiry adapter may originate from callback JSON.
    const verification=await verifyProviderPayment({claim,merchant:identity,authorization,mode,inquiry:liveInquiry});
    if(verification.kind!=="rejected"||verification.status!==401)candidates.push({verification,identity});
@@ -88,6 +107,10 @@ export async function action({request,context}:ActionFunctionArgs){
   if(candidates.length!==1)return reply(401,"Unauthorized");
   const {verification,identity}=candidates[0];
   if(verification.kind==="rejected")return reply(verification.status,verification.reason);
+  // Static shared credentials authenticate a sender, not a particular
+  // transaction body. Keep financial posting fail-closed until the provider
+  // contract supplies trusted transaction evidence (or approved inquiry).
+  if(verification.kind==="callback_authenticated")return reply(503,"Callback authenticated; financial verification contract not enabled");
   if(verification.kind!=="live_verified"||identity.environment!=="live")return reply(503,"Independent live transaction verification required");
   const input={claim,merchant:identity,authorization,inquiry:liveInquiry};
   // The canonical intake independently verifies and reserves unmatched
