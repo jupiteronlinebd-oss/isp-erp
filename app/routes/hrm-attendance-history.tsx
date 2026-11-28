@@ -13,7 +13,7 @@ export default function HrmAttendanceHistory({embedded=false,reportMonth}:{embed
  const params=new URLSearchParams({month,scope,source});
  useEffect(()=>{let active=true;setLoading(true);
   fetch("/api/hrm/events?"+new URLSearchParams({month,scope,source}),{credentials:"same-origin",cache:"no-store"})
-   .then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Attendance history unavailable");return j as Payload;})
+   .then(async r=>{const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Attendance history unavailable");return j as Payload;})
    .then(j=>{if(active){setData(j);setError("");}}).catch(e=>{if(active){setData(null);setError(String(e.message||e));}})
    .finally(()=>{if(active)setLoading(false);});return()=>{active=false;};
  },[month,scope,source]);
@@ -27,7 +27,7 @@ export default function HrmAttendanceHistory({embedded=false,reportMonth}:{embed
   setReviewing(e.id);setError("");setNotice("");
   try{
    const response=await fetch("/api/hrm/events",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({event_id:e.id,decision,note:note.trim()})});
-   const result=await response.json();
+   const result=await response.json() as any;
    if(!response.ok||!result.success)throw new Error(result.error||tr("Attendance review failed."));
    setNotice(tr(result.message||"Attendance review saved."));
    setData(previous=>previous?{...previous,records:previous.records.map(row=>row.id===e.id?{...row,processing_status:result.processing_status}:row),summary:{...previous.summary,pendingReview:Math.max(0,previous.summary.pendingReview-1),processedEvents:previous.summary.processedEvents+(decision==="approve"?1:0)}}:previous);
