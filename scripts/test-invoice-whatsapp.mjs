@@ -4,11 +4,11 @@ import {createHmac,webcrypto} from "node:crypto";
 import {DatabaseSync} from "node:sqlite";
 import vm from "node:vm";
 import ts from "typescript";
-const compile=(file,resolve=()=>null)=>{
+const compile=(file,resolve=()=>null,fetchMock=()=>{throw Error("Unexpected real network");})=>{
  const exports={};
  const source=readFileSync(file,"utf8"),result=ts.transpileModule(source,{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}});
  assert.equal(result.diagnostics.length,0,file);
- vm.runInNewContext(result.outputText,{exports,require:resolve,URL,Date,AbortSignal,Response,Request,TextEncoder,TextDecoder,crypto:webcrypto,fetch:()=>{throw Error("Unexpected real network");}});
+ vm.runInNewContext(result.outputText,{exports,require:resolve,URL,Date,AbortSignal,Response,Request,TextEncoder,TextDecoder,crypto:webcrypto,fetch:fetchMock});
  return exports;
 };
 const status=compile("app/lib/invoice-delivery.ts"), wa=compile("app/lib/invoice-whatsapp.server.ts",()=>status);
@@ -87,6 +87,11 @@ for(const messages of [null,{},{"0":{id:"wamid.fixture-delivery"}},[],[null],[{i
  const result=await wa.sendInvoiceWhatsapp(env,fixture,async()=>Response.json({messages}));
  assert.equal(result.status,"unknown");assert.equal(result.providerId,undefined);
 }
+// An error envelope contradicts a successful receipt, even with a valid-looking ID.
+for(const error of [null,false,0,"",{}, {code:190},[]]){
+ const result=await wa.sendInvoiceWhatsapp(env,fixture,async()=>Response.json({messages:[{id:"wamid.fixture-delivery"}],error}));
+ assert.equal(result.status,"unknown");assert.equal(result.providerId,undefined);
+}
 for(const code of [true,[190],["190"]," 190","1.9e2","0xbe",190.1]){
  const result=await wa.sendInvoiceWhatsapp(env,fixture,async()=>Response.json({error:{code}},{status:400}));
  assert.equal(result.reason,"provider_template");assert.equal(result.providerCode,null);
@@ -122,6 +127,30 @@ assert.equal((await webhook("sent",at-1)).status,204);
 assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"failed");
 await webhook("delivered",at+1);await webhook("read",at+2);await webhook("failed",at+3);
 assert.equal(db.prepare("SELECT status FROM invoice_whatsapp_delivery WHERE invoice_id=1").get().status,"read");
+// Provider ID collision must not stop the queue, overwrite the prior receipt or retry.
+db.exec("UPDATE invoice_whatsapp_delivery SET status='skipped' WHERE invoice_id=3");
+assert.equal(await wa.saveInvoiceWhatsappPreference(adapter,1,true),true);
+db.exec("INSERT INTO invoices(id,invoice_number,customer_id,amount,status) VALUES(4,'DEMO-004',1,525,'unpaid'),(5,'DEMO-005',1,525,'unpaid'),(6,'DEMO-006',1,525,'unpaid'); INSERT INTO activation_invoice_coverage VALUES(4,1),(5,1),(6,1);");
+let queueCalls=0;
+const queueWa=compile("app/lib/invoice-whatsapp.server.ts",()=>status,async()=>{
+ const id=["wamid.fixture-delivery","wamid.fixture-new","wamid.fixture-new"][queueCalls++];
+ assert.ok(id,"Unexpected duplicate send");
+ return Response.json({messages:[{id}]});
+});
+await queueWa.dispatchInvoiceWhatsapp(env);
+assert.equal(queueCalls,3);
+const delivery=id=>db.prepare("SELECT status,reason,provider_message_id FROM invoice_whatsapp_delivery WHERE invoice_id=?").get(id);
+assert.equal(delivery(1).status,"read");
+assert.equal(delivery(1).provider_message_id,"wamid.fixture-delivery");
+for(const id of [4,6]){
+ assert.equal(delivery(id).status,"unknown");
+ assert.equal(delivery(id).reason,"uncertain");
+ assert.equal(delivery(id).provider_message_id,null);
+}
+assert.equal(delivery(5).status,"sent");
+assert.equal(delivery(5).provider_message_id,"wamid.fixture-new");
+await queueWa.dispatchInvoiceWhatsapp(env);
+assert.equal(queueCalls,3);
 for(const f of ["app/routes/billing.tsx","app/routes/client-portal.tsx","workers/app.ts"]){
  const ast=ts.createSourceFile(f,readFileSync(f,"utf8"),ts.ScriptTarget.Latest,true,f.endsWith("tsx")?ts.ScriptKind.TSX:ts.ScriptKind.TS);
  assert.equal(ast.parseDiagnostics.length,0);
