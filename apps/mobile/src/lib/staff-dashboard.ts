@@ -27,7 +27,9 @@ export async function loadStaffDashboard(identity: MobileIdentity | null, reques
     try {
       const response = await request(path);
       const body = record(await response.json());
-      if (!response.ok || !body || body.success === false) throw new Error(key);
+      if (!response.ok || !body) throw new Error(key);
+      // Only the legacy collections endpoint omits an explicit success flag.
+      if (key === 'collections' ? body.success !== undefined && body.success !== true : body.success !== true) throw new Error(key);
       if (key === 'counts') { const value=record(body.data); if(!value) throw new Error(key); result.counts=value; }
       else if (key === 'collections') { const value=record(body.summary); if(!value) throw new Error(key); result.collections=value; }
       else {

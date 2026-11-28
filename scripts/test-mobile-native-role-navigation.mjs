@@ -469,6 +469,22 @@ for (const [permission, key] of [['billing.view', 'invoices'], ['customers.view'
     assert.deepEqual(Array.from(good.errors), []);
   }
 }
+// An HTTP 200 alone is not an application-level success receipt.
+for (const [permission, key, payload] of [
+  ['dashboard.view', 'counts', {data:{customers:0}}],
+  ['payments.view', 'collections', {summary:{collected:0}}],
+  ['billing.view', 'invoices', {data:[]}],
+  ['customers.view', 'tickets', {data:[]}],
+]) {
+  for (const flag of [undefined, null, false, 0, 1, 'true', {}, [], true]) {
+    const body = {...payload};
+    if (flag !== undefined) body.success = flag;
+    const snapshot = await dashboardApi.loadStaffDashboard(staff([permission]), async () => Response.json(body));
+    const valid = flag === true || (flag === undefined && key === 'collections');
+    assert.equal(snapshot[key] !== null, valid, `${key} must honor its endpoint success contract`);
+    assert.deepEqual(Array.from(snapshot.errors), valid ? [] : [key]);
+  }
+}
 const partialDashboard = await dashboardApi.loadStaffDashboard(staff(['dashboard.view', 'billing.view']), async path =>
   path === '/api/dashboard'
     ? Response.json({ success: false }, { status: 403 })
