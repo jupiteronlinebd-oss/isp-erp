@@ -26,6 +26,25 @@ async function locationPayload() {
   const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
   return { latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy };
 }
+function verifiedIdentity(kind: ActorKind, body: any): MobileIdentity {
+  // A successful status is not enough: reject malformed identity documents
+  // before their fields can reach role checks or native navigation.
+  const invalid = () => new Error('ERP returned an invalid account identity.');
+  if (kind === 'staff') {
+    const user = body?.user;
+    if (!user || typeof user.name !== 'string' || typeof user.role !== 'string' || !user.role.trim() ||
+        !Number.isSafeInteger(user.staffId) || user.staffId <= 0 ||
+        !Array.isArray(body.permissions) || !body.permissions.every(permission => typeof permission === 'string' && permission.trim().length > 0)) {
+      throw invalid();
+    }
+    return { kind, name: user.name, role: user.role, staffId: user.staffId, permissions: [...body.permissions] };
+  }
+  const customer = body?.customer;
+  if (!customer || typeof customer.name !== 'string' || typeof customer.customerCode !== 'string' || !customer.customerCode.trim()) {
+    throw invalid();
+  }
+  return { kind, name: customer.name, role: 'client', customerCode: customer.customerCode, permissions: ['client.portal.self'] };
+}
 async function loadIdentity(kind: ActorKind): Promise<MobileIdentity> {
   const response = await apiRequest(kind === 'staff' ? '/api/mobile/session' : '/api/client/me');
   const body = await asJson(response);
@@ -36,8 +55,7 @@ async function loadIdentity(kind: ActorKind): Promise<MobileIdentity> {
       response.status,
     );
   }
-  if (kind === 'staff') return { kind, name: body.user.name, role: body.user.role, staffId: body.user.staffId, permissions: body.permissions || [] };
-  return { kind, name: body.customer.name, role: 'client', customerCode: body.customer.customerCode, permissions: ['client.portal.self'] };
+  return verifiedIdentity(kind, body);
 }
 export function AuthProvider({ children }: React.PropsWithChildren) {
   const [identity, setIdentity] = useState<MobileIdentity | null>(null);

@@ -169,6 +169,40 @@ for (const stale of [
   assert.equal(app.value.loading,false);
   assert.equal(app.requests.length,0);
 }
+// A malformed 200 identity response is a verification failure, not a login
+// or a token revocation. In particular a string "*" must never act as RBAC.
+for (const [kind, invalidBodies] of [
+  ['staff', [
+    {success:true,user:staffBody.user,permissions:'*'},
+    {success:true,user:staffBody.user},
+    {...staffBody,permissions:[null]},
+    {...staffBody,permissions:['']},
+    {...staffBody,user:{...staffBody.user,staffId:'11'}},
+    {...staffBody,user:{...staffBody.user,staffId:0}},
+    {...staffBody,user:{...staffBody.user,role:null}},
+    {...staffBody,user:{...staffBody.user,name:42}},
+  ]],
+  ['client', [
+    {success:true,customer:{}},
+    {...clientBody,customer:{...clientBody.customer,customerCode:22}},
+    {...clientBody,customer:{...clientBody.customer,customerCode:' '}},
+    {...clientBody,customer:{...clientBody.customer,name:null}},
+  ]],
+]) {
+  for (const invalidBody of invalidBodies) {
+    const app = fixture({saved:bound(kind,TOKEN_A),respond:()=>json(invalidBody)});
+    await app.flush();
+    assert.equal(app.value.identity,null,'Malformed identity cannot grant navigation');
+    assert.deepEqual(app.saved,bound(kind,TOKEN_A),'Malformed 200 is not token revocation');
+    assert.equal(app.value.loading,false);
+    assert.equal(app.requests.length,1,'No business/heartbeat calls before valid identity');
+  }
+}
+const emptyPermissionStaff = fixture({saved:bound('staff',TOKEN_A),respond:()=>json({...staffBody,permissions:[]})});
+await emptyPermissionStaff.flush();
+assert.equal(emptyPermissionStaff.value.identity?.kind,'staff','Verified staff can have zero business permissions');
+assert.equal(emptyPermissionStaff.value.identity.permissions.length,0);
+
 const webClient = fixture({ os: 'web', respond: request => request.path === '/api/mobile/session' ? json({ error: 'No staff session' }, 401) : json(clientBody) });
 await webClient.flush();
 assert.deepEqual(webClient.requests.map(request => request.path), ['/api/mobile/session', '/api/client/me']);
