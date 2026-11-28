@@ -458,8 +458,9 @@ def verify_oracle_attempt_reservation():
             assert db.execute("SELECT count(*) FROM customer_connection_control_audit").fetchone()[0]==audits
             db.execute("ROLLBACK TO stale_projection")
             db.execute("RELEASE stale_projection")
-    # An expired, never-issued reservation can be terminated atomically.
-    expire = re.search(r"const oracleManagementExpireUnissuedSQL=`(.*?)`;",source,re.S).group(1)
+    # An expired reservation can terminate only when no delivery was issued,
+    # or both windows elapsed and its exact delivery was never consumed.
+    expire = re.search(r"const oracleManagementExpireUnusedSQL=`(.*?)`;",source,re.S).group(1)
     expire_args = ["a"*64,3,"b"*64,"registration","reg"]
     assert db.execute(expire,expire_args).rowcount==0
     # Test-only time-boundary substitution; the independent minimal fixture
@@ -470,13 +471,32 @@ def verify_oracle_attempt_reservation():
         wrong=expire_args.copy()
         wrong[index]=99 if isinstance(wrong[index],int) else "wrong"
         assert db.execute(elapsed,wrong).rowcount==0
+    both_elapsed = elapsed.replace("datetime('now','-2 minutes')","datetime('now','+2 minutes')")
+    assert both_elapsed!=elapsed
     db.execute("SAVEPOINT expired_issued")
     db.execute(proof_sql,proof_args)
+    assert db.execute(expire,expire_args).rowcount==0
     assert db.execute(elapsed,expire_args).rowcount==0
-    db.execute("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
-    assert db.execute(elapsed,expire_args).rowcount==0
+    assert db.execute(both_elapsed,expire_args).rowcount==1
+    assert db.execute(both_elapsed,expire_args).rowcount==0
+    assert db.execute("SELECT outcome FROM mikrotik_oracle_command_attempts").fetchone()==("rejected_before_write",)
+    assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==(None,)
+    blocked("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
+    assert reserve(p0="e"*64)==0
     db.execute("ROLLBACK TO expired_issued")
     db.execute("RELEASE expired_issued")
+    db.execute("SAVEPOINT expired_consumed")
+    db.execute(proof_sql,proof_args)
+    db.execute("UPDATE mikrotik_oracle_command_delivery SET authorized_at=datetime('now')")
+    assert db.execute(both_elapsed,expire_args).rowcount==0
+    db.execute("ROLLBACK TO expired_consumed")
+    db.execute("RELEASE expired_consumed")
+    for offset in ("-1 minute","+6 minutes","invalid"):
+        db.execute("SAVEPOINT malformed_issuance")
+        db.execute("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json,issued_at) VALUES(?,?,?,COALESCE(datetime('now',?),?))",(*proof_args,offset,offset))
+        assert db.execute(both_elapsed,expire_args).rowcount==0, offset
+        db.execute("ROLLBACK TO malformed_issuance")
+        db.execute("RELEASE malformed_issuance")
     db.execute("SAVEPOINT expired_unissued")
     assert db.execute(elapsed,expire_args).rowcount==1
     assert db.execute(elapsed,expire_args).rowcount==0

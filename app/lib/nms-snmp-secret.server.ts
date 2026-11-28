@@ -762,23 +762,29 @@ async function oracleManagementAuthorize(request:Request,env:OracleSyncEnv,url:U
  }catch{return noStore({success:false,error:"Management authorization unavailable"},503)}
 }
 
-// An expired reservation that never issued a delivery cannot have reached
-// the device. Reconcile ONLY that exact case with the existing terminal receipt
-// transaction; an issued attempt (even if its response was lost), a consumed
-// permit or an uncertain outcome must remain fenced for separate reconciliation.
-// This is an internal primitive, not a new route or automatic requeue.
-const oracleManagementExpireUnissuedSQL=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
+// Reconcile only an expired reservation that never issued a delivery or whose
+// exact delivery is durably unconsumed after BOTH authorization windows elapsed.
+// A consumed, malformed or uncertain permit remains fenced, even after expiry.
+// This predicate and terminal receipt commit atomically with permit consumption.
+// Internal only: do not schedule or expose until exclusive legacy drain,
+// credential verification and terminal host receipt conflict handling are wired.
+// Never automatically requeue or resolve a consumed/uncertain attempt.
+const oracleManagementExpireUnusedSQL=`INSERT INTO mikrotik_oracle_command_receipts(attempt,command_id,customer_id,router_id,telemetry_router_id,control_version,generation,revision,test_revision,outcome)
  SELECT a.attempt,a.command_id,a.customer_id,a.router_id,a.telemetry_router_id,a.control_version,a.generation,a.revision,a.test_revision,'rejected_before_write'
  FROM mikrotik_oracle_command_attempts a JOIN mikrotik_agent_commands q ON q.id=a.command_id
  WHERE a.attempt=? AND a.router_id=? AND a.generation=? AND a.outcome IS NULL
  AND datetime(a.reserved_at)<=datetime('now','-5 minutes')
  AND q.status='claimed' AND q.router_id=a.router_id AND q.customer_id=a.customer_id
- AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_delivery d WHERE d.attempt=a.attempt)
+ AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_delivery d WHERE d.attempt=a.attempt AND (
+ d.authorized_at IS NOT NULL OR datetime(d.issued_at) IS NULL
+ OR datetime(d.issued_at)<datetime(a.reserved_at)
+ OR datetime(d.issued_at)>=datetime(a.reserved_at,'+5 minutes')
+ OR datetime(d.issued_at)>datetime('now','-2 minutes')))
  AND NOT EXISTS(SELECT 1 FROM mikrotik_oracle_command_receipts r WHERE r.attempt=a.attempt)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)`;
-async function expireUnissuedOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,attempt:string,regRaw:string,reg:Registration){
+async function expireUnusedOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,attempt:string,regRaw:string,reg:Registration){
  if(!Number.isSafeInteger(routerId)||routerId<1||!hashPattern.test(attempt))return false;
- const result=await env.DB.prepare(oracleManagementExpireUnissuedSQL)
+ const result=await env.DB.prepare(oracleManagementExpireUnusedSQL)
   .bind(attempt,routerId,reg.generation,oracleKey,regRaw).run();
  return Number(result.meta?.changes)===1;
 }
