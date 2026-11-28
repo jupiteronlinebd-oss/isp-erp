@@ -1,11 +1,12 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
-import {verifyProviderPayment,type MerchantIdentity,type PaymentClaim} from "../lib/payment-provider-verification.server";
+import {verifyProviderPayment,unavailableInquiryAdapter,type MerchantIdentity,type PaymentClaim,type InquiryAdapter} from "../lib/payment-provider-verification.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
+import {saveVerifiedUnmatchedPaybill,settleMatchedProviderPayment} from "../lib/payment-unmatched-provider.server";
+import {SettlementError} from "../lib/payment-settlement.server";
 
 /** Observed legacy payload shape. Shape validation is NOT proof of payment.
- * Keep the financial ingress disabled until the merchant's independent
- * verification protocol and atomic settlement integration are implemented.
+ * Independent provider inquiry remains required before any financial write.
  */
 const common=["dateTime","channel","debitMSISDN","creditOrganizationName","creditShortCode","transaction_id","transaction_status","transactionType","amount","currency","client_code"] as const;
 const paths:Readonly<Record<string,readonly string[]>>={
@@ -13,6 +14,10 @@ const paths:Readonly<Record<string,readonly string[]>>={
  "/api/nagad-billpayment":[...common,"transaction_reference","remarks"],
 };
 const reply=(status:number,message:string)=>Response.json({Status:"Failed",Status_Code:String(status),Status_Msg:message},{status,headers:{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+const received=()=>Response.json({Status:"Success",Status_Code:"200",Status_Msg:"Payment Received Successfully"},{status:200,headers:{"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+// Only a reviewed server-owned provider adapter may replace this fail-closed
+// boundary. Never derive independent evidence from the incoming callback.
+const liveInquiry:InquiryAdapter=unavailableInquiryAdapter;
 const maxBytes=16384;
 async function boundedJson(request:Request):Promise<unknown>{
  if(!request.body)throw new Error("Missing body");
@@ -77,17 +82,30 @@ export async function action({request,context}:ActionFunctionArgs){
    const identity:MerchantIdentity={provider:claim.provider,merchantId:merchant.id,
     creditShortCode:secret.creditShortCode||"",authorizationToken:secret.authorizationToken||"",environment};
    // No fixture or inquiry adapter may originate from callback JSON.
-   const verification=await verifyProviderPayment({claim,merchant:identity,authorization,mode});
-   if(verification.kind!=="rejected"||verification.status!==401)candidates.push(verification);
+   const verification=await verifyProviderPayment({claim,merchant:identity,authorization,mode,inquiry:liveInquiry});
+   if(verification.kind!=="rejected"||verification.status!==401)candidates.push({verification,identity});
   }
   if(candidates.length!==1)return reply(401,"Unauthorized");
-  const verification=candidates[0];
+  const {verification,identity}=candidates[0];
   if(verification.kind==="rejected")return reply(verification.status,verification.reason);
-  // The adapter currently has no independently trusted live inquiry implementation.
-  // Neither authenticated callback claims nor sandbox evidence authorize ledger writes.
-  if(verification.kind!=="live_verified")return reply(503,"Independent live transaction verification required");
-  // Do not acknowledge success until the canonical atomic settlement boundary
-  // supports verified provider orders and a durable reconciliation record.
-  return reply(503,"Verified settlement integration not configured");
- }catch{return reply(503,"Merchant verification temporarily unavailable");}
+  if(verification.kind!=="live_verified"||identity.environment!=="live")return reply(503,"Independent live transaction verification required");
+  const input={claim,merchant:identity,authorization,inquiry:liveInquiry};
+  // The canonical intake independently verifies and reserves unmatched
+  // references. A matched result does not post any money by itself.
+  const intake=await saveVerifiedUnmatchedPaybill(env.DB,input);
+  if(intake.kind==="rejected")return reply(intake.status,intake.reason);
+  if(intake.kind==="duplicate")return reply(409,"Transaction already recorded; reconciliation required");
+  if(intake.kind==="unmatched")return received();
+  // Resolve only a previously verified, merchant-bound order from the
+  // isolated business DB; never manufacture an order from callback fields.
+  const orders=(await env.DB.prepare("SELECT internal_order_id FROM payment_checkout_attempts WHERE merchant_account_id=? AND gateway=? AND environment='live' AND status='verified' AND verified_at IS NOT NULL AND provider_transaction_id=? AND customer_id=? AND amount_minor=? AND currency='BDT' LIMIT 2")
+   .bind(identity.merchantId,claim.provider,claim.transaction_id,intake.customerId,Math.round(Number(claim.amount)*100)).all<{internal_order_id:string}>()).results||[];
+  if(orders.length!==1)return reply(409,"Verified order binding required; reconciliation required");
+  const settled=await settleMatchedProviderPayment(env.DB,{...input,internalOrderId:orders[0].internal_order_id});
+  if(settled.status!=="auto_settled"||(settled.invoice_status!=="paid"&&settled.invoice_status!=="partial"))return reply(503,"Settlement not confirmed");
+  return received();
+ }catch(error){
+  if(error instanceof SettlementError)return reply(error.status,error.message);
+  return reply(503,"Merchant verification or settlement temporarily unavailable");
+ }
 }
