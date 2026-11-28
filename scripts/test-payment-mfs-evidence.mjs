@@ -11,6 +11,9 @@ const {sealGatewayCredentials}=await import(vault);
 const {handleMfsSmsIngest,mfsEvidenceSigningBytes}=await import(url(compile("../workers/lib/mfs-sms-ingest.ts").replace('"./gateway-credential-vault"',JSON.stringify(vault))));
 const db=new DatabaseSync(":memory:");db.exec("PRAGMA foreign_keys=ON; CREATE TABLE staff(id INTEGER PRIMARY KEY); CREATE TABLE branches(id INTEGER PRIMARY KEY); INSERT INTO branches VALUES(1); CREATE TABLE pops(id INTEGER PRIMARY KEY); CREATE TABLE nms_connection_tenant(singleton INTEGER PRIMARY KEY,tenant_id TEXT); INSERT INTO nms_connection_tenant VALUES(1,'fixture-a'); CREATE TABLE payments(id INTEGER PRIMARY KEY,status TEXT); INSERT INTO payments VALUES(1,'pending'); CREATE TABLE invoices(id INTEGER PRIMARY KEY,status TEXT); INSERT INTO invoices VALUES(1,'unpaid');");
 for(const name of ["0139_payment_merchant_accounts.sql","2026-11-28-payment-mfs-evidence.sql"]){const sql=readFileSync(new URL("../migrations/"+name,import.meta.url),"utf8");db.exec(sql);db.exec(sql);}
+const scopeMigration=readFileSync(new URL("../migrations/2026-11-28-payment-mfs-scope.sql",import.meta.url),"utf8");
+// This additive ALTER migration is applied once by the migration ledger.
+db.exec(scopeMigration);
 const d1={prepare(sql){const bind=(args=[])=>({first:async()=>db.prepare(sql).get(...args)??null,run:async()=>({meta:db.prepare(sql).run(...args)})});return {...bind(),bind:(...args)=>bind(args)};}};
 const secret=randomBytes(32).toString("hex"),ipnSecret=randomBytes(32).toString("hex"),tenantId="fixture-a",now=1795824000000;
 const ref="vault:11111111-2222-4333-8444-555555555555",scope={tenantId,purpose:"ipn",provider:"mfs_sms_bkash",environment:"sandbox",accountRef:ref,branchId:1,popId:null,apiBaseUrl:null};
@@ -54,7 +57,7 @@ eq((await call({version:"2",signEnvironment:"live"})).status,403);
 eq((await call({version:"2",signProvider:"mfs_sms_nagad"})).status,403);
 eq((await call({n:2})).status,409);eq((await call({body:{...data,trxId:"FIXTURE456"}})).status,409);
 eq(db.prepare("SELECT COUNT(*) AS n FROM payment_mfs_sms_evidence").get().n,1);
-const saved=db.prepare("SELECT * FROM payment_mfs_sms_evidence").get();eq(saved.payer_suffix,"1234");eq(JSON.stringify(saved).includes(data.payerPhone),false);eq(saved.customer_reference,data.customerReference);
+const saved=db.prepare("SELECT * FROM payment_mfs_sms_evidence").get();eq(saved.payer_suffix,"1234");eq(JSON.stringify(saved).includes(data.payerPhone),false);eq(saved.customer_reference,data.customerReference);eq(saved.branch_scope_id,1);eq(saved.pop_scope_id,null);
 const concurrent=await Promise.all(Array.from({length:5},()=>call({body:{...data,trxId:"FIXTURE999"},n:3})));eq(concurrent.filter(x=>x.status===201).length,1);eq(concurrent.filter(x=>x.status===200).length,4);
 db.prepare("UPDATE payment_merchant_accounts SET status='verified' WHERE id=?").run(duplicateAccount);
 eq((await call()).status,403);
@@ -72,6 +75,16 @@ eq(db.prepare("SELECT COUNT(*) AS n FROM payment_mfs_sms_evidence WHERE environm
 const liveEvent={version:"2",signEnvironment:"live",n:4,body:{...data,trxId:"FIXTURELIVE"}};
 eq((await call(liveEvent)).status,201);eq((await call(liveEvent)).status,200);
 eq(db.prepare("SELECT environment FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(4)).environment,"live");
+// Re-seal synthetic credentials under a different registered POP. Existing
+// event IDs remain reserved but cannot be acknowledged under the new scope.
+db.exec("INSERT INTO pops VALUES(11)");
+const movedSealed=await sealGatewayCredentials(secret,{...scope,environment:"live",popId:11},{ipnSecret});
+db.prepare("UPDATE payment_merchant_accounts SET pop_id=11,encrypted_credentials=?,encryption_iv=? WHERE id=1").run(movedSealed.encrypted_credentials,movedSealed.encryption_iv);
+eq((await call(liveEvent)).status,409);
+const movedEvent={...liveEvent,n:5,body:{...data,trxId:"FIXTUREMOVED"}};
+eq((await call(movedEvent)).status,201);eq((await call(movedEvent)).status,200);
+eq(db.prepare("SELECT pop_scope_id FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(4)).pop_scope_id,null);
+eq(db.prepare("SELECT pop_scope_id FROM payment_mfs_sms_evidence WHERE event_id=?").get(event(5)).pop_scope_id,11);
 db.exec("UPDATE payment_merchant_accounts SET status='disabled'");eq((await call()).status,403);
 eq(db.prepare("SELECT status FROM payments WHERE id=1").get().status,"pending");eq(db.prepare("SELECT status FROM invoices WHERE id=1").get().status,"unpaid");
 
@@ -85,14 +98,23 @@ eq(db.prepare("SELECT status FROM payments WHERE id=1").get().status,"pending");
  CREATE TABLE payment_merchant_accounts(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,environment TEXT,provider TEXT,status TEXT);
  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
  CREATE TABLE payment_mfs_sms_evidence(tenant_id TEXT,receiver_id INTEGER,event_id TEXT,environment TEXT,provider TEXT,transaction_id TEXT,amount_minor INTEGER,customer_reference TEXT,payer_suffix TEXT,received_at_ms INTEGER);
- INSERT INTO payment_merchant_accounts VALUES(1,1,NULL,'live','mfs_sms_bkash','disabled'),(2,1,11,'sandbox','mfs_sms_bkash','verified'),(3,1,12,'sandbox','mfs_sms_bkash','verified'),(4,2,21,'sandbox','mfs_sms_nagad','verified'),(5,1,11,'live','mfs_sms_nagad','verified');
+  `);
+ inboxDb.exec(scopeMigration);
+ inboxDb.exec(`INSERT INTO payment_merchant_accounts VALUES(1,1,NULL,'live','mfs_sms_bkash','disabled'),(2,1,11,'sandbox','mfs_sms_bkash','verified'),(3,1,12,'sandbox','mfs_sms_bkash','verified'),(4,2,21,'sandbox','mfs_sms_nagad','verified'),(5,1,11,'live','mfs_sms_nagad','verified');
  INSERT INTO staff_branch_scopes VALUES(10,1,NULL),(11,1,11),(12,2,21),(13,1,11),(13,1,11);
- INSERT INTO payment_mfs_sms_evidence VALUES('fixture-a',1,'event1','sandbox','mfs_sms_bkash','old-sandbox',1,'','',1),('fixture-a',1,'event2','live','mfs_sms_bkash','current-live',1,'','',2),('fixture-a',2,'event3','sandbox','mfs_sms_bkash','pop11',1,'','',3),('fixture-a',3,'event4','sandbox','mfs_sms_bkash','pop12',1,'','',4),('fixture-a',4,'event5','sandbox','mfs_sms_nagad','branch2',1,'','',5),('fixture-a',5,'event6','live','mfs_sms_bkash','old-provider',1,'','',6),('fixture-b',2,'event7','sandbox','mfs_sms_bkash','other-tenant',1,'','',7),('fixture-a',99,'event8','sandbox','mfs_sms_bkash','orphan',1,'','',8);`);
+ INSERT INTO payment_mfs_sms_evidence VALUES('fixture-a',1,'event1','sandbox','mfs_sms_bkash','old-sandbox',1,'','',1,1,NULL),('fixture-a',1,'event2','live','mfs_sms_bkash','current-live',1,'','',2,1,NULL),('fixture-a',2,'event3','sandbox','mfs_sms_bkash','pop11',1,'','',3,1,11),('fixture-a',3,'event4','sandbox','mfs_sms_bkash','pop12',1,'','',4,1,12),('fixture-a',4,'event5','sandbox','mfs_sms_nagad','branch2',1,'','',5,2,21),('fixture-a',5,'event6','live','mfs_sms_bkash','old-provider',1,'','',6,1,11),('fixture-b',2,'event7','sandbox','mfs_sms_bkash','other-tenant',1,'','',7,1,11),('fixture-a',99,'event8','sandbox','mfs_sms_bkash','orphan',1,'','',8,NULL,NULL);`);
  const inboxRows=(staff,superAdmin=0,tenant="fixture-a")=>inboxDb.prepare(inboxSql).all(tenant,superAdmin,staff).map(x=>x.transaction_id);
  eq(inboxRows(10),["pop12","pop11","current-live"]);
  eq(inboxRows(11),["pop11"]);eq(inboxRows(12),["branch2"]);eq(inboxRows(13),["pop11"]);eq(inboxRows(14),[]);
  eq(inboxRows(14,1),["orphan","old-provider","branch2","pop12","pop11","current-live","old-sandbox"]);
  eq(inboxRows(14,1,"fixture-b"),[]);eq(inboxRows(11,0,"fixture-b"),[]);
+ // Receiver reassignment cannot transfer visibility of a previous receipt.
+ inboxDb.exec("UPDATE payment_merchant_accounts SET branch_id=2,pop_id=21 WHERE id=2");
+ eq(inboxRows(11),["pop11"]);eq(inboxRows(12),["branch2"]);
+ inboxDb.exec("INSERT INTO payment_mfs_sms_evidence VALUES('fixture-a',2,'event9','sandbox','mfs_sms_bkash','legacy',1,'','',9,NULL,NULL)");
+ eq(inboxRows(11),["pop11"]);eq(inboxRows(12),["branch2"]);eq(inboxRows(14,1)[0],"legacy");
+ assert.throws(()=>inboxDb.exec("UPDATE payment_mfs_sms_evidence SET branch_scope_id=2,pop_scope_id=21 WHERE event_id='event3'"),/immutable/);count++;
+ assert.throws(()=>inboxDb.exec("UPDATE payment_mfs_sms_evidence SET branch_scope_id=2 WHERE event_id='event9'"),/immutable/);count++;
  inboxDb.exec("DELETE FROM staff_branch_scopes WHERE staff_id=11");eq(inboxRows(11),[]);
  inboxDb.exec("UPDATE nms_connection_tenant SET tenant_id='fixture-b' WHERE singleton=1");eq(inboxRows(14,1),[]);eq(inboxRows(14,1,"fixture-b"),["other-tenant"]);
  inboxDb.close();

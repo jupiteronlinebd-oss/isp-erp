@@ -62,11 +62,12 @@ export async function handleMfsSmsIngest(request:Request,env:Env,now=Date.now())
   // masked last four digits are stored. Never call the settlement service here.
   const guard="EXISTS(SELECT 1 FROM payment_merchant_accounts a WHERE a.id=? AND a.merchant_id=? AND a.provider=? AND a.environment=? AND a.status='verified' AND a.encrypted_credentials=? AND a.encryption_iv=? AND a.branch_id=? AND a.pop_id IS ? AND a.api_base_url IS ? AND "+uniqueReceiver+") AND EXISTS(SELECT 1 FROM nms_connection_tenant WHERE singleton=1 AND tenant_id=?)";
   const guardArgs=[row.id,ref,row.provider,row.environment,row.encrypted_credentials,row.encryption_iv,row.branch_id,row.pop_id,row.api_base_url,tenantId];
-  const inserted=await env.DB.prepare("INSERT OR IGNORE INTO payment_mfs_sms_evidence(tenant_id,receiver_id,environment,provider,event_id,body_sha256,transaction_id,amount_minor,customer_reference,payer_suffix,received_at_ms) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE "+guard).bind(tenantId,row.id,row.environment,row.provider,eventId,signed.bodyDigest,data.trxId,data.amountMinor,data.customerReference,data.payerPhone.slice(-4),now,...guardArgs).run();
+  const inserted=await env.DB.prepare("INSERT OR IGNORE INTO payment_mfs_sms_evidence(tenant_id,receiver_id,environment,provider,event_id,body_sha256,transaction_id,amount_minor,customer_reference,payer_suffix,received_at_ms,branch_scope_id,pop_scope_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE "+guard).bind(tenantId,row.id,row.environment,row.provider,eventId,signed.bodyDigest,data.trxId,data.amountMinor,data.customerReference,data.payerPhone.slice(-4),now,row.branch_id,row.pop_id,...guardArgs).run();
   if(inserted.meta.changes===1)return reply(201,{success:true,ack:eventId,status:"unverified_evidence"});
   // Exact retries receive the same ACK; a reused nonce or transaction with
-  // different content is rejected. The unique keys survive process restart.
-  const prior=await env.DB.prepare("SELECT 1 AS matched FROM payment_mfs_sms_evidence WHERE tenant_id=? AND receiver_id=? AND event_id=? AND body_sha256=? AND environment=? AND provider=? AND "+guard).bind(tenantId,row.id,eventId,signed.bodyDigest,row.environment,row.provider,...guardArgs).first<{matched:number}>();
+  // different content or scope is rejected. Historic rows without a scope cannot
+  // prove an exact scoped retry. The unique keys survive process restart.
+  const prior=await env.DB.prepare("SELECT 1 AS matched FROM payment_mfs_sms_evidence WHERE tenant_id=? AND receiver_id=? AND event_id=? AND body_sha256=? AND environment=? AND provider=? AND branch_scope_id=? AND pop_scope_id IS ? AND "+guard).bind(tenantId,row.id,eventId,signed.bodyDigest,row.environment,row.provider,row.branch_id,row.pop_id,...guardArgs).first<{matched:number}>();
   if(prior?.matched===1)return reply(200,{success:true,ack:eventId,status:"unverified_evidence",duplicate:true});
   return reply(409,{success:false,error:"Conflicting or revoked MFS evidence"});
  }catch{return reply(503,{success:false,error:"MFS evidence intake unavailable"});}
