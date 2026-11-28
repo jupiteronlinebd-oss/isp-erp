@@ -18,9 +18,13 @@ async function readBounded(request:Request){
 // Sign exact body bytes through SHA-256; bind the request to the registered
 // tenant, receiver, timestamp and event ID. This authenticates evidence from a
 // device, NOT the underlying financial transaction or an SMS sender identity.
-export async function mfsEvidenceSigningBytes(tenantId:string,deviceRef:string,timestamp:string,eventId:string,raw:Uint8Array){
+// V1 remains compatible with sandbox receivers only. V2 binds the provider
+// and environment so even a reused receiver key cannot turn a sandbox event
+// (including an event never previously submitted) into live evidence.
+export async function mfsEvidenceSigningBytes(tenantId:string,deviceRef:string,timestamp:string,eventId:string,raw:Uint8Array,scope?:Pick<GatewayCredentialScope,"environment"|"provider">){
  const bodyDigest=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",raw)));
- return {bodyDigest,message:encoder.encode(JSON.stringify(["mfs-sms-evidence-v1",tenantId,deviceRef,timestamp,eventId,bodyDigest]))};
+ const fields=scope?["mfs-sms-evidence-v2",tenantId,deviceRef,scope.environment,scope.provider,timestamp,eventId,bodyDigest]:["mfs-sms-evidence-v1",tenantId,deviceRef,timestamp,eventId,bodyDigest];
+ return {bodyDigest,message:encoder.encode(JSON.stringify(fields))};
 }
 export async function handleMfsSmsIngest(request:Request,env:Env,now=Date.now()):Promise<Response>{
  if(request.method!=="POST")return reply(405,{success:false,error:"POST required"});
@@ -30,6 +34,8 @@ export async function handleMfsSmsIngest(request:Request,env:Env,now=Date.now())
  if(url.protocol!=="https:"||url.pathname!=="/api/ipn/mfs-sms-ingest"||url.search||request.headers.get("Content-Type")?.split(";",1)[0].trim().toLowerCase()!=="application/json")return reply(400,{success:false,error:"Invalid MFS evidence request"});
  const ref=request.headers.get("X-MFS-Device")??"",stamp=request.headers.get("X-MFS-Timestamp")??"",eventId=request.headers.get("X-MFS-Event")??"",signature=request.headers.get("X-MFS-Signature")??"";
  if(!ref.startsWith("vault:")||!uuid.test(ref.slice(6))||!uuid.test(eventId)||! /^\d{13}$/.test(stamp)||! /^[0-9a-f]{64}$/.test(signature)||!Number.isSafeInteger(now)||Math.abs(now-Number(stamp))>300000)return denied();
+ const signatureVersion=request.headers.get("X-MFS-Signature-Version");
+ if(signatureVersion!==null&&signatureVersion!=="1"&&signatureVersion!=="2")return denied();
  const tenantId=await readGatewayTenant(env.DB),secret=env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY;
  if(!tenantId||!secret)return reply(503,{success:false,error:"MFS evidence intake unavailable"});
  let raw:Uint8Array;try{raw=await readBounded(request);}catch{return reply(413,{success:false,error:"Invalid or oversized MFS evidence"});}
@@ -41,13 +47,14 @@ export async function handleMfsSmsIngest(request:Request,env:Env,now=Date.now())
   const uniqueReceiver="NOT EXISTS(SELECT 1 FROM payment_merchant_accounts b WHERE b.merchant_id=a.merchant_id AND b.id<>a.id AND b.status='verified')";
   const row=await env.DB.prepare("SELECT id,provider,environment,merchant_id,branch_id,pop_id,api_base_url,encrypted_credentials,encryption_iv FROM payment_merchant_accounts a WHERE merchant_id=? AND status='verified' AND provider IN ('mfs_sms_bkash','mfs_sms_nagad','mfs_sms_rocket','mfs_sms_upay') AND "+uniqueReceiver+" LIMIT 1").bind(ref).first<{id:number;provider:string;environment:"sandbox"|"live";merchant_id:string;branch_id:number;pop_id:number|null;api_base_url:string|null;encrypted_credentials:string;encryption_iv:string}>();
   if(!row||!Object.hasOwn(senders,row.provider)||row.merchant_id!==ref)return denied();
+  if(signatureVersion!=="2"&&row.environment!=="sandbox")return denied();
   const scope:GatewayCredentialScope={tenantId,purpose:"ipn",provider:row.provider,environment:row.environment,accountRef:ref,branchId:row.branch_id,popId:row.pop_id,apiBaseUrl:row.api_base_url};
   let key:CryptoKey;try{
    const credentials=await openGatewayCredentials(secret,scope,row);
    if(! /^[0-9a-f]{64}$/.test(credentials.ipnSecret??""))return denied();
    key=await crypto.subtle.importKey("raw",bytes(credentials.ipnSecret),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
   }catch{return denied();}
-  const signed=await mfsEvidenceSigningBytes(tenantId,ref,stamp,eventId,raw);
+  const signed=await mfsEvidenceSigningBytes(tenantId,ref,stamp,eventId,raw,signatureVersion==="2"?row:undefined);
   if(!await crypto.subtle.verify("HMAC",key,bytes(signature),signed.message))return denied();
   let data:any;try{const text=decoder.decode(raw);data=JSON.parse(text);if(JSON.stringify(data)!==text)throw Error("noncanonical");}catch{return reply(400,{success:false,error:"Invalid MFS evidence"});}
   if(!data||typeof data!=="object"||Array.isArray(data)||Object.keys(data).length!==5||!["sender","trxId","amountMinor","customerReference","payerPhone"].every(k=>Object.hasOwn(data,k))||data.sender!==senders[row.provider]||typeof data.trxId!=="string"||! /^[A-Za-z0-9_-]{4,80}$/.test(data.trxId)||!Number.isSafeInteger(data.amountMinor)||data.amountMinor<1||data.amountMinor>10000000000||typeof data.customerReference!=="string"||! /^[A-Za-z0-9._/-]{0,64}$/.test(data.customerReference)||typeof data.payerPhone!=="string"||! /^(?:[0-9]{7,15})?$/.test(data.payerPhone))return reply(400,{success:false,error:"Invalid MFS evidence fields"});
