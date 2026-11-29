@@ -121,6 +121,7 @@ export default [
   route("modules/:module", "routes/module-placeholder.tsx"),
   route("internet-expired", "routes/expiry-information.tsx"),
   route("login", "routes/login.tsx"),
+  route("install", "routes/install.tsx"),
   route("forgot-password", "routes/forgot-password.tsx"),
   route("client/register", "routes/client-register.tsx"),
   route("client/login", "routes/client-login.tsx"),

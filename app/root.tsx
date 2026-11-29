@@ -38,7 +38,7 @@ export const meta: MetaFunction = () => [
   { name: "description", content: "JupiterBD ISP Management System" },
 ];
 
-const publicShellPath = (path: string) => ["/login", "/forgot-password", "/internet-expired"].includes(path) || path === "/client" || path.startsWith("/client/");
+const publicShellPath = (path: string) => ["/login", "/forgot-password", "/internet-expired", "/install"].includes(path) || path === "/client" || path.startsWith("/client/");
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const readAppearance = (db: D1Database) => db.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row => {
