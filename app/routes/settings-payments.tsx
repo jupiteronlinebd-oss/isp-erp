@@ -1,4 +1,5 @@
 import {PaymentProviderLogo} from "../lib/payment-provider-logo";
+import { SettingsWorkspaceNav } from "../components/SettingsWorkspaceNav";
 import {logoSources,changePaymentLogo} from "../lib/payment-logo.server";
 import {readPaymentPolicy,permitsGateway,permitsFeature,paymentPortalTenant,parseMerchantPortalGrants,type MerchantPortalGrant} from "../lib/payment-tenant-policy.server";
 import {encryptMerchant,decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
@@ -425,6 +426,7 @@ function PersonalMfsPanel(){
 export default function PaymentSettings(){
  const {t}=useUiLanguage();
  const [activeTab,setActiveTab]=useState<"gateways"|"permissions"|"mfs">("gateways");
+ useEffect(()=>{if(new URLSearchParams(window.location.search).get("tab")==="mfs"&&data.canManageMfs)setActiveTab("mfs");},[]);
  const [category,setCategory]=useState("All");
  const [filterBranch,setFilterBranch]=useState("");
  const [filterPop,setFilterPop]=useState("");
@@ -476,7 +478,7 @@ export default function PaymentSettings(){
  const portalPop=portalAccount?(portalAccount.pop_id===null?"":String(portalAccount.pop_id)):scopePop;
  const portalRows=(data.extendedScopes||[]).filter(r=>r.merchant_account_id===portalAccount?.id);
  const portalOptions=data.pops.filter(p=>String(p.branch_id)===portalBranch&&(!portalPop||String(p.id)===portalPop));
- return <main className="pg-page">
+ return <main className="pg-page"><SettingsWorkspaceNav visible={{payments:data.canEdit,mfs:Boolean(data.canManageMfs),roles:data.canEdit,settlements:data.canEdit}}/>
  <style>{`
  .j-shell .j-content:has(> .pg-page){width:100%;max-width:none;margin:0;padding:0;box-sizing:border-box}
  .pg-page{width:100%;max-width:none;min-width:0;box-sizing:border-box;margin:0;padding:8px 16px;color:#1e293b;--pg-bg:#fff;--pg-border:#dbe4ed;--pg-muted:#64748b;--pg-blue:#0088cc;--pg-purple:#7a2382;--pg-tint:#e6f4fa;font-size:12px}

@@ -1,4 +1,5 @@
 import { useUiLanguage } from "../lib/use-ui-language";
+import { SettingsWorkspaceNav } from "../components/SettingsWorkspaceNav";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {Form,Link,useActionData,useLoaderData} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
@@ -75,7 +76,7 @@ export default function PaymentSettlements(){
   {key:"auto",label:"Auto-Settled History"},
   {key:"rejected",label:"Rejected"}
  ];
- return <main style={{maxWidth:1250,margin:"0 auto",color:"#1e293b"}}>
+ return <main style={{maxWidth:1250,margin:"0 auto",color:"#1e293b"}}><SettingsWorkspaceNav visible={{settlements:true}}/>
   <header style={{marginBottom:14}}>
    <p style={{fontSize:12,color:"#64748b"}}>{t("Billing / Payment Settlements")}</p>
    <h1 style={{fontSize:25,margin:"5px 0"}}>{t("Payment Settlements")}</h1>

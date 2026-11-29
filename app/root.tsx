@@ -32,6 +32,8 @@ import "./styles/jupiter-reference-ui.css";
 import "./styles/jupiter-brand.css";
 import "./styles/erp-responsive.css";
 import "./styles/client-list-shell.css";
+import "./styles/settings-workspace.css";
+import "./styles/global-layout-margins.css";
 import { useCustomerUpdates } from "./lib/customer-updates";
 
 // Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
