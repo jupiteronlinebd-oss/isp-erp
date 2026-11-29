@@ -19,7 +19,7 @@
   ],
   "_field_guide": {
     "pon": ["status", "rx_power_dbm", "tx_power_dbm", "key"],
-    "onu": ["status", "rx_power_dbm", "tx_power_dbm", "pon_key", "key"],
+    "onu": ["status", "rx_power_dbm", "tx_power_dbm", "distance_m", "pon_key", "key"],
     "column_format": {"field": "status", "oid": "VERIFIED_VENDOR_OID_PREFIX", "value_map": {"VERIFIED_VENDOR_UP_CODE": "up", "VERIFIED_VENDOR_DOWN_CODE": "down"}},
     "onu_status_values": ["online", "offline", "los", "unknown"],
     "pon_status_values": ["up", "down", "degraded", "unknown"],

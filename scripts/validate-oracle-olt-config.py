@@ -99,8 +99,10 @@ for olt in olts:
             fail(f"device {device_id}: {kind} columns must be an array")
         total += len(group)
         for column in group:
-            if not isinstance(column, dict) or column.get("field") not in ("key", "pon_key", "status", "rx_power_dbm", "tx_power_dbm"):
+            if not isinstance(column, dict) or column.get("field") not in ("key", "pon_key", "status", "rx_power_dbm", "tx_power_dbm", "distance_m"):
                 fail(f"device {device_id}: invalid {kind} column")
+            if column["field"] == "distance_m" and (kind != "onu" or type(column.get("scale",1)) not in (int,float) or not 0 < column.get("scale",1) <= 100000):
+                fail(f"device {device_id}: distance requires a positive ONU metres scale")
             if not isinstance(column.get("oid"), str) or not oid_pattern.fullmatch(column["oid"]):
                 fail(f"device {device_id}: invalid or placeholder OID")
             if column["field"] == "status":

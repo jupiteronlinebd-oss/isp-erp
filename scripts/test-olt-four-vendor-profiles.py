@@ -39,3 +39,12 @@ ecom = next(row for row in rows if row[0] == "ecom")
 assert "C-Data" in ecom[3] and "only after verifying" in ecom[3], "Ecom must not be blindly assigned C-Data OIDs"
 assert "UPDATE " not in sql.upper() and "DELETE " not in sql.upper(), "Migration must stay insert-only"
 print("PASS: five vendor records, idempotent insert-only, previous verified profile preserved")
+
+# Module 7 adds Huawei discovery alongside the existing equipment families.
+huawei=(root / "migrations/2026-11-30-huawei-olt-profile.sql").read_text()
+db.executescript(huawei)
+db.executescript(huawei)
+assert db.execute("SELECT count(*) FROM olt_vendor_profiles WHERE vendor_key='huawei' AND profile_status='discovery_only'").fetchone()==(1,)
+db.execute("UPDATE olt_vendor_profiles SET profile_status='verified' WHERE vendor_key='huawei'")
+db.executescript(huawei)
+assert db.execute("SELECT profile_status FROM olt_vendor_profiles WHERE vendor_key='huawei'").fetchone()==('verified',)

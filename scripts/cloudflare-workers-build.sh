@@ -115,6 +115,7 @@ python3 scripts/test-oracle-host.py
 node scripts/test-oracle-host-installer.mjs
 node scripts/test-oracle-setup-ui.cjs
 python3 scripts/test-olt-collector-contract.py
+node scripts/test-olt-onu-distance.mjs
 node scripts/test-router-agent-upgrade.mjs
 node scripts/test-mikrotik-frozen-v7.mjs
 node scripts/test-mikrotik-frozen-ingest.mjs
