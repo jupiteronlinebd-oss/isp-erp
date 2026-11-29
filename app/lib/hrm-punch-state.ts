@@ -1,8 +1,32 @@
 export type HrmDayAttendance={check_in:string|null;check_out:string|null};
 export type HrmPunchEvent={punch_type:string;processing_status:string;occurred_at?:string|null};
 export type HrmPunchName="check_in"|"check_out"|"break_start"|"break_end";
+/** Shared kiosk only: processed events determine the current shift. Pending
+ * evidence blocks a new punch. Old daily endpoints are used only for a
+ * genuinely legacy day without corresponding event types. */
+function kioskAvailability(day:HrmDayAttendance|null|undefined,events:HrmPunchEvent[]){
+ const closed={check_in:false,check_out:false,break_start:false,break_end:false};
+ if(events.some(e=>e.processing_status==="pending"))return closed;
+ const verified=events.filter(e=>e.processing_status==="processed").map(e=>({kind:e.punch_type,time:Date.parse(e.occurred_at||"")}));
+ for(const [kind,value] of [["check_in",day?.check_in],["check_out",day?.check_out]] as const)if(value&&!verified.some(e=>e.kind===kind))verified.push({kind,time:Date.parse(value)});
+ if(verified.some(e=>!Number.isFinite(e.time)))return closed;
+ verified.sort((a,b)=>a.time-b.time);
+ let open=false,lunch=false,previous:{kind:string;time:number}|null=null;
+ for(const e of verified){
+  if(previous?.kind===e.kind&&e.time-previous.time<=60000)continue;
+  if(previous&&e.time<=previous.time)return closed;
+  previous=e;
+  if(e.kind==="check_in"&&!open){open=true;lunch=false;}
+  else if(e.kind==="check_out"&&open&&!lunch)open=false;
+  else if(e.kind==="break_start"&&open&&!lunch)lunch=true;
+  else if(e.kind==="break_end"&&open&&lunch)lunch=false;
+  else return closed;
+ }
+ return {check_in:!open,check_out:open&&!lunch,break_start:open&&!lunch,break_end:open&&lunch};
+}
 /** Four controls are always rendered. The backend is authoritative; this determines disabled state only. */
-export function allowedPunches(day:HrmDayAttendance|null|undefined,events:HrmPunchEvent[]){
+export function allowedPunches(day:HrmDayAttendance|null|undefined,events:HrmPunchEvent[],sharedKiosk=false){
+ if(sharedKiosk)return kioskAvailability(day,events);
  const valid=events.filter(e=>e.processing_status==="processed"||e.processing_status==="pending");
  const happened=(p:HrmPunchName)=>valid.some(e=>e.punch_type===p);
  const doneIn=Boolean(day?.check_in)||happened("check_in");
@@ -20,7 +44,8 @@ export function allowedPunches(day:HrmDayAttendance|null|undefined,events:HrmPun
 }
 
 /** Short verified statuses displayed inside all four visible attendance buttons. */
-export function punchButtonStatus(punch:HrmPunchName,day:HrmDayAttendance|null|undefined,events:HrmPunchEvent[]){
+export function punchButtonStatus(punch:HrmPunchName,day:HrmDayAttendance|null|undefined,events:HrmPunchEvent[],sharedKiosk=false){
+ if(sharedKiosk){if(events.some(e=>e.processing_status==='pending'))return {label:'Awaiting Review',kind:'locked'} as const;return kioskAvailability(day,events)[punch]?{label:'Ready',kind:'ready'} as const:{label:'Not Yet',kind:'locked'} as const;}
  const completed=events.filter(e=>e.processing_status==="processed");
  const done=(p:HrmPunchName)=>completed.some(e=>e.punch_type===p);
  const labels:Record<HrmPunchName,string>={check_in:"Check In",check_out:"Check Out",break_start:"Lunch Out",break_end:"Lunch In"};
