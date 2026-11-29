@@ -1452,7 +1452,7 @@ export default {
     if (path === "/api/mikrotik/agent/ack") return securityHeaders(await handleMikrotikAgentAck(request,env));
     if (path === "/api/mikrotik/agent/accounting") return securityHeaders(await handleMikrotikAgentAccounting(request,env));
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
-    const isClientOnlyPath = page === "/client" || page === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
+    const isClientOnlyPath = page === "/client/jos-ai" || path === "/api/client/support-assistant" || path === "/api/mobile/support-assistant" || page === "/client" || page === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
 
     if (publicPppoeAgent) return securityHeaders(await handlePppoeAgentWebhook(request,env,Number(publicPppoeAgent[1])));
     if (publicPingTargetPull) return securityHeaders(await handleRouterPingTargetPull(request,env,Number(publicPingTargetPull[1])));
@@ -1525,7 +1525,8 @@ export default {
       const selfPhotoRequest = request.method === "GET" && /^\/api\/hrm\/staff-document\/[1-9]\d*$/.test(path) && new URL(request.url).searchParams.get("selfPhoto") === "1";
       const ownProfileRequest=((page==="/my-profile") && ["GET","HEAD"].includes(request.method)) || (path==="/api/my-profile" && ["GET","POST","HEAD"].includes(request.method));
       const staffSearchRead = (page === "/search" || path === "/api/global-search") && ["GET","HEAD"].includes(request.method);
-      if (!permission && !staffSearchRead && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      const staffNoc = page === "/support/noc" && ["GET","HEAD","POST"].includes(request.method);
+      if (!permission && !staffNoc && !staffSearchRead && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
@@ -1591,6 +1592,7 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(import("../app/lib/support-delivery.server").then(({deliverSupportNotifications})=>deliverSupportNotifications(env)).catch(()=>console.warn("Support notification queue unavailable")));
       ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));
       try { await detectNmsDeviceOutages(env.DB); } catch (error) { console.error("Scheduled NMS outage detection failed", error); }
       try {

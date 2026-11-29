@@ -3,6 +3,9 @@ import { index, route, type RouteConfig } from "@react-router/dev/routes";
 export default [
   index("routes/_index.tsx"),
   route("search", "routes/search.tsx"),
+  route("settings/network-connectors","routes/settings.network-connectors.tsx"),
+  route("api/client/support-assistant","routes/api.client.support-assistant.ts"),
+  route("api/mobile/support-assistant","routes/api.mobile.support-assistant.ts"),
   route("api/global-search", "routes/api.global-search.ts"),
   route("my-profile","routes/my-profile.tsx"),
   route("api/my-profile","routes/api.my-profile.tsx"),
@@ -36,6 +39,7 @@ export default [
   route("payments/transfers", "routes/payments-transfers.tsx"),
   route("finance-controls", "routes/finance-controls.tsx"),
   route("demo-finance", "routes/demo-finance.tsx"),
+  route("support/noc","routes/support.noc.tsx"),
   route("support", "routes/support.tsx"),
   route("portal-notices", "routes/portal-notices.tsx"),
   route("backup-settings", "routes/backup-settings.tsx"),
