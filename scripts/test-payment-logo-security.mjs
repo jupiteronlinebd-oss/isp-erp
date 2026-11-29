@@ -13,11 +13,32 @@ const compile=(p,imports={})=>{
  new Function('exports','require','React',js)(exports,id=>{if(!(id in imports))throw Error('Unexpected import '+id);return imports[id]},React);
  return exports;
 };
+// Render the shared tab with successive root-loader values to cover tenant changes and fallback.
+let tenantBrand;
+const {SettingsWorkspaceNav} = compile('app/components/SettingsWorkspaceNav.tsx', {
+  'react-router': {
+    useRouteLoaderData: () => ({brand: tenantBrand}),
+    useLocation: () => ({pathname: '/settings/payments', search: '?tab=permissions'}),
+    Link: ({to, children, ...props}) => React.createElement('a', {...props, href: to}, children),
+  },
+});
+const renderRolesTab = () => renderToStaticMarkup(React.createElement(SettingsWorkspaceNav, {
+  paymentView: true, visible: {roles: true},
+}));
+for (const name of ['Fixture North', 'Fixture South', '  ']) {
+  tenantBrand = {companyName: name};
+  const html = renderRolesTab();
+  assert.ok(html.includes((name.trim() || 'My ISP') + ' &amp; Roles'));
+  assert.match(html, /aria-current="page"/);
+  assert.match(html, /href="\/settings\/payments\?tab=permissions"/);
+  assert.doesNotMatch(html, /MFS SMS/);
+}
 const logo=compile('app/lib/payment-logo.server.ts');
 const component=compile('app/lib/payment-provider-logo.tsx');
 const policy=compile('app/lib/payment-tenant-policy.server.ts');
 const auth={getStaffSession:async env=>env.testSession,hasPermission:(s,p)=>s.permissions.includes(p)||s.permissions.includes('*'),isSameOrigin:r=>r.headers.get('Origin')===new URL(r.url).origin};
 const route=compile('app/routes/settings-payments.tsx',{
+ '../components/SettingsWorkspaceNav':{},
  '../lib/payment-provider-logo':component,'../lib/payment-logo.server':logo,'../lib/payment-tenant-policy.server':policy,
  '../lib/payment-merchant-vault.server':{},'../lib/use-ui-language':{},'react-router':{},react:React,'../lib/auth.server':auth,
  '../lib/payment-settlement.constants':{SETTLEMENT_GATEWAYS:['bkash','nagad','rocket','sslcommerz','cash','manual_send_money'],SETTLEMENT_GATEWAY_LABELS:{}}

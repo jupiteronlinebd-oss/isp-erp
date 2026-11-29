@@ -28,7 +28,6 @@ export function ErpAppearance({ saved, mode, path, canEdit, onAppliedChange, t }
     [picking, setPicking] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const [locations,setLocations]=useState<Record<string,string>>({});
   const dialog = useRef<HTMLDialogElement>(null);
   const saving = useRef(false);
   const appliedCallback = useRef(onAppliedChange);
@@ -108,13 +107,6 @@ export function ErpAppearance({ saved, mode, path, canEdit, onAppliedChange, t }
 
     function open() {
       if (dialog.current?.open || saving.current) return;
-      const places:Record<string,string>={};
-      document.querySelectorAll<HTMLElement>("button[data-help-location]").forEach(el=>{
-        const k=el.dataset.helpLocation;
-        if(k)places[k]=el.getAttribute("aria-label")||k;
-      });
-      for(const k of current.hiddenHelp||[])if(!places[k])places[k]=k;
-      setLocations(places);
       setDraft(current);
       setPicked("");
       setKey("menu");
@@ -200,7 +192,7 @@ export function ErpAppearance({ saved, mode, path, canEdit, onAppliedChange, t }
               onChange={studio => setDraft(previous => ({ ...(previous || current), studio }))}
             />
             <details className="appearance-dialog-advanced">
-              <summary>{t("Advanced menu, field & help appearance")}</summary>
+              <summary>{t("Menu and field appearance")}</summary>
             <label>
               {t("Mode")}
               <select
@@ -278,12 +270,6 @@ export function ErpAppearance({ saved, mode, path, canEdit, onAppliedChange, t }
                 </div>
               ))}
             </div>
-            <details className="appearance-help-locations"><summary>{t("Help button locations")}</summary>
-              {Object.entries(locations).map(([k,label])=><label key={k}><input type="checkbox"
-                checked={!draft?.hiddenHelp?.includes(k)} onChange={e=>{if(!draft)return;
-                  const next=new Set(draft.hiddenHelp||[]);
-                  if(e.target.checked)next.delete(k);else next.add(k);
-                  setDraft({...draft,hiddenHelp:[...next]});}}/>{label}</label>)}</details>
             <output
               style={{
                 backgroundColor: values.background || defaults.background,

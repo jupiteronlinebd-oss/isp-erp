@@ -94,6 +94,7 @@ function fixture(){
   permissionKeys.forEach((key,index)=>sqlite.prepare('INSERT INTO permissions VALUES(?,?)').run(index+1,key));
   for(let permission=1;permission<=6;permission++)sqlite.prepare('INSERT INTO role_permissions VALUES(10,?,1)').run(permission);
   sqlite.exec('INSERT INTO role_permissions VALUES(20,7,1),(30,1,1),(30,2,1)');
+  sqlite.exec(readFileSync('migrations/2026-11-29-role-active-status.sql', 'utf8'));
   sqlite.exec(readFileSync('migrations/0011_customer_audit_logs.sql','utf8'));
   sqlite.exec(readFileSync('migrations/2026-11-13_customer_connection_queue.sql','utf8'));
   sqlite.exec("INSERT INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id) VALUES(1,'on','synced',7,'north',100)");

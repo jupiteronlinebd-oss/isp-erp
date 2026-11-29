@@ -1,4 +1,5 @@
 import {TenantLocalizationEditor} from "../components/TenantLocalizationEditor";
+import { SettingsWorkspaceNav } from "../components/SettingsWorkspaceNav";
 import {readTenantLocalization,saveTenantLocalization,saveTenantTaxDraft} from "../lib/tenant-localization.server";
 import {localizationKeys} from "../lib/tenant-localization";
 import {hasPermission} from "../lib/auth.server";
@@ -46,7 +47,7 @@ export async function action({request,context}:ActionFunctionArgs){
  catch(e){return {saved:false,message:e instanceof Response&&e.status===409?"Profile changed; reload before saving.":"Profile could not be saved. Verify fields, installation identity and migration."};}
 }
 const modules=[
- ["Brand identity","ব্র্যান্ড পরিচিতি",["branding"]],["Dashboard cards","ড্যাশবোর্ড কার্ড",["widgets"]],["Navigation","মেনু ও নেভিগেশন",["navigation","actions","helpLocations"]],
+ ["Brand identity","ব্র্যান্ড পরিচিতি",["branding"]],["Dashboard cards","ড্যাশবোর্ড কার্ড",["widgets"]],["Navigation","মেনু ও নেভিগেশন",["navigation","actions"]],
  ["Theme & typography","থিম ও ফন্ট",["theme","appearanceOverrides"]],["Roles & access","রোল ও অনুমতি",[]],["Forms & tables","ফর্ম ও তালিকা",["forms","tables"]],
  ["Invoices & receipts","ইনভয়েস ও রসিদ",["documents"]],["Backup & history","ব্যাকআপ ও ইতিহাস",[]],["Login page","লগইন পেজ",["branding"]],["Bill Receive","বিল গ্রহণ",[]],["Localization profile","লোকালাইজেশন প্রোফাইল",[]]
 ] as const;
@@ -75,7 +76,7 @@ export default function Customizer(){
 
  const preset=config.theme.presets.find(v=>v.key===config.theme.activePreset)||config.theme.presets[0];
  const palette=preset?.[night?"dark":"light"],logo=imageUrl(config.branding.logoMode,config.branding.logoAsset,"/jupiter-logo.svg");
- return <main className="uc"><header className="uc-title"><div><small>{l("Settings","সেটিংস")} / {l("Workspace","ওয়ার্কস্পেস")}</small><h1>{l("ERP Customizer","ইআরপি কাস্টমাইজার")}</h1></div><div className="uc-actions">
+ return <main className="uc"><SettingsWorkspaceNav visible={{payments:can("payment.view")||can("payment.configure"),mfs:can("sms.manage"),roles:can("staff.roles.manage")||can("roles.manage"),settlements:can("payments.settlement.view")||can("payments.settlement.settings")}}/><header className="uc-title"><div><small>{l("Settings","সেটিংস")} / {l("Workspace","ওয়ার্কস্পেস")}</small><h1>{l("ERP Customizer","ইআরপি কাস্টমাইজার")}</h1></div><div className="uc-actions">
  <button disabled={busy||!dirty||designError} onClick={()=>save("draft")}>{l("Save draft","খসড়া রাখুন")}</button>
  {can("ui.publish")&&<button className="uc-primary" disabled={busy||(!dirty&&!version)||designError} onClick={()=>save("publish")}>{l("Publish","প্রকাশ করুন")}</button>}</div></header>
  {designError&&<p className="uc-status" role="alert">{l("Check Bill Receive labels and contrast before saving. The preview uses safe defaults.","সংরক্ষণের আগে বিল গ্রহণের লেখা ও রঙের কনট্রাস্ট দেখুন। প্রিভিউতে নিরাপদ রং ও লেখা ব্যবহার হচ্ছে।")}</p>}

@@ -396,7 +396,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
       <nav className="roster-breadcrumb" aria-label={t("Breadcrumb")}><Link to="/">⌂</Link><span>{t("Clients")}</span><span>›</span><strong>{t("Client List")}</strong></nav>
       <div className="customer-header">
         <div className="roster-page-title">
-          <h1>{t("Client List (V4)")}</h1>
+          <h1>{t("Client List")}</h1>
           <span className="roster-title-count">{t("Total")} {stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"} · {t("Online")} {stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"} · {t("Offline")} {stats.presence.available?stats.presence.offline?.toLocaleString("en-BD")||"—":"—"}</span>
         </div>
 

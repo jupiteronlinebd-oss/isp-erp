@@ -96,7 +96,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
     ] },
     { to: "/modules/reports", label: "Report", icon: "▥" },
     { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
-      {to:"/modules/settings",label:"General Settings"},
+      {to:"/settings",label:"General Settings"},
       {to:"/settings/customizer",label:"ERP Customizer"},
       {to:"/settings/invoice-brand",label:"Invoice settings"},
       {to:"/settings/billing-grace",label:"Default grace period"},

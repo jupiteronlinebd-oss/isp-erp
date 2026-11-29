@@ -1,4 +1,5 @@
 import { useUiLanguage } from "../lib/use-ui-language";
+import { SettingsWorkspaceNav } from "../components/SettingsWorkspaceNav";
 import { useEffect, useState } from "react";
 import { useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -68,7 +69,7 @@ const {roles,staff,permissions}=useLoaderData<typeof loader>();
   }
   const groups=new Map<string,any[]>();
   for(const p of selected){if(!groups.has(p.module))groups.set(p.module,[]);groups.get(p.module)!.push(p);}
-  return <main style={{maxWidth:1150,margin:"0 auto",color:"#1e293b"}}>
+  return <main style={{maxWidth:1150,margin:"0 auto",color:"#1e293b"}}><SettingsWorkspaceNav visible={{payments:true,mfs:true,roles:true,settlements:true}}/>
     <header style={{marginBottom:20}}><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / Security</div><h1 style={{fontSize:25,margin:"6px 0"}}>{t("Staff Roles & Permissions")}</h1><p style={{color:"#64748b",margin:0}}>Control staff access by role and module with Read, Write and Full access levels.</p></header>
     {notice&&<p role="status" style={{padding:12,background:"#ecfdf5",color:"#047857",borderRadius:8}}>{notice}</p>}
     {error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#b91c1c",borderRadius:8}}>{error}</p>}

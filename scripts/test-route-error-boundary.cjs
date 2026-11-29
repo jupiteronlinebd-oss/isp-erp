@@ -167,7 +167,6 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='./lib/ui-catalog')return {defaultUi:()=>JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'))};
     if(name==='./components/PublishedUi')return {PublishedRules:()=>null,PageWidgets:()=>null,themeVariables:()=>({})};
     if(name==='./lib/ui-language-context')return {UiLanguageContext:React.createContext('en')};
-    if(name==='./components/PageHelp')return {PageHelp:()=>null};
     if(name==='./components/StaffAccountMenu')return {StaffAccountMenu:()=>null};
     if(name==='./components/ErpAppearance')return {ErpAppearance:()=>null,AppearanceModeToggle:()=>null};
     if(name==='./components/FeatureFlagProvider')return featureProvider;
@@ -190,6 +189,7 @@ for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],tru
       assert.equal((form.match(/name="q"/g)||[]).length,1);
       assert.equal((form.match(/<button[^>]*type="submit"/g)||[]).length,1,'Header retains native GET search/Enter fallback');
     }
+    assert.doesNotMatch(html,/data-page-help|data-help-location|href="\/modules\/tutorials"/);
     assert.ok(html.includes(renderToStaticMarkup(localSearch)),'The page-owned local search stays intact');
     assert.doesNotMatch(html,/page-global-launch|page-global-dialog/);
   }
@@ -211,40 +211,7 @@ shellPath='/support';
 assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'The list palette does not affect other pages');
 console.log('PASS actual shell palette selection: published default receives V4 theme; custom palette and non-list pages remain unchanged.');
 
-// Execute the actual private target-discovery function against a small DOM
-// boundary fixture. No selector or target-selection logic is copied from it.
-const help = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/PageHelp.tsx','utf8')+'\nexport const testHelpTargets=helpTargets;\n', {
-  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
-}).outputText, {exports:help,getComputedStyle:()=>({visibility:'visible'}),require:name=>name==='react'||name==='react/jsx-runtime'?require(name):{}});
-const modalSelector='dialog[open]:not(.page-help-dialog),[role=dialog]:not(.page-help-dialog)';
-function helpNode(tag,attributes={},text='') {
-  return {tagName:tag.toUpperCase(),textContent:text,hidden:false,queries:{},ancestors:{},
-    getAttribute(name){return attributes[name]??null;},hasAttribute(name){return Object.hasOwn(attributes,name);},
-    matches(selector){return selector===tag||selector==='.'+attributes.class;},
-    closest(selector){return this.ancestors[selector]??null;},
-    querySelectorAll(selector){return this.queries[selector]||[];},querySelector(selector){return this.querySelectorAll(selector)[0]||null;},
-    getClientRects(){return this.hidden?[]:[{}];},cloneNode(){return {textContent:text,querySelectorAll:()=>[]};},
-  };
-}
-const helpRoot=helpNode('main',{class:'j-content'}), heading=helpNode('h1',{},'Billing');
-const field=helpNode('input',{'aria-label':'Customer search'});
-const forms=[{}, {method:'get'}, {method:'GET'}, {method:'post'}, {method:'GET','data-help-section':''}, {method:'post'}].map(attributes=>{
-  const form=helpNode('form',attributes);form.queries['input:not([type=hidden]),select,textarea']=[field];return form;
-});
-forms[5].hidden=true;
-const dialog=helpNode('dialog',{'aria-label':'Receive bill'}),dialogForm=helpNode('form',{method:'post'});
-dialog.queries.form=[dialogForm];dialogForm.ancestors[modalSelector]=dialog;dialogForm.queries['input:not([type=hidden]),select,textarea']=[field];
-const section=helpNode('section',{'data-help-section':'','aria-label':'Advanced options'});
-helpRoot.queries['h1,h2,h3,[role=heading]']=[heading];helpRoot.queries[modalSelector]=[dialog];
-helpRoot.queries['form,[data-help-section]']=[...forms,dialogForm,section];
-const targets=Array.from(help.testHelpTargets(helpRoot));
-assert.deepEqual(targets.map(target=>target.type),['page','dialog','form','form','section']);
-assert.equal(targets[0].scope,helpRoot,'Page help retains the full page, including GET filter fields');
-assert.equal(targets[2].scope,forms[3],'POST entry forms retain their guide');
-assert.equal(targets[3].scope,forms[4],'Explicit help sections remain available on GET forms');
-assert.ok(!targets.some(target=>forms.slice(0,3).includes(target.scope)),'Utility GET forms do not receive another toolbar child');
-console.log('PASS actual PageHelp discovery: page/dialog/POST/explicit-section guides retained; default/GET utility forms and hidden forms do not gain toolbar buttons.');
+
 
 
 // Exercise the actual root loader as well: a missing/malformed optional UI

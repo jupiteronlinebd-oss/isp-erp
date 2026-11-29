@@ -1,0 +1,38 @@
+import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import type { LoaderFunctionArgs } from "react-router";
+import { Link, useLoaderData } from "react-router";
+import { SettingsWorkspaceNav, useIspRolesLabel } from "../components/SettingsWorkspaceNav";
+
+export async function loader({context,request}:LoaderFunctionArgs) {
+  const session=await getStaffSession(context.cloudflare.env as AuthEnv,request);
+  if(!session) throw new Response("Staff login required",{status:401});
+  const admin=session.role==="admin"||session.role==="super_admin"||session.permissions.includes("*");
+  const may=(...permissions:string[])=>admin||permissions.some(permission=>hasPermission(session,permission));
+  return {
+    visibility:{
+      payments:may("payment.view","payment.configure","payments.settlement.settings"),
+      mfs:may("sms.manage","payment.configure"),
+      roles:admin||may("staff.roles.manage","roles.manage","permissions.manage"),
+      settlements:may("payments.settlement.view","payments.settlement.settings"),
+    },
+    sections:[
+      {title:"General & Tenant Setup",description:"Core installation settings and ISP identity.",to:"/modules/settings",show:admin||may("settings.manage","settings.view")},
+      {title:"Payment Gateways",description:"Gateway credentials, provider access and settlement controls.",to:"/settings/payments",show:may("payment.view","payment.configure")},
+      {title:"MFS SMS",description:"Incoming provider messages and manual review.",to:"/settings/payments?tab=mfs",show:may("sms.manage","payment.configure")},
+      {title:"My ISP & Roles",description:"Staff, roles and granular module permissions.",to:"/staff-permissions",show:admin||may("staff.roles.manage","roles.manage","permissions.manage")},
+      {title:"Payment Settlements",description:"Review pending, automatic and rejected settlements.",to:"/billing/payment-settlements",show:may("payments.settlement.view","payments.settlement.settings")},
+      {title:"Appearance & Display",description:"Brand, navigation visibility, icons, dashboard cards and theme.",to:"/settings/customizer",show:may("ui.customize","ui.publish")},
+      {title:"Billing & Documents",description:"Invoice branding and billing grace-period settings.",to:"/settings/invoice-brand",show:may("billing.view","billing.manage","settings.billing.manage")},
+      {title:"Storage & Compliance",description:"Backup, storage governance and BTRC collection settings.",to:"/storage-governance",show:admin||may("storage.view","storage.manage","btrc.log.view","btrc.log.manage")},
+    ]
+  };
+}
+export default function MasterSettings(){
+  const data=useLoaderData<typeof loader>();
+  const rolesLabel = useIspRolesLabel();
+  return <main className="master-settings">
+    <SettingsWorkspaceNav visible={data.visibility}/>
+    <header><p>Settings / Workspace</p><h1>Master Settings</h1><span>Eight focused sections for this tenant installation.</span></header>
+    <section className="master-settings-grid">{data.sections.filter(section=>section.show).map(section=><Link key={section.title} to={section.to} className="master-settings-card"><span>{section.to === "/staff-permissions" ? rolesLabel : section.title}</span><p>{section.description}</p><b>Open section →</b></Link>)}</section>
+  </main>;
+}

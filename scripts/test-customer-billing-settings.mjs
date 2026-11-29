@@ -17,8 +17,8 @@ const modules=new Map(),mocks={react:React,'react/jsx-runtime':jsxRuntime,'react
 async function load(file){
  if(modules.has(file))return modules.get(file);
  let mock=mocks[file];
- if(file.endsWith('/use-ui-language.ts'))mock={useUiLanguage:()=>({t:value=>value,language:'en'})};
- if(file.endsWith('/components/CustomerBillingSettings.tsx'))mock={CustomerBillingSettings(){}};
+ if(path.basename(file) === 'use-ui-language.ts')mock={useUiLanguage:()=>({t:value=>value,language:'en'})};
+ if(path.basename(file) === 'CustomerBillingSettings.tsx')mock={CustomerBillingSettings(){}};
  if(mock){const mod=new vm.SyntheticModule(Object.keys(mock),function(){for(const [k,v] of Object.entries(mock))this.setExport(k,v);},{context,identifier:file});modules.set(file,mod);return mod;}
  let code=readFileSync(file,'utf8');code=file.endsWith('.tsx')?(await transform(code,{loader:'tsx',format:'esm',jsx:'automatic'})).code:stripTypeScriptTypes(code,{mode:'strip'});
  const mod=new vm.SourceTextModule(code,{context,identifier:file});modules.set(file,mod);
@@ -72,6 +72,7 @@ function fixture(){
  INSERT INTO invoices VALUES(1,1,600,'unpaid',NULL,'2001-01-01');
  INSERT INTO payments VALUES(1,1,1,100,'completed');
  `);
+ sql.exec(readFileSync('migrations/2026-11-29-role-active-status.sql', 'utf8'));
  sql.exec(readFileSync('migrations/0011_customer_audit_logs.sql','utf8'));
  sql.exec(readFileSync('migrations/2026-11-13_customer_connection_queue.sql','utf8'));
  const state={writes:0,beforeBatch:null,beforeRun:null};

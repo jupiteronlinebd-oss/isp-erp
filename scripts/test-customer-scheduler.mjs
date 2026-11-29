@@ -24,7 +24,7 @@ const mocks={react:React,'react/jsx-runtime':jsx,'react-router':{...router,
 async function load(file){
  if(modules.has(file))return modules.get(file);
  let mock=mocks[file];
- if(file.endsWith('/use-ui-language.ts'))mock={useUiLanguage:()=>({t:value=>value})};
+ if(path.basename(file) === 'use-ui-language.ts')mock={useUiLanguage:()=>({t:value=>value})};
  if(mock){const module=new vm.SyntheticModule(Object.keys(mock),function(){for(const [k,v] of Object.entries(mock))this.setExport(k,v);},{context,identifier:file});modules.set(file,module);return module;}
  let source=readFileSync(file,'utf8');
  source=file.endsWith('.tsx')?(await transform(source,{loader:'tsx',format:'esm',jsx:'automatic'})).code:stripTypeScriptTypes(source,{mode:'strip'});
@@ -89,6 +89,8 @@ function fixture(migrate=true,filename=':memory:'){
  (2,'Other Branch','01700000002','other',3,700,'active','active','2026-01-01','pppoe',20,'foreign','2027-01-01',NULL);
  INSERT INTO invoices VALUES(1,1,500,'paid'); INSERT INTO payments VALUES(1,1,500,'completed');
  `);
+ sqlite.exec(readFileSync('migrations/2026-11-29-tenant-log-control.sql', 'utf8'));
+ sqlite.exec(readFileSync('migrations/2026-11-29-role-active-status.sql', 'utf8'));
  sqlite.exec(readFileSync('migrations/0007_customer_operations.sql','utf8'));
  sqlite.exec(readFileSync('migrations/0011_customer_audit_logs.sql','utf8'));
  sqlite.exec(readFileSync('migrations/2026-11-13_customer_connection_queue.sql','utf8'));
@@ -283,6 +285,8 @@ for(const kind of ['status','package']){
  const f=fixture();assert.deepEqual([...await auth.currentStaffPermissions(f.db,100,'manager')].sort(),staff.permissions.slice().sort());
  f.sqlite.exec('INSERT INTO hrm_staff_permission_overrides VALUES(100,3,0)');
  assert.ok(!(await auth.currentStaffPermissions(f.db,100,'manager')).includes('network.mikrotik.manage'));
+ f.sqlite.exec('UPDATE roles SET is_active=0 WHERE id=10');
+ assert.deepEqual([...await auth.currentStaffPermissions(f.db,100,'manager')],[]);
  assert.deepEqual([...await auth.currentStaffPermissions(f.db,1,'admin')],['*']);
 }
 // The existing release gate operates only on the isolated additive scheduler
@@ -293,7 +297,8 @@ for(const kind of ['status','package']){
   const filename=path.join(directory,'fixture.sqlite'),f=fixture(false,filename);
   f.sqlite.exec('CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY,name TEXT UNIQUE,applied_at TEXT DEFAULT CURRENT_TIMESTAMP)');
   const original=[rows(f,'customers'),rows(f,'invoices'),rows(f,'payments')],appointment=JSON.parse(rows(f,'customer_schedules'))[0];
-  const run=mode=>execFileSync('python3',['scripts/white-label-release-schema.py',mode,'--local-fixture',filename],{encoding:'utf8'});
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const run=mode=>execFileSync(python,['scripts/white-label-release-schema.py',mode,'--local-fixture',filename],{encoding:'utf8'});
   assert.match(run('check-scheduler'),/0161_customer_schedule_actions/);
   assert.equal(await helper.schedulerSchemaReady(f.db),false,'check does not apply the migration');
   assert.match(run('apply-scheduler'),/verified/);assert.equal(await helper.schedulerSchemaReady(f.db),true);
@@ -304,7 +309,7 @@ for(const kind of ['status','package']){
   assert.equal(count(f,'d1_migrations'),1);
   const badFile=path.join(directory,'conflict.sqlite'),bad=fixture(false,badFile);
   bad.sqlite.exec('ALTER TABLE customer_schedules ADD COLUMN version TEXT');
-  assert.throws(()=>execFileSync('python3',['scripts/white-label-release-schema.py','check-scheduler','--local-fixture',badFile],{encoding:'utf8',stdio:'pipe'}),error=>/Existing column differs: customer_schedules.version/.test(String(error.stderr)));
+  assert.throws(()=>execFileSync(python,['scripts/white-label-release-schema.py','check-scheduler','--local-fixture',badFile],{encoding:'utf8',stdio:'pipe'}),error=>/Existing column differs: customer_schedules.version/.test(String(error.stderr)));
   f.sqlite.close();bad.sqlite.close();
  }finally{rmSync(directory,{recursive:true,force:true});}
  const workflow=readFileSync('.github/workflows/github-ubuntu-deploy.yml','utf8');
