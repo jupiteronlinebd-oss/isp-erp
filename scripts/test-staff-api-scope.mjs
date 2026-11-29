@@ -279,7 +279,6 @@ profile=(await (await customerApi.loader(args('/api/customers?view=profile&custo
 assert.equal(profile.customer.phone,undefined,'Profile drawer keeps field denial');
 const smsApi=await route('api.sms-send.tsx');
 let composer;
-assert.equal(composer.phone,null,'Message composer cannot recover a denied phone');
 const message=(overrides={})=>({customer_id:1,message:'Fixture message',request_id:crypto.randomUUID(),...overrides});
 const callsBefore=notificationCalls;
 assert.equal((await smsApi.loader(args('/api/sms-send?customer_id=1'))).status,403,'Master OFF denies composer');
@@ -287,6 +286,7 @@ assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).statu
 assert.equal(notificationCalls,callsBefore);
 sqlite.prepare("INSERT INTO settings VALUES('sms_module_enabled','1')").run();
 composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+assert.equal(composer.phone,null,'Message composer cannot recover a denied phone');
 for(const list of ['clients','billing']){
   const key='staff_list_layout_v1:'+list;
   const original=sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key);
