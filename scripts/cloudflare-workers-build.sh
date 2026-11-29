@@ -104,6 +104,8 @@ setsid bash -Eeuo pipefail -c '
 ' _ "$release_sha" &
 mobile_pid=$!
 
+# Retain the exact ERP typecheck gate from main before runtime regressions.
+npm run typecheck
 npm run test:hrm-weekly-off
 npm run test:hrm-attendance-payroll
 node --experimental-sqlite scripts/test-wholesale-bandwidth.mjs
@@ -185,6 +187,7 @@ node scripts/test-tenant-business-boundaries.mjs
 node scripts/test-tenant-installation-preflight.mjs
 node scripts/test-tenant-stage-config.mjs
 node scripts/test-mobile-client-optional-data.mjs
+node --check apps/control-plane/worker.mjs
 node apps/control-plane/test-entitlements.mjs
 python3 apps/control-plane/test_registry.py
 node apps/control-plane/test-worker.mjs

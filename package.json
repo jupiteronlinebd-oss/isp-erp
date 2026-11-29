@@ -15,6 +15,7 @@
     "db:seed": "wrangler d1 execute isp-erp-db --remote --file=./seed.sql",
     "db:seed:local": "wrangler d1 execute isp-erp-db --local --file=./seed.sql",
     "typegen": "wrangler types",
+    "typecheck": "npm run typegen && react-router typegen && tsc --noEmit",
     "test:hrm-weekly-off": "node scripts/test-hrm-weekly-off.mjs && python3 scripts/test-hrm-weekly-off-migration.py && node scripts/test-hrm-absence.mjs && npm run test:hrm-device-status && node scripts/test-hrm-punch-state.mjs && npm run test:hrm-private-staff && python3 scripts/test-hrm-staff-security-migrations.py",
     "test:hrm-attendance-payroll": "node --experimental-sqlite scripts/test-hrm-tenant-attendance.mjs && node --experimental-sqlite scripts/test-configurable-payroll.mjs && python3 scripts/test-configurable-payroll-migration.py",
     "test:hrm-device-status": "node scripts/test-hrm-device-status.mjs && python3 scripts/test-hrm-device-migration.py",
