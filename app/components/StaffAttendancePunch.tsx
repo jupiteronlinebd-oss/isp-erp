@@ -4,7 +4,7 @@ import {allowedPunches,punchButtonStatus,verifiedPunchTime,bdWorkDate,type HrmPu
 import StaffSelfSummary from "./StaffSelfSummary";
 type Attendance={id:number;date:string;check_in:string|null;check_out:string|null;status:string;gross_hours:number;break_minutes:number;work_hours:number;overtime_hours:number};
 type Punch={id:number;occurred_at:string;punch_type:string;source:string;processing_status:string};
-type AttendanceResponse={success?:boolean;sharedKiosk?:boolean;error?:string;attendance?:Attendance[];punches?:Punch[];location?:string;location_verification?:string;gps_accuracy_m?:number;requires_review?:boolean};
+type AttendanceResponse={success?:boolean;sharedKiosk?:boolean;multiShift?:boolean;allowedToday?:Record<HrmPunchName,boolean>;error?:string;attendance?:Attendance[];punches?:Punch[];location?:string;location_verification?:string;gps_accuracy_m?:number;requires_review?:boolean};
 async function readAttendanceResponse(response:Response):Promise<AttendanceResponse|null> {
  const data:unknown=await response.json().catch(()=>null);
  return data && typeof data==="object" && "success" in data && typeof data.success==="boolean" ? data as AttendanceResponse : null;
@@ -24,6 +24,7 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
  const punchId=useId();
  const [month,setMonth]=useState(localMonth),[workDate,setWorkDate]=useState(todayDhaka),[attendance,setAttendance]=useState<Attendance[]>([]),[punches,setPunches]=useState<Punch[]>([]);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+ const [multi,setMulti]=useState(false),[todayAllowed,setTodayAllowed]=useState<Record<HrmPunchName,boolean>|null>(null);
  const [sharedKiosk,setSharedKiosk]=useState(false);
  const [activePunch,setActivePunch]=useState<HrmPunchName|null>(null);
  async function reload(){
@@ -32,8 +33,8 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
    const r=await fetch("/api/hrm/attendance?month="+encodeURIComponent(month),{headers:{Accept:"application/json"},credentials:"same-origin",cache:"no-store"});
    const data=await readAttendanceResponse(r);
    if(!r.ok||!data?.success)throw Error(r.status===403?t("HRM Attendance permission is not enabled for your Staff role. Ask Admin to grant hrm.attendance.self."):data?.error||t("Could not load attendance"));
-   setSharedKiosk(data.sharedKiosk===true);setAttendance(Array.isArray(data.attendance)?data.attendance:[]);setPunches(Array.isArray(data.punches)?data.punches:[]);setReady(true);setError("");
-  }catch(e){setError(e instanceof Error?e.message:t("Could not load attendance"));setSharedKiosk(false);setAttendance([]);setPunches([]);setReady(false);}
+   setMulti(data.multiShift===true);setTodayAllowed(data.allowedToday||null);setSharedKiosk(data.sharedKiosk===true);setAttendance(Array.isArray(data.attendance)?data.attendance:[]);setPunches(Array.isArray(data.punches)?data.punches:[]);setReady(true);setError("");
+  }catch(e){setError(e instanceof Error?e.message:t("Could not load attendance"));setSharedKiosk(false);setMulti(false);setTodayAllowed(null);setAttendance([]);setPunches([]);setReady(false);}
   finally{setLoading(false);}
  }
  useEffect(()=>{void reload();},[month,workDate]);
@@ -120,7 +121,7 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
  const today=workDate;
  const todayRow=attendance.find(row=>row.date===today);
  const todaysEvents=punches.filter(p=>p.occurred_at.slice(0,10)===today);
- const availability=allowedPunches(todayRow,todaysEvents,sharedKiosk);
+ const availability=todayAllowed||allowedPunches(todayRow,todaysEvents,multi||sharedKiosk);
  const controls=[
   {name:"check_in" as const,label:"Check In",color:"#07836f"},
   {name:"check_out" as const,label:"Check Out",color:"#234963"},
@@ -135,7 +136,7 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
     <div style={{display:"grid",gridTemplateColumns:compact?"repeat(auto-fit,minmax(120px,1fr))":"repeat(2,minmax(0,1fr))",gap:9}}>
      {controls.map(control=>{
       const enabled=ready&&!loading&&!busy&&workDate===todayDhaka()&&month===localMonth()&&availability[control.name];
-      const status=ready?punchButtonStatus(control.name,todayRow,todaysEvents,sharedKiosk):{label:t(loading?"Loading…":"Unavailable"),kind:"locked" as const};
+      const status=ready?punchButtonStatus(control.name,todayRow,todaysEvents,multi||sharedKiosk):{label:t(loading?"Loading…":"Unavailable"),kind:"locked" as const};
       const recordedTime=ready&&status.kind==="done"?verifiedPunchTime(control.name,todayRow,todaysEvents):null;
       const verifying=busy&&activePunch===control.name;
       const detail=compact&&status.kind==="done"?[t("Recorded"),recordedTime].filter(Boolean).join(" · "):t(status.label);

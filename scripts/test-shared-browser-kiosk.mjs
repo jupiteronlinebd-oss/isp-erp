@@ -45,3 +45,15 @@ assert.equal(punches.allowedPunches(null,[a,b,event("14:00","check_in","pending"
 assert.equal(punches.allowedPunches({check_in:a.occurred_at,check_out:b.occurred_at},[a,b]).check_in,false,"legacy single-shift semantics unchanged");
 db.close();
 console.log("PASS shared browser kiosk: hashed cookie, separate staff login, tenant/member/revocation denial, rebind, multi-shift controls and preserved normal attendance");
+
+const shiftSource=readFileSync('app/lib/hrm-multi-shift.server.ts','utf8');
+const shiftJs=ts.transpileModule(shiftSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const shiftExports={};
+Function('exports','require',shiftJs)(shiftExports,()=>({paymentPortalTenant:env=>env.tenant}));
+const flags=new Map();
+const shiftEnv={tenant:'one',DB:{prepare(){return {bind(k){return {first:async()=>flags.has(k)?{value:flags.get(k)}:null}}}}}};
+assert.equal(await shiftExports.multiShiftEnabled(shiftEnv),false);
+flags.set('hrm.multiple-shifts.one','1');assert.equal(await shiftExports.multiShiftEnabled(shiftEnv),true);
+assert.equal(await shiftExports.multiShiftEnabled({...shiftEnv,tenant:'two'}),false);
+assert.equal(await shiftExports.multiShiftEnabled({...shiftEnv,tenant:null}),false);
+console.log('Personal-device multi-shift opt-in and installation isolation passed');
