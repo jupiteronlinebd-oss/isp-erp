@@ -11,6 +11,21 @@ const { renderToStaticMarkup } = require('react-dom/server');
 let routeError;
 let apiCalls = 0;
 const unexpected = () => { apiCalls++; throw new Error('Error presentation must not invoke a server API'); };
+// Only the root/shell fixtures may resolve SMS. These tests must never
+// expose credentials or send a message. Keep unrelated import guards strict.
+const smsFixture = Object.freeze({
+  SMS_MODULE_SETTING: 'sms_module_enabled',
+  SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:'relay',bulksmsbd:'relay',greenweb:'relay',elitbuzz:'relay',mimsms:'relay',alpha_sms:'relay',adn_digital:'relay',custom_bd_http:'relay',twilio:'twilio',vonage:'vonage',infobip:'infobip',meta_whatsapp_cloud:'meta',whatsapp_qr_api:'relay',telegram_bot:'telegram',viber:'viber',android_sim_gateway:'relay'}),
+  isSmsModuleEnabled: async () => false,
+  smsGatewayConfigured: async () => false,
+  revealSmsGatewayCredentials: unexpected,
+  saveSmsGatewayCredentials: unexpected,
+  renderSmsTemplate: unexpected,
+  sendSmsViaVault: unexpected,
+  sendSms: unexpected,
+  getSmsConfig: unexpected,
+});
+const isSmsFixtureImport = name => ['./lib/sms','../lib/sms','~/lib/sms'].includes(name);
 const output = ts.transpileModule(fs.readFileSync(path.resolve('app/root.tsx'), 'utf8'), {
   fileName: 'root.tsx',
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -51,6 +66,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/customer-updates.
 vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
+    if (isSmsFixtureImport(specifier)) return smsFixture;
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === 'react-router') return {
       useRouteError: () => routeError,
@@ -140,6 +156,7 @@ const localSearch = React.createElement('form', {method:'get',action:'/billing/l
 const shell = {};
 vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetch:unexpected,
   require(name) {
+    if (isSmsFixtureImport(name)) return smsFixture;
     if(name==='react'||name==='react/jsx-runtime')return require(name);
     if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
     if(name==='./components/CustomerSearch')return searchModule;
@@ -248,6 +265,7 @@ void (async () => {
   vm.runInNewContext(output, {
     exports: rootExports,
     require(name) {
+      if (isSmsFixtureImport(name)) return smsFixture;
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'react-router') return {};
       if (name === './lib/language-preference') return { requestLanguage: () => 'bn' };
