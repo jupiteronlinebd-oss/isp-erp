@@ -1,6 +1,6 @@
 import {nightSettings,saveNight} from "../lib/night-boost.server";
 import {readConflictPolicy} from "../lib/router-conflict.server";
-import {routerCandidates,moveCustomers} from "../lib/router-reprovision.server";
+import {routerCandidates,moveCustomers,standbySettings,saveStandby} from "../lib/router-reprovision.server";
 import {canManageFeatures} from "../lib/enterprise-controls.server";
 import {routerSnapshot,snapshotOwner} from "../lib/router-snapshot.server";
 import {routerMaintenance} from "../lib/router-maintenance.server";
@@ -35,7 +35,7 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   const actor=await getStaffSession(env,request);
   const query=new URL(request.url).searchParams;
   if(query.get("view")==="candidates"&&actor)return reply({candidates:await routerCandidates(env,actor,router.id,Number(query.get("after")||0))});
-  return reply({night:actor?await nightSettings(env,actor,router.id):null,canSetConflict:!!actor&&await canManageFeatures(env,actor),conflict:await readConflictPolicy(env.DB,router.id),reprovision:!!actor&&router.connection_mode==="router_agent"&&await canManageFeatures(env,actor),snapshots:!!actor&&await snapshotOwner(env,actor),success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
+  return reply({standby:actor&&router.connection_mode==="router_agent"?await standbySettings(env,actor,router.id):null,night:actor?await nightSettings(env,actor,router.id):null,canSetConflict:!!actor&&await canManageFeatures(env,actor),conflict:await readConflictPolicy(env.DB,router.id),reprovision:!!actor&&router.connection_mode==="router_agent"&&await canManageFeatures(env,actor),snapshots:!!actor&&await snapshotOwner(env,actor),success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
 }
 export async function action({request,context}:ActionFunctionArgs) {
   if(request.method!=="POST")return reply({success:false,error:"POST required"},405);
@@ -53,6 +53,11 @@ export async function action({request,context}:ActionFunctionArgs) {
   let body;try{body=await request.json() as any;}catch{return reply({success:false,error:"Invalid JSON"},400);}
   const router=await authorize(request,env,Number(body?.router_id),true);
   if(router instanceof Response)return router;
+  if(body.op==="standby"){
+    const actor=await getStaffSession(env,request);if(!actor||router.connection_mode!=="router_agent")return reply({error:"Standby unavailable"},403);
+    await saveStandby(env,actor,router.id,body.source,body.mode,body.delay,body.revision);
+    return reply({standby:await standbySettings(env,actor,router.id)});
+  }
   if(body.op==="night_schedule"){
     const actor=await getStaffSession(env,request);if(!actor)return reply({error:"Sign in required"},401);
     if(!(await modesFor(env.DB,router.id)).some(m=>m.enabled&&m.mode_key!=="outbound_agent"))return reply({error:"A REST connection is required"},409);

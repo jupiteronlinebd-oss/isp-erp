@@ -7,13 +7,15 @@ type Maintenance={paused:number;revision:number;outage_delay_minutes:number|null
 type Candidate={id:number;source:number|null;source_name:string|null;name:string;client_code:string};
 type NightSettings={profiles:string[];schedule:{zone:string;start_min:number;end_min:number;base_profile:string;boost_profile:string;enabled:number;revision:number}|null};
 const clock=(minutes:number)=>String(Math.floor(minutes/60)).padStart(2,"0")+":"+String(minutes%60).padStart(2,"0");
-type SettingsResult={night?:NightSettings|null;canSetConflict?:boolean;conflict?:{mode:string;revision:number}|null;reprovision?:boolean;snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
+type StandbySettings={sources:{id:number;name:string}[];plans:{source_id:number;mode:string;delay_minutes:number;revision:number}[]};
+type SettingsResult={standby?:StandbySettings|null;night?:NightSettings|null;canSetConflict?:boolean;conflict?:{mode:string;revision:number}|null;reprovision?:boolean;snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean}){
   const {t}=useUiLanguage();
   const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
   const [reprovision,setReprovision]=useState(false),[candidates,setCandidates]=useState<Candidate[]>([]),[selected,setSelected]=useState<number[]>([]),[cursor,setCursor]=useState(0);
+  const [standby,setStandby]=useState<StandbySettings|null>(null),[sourceId,setSourceId]=useState(0);
   const [night,setNight]=useState<NightSettings|null>(null);
   const [canSetConflict,setCanSetConflict]=useState(false),[conflict,setConflict]=useState<SettingsResult["conflict"]>(null);
   const [snapshots,setSnapshots]=useState(false);
@@ -39,7 +41,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
           const checked=await probe.json() as SettingsResult;
           if(probe.ok && checked.success)latest=checked.modes;
         }
-        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);setReprovision(j.reprovision===true);setNight(j.night||null);setConflict(j.conflict);setCanSetConflict(j.canSetConflict===true);}
+        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);setReprovision(j.reprovision===true);setStandby(j.standby||null);setNight(j.night||null);setConflict(j.conflict);setCanSetConflict(j.canSetConflict===true);}
       }catch(e){if(!controller.signal.aborted)setMessage(e instanceof Error?e.message:"Connection check failed");}
       finally{loading=false;}
     }
@@ -82,6 +84,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
     const payload=await r.json() as {moved:number};setMessage(payload.moved+" customers assigned and queued out of "+selected.length);await loadCandidates(cursor);
    }catch(e){setMessage(e instanceof Error?e.message:"Push failed");}finally{setBusy(false);}
   }
+  const standbyPlan=standby?.plans.find(p=>p.source_id===sourceId);
   const active=live.find(m=>m.is_active_route);
   return <section className={"nm-failover-settings"+(compact?" nm-failover-compact":"")} data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
     <h3>{name} · {t("Router connections")}</h3>
@@ -89,6 +92,17 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
      <form onSubmit={e=>{e.preventDefault();const value=delay??String(maintenance.outage_delay_minutes??"");void updateMaintenance(!!maintenance.paused,value===""?null:Number(value));}}>
       <label>Outage alert delay (minutes) <input type="number" min="1" max="1440" value={delay??maintenance.outage_delay_minutes??""} placeholder="Use alert rule" onChange={e=>setDelay(e.target.value)}/></label> <button disabled={busy||delay===null}>Save delay</button>
      </form></div>}
+    {standby&&standby.sources.length>0&&canManage&&<details><summary>Standby router failover</summary>
+     <label>Source router <select value={sourceId} onChange={e=>setSourceId(Number(e.target.value))}><option value={0}>Select</option>{standby.sources.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+     {sourceId>0&&<form key={sourceId+"-"+(standbyPlan?.revision??0)} onSubmit={async e=>{
+      e.preventDefault();const f=new FormData(e.currentTarget);setBusy(true);
+      try{const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"standby",router_id:id,source:sourceId,mode:f.get("mode"),delay:Number(f.get("delay")),revision:standbyPlan?.revision??0})});
+       if(!r.ok)throw Error("Standby assignment unavailable");const value=await r.json() as SettingsResult;setStandby(value.standby||null);setMessage("Standby assignment saved");
+      }catch(e){setMessage(e instanceof Error?e.message:"Could not save");}finally{setBusy(false);}
+     }}><label>Failover <select name="mode" defaultValue={standbyPlan?.mode||"manual"}><option value="manual">Manual batch push</option><option value="auto">Automatic after source retirement</option></select></label>
+      <label>Delay in minutes <input type="number" min="1" max="1440" name="delay" defaultValue={standbyPlan?.delay_minutes??15} required/></label>
+      <p>Automatic recovery requires an inactive source with no recent heartbeat, a connected standby in the same branch and POP, and matching profiles.</p><button disabled={busy}>Save standby</button></form>}
+    </details>}
     {night&&canManage&&<details><summary>Off-peak night speed boost</summary><form key={String(id)+"-"+(night.schedule?.revision??0)} onSubmit={async e=>{
      e.preventDefault();const f=new FormData(e.currentTarget);const minutes=(k:string)=>{const [h,m]=String(f.get(k)).split(":").map(Number);return 60*h+m;};
      setBusy(true);

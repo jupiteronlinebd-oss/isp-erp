@@ -7,14 +7,14 @@ import {verifyBotEnvelope,deliverBotMessage,smsGatewayConfigured,saveBotCredenti
 type BotEnv=PaymentPolicyEnv&{SMS_VAULT_ROOT_KEY?:string;SMS_APPROVED_ENDPOINTS_JSON?:string;SMS_VAULT_LIVE_ENABLED?:string};
 const providers:ReceiptBot[]=["meta_whatsapp_cloud","telegram_bot"];
 const response=(text:string,status=200)=>new Response(text,{status,headers:{"Cache-Control":"private,no-store"}});
-async function botContext(env:BotEnv):Promise<SmsVaultContext|null>{
- if(env.SMS_VAULT_LIVE_ENABLED!=="1"||!/^[0-9a-f]{64}$/i.test(env.SMS_VAULT_ROOT_KEY||"")||!await featureEnabled(env,"receipt_bot")||!await isSmsModuleEnabled(env.DB))return null;
+async function botContext(env:BotEnv,delivery=true):Promise<SmsVaultContext|null>{
+ if((delivery&&env.SMS_VAULT_LIVE_ENABLED!=="1")||!/^[0-9a-f]{64}$/i.test(env.SMS_VAULT_ROOT_KEY||"")||!await featureEnabled(env,"receipt_bot")||!await isSmsModuleEnabled(env.DB))return null;
  const tenant=await installationTenant(env);
  return {db:env.DB,tenantId:tenant,rootSecret:env.SMS_VAULT_ROOT_KEY!,approvedEndpoints:JSON.parse(env.SMS_APPROVED_ENDPOINTS_JSON||"{}")};
 }
 export async function configureBot(env:BotEnv,actor:StaffSession,f:FormData){
  if(!await canManageFeatures(env,actor))throw new Response("Main ISP administrator required",{status:403});
- const ctx=await botContext(env),provider=String(f.get("provider")) as ReceiptBot;
+ const ctx=await botContext(env,false),provider=String(f.get("provider")) as ReceiptBot;
  if(!ctx||!providers.includes(provider)||!ctx.approvedEndpoints[provider])throw new Response("Enable messaging and configure the approved provider endpoint", {status:409});
  const value=(k:string)=>String(f.get(k)||"").trim(),apiKey=value("apiKey");
  const creds:Record<string,string>={apiKey};

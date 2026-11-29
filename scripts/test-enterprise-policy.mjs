@@ -171,6 +171,15 @@ const actor={role:"admin",staffId:1},rows=await routerCandidates(env,actor,1,0);
 assert.deepEqual(rows.map(r=>r.id),[10,11]);assert.equal(await moveCustomers(env,actor,1,[...rows,{id:12,source:3}]),2);
 assert.equal(await moveCustomers(env,actor,1,rows),0);assert.equal(testDb.prepare("SELECT count(*) n FROM mikrotik_agent_commands").get().n,2);
 assert.equal(testDb.prepare("SELECT router_id FROM customer_network_devices WHERE customer_id=11").get().router_id,1);
+testDb.exec(readFileSync("migrations/2026-12-04-router-standby.sql","utf8"));
+testDb.exec("ALTER TABLE staff ADD COLUMN role TEXT; ALTER TABLE staff ADD COLUMN is_active INTEGER; UPDATE staff SET role='admin',is_active=1;ALTER TABLE mikrotik_router_agent_tokens ADD COLUMN last_seen_at TEXT;UPDATE mikrotik_router_agent_tokens SET last_seen_at=CURRENT_TIMESTAMP;INSERT INTO customers VALUES(13,'d','d','dave',NULL,'pppoe','fixture',2,4,NULL);");
+const {saveStandby,tickStandby}=require("../app/lib/router-reprovision.server.ts");
+testDb.exec("CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');");
+await saveStandby(env,actor,1,2,"auto",5,0);
+const start=Date.now();
+await tickStandby(env,start);assert.equal(testDb.prepare("SELECT mikrotik_router_id r FROM customers WHERE id=13").get().r,2);
+await tickStandby(env,start+300001);assert.equal(testDb.prepare("SELECT mikrotik_router_id r FROM customers WHERE id=13").get().r,1);
+console.log("PASS standby delay, active replacement evidence and same-scope automatic reassignment");
 console.log("PASS offline replacement, standalone bulk push, cross-branch denial and replay");
 }
 
