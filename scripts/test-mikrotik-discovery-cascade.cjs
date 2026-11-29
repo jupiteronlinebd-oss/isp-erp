@@ -18,7 +18,7 @@ const db={prepare(query){
     run(){return {meta:{changes:stmt.run(...args).changes}}}};
 },batch(stmts){sql.exec("BEGIN");try{const out=stmts.map(s=>s.run());sql.exec("COMMIT");return out;}catch(e){sql.exec("ROLLBACK");throw e;}}};
 async function testLivePon(){
-  const {readLivePon}=require("../app/lib/olt-live-pon.server.ts");
+  const {readLivePon,readFreshConnectorOnus,observationAgeMinutes}=require("../app/lib/olt-live-pon.server.ts");
   const {VERIFIED_CUSTOMER_ONU_SQL}=require("../app/lib/verified-customer-onu.server.ts");
   const fixture=new DatabaseSync(":memory:");
   fixture.exec(`
@@ -67,8 +67,27 @@ async function testLivePon(){
   assert.equal((await read(9)).pons.length,0);
   assert.equal((await read(10)).pons.length,0);
   assert.equal((await read(8,"unknown")).rows.length,0);
+
+  // Durable delivery can arrive late or out of order. Future source clocks
+  // cannot replace the latest eligible observation or mark a connector online.
+  fixture.exec(`CREATE TABLE olt_connector_samples(id INTEGER PRIMARY KEY,device_id,item_key,status,source_timestamp,sample_type);
+   INSERT INTO olt_connector_samples VALUES
+   (1,8,'a','online',datetime('now','-1 minutes'),'onu'),(2,8,'a','offline',datetime('now','-4 minutes'),'onu'),(3,8,'a','los',datetime('now','+1 minutes'),'onu'),
+   (4,8,'b','online',datetime('now','-7 minutes'),'onu'),(5,8,'c','online',datetime('now','+1 minutes'),'onu'),
+   (6,8,'d','online',datetime('now','-2 minutes'),'onu'),(7,8,'d','los',datetime('now','-2 minutes'),'onu'),
+   (8,9,'a','online',datetime('now','-1 minutes'),'onu'),(9,8,'e','online',datetime('now','-1 minutes'),'pon'),(10,8,'f','online','invalid','onu');`);
+  assert.deepEqual((await readFreshConnectorOnus(d1,[8])).map(r=>[r.item_key,r.status]),[['a','online'],['d','los']]);
+  assert.equal((await readFreshConnectorOnus(d1,[9])).length,1);
+  assert.equal((await readFreshConnectorOnus(d1,[])).length,0);
+  const now=Date.parse('2026-11-29T00:00:00Z');
+  assert.equal(observationAgeMinutes('2026-11-28 23:55:00',now),5);
+  assert.equal(observationAgeMinutes('2026-11-28T23:59:00Z',now),1);
+  assert.equal(observationAgeMinutes('2026-11-29T06:00:00+06:00',now),0);
+  assert.equal(observationAgeMinutes('2026-11-29T00:00:01Z',now),Infinity);
+  assert.equal(observationAgeMinutes('invalid',now),Infinity);
+  assert.equal(observationAgeMinutes(null,now),Infinity);
   fixture.close();
-  console.log("PASS: fresh PON drilldown, stale/future exclusion, scoped verified subscriber mapping and permission-safe search");
+  console.log("PASS: fresh PON drilldown, stale/future exclusion, scoped verified subscriber mapping, permission-safe search and ordered connector observations");
 }
 async function testUnifiedSettings(){
   const {unifiedPathSettings}=require("../app/lib/unified-device-path-settings.server.ts");

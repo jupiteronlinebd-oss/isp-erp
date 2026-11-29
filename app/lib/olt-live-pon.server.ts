@@ -49,3 +49,24 @@ export async function readLivePon(db:Database,scope:Scope,deviceId:number|null,p
  const rows=data.results||[];
  return {...empty,pons,selectedPon,rows:rows.slice(0,100),hasMore:rows.length>100};
 }
+
+/** Age of an actual observation; future or malformed device clocks are unknown. */
+export const observationAgeMinutes=(v:string|null|undefined,now=Date.now())=>{
+ if(!v)return Infinity;
+ const normalized=String(v).trim().replace(" ","T");
+ const ms=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");
+ return Number.isFinite(ms)&&ms<=now?(now-ms)/60000:Infinity;
+};
+type ConnectorOnu={device_id:number;item_key:string;status:string|null;source_timestamp:string};
+/** Caller supplies the already authorized device IDs. Use observation time,
+ * not insert order, because a durable collector can deliver out of order. */
+export async function readFreshConnectorOnus(db:Database,ids:number[]):Promise<ConnectorOnu[]>{
+ if(!ids.length)return [];
+ const result=await db.prepare(`WITH ranked AS (
+  SELECT device_id,item_key,status,source_timestamp,
+  ROW_NUMBER() OVER(PARTITION BY device_id,item_key ORDER BY julianday(source_timestamp) DESC,id DESC) AS rn
+  FROM olt_connector_samples WHERE sample_type='onu' AND device_id IN (${ids.map(()=>"?").join(",")})
+  AND julianday(source_timestamp) BETWEEN julianday('now','-5 minutes') AND julianday('now')
+ ) SELECT device_id,item_key,status,source_timestamp FROM ranked WHERE rn=1 ORDER BY device_id,item_key LIMIT 20000`).bind(...ids).all<ConnectorOnu>();
+ return result.results||[];
+}

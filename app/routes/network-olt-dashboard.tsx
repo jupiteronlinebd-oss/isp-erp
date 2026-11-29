@@ -2,7 +2,7 @@ import { UiText } from "../components/UiText";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
-import { readLivePon } from "../lib/olt-live-pon.server";
+import { readLivePon, observationAgeMinutes as ageMinutes, readFreshConnectorOnus } from "../lib/olt-live-pon.server";
 import { VERIFIED_CUSTOMER_ONU_SQL } from "../lib/verified-customer-onu.server";
 
 type OltRow = {
@@ -28,12 +28,6 @@ type LiveRow={device_id:number;item_key:string;status:string|null;source_timesta
 
 const isDown=(s:string|null|undefined)=>["offline","los","down","disconnected"].includes(String(s||"").toLowerCase());
 const asNumber=(v:unknown)=>Number(v||0);
-const ageMinutes=(v:string|null|undefined)=>{
-  if(!v)return Infinity;
-  const normalized=String(v).trim().replace(" ","T");
-  const ms=Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(normalized)?normalized:normalized+"Z");
-  return Number.isFinite(ms)?(Date.now()-ms)/60000:Infinity;
-};
 
 export async function loader({context,request}:LoaderFunctionArgs){
   const env=context.cloudflare.env as AuthEnv;
@@ -89,13 +83,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
     ).bind(...ids).all<PonRow>(),
     db.prepare("SELECT device_id,connection_status,last_success_at,last_attempt_at FROM olt_connector_configs WHERE device_id IN ("+placeholders+")")
       .bind(...ids).all<ConnectorRow>().catch(()=>({results:[] as ConnectorRow[]})),
-    db.prepare(
-      "SELECT s.device_id,s.item_key,s.status,s.source_timestamp FROM olt_connector_samples s "+
-      "WHERE s.sample_type='onu' AND s.device_id IN ("+placeholders+") "+
-      "AND s.id IN (SELECT MAX(t.id) FROM olt_connector_samples t WHERE t.sample_type='onu' "+
-      "AND t.device_id IN ("+placeholders+") GROUP BY t.device_id,t.item_key) "+
-      "AND julianday(s.source_timestamp)>=julianday('now','-5 minutes') LIMIT 20000"
-    ).bind(...ids,...ids).all<LiveRow>().catch(()=>({results:[] as LiveRow[]})),
+    readFreshConnectorOnus(db,ids).then(results=>({results})).catch(()=>({results:[] as LiveRow[]})),
     db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='customer_connection_state'").first<{ok:number}>().then(v=>!!v).catch(()=>false)
   ]);
   const connectors=new Map((connectorResult.results||[]).map(d=>[Number(d.device_id),d]));
