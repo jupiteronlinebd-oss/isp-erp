@@ -6,6 +6,7 @@ import {RouterFailoverSettings} from "../components/RouterFailoverSettings";
 import { useUiLanguage } from "../lib/use-ui-language";
 import MikrotikPppoeAgentSetup, { type RegistrationRequest } from "../components/MikrotikPppoeAgentSetup";
 import { buildMikrotikRouterAgentInstaller } from "../lib/mikrotik-router-agent-installer";
+import type {FrozenV7PreviewData,FrozenV7PreviewEnv} from "../lib/mikrotik-v7-preview.server";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useRef, useState } from "react";
 import { useLoaderData, useParams } from "react-router";
@@ -40,7 +41,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const branches=branchRead.status==="fulfilled"?branchRead.value:{results:[]};
   const pops=popRead.status==="fulfilled"?popRead.value:{results:[]};
   if(params.module==="mikrotik"){
-   try{const result=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all<RouterRow>();const standaloneTelemetry=await listTelemetryRegistrations(db,session.role,true).catch(()=>null);return {routers:result.results||[],standaloneTelemetry,canEditTelemetry:isAdmin&&hasPermission(session,"network.mikrotik.manage"),routerLoadError:scopeLoadError,branches:branches.results||[],pops:pops.results||[],canManage:!scopeLoadError&&(isAdmin||hasPermission(session,"network.mikrotik.manage"))};}
+   try{const result=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(isAdmin?1:0,session.staffId).all<RouterRow>();const standaloneTelemetry=await listTelemetryRegistrations(db,session.role,true).catch(()=>null);const previewEnv=env as FrozenV7PreviewEnv;const frozenV7=!scopeLoadError&&isAdmin&&hasPermission(session,"network.mikrotik.manage")&&previewEnv.ERP_FROZEN_V7_PREVIEW_MODE==="review-only"?await import("../lib/mikrotik-v7-preview.server").then(m=>m.readFrozenV7Preview(previewEnv,session)).catch(()=>null):null;return {routers:result.results||[],standaloneTelemetry,frozenV7,canEditTelemetry:isAdmin&&hasPermission(session,"network.mikrotik.manage"),routerLoadError:scopeLoadError,branches:branches.results||[],pops:pops.results||[],canManage:!scopeLoadError&&(isAdmin||hasPermission(session,"network.mikrotik.manage"))};}
    catch{return {routers:[] as RouterRow[],routerLoadError:true,branches:branches.results||[],pops:pops.results||[],canManage:false};}
   }
   const allowedTypes=["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.view":"network.switch.view"));
@@ -100,7 +101,7 @@ const modules:Record<string,{title:string;description:string;status:string}>={
  release:{title:"Release Notes",description:"Application version and release history.",status:"Release history is planned"},
 };
 
-function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLoadError, branches, pops, canManage: serverCanManage }: { routers: RouterRow[]; standaloneTelemetry:TelemetryRegistration[]|null; canEditTelemetry:boolean; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean }) {
+function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLoadError, branches, pops, canManage: serverCanManage, frozenV7 }: { routers: RouterRow[]; standaloneTelemetry:TelemetryRegistration[]|null; canEditTelemetry:boolean; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean; frozenV7?:FrozenV7PreviewData|null }) {
   const { t } = useUiLanguage();
   // Do not render cached routers after the live list API explicitly denies access.
   const [routerAccessDenied,setRouterAccessDenied]=useState(false);
@@ -592,6 +593,7 @@ function MikroTikPage({ routers, standaloneTelemetry, canEditTelemetry, routerLo
       {selectedCollectionRouter&&collectionTarget&&!routerLoadError&&!routerAccessDenied&&<RouterCollectionSettings
         key={collectionTarget.kind+":"+collectionTarget.id} kind={collectionTarget.kind} id={collectionTarget.id} telemetryId={settingsTelemetryId} name={selectedCollectionRouter.name} canManage={canManage}/>}
       {modeSettingsRouter&&!routerLoadError&&!routerAccessDenied&&savedRouters.some(r=>r.id===modeSettingsRouter.id&&r.is_active===1)&&<RouterFailoverSettings key={modeSettingsRouter.id} id={modeSettingsRouter.id} name={modeSettingsRouter.name} canManage={canManage} onInstall={modeSettingsRouter.connection_mode==="router_agent"?undefined:()=>void rotateRouterAgentToken(modeSettingsRouter)}/>}
+      {canManage&&!routerLoadError&&!routerAccessDenied&&frozenV7&&<FrozenV7ReviewPanel data={frozenV7}/>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
       {stagedAgentToken?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid #f0abfc",background:"#fdf4ff",borderRadius:10}}>
         <strong style={{color:"#701a75"}}>{stagedAgentToken.routerName} · two-script MikroTik installer</strong>
@@ -864,9 +866,31 @@ export default function ModulePlaceholder() {
   if (module === "sms") return <SmsServicePreview/>;
   if (module === "settings") return <AdminSecuritySettings/>;
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
-  if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; standaloneTelemetry?:TelemetryRegistration[]|null; canEditTelemetry?:boolean; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean }; return <MikroTikPage routers={moduleData.routers || []} standaloneTelemetry={moduleData.standaloneTelemetry??null} canEditTelemetry={Boolean(moduleData.canEditTelemetry)} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)}/>; }
+  if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; standaloneTelemetry?:TelemetryRegistration[]|null; canEditTelemetry?:boolean; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean; frozenV7?:FrozenV7PreviewData|null }; return <MikroTikPage routers={moduleData.routers || []} standaloneTelemetry={moduleData.standaloneTelemetry??null} canEditTelemetry={Boolean(moduleData.canEditTelemetry)} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)} frozenV7={moduleData.frozenV7}/>; }
   if (module === "olts" || module === "switches") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];loadError?:boolean}; return <NetworkDeviceInventory key={module} devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]} deviceType={module==="switches"?"switch":"olt"} loadError={Boolean(moduleData.loadError)}/>; }
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Module")}</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>{t("This menu remains in navigation. No changes or live actions are available until its page and API are audited and implemented.")}</p></div>;
 }
 
+
+function FrozenV7ReviewPanel({data}:{data:FrozenV7PreviewData}){
+ const {t}=useUiLanguage();
+ const [mode,setMode]=useState<"agent"|"hybrid">("agent");
+ const [interval,setIntervalValue]=useState(15);
+ const review=data.reviews.find(r=>r.mode===mode&&r.interval===interval);
+ if(!review||review.installAllowed!==false)return null;
+ return <details style={{border:"1px solid var(--erp-border,#cbd5e1)",borderRadius:10,padding:14,marginTop:14}}>
+  <summary style={{fontWeight:700,cursor:"pointer"}}>{t("RouterOS v7 frozen installer review")}</summary>
+  <p role="status">{t("Review only — not installable. Existing routers, scripts, tokens and connection modes are unchanged.")}</p>
+  <div style={{display:"flex",gap:12,flexWrap:"wrap"}}>
+   <label>{t("Connection mode")} <select value={mode} onChange={e=>setMode(e.currentTarget.value==="hybrid"?"hybrid":"agent")}><option value="agent">RouterOS v7 Agent</option><option value="hybrid">RouterOS v7 Hybrid</option></select></label>
+   <label>{t("Sync interval")} <select value={interval} onChange={e=>setIntervalValue(Number(e.currentTarget.value))}>{[10,15,20,30].map(n=><option key={n} value={n}>{n}s</option>)}</select></label>
+  </div>
+  <p>ISP slug: <code>{review.slug}</code></p>
+  {review.templates.map(template=><section key={template.kind} style={{borderTop:"1px solid var(--erp-border,#cbd5e1)",paddingTop:10,marginTop:10}}>
+    <strong>{template.name}</strong><p>{t("Matching scheduler")}: {template.schedulerName} · {t("Policy")}: {template.policy}</p>
+    <details><summary>{t("Inspect frozen reference (unresolved credentials)")}</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontSize:11}}>{template.source}</pre></details>
+  </section>)}
+  <p>{t("Serial binding, backup transport, RouterOS syntax and command acknowledgments require verified integration. Do not paste this reference into a router.")}</p>
+ </details>;
+}
