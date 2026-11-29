@@ -78,7 +78,14 @@ class MfsWebhookWorker:JobService() {
               400,409,422 -> Unit // terminal rejected evidence, never converted into posting
               else -> { retry=status==408||status==429||status>=500;break }
             }
-            if(!MfsEventQueue.remove(this,generation,id))break
+            if(!MfsEventQueue.remove(this,generation,id)) {
+              // A failed durable removal may leave an acknowledged row pending.
+              // The final generation-fenced check prevents retrying a retired enrollment.
+              retry=true
+              break
+            }
+            // New receipts can arrive while draining the bounded batch.
+            if(attempt==23)retry=true
           } finally { connection=null;conn.disconnect() }
         }
       } catch (_:Exception) { retry=true }
