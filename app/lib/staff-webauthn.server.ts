@@ -144,6 +144,18 @@ export async function verifyNativeAssertion(scope:PasskeyScope,challenge:string,
 type ChallengePurpose="register"|"authenticate";
 type ChallengeRow={origin:string;account_fence:string;session_digest:string;expires_at_ms:number;consumed_by:string|null};
 type StoredCredential={credential_id:string;public_key_x:string;public_key_y:string;sign_count:number;origin:string};
+/** Account-local fence in the canonical account control table. A missing
+ * configuration never silently disables a previously enrolled account. */
+export async function readPasskeyRequirement(env:AuthEnv&{STAFF_WEBAUTHN_ORIGIN?:string},staffId:number):Promise<{required:boolean;schemaReady:boolean}>{
+ try{
+  const row=await env.DB.prepare("SELECT staff_passkey_required FROM hrm_staff_account_controls WHERE staff_id=?").bind(staffId).first<{staff_passkey_required:number}>();
+  return {required:row?.staff_passkey_required===1,schemaReady:true};
+ }catch(error){
+  if(!env.STAFF_WEBAUTHN_ORIGIN&&/no such column: staff_passkey_required\b/i.test(String(error)))return {required:false,schemaReady:false};
+  throw error;
+ }
+}
+
 export async function loadStaffPasskey(db:D1Database,scope:Pick<PasskeyScope,"tenantId"|"staffId">):Promise<StoredCredential|null>{
  return db.prepare("SELECT credential_id,public_key_x,public_key_y,sign_count,origin FROM staff_passkey_credentials WHERE tenant_id=? AND staff_id=?").bind(scope.tenantId,scope.staffId).first<StoredCredential>();
 }
@@ -176,12 +188,13 @@ export async function enrollNativePasskey(db:D1Database,scope:PasskeyScope,passw
  const {hash,fence}=await challengeGuard(db,scope,challenge,"register",passwordHash,sessionDigest);
  const key=await verifyNativeRegistration(scope,challenge,wire),{codes,hashes}=await makeRecoveryCodes(scope),nonce=uuid(),now=Date.now();
  const result=await db.batch([
-  db.prepare("UPDATE staff_passkey_challenges SET consumed_by=? WHERE tenant_id=? AND staff_id=? AND challenge_hash=? AND purpose='register' AND origin=? AND account_fence=? AND session_digest=? AND consumed_by IS NULL AND expires_at_ms>? AND EXISTS(SELECT 1 FROM staff_auth WHERE staff_id=? AND password_hash=?)").bind(nonce,scope.tenantId,scope.staffId,hash,scope.origin,fence,sessionDigest,now,scope.staffId,passwordHash),
+  db.prepare("UPDATE staff_passkey_challenges SET consumed_by=? WHERE tenant_id=? AND staff_id=? AND challenge_hash=? AND purpose='register' AND origin=? AND account_fence=? AND session_digest=? AND consumed_by IS NULL AND expires_at_ms>? AND EXISTS(SELECT 1 FROM staff_auth WHERE staff_id=? AND password_hash=?) AND EXISTS(SELECT 1 FROM staff_auth_session_records ss JOIN staff s ON s.id=ss.staff_id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE ss.tenant_id=? AND ss.staff_id=? AND ss.session_digest=? AND ss.revoked_at_ms IS NULL AND ss.expires_at_ms>? AND s.is_active=1 AND COALESCE(c.login_enabled,1)=1 AND ss.created_at_ms>COALESCE(c.revoked_after_ms,0) AND COALESCE(c.staff_passkey_required,0)=0)").bind(nonce,scope.tenantId,scope.staffId,hash,scope.origin,fence,sessionDigest,now,scope.staffId,passwordHash,scope.tenantId,scope.staffId,sessionDigest,now),
   db.prepare("INSERT INTO staff_passkey_credentials(tenant_id,staff_id,credential_id,origin,public_key_x,public_key_y,sign_count,enrollment_id,created_at_ms) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM staff_passkey_challenges WHERE tenant_id=? AND staff_id=? AND challenge_hash=? AND consumed_by=?)").bind(scope.tenantId,scope.staffId,key.credentialId,scope.origin,key.x,key.y,key.signCount,nonce,now,scope.tenantId,scope.staffId,hash,nonce),
   ...hashes.map((code,i)=>db.prepare("INSERT INTO staff_passkey_recovery_codes(tenant_id,staff_id,code_hash,ordinal) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM staff_passkey_credentials WHERE tenant_id=? AND staff_id=? AND enrollment_id=?)").bind(scope.tenantId,scope.staffId,code,i+1,scope.tenantId,scope.staffId,nonce)),
+  db.prepare("INSERT INTO hrm_staff_account_controls(staff_id,staff_passkey_required,revoked_after_ms) SELECT ?,1,? WHERE EXISTS(SELECT 1 FROM staff_passkey_credentials WHERE tenant_id=? AND staff_id=? AND enrollment_id=?) ON CONFLICT(staff_id) DO UPDATE SET staff_passkey_required=1,revoked_after_ms=max(revoked_after_ms,excluded.revoked_after_ms)").bind(scope.staffId,now,scope.tenantId,scope.staffId,nonce),
   db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id) SELECT ?,'account.passkey.enroll','account','staff',? WHERE EXISTS(SELECT 1 FROM staff_passkey_credentials WHERE tenant_id=? AND staff_id=? AND enrollment_id=?)").bind(scope.staffId,String(scope.staffId),scope.tenantId,scope.staffId,nonce)
  ]);
- if(result.length!==11||!result.every(changed))invalid();
+ if(result.length!==12||!result.every(changed))invalid();
  return codes;
 }
 export async function consumeNativeAssertion(db:D1Database,scope:PasskeyScope,passwordHash:string,challenge:string,wire:AssertionWire){
