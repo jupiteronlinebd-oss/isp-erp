@@ -16,6 +16,9 @@ let smsReads = 0;
 const context = vm.createContext({ Response, Request, URL, Date, Intl, console });
 const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
 vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
+// Use the real photo presence helper inside the isolated loader context.
+const photoScopeSource = fs.readFileSync('app/lib/roster-customer-photo.server.ts', 'utf8');
+vm.runInContext(stripTypeScriptTypes(photoScopeSource.slice(photoScopeSource.indexOf('export async function scopedRosterPhotoIds')), {mode:'strip'}).replace('export async function','async function')+'\nglobalThis.scopedRosterPhotoIds=scopedRosterPhotoIds;',context);
 context.getStaffSession = async () => {
   if (authOutage) throw new Error('Fixture private session-store outage');
   return principal;
@@ -397,6 +400,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/ClientNetworkDetails'))return networkComponents;
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
+    if(name==='./CustomerImagePreview')return {CustomerImagePreview:({children})=>React.createElement('span',null,children)};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
     if(name.endsWith('/BillingStatusAction'))return {};
