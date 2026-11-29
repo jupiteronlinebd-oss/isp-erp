@@ -1123,7 +1123,7 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
     measurement_fetch = measurement_fetch or host_request
     measurement_send = measurement_send or measurement_post
     collection_enabled = config.get("allow_router_collection") is True
-    seen, telemetry, cursor, generation = set(), set(), 0, None
+    seen, telemetry, cursor, manifest_identity = set(), set(), 0, None
     summary = {"state": "checked", "version": version, "routers": 0,
                "passed": 0, "failed": 0, "unavailable": 0, "collection_active": False}
     # Receipt recovery is independent of current grants and collection policy.
@@ -1140,13 +1140,21 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
         if collection_enabled:
             query["collections"] = 1
         page = manifest(config["endpoint"], token, query, probe)
+        if type(page) is not dict:
+            raise ValueError("invalid host manifest page")
         current_generation = page.get("generation")
-        if generation is None:
-            generation = current_generation
-        elif generation != current_generation:
-            raise ValueError("manifest changed during pagination")
-        if not isinstance(page.get("version"), str) or not re.fullmatch(r"[0-9a-f]{64}", page["version"]):
+        current_bundle = page.get("version")
+        if not isinstance(current_generation, str) or not re.fullmatch(r"[0-9a-f]{64}", current_generation):
+            raise ValueError("invalid manifest generation")
+        if not isinstance(current_bundle, str) or not re.fullmatch(r"[0-9a-f]{64}", current_bundle):
             raise ValueError("invalid approved bundle version")
+        # Bind every page to the same registration generation and approved
+        # bundle. A malformed first page must never establish a partial scan.
+        identity = (current_generation, current_bundle)
+        if manifest_identity is None:
+            manifest_identity = identity
+        elif manifest_identity != identity:
+            raise ValueError("manifest changed during pagination")
         entries = page.get("routers")
         if not isinstance(entries, list) or len(entries) > 50:
             raise ValueError("invalid bounded manifest")
@@ -1223,7 +1231,7 @@ def self_test():
              "erp_ingest_verified": False, "credential": {"username": "read", "password": "test"}}
     acks, probes = [], []
     def manifest(*_):
-        return {"success": True, "generation": "fixture", "version": "b" * 64,
+        return {"success": True, "generation": "c" * 64, "version": "b" * 64,
                 "routers": [{k: v for k, v in grant.items() if k != "credential"}], "next_cursor": None,
                 "collection_active": False, "erp_ingest_verified": False}
     def request(_, inv, token, body=None):

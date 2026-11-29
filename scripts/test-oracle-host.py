@@ -309,6 +309,43 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.cycle()["passed"], 1)
         self.assertEqual(pages, [0, 50])
 
+    def test_invalid_manifest_identity_rejects_before_grant_or_device_io(self):
+        original = self.manifest
+        page = original(None, None, {"controller_version": "b" * 64}, self.probe)
+        missing = dict(page)
+        del missing["generation"]
+        invalid = [(missing, "invalid manifest generation"), ([], "invalid host manifest page"),
+                   ({**page, "version": None}, "invalid approved bundle version")]
+        invalid.extend(({**page, "generation": value}, "invalid manifest generation")
+                       for value in (None, "fixture", "C" * 64, {}, "a" * 63))
+        for payload, error in invalid:
+            with self.subTest(error=error, payload_type=type(payload).__name__):
+                self.manifest = lambda *args: payload
+                with self.assertRaisesRegex(ValueError, error):
+                    self.cycle()
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.dials, [])
+
+    def test_manifest_identity_change_rejects_next_page_before_grant(self):
+        original = self.manifest
+        for field in ("generation", "version"):
+            with self.subTest(field=field):
+                pages = []
+                def manifest(endpoint, token, query, probe):
+                    page = original(endpoint, token, query, probe)
+                    pages.append(query["cursor"])
+                    if query["cursor"] == 0:
+                        page.update(routers=[], next_cursor=50)
+                    else:
+                        page[field] = "f" * 64
+                    return page
+                self.manifest = manifest
+                with self.assertRaisesRegex(ValueError, "manifest changed during pagination"):
+                    self.cycle()
+                self.assertEqual(pages, [0, 50])
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.dials, [])
+
     def test_terminal_exact_receipt_without_endpoint_is_counted_without_dial_or_ack(self):
         self.grant = {k: self.grant[k] for k in ("success", "router_id", "telemetry_router_id", "revision", "collection_active", "erp_ingest_verified")}
         self.grant.update(result="passed", reason="verified")
