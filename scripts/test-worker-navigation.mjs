@@ -90,3 +90,23 @@ for(const [path,section] of [
   assert.ok(!html.includes('class="mikrotik-workspace-tabs"'),"no second router navigation bar");
 }
 console.log("PASS compiled Worker renders distinct diagram, telemetry setup and live monitoring pages.");
+
+// Standalone mode dispatches only installed, origin-bound monitoring requests
+// through the same session, agent, and permission checks as integrated ERP.
+let installation="fixture-monitor";
+const isolated={...env,ISP_PRODUCT_MODE:"monitoring",ERP_INSTALL_ORIGIN:origin,PAYMENT_POLICY_MODE:"central_managed",
+  PAYMENT_POLICY_TENANT_ID:"fixture-monitor",PAYMENT_POLICY_DB:{},DB:{prepare(sql){
+    if(sql.includes("FROM tenant_installation_state"))return {all:async()=>({results:[{tenant_id:installation}]})};
+    return env.DB.prepare(sql);
+  }}};
+const monitor=(path,opts={})=>worker.fetch(new Request(origin+path,opts),isolated,{});
+assert.equal((await monitor("/")).headers.get("location"),origin+"/network/nms");
+assert.equal((await monitor("/_root.data")).headers.get("X-Remix-Redirect"),"/network/nms");
+for(const path of ["/billing/list","/billing/list.data","/client","/api/payments","/api/global-search"]){
+  assert.equal((await monitor(path,{headers:{Authorization:"Bearer "+token}})).status,404,path);
+}
+assert.equal((await worker.fetch(new Request("https://other.test/network/nms"),isolated,{})).status,404);
+assert.equal((await monitor("/api/nms")).status,401);
+assert.equal((await monitor("/api/nms/ingest",{method:"POST"})).status,401);
+installation="other";assert.equal((await monitor("/api/nms")).status,503);
+console.log("PASS standalone monitoring origin and installation checks, product routes, agent and staff authentication.");

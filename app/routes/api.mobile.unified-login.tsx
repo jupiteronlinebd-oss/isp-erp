@@ -3,6 +3,7 @@ import { isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { action as staffLogin } from "./api.login";
 import { rejectStaffLoginAttempt } from "../lib/staff-login.server";
 import { action as clientLogin } from "./api.client.login";
+import type {MonitoringEnvironment} from "../lib/monitoring-product";
 
 /** Server-side identity resolution. Existing login handlers retain all rate limits,
  * location checks, audit trails, session handling and password verification. */
@@ -18,6 +19,12 @@ export async function action(args: ActionFunctionArgs) {
   if (!identifier || identifier.length > 254 || typeof input?.password !== "string" || !input.password || input.password.length > 256)
     return Response.json({success:false,error:"Login ID and password are required"},{status:400});
   const env = context.cloudflare.env as AuthEnv;
+  if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
+    const forwarded=new Request(request,{body:JSON.stringify({...input,email:identifier})});
+    const response=await staffLogin({...args,request:forwarded});
+    if(!response.ok)return response;
+    return Response.json({kind:"staff",success:true},{headers:response.headers});
+  }
   const [staff, client] = await Promise.all([
     env.DB.prepare("SELECT s.id FROM staff s LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE lower(COALESCE(c.login_id,s.email))=? AND s.is_active=1 AND COALESCE(c.login_enabled,1)=1 LIMIT 1").bind(identifier.toLowerCase()).first(),
     env.DB.prepare("SELECT c.id FROM customers c JOIN customer_portal_auth a ON a.customer_id=c.id WHERE upper(c.client_code)=upper(?) AND c.status='active' AND a.is_enabled=1 LIMIT 1").bind(identifier).first()
