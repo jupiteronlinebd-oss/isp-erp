@@ -1301,6 +1301,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/api/network-ingest/credentials") return "network.mikrotik.manage";
   if (path === "/api/mikrotik/ppp-profiles" || path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/billing/payment-settlements") return method === "GET" || method === "HEAD" ? "payments.settlement.view" : "billing.collect";
+  if (path === "/finance/reseller-wallets") return "payments.settlement.settings";
   if (path === "/settings/upstream-failover") return "network.nms.devices.manage";
   if (path === "/settings/mobile-presentation") return "ui.brand.assets";
   if (path === "/settings/expired-access") return "payments.settlement.settings";
