@@ -1,5 +1,5 @@
 import {TenantLocalizationEditor} from "../components/TenantLocalizationEditor";
-import {readTenantLocalization,saveTenantLocalization} from "../lib/tenant-localization.server";
+import {readTenantLocalization,saveTenantLocalization,saveTenantTaxDraft} from "../lib/tenant-localization.server";
 import {localizationKeys} from "../lib/tenant-localization";
 import {hasPermission} from "../lib/auth.server";
 import {useRef,useState} from "react";
@@ -27,7 +27,18 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!["admin","super_admin"].includes(actor.role)||!hasPermission(actor,"ui.customize"))throw new Response("Permission required",{status:403});
  if(!request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")||Number(request.headers.get("Content-Length")||0)>16000)throw new Response("Invalid profile request",{status:400});
  const raw=await request.text();if(raw.length>16000)throw new Response("Profile too large",{status:413});
- const form=new URLSearchParams(raw),expected=["intent","revision",...localizationKeys];
+ const form=new URLSearchParams(raw);
+ if(form.get("intent")==="save-tax-draft"){
+  const on=form.get("tax_enabled")==="1",off=form.get("tax_enabled")==="0";
+  const keys=["intent","revision","tax_enabled",...(on?["tax_label","tax_rate","tax_registration_no","tax_inclusive"]:[])];
+  if((!on&&!off)||[...form.keys()].length!==keys.length||keys.some(k=>form.getAll(k).length!==1)||!/^\d{1,15}$/.test(form.get("revision")??"")||
+     on&&form.get("tax_inclusive")!=="0"&&form.get("tax_inclusive")!=="1")throw new Response("Invalid tax draft request",{status:400});
+  try{
+   await saveTenantTaxDraft(env,actor,Number(form.get("revision")),on?{enabled:true,label:form.get("tax_label"),rate:form.get("tax_rate"),registrationNo:form.get("tax_registration_no"),inclusive:form.get("tax_inclusive")==="1"}:{enabled:false});
+   return {saved:true,message:"Tax preferences saved as a draft. Billing remains unchanged."};
+  }catch(e){return {saved:false,message:e instanceof Response&&e.status===409?"Profile changed; reload before saving.":"Tax draft could not be saved. Verify migration and fields."};}
+ }
+ const expected=["intent","revision",...localizationKeys];
  if([...form.keys()].length!==expected.length||expected.some(k=>form.getAll(k).length!==1)||form.get("intent")!=="save-localization-profile"||!/^\d{1,15}$/.test(form.get("revision")??""))throw new Response("Invalid profile request",{status:400});
  const profile:Record<string,unknown>=Object.fromEntries(localizationKeys.map(k=>[k,form.get(k)]));
  for(const k of ["currency_decimals","fiscal_year_start_month"]){const value=profile[k];profile[k]=typeof value==="string"&&/^\d{1,2}$/.test(value)?Number(value):null;}

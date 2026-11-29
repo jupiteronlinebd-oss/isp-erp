@@ -38,7 +38,7 @@ export default function Install(){
  return <main style={{maxWidth:760,margin:"0 auto",padding:24}}>
   <h1>ERP first-time setup</h1>
   <p>For an explicitly provisioned, empty and already-migrated installation only. This page cannot migrate or replace an existing ERP database.</p>
-  {complete?<section role="status"><p>{message}</p><Link to="/login">Sign in</Link></section>:<form onSubmit={submit} autoComplete="off" style={{display:"grid",gap:16}}>
+  {complete?<section role="status"><p>{message}</p><Link to="/login">Sign in</Link></section>:<form method="post" action="/api/bootstrap-admin" onSubmit={submit} autoComplete="off" style={{display:"grid",gap:16}}>
    <fieldset style={{display:"grid",gap:10}}><legend>Organization and administrator</legend>
     <label>Organization name<input name="organization_name" required maxLength={80}/></label>
     <label>Administrator name<input name="name" required maxLength={150}/></label>
