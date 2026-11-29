@@ -204,6 +204,7 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
  assert.equal(result.headers.get('Vary'),'Authorization, Cookie');
  let body=await result.json();
  assert.equal(body.customNav,true);
+ assert.equal(dbQueries,1,'First authenticated projection reads menu capabilities once');
  assert.deepEqual(body.popLabels,{pop:"Regional Hub",master:"Parent Hub",sub:"Child Hub"});
  const popConfig=native.parseNativeMenu(body);
  assert.equal(native.branchPopTitle(popConfig,x=>x),"Branches / Regional Hub");
@@ -219,7 +220,7 @@ const context={cloudflare:{env:{DB:fakeDb,CACHE:{}}}};
 
  assert.deepEqual(Array.from(body.items,x=>x.key),['customers','billing','support']);
  // Server's menu capability blocks collection despite payment access.
- assert.equal(dbQueries,1,'Count capability reads only; POP labels use a separate settings query');
+ assert.equal(dbQueries,2,'Two projections on the original DB each read capabilities once; isolated DB and POP settings reads do not increment this counter');
  actor={...staff,permissions:['customers.view','billing.view','payments.view','ui.resource.menu.collect.view']};
  result=await route.loader({request,context});
  body=await result.json();
