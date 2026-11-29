@@ -23,7 +23,8 @@ npx playwright install --only-shell chromium
 
 npm run typegen
 npx react-router typegen
-npx tsc --noEmit
+npm run typecheck
+node scripts/test-international-foundation.mjs
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
 node scripts/test-shared-browser-kiosk.mjs
