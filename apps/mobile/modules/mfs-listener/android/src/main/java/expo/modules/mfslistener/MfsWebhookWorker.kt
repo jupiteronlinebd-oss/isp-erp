@@ -61,7 +61,7 @@ class MfsWebhookWorker:JobService() {
                 val response=if(count<=4096)runCatching { JSONObject(String(buffer,0,count,Charsets.UTF_8)) }.getOrNull() else null
                 if(response?.optBoolean("success")!=true || response.optString("ack")!=id){retry=true;break}
               }
-              401 -> { MfsEventQueue.stop(this);break }
+              401 -> { MfsEventQueue.stopIfCurrent(this,generation);break }
               403 -> {
                 val rejected=conn.errorStream?.use { stream ->
                   val buffer=ByteArray(4097)
@@ -73,7 +73,7 @@ class MfsWebhookWorker:JobService() {
                   }
                   size<=4096 && runCatching { JSONObject(String(buffer,0,size,Charsets.UTF_8)).optString("status")=="REJECTED_SPOOF" }.getOrDefault(false)
                 } ?: false
-                if(!rejected){MfsEventQueue.stop(this);break}
+                if(!rejected){MfsEventQueue.stopIfCurrent(this,generation);break}
               }
               400,409,422 -> Unit // terminal rejected evidence, never converted into posting
               else -> { retry=status==408||status==429||status>=500;break }

@@ -10,6 +10,8 @@ internal object MfsEventQueue {
   private const val CAPACITY=24
   private const val KEY="state"
   private const val QUEUE="queue"
+  // Retire a rejected generation in this process even if disk cleanup fails.
+  private var retiredGeneration:String?=null
 
   @Synchronized fun install(context:Context,config:JSONObject):Boolean {
     val storage=MfsSecureStorage(context)
@@ -17,9 +19,17 @@ internal object MfsEventQueue {
     return storage.write(KEY,config.put("generation",UUID.randomUUID().toString()))
   }
   @Synchronized fun stop(context:Context):Boolean = MfsSecureStorage(context).clear()
+  // A delayed server rejection may retire only its own enrollment, atomically.
+  @Synchronized fun stopIfCurrent(context:Context,generation:String):Boolean {
+    val storage=MfsSecureStorage(context)
+    if(storage.read(KEY)?.optString("generation")!=generation)return false
+    retiredGeneration=generation
+    return storage.clear()
+  }
   @Synchronized fun settings(context:Context):JSONObject? {
     if(!MfsListenerSettings.isPrivate(context))return null
     val state=MfsSecureStorage(context).read(KEY) ?: return null
+    if(state.optString("generation")==retiredGeneration)return null
     if(state.optLong("expires_at")<=System.currentTimeMillis()){ stop(context);return null }
     return state
   }
