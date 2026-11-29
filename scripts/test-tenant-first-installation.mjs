@@ -19,7 +19,8 @@ const catalog=load("app/lib/ui-catalog.ts",{"../../docs/white-label/jupiter-defa
 const design=load("app/lib/bill-receive-design.ts");
 const contract=load("app/lib/ui-contract.ts",{"./bill-receive-design":design,"./ui-schema.generated.js":validConfig,"./ui-catalog":catalog});
 const auth={hashPassword:async()=>({passwordHash:"fixture-hash",passwordSalt:"fixture-salt",iterations:100000}),isSameOrigin:req=>req.headers.get("Origin")===new URL(req.url).origin,safeSecretEqual:(a,b)=>a===b};
-const install=load("app/lib/tenant-installation.server.ts",{"./auth.server":auth,"./payment-tenant-policy.server":identity,"./ui-catalog":catalog,"./ui-contract":contract,"./tenant-localization":locale,"../server/license/verifier":verifier});
+const packageSync=load("app/lib/tenant-package-sync.server.ts",{"./installation-identity.server":{},"../server/license/verifier":verifier});
+const install=load("app/lib/tenant-installation.server.ts",{"./tenant-package-sync.server":packageSync,"./auth.server":auth,"./payment-tenant-policy.server":identity,"./ui-catalog":catalog,"./ui-contract":contract,"./tenant-localization":locale,"../server/license/verifier":verifier});
 const route=load("app/routes/api.bootstrap-admin.tsx",{"../lib/auth.server":auth,"../lib/tenant-installation.server":install});
 const key=await webcrypto.subtle.generateKey("Ed25519",true,["sign","verify"]);
 const publicKey=Buffer.from(await webcrypto.subtle.exportKey("raw",key.publicKey)).toString("base64url");
@@ -107,3 +108,21 @@ assert.equal(JSON.stringify(a.sql.prepare("SELECT * FROM erp_audit_logs").all())
 control.close();
 for(const f of [a,b,occupied,rollback])f.sql.close();
 console.log("PASS isolated first installation: signed tenant/domain/expiry, authorization, empty DB, atomic setup/rollback, canonical branding, concurrent claim lock, no auto-login");
+
+const {signPackage}=await import("../apps/control-plane/isp-licenses.mjs");
+const encodedPrivate=Buffer.from(await webcrypto.subtle.exportKey("pkcs8",key.privateKey)).toString("base64");
+const issueMs=Date.now(),capClaims={...claims,issued_at_ms:issueMs,limits:{clients:1,routers:0,pops:1},expires_at:"lifetime"};
+const tokenCap=await signPackage(capClaims,encodedPrivate);
+const verifiedCap=await verifier.verifyLicense(tokenCap,publicKey,{tenantId:claims.tenant_id,origin});
+assert.equal(verifiedCap.status,"active");
+assert.equal((await verifier.verifyLicense(tokenCap,publicKey,{tenantId:"other",origin})).status,"invalid");
+assert.equal((await verifier.verifyLicense(await signPackage({...capClaims,limits:{clients:-1,routers:0,pops:1}},encodedPrivate),publicKey,{tenantId:claims.tenant_id,origin})).status,"invalid");
+const quotas=new DatabaseSync(":memory:");
+quotas.exec("CREATE TABLE customers(id INTEGER PRIMARY KEY);CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY);CREATE TABLE pops(id INTEGER PRIMARY KEY);CREATE TABLE tenant_installation_state(tenant_id TEXT PRIMARY KEY,signed_license TEXT);");
+quotas.exec(read("migrations/2026-11-30-signed-package-limits.sql"));
+quotas.prepare("INSERT INTO tenant_installation_state VALUES(?,?)").run(claims.tenant_id,tokenCap);
+const quotaDb={prepare(sql){return {bind(...v){return {run:()=>quotas.prepare(sql).run(...v)}}}}};
+packageSync.packageWrite(quotaDb,claims.tenant_id,verifiedCap.claims,tokenCap).run();
+quotas.exec("INSERT INTO customers DEFAULT VALUES;INSERT INTO pops DEFAULT VALUES");
+for(const table of ["customers","erp_mikrotik_routers","pops"])assert.throws(()=>quotas.exec("INSERT INTO "+table+" DEFAULT VALUES"),/resource limit/);
+console.log("Control-plane Ed25519 package, tenant binding and atomic client/router/POP quotas passed");

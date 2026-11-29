@@ -302,3 +302,10 @@ CREATE TRIGGER IF NOT EXISTS saas_payment_receipt_apply AFTER INSERT ON saas_pay
 END;
 CREATE TRIGGER IF NOT EXISTS saas_payment_receipt_no_update BEFORE UPDATE ON saas_payment_receipts BEGIN SELECT RAISE(ABORT,'commercial receipt immutable'); END;
 CREATE TRIGGER IF NOT EXISTS saas_payment_receipt_no_delete BEFORE DELETE ON saas_payment_receipts BEGIN SELECT RAISE(ABORT,'commercial receipt immutable'); END;
+
+-- Supplemental terms avoid rebuilding the existing resource limit table.
+CREATE TABLE IF NOT EXISTS saas_isp_license_terms (
+ tenant_id TEXT PRIMARY KEY REFERENCES saas_tenants(tenant_id),pop_limit INTEGER NOT NULL CHECK(pop_limit>=0),
+ auto_renew INTEGER NOT NULL DEFAULT 0 CHECK(auto_renew IN(0,1)),subscription_id TEXT,issuer_tenant_id TEXT,
+ sync_token_digest TEXT,change_id TEXT,revision INTEGER NOT NULL DEFAULT 1,updated_by TEXT NOT NULL
+);

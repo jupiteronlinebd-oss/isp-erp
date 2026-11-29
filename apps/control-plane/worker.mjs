@@ -1,3 +1,4 @@
+import {ispLicensing} from "./isp-licenses.mjs";
 // Standalone control-plane Worker. Never bind the ERP DB/CACHE or deploy via the ERP workflow.
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const EMAIL=/^[^\s@]+@[^\s@]+$/;
@@ -30,8 +31,8 @@ async function listTenants(db,after){
  if(!Array.isArray(data?.results))throw Error("Registry query failed");
  return {tenants:data.results.slice(0,100),next:data.results.length>100?data.results[99].tenant_id:null};
 }
-function page(result){
- const rows=result.tenants.map(t=>"<tr><td>"+esc(t.tenant_id)+"</td><td>"+esc(t.display_name)+"</td><td>"+esc(t.state)+"</td><td>"+esc(t.term||"Not assigned")+"</td><td>"+esc(t.expires_at_ms===null&&t.term==="lifetime"?"Lifetime":Number.isSafeInteger(t.expires_at_ms)&&t.expires_at_ms<=8640000000000000?new Date(t.expires_at_ms).toISOString().slice(0,10):"—")+"</td><td>"+esc(t.verified_domains)+" / "+esc(t.domains)+"</td><td>"+esc(t.enabled_modules)+"</td><td>"+(t.state==="pending"?'<a href="/tenants/configure?tenant_id='+encodeURIComponent(t.tenant_id)+'">Configure</a>':"—")+' <a href="/tenants/payment-permissions?tenant_id='+encodeURIComponent(t.tenant_id)+'">Payments</a></td></tr>').join("");
+function page(result,licenseReady){
+ const rows=result.tenants.map(t=>"<tr><td>"+esc(t.tenant_id)+"</td><td>"+esc(t.display_name)+"</td><td>"+esc(t.state)+"</td><td>"+esc(t.term||"Not assigned")+"</td><td>"+esc(t.expires_at_ms===null&&t.term==="lifetime"?"Lifetime":Number.isSafeInteger(t.expires_at_ms)&&t.expires_at_ms<=8640000000000000?new Date(t.expires_at_ms).toISOString().slice(0,10):"—")+"</td><td>"+esc(t.verified_domains)+" / "+esc(t.domains)+"</td><td>"+esc(t.enabled_modules)+"</td><td>"+(t.state==="pending"?'<a href="/tenants/configure?tenant_id='+encodeURIComponent(t.tenant_id)+'">Configure</a>':"—")+(licenseReady?' <a href="/saas/license-terms?tenant_id='+encodeURIComponent(t.tenant_id)+'">License package</a>':'')+' <a href="/tenants/payment-permissions?tenant_id='+encodeURIComponent(t.tenant_id)+'">Payments</a></td></tr>').join("");
  const next=result.next?'<a href="/?after='+encodeURIComponent(result.next)+'">Next page</a>':"";
  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ISP Platform · Master Admin</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}body{margin:0}header{background:#153660;color:white;padding:20px}main{max-width:1100px;margin:auto;padding:20px}section{border:1px solid #8791a2;border-radius:12px;padding:16px;margin-bottom:20px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end}label{display:grid;gap:6px}input,button{font:inherit;padding:10px;border:1px solid #8791a2;border-radius:6px;background:Canvas;color:CanvasText}button{background:#2357a1;color:white}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:9px;border-bottom:1px solid #8791a2;white-space:nowrap}.table{overflow:auto}small{display:block;margin-top:8px}a{display:inline-block;padding:8px}h1,h2{margin:0 0 10px}</style></head><body><header><h1>ISP Platform · Master Admin</h1>Isolated tenant registry · <a href="/saas">Platform branding &amp; service catalog</a></header><main><section><h2>New ISP — pending setup</h2><form method="post" action="/tenants"><label>ISP ID<input name="tenant_id" required maxlength="63" pattern="[a-z0-9]+(?:-[a-z0-9]+)*"></label><label>Company name<input name="display_name" required maxlength="120"></label><label>ERP domain (unverified)<input name="hostname" required maxlength="253" placeholder="erp.example.com"></label><button type="submit">Create pending ISP</button></form><small>Does not allocate resources, enable modules or activate service. Domain and storage ownership require independent verification.</small></section><section><h2>ISP registry</h2><div class="table"><table><thead><tr><th>ISP ID</th><th>Company</th><th>State</th><th>License</th><th>Expiry (UTC)</th><th>Verified domains</th><th>Enabled modules</th><th>Setup</th></tr></thead><tbody>'+ (rows||'<tr><td colspan="8">No registered ISPs.</td></tr>')+'</tbody></table></div>'+next+'</section></main></body></html>';
 }
@@ -453,11 +454,13 @@ export default {
   const origin=controlOrigin(env.MASTER_ORIGIN),clientOrigin=controlOrigin(env.SAAS_CLIENT_ORIGIN);
   if(clientOrigin&&clientOrigin!==origin&&new URL(request.url).origin===clientOrigin)return handleClientPortal(request,env,ctx,clientOrigin);
   if(!origin||new URL(request.url).origin!==origin)return reply("Forbidden",403);
+  if(new URL(request.url).pathname==="/saas/license-sync"){try{return await ispLicensing(request,env,null,origin,reply)}catch{return reply("License sync unavailable",409)}}
   const actor=await masterIdentity(env,ctx);
   if(!actor)return reply("Forbidden",403);
   const db=env.CONTROL_DB;
   if(!db||typeof db.prepare!=="function")return reply("Registry unavailable",503);
   const url=new URL(request.url);
+  if(url.pathname==="/saas/license-terms"){try{return await ispLicensing(request,env,actor,origin,reply)}catch{return reply("License terms unavailable",409)}}
   if(url.pathname==="/saas/members"){try{return await masterClientMembership(request,db,actor,origin)}catch{return reply("Client account unavailable or record conflict",409)}}
   if(url.pathname==="/saas"){
    if(!["GET","POST"].includes(request.method))return reply("Method not allowed",405);
@@ -472,7 +475,7 @@ export default {
   if(request.method==="GET"&&(url.pathname==="/"||url.pathname==="/api/tenants")){
    const after=url.searchParams.get("after")||"";
    if(url.searchParams.getAll("after").length>1||(after&&!SLUG.test(after)))return reply("Invalid page cursor",400);
-   try{const result=await listTenants(db,after);return url.pathname==="/api/tenants"?json(result):reply(page(result),200,{"Content-Type":"text/html; charset=utf-8"})}catch{return reply("Registry unavailable",503)}
+   try{const result=await listTenants(db,after);return url.pathname==="/api/tenants"?json(result):reply(page(result,!!env.SAAS_LICENSE_ED25519_PKCS8),200,{"Content-Type":"text/html; charset=utf-8"})}catch{return reply("Registry unavailable",503)}
   }
   if(url.pathname==="/tenants"&&request.method==="POST"){
    if(request.headers.get("Origin")!==origin)return reply("Forbidden",403);

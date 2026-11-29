@@ -11,7 +11,7 @@ class Statement{
  first(){return sqlite.prepare(this.sql).get(...this.args)||null}
  run(){return {meta:sqlite.prepare(this.sql).run(...this.args)}}
 }
-const db={prepare:sql=>new Statement(sql),batch:async statements=>{sqlite.exec("BEGIN");try{const r=statements.map(s=>s.run());sqlite.exec("COMMIT");return r}catch(e){sqlite.exec("ROLLBACK");throw e}}};
+const db={prepare:sql=>new Statement(sql),batch:async statements=>{sqlite.exec("BEGIN");try{const r=statements.map(s=>/^SELECT\b/i.test(s.sql.trimStart())?s.all():s.run());sqlite.exec("COMMIT");return r}catch(e){sqlite.exec("ROLLBACK");throw e}}};
 const origin="https://master.example.test",env={CONTROL_DB:db,MASTER_ORIGIN:origin,MASTER_ACCESS_AUD:"fixture-master",MASTER_EMAIL_ALLOWLIST:"master@example.test"};
 const access={aud:"fixture-master",getIdentity:async()=>({email:"master@example.test"})};
 const ctx={access};
@@ -203,5 +203,18 @@ console.log("PASS client portal: independent Access, enrollment revocation, A/B 
 
 }
 
+const testKeys=await crypto.subtle.generateKey("Ed25519",true,["sign","verify"]);
+const signer={...env,SAAS_LICENSE_ED25519_PKCS8:Buffer.from(await crypto.subtle.exportKey("pkcs8",testKeys.privateKey)).toString("base64")};
+sqlite.exec("INSERT INTO saas_tenants(tenant_id,display_name,state) VALUES('pkg','Package','active'); INSERT INTO saas_licenses(tenant_id,term,starts_at_ms,expires_at_ms) VALUES('pkg','lifetime',1,NULL);INSERT INTO saas_domains(hostname,tenant_id,verified_at_ms) VALUES('pkg.example.test','pkg',1);INSERT INTO saas_module_grants(tenant_id,module_key,enabled) VALUES('pkg','clients',1);");
+const postTerms=(data)=>worker.fetch(new Request(origin+"/saas/license-terms",{method:"POST",headers:{Origin:origin},body:new URLSearchParams({tenant_id:"pkg",...data})}),signer,{access});
+assert.equal((await postTerms({intent:"save",revision:"0",pops:"2",clients:"100",routers:"10"})).status,303);
+const issued=await postTerms({intent:"issue"});
+assert.equal(issued.status,200);
+assert.equal(JSON.parse(Buffer.from((await issued.text()).split(".")[0],"base64url")).limits.pops,2);
+const rotated=await (await postTerms({intent:"rotate"})).text();
+const pull=(id,token)=>worker.fetch(new Request(origin+"/saas/license-sync?tenant_id="+id,{headers:{Authorization:"Bearer "+token}}),signer,{});
+assert.equal((await pull("pkg",rotated)).status,200);assert.equal((await pull("other",rotated)).status,403);
+assert.equal((await postTerms({intent:"save",revision:"1",pops:"2",clients:"100",routers:"10",renew:"on",subscription:"unrelated",issuer:"wrong"})).status,400);
+console.log("Master scoped package terms, Ed25519 issuance, per-tenant sync credentials and renewal checks passed");
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");

@@ -1,3 +1,4 @@
+import {packageWrite} from "./tenant-package-sync.server";
 import {hashPassword,isSameOrigin,safeSecretEqual} from "./auth.server";
 import {paymentPortalTenant,type PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {defaultUi} from "./ui-catalog";
@@ -98,6 +99,7 @@ export async function completeTenantInstallation(env:InstallationEnv,request:Req
   // D1 batch is transactional. The first statement rechecks the empty DB
   // within that transaction. Every dependent insert is fenced by the claim.
   // No existing row is updated, no credentials or license are logged.
+  const quota=packageWrite(env.DB,ctx.tenantId,license.claims,licenseToken);
   const result=await env.DB.batch([
    env.DB.prepare("INSERT INTO tenant_installation_state(tenant_id,claim_id,signed_license,completed_at_ms) SELECT ?,?,?,? WHERE "+emptyGuard+" ON CONFLICT(tenant_id) DO NOTHING").bind(ctx.tenantId,claim,licenseToken,now),
    env.DB.prepare("INSERT INTO auth_bootstrap(id,completed_at) SELECT 1,datetime('now') WHERE "+owns).bind(ctx.tenantId,claim),
@@ -106,8 +108,9 @@ export async function completeTenantInstallation(env:InstallationEnv,request:Req
    env.DB.prepare("INSERT INTO tenant_localization_settings(tenant_id,"+cols+",revision,change_id,updated_by,updated_at_ms) SELECT "+Array(values.length+1).fill("?").join(",")+",1,?,"+staffId+",? WHERE "+owns).bind(ctx.tenantId,...values,claim,email,now,ctx.tenantId,claim),
    env.DB.prepare("INSERT INTO erp_ui_revisions(parent_id,request_id,operation,actor_id,config_json) SELECT NULL,?,'publish',"+staffId+",? WHERE "+owns).bind(claim,email,brandJson,ctx.tenantId,claim),
    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT "+staffId+",'installation.complete','settings','tenant_installation',?,? WHERE "+owns).bind(email,ctx.tenantId,JSON.stringify({license_id:license.claims.license_id,setup_mode:"isolated-d1-v1"}),ctx.tenantId,claim)
+   ,...(quota?[quota]:[])
   ]);
-  if(result.length!==7||!result.every(r=>r.success&&Number(r.meta?.changes)===1))return reply(false,"Installation is locked or needs recovery review.",409);
+  if(result.length!==(quota?8:7)||!result.every(r=>r.success&&Number(r.meta?.changes)===1))return reply(false,"Installation is locked or needs recovery review.",409);
   // No automatic login/session bypass; use the existing verified login flow.
   return reply(true,"Administrator and installation profile created. Sign in using the normal login page.",201);
  }catch{return reply(false,"Installation could not be completed. Verify the isolated database and migration history.",503);}
