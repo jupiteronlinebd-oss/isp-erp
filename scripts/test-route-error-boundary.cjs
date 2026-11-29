@@ -7,6 +7,18 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
+// Load real dependency exports; do not bypass permission or data-scope checks.
+function loadPureFixtureModule(file) {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(file,'utf8'), {
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText,{exports,Response,URL,TextEncoder,crypto:require('node:crypto').webcrypto,
+    require(name){throw Error('Unexpected pure fixture dependency: '+name);}});
+  return exports;
+}
+const upstreamVendorDirectoryFixture = loadPureFixtureModule('app/lib/upstream-vendor-directory.server.ts');
+const customerScopeFixture = loadPureFixtureModule('app/lib/customer-branch-scope.server.ts');
+const vatFixtureColumns = ['price_mode','vat_mode','vat_percent','base_amount_paisa','vat_amount_paisa','total_amount_paisa'];
 
 let routeError;
 let apiCalls = 0;
@@ -465,8 +477,9 @@ void (async () => {
       compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX},
     }).outputText;
     vm.runInNewContext(js, {
-      exports: exported, URL, Response, Request,
+      exports: exported, URL, Response, Request, TextEncoder, crypto:require('node:crypto').webcrypto,
       require(specifier) {
+        if (specifier === '../lib/upstream-vendor-directory.server') return upstreamVendorDirectoryFixture;
         if (specifier.endsWith('/auth.server')) return {
           async getStaffSession(_env, _request, touch, options) {
             assert.equal(touch, false);
@@ -499,15 +512,28 @@ void (async () => {
         throw new Error('Unexpected monthly report import: ' + specifier);
       },
     });
-    const result = {results: []};
+    const result = {success:true,results: []};
     const statement = {bind: () => statement, all: async () => result,
       first: async () => ({report_json: snapshotJson, total: 0, bandwidth: 0, buying: 0})};
     const env = {DB: {prepare(sql) {
       assert.equal(fault, 'healthy');
       assert.ok(fixture.permissions.includes(permission + '.view'));
-      assert.match(sql, /^SELECT /);
+      assert.match(sql, /^(SELECT |PRAGMA table_info\(btrc_upstream_records\))/);
       reads++;
-      return statement;
+      if (route !== 'btrc-upstream') return statement;
+      const rows = result.results.map((row,index)=>({id:index+1,report_month:'2026-10',...row}));
+      const query = args => ({bind:(...values)=>query(values),async all(){
+        let results;
+        if (sql.startsWith('PRAGMA')) results=vatFixtureColumns.map(name=>({name}));
+        else if (sql.includes('MAX(id) AS max_id')) results=[{total:rows.length,max_id:rows.at(-1)?.id??null}];
+        else if (sql.includes('SUM(bandwidth_allocation)')) results=[{total:rows.length,bandwidth:rows.reduce((n,row)=>n+Number(row.bandwidth_allocation||0),0),buying:rows.reduce((n,row)=>n+Number(row.buying_price||0),0)}];
+        else if (sql.includes('GROUP BY report_month')) results=[];
+        else if (sql.includes('AND id>? AND id<=?')) results=rows.filter(row=>row.id>args[1]&&row.id<=args[2]).slice(0,250);
+        else if (sql.includes('FROM btrc_upstream_records WHERE report_month=? ORDER BY')) results=rows;
+        else throw Error('Unexpected upstream report fixture query: '+sql);
+        return {success:true,results};
+      }});
+      return query([]);
     }}};
     const load = (csv = false, vat = '') => exported.loader({
       request: new Request('https://erp.jupiterbd.net/reports/' + route + '?month=2026-10' + (csv ? '&format=csv' : '') + (vat ? '&vat_option=' + vat : '')),
@@ -574,7 +600,11 @@ void (async () => {
       result.results=[{...verified,total_amount_paisa:1}];
       await assert.rejects(load(true,'without_vat'),e=>e instanceof Response&&e.status===409);
       let writes=[];
-      const actionEnv={DB:{prepare(sql){return {bind(...args){return {run:async()=>{writes.push({sql,args});}};}};}}};
+      const actionEnv={DB:{prepare(sql){
+        if(sql==='PRAGMA table_info(btrc_upstream_records)')return {all:async()=>({success:true,results:vatFixtureColumns.map(name=>({name}))})};
+        assert.match(sql,/^INSERT INTO btrc_upstream_records /);
+        return {bind(...args){return {run:async()=>{writes.push({sql,args});return {success:true,meta:{changes:1}};}};}};
+      }}};
       const fields={intent:'add',operator_type:'IIG',operator_name:'fixture',bandwidth_allocation:'641',unit_price:'160',bw_distribution_point:'NOC',activation_date:'2026-10-01',from_date:'2026-10-01',to_date:'2026-10-31',report_month:'2026-10',price_mode:'auto',vat_mode:'excluded',vat_percent:'5'};
       const add=(override={},origin='https://erp.jupiterbd.net')=>exported.action({request:new Request('https://erp.jupiterbd.net/reports/btrc-upstream',{method:'POST',headers:{Origin:origin},body:new URLSearchParams({...fields,...override})}),context:{cloudflare:{env:actionEnv}}});
       fixture.permissions=['btrc.upstream.manage'];
@@ -1095,12 +1125,13 @@ void (async () => {
         },
         hasPermission:(s,p)=>s.permissions.includes(p),
       };
-      if(name==='./cloud-ip-log-query')return {parseLogFilters(params){parsed++;return {source:params.get('source')};}};
+      if(name==='./cloud-ip-log-query')return {parseLogFilters(params){parsed++;return {source:params.get('source'),customer_id:params.get('customer_id')};}};
+      if(name==='./customer-branch-scope.server')return customerScopeFixture;
       throw Error('Unexpected import: '+name);
     },
   });
   const env={DB:{prepare(){throw Error('Unexpected report query');}}};
-  const load=(exporting=false)=>route.logContext({request:new Request('https://erp.jupiterbd.net/cloud-ip-log-report?source=flows'),context:{cloudflare:{env}}},exporting);
+  const load=(exporting=false,extra='')=>route.logContext({request:new Request('https://erp.jupiterbd.net/cloud-ip-log-report?source=flows'+extra),context:{cloudflare:{env}}},exporting);
   for(const exporting of [false,true]){
     state='store';
     await assert.rejects(()=>load(exporting),asyncError=>asyncError instanceof Response&&asyncError.status===503&&asyncError.headers.get('Cache-Control')==='private, no-store');
@@ -1117,6 +1148,16 @@ void (async () => {
   session.permissions.push('btrc.accounting.export');
   assert.equal((await load(true)).canExport,true);
   assert.equal(parsed,2);
+  await assert.rejects(load(false,'&customer_id=19'),error=>error instanceof Response&&error.status===403);
+  session.permissions.push('customers.view');
+  let scopedQueries=0;
+  env.DB.prepare=sql=>{
+    scopedQueries++;
+    assert.ok(sql.includes(customerScopeFixture.STAFF_CUSTOMER_SCOPE_SQL));
+    return {bind(...args){assert.deepEqual(args,[19,7]);return {first:async()=>null};}};
+  };
+  await assert.rejects(load(false,'&customer_id=19'),error=>error instanceof Response&&error.status===403);
+  assert.equal(scopedQueries,1);
   for(const call of calls)assert.deepEqual(call,[false,true]);
   console.log('PASS Cloud IP Log context: retryable outage, genuine expiry, view/export permissions and no idle TTL refresh.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
@@ -1193,21 +1234,23 @@ void (async()=>{
  const {DatabaseSync}=require('node:sqlite');
  const sqlite=new DatabaseSync(':memory:');
  sqlite.exec("CREATE TABLE btrc_upstream_records(id INTEGER PRIMARY KEY,operator_type TEXT,operator_name TEXT,bandwidth_allocation REAL,unit_price REAL,bw_distribution_point TEXT,activation_date TEXT,from_date TEXT,to_date TEXT,buying_price REAL,report_month TEXT,created_by INTEGER,created_at TEXT);");
+ sqlite.exec("CREATE TABLE btrc_upstream_import_receipts(staff_id INTEGER NOT NULL,operation_id TEXT NOT NULL,payload_sha256 TEXT NOT NULL,imported_rows INTEGER NOT NULL,invalid_rows INTEGER NOT NULL,PRIMARY KEY(staff_id,operation_id));");
  const vat={},route={};
  const compile=(file,jsx=false)=>ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,...(jsx?{jsx:ts.JsxEmit.ReactJSX}:{})}}).outputText;
  vm.runInNewContext(compile('app/lib/billing-vat.ts'),{exports:vat});
  const session={staffId:7,role:'admin',permissions:['btrc.upstream.view','btrc.upstream.manage','btrc.upstream.export','billing.vat.view']};
- vm.runInNewContext(compile('app/routes/btrc-upstream-report.tsx',true),{exports:route,Response,URL,TextEncoder,require(name){
+ vm.runInNewContext(compile('app/routes/btrc-upstream-report.tsx',true),{exports:route,Response,URL,TextEncoder,crypto:require('node:crypto').webcrypto,require(name){
+  if(name==='../lib/upstream-vendor-directory.server')return upstreamVendorDirectoryFixture;
   if(name==='react'||name==='react/jsx-runtime')return require(name);
   if(name==='react-router'||name==='../lib/use-ui-language')return {};
   if(name==='../lib/billing-vat')return vat;
-  if(name==='../lib/btrc-client-report-data')return {csvCell:value=>String(value??'')};
+  if(name==='../lib/btrc-client-report-data')return loadPureFixtureModule('app/lib/btrc-client-report-data.ts');
   if(name==='../lib/auth.server')return {getAdminSession:async()=>session,getStaffSession:async()=>session,hasPermission:(s,p)=>s.permissions.includes(p),isSameOrigin:()=>true};
   throw Error('Unexpected upstream fixture import '+name);
  }});
  let schemaFailure=false,failPage=false,appendAfterBoundary=false,omitPage=false,writeReceipt="ok",batchReceipt="ok",summaryReceipt="ok";
  const statements=[];
- function statement(sql,args=[]){return {bind(...values){return statement(sql,values)},async all(){
+ function statement(sql,args=[]){return {sql,bind(...values){return statement(sql,values)},async all(){
   if(schemaFailure&&sql.startsWith('PRAGMA'))throw Error('private fixture failure');
   if(sql.includes('SUM(bandwidth_allocation)')&&summaryReceipt!=='ok'){
    if(summaryReceipt==='missing')return {success:true,results:[]};
@@ -1232,7 +1275,16 @@ void (async()=>{
  const env={DB:{prepare(sql){statements.push(sql);return statement(sql)},async batch(stmts){
   if(batchReceipt==='missing')return [];
   if(batchReceipt==='failed')return stmts.map(()=>({success:false,meta:{changes:0}}));
-  return Promise.all(stmts.map(stmt=>stmt.run()));
+  // Model the atomic batch and the final receipt SELECT.
+  sqlite.exec('BEGIN');
+  try{
+    const results=[];
+    for(const stmt of stmts)results.push(await (/^SELECT /.test(stmt.sql)?stmt.all():stmt.run()));
+    if(results.some(r=>r.success!==true))throw Error('Unverified batch');
+    sqlite.exec('COMMIT');
+    if(batchReceipt==='lost')return [];
+    return results;
+  }catch(error){sqlite.exec('ROLLBACK');throw error;}
  }}};
  const context={cloudflare:{env}};
  const origin='https://erp.example.invalid';
@@ -1290,11 +1342,14 @@ void (async()=>{
   writeReceipt='ambiguous';await assert.rejects(add(),unavailable);
   assert.equal(count(),before+1,'An ambiguous receipt is never blindly retried');
   writeReceipt='ok';
-  const importCsv=()=>route.action({request:new Request(origin+'/reports/btrc-upstream',{method:'POST',body:new URLSearchParams({intent:'import',report_month:'2026-11',csv:'operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price\nIIG,Import fixture,10,100,NOC,2026-11-01,2026-11-01,2026-11-30,1000'})}),context});
+  const operation='f0000000-0000-4000-8000-000000000001';
+  const importCsv=(op=operation,supplier='Import fixture')=>route.action({request:new Request(origin+'/reports/btrc-upstream',{method:'POST',body:new URLSearchParams({intent:'import',report_month:'2026-11',import_operation:op,csv:'operator_type,operator_name,bandwidth_allocation,unit_price,bw_distribution_point,activation_date,from_date,to_date,buying_price\nIIG,'+supplier+',10,100,NOC,2026-11-01,2026-11-01,2026-11-30,1000'})}),context});
   for(const mode of ['missing','failed']){
-   batchReceipt=mode;await assert.rejects(importCsv(),unavailable);assert.equal(count(),before+1);
+   batchReceipt=mode;const result=await importCsv();assert.equal(result.ok,false);assert.equal(result.importRetryOperation,operation);assert.equal(count(),before+1);
   }
+  batchReceipt='lost';const lost=await importCsv();assert.equal(lost.ok,false);assert.equal(lost.importRetryOperation,operation);assert.equal(count(),before+2);
   batchReceipt='ok';assert.equal((await importCsv()).ok,true);assert.equal(count(),before+2);
+  assert.equal((await importCsv(operation,'Different supplier')).ok,false);assert.equal(count(),before+2);
   for(const mode of ['missing','failed']){
    summaryReceipt=mode;await assert.rejects(load(),unavailable);
   }
