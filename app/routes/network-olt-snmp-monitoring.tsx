@@ -1,3 +1,4 @@
+import {useEffect} from "react";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { UiText } from "../components/UiText";
 import { ECOM_OLT_POLICY } from "../lib/ecom-olt-policy";
@@ -5,11 +6,11 @@ import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-route
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
-type Olt = { id: number; name: string; vendor: string | null; model: string | null; branch_name: string | null; pop_name: string | null; last_success_at: string | null };
+type Olt = { optical_alerts:number; rx_threshold:number|null; id: number; name: string; vendor: string | null; model: string | null; branch_name: string | null; pop_name: string | null; last_success_at: string | null };
 type Sample = {
   device_id: number; sample_type: "onu" | "pon"; item_key: string; status: string | null;
   rx_power_dbm: number | null; tx_power_dbm: number | null; source_timestamp: string; received_at: string;
-  pon_key: string | null; fresh: boolean;
+  pon_key: string | null; distance_m:number|null; fresh: boolean;
 };
 type Relation = { device_id: number; router_id: number | null; router_name: string; origin: "observed" | "assigned" };
 const time = (value: string | null | undefined) => {
@@ -33,11 +34,13 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const session = await getStaffSession(env, request, false, { throwOnError: true })
     .catch(() => { throw new Response("Session verification temporarily unavailable; retry shortly", { status: 503, headers: { "Cache-Control": "private, no-store" } }); });
   if (!session) throw redirect("/login");
-  const admin = session.role === "admin" || session.role === "super_admin";
-  if (!admin && !hasPermission(session, "network.olt.view")) throw new Response("OLT view permission required", { status: 403 });
+  const privileged = session.role === "admin" || session.role === "super_admin";
+  const admin = privileged && !await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first();
+  if (!privileged && !hasPermission(session, "network.olt.view")) throw new Response("OLT view permission required", { status: 403 });
   const q = (new URL(request.url).searchParams.get("q") || "").trim().toLowerCase().slice(0, 80);
+  const opticalRule = " FROM nms_alert_rules ar WHERE ar.is_enabled=1 AND ar.rule_type='onu_power' AND (ar.branch_id IS NULL OR ar.branch_id=d.branch_id) AND (ar.pop_id IS NULL OR ar.pop_id=d.pop_id)";
   const found = await env.DB.prepare(
-    "SELECT d.id,d.name,COALESCE(d.vendor,d.brand) AS vendor,d.model,b.name AS branch_name,p.name AS pop_name,c.last_success_at " +
+    "SELECT d.id,d.name,COALESCE(d.vendor,d.brand) AS vendor,d.model,b.name AS branch_name,p.name AS pop_name,c.last_success_at, EXISTS(SELECT 1"+opticalRule+") AS optical_alerts,(SELECT MAX(ar.threshold)"+opticalRule+") AS rx_threshold " +
     "FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id " +
     "LEFT JOIN olt_connector_configs c ON c.device_id=d.id " +
     "WHERE (d.device_type='olt' OR (d.device_type IS NULL AND lower(d.type)='olt')) " +
@@ -47,37 +50,39 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const olts = found.results || [];
   if (!olts.length) return { olts, samples: [] as Sample[], relations: [] as Relation[], q };
   const ids = olts.map(d => d.id);
-  const marks = ids.map(() => "?").join(",");
+  const marks = "SELECT value FROM json_each(?)";
   const [observations, assignments, latest] = await Promise.all([
     env.DB.prepare(
       "SELECT DISTINCT o.device_id,o.router_id,r.name AS router_name,'observed' AS origin " +
       "FROM olt_router_observations o JOIN erp_mikrotik_routers r ON r.id=o.router_id AND r.is_active=1 " +
       "WHERE o.device_id IN (" + marks + ") AND o.last_seen_at>=datetime('now','-15 minutes') " +
       "AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)))"
-    ).bind(...ids,admin ? 1 : 0,session.staffId).all<Relation>().catch(() => ({ results: [] as Relation[] })),
+    ).bind(JSON.stringify(ids),admin ? 1 : 0,session.staffId).all<Relation>().catch(() => ({ results: [] as Relation[] })),
     env.DB.prepare(
       "SELECT m.device_id,ir.mikrotik_router_id AS router_id,ir.name AS router_name,'assigned' AS origin " +
       "FROM network_ingest_device_map m JOIN network_ingest_routers ir ON ir.id=m.router_id " +
       "LEFT JOIN erp_mikrotik_routers r ON r.id=ir.mikrotik_router_id WHERE m.device_id IN (" + marks + ") " +
       "AND (?=1 OR (r.id IS NOT NULL AND EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))))"
-    ).bind(...ids,admin ? 1 : 0,session.staffId).all<Relation>().catch(() => ({ results: [] as Relation[] })),
+    ).bind(JSON.stringify(ids),admin ? 1 : 0,session.staffId).all<Relation>().catch(() => ({ results: [] as Relation[] })),
     env.DB.prepare(
       "SELECT s.device_id,s.sample_type,s.item_key,s.status,s.rx_power_dbm,s.tx_power_dbm,s.source_timestamp,s.received_at,s.payload_json " +
       "FROM olt_connector_samples s WHERE s.device_id IN (" + marks + ") AND s.sample_type IN ('onu','pon') " +
       "AND s.id=(SELECT t.id FROM olt_connector_samples t WHERE t.device_id=s.device_id AND t.sample_type=s.sample_type " +
       "AND t.item_key=s.item_key ORDER BY t.source_timestamp DESC,t.id DESC LIMIT 1) " +
       "ORDER BY s.device_id,s.sample_type,s.item_key LIMIT 5000"
-    ).bind(...ids).all<Sample & {payload_json:string|null}>()
+    ).bind(JSON.stringify(ids)).all<Sample & {payload_json:string|null}>()
   ]);
   const samples: Sample[] = (latest.results || []).map(row => {
+    let distance_m:number|null=null;
     let pon_key: string | null = null;
     try {
       const data = JSON.parse(row.payload_json || "{}");
+      if (Number.isSafeInteger(data.distance_m) && data.distance_m>=0 && data.distance_m<=200000) distance_m=data.distance_m;
       if (typeof data.pon_key === "string" && data.pon_key.length <= 96) pon_key = data.pon_key;
     } catch { /* Old samples remain valid without PON context. */ }
     return { device_id: row.device_id, sample_type: row.sample_type, item_key: row.item_key,
       status: row.status, rx_power_dbm: row.rx_power_dbm, tx_power_dbm: row.tx_power_dbm,
-      source_timestamp: row.source_timestamp, received_at: row.received_at, pon_key,
+      source_timestamp: row.source_timestamp, received_at: row.received_at, pon_key, distance_m,
       fresh: isFresh(row.source_timestamp) && isFresh(row.received_at) };
   });
   return { olts, samples, relations: [...(assignments.results || []), ...(observations.results || [])], q };
@@ -86,6 +91,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
 export default function OltSnmpMonitoring() {
   const { olts, samples, relations, q } = useLoaderData<typeof loader>();
   const revalidator = useRevalidator();
+  useEffect(()=>{
+    const timer=setInterval(()=>{if(document.visibilityState==="visible" && revalidator.state==="idle")void revalidator.revalidate()},60000);
+    return ()=>clearInterval(timer);
+  },[revalidator]);
   const map = new Map(olts.map(o => [o.id, o]));
   const routerFor = (deviceId: number) => {
     const links = relations.filter(r => r.device_id === deviceId);
@@ -102,6 +111,11 @@ export default function OltSnmpMonitoring() {
   const pons = samples.filter(s => s.sample_type === "pon" && matches(s));
   const onus = samples.filter(s => s.sample_type === "onu" && matches(s));
   const live = onus.filter(s => s.fresh);
+  const alerts=live.filter(s=>{
+    const device=map.get(s.device_id);
+    return device?.optical_alerts && (s.status==="los" || s.status==="offline" ||
+      (s.status==="online" && s.rx_power_dbm!==null && device.rx_threshold!==null && s.rx_power_dbm<=device.rx_threshold));
+  });
   const stats = {
     online: live.filter(s => s.status === "online").length,
     offline: live.filter(s => s.status === "offline").length,
@@ -140,6 +154,9 @@ export default function OltSnmpMonitoring() {
             <td style={cell}>{router.name}</td><td style={cell}>{router.origin}</td><td style={cell}>{liveCount || "—"}</td><td style={cell}>{time(o.last_success_at)}{!isFresh(o.last_success_at) && <div style={{ color: "#9a5b16" }}><UiText value={"Stale / not connected"} /></div>}</td></tr>;
         })}</tbody></table></div>
     </section>
+    {olts.some(d=>d.optical_alerts===1)&&<section style={pane} aria-live="polite"><h2>Active ONU health alerts ({alerts.length})</h2>
+      {alerts.map(s=><p key={s.device_id+":"+s.item_key}>{map.get(s.device_id)?.name} · {s.pon_key} · {s.item_key} · {s.status} · {power(s.rx_power_dbm)}</p>)}
+    </section>}
     <Form method="get" style={{ display: "flex", flexWrap: "wrap", gap: 9 }}>
       <UnifiedSearchBar name="q" defaultValue={q} placeholder="Search Router / OLT / PON / ONU / Status" maxLength={80} />
     </Form>
@@ -158,14 +175,14 @@ export default function OltSnmpMonitoring() {
     <section style={pane}>
       <h2 style={{ margin: "0 0 12px", fontSize: 18 }}><UiText value={"ONU Online / Offline, LOS & Optical Power ("} />{onus.length}<UiText value={")"} /></h2>
       <div style={{ overflowX: "auto" }}><table style={{ width: "100%", minWidth: 860, borderCollapse: "collapse", fontSize: 12 }}>
-        <thead><tr style={{ background: "#e8f1f7", textAlign: "left" }}>{["OLT / Router","ONU key / serial","PON","ONU Status","RX Power","TX Power","Source time"].map(x => <th key={x} style={cell}>{x}</th>)}</tr></thead>
+        <thead><tr style={{ background: "#e8f1f7", textAlign: "left" }}>{["OLT / Router","ONU key / serial","PON","ONU Status","RX Power","TX Power","Distance","Source time"].map(x => <th key={x} style={cell}>{x}</th>)}</tr></thead>
         <tbody>{onus.map(s => <tr key={s.device_id + ":" + s.item_key}>
           <td style={cell}>{map.get(s.device_id)?.name}<div style={{ color: "#687b8b" }}>{routerFor(s.device_id).name}</div></td>
           <td style={cell}><b>{s.item_key}</b></td><td style={cell}>{s.pon_key || "—"}</td>
           <td style={cell}><b style={{ color: !s.fresh ? "#a46a18" : s.status === "online" ? "#08764c" : ["los","offline"].includes(s.status || "") ? "#b72c3d" : "#52677a" }}>{s.fresh ? (s.status || "unknown") : "Stale"}</b>{!s.fresh && <div><UiText value={"Last:"} trailingSpace />{s.status || "unknown"}</div>}</td>
-          <td style={cell}>{power(s.rx_power_dbm)}</td><td style={cell}>{power(s.tx_power_dbm)}</td><td style={cell}>{time(s.source_timestamp)}</td>
+          <td style={cell}>{power(s.rx_power_dbm)}</td><td style={cell}>{power(s.tx_power_dbm)}</td><td style={cell}>{s.distance_m===null?"—":s.distance_m+" m"}</td><td style={cell}>{time(s.source_timestamp)}</td>
         </tr>)}
-        {!onus.length && <tr><td colSpan={7} style={cell}><UiText value={"No verified ONU measurements yet. Register a trusted collector and map vendor/MIB OIDs; missing readings are not interpreted as offline."} /></td></tr>}</tbody></table></div>
+        {!onus.length && <tr><td colSpan={8} style={cell}><UiText value={"No verified ONU measurements yet. Register a trusted collector and map vendor/MIB OIDs; missing readings are not interpreted as offline."} /></td></tr>}</tbody></table></div>
       {samples.length >= 5000 && <p style={{ color: "#a06517", fontSize: 12 }}><UiText value={"Showing a bounded set of recent item samples. Narrow your device inventory or use a dedicated paginated history view for larger installations."} /></p>}
     </section>
   </main>;

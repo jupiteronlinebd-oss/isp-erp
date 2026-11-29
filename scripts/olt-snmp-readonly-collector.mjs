@@ -75,7 +75,7 @@ async function sampleTable(session, type, fields) {
   if (!Array.isArray(fields) || !fields.length) return [];
   const rows = new Map();
   for (const column of fields) {
-    if (!["key","pon_key","status","rx_power_dbm","tx_power_dbm"].includes(column.field)) throw new Error("Unsupported SNMP field");
+    if (!["key","pon_key","status","rx_power_dbm","tx_power_dbm",...(type==="onu"?["distance_m"]:[])].includes(column.field)) throw new Error("Unsupported SNMP field");
     if (column.field === "status" && (!column.value_map || typeof column.value_map !== "object")) {
       throw new Error("Status enumeration must be verified and explicitly mapped");
     }
@@ -89,6 +89,11 @@ async function sampleTable(session, type, fields) {
         const allowed = type === "pon" ? ["up", "down", "degraded", "unknown"] : ["online", "offline", "los", "unknown"];
         if (!allowed.includes(mapped)) throw new Error("Invalid verified " + type + " status mapping: " + mapped);
         row.status = mapped;
+      } else if (column.field === "distance_m") {
+        const factor=Number(column.scale ?? 1);
+        const metres=Number(value)*factor;
+        if (value.trim() && factor>0 && Number.isFinite(metres) && metres>=0 && metres<=200000)
+          row.distance_m=Math.round(metres);
       } else if (column.field === "rx_power_dbm" || column.field === "tx_power_dbm") {
         const multiplier = column.scale === undefined ? 1 : Number(column.scale);
         const reading = Number(value) * multiplier;

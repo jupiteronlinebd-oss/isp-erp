@@ -5,7 +5,7 @@ import { safeSecretEqual } from "../lib/auth.server";
 type IngestEnv = { DB: D1Database; OLT_COLLECTOR_TOKEN?: string };
 type Reading = {
   type?: unknown; key?: unknown; status?: unknown; pon_key?: unknown;
-  rx_power_dbm?: unknown; tx_power_dbm?: unknown;
+  rx_power_dbm?: unknown; tx_power_dbm?: unknown; distance_m?:unknown;
 };
 const respond = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -51,7 +51,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     return respond({ success: false, error: "Provide 1–150 measured readings" }, 422);
   }
   const seen = new Set<string>();
-  const verified: { type: string; key: string; status: string; pon: string | null; rx: number | null; tx: number | null }[] = [];
+  const verified: { type: string; key: string; status: string; pon: string | null; rx: number | null; tx: number | null; distance:number|null }[] = [];
   for (const r of data.readings as Reading[]) {
     if (!r || typeof r !== "object" || Array.isArray(r)) return respond({ success: false, error: "Invalid reading" }, 422);
     const type = r.type;
@@ -65,10 +65,14 @@ export async function action({ request, context }: ActionFunctionArgs) {
     if (r.pon_key != null && !pon) return respond({ success: false, error: "Invalid PON reference" }, 422);
     const rx = power(r.rx_power_dbm), tx = power(r.tx_power_dbm);
     if (rx === undefined || tx === undefined) return respond({ success: false, error: "Invalid optical power value" }, 422);
+    const distance = r.distance_m ?? null;
+    if (distance!==null && (type!=="onu" || typeof distance!=="number" || !Number.isSafeInteger(distance) || distance<0 || distance>200000)) {
+      return respond({success:false,error:"Invalid measured ONU distance"},422);
+    }
     const dedup = type + ":" + key;
     if (seen.has(dedup)) return respond({ success: false, error: "Duplicate reading key" }, 422);
     seen.add(dedup);
-    verified.push({ type: type as string, key, status: r.status as string, pon, rx, tx });
+    verified.push({ type: type as string, key, status: r.status as string, pon, rx, tx, distance });
   }
   const device = await env.DB.prepare(
     "SELECT id,COALESCE(NULLIF(vendor,''),NULLIF(brand,''),'unknown') AS vendor," +
@@ -89,7 +93,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     ).bind(deviceId, device.vendor.toLowerCase().slice(0, 40), device.host, data.snmp_version)
   ];
   for (const r of verified) {
-    const meta = JSON.stringify({ origin: "snmp-readonly", pon_key: r.pon });
+    const meta = JSON.stringify({ origin: "snmp-readonly", pon_key: r.pon, distance_m: r.distance });
     statements.push(env.DB.prepare(
       "INSERT INTO olt_connector_samples(device_id,sample_type,item_key,status,rx_power_dbm,tx_power_dbm,source_timestamp,payload_json) " +
       "SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (" +
