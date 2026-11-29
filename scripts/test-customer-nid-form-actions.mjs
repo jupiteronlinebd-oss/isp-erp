@@ -16,6 +16,7 @@ const root = process.cwd();
 const modules = new Map();
 const context = vm.createContext({Response, Request, URL, Headers, FormData, File, Blob, crypto, Error, Date, Uint8Array, TextEncoder, TextDecoder, atob, console:{...console,error(){}}});
 const mocks = {
+  'router-delivery.server.ts': {deliveryPolicy:async()=>null,strictReady:async()=>true,rememberRest:async()=>{throw Error('Unexpected router dispatch');}},
   'react-router': {redirect: location => new Response(null,{status:302,headers:{Location:location}})},
   'auth.server.ts': {
     getStaffSession: async () => principal,
@@ -52,6 +53,11 @@ async function load(filename,{real=false}={}) {
     const module = new vm.SyntheticModule(Object.keys(mock),function(){for(const [key,value] of Object.entries(mock))this.setExport(key,value);},{context,identifier:absolute});
     modules.set(key,module);return module;
   }
+ if(absolute.endsWith('.json')){
+  const value=JSON.parse(fs.readFileSync(absolute,'utf8'));
+  const module=new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:absolute});
+  modules.set(key,module);return module;
+ }
   let source = fs.readFileSync(absolute,'utf8');
   if (path.basename(absolute)==='customers.new.tsx' || path.basename(absolute)==='customers.$customerId.edit.tsx') {
     // Preserve the actual loader/action and their data imports; exclude JSX only.

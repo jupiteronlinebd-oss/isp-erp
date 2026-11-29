@@ -26,7 +26,7 @@ const auth = {
 };
 const mocks = {
   'auth.server.ts': auth,
-  'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
+  'pppoe-secret.server.ts': {decryptPppoeSecret: async()=>{throw Error('Unexpected credential read');},encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
   'sms.ts': {SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:"relay",bulksmsbd:"relay",greenweb:"relay",elitbuzz:"relay",mimsms:"relay",alpha_sms:"relay",adn_digital:"relay",custom_bd_http:"relay",twilio:"twilio",vonage:"vonage",infobip:"infobip",meta_whatsapp_cloud:"meta",whatsapp_qr_api:"relay",telegram_bot:"telegram",viber:"viber",android_sim_gateway:"relay"}),revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},renderSmsTemplate: () => {throw new Error('Unexpected template rendering in legacy staff scope fixture');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false,isSmsModuleEnabled: async () => sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get()?.value === '1',sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
   'sms-vault.server.ts': {revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false},
@@ -60,6 +60,11 @@ async function load(filename) {
     const module = new vm.SyntheticModule(Object.keys(mock), function(){for(const [key,value] of Object.entries(mock)) this.setExport(key,value);},{context,identifier:absolute});
     modules.set(absolute,module); return module;
   }
+ if(absolute.endsWith('.json')){
+  const value=JSON.parse(fs.readFileSync(absolute,'utf8'));
+  const module=new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:absolute});
+  modules.set(absolute,module);return module;
+ }
   let original = fs.readFileSync(absolute,'utf8');
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.

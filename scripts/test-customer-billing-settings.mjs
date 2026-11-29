@@ -20,6 +20,11 @@ async function load(file){
  if(path.basename(file) === 'use-ui-language.ts')mock={useUiLanguage:()=>({t:value=>value,language:'en'})};
  if(path.basename(file) === 'CustomerBillingSettings.tsx')mock={CustomerBillingSettings(){}};
  if(mock){const mod=new vm.SyntheticModule(Object.keys(mock),function(){for(const [k,v] of Object.entries(mock))this.setExport(k,v);},{context,identifier:file});modules.set(file,mod);return mod;}
+ if(file.endsWith('.json')){
+  const value=JSON.parse(readFileSync(file,'utf8'));
+  const module=new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:file});
+  modules.set(file,module);return module;
+ }
  let code=readFileSync(file,'utf8');code=file.endsWith('.tsx')?(await transform(code,{loader:'tsx',format:'esm',jsx:'automatic'})).code:stripTypeScriptTypes(code,{mode:'strip'});
  const mod=new vm.SourceTextModule(code,{context,identifier:file});modules.set(file,mod);
  await mod.link(async(specifier,owner)=>{if(mocks[specifier])return load(specifier);const base=path.resolve(path.dirname(owner.identifier),specifier);return load([base,base+'.ts',base+'.tsx'].find(existsSync)||base+'.ts');});return mod;

@@ -26,6 +26,11 @@ async function load(file){
  let mock=mocks[file];
  if(path.basename(file) === 'use-ui-language.ts')mock={useUiLanguage:()=>({t:value=>value})};
  if(mock){const module=new vm.SyntheticModule(Object.keys(mock),function(){for(const [k,v] of Object.entries(mock))this.setExport(k,v);},{context,identifier:file});modules.set(file,module);return module;}
+ if(file.endsWith('.json')){
+  const value=JSON.parse(readFileSync(file,'utf8'));
+  const module=new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:file});
+  modules.set(file,module);return module;
+ }
  let source=readFileSync(file,'utf8');
  source=file.endsWith('.tsx')?(await transform(source,{loader:'tsx',format:'esm',jsx:'automatic'})).code:stripTypeScriptTypes(source,{mode:'strip'});
  const module=new vm.SourceTextModule(source,{context,identifier:file});modules.set(file,module);
