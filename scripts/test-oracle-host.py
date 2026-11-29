@@ -517,6 +517,33 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(self.collect(), "collected")
         self.assertEqual(len(self.reads), 2)
 
+    def test_concurrent_measurement_cycle_defers_without_replay_or_poll(self):
+        self.failure = "outage"
+        with self.assertRaises(OSError):
+            self.collect()
+        pending = next((self.state/"router-measurements").iterdir())
+        saved = pending.read_bytes()
+        self.failure = None
+        with self.controller.measurement_directory(self.state) as fd:
+            self.controller.fcntl.flock(fd, self.controller.fcntl.LOCK_EX | self.controller.fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.collect()
+            self.assertEqual(pending.read_bytes(), saved)
+            self.assertEqual(len(self.reads), 1)
+            self.assertEqual(len(self.sends), 1)
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(self.sends[0], self.sends[1])
+        self.assertEqual(len(self.reads), 1)
+        with self.controller.measurement_directory(self.state) as fd:
+            self.controller.fcntl.flock(fd, self.controller.fcntl.LOCK_EX | self.controller.fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.collect()
+            self.assertEqual(len(self.reads), 1)
+            self.assertEqual(len(self.sends), 2)
+            self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+        self.assertEqual(self.collect(), "collected")
+        self.assertEqual(len(self.reads), 2)
+
     def test_receipt_lookup_is_get_without_body_and_legacy_405_is_transient(self):
         import urllib.parse
         captured = []

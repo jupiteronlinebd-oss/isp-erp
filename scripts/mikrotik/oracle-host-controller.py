@@ -1090,6 +1090,10 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
                "device_id": descriptor["device_id"], "revision": descriptor["revision"]}
     name = hashlib.sha256(wire_bytes([config["endpoint"], inv])).hexdigest() + ".json"
     with measurement_directory(state_root) as fd:
+        # One controller owns measurement recovery, polling and delivery at a time.
+        # A competing invocation must defer without repolling or changing the spool.
+        # Closing the existing directory fd releases the lock even on failure.
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send):
             return "replayed"
         result = run(r, ip, ca, descriptor["ping_enabled"], measure=True, credential=credential)
