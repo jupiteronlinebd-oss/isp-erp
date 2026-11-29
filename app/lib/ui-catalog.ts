@@ -17,13 +17,61 @@ for(const tab of mikrotikDestinations.slice(1)){
   allRoutes.set(routeKey(path),{path,name:tab.label});
 }
 for(const [path,name] of [["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
+// Route keys remain stable when administrators rename or move a menu.
+const contextualLinks = [
+  ["/finance/reseller-wallets", "Wallet and credit ledger", "branch"],
+  ["/finance/journal", "Accounting journal", "billing"],
+  ["/settings/upstream-failover", "Upstream failover settings", "network"],
+  ["/field/tasks", "Field dispatch", "support"],
+  ["/inventory/pos", "External customer POS", "inventory"],
+  ["/settings/attendance-shifts", "Shift settings", "hr"],
+  ["/settings/disaster-recovery", "Disaster recovery", "reports"],
+  ["/btrc/settings", "BTRC settings", "reports"],
+  ["/network/accounting", "BTRC accounting", "reports"],
+  ["/reports/btrc-client-detail", "BTRC detailed client report", "reports"],
+  ["/reports/btrc-upstream", "BTRC monthly upstream report", "reports"],
+  ["/reports/btrc-ip-log", "Cloud IP log report", "reports"],
+  ["/reports/btrc-traffic-graph", "BTRC traffic graph", "reports"],
+] as const;
+for(const [path,name] of contextualLinks) allRoutes.set(routeKey(path),{path,name});
 export const destinations=Object.fromEntries(allRoutes);
 export function defaultMenu(){
   const visit=(items:NavItem[],prefix:string):UiNavItem[]=>items.map((item,i)=>{
     const key=prefix+"."+(item.catalogIndex??i);
     return {key,label:label(item.label),icon:"menu",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
   });
-  return navGroups.flatMap((g,i)=>visit(g.items,"nav"+i));
+  const groups = [
+    ["dashboard","Dashboard","ড্যাশবোর্ড"], ["clients","Subscribers & Clients","গ্রাহক"],
+    ["network","Network & MikroTik","নেটওয়ার্ক ও মিক্রোটিক"], ["fiber","OLT, Fiber & GIS Map","ওএলটি, ফাইবার ও ম্যাপ"],
+    ["branch","Branch & POPs","শাখা ও পপ"], ["billing","Billing & Finance","বিলিং ও হিসাব"],
+    ["sms","SMS & Messaging Suite","এসএমএস ও মেসেজিং"], ["support","Support & Field Ops","সাপোর্ট ও মাঠপর্যায়ের কাজ"],
+    ["inventory","Inventory & External POS","স্টক ও পিওএস"], ["hr","HR, Kiosk & Attendance","কর্মী ও হাজিরা"],
+    ["reports","Reports, BTRC & Master Control","রিপোর্ট, বিটিআরসি ও নিয়ন্ত্রণ"]
+  ];
+  const explicit:Record<string,string>={
+    "/":"dashboard","/customers":"clients","/billing/list":"billing","/modules/hr-payroll":"hr",
+    "/network":"network","/branches":"branch","/support":"support","/modules/bandwidth-buy":"network",
+    "/modules/inventory":"inventory","/modules/accounting":"billing","/modules/sms":"sms",
+    "/modules/olts":"fiber","/modules/switches":"fiber","/settings/billing-grace":"clients",
+    "/settings/payments":"billing","/settings/invoice-brand":"billing","/security-geofence":"hr"
+  };
+  const items = new Map(groups.map(([id])=>[id,[] as UiNavItem[]]));
+  for(const node of navGroups.flatMap((g,i)=>visit(g.items,"nav"+i))){
+    const path=destinations[node.routeKey!].path;
+    const group=explicit[path]||"reports";
+    const children=node.children.filter(child=>{
+      const target=explicit[destinations[child.routeKey!].path];
+      if(!target||target===group)return true;
+      items.get(target)!.push(child);
+      return false;
+    });
+    items.get(group)!.push({...node,children});
+  }
+  for(const [path,name,group] of contextualLinks){
+    const key=routeKey(path);
+    items.get(group)!.push({key:"link."+key,label:label(name),icon:"link",routeKey:key,visible:true,children:[]});
+  }
+  return groups.map(([id,en,bn])=>({key:"group."+id,label:label(en,bn),icon:"menu",routeKey:null,visible:true,children:items.get(id)!}));
 }
 export const widgetKeys="attendance clients today month due status expiry weak tickets expenses sms history latency zones approval requests hrm stock switches modules collections support".split(" ");
 export const iconText:Record<string,string>={menu:"◦",people:"♙",chart:"▥",money:"৳",network:"⌘",support:"✉",settings:"⚙",home:"⌂",link:"↗"};

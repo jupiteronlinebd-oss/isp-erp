@@ -118,7 +118,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     }).catch(()=>false);
   }
   const hardware=await import("./lib/hardware-permissions.server").then(m=>m.hardwareAccess(env.DB,session)).then(a=>(Object.keys(hardwareRights) as HardwareRight[]).filter(r=>hardwareAllowed(a,r))).catch(()=>[] as HardwareRight[]);
-  return { hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  const routePermission=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
+  const menuSource=uiSnapshot||(snapshot?.revision===0?snapshot:null);
+  const projection=menuSource?await staffProjection(env.DB,session,menuSource,routePermission).catch(()=>null):null;
+  return { contextualMenu:routePermission?projection?.navigation.items:null,hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
@@ -357,7 +360,7 @@ export default function App() {
         </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
           {rootData && "showNocDesk" in rootData && rootData.showNocDesk && !ui?.customNav && <NavLink className="j-nav-item" data-menu-key="smart-noc" to="/support/noc">Smart NOC &amp; Live Chat</NavLink>}
-          {ui?.customNav?<PublishedMenu items={visibleMenu(ui.navigation.items)} lang={uiLanguage}/>:navGroups.map((group) => (
+          {rootData&&"contextualMenu" in rootData&&rootData.contextualMenu?<PublishedMenu items={visibleMenu(rootData.contextualMenu)} lang={uiLanguage}/>:ui?.customNav?<PublishedMenu items={visibleMenu(ui.navigation.items)} lang={uiLanguage}/>:navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
               {group.items.filter(item=>item.label!=="HR & Payroll"

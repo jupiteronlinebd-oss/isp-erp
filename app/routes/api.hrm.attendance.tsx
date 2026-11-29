@@ -1,3 +1,4 @@
+import {checkNetworkGuard} from "../lib/staff-network-guard.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { reconcileAttendanceDay } from "../lib/hrm-attendance-reconcile.server";
 import {multiShiftEnabled,shiftKey} from "../lib/hrm-multi-shift.server";
@@ -34,6 +35,8 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Staff Attendance permission not granted. Ask Admin to allow hrm.attendance.self for your assigned role.",required_permission:"hrm.attendance.self"},{status:403});
  let kiosk:KioskContext|null;
  try{kiosk=await resolveSharedKiosk(env,request,session.staffId);}catch{return Response.json({success:false,error:"This browser kiosk is not authorized for your employee account. Ask Admin."},{status:403,headers:{"Cache-Control":"no-store"}});}
+ const networkBlock=await checkNetworkGuard(env,request,session.staffId,session.role,"attendance");
+ if(networkBlock)return networkBlock;
  const envWithFiles=env as AuthEnv & {CUSTOMER_DOCUMENTS?:R2Bucket};
  if(!envWithFiles.CUSTOMER_DOCUMENTS)return Response.json({success:false,error:"Private attendance selfie storage is unavailable. Contact HR."},{status:503});
  if(!(request.headers.get("Content-Type")||"").toLowerCase().startsWith("multipart/form-data"))return Response.json({success:false,error:"A fresh camera selfie is required with each Mobile GPS punch."},{status:415});

@@ -1,9 +1,10 @@
+import type {GuardPolicy} from "../lib/staff-network-guard.server";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useUiLanguage } from "../lib/use-ui-language";
 import {useEffect,useMemo,useState} from "react";
 type Staff={id:number;name:string;email:string;role:string;department:string|null;is_active:number;mode:"disabled"|"alert"|"block"};
 type Incident={id:number;staff_id:number;staff_name:string;staff_email:string;policy_mode:string;verdict:string;decision:string;latitude:number;longitude:number;accuracy_m:number;nearest_distance_m:number|null;nearest_location:string|null;ip_address:string;created_at:string};
-type Payload={success:boolean;error?:string;staff:Staff[];events:Incident[];canManage:boolean};
+type Payload={guard:GuardPolicy|null;success:boolean;error?:string;staff:Staff[];events:Incident[];canManage:boolean};
 const input:React.CSSProperties={background:"#fff",border:"1px solid #cbd5e1",borderRadius:8,padding:"9px 11px",color:"#12344a",minWidth:0};
 const panel:React.CSSProperties={background:"#fff",border:"1px solid #dbe5ed",borderRadius:14,padding:16};
 const localDate=(date:string)=>date?new Date(date.endsWith("Z")?date:date.replace(" ","T")+"Z").toLocaleString("en-GB",{timeZone:"Asia/Dhaka",hour12:false}):"—";
@@ -43,6 +44,17 @@ export default function SecurityGeofence(){
    <p style={{fontSize:13,color:"#52677a",margin:"0 0 10px"}}>Approved attendance sites define login zones. Alert only is the default: delayed or unavailable GPS retries without ending the session. Only employees with an explicit Block login policy have a 60-second location-verification deadline.</p>
    <a href="/security-activity" style={{fontSize:13,color:"#087ca3"}}>{t("Security & Login Activity")}</a>
   </header>
+  {payload?.guard&&<form style={panel} key={payload.guard.revision} onSubmit={async event=>{
+   event.preventDefault();const f=new FormData(event.currentTarget);setBusy(0);
+   try{const r=await fetch("/api/security-geofence",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...Object.fromEntries(f),enabled:f.has("enabled"),intent:"network_guard",revision:payload.guard!.revision})});
+    if(!r.ok)throw Error(r.status===409?"Settings changed. Reload before saving.":"Network policy could not be saved.");await refresh();
+   }catch(e){setError(e instanceof Error?e.message:"Could not save");}finally{setBusy(null);}
+  }}><h2>VPN &amp; proxy detector / ভিপিএন শনাক্তকরণ</h2>
+  <label><input type="checkbox" name="enabled" defaultChecked={payload.guard.enabled}/> Enable on staff login and attendance / লগইন ও হাজিরায় চালু করুন</label>
+  <p>Flag records a security decision. Block rejects a matching request. Owner login remains available for recovery.</p>
+  <label>Action <select name="mode" defaultValue={payload.guard.mode}><option value="flag">Flag</option><option value="block">Block</option></select></label>
+  {([["countries","Allowed country codes"],["proxy_asns","Known VPN or proxy network ASNs"],["allowed_ips","Exempt IP addresses"],["allowed_staff","Exempt staff IDs"]] as const).map(([key,title])=><label key={key} style={{display:"block"}}>{title}<input style={input} name={key} maxLength={2048} defaultValue={payload.guard![key]}/></label>)}
+  <small>Separate values with commas. Empty lists apply no restriction. / একাধিক মান কমা দিয়ে লিখুন।</small><button disabled={busy===0}>Save network policy</button></form>}
   {error&&<p role="alert" style={{...panel,color:"#b42318"}}>{error}</p>}
   <section style={panel}>
    <div style={{display:"flex",flexWrap:"wrap",alignItems:"end",gap:10}}>

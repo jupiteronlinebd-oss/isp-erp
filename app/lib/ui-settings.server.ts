@@ -67,7 +67,8 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
      expanded=true;return children.length?{...n,children}:n;
    });
  }
- const navigation={...config.navigation,items:menu(legacyRouterMenu(config.navigation.items))};
+ const configuredMenu=config.navigation.items.length?legacyRouterMenu(config.navigation.items):defaultMenu();
+ const navigation={...config.navigation,items:menu(configuredMenu)};
  return {revision,billReceiveDesign:safeBillReceiveDesign(config.billReceiveDesign),customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
  helpLocations:config.helpLocations,appearanceOverrides:config.appearanceOverrides};

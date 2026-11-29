@@ -61,3 +61,21 @@ try:db.execute("INSERT INTO reseller_wallet_entries(wallet_id,ref,kind,delta_min
 except sqlite3.IntegrityError:pass
 else:raise AssertionError("expired credit")
 print("Clawback replay, positive balance ceiling, ISP posting, immutable reason, tenant/branch checks and credit expiry passed")
+
+db.execute("CREATE TABLE enterprise_staff_scopes(staff_id INTEGER)")
+migration = Path("migrations/2026-12-03-clawback-reversals.sql").read_text()
+db.executescript(migration)
+db.executescript(migration)
+for tenant,actor in [("other",10),("tenant",11)]:
+    try:db.execute("INSERT INTO reseller_wallet_clawback_reversals VALUES(1,?,?,'correction',CURRENT_TIMESTAMP)",(tenant,actor))
+    except sqlite3.IntegrityError:pass
+    else:raise AssertionError("reversal scope")
+for _ in range(2):
+    db.execute("INSERT INTO reseller_wallet_clawback_reversals(clawback_id,tenant_id,actor_id,reason) VALUES(1,'tenant',10,'correction') ON CONFLICT DO NOTHING")
+assert db.execute("SELECT SUM(delta_minor) FROM reseller_wallet_entries WHERE wallet_id=1").fetchone()==(1500,)
+assert db.execute("SELECT direction,amount FROM finance_ledger_entries ORDER BY id").fetchall()==[('in',10),('out',10)]
+for sql in ["DELETE FROM reseller_wallet_clawback_reversals","DELETE FROM reseller_wallet_entries WHERE ref='clawback-reversal:1'","DELETE FROM finance_ledger_entries WHERE direction='out'"]:
+    try:db.execute(sql)
+    except sqlite3.IntegrityError:pass
+    else:raise AssertionError(sql)
+print("Atomic clawback reversal, replay, tenant scope and immutable ledger passed")

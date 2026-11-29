@@ -12,7 +12,7 @@ async function access(env:AuthEnv,request:Request,write=true){
 }
 type Wallet={id:number;scope:string;enabled:number;mode:string;rate_bps:number;credit_limit_minor:number;credit_expires_ms:number|null;balance:number;revision:number};
 type Account={id:number;account_name:string};
-type Entry={scope:string;ref:string;kind:string;delta_minor:number;gross_minor:number;tenant_minor:number;noted_at:string};
+type Entry={reversible:number|null;balance_after:number;actor_id:number|null;reason:string|null;scope:string;ref:string;kind:string;delta_minor:number;gross_minor:number;tenant_minor:number;noted_at:string};
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,{tenant,actor,manage}=await access(env,request,false);
  const fence=manage?"":` AND w.enabled=1 AND EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND
@@ -22,8 +22,12 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const [wallets,entries]=await Promise.all([
    env.DB.prepare(`SELECT w.*,coalesce(sum(e.delta_minor),0) balance FROM reseller_wallets w LEFT JOIN reseller_wallet_entries e ON w.id=e.wallet_id
      WHERE w.tenant_id=?${fence} GROUP BY w.id ORDER BY scope`).bind(...args).all<Wallet>(),
-   env.DB.prepare(`SELECT w.scope,e.ref,CASE WHEN e.ref GLOB 'clawback:*' THEN 'BALANCE_CLAWBACK' ELSE e.kind END AS kind,
-     e.delta_minor,e.gross_minor,e.tenant_minor,e.noted_at FROM reseller_wallet_entries e JOIN reseller_wallets w ON w.id=e.wallet_id
+   env.DB.prepare(`SELECT w.scope,e.ref,CASE WHEN e.ref GLOB 'clawback:*' THEN 'BALANCE_CLAWBACK' WHEN e.ref GLOB 'clawback-reversal:*' THEN 'BALANCE_CLAWBACK_REVERSAL' ELSE e.kind END AS kind,
+     e.delta_minor,e.gross_minor,e.tenant_minor,e.noted_at,e.actor_id,CASE WHEN e.ref GLOB 'clawback-reversal:*' THEN r.reason ELSE c.reason END reason, CASE WHEN e.ref GLOB 'clawback:*' AND r.clawback_id IS NULL THEN c.id END reversible,
+     SUM(e.delta_minor) OVER (PARTITION BY e.wallet_id ORDER BY e.id ROWS UNBOUNDED PRECEDING) AS balance_after
+     FROM reseller_wallet_entries e JOIN reseller_wallets w ON w.id=e.wallet_id
+     LEFT JOIN reseller_wallet_clawbacks c ON c.wallet_id=e.wallet_id AND c.tenant_id=w.tenant_id AND e.ref IN ('clawback:'||c.id,'clawback-reversal:'||c.id)
+     LEFT JOIN reseller_wallet_clawback_reversals r ON r.clawback_id=c.id AND r.tenant_id=c.tenant_id
      WHERE w.tenant_id=? AND w.enabled=1${fence} ORDER BY e.id DESC LIMIT 100`).bind(...args).all<Entry>()]);
  const choices=manage?(await env.DB.prepare(`SELECT 'branch:'||id scope,name FROM branches WHERE status='active' UNION ALL
    SELECT 'pop:'||id,name FROM pops WHERE status='active' UNION ALL SELECT 'reseller:'||id,name FROM bw_resellers WHERE status='active' ORDER BY name`).all<{scope:string;name:string}>()).results:[];
@@ -57,6 +61,15 @@ export async function action({context,request}:ActionFunctionArgs){
   const posted=await env.DB.prepare("SELECT id FROM reseller_wallet_clawbacks WHERE tenant_id=? AND reference=? AND wallet_id=? AND amount_minor=? AND account_id=? AND actor_id=? AND reason=?")
     .bind(tenant,reference,wallet.id,sum,account,actor.staffId,reason).first();
   return {message:posted?"Unused balance returned to the main ISP account.":"This reference belongs to another transaction."};
+ }
+ if(intent==="reverse-clawback"){
+  const reason=String(f.get("reason")||"").trim(),id=Number(f.get("clawback_id"));
+  if(!wallet?.enabled||!Number.isSafeInteger(id)||id<1||!reason||reason.length>500)
+    throw new Response("Invalid reversal",{status:400});
+  const result=await env.DB.prepare(`INSERT INTO reseller_wallet_clawback_reversals(clawback_id,tenant_id,actor_id,reason)
+    SELECT id,tenant_id,?,? FROM reseller_wallet_clawbacks WHERE id=? AND tenant_id=? AND wallet_id=?
+    ON CONFLICT(clawback_id) DO NOTHING`).bind(actor.staffId,reason,id,tenant,wallet.id).run();
+  return {message:result.meta.changes?"Reversal posted to both accounts.":"No new reversal posted."};
  }
  if(intent==="entry"){
   if(!wallet?.enabled)throw new Response("Wallet unavailable",{status:409});
@@ -119,5 +132,8 @@ export default function Wallets(){
  {manage&&<details><summary>Add wallet</summary><Terms choices={choices.filter(c=>!wallets.some(w=>w.scope===c.scope))}/></details>}
  {wallets.map(w=><section className="expired-editor" key={w.id}><h2>{choices.find(c=>c.scope===w.scope)?.name||w.scope}</h2>{manage&&<details><summary>Wallet terms</summary><Terms w={w} choices={choices} key={w.revision}/></details>}
  {!!w.enabled&&<><p>Balance · BDT {money(w.balance)}</p>{manage&&<Form method="post" className="expired-grid"><input type="hidden" name="scope" value={w.scope}/><input type="hidden" name="intent" value="entry"/><label>Transaction<select name="kind"><option value="funding">Funding</option><option value="charge">Charge</option></select></label><label>Amount (BDT)<input name="amount" type="number" min=".01" step=".01" required/></label><label>Unique reference<input name="ref" required/></label><button>Record entry</button></Form>}
- {manage&&<Clawback wallet={w} accounts={accounts}/>}<table><caption>Recent entries (BDT)</caption><thead><tr>{["Date","Reference","Movement","Wallet","Gross collected","ISP share"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{entries.filter(e=>e.scope===w.scope).map(e=><tr key={e.ref}><td>{e.noted_at}</td><td>{e.ref}</td><td>{e.kind}</td><td>{money(e.delta_minor)}</td><td>{money(e.gross_minor)}</td><td>{money(e.tenant_minor)}</td></tr>)}</tbody></table></>}</section>)}</main>;
+ {manage&&<Clawback wallet={w} accounts={accounts}/>}<table><caption>Recent entries (BDT)</caption><thead><tr>{["Date","Reference","Movement","Previous balance / আগের ব্যালান্স","Credit or debit / জমা বা খরচ","New balance / নতুন ব্যালান্স","Gross collected","ISP share","Created by / এন্ট্রিকারী","Reason / কারণ"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{entries.filter(e=>e.scope===w.scope).map(e=><tr key={e.ref}><td>{e.noted_at}</td><td>{e.ref}</td><td>{e.kind}</td><td>{money(e.balance_after-e.delta_minor)}</td><td>{money(e.delta_minor)}</td><td>{money(e.balance_after)}</td><td>{money(e.gross_minor)}</td><td>{money(e.tenant_minor)}</td><td>{e.actor_id??"System / সিস্টেম"}</td><td>{e.reason??"—"}{manage&&e.reversible&&<details><summary>Reverse clawback / টাকা ফেরত দিন</summary>
+ <Form method="post"><input type="hidden" name="intent" value="reverse-clawback"/><input type="hidden" name="scope" value={w.scope}/>
+ <input type="hidden" name="clawback_id" value={e.reversible}/><label>Reason / কারণ<input name="reason" required maxLength={500}/></label>
+ <p>Return {money(-e.delta_minor)} from the ISP account to this wallet. / মূল হিসাব থেকে এই টাকা ওয়ালেটে ফেরত যাবে।</p><button>Post reversal / ফেরত দিন</button></Form></details>}</td></tr>)}</tbody></table></>}</section>)}</main>;
 }
