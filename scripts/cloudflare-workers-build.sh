@@ -120,6 +120,7 @@ python3 scripts/test-upstream-failover.py
 python3 scripts/test-reseller-wallets.py
 python3 scripts/test-inventory-pos.py
 node scripts/test-field-dispatch.mjs
+python3 scripts/test-accounting-journal.py
 node scripts/test-router-agent-upgrade.mjs
 node scripts/test-mikrotik-frozen-v7.mjs
 node scripts/test-mikrotik-frozen-ingest.mjs
