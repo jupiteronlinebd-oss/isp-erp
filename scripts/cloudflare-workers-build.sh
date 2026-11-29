@@ -59,6 +59,7 @@ node scripts/test-billing-status-action.mjs
 node scripts/test-connection-duration-clock.mjs
 node scripts/test-daily-billing-preflight.mjs
 node scripts/test-btrc-ha-kit.mjs
+node scripts/test-local-archive-policy.mjs
 node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
 python3 scripts/test-nms-onu-pppoe-mapping.py

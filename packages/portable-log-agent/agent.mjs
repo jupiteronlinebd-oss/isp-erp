@@ -18,12 +18,14 @@ endpoint.searchParams.set('suite','logs');endpoint.searchParams.set('op','heartb
 const allow=new Set((process.env.LOG_ALLOWED_SOURCE_IPS||'').split(',').map(x=>x.trim()).filter(Boolean));
 if(!allow.size||[...allow].some(x=>net.isIP(x)!==4))throw Error('Explicit authorized router IPv4 addresses required');
 await fs.mkdir(dir,{recursive:true,mode:0o700});
-let cfg=null,udp=null,tcp=null,clients=new Set(),pending=[],size=0,dropped=0,paused=true,busy=false,writing=false,stopped=false;
+let cfg=null,udp=null,tcp=null,clients=new Set(),pending=[],size=0,dropped=0,paused=true,busy=false,configuring=false,stopped=false;
 const batchLimit=512*1024,recordLimit=8192;
 const integer=(x,a,b)=>Number.isSafeInteger(x)&&x>=a&&x<=b;
-function config(c,s){
+function config(c,s,policy){
  if(!c||!s||!integer(c.config_version,1,2147483647)||net.isIP(c.listen_bind_ip)!==4||!integer(c.syslog_port,1,65535)||!integer(c.max_storage_gb,1,100000)||!integer(c.retention_days,1,3650)||!integer(s.max_local_log_gb,1,100000)||!integer(s.retention_days,1,3650)||![0,1].includes(s.local_btrc_disk_log_enabled)||![0,1].includes(s.log_module_enabled)||![0,1].includes(s.auto_purge_enabled))throw Error('Invalid ERP configuration');
- return {version:c.config_version,bind:c.listen_bind_ip,port:c.syslog_port,cap:Math.min(c.max_storage_gb,s.max_local_log_gb)*1e9,days:Math.min(c.retention_days,s.retention_days),enabled:s.log_module_enabled===1&&s.local_btrc_disk_log_enabled===1,purge:s.auto_purge_enabled===1};
+ const modes=['legacy','inherit','preset','custom','lifetime'];
+ if(policy&&(!modes.includes(policy.retention_mode)||!integer(policy.disk_threshold_percent,50,95)||!integer(policy.retention_days,1,3650)))throw Error('Invalid archive policy');
+ return {threshold:policy?.disk_threshold_percent??90,version:c.config_version,bind:c.listen_bind_ip,port:c.syslog_port,cap:Math.min(c.max_storage_gb,s.max_local_log_gb)*1e9,days:policy?.retention_mode==="lifetime"?null:policy?.retention_days??Math.min(c.retention_days,s.retention_days),enabled:s.log_module_enabled===1&&s.local_btrc_disk_log_enabled===1,purge:s.auto_purge_enabled===1};
 }
 function receive(raw,source){
  if(paused||!cfg?.enabled||!allow.has(source))return;
@@ -60,8 +62,8 @@ async function segments(){
  const list=[];
  for(const name of await fs.readdir(dir)){
   if(!/^log-\d{4}-\d\d-\d\d-\d{13}-[a-f0-9-]{36}\.jsonl\.gz$/.test(name))continue;
-  const file=path.join(dir,name),stat=await fs.lstat(file);
-  if(stat.isFile()&&!stat.isSymbolicLink())list.push({file,bytes:stat.size,at:Number(name.slice(15,28))});
+  const file=path.join(dir,name),stat=await fs.lstat(file).catch(error=>{if(error.code!=="ENOENT")throw error});
+  if(stat?.isFile()&&!stat.isSymbolicLink())list.push({file,bytes:stat.size,at:Number(name.slice(15,28))});
  }
  return list.sort((a,b)=>a.at-b.at||a.file.localeCompare(b.file));
 }
@@ -69,34 +71,57 @@ async function disk(){
  const d=await fs.statfs(dir,{bigint:true});return {free:Number(d.bavail*d.bsize),total:Number(d.blocks*d.bsize)};
 }
 async function reserve(extra){
- const list=await segments(),d=await disk();let used=list.reduce((n,f)=>n+f.bytes,0),free=d.free;
- const headroom=Math.max(64*1024*1024,Math.min(1024**3,d.total*.05)),cutoff=Date.now()-cfg.days*86400000;
- for(const f of list){
-  if(f.at>=cutoff&&used+extra<=cfg.cap&&free-extra>=headroom)break;
-  if(!cfg.purge)return false;
-  await fs.unlink(f.file);used-=f.bytes;free+=f.bytes;
+ const list=await segments();
+ let volume=await disk(),used=list.reduce((n,f)=>n+f.bytes,0);
+ if(!Number.isFinite(volume.total)||volume.total<=0||!Number.isFinite(volume.free))return false;
+ const headroom=Math.max(64*1024*1024,Math.min(1024**3,volume.total*.05));
+ const water=(100-cfg.threshold)/100;
+ const pressure=v=>v.free-extra<=Math.max(headroom,v.total*water);
+ // Reclaim down to two percentage points below the high-water mark so the next
+ // small write does not start a fresh rotation. Use measured free space after unlink.
+ const rotating=pressure(volume);
+ const needSpace=v=>rotating&&v.free-extra<=Math.max(headroom,v.total*Math.min(1,water+.02));
+ const cutoff=cfg.days===null?null:Date.now()-cfg.days*86400000;
+ for(const file of list){
+  const expired=cfg.purge&&cutoff!==null&&file.at<cutoff;
+  const overCap=used+extra>cfg.cap;
+  if(!expired&&!needSpace(volume)&&!overCap)break;
+  try{await fs.unlink(file.file)}catch(error){if(error.code!=="ENOENT")throw error}
+  used-=file.bytes;
+  volume=await disk();
+  if(!Number.isFinite(volume.total)||volume.total<=0||!Number.isFinite(volume.free))return false;
  }
- return used+extra<=cfg.cap&&free-extra>=headroom;
+ return used+extra<=cfg.cap&&!pressure(volume);
 }
-async function flush(){
- if(writing||!cfg)return;writing=true;
+let flushWork=null;
+function flush(){
+ if(!flushWork)flushWork=writeBatch().finally(()=>{flushWork=null});
+ return flushWork;
+}
+async function writeBatch(){
+ if(!cfg)return;
  try{
   if(!cfg.enabled){dropped+=pending.length;pending=[];size=0;return;}
-  if(!pending.length){if(!await reserve(0))paused=true;return;}
+  if(!pending.length){const room=await reserve(0);if(!configuring)paused=!room||!udp||!tcp;return;}
   const batch=pending;pending=[];size=0;
   const data=gzipSync(batch.join('\n')+'\n',{level:3});
   if(!await reserve(data.length)){dropped+=batch.length;paused=true;return;}
   const date=new Date(),name=path.join(dir,'log-'+date.toISOString().slice(0,10)+'-'+date.getTime()+'-'+randomUUID()+'.jsonl.gz');
   try{await fs.writeFile(name+'.tmp',data,{mode:0o600,flag:'wx'});await fs.rename(name+'.tmp',name);}catch(e){await fs.unlink(name+'.tmp').catch(()=>{});dropped+=batch.length;throw e;}
- }catch{paused=true;console.error('Log storage unavailable');}finally{writing=false;}
+ }catch{paused=true;console.error('Log storage unavailable');}
 }
 async function apply(next){
  if(cfg&&next.version<cfg.version)throw Error('Stale configuration');
  const changed=!cfg||cfg.bind!==next.bind||cfg.port!==next.port||cfg.enabled!==next.enabled||next.enabled&&(!udp||!tcp);
- paused=true;
- if(changed){await flush();await close();if(next.enabled)await listen(next);}
- cfg=next;
- paused=!cfg.enabled||!await reserve(0);
+ configuring=true;paused=true;
+ try{
+  if(flushWork)await flushWork;
+  if(changed){
+   if(next.enabled)await flush();else{dropped+=pending.length;pending=[];size=0;}
+   await close();if(next.enabled)await listen(next);
+  }
+  cfg=next;paused=!cfg.enabled||!await reserve(0);
+ }finally{configuring=false;}
 }
 // Literal field-token search, not a vendor-specific parser or verified NAT join.
 // No user-supplied regular expressions, paths or arbitrary remote commands.
@@ -113,7 +138,9 @@ async function search(q){
  for(const f of (await segments()).reverse()){
   if(f.at<from)break;if(f.at>to+60000)continue;
   if(++scanned>128)return {rows,truncated:true,source:'raw_syslog'};
-  const raw=gunzipSync(await fs.readFile(f.file),{maxOutputLength:batchLimit*2}).toString('utf8');
+  const compressed=await fs.readFile(f.file).catch(error=>{if(error.code!=='ENOENT')throw error});
+  if(!compressed)continue;
+  const raw=gunzipSync(compressed,{maxOutputLength:batchLimit*2}).toString('utf8');
   for(const line of raw.split('\n')){
    if(!line)continue;const row=JSON.parse(line),at=Date.parse(row.received_at);
    const tokens=row.raw.toLowerCase().split(/[\s,;=()[\]{}"<>]+/).flatMap(x=>[x,...(x.includes(':')&&!/^(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(x)?x.split(':'):[])]);
@@ -127,16 +154,16 @@ async function heartbeat(){
  try{
   const d=await disk(),ips=Object.values(os.networkInterfaces()).flat().filter(x=>x&&x.family==='IPv4'&&!x.internal).map(x=>x.address);
   const publicIP=process.env.LOG_PUBLIC_IP||null;if(publicIP&&net.isIP(publicIP)!==4)throw Error('Invalid public IP');
-  const r=await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({id,applied_config_version:cfg?.version||0,detected_lan_ip:ips[0]||null,detected_public_ip:publicIP,status:paused&&cfg?.enabled?'degraded':'online',disk_used_bytes:d.total-d.free,disk_total_bytes:d.total,dropped_records:dropped})});
-  if(!r.ok){if(r.status===401||r.status===403){paused=true;await close();}throw Error('Heartbeat rejected');}
+  const r=await fetch(endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({id,archive_policy_version:2,applied_config_version:cfg?.version||0,detected_lan_ip:ips[0]||null,detected_public_ip:publicIP,status:paused&&cfg?.enabled?'degraded':'online',disk_used_bytes:d.total-d.free,disk_total_bytes:d.total,dropped_records:dropped})});
+  if(!r.ok){if(r.status===401||r.status===403){paused=true;cfg=null;await close();}throw Error('Heartbeat rejected');}
   const data=await r.json();if(data.success!==true)throw Error('Invalid heartbeat');
-  await apply(config(data.desired_config,data.settings));
+  await apply(config(data.desired_config,data.settings,data.archive_policy));
   // ERP 5A has no authenticated remote forensic job/result protocol.
   // Do not execute unsolicited search commands or return private evidence to arbitrary destinations.
  }catch{console.error('ERP heartbeat or desired configuration unavailable');}finally{busy=false;}
 }
 if(opts.search){console.log(JSON.stringify(await search(JSON.parse(opts.search))));process.exit(0);}
 await heartbeat();
-const beat=setInterval(()=>void heartbeat(),30000),write=setInterval(()=>void flush(),5000);
+const beat=setInterval(()=>void heartbeat(),30000),write=setInterval(()=>{if(!configuring)void flush()},5000);
 async function shutdown(){if(stopped)return;stopped=true;clearInterval(beat);clearInterval(write);paused=true;await close();await flush();process.exit(0);}
 process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());
