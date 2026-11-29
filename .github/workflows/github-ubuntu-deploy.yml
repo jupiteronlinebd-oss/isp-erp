@@ -1,11 +1,6 @@
-name: Build and deploy ISP ERP (GitHub Ubuntu)
+name: Manual Emergency Backup Release (GitHub Ubuntu)
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
   workflow_dispatch:
     inputs:
       release_schema:
@@ -14,7 +9,7 @@ on:
         type: choice
         default: none
         options: [none, check, apply, check-advance, apply-advance, check-mikrotik, apply-mikrotik, check-ipam, apply-ipam, check-scheduler, apply-scheduler]
-  # Default production workflow: GitHub-hosted Ubuntu, tests and build before deploy.
+  # Manual emergency backup only. Cloudflare native build is the normal release path.
 
 permissions:
   contents: read
@@ -44,7 +39,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
   test-oracle:
-    if: github.event_name == 'push' || inputs.release_schema == 'none' || inputs.release_schema == ''
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.release_schema == 'none' || inputs.release_schema == '')
 
     # Keep Oracle host deferred: run the same compatibility checks on ephemeral GitHub Ubuntu.
     runs-on: ubuntu-latest
@@ -79,6 +74,7 @@ jobs:
           python3 scripts/test-payment-settlement.py
 
   deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: test-oracle
     runs-on: ubuntu-latest
     timeout-minutes: 45

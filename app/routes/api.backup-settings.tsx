@@ -34,6 +34,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
   let body:Record<string,unknown>;
   try { const parsed=await request.json(); if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw new Error(); body=parsed as Record<string,unknown>; }
   catch { return Response.json({success:false,error:"Invalid JSON body"},{status:400}); }
+  if(body.intent==="request-router-export"){
+    const {requestFrozenRouterExport}=await import("../../workers/lib/mikrotik-frozen-ingest");
+    return requestFrozenRouterExport(env as import("../../workers/lib/mikrotik-frozen-ingest").FrozenIngestEnv,request,session,body);
+  }
   // Settings-only deployment: never allow enabling an unverified backup runner.
   if (body.daily_enabled || body.weekly_enabled || body.monthly_enabled) return Response.json({success:false,error:"Automatic backups are unavailable until isolated restore certification"},{status:409});
   const bools=["daily_enabled","weekly_enabled","monthly_enabled"] as const;

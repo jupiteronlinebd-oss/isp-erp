@@ -1,4 +1,5 @@
 // Compatibility for owner-frozen v7 payloads, not a new device transport.
+import {hasPermission,type StaffSession} from "../../app/lib/auth.server";
 import {paymentPortalTenant,type PaymentPolicyEnv} from "../../app/lib/payment-tenant-policy.server";
 import {bindV7RouterIdentity,parseV7IdentityEvidence} from "../../app/lib/mikrotik-v7-identity.server";
 import {authenticateMikrotikAgentRequest,hashMikrotikToken,handleMikrotikAgentAck} from "./mikrotik-agent";
@@ -130,13 +131,19 @@ export async function handleFrozenPppoeIngress(request:Request,env:FrozenIngestE
    // Counts are NEVER an acknowledgement. Forward only genuine bounded,
    // typed results to the canonical command ACK implementation.
    if(!serialMatches(e,serial)||!exact(body,["results"])||!Array.isArray(body.results)||body.results.length<1||body.results.length>50)return deny();
+   const seen=new Set<number>();
    for(const result of body.results){
     if(!record(result)||!validId(Number(result.id))||typeof result.id!=="number"||typeof result.success!=="boolean"||
       typeof result.username!=="string"||!result.username.trim()||result.username.length>128||
       typeof result.enabled!=="boolean"||typeof result.online!=="boolean"||
-      !Number.isSafeInteger(result.control_version)||Number(result.control_version)<=0)return reply({success:false,error:"Typed command result required."},400);
+      !Number.isSafeInteger(result.control_version)||Number(result.control_version)<=0||seen.has(Number(result.id)))return reply({success:false,error:"Typed command result required."},400);
+    seen.add(Number(result.id));
+    // Do not broaden the canonical ACK authority. Require the current
+    // claimed command, its assigned router, username and control revision.
+    const claimed=await env.DB.prepare("SELECT ctrl.desired_state FROM mikrotik_agent_commands cmd JOIN customers c ON c.id=cmd.customer_id LEFT JOIN packages p ON p.id=c.package_id JOIN customer_connection_control ctrl ON ctrl.customer_id=c.id WHERE cmd.id=? AND cmd.router_id=? AND cmd.status='claimed' AND COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=cmd.router_id AND c.username=? AND ctrl.requested_pppoe_username=? AND ctrl.version=? AND datetime(ctrl.requested_at)<=datetime(cmd.claimed_at) AND ctrl.sync_state IN ('pending','failed')").bind(result.id,e.routerId,result.username,result.username,result.control_version).first<{desired_state:string}>();
+    if(!claimed||result.success&&(claimed.desired_state!==(result.enabled?"on":"off")||!result.enabled&&result.online))return reply({success:false,error:"Current claimed command evidence required."},409);
    }
-   return handleMikrotikAgentAck(new Request(request.url,{method:"POST",headers:request.headers,body:JSON.stringify(body)}),env);
+   return handleMikrotikAgentAck(new Request(request.url,{method:"POST",headers:{"Authorization":request.headers.get("Authorization")||"","Content-Type":"application/json"},body:JSON.stringify(body)}),env);
   }
   if(!exact(body,["event_type","identity","serial","timestamp","active","total"])||body.event_type!=="pppoe_sync"||!serialMatches(e,body.serial))return deny();
   const timestamp=frozenClockUtc(body.timestamp,e.router_clock_timezone),active=body.active,total=body.total;
@@ -149,4 +156,27 @@ export async function handleFrozenPppoeIngress(request:Request,env:FrozenIngestE
   const job=accepted&&env.BACKUPS&&env.BACKUP_ENCRYPTION_KEY&&/^[0-9a-f]{64}$/i.test(env.BACKUP_ENCRYPTION_KEY)?await env.DB.prepare("SELECT request_id FROM mikrotik_v7_export_requests WHERE tenant_id=? AND router_id=? AND status='pending' AND expires_at_ms>?").bind(e.tenantId,e.routerId,Date.now()).first():null;
   return reply({success:true,accepted,event_id:id,backup_now:!!job,commands:[],command_acknowledged:false});
  }catch{return reply({success:false,error:"Frozen v7 compatibility unavailable."},503);}
+}
+
+/** Explicit one-shot owner request via the existing backup settings action.
+ * No schedules, automatic enrollment, arbitrary files or production enabling. */
+export async function requestFrozenRouterExport(env:FrozenIngestEnv,request:Request,actor:StaffSession,input:unknown){
+ if(!frozenIngressEnabled(env,request)||!["admin","super_admin"].includes(actor.role)||
+    !hasPermission(actor,"backup.manage")||!hasPermission(actor,"network.mikrotik.manage")||
+    !env.BACKUPS||!env.BACKUP_ENCRYPTION_KEY||!/^[0-9a-f]{64}$/i.test(env.BACKUP_ENCRYPTION_KEY))return deny();
+ if(!record(input)||!exact(input,["intent","router_id","confirm"])||input.intent!=="request-router-export"||input.confirm!==true||typeof input.router_id!=="number"||!validId(input.router_id))return reply({success:false,error:"Explicit router export authorization required."},400);
+ const tenant=paymentPortalTenant(env);
+ if(!tenant)return deny();
+ const routerId=input.router_id,requestId=crypto.randomUUID(),now=Date.now();
+ try{
+  const enrolled=await env.DB.prepare("SELECT 1 AS ok FROM mikrotik_v7_identity_locks l JOIN erp_mikrotik_routers r ON r.id=l.router_id AND r.is_active=1 JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id AND t.is_active=1 WHERE l.tenant_id=? AND l.router_id=? AND l.bound_at_ms IS NOT NULL AND l.serial_kind=l.expected_serial_kind AND (r.connection_mode='router_agent' OR (l.mode='hybrid' AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes m WHERE m.router_id=r.id AND m.mode_key='outbound_agent' AND m.enabled=1)))").bind(tenant,routerId).first<{ok:number}>();
+  if(!enrolled)return deny();
+  const result=await env.DB.batch([
+   env.DB.prepare("UPDATE mikrotik_v7_export_requests SET status='cancelled',completed_at_ms=? WHERE tenant_id=? AND router_id=? AND status='pending' AND expires_at_ms<=?").bind(now,tenant,routerId,now),
+   env.DB.prepare("INSERT INTO mikrotik_v7_export_requests(tenant_id,router_id,request_id,requested_by,requested_at_ms,expires_at_ms) SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM mikrotik_v7_export_requests WHERE tenant_id=? AND router_id=? AND status IN ('pending','receiving','uncertain'))").bind(tenant,routerId,requestId,actor.staffId,now,now+300000,tenant,routerId),
+   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'router.export.request','backup','mikrotik_router',?,? WHERE EXISTS(SELECT 1 FROM mikrotik_v7_export_requests WHERE tenant_id=? AND router_id=? AND request_id=? AND status='pending')").bind(actor.staffId,String(routerId),JSON.stringify({request_id:requestId,expires_at_ms:now+300000}),tenant,routerId,requestId)
+  ]);
+  if(result.length!==3||!result.every(r=>r.success)||Number(result[1].meta.changes)!==1||Number(result[2].meta.changes)!==1)return reply({success:false,error:"Another export is pending or needs recovery review."},409);
+  return reply({success:true,request_id:requestId,expires_at_ms:now+300000},201);
+ }catch{return reply({success:false,error:"Router export authorization unavailable."},503);}
 }
