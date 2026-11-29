@@ -4,6 +4,8 @@ export default [
   index("routes/_index.tsx"),
   route("search", "routes/search.tsx"),
   route("settings/network-connectors","routes/settings.network-connectors.tsx"),
+  route("settings/upstream-failover","routes/settings.upstream-failover.tsx"),
+  route("api/upstream-agent","routes/api.upstream-agent.ts"),
   route("api/mobile/presentation","routes/api.mobile.presentation.ts"),
   route("settings/mobile-presentation","routes/settings.mobile-presentation.tsx"),
   route("api/client/expired-portal","routes/api.client.expired-portal.ts"),
