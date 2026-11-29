@@ -1,18 +1,19 @@
+import labels from './staff-module-labels.json';
 type MobileIdentity={kind:'staff'|'client';role:string;permissions:string[]};
 
 // Match the permission enforced by each API, not the web menu's legacy aliases.
 export const STAFF_MODULES = [
-  { key: 'customers', label: 'Clients', permissions: ['customers.view'], icon: '♙' },
-  { key: 'billing', label: 'Billing & collections', permissions: ['billing.view', 'payments.view'], icon: '৳' },
-  { key: 'support', label: 'Support tickets', permissions: ['customers.view'], icon: '◌' },
-  { key: 'network', label: 'Network monitoring', permissions: ['network.nms.view'], icon: '⌁' },
-  { key: 'hrm', label: 'Attendance & field work', permissions: ['hrm.attendance.self'], icon: '◷' },
-  { key: 'branches', label: 'Branch / POP', permissions: ['branches.manage'], icon: '⌖', adminOnly: true },
-  { key: 'reports', label: 'Reports', permissions: ['customers.view', 'billing.view', 'payments.view', 'audit.view'], icon: '▤' },
-  { key: 'btrc', label: 'BTRC Reports', permissions: ['btrc.dis.view'], icon: '▥', adminOnly: true },
-  { key: 'olt', label: 'OLT Monitoring', permissions: ['network.nms.view'], icon: '◉' },
-  { key: 'accounting', label: 'Network Accounting', permissions: ['btrc.accounting.view'], icon: '▦' },
-  { key: 'paymentSettings', label: 'Payment Settings', permissions: ['payments.settlement.view', 'payments.settlement.settings'], icon: '৳', adminOnly: true },
+  { key: 'customers', label: labels.customers, permissions: ['customers.view'], icon: '♙' },
+  { key: 'billing', label: labels.billing, permissions: ['billing.view', 'payments.view'], icon: '৳' },
+  { key: 'support', label: labels.support, permissions: ['customers.view'], icon: '◌' },
+  { key: 'network', label: labels.network, permissions: ['network.nms.view'], icon: '⌁' },
+  { key: 'hrm', label: labels.hrm, permissions: ['hrm.attendance.self'], icon: '◷' },
+  { key: 'branches', label: labels.branches, permissions: ['branches.manage'], icon: '⌖', adminOnly: true },
+  { key: 'reports', label: labels.reports, permissions: ['customers.view', 'billing.view', 'payments.view', 'audit.view'], icon: '▤' },
+  { key: 'btrc', label: labels.btrc, permissions: ['btrc.dis.view'], icon: '▥', adminOnly: true },
+  { key: 'olt', label: labels.olt, permissions: ['network.nms.view'], icon: '◉' },
+  { key: 'accounting', label: labels.accounting, permissions: ['btrc.accounting.view'], icon: '▦' },
+  { key: 'paymentSettings', label: labels.paymentSettings, permissions: ['payments.settlement.view', 'payments.settlement.settings'], icon: '৳', adminOnly: true },
 ] as const;
 
 export type StaffModuleKey = (typeof STAFF_MODULES)[number]['key'];
