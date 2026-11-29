@@ -15,6 +15,7 @@ function loadTs(file,imports={},source=readFileSync(file,'utf8')){
  return exports;
 }
 const auth=loadTs('app/lib/auth.server.ts');
+const continuity=loadTs('app/lib/session-continuity.server.ts');
 const geo=loadTs('app/lib/hrm-login-geofence.ts');
 const route=loadTs('app/routes/api.session-location.tsx',{'../lib/auth.server':auth,'../lib/hrm-login-geofence':geo});
 // Retain the existing sign-in GPS gate while improving its session regressions.
@@ -32,6 +33,7 @@ for(const statement of ts.createSourceFile('workers/app.ts',workerSource,ts.Scri
  }
 }
 workerImports['../app/lib/auth.server']=auth;
+workerImports['../app/lib/session-continuity.server']=continuity;
 workerImports['react-router']={createRequestHandler:()=>async(request,context)=>{
  dispatched++;
  assert.equal(new URL(request.url).pathname,'/api/session-location','Only the tested self-location route may reach this dispatcher');
@@ -378,6 +380,30 @@ test('explicit GET scope deduplicates reads but never shares across requests or 
 test('diagnostic reasons never expose raw database or token details',async()=>{
  assert.equal(auth.sessionVerifyReason(Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.')),'D1_OVERLOAD');
  assert.equal(auth.sessionVerifyReason(Error('D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR')),'D1_PATTERN_LIMIT');
+});
+test('signed continuity survives two transient read retries without granting route access or extending its deadline',async()=>{
+ const f=await fixture();
+ try{
+  f.env.SESSION_GRACE_HMAC_KEY='b'.repeat(64);f.env.PAYMENT_POLICY_MODE='owner_standalone';
+  const doc=(path,cookie,method='GET')=>new Request(origin+path,{method,headers:{Cookie:cookie}});
+  const base='jupiter_session='+token,headers=new Headers();
+  await continuity.issueContinuity(f.env,doc('/',base),'staff',token,headers);
+  const proof=headers.get('Set-Cookie').split(';')[0],cookie=base+'; '+proof;
+  assert.match(headers.get('Set-Cookie'),/Secure; HttpOnly; SameSite=Strict; Max-Age=300/);
+  assert.ok(await continuity.hasContinuity(f.env,doc('/',cookie),'staff',token));
+  assert.equal(await continuity.hasContinuity(f.env,doc('/',cookie),'client',token),false);
+  assert.equal(await continuity.hasContinuity(f.env,doc('/',cookie),'staff','e'.repeat(64)),false);
+  const read=f.env.CACHE.get.bind(f.env.CACHE);let tries=0;
+  f.env.CACHE.get=async key=>{if(key===sessionKey){tries++;throw Error('KV network timeout')}return read(key)};
+  const before=dispatched,start=Date.now(),res=await worker.fetch(doc('/staff-permissions',cookie),f.env,{});
+  assert.equal(res.status,200);assert.equal(res.headers.get('X-Session-State'),'grace');assert.match(await res.text(),/http-equiv="refresh"/);
+  assert.equal(tries,3);assert.ok(Date.now()-start>=675);assert.equal(res.headers.get('Set-Cookie'),null);assert.equal(dispatched,before);
+  const api=await worker.fetch(doc('/api/unknown-admin-route',cookie,'POST'),f.env,{});assert.equal(api.status,503);assert.equal(dispatched,before);
+  const transport=await worker.fetch(doc('/staff-permissions.data',cookie),f.env,{});assert.equal(transport.headers.get('X-Remix-Reload-Document'),'true');
+  f.env.CACHE.get=async key=>key==='auth:revoked:'+token?'1':read(key);
+  const revoked=await worker.fetch(doc('/staff-permissions',cookie),f.env,{});assert.equal(revoked.status,302);assert.equal(revoked.headers.get('X-Session-State'),null);
+  const initial=now;try{now+=300000;assert.equal(await continuity.hasContinuity(f.env,doc('/',cookie),'staff',token),false)}finally{now=initial}
+ }finally{f.close()}
 });
 let failed=0;
 for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}

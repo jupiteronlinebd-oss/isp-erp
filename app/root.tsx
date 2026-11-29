@@ -294,6 +294,7 @@ export default function App() {
         if(response.status===401&&(await response.json() as {should_logout?:boolean}).should_logout===true&&!disposed)window.location.assign(client?"/client/login":"/login?reason=expired");
       }catch{/* Retry a transient failure on the next foreground heartbeat. */}finally{inFlight=false;}
     };
+    void heartbeat();
     const timer=window.setInterval(heartbeat,60_000);
     document.addEventListener("visibilitychange",heartbeat);
     return ()=>{disposed=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",heartbeat);};

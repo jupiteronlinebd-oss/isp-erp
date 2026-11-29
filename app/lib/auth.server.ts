@@ -1,16 +1,29 @@
-export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string; STAFF_SESSION_D1_MODE?:string; PAYMENT_POLICY_MODE?:string; PAYMENT_POLICY_TENANT_ID?:string; PAYMENT_POLICY_DB?:D1Database; STAFF_WEBAUTHN_ORIGIN?:string };
+export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string; SESSION_GRACE_HMAC_KEY?:string; STAFF_SESSION_D1_MODE?:string; PAYMENT_POLICY_MODE?:string; PAYMENT_POLICY_TENANT_ID?:string; PAYMENT_POLICY_DB?:D1Database; STAFF_WEBAUTHN_ORIGIN?:string };
 export type StaffSession = { staffId:number; name:string; email:string; role:string; permissions:string[] };
 export type AdminSession = StaffSession;
 // Finite, revocable session; no ten-minute inactivity expiry.
 export const SESSION_TTL_SECONDS=30*24*60*60;
 export const REMEMBER_SESSION_TTL_SECONDS=30*24*60*60;
+export class SessionReadUnavailable extends Error {}
+export function transientSessionFailure(error:unknown){
+ const message=error instanceof Error?error.message:String(error);
+ if(/no such (column|table)|syntax error|constraint|unauthorized|forbidden|permission denied/i.test(message))return false;
+ return /timeout|timed out|temporar|busy|locked|overload|network|connection (reset|lost)|internal error|D1_ERROR.*(?:reset|unavailable)|(?:KV|D1).*(?:429|503|rate limit)/i.test(message);
+}
+export async function readSessionPair(store:KVNamespace,key:string,revokedKey:string):Promise<string|null>{
+ const [raw,revoked]=await Promise.allSettled([retrySessionRead(()=>store.get(key)),retrySessionRead(()=>store.get(revokedKey))]);
+ if(raw.status==="fulfilled"&&!raw.value||revoked.status==="fulfilled"&&revoked.value==="1")return null;
+ if(raw.status==="rejected")throw raw.reason;
+ if(revoked.status==="rejected")throw revoked.reason;
+ return raw.value;
+}
 // Retry only idempotent reads on transient storage errors. Never retry mutations.
 export async function retrySessionRead<T>(read:()=>Promise<T>):Promise<T>{
  for(let attempt=0;;attempt++){
   try{return await read();}catch(error){
-   const message=error instanceof Error?error.message:String(error);
-   if(attempt>=2||!/timeout|timed out|temporar|busy|locked|overload|network|connection reset|internal error|D1_ERROR.*(?:reset|unavailable)/i.test(message))throw error;
-   await new Promise<void>(resolve=>setTimeout(resolve,attempt===0?10:25));
+   if(!transientSessionFailure(error))throw error;
+   if(attempt>=2)throw new SessionReadUnavailable(error instanceof Error?error.message:String(error));
+   await new Promise<void>(resolve=>setTimeout(resolve,attempt===0?200:500));
   }
  }
 }
@@ -51,8 +64,8 @@ async function readStoredStaffSession(env:AuthEnv,token:string,tenant=sessionSto
   if(!row||row.revoked_at_ms!==null||!Number.isSafeInteger(row.expires_at_ms)||row.expires_at_ms<=Date.now())return null;
   return {staffId:row.staff_id,createdAt:row.created_at_ms,lastActivityAt:row.last_activity_at_ms,geoEnforced:row.geo_enforced===1,rememberMe:row.remember_me===1};
  }
- const [stored,revoked]=await Promise.all([retrySessionRead(()=>env.CACHE.get("auth:session:"+token)),retrySessionRead(()=>env.CACHE.get("auth:revoked:"+token))]);
- if(!stored||revoked==="1")return null;
+ const stored=await readSessionPair(env.CACHE,"auth:session:"+token,"auth:revoked:"+token);
+ if(!stored)return null;
  try{const parsed=JSON.parse(stored);return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:null;}catch{return null;}
 }
 async function revokeD1StaffSession(env:AuthEnv,tenant:string,token:string){

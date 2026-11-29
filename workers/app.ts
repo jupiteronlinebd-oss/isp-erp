@@ -13,7 +13,9 @@ import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
 import { runCustomerSchedules } from "../app/lib/customer-scheduler.server";
 import { getStaffSession, beginStaffVerification, sessionVerifyReason, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
-import { getClientSession } from "../app/lib/client-auth.server";
+import {getClientSession,readClientSessionToken} from "../app/lib/client-auth.server";
+import {SessionReadUnavailable,readSessionToken} from "../app/lib/auth.server";
+import {clearContinuity,continuityNavigation,hasContinuity,issueContinuity} from "../app/lib/session-continuity.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { readDailyBillingPreflight } from "../app/lib/daily-billing-preflight";
 // @ts-expect-error Existing JavaScript module has no declaration; covered by month-end regression tests.
@@ -1484,7 +1486,15 @@ export default {
     }
 
     if (isClientOnlyPath) {
-      const client = await getClientSession(env as AuthEnv, request);
+      let client;
+      try{client=await getClientSession(env as AuthEnv,request,{throwOnError:true})}
+      catch(error){
+        if((env as AuthEnv).SESSION_GRACE_HMAC_KEY&&error instanceof SessionReadUnavailable&&await hasContinuity(env,request,"client",readClientSessionToken(request))){
+          const response=continuityNavigation(request,page);
+          if(response)return securityHeaders(response);
+        }
+        return securityHeaders(Response.json({success:false,retryable:true},{status:503,headers:{"Retry-After":"5"}}));
+      }
       if (!client) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Client authentication required" }, { status: 401 }));
         return signInRedirect(request, "/login", page !== path);
@@ -1502,6 +1512,10 @@ export default {
         beginStaffVerification(env as AuthEnv,request);
         session = await getStaffSession(env as AuthEnv, request, false, { throwOnError: true });
       } catch (error) {
+        if((env as AuthEnv).SESSION_GRACE_HMAC_KEY&&error instanceof SessionReadUnavailable&&await hasContinuity(env,request,"staff",readSessionToken(request))){
+          const response=continuityNavigation(request,page);
+          if(response)return securityHeaders(response);
+        }
         const reason=sessionVerifyReason(error);
         const message = "Session verification temporarily unavailable; retry shortly";
         // Preserve the existing 401/403 behavior for genuinely invalid sessions
@@ -1557,7 +1571,20 @@ export default {
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
     const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission,commercialPaybillOnly}));
-    return securityHeaders(response);
+    const secured=securityHeaders(response);
+    if((env as AuthEnv).SESSION_GRACE_HMAC_KEY&&!request.headers.has("Authorization")&&request.method==="POST"){
+      const cookies=secured.headers.getSetCookie();
+      for(const [kind,name] of [["staff","jupiter_session"],["client","jupiter_client_session"]] as const){
+        const issued=cookies.find(c=>c.startsWith(name+"="));
+        if(!issued)continue;
+        if(issued.startsWith(name+"=;"))secured.headers.append("Set-Cookie",clearContinuity(kind));
+        else if(response.ok&&["/api/login","/api/client/login","/api/portal/login","/api/mobile/unified-login"].includes(path)){
+          const token=issued.slice(name.length+1).split(";")[0];
+          await issueContinuity(env,request,kind,token,secured.headers);
+        }
+      }
+    }
+    return secured;
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
