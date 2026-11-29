@@ -123,7 +123,12 @@ async function verifyStaffSession(env:AuthEnv,request:Request,touchActivity=fals
  const token=readSessionToken(request);if(!token)return null;
  let stage="kv_session";
  try{
-  const key="auth:session:"+token;const [stored,revoked]=await Promise.all([env.CACHE.get(key),env.CACHE.get("auth:revoked:"+token)]);if(!stored||revoked==="1")return null;
+  const key="auth:session:"+token;
+  // Retry transient, idempotent KV reads using the same bounded policy as D1.
+  // A missing session or positive revocation is never treated as an outage;
+  // a failed revocation read must still fail closed, not fall back to a stale record.
+  const [stored,revoked]=await Promise.all([retrySessionRead(()=>env.CACHE.get(key)),retrySessionRead(()=>env.CACHE.get("auth:revoked:"+token))]);
+  if(!stored||revoked==="1")return null;
   let parsed:{staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number;rememberMe?:boolean}|null;
   try{parsed=JSON.parse(stored)}catch{return null;}
   if(!parsed||typeof parsed!=="object")return null;
