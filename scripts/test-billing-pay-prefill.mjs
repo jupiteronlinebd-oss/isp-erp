@@ -47,7 +47,8 @@ vm.runInNewContext(source,{exports,Request,Response,URL,URLSearchParams,Intl,Dat
    if(id.endsWith("payment-referenced-months"))return metadataExports;
    if(id.endsWith("BillingStatusAction"))return {QuickCollectDialog:props=>React.createElement("span",{"data-shared-customer":props.customerId})};
    if(id.endsWith("customer-branch-scope.server"))return {};
-   throw Error("Unexpected dependency "+id);
+   if(id.endsWith("/UnifiedSearchBar"))return require("./unified-search-fixture.cjs");
+      throw Error("Unexpected dependency "+id);
  }});
 const load=id=>exports.loader({request:new Request("https://erp.test/billing/collections?customer_id="+id),context:{cloudflare:{env:{DB:{prepare:statement}}}}});
 data=await load(2);

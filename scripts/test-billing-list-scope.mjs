@@ -419,6 +419,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
     if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus,details})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
+    if(name.endsWith('/UnifiedSearchBar'))return require('./unified-search-fixture.cjs');
     throw Error('Unexpected billing view dependency: '+name);
   },
   fetch:()=>{throw Error('Rendering/search GET must not call a mutation API');},

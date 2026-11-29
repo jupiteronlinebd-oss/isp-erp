@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import {useEffect,useMemo,useState} from "react";
 type DutyStatus="no_punch"|"on_duty"|"on_lunch"|"checked_out"|"incomplete"|"review_pending";
 type Punch={id:number;punch_type:string;occurred_at:string;source:string;processing_status:string;latitude:number|null;longitude:number|null;location_accuracy:number|null;location_name:string|null;selfie_url:string|null};
@@ -58,7 +59,7 @@ export default function EmployeeTracking(){
   <div style={{...card,display:"grid",gap:10}}>
    <div className="hrm-tracking-filters" style={{display:"flex",gap:10,alignItems:"end",flexWrap:"wrap"}}>
     <label style={{display:"grid",gap:5,fontSize:12,fontWeight:700,flex:"1 1 235px",minWidth:0}}>Find employee
-     <input style={input} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Staff name, department or username"/>
+     <UnifiedSearchBar value={search} onQuery={value => setSearch(value)} placeholder="Staff name, department or username" />
     </label>
     <label style={{display:"grid",gap:5,fontSize:12,fontWeight:700,minWidth:130}}>Duty status
      <select value={filter} onChange={e=>setFilter(e.target.value as DutyStatus|"all")} style={input}>

@@ -1,7 +1,6 @@
 import { AppearanceShortcut, useAppearanceShortcutVisible } from "../components/ThemeAppearanceProvider";
 import workspaceStyles from "../styles/operations-workspace.css?inline";
 import {useUiLanguage} from "../lib/use-ui-language";
-import { CustomerSearch } from "../components/CustomerSearch";
 import StaffAttendancePunch from "../components/StaffAttendancePunch";
 import { DashboardTopMenuEditor } from "../components/DashboardTopMenuEditor";
 import { CardRow, DashboardCardRows } from "../components/DashboardCardRows";
@@ -1006,7 +1005,6 @@ export default function DashboardPage() {
       <div className="jbd-role-identity">
         <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{tr("Dashboard")}</h1>
       </div>
-      {menuAccess.customers && <CustomerSearch t={tr}/>}
       <div className="jbd-command-actions">
         <AppearanceShortcut placement="pin_dashboard_top_bar" label={lang==="bn"?"চেহারা ও ডিসপ্লে":"Appearance & Display"}/>
         {visibleMenu.map(id=>{

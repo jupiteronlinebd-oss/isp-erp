@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Form, useActionData, useLocation, useNavigation } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -498,13 +499,7 @@ export function BranchWorkspace(data: WorkspaceData) {
           </nav>
           <div className="bp-filter">
             <label>
-              <input
-                type="search"
-                aria-label={t("Search directory")}
-                placeholder={t("Search directory")}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
+              <UnifiedSearchBar aria-label={t("Search directory")} placeholder={t("Search directory")} value={query} onQuery={value => setQuery(value)} />
             </label>
             {tab !== "branches" && (
               <select

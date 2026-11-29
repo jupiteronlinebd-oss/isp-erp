@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
 import { ListColumns, ListActions, ListActionDisclosure, GroupedListCells } from "../components/ListColumns";
@@ -13,7 +14,7 @@ import { VERIFIED_CUSTOMER_ONU_SQL } from "../lib/verified-customer-onu.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, useLoaderData, useSearchParams, useRevalidator, useNavigation } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
-import { useEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import { useEffect, useState, type ComponentPropsWithoutRef } from "react";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { getSmsConfig } from "../lib/sms";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
@@ -273,7 +274,6 @@ export default function BillingListPage(){
   };
   const d=useLoaderData<typeof loader>(); const [params]=useSearchParams(); const [expanded,setExpanded]=useState(false); const [selected,setSelected]=useState<number[]>([]); const [selectionNotice,setSelectionNotice]=useState(""); const [bulkBusy,setBulkBusy]=useState(false); const [bulkBox,setBulkBox]=useState(""); const [bulkStaff,setBulkStaff]=useState(""); const [extendDays,setExtendDays]=useState("30"); const [bulkTargetStatus,setBulkTargetStatus]=useState(""); const [bulkProfile,setBulkProfile]=useState(""); const [bulkDistrict,setBulkDistrict]=useState(""); const [bulkUpazila,setBulkUpazila]=useState(""); const revalidator=useRevalidator();
   const [bulkMode,setBulkMode]=useState("");
-  const searchInput=useRef<HTMLInputElement>(null);
   const navigation=useNavigation();
   useEffect(()=>{
     let stopped=false,inFlight=false;
@@ -281,7 +281,6 @@ export default function BillingListPage(){
     const timer=window.setInterval(()=>{void refresh().catch(()=>{});},30_000);
     return()=>{stopped=true;window.clearInterval(timer);};
   },[navigation.state,revalidator,bulkBusy]);
-  useEffect(()=>{const focus=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="k"){event.preventDefault();searchInput.current?.focus();}};document.addEventListener("keydown",focus);return()=>document.removeEventListener("keydown",focus);},[]);
 
   const urlFor=(p:number)=>{const x=new URLSearchParams(params);x.set("page",String(p));return "/billing/list?"+x.toString();};
   const pageItems=(()=>{if(d.pages<=7)return Array.from({length:d.pages},(_,i)=>i+1);const items=[1];const start=Math.max(2,d.page-1);const end=Math.min(d.pages-1,d.page+1);if(start>2)items.push(0);for(let p=start;p<=end;p++)items.push(p);if(end<d.pages-1)items.push(0);items.push(d.pages);return items;})();
@@ -468,11 +467,10 @@ export default function BillingListPage(){
       <Form method="get" action="/billing/list" className="bl-main-filters" role="search" aria-label={t("Billing List")} data-erp-style="item:billing-list-search">
         <input type="hidden" name="limit" value={d.showAll?"all":String(d.limit)}/><input type="hidden" name="period" value={d.billingPeriod}/>
         {Array.from(params.entries()).filter(([key])=>!["limit","period","page","q","zone","package","payment_method"].includes(key)).map(([key,value])=><input key={key} type="hidden" name={key} value={value}/>)}
-        <div className="bl-search-box"><input ref={searchInput} id="billing-list-search-input" data-list-search type="search" name="q" aria-label={t("Search")} defaultValue={d.f.q} placeholder={t(d.canSearchNetwork?"Name, code, PPPoE, mobile, MAC, OLT/ONU…":"Name, code, PPPoE, mobile…")} /><kbd>Ctrl K</kbd></div>
+        <UnifiedSearchBar id="billing-list-search-input" data-list-search name="q" aria-label={t("Search")} defaultValue={d.f.q} placeholder={t(d.canSearchNetwork?"Name, code, PPPoE, mobile, MAC, OLT/ONU…":"Name, code, PPPoE, mobile…")} />
         <select aria-label={t("Zone")} name="zone" defaultValue={d.f.zone}><option value="">{t("All Zones")}</option>{(d.zones as any[]).map(zone=><option key={zone.id} value={zone.id}>{zone.name}</option>)}</select>
         <select aria-label={t("Package")} name="package" defaultValue={d.f.pkg}><option value="">{t("All Packages")}</option>{(d.packages as any[]).map(pkg=><option key={pkg.id} value={pkg.id}>{pkg.name}</option>)}</select>
         <select disabled={!d.canFilterMethod} aria-label={t("Payment Method")} name="payment_method" defaultValue={d.f.method}><option value="">{t("All Methods")}</option>{[["cash","Cash"],["bkash","bKash"],["nagad","Nagad"],["bank","Bank"]].map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select>
-        <button type="submit" className="bl-btn bl-blue bl-search-submit" aria-label={t("Search")} title={t("Search")}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button>
       </Form>
       <nav className="bl-quickbar" aria-label={t("Billing quick filters")}><div className="bl-quick-pills">
     <Link className={!d.f.payment?"is-active":""} to={filterUrl({payment_status:""})}>{allClientsLabel} <b>{Number(ps.total_clients||0).toLocaleString("en-BD")}</b></Link>

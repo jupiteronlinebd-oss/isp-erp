@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useEffect, useMemo, useState } from "react";
 import { redirect, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
@@ -178,7 +179,7 @@ export default function NetworkTrafficGraphs(){
    <p style={{fontSize:12,color:"#64748b",margin:"0 0 10px"}}>Cacti-style: select one or more discovered interfaces. A graph is created only after you click Create Selected Graphs. Router-wide aggregate is optional, not automatically selected.</p>
    {!hasDevice?<p style={{fontSize:13,color:"#64748b"}}>{t("Select a device above to discover its available interfaces.")}</p>:<>
     <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginBottom:10}}>
-     <input style={{...inputStyle,maxWidth:270,flex:"1 1 160px"}} placeholder={t("Search interface or port")} value={filterInterfaces} onChange={e=>setFilterInterfaces(e.target.value)}/>
+     <UnifiedSearchBar placeholder={t("Search interface or port")} value={filterInterfaces} onQuery={value => setFilterInterfaces(value)} />
      <button style={buttonStyle} disabled={!data?.canConfigure} onClick={()=>setSelectedForCreate(ports.filter(n=>n.toLowerCase().includes(filterInterfaces.trim().toLowerCase())).slice(0,30))}>Select visible (max 30)</button>
      <button style={buttonStyle} disabled={!selectedForCreate.length} onClick={()=>setSelectedForCreate([])}>Clear</button>
     </div>

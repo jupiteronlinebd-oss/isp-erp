@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router";
@@ -76,7 +77,7 @@ export function CustomerBillsPanel({ customerId, compact = false, from, to, init
       <div className="cb-totals"><div><small>{bn ? "মোট বিল" : "Total Billed"}</small><strong>{money(rows.reduce((sum, row) => sum + amountOf(row.amount), 0))}</strong></div>
         <div><small>{bn ? "পরিশোধ ও ছাড়" : "Paid & Discounts"}</small><strong>{money(rows.reduce((sum, row) => sum + amountOf(row.completed_amount) + amountOf(row.completed_discount), 0))}</strong></div>
         <div><small>{t("Due")}</small><strong>{money(rows.reduce((sum, row) => sum + amountOf(row.due), 0))}</strong></div></div>
-      <div className="cb-toolbar"><input type="search" aria-label={bn ? "বিল খুঁজুন" : "Search generated bills"} placeholder={bn ? "বিল নম্বর, মাস, প্যাকেজ, মন্তব্য…" : "Invoice, month, package, remarks…"} value={query} onChange={event => setQuery(event.target.value)} />
+      <div className="cb-toolbar"><UnifiedSearchBar aria-label={bn ? "বিল খুঁজুন" : "Search generated bills"} placeholder={bn ? "বিল নম্বর, মাস, প্যাকেজ, মন্তব্য…" : "Invoice, month, package, remarks…"} value={query} onQuery={value => setQuery(value)} />
         <select aria-label={t("Invoice status")} value={status} onChange={event => setStatus(event.target.value)}><option value="all">{t("All statuses")}</option>
           {[...new Set(profile.invoices.map(row => row.status))].map(value => <option key={value} value={value}>{t(value === "paid" ? "Paid" : value === "partial" ? "Partial" : value === "unpaid" ? "Due" : value)}</option>)}</select>
         <button type="button" aria-label={t("Refresh List")} disabled={loading} onClick={() => setRevision(value => value + 1)}>↻</button></div>

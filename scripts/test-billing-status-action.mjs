@@ -1,3 +1,4 @@
+import sharedSearch from "./unified-search-fixture.cjs";
 // Exercise the real payment UI with isolated loader/fetch boundaries. No live transactions.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -537,7 +538,8 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/routes/daily-collecti
    if(name==="../lib/payment-referenced-months")return metadataExports;
    if(name==="../lib/ui-settings.server")return {requirePrint:async()=>{}};
    if(["react","react-router","react/jsx-runtime","../components/BillingStatusAction","../components/BillReceiveButton","../lib/use-ui-language"].includes(name)||name.endsWith(".css"))return {};
-   throw new Error("Unexpected collection import "+name);
+   if(name.endsWith("/UnifiedSearchBar"))return sharedSearch;
+      throw new Error("Unexpected collection import "+name);
  }
 });
 const request=(query)=>routeExports.loader({request:new Request("https://erp.example.invalid/billing/collections?"+query),context:{cloudflare:{env:{DB:{prepare:statement}}}}});

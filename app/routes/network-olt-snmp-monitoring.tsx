@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { UiText } from "../components/UiText";
 import { ECOM_OLT_POLICY } from "../lib/ecom-olt-policy";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
@@ -140,8 +141,7 @@ export default function OltSnmpMonitoring() {
         })}</tbody></table></div>
     </section>
     <Form method="get" style={{ display: "flex", flexWrap: "wrap", gap: 9 }}>
-      <input name="q" defaultValue={q} placeholder="Search Router / OLT / PON / ONU / Status" maxLength={80} style={{ flex: "1 1 280px", padding: 10, border: "1px solid #d4e0e9", borderRadius: 8 }}/>
-      <button type="submit" style={{ padding: "9px 15px", background: "#164565", border: 0, color: "white", borderRadius: 8 }}><UiText value={"Search"} /></button>
+      <UnifiedSearchBar name="q" defaultValue={q} placeholder="Search Router / OLT / PON / ONU / Status" maxLength={80} />
     </Form>
     <section style={pane}>
       <h2 style={{ margin: "0 0 12px", fontSize: 18 }}><UiText value={"PON Status ("} />{pons.length}<UiText value={")"} /></h2>

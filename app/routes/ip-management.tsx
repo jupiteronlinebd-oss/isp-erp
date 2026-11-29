@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import IpamLiveMap from "../components/IpamLiveMap";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { useEffect, useMemo, useState } from "react";
@@ -44,7 +45,7 @@ return <main className="ipam-page">
     {error&&<p role="alert" className="ipam-alert">{error}</p>}
     <section className="ipam-panel" data-menu-key="ipam-networks">
       <div className="ipam-panel-head"><h2>{t("Saved Networks")}</h2>
-        <input name="ipam-network-search" type="search" aria-label={t("Search network / CIDR")} placeholder={t("Search network / CIDR")} value={query} onChange={e=>setQuery(e.target.value)}/></div>
+        <UnifiedSearchBar name="ipam-network-search" aria-label={t("Search network / CIDR")} placeholder={t("Search network / CIDR")} value={query} onQuery={value => setQuery(value)} /></div>
       {loading?<p className="ipam-empty-compact">{t("Loading...")}</p>:!filtered.length?<p className="ipam-empty-compact">{t(query?"No matching networks":"No saved networks yet.")}</p>:
         <div className="ipam-table-wrap" role="region" tabIndex={0} aria-label={t("Saved Networks")}><table className="ipam-table"><thead><tr>
         {["Name / CIDR","Type","Gateway / Pool","Location","Status","Allocation","Action"].map(key=><th scope="col" key={key}>{t(key)}</th>)}</tr></thead>
