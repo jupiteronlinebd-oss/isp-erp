@@ -30,13 +30,21 @@ const reviewedFonts = new Map([
   ]
 ]);
 const fontLicenses = new Set([...reviewedFonts.values()].map(font=>font.license));
+const logAgentSources = new Set([
+  "tools/oracle-receiver/app/receiver.py",
+  "tools/oracle-receiver/portable/README.md",
+  "tools/oracle-receiver/portable/compose.yaml",
+  "tools/oracle-receiver/portable/start-ubuntu.sh",
+  "tools/oracle-receiver/portable/start-windows.ps1"
+]);
+const logAgentRoute = "app/routes/log-agent-download.ts";
 export function permittedExportPath(path){
  if(typeof path!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,239}$/.test(path))return false;
  const parts=path.split("/");
  if(parts.some(s=>!s||s.startsWith(".")||/^(node_modules|dist|build|artifacts|coverage|data|dumps|uploads|backups|snapshots|private|secrets|credentials|certificates)$/i.test(s)))return false;
  if(/(^|[._/-])(env|secrets?|credentials?|seed|dump|private-key|service-account)([._/-]|$)/i.test(path))return false;
  if(/(^|\/)(wrangler[^/]*|docker-compose\.override[^/]*)(\/|$)/i.test(path))return false;
- return reviewedFonts.has(path)||fontLicenses.has(path)||rootFiles.has(path)||(/^(app|workers|apps|packages|scripts|migrations)\//.test(path)&&allowedSuffix.test(path));
+ return logAgentSources.has(path)||reviewedFonts.has(path)||fontLicenses.has(path)||rootFiles.has(path)||(/^(app|workers|apps|packages|scripts|migrations)\//.test(path)&&allowedSuffix.test(path));
 }
 // Heuristic defense in depth, not a proof that arbitrary proprietary source is
 // safe to distribute. The manifest reviewer must check branding, licensing,
@@ -75,6 +83,7 @@ export function exportReviewedSource({repo,manifest,output}){
   }else checkContent(bytes);
   prepared.push({path:item.path,bytes,mode:record[1]==="100755"?0o700:0o600});
  }
+ if(seen.has(logAgentRoute) && [...logAgentSources].some(path=>!seen.has(path)))throw Error("Missing reviewed log-agent source dependency");
  // Validate all data before creating the exclusive output directory.
  mkdirSync(target,{mode:0o700});
  try{

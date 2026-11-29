@@ -87,6 +87,7 @@ export default [
   route("reports/btrc-dis", "routes/btrc-dis-report.tsx"),
   route("reports/btrc-ip-log", "routes/cloud-ip-log-report.tsx"),
   route("reports/btrc-ip-log.csv", "routes/cloud-ip-log-download.ts"),
+  route("downloads/log-agent", "routes/log-agent-download.ts"),
   route("reports/btrc-ip-log.xlsx", "routes/cloud-ip-log-xlsx.ts"),
   route("reports/btrc-ip-log.print", "routes/cloud-ip-log-print.ts"),
   route("reports/btrc-traffic-graph", "routes/btrc-traffic-graph.tsx"),

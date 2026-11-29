@@ -16,7 +16,14 @@ try{
  symlinkSync("../.env",join(repo,"app/link.ts"));
  const git=(...args)=>execFileSync("git",["-C",repo,...args],{stdio:["ignore","pipe","pipe"]}).toString().trim();
  git("init");git("add",".");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-m","Synthetic export fixture");
-  const fontPaths = [["public/fonts/appearance/noto-sans-bengali-bengali-wght-normal.woff2","public/fonts/appearance/noto-sans-bengali.OFL.txt"],["public/fonts/appearance/plus-jakarta-sans-latin-wght-normal.woff2","public/fonts/appearance/plus-jakarta-sans.OFL.txt"]];
+  const logAgentPaths = ["tools/oracle-receiver/app/receiver.py","tools/oracle-receiver/portable/README.md","tools/oracle-receiver/portable/compose.yaml","tools/oracle-receiver/portable/start-ubuntu.sh","tools/oracle-receiver/portable/start-windows.ps1"];
+ mkdirSync(join(repo,"tools/oracle-receiver/app"),{recursive:true});
+ mkdirSync(join(repo,"tools/oracle-receiver/portable"),{recursive:true});
+ for(const path of logAgentPaths)writeFileSync(join(repo,path),readFileSync(new URL("../"+path,import.meta.url)));
+ mkdirSync(join(repo,"app/routes"),{recursive:true});
+ writeFileSync(join(repo,"app/routes/log-agent-download.ts"),"export const fixture = true;\n");
+ git("add","tools","app/routes");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-m","Reviewed receiver fixtures");
+ const fontPaths = [["public/fonts/appearance/noto-sans-bengali-bengali-wght-normal.woff2","public/fonts/appearance/noto-sans-bengali.OFL.txt"],["public/fonts/appearance/plus-jakarta-sans-latin-wght-normal.woff2","public/fonts/appearance/plus-jakarta-sans.OFL.txt"]];
  mkdirSync(join(repo,"public/fonts/appearance"),{recursive:true});
  for(const paths of fontPaths)for(const path of paths)writeFileSync(join(repo,path),readFileSync(new URL("../"+path,import.meta.url)));
  git("add","public");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-m","Reviewed distributable font fixtures");
@@ -42,6 +49,10 @@ try{
  assert.throws(()=>run([row("app/good.ts","wrong hash")],"bad"));
  assert.throws(()=>run([row("app/good.ts",good),row("app/good.ts",good)],"bad"));
  assert.throws(()=>exportReviewedSource({repo,manifest:manifest([row("app/good.ts",good)]),output:join(repo,"output")}));
+ const logAgentRows = ["app/routes/log-agent-download.ts",...logAgentPaths].map(path=>row(path,readFileSync(join(repo,path))));
+ assert.equal(run(logAgentRows,"log-agent").files,6);
+ assert.throws(()=>run(logAgentRows.slice(0,-1),"incomplete-log-agent"));
+ assert.equal(permittedExportPath("tools/oracle-receiver/portable/another.ps1"),false);
  const fontRows=fontPaths.flat().map(path=>row(path,readFileSync(join(repo,path))));
  assert.equal(run(fontRows,"fonts").files,4);
  for(const item of fontRows)assert.deepEqual(readFileSync(join(temp,"fonts",item.path)),readFileSync(join(repo,item.path)));

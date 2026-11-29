@@ -2,18 +2,45 @@ import os
 import json
 import hmac
 import sqlite3
+import shutil
+from pathlib import Path
 import socket
 from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-DB = "/data/receiver.db"
+# Keep the existing Docker storage and listener defaults for old installations.
+DB = os.environ.get("COLLECTOR_DB_PATH", "/data/receiver.db")
+if not Path(DB).is_absolute():
+    raise ValueError("COLLECTOR_DB_PATH must be an absolute path")
+BIND_HOST = os.environ.get("COLLECTOR_BIND_HOST", "0.0.0.0")
+BIND_PORT = int(os.environ.get("COLLECTOR_BIND_PORT", "8080"))
+MIN_FREE_BYTES = int(os.environ.get("COLLECTOR_MIN_FREE_BYTES", "0"))
 TOKEN = os.environ["COLLECTOR_TOKEN"]
+if not 1 <= BIND_PORT <= 65535 or MIN_FREE_BYTES < 0 or not TOKEN.strip():
+    raise ValueError("Invalid collector port, storage reserve or credential")
 MAX_BODY = 1024 * 1024
 READ_TIMEOUT_SECONDS = 10
 
 class EventConflict(ValueError):
     """An immutable event ID was reused for different event content."""
+
+class StorageReserve(ValueError):
+    """The selected local volume is at or below its configured free-space reserve."""
+
+def has_storage_reserve():
+    return not MIN_FREE_BYTES or shutil.disk_usage(Path(DB).parent).free > MIN_FREE_BYTES
+
+def storage_ready():
+    if not has_storage_reserve():
+        return False
+    path = Path(DB)
+    if not path.is_file():
+        return False
+    # Read-only: never create or repair a missing volume from a health request.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.execute("SELECT event_id FROM events LIMIT 1").fetchone()
+    return True
 
 def reject_nonfinite(value):
     raise ValueError("Non-finite JSON number")
@@ -55,11 +82,18 @@ def persist_event(event):
     # Close every request's connection as well as committing before its ACK.
     with closing(connect()) as db:
         with db:
-            cursor = db.execute(
-                "INSERT OR IGNORE INTO events VALUES (?, ?, ?, ?)",
-                (event["event_id"], event["source"], payload, now)
-            )
-            duplicate = cursor.rowcount != 1
+            if has_storage_reserve():
+                cursor = db.execute(
+                    "INSERT OR IGNORE INTO events VALUES (?, ?, ?, ?)",
+                    (event["event_id"], event["source"], payload, now)
+                )
+                duplicate = cursor.rowcount != 1
+            else:
+                # A previously committed retry can still receive its exact ACK.
+                # Never delete existing records or ACK an unwritten new event.
+                if not db.execute("SELECT 1 FROM events WHERE event_id=?", (event["event_id"],)).fetchone():
+                    raise StorageReserve("Local storage reserve reached")
+                duplicate = True
             if duplicate:
                 existing = db.execute(
                     "SELECT source, payload FROM events WHERE event_id=?",
@@ -92,18 +126,31 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def authorized(self):
+        headers = self.headers.get_all("Authorization", [])
+        return len(headers) == 1 and hmac.compare_digest(
+            headers[0].encode("utf-8"), ("Bearer " + TOKEN).encode("utf-8")
+        )
+
     def do_GET(self):
         if self.path == "/health":
-            self.reply(200, {"status": "ok"})
-        else:
-            self.reply(404, {"error": "not_found"})
+            return self.reply(200, {"status": "ok"})
+        if self.path == "/ready":
+            if not self.authorized():
+                return self.reply(401, {"error": "unauthorized"})
+            try:
+                if storage_ready():
+                    return self.reply(200, {"status": "ready"})
+            except (OSError, sqlite3.Error):
+                pass
+            return self.reply(503, {"status": "storage_unavailable"})
+        return self.reply(404, {"error": "not_found"})
 
     def do_POST(self):
         if self.path != "/ingest":
             return self.reply(404, {"error": "not_found"})
 
-        auth = self.headers.get("Authorization", "")
-        if not hmac.compare_digest(auth.encode("utf-8"), ("Bearer " + TOKEN).encode("utf-8")):
+        if not self.authorized():
             return self.reply(401, {"error": "unauthorized"})
 
         try:
@@ -140,16 +187,18 @@ class Handler(BaseHTTPRequestHandler):
 
         except EventConflict:
             self.reply(409, {"ack": False, "error": "event_id_conflict"})
-        except (ValueError, TypeError, UnicodeError, RecursionError):
-            self.reply(400, {"error": "invalid_request"})
         except (socket.timeout, TimeoutError):
             self.close_connection = True
-            self.reply(408, {"error": "request_timeout"})
-        except sqlite3.Error:
-            self.reply(503, {"error": "storage_unavailable"})
+            return self.reply(408, {"error": "request_timeout"})
+        except (StorageReserve, OSError, sqlite3.Error):
+            return self.reply(503, {"ack": False, "error": "storage_unavailable"})
+        except (ValueError, TypeError, UnicodeError, RecursionError):
+            self.reply(400, {"error": "invalid_request"})
 
 if __name__ == "__main__":
+    if not Path(DB).parent.is_dir():
+        raise RuntimeError("Collector storage directory does not exist")
     with closing(connect()):
         pass
-    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+    ThreadingHTTPServer((BIND_HOST, BIND_PORT), Handler).serve_forever()
 
