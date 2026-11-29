@@ -66,6 +66,7 @@ node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
 python3 scripts/test-nms-onu-pppoe-mapping.py
 node --experimental-vm-modules scripts/test-staff-api-scope.mjs
+node --test scripts/test-staff-permission-matrix.mjs
 node --experimental-vm-modules scripts/test-dashboard-scope.mjs
 node --experimental-vm-modules scripts/test-billing-list-scope.mjs
 node scripts/test-sms-preview.mjs

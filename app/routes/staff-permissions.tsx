@@ -1,122 +1,236 @@
-import { useUiLanguage } from "../lib/use-ui-language";
-import { useState } from "react";
-import { useLoaderData } from "react-router";
+import { useEffect, useState } from "react";
+import { useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { useUiLanguage } from "../lib/use-ui-language";
+import "../styles/staff-permission-matrix.css";
 
-export async function loader({context,request}:LoaderFunctionArgs) {
-  const env=context.cloudflare.env as AuthEnv;
-  const session=await getStaffSession(env,request);
-  if(!session || (session.role!=="admin" && session.role!=="super_admin")) throw new Response("Administrator permission required",{status:403});
-  const [roles,staff,permissions]=await Promise.all([
-    env.DB.prepare("SELECT id,role_key,role_name,description FROM roles WHERE role_key NOT IN ('admin','super_admin') ORDER BY role_name").all(),
-    env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,GROUP_CONCAT(r.role_key) AS assigned_roles FROM staff s LEFT JOIN staff_role_assignments a ON a.staff_id=s.id LEFT JOIN roles r ON r.id=a.role_id GROUP BY s.id ORDER BY s.name").all(),
-    env.DB.prepare("SELECT p.permission_key,p.module,p.action,p.description,r.role_key,COALESCE(rp.allowed,0) AS allowed FROM permissions p CROSS JOIN roles r LEFT JOIN role_permissions rp ON rp.permission_id=p.id AND rp.role_id=r.id WHERE r.role_key NOT IN ('admin','super_admin') ORDER BY r.role_name,p.module,p.action").all()
+type Role = { role_key: string; role_name: string };
+type Staff = { id: number; name: string; email: string; role: string; is_active: number; assigned_roles: string | null };
+type Permission = { permission_key: string; module: string; action: string; description: string | null };
+type RolePermission = Permission & { role_key: string; allowed: number };
+type StaffPermission = Permission & { effective: boolean; role_granted: number; override_allowed: number | null };
+type StaffMatrix = { staff: Staff; canManage: boolean; permissions: StaffPermission[] };
+type Change = { permission_key: string; allowed: boolean };
+type Mode = "inherit" | "allow" | "deny";
+type AccessLevel = "none" | "read" | "write" | "full";
+
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  const env = context.cloudflare.env as AuthEnv;
+  const session = await getStaffSession(env, request);
+  if (!session || !["admin", "super_admin"].includes(session.role)) {
+    throw new Response("Administrator permission required", { status: 403 });
+  }
+  const [roles, staff, permissions] = await Promise.all([
+    env.DB.prepare("SELECT role_key,role_name FROM roles WHERE role_key NOT IN ('admin','super_admin') ORDER BY role_name").all<Role>(),
+    env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,GROUP_CONCAT(r.role_key) AS assigned_roles FROM staff s LEFT JOIN staff_role_assignments a ON a.staff_id=s.id LEFT JOIN roles r ON r.id=a.role_id GROUP BY s.id ORDER BY s.name").all<Staff>(),
+    env.DB.prepare("SELECT p.permission_key,p.module,p.action,p.description,r.role_key,COALESCE(rp.allowed,0) AS allowed FROM permissions p CROSS JOIN roles r LEFT JOIN role_permissions rp ON rp.permission_id=p.id AND rp.role_id=r.id WHERE r.role_key NOT IN ('admin','super_admin') ORDER BY r.role_name,p.module,p.action").all<RolePermission>()
   ]);
-  return {roles:roles.results,staff:staff.results,permissions:permissions.results};
+  return { roles: roles.results, staff: staff.results, permissions: permissions.results };
 }
 
-type AccessLevel="none"|"read"|"write"|"full";
-function permissionForLevel(action:string,level:AccessLevel) {
-  if(level==="none") return false;
-  if(level==="full") return true;
-  const name=action.toLowerCase();
-  const read=/(view|read|list|search|history|report|export|dashboard|status)/.test(name);
-  if(level==="read") return read;
-  return read || /(create|add|update|edit|upload|record|collect|receive|issue|reply|respond|resolve|close)/.test(name);
+const readActions = new Set(["view", "read", "list", "search", "history", "report", "status"]);
+const writeActions = new Set(["create", "add", "update", "edit", "upload", "record"]);
+function presetAllows(action: string, level: AccessLevel): boolean {
+  const exact = action.trim().toLowerCase();
+  return level === "full" || (level !== "none" && readActions.has(exact)) ||
+    (level === "write" && writeActions.has(exact));
+}
+const matches = (filter: string, ...values: (string | null)[]) =>
+  values.join(" ").toLowerCase().includes(filter.trim().toLowerCase());
+const protectedRole = (role: string) => role === "admin" || role === "super_admin";
+function group<T extends Permission>(rows: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const entries = groups.get(row.module);
+    if (entries) entries.push(row); else groups.set(row.module, [row]);
+  }
+  return [...groups];
+}
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const rsp = await fetch(url, { credentials: "same-origin", ...init });
+  const result = await rsp.json() as T & { success?: boolean; error?: string };
+  if (!rsp.ok || !result.success) throw new Error(result.error || "Could not complete the request");
+  return result;
 }
 
 export default function StaffPermissionsPage() {
-    const { t } = useUiLanguage();
-const {roles,staff,permissions}=useLoaderData<typeof loader>();
-  const [staffId,setStaffId]=useState("");
-  const [staffRole,setStaffRole]=useState("billing_staff");
-  const [roleKey,setRoleKey]=useState("billing_staff");
-  const [activeTab,setActiveTab]=useState<"users"|"roles">("users");
-  const [saving,setSaving]=useState("");
-  const [notice,setNotice]=useState("");
-  const [error,setError]=useState("");
-  const [overrides,setOverrides]=useState<Record<string,boolean>>({});
-  const [levels,setLevels]=useState<Record<string,AccessLevel|"custom">>({});
-  const selected=(permissions as any[]).filter(p=>p.role_key===roleKey);
-  async function savePermission(permissionKey:string,allowed:boolean) {
-    const response=await fetch("/api/roles/permissions",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({role_key:roleKey,permission_key:permissionKey,allowed})});
-    const result=await response.json() as {success?:boolean;error?:string;message?:string};
-    if(!response.ok||!result.success) throw new Error(result.error||"Could not save permission");
-  }
-  async function post(url:string,payload:Record<string,unknown>) {
-    setSaving(url);setNotice("");setError("");
+  const { t } = useUiLanguage();
+  const { roles, staff, permissions } = useLoaderData<typeof loader>();
+  const revalidator = useRevalidator();
+  const [tab, setTab] = useState<"staff" | "roles">("staff");
+  const [staffId, setStaffId] = useState("");
+  const [staffFilter, setStaffFilter] = useState("");
+  const [filter, setFilter] = useState("");
+  const [assignedRole, setAssignedRole] = useState("");
+  const [roleKey, setRoleKey] = useState(roles[0]?.role_key || "");
+  const [draft, setDraft] = useState<Record<string, boolean>>({});
+  const [matrix, setMatrix] = useState<StaffMatrix | null>(null);
+  const [generation, setGeneration] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    if (tab !== "staff" || !staffId) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setMatrix(null);
+    void requestJson<StaffMatrix>("/api/hrm/staff-permissions?" + new URLSearchParams({ staff_id: staffId }), { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setMatrix(result); })
+      .catch(err => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load employee permissions"); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [generation, staffId, tab]);
+
+  async function update(url: string, body: Record<string, unknown>, onSuccess: () => void) {
+    setSaving(true); setError(""); setNotice("");
     try {
-      const response=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-      const result=await response.json() as {success?:boolean;error?:string;message?:string};
-      if(!response.ok||!result.success) throw new Error(result.error||"Could not save changes");
-      setNotice(result.message||"Saved successfully");
-      if(url==="/api/staff/roles") window.location.reload();
-    } catch(e) {setError(e instanceof Error?e.message:"Could not save changes");}
-    finally {setSaving("");}
-  }
-  async function applyLevel(module:string,level:AccessLevel) {
-    const items=selected.filter(p=>p.module===module);
-    setSaving("level:"+module);setNotice("");setError("");
-    try {
-      for(const p of items) await savePermission(p.permission_key,permissionForLevel(p.action,level));
-      setOverrides(o=>{const next={...o};for(const p of items)next[p.permission_key]=permissionForLevel(p.action,level);return next;});
-      setNotice(module+" module access set to "+level.toUpperCase()+".");
-    } catch(e) {setError(e instanceof Error?e.message:"Could not apply access level");}
-    finally {setSaving("");}
-  }
-  const groups=new Map<string,any[]>();
-  for(const p of selected){if(!groups.has(p.module))groups.set(p.module,[]);groups.get(p.module)!.push(p);}
-  return <main style={{maxWidth:1150,margin:"0 auto",color:"#1e293b"}}>
-    <header style={{marginBottom:20}}><div style={{fontSize:12,color:"#64748b"}}>JupiterBD ERP / Security</div><h1 style={{fontSize:25,margin:"6px 0"}}>{t("Staff Roles & Permissions")}</h1><p style={{color:"#64748b",margin:0}}>Control staff access by role and module with Read, Write and Full access levels.</p></header>
-    {notice&&<p role="status" style={{padding:12,background:"#ecfdf5",color:"#047857",borderRadius:8}}>{notice}</p>}
-    {error&&<p role="alert" style={{padding:12,background:"#fef2f2",color:"#b91c1c",borderRadius:8}}>{error}</p>}
-    <nav aria-label={t("User management sections")} style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:14}}>
-      <button type="button" aria-pressed={activeTab==="users"} onClick={()=>setActiveTab("users")} style={{...tabStyle,background:activeTab==="users"?"#1d4ed8":"#eff6ff",color:activeTab==="users"?"#fff":"#1e40af"}}>{t("Application Users")}</button>
-      <button type="button" aria-pressed={activeTab==="roles"} onClick={()=>setActiveTab("roles")} style={{...tabStyle,background:activeTab==="roles"?"#1d4ed8":"#eff6ff",color:activeTab==="roles"?"#fff":"#1e40af"}}>{t("User Roles & Permissions")}</button>
-    </nav>
-    {activeTab==="users"&&<div style={{fontSize:12,color:"#475569",marginBottom:10}}>{t("Staff accounts and role assignments · passwords are never displayed")}</div>}
-    {activeTab==="users"&&    <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18,marginBottom:16}}>
-      <h2 style={{fontSize:17,marginTop:0}}>{t("Assign staff role")}</h2>
-      <p style={{fontSize:12,color:"#64748b"}}>A staff member receives the permissions attached to the selected role. Built-in administrator access is protected.</p>
-      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:10}}>
-        <label style={{display:"grid",gap:6,fontSize:12}}>{t("Staff member")}<select value={staffId} onChange={e=>setStaffId(e.target.value)} style={control}><option value="">{t("Select staff")}</option>{(staff as any[]).map(s=><option key={s.id} value={s.id}>{s.name} · {s.email} {s.is_active? "":"(inactive)"}</option>)}</select></label>
-        <label style={{display:"grid",gap:6,fontSize:12}}>{t("Role")}<select value={staffRole} onChange={e=>setStaffRole(e.target.value)} style={control}>{(roles as any[]).map(r=><option key={r.role_key} value={r.role_key}>{r.role_name}</option>)}</select></label>
-        <button disabled={!staffId||!!saving} onClick={()=>post("/api/staff/roles",{staff_id:Number(staffId),role_key:staffRole})} style={primary}>{saving==="/api/staff/roles"?"Saving…":"Assign Role"}</button>
-      </div>
-      <div style={{overflowX:"auto",marginTop:15}}><table style={table}><thead><tr><th style={th}>{t("Staff")}</th><th style={th}>{t("Current Role")}</th><th style={th}>{t("Status")}</th></tr></thead><tbody>{(staff as any[]).map(s=><tr key={s.id}><td style={td}>{s.name}<div style={{fontSize:11,color:"#64748b"}}>{s.email}</div></td><td style={td}>{s.role==="admin"?"Admin":s.role==="super_admin"?"Super Admin":s.assigned_roles||"Not assigned"}</td><td style={td}>{s.is_active?"Active":"Inactive"}</td></tr>)}</tbody></table></div>
-    </section>
+      const value = await requestJson<{ message?: string }>(url, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+      });
+      setNotice(value.message || "Saved successfully");
+      onSuccess();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save settings");
+    } finally {
+      setSaving(false);
     }
-    {activeTab==="roles"&&    <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18}}>
-      <h2 style={{fontSize:17,marginTop:0}}>{t("Role permission matrix")}</h2>
-      <label style={{display:"grid",gap:6,maxWidth:320,fontSize:12}}>{t("Choose role")}<select value={roleKey} onChange={e=>{setRoleKey(e.target.value);setOverrides({});setLevels({});}} style={control}>{(roles as any[]).map(r=><option key={r.role_key} value={r.role_key}>{r.role_name}</option>)}</select></label>
-      <div style={{display:"flex",flexWrap:"wrap",gap:12,margin:"14px 0",fontSize:12,color:"#475569"}}><span><b>Read:</b> View records only</span><span><b>Write:</b> Read + Create + Update</span><span><b>Full:</b> All module actions, including delete/approval</span></div>
-      <p style={{fontSize:12,color:"#64748b"}}>Choose an access level for each module and press Apply. You can still customize individual permissions below. Full access should be limited to trusted roles.</p>
-      {[...groups.entries()].map(([module,items])=><div key={module} style={{marginTop:16,border:"1px solid #e2e8f0",borderRadius:9,padding:"12px 14px"}}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,flexWrap:"wrap"}}>
-          <h3 style={{fontSize:14,textTransform:"capitalize",margin:0}}>{module}</h3>
-          <div style={{display:"flex",gap:7,alignItems:"center",flexWrap:"wrap"}}>
-            <select aria-label={module+" access level"} value={levels[module]||"custom"} onChange={e=>setLevels(o=>({...o,[module]:e.target.value as AccessLevel|"custom"}))} style={{...control,width:"auto",minWidth:112,padding:7}}>
-              <option value="custom">{t("Custom")}</option><option value="none">{t("No Access")}</option><option value="read">{t("Read")}</option><option value="write">{t("Write")}</option><option value="full">{t("Full")}</option>
-            </select>
-            <button disabled={!levels[module]||levels[module]==="custom"||!!saving} onClick={()=>{const level=levels[module];if(level&&level!=="custom")void applyLevel(module,level);}} style={smallButton}>{saving==="level:"+module?"Applying…":"Apply"}</button>
-          </div>
+  }
+
+  const busy = saving || revalidator.state === "loading";
+  const selected = staff.find(person => String(person.id) === staffId);
+  const current = matrix && String(matrix.staff.id) === staffId ? matrix : null;
+  const assigned = assignedRole || roles[0]?.role_key || "";
+  const roleRows = permissions.filter(p => p.role_key === roleKey);
+  const changes: Change[] = roleRows.flatMap(p => {
+    const value = draft[p.permission_key];
+    return typeof value === "boolean" && value !== (Number(p.allowed) === 1)
+      ? [{ permission_key: p.permission_key, allowed: value }]
+      : [];
+  });
+  const filteredStaff = staff.filter(s => matches(staffFilter, s.name, s.email, s.role, s.assigned_roles));
+  const filterRows = <T extends Permission,>(rows: T[]) =>
+    rows.filter(p => matches(filter, p.permission_key, p.module, p.action, p.description));
+  const canAssign = selected && Boolean(selected.is_active) && !protectedRole(selected.role);
+  const staffMatrixEditable = Boolean(current?.canManage) && !busy && !loading;
+
+  return <section className="staff-matrix">
+    <header className="staff-matrix-header">
+      <span>{t("Security")}</span>
+      <h1>{t("Staff Roles & Permissions")}</h1>
+      <p>{t("Assign roles, review effective access, and manage granular permission overrides in one place.")}</p>
+    </header>
+    {notice && <p className="staff-matrix-status" role="status">{t(notice)}</p>}
+    {error && <p className="staff-matrix-error" role="alert">{t(error)}</p>}
+    <nav className="staff-matrix-toolbar" aria-label={t("User management sections")}>
+      <button type="button" disabled={busy} aria-pressed={tab === "staff"} onClick={() => { setTab("staff"); setFilter(""); setError(""); }}>{t("Application Users")}</button>
+      <button type="button" disabled={busy} aria-pressed={tab === "roles"} onClick={() => { setTab("roles"); setFilter(""); setError(""); }}>{t("User Roles & Permissions")}</button>
+    </nav>
+
+    {tab === "staff" && <>
+      <section className="staff-matrix-card">
+        <h2>{t("Staff and role assignments")}</h2>
+        <p>{t("Protected administrator accounts cannot be altered here. Passwords are never displayed.")}</p>
+        <div className="staff-matrix-toolbar">
+          <label>{t("Search staff")}<input value={staffFilter} onChange={event => setStaffFilter(event.target.value)} /></label>
+          <label>{t("Staff member")}<select disabled={busy} value={staffId} onChange={event => {
+            setStaffId(event.target.value); setMatrix(null); setFilter(""); setError(""); setNotice("");
+          }}>
+            <option value="">{t("Select staff")}</option>
+            {selected && !filteredStaff.some(s => s.id === selected.id) && <option value={selected.id}>{selected.name} · {selected.email}</option>}
+            {filteredStaff.map(person => <option key={person.id} value={person.id}>{person.name} · {person.email}</option>)}
+          </select></label>
+          <label>{t("Role")}<select disabled={busy || !canAssign} value={assigned} onChange={event => setAssignedRole(event.target.value)}>
+            {roles.map(role => <option key={role.role_key} value={role.role_key}>{role.role_name}</option>)}
+          </select></label>
+          <button type="button" disabled={!canAssign || !assigned || busy} onClick={() => {
+            if (!window.confirm(t("Replace existing role assignments for this staff member? Individual overrides remain unchanged."))) return;
+            void update("/api/staff/roles", { staff_id: Number(staffId), role_key: assigned }, () => { void revalidator.revalidate(); setGeneration(n => n + 1); });
+          }}>{t("Assign Role")}</button>
         </div>
-        {items.map(p=>{const checked=overrides[p.permission_key]??(Number(p.allowed)===1);return <div key={p.permission_key} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"9px 0",borderBottom:"1px solid #f1f5f9"}}>
-          <div><strong style={{fontSize:13}}>{p.action.replaceAll("_"," ")}</strong><div style={{fontSize:11,color:"#64748b"}}>{p.description||p.permission_key}</div></div>
-          <div style={{display:"flex",alignItems:"center",gap:8,flexShrink:0}}><label style={{fontSize:11,display:"flex",gap:5,alignItems:"center"}}><input type="checkbox" checked={checked} onChange={e=>setOverrides(o=>({...o,[p.permission_key]:e.target.checked}))}/> Allow</label><button disabled={saving===p.permission_key||!!saving} onClick={()=>post("/api/roles/permissions",{role_key:roleKey,permission_key:p.permission_key,allowed:checked})} style={smallButton}>{saving===p.permission_key?"…":"Save"}</button></div>
-        </div>})}
+        <div className="staff-matrix-scroll">
+          <table>
+            <thead><tr><th scope="col">{t("Staff")}</th><th scope="col">{t("Current Role")}</th><th scope="col">{t("Status")}</th></tr></thead>
+            <tbody>{filteredStaff.map(person => <tr key={person.id}>
+              <th scope="row">{person.name}<small>{person.email}</small></th>
+              <td>{protectedRole(person.role) ? person.role : person.assigned_roles || t("Not assigned")}</td>
+              <td>{person.is_active ? t("Active") : t("Inactive")}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </section>
+      {staffId && <section className="staff-matrix-card" aria-busy={loading || saving}>
+        <h2>{t("Individual permission matrix")}{selected ? " · " + selected.name : ""}</h2>
+        {loading && <p role="status">{t("Loading permissions…")}</p>}
+        {current && <>
+          <p>{t("Inherit follows assigned roles. Allow or Deny applies to this employee only. Branch and POP restrictions still apply.")}</p>
+          {!current.canManage && <p>{t("This account is read-only in the permission matrix.")}</p>}
+          <label className="staff-matrix-filter">{t("Find a permission")}<input value={filter} onChange={event => setFilter(event.target.value)} /></label>
+          {group(filterRows(current.permissions)).map(([module, items]) => <div className="staff-matrix-group" key={module}>
+            <h3>{module}</h3>
+            {items.map(p => <div className="staff-matrix-row" key={p.permission_key}>
+              <div><strong>{p.action}</strong><small>{p.permission_key}{p.description ? " · " + p.description : ""}</small></div>
+              <span className="staff-matrix-badge">{p.effective ? t("Effective: Allowed") : t("Effective: Denied")}</span>
+              <select aria-label={t("Override") + ": " + p.permission_key} disabled={!staffMatrixEditable}
+                value={p.override_allowed === null ? "inherit" : p.override_allowed === 1 ? "allow" : "deny"}
+                onChange={event => void update("/api/hrm/staff-permissions", {
+                  staff_id: Number(staffId), permission_key: p.permission_key, mode: event.target.value as Mode
+                }, () => setGeneration(n => n + 1))}>
+                <option value="inherit">{t("Inherit")}</option><option value="allow">{t("Allow")}</option><option value="deny">{t("Deny")}</option>
+              </select>
+            </div>)}
+          </div>)}
+        </>}
+      </section>}
+    </>}
+
+    {tab === "roles" && <section className="staff-matrix-card">
+      <h2>{t("Role permission matrix")}</h2>
+      <p>{t("Changes are staged until you save. Review sensitive actions individually. Permission changes are audited.")}</p>
+      <div className="staff-matrix-toolbar">
+        <label>{t("Choose role")}<select disabled={busy} value={roleKey} onChange={event => {
+          if (changes.length && !window.confirm(t("Discard unsaved changes for this role?"))) return;
+          setRoleKey(event.target.value); setDraft({});
+        }}>
+          {roles.map(role => <option key={role.role_key} value={role.role_key}>{role.role_name}</option>)}
+        </select></label>
+        <label>{t("Find a permission")}<input value={filter} onChange={event => setFilter(event.target.value)} /></label>
+        <button type="button" disabled={!changes.length || busy} onClick={() => setDraft({})}>{t("Discard changes")}</button>
+        <button type="button" disabled={!changes.length || changes.length > 200 || busy}
+          onClick={() => void update("/api/roles/permissions", { role_key: roleKey, changes }, () => { void revalidator.revalidate(); setDraft({}); })}
+        >{t("Save changes")} ({changes.length})</button>
+      </div>
+      {changes.length > 200 && <p role="alert">{t("Save at most 200 changes per update.")}</p>}
+      {group(filterRows(roleRows)).map(([module, items]) => <div className="staff-matrix-group" key={module}>
+        <div className="staff-matrix-toolbar">
+          <h3>{module}</h3>
+          <select aria-label={t("Access preset") + ": " + module} value="" disabled={busy} onChange={event => {
+            const level = event.target.value as AccessLevel;
+            if (!level || (level === "full" && !window.confirm(t("Stage all permissions for this module, including sensitive actions?")))) return;
+            setDraft(old => {
+              const next = { ...old };
+              for (const p of roleRows.filter(row => row.module === module)) next[p.permission_key] = presetAllows(p.action, level);
+              return next;
+            });
+          }}>
+            <option value="">{t("Stage module preset")}</option>
+            <option value="none">{t("No Access")}</option><option value="read">{t("Read")}</option>
+            <option value="write">{t("Write")}</option><option value="full">{t("Full")}</option>
+          </select>
+        </div>
+        {items.map(p => <div className="staff-matrix-row" key={p.permission_key}>
+          <div><strong>{p.action}</strong><small>{p.permission_key}{p.description ? " · " + p.description : ""}</small></div>
+          <label className="staff-matrix-check">
+            <input type="checkbox" aria-label={t("Allow") + ": " + p.permission_key}
+              disabled={busy} checked={draft[p.permission_key] ?? Number(p.allowed) === 1}
+              onChange={event => setDraft(old => ({ ...old, [p.permission_key]: event.target.checked }))} />
+            {t("Allow")}
+          </label>
+        </div>)}
       </div>)}
+      {!filterRows(roleRows).length && <p>{t("No matching permissions")}</p>}
     </section>}
-
-    <p style={{fontSize:11,color:"#64748b",marginTop:14}}>Security note: permission changes are recorded in the audit log. Staff should sign in again to refresh their session permissions.</p>
-  </main>;
+  </section>;
 }
-const control:React.CSSProperties={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,background:"#fff"};
-const primary:React.CSSProperties={alignSelf:"end",padding:"11px 16px",background:"#941b81",color:"#fff",border:0,borderRadius:8,fontWeight:700,cursor:"pointer"};
-const smallButton:React.CSSProperties={padding:"7px 11px",border:"1px solid #cbd5e1",background:"#f8fafc",borderRadius:6,cursor:"pointer"};
-const table:React.CSSProperties={width:"100%",borderCollapse:"collapse",fontSize:12};
-const th:React.CSSProperties={textAlign:"left",padding:10,background:"#f8fafc",borderBottom:"1px solid #e2e8f0"};
-const td:React.CSSProperties={padding:10,borderBottom:"1px solid #f1f5f9"};
-
-const tabStyle={border:"1px solid #bfdbfe",borderRadius:9,padding:"10px 14px",fontSize:13,fontWeight:700,cursor:"pointer"} as const;
