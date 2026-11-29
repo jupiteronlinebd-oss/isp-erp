@@ -1511,6 +1511,7 @@ function signInRedirect(request: Request, location: "/login" | "/client/login", 
 }
 
 function requiredPermission(path: string, method: string): string | null {
+  if (["/api/olt-pon-power","/api/olt-pons","/api/olt-port-db"].includes(path)) return method==="GET"||method==="HEAD"?"network.olt.view":"network.olt.manage";
   if (path === "/network/nms") return "network.nms.view";
   if (path === "/api/nms" || path === "/api/nms/ingest" || path === "/api/nms/agent-config") return null;
   if (path === "/backup-settings" || path === "/api/backup-settings") return method === "GET" || method === "HEAD" ? "backup.view" : "backup.manage";

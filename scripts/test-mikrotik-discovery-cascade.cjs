@@ -18,7 +18,7 @@ const db={prepare(query){
     run(){return {meta:{changes:stmt.run(...args).changes}}}};
 },batch(stmts){sql.exec("BEGIN");try{const out=stmts.map(s=>s.run());sql.exec("COMMIT");return out;}catch(e){sql.exec("ROLLBACK");throw e;}}};
 async function testLivePon(){
-  const {readLivePon,readFreshConnectorOnus,observationAgeMinutes}=require("../app/lib/olt-live-pon.server.ts");
+  const {readLivePon,readFreshConnectorOnus,observationAgeMinutes,legacyOltPolicy,OLT_DEVICE_SCOPE_SQL,OLT_CUSTOMER_SCOPE_SQL}=require("../app/lib/olt-live-pon.server.ts");
   const {VERIFIED_CUSTOMER_ONU_SQL}=require("../app/lib/verified-customer-onu.server.ts");
   const fixture=new DatabaseSync(":memory:");
   fixture.exec(`
@@ -48,6 +48,17 @@ async function testLivePon(){
   `);
   const d1={prepare(query){const statement=fixture.prepare(query);return {bind(...args){return {all:async()=>({results:statement.all(...args)})};}};}};
   const scope={staffId:5,allBranches:false,customerDetails:true};
+  const actor=(permissions,role="staff")=>({staffId:5,role,permissions,name:"Synthetic",email:"fixture@example.invalid"});
+  assert.equal(legacyOltPolicy(actor(["network.view"]),false),null);
+  assert.equal(legacyOltPolicy(actor(["network.olt.view"]),true),null);
+  assert.equal(legacyOltPolicy(actor(["network.olt.manage"]),false),null);
+  assert.deepEqual(legacyOltPolicy(actor(["network.olt.view"]),false),{args:[0,5],customerDetails:false});
+  assert.deepEqual(legacyOltPolicy(actor(["network.olt.manage","customers.view"]),true),{args:[0,5],customerDetails:true});
+  assert.deepEqual(legacyOltPolicy(actor([],"admin"),true),{args:[1,5],customerDetails:true});
+  assert.deepEqual(fixture.prepare("SELECT d.id FROM network_devices d WHERE "+OLT_DEVICE_SCOPE_SQL+" ORDER BY d.id").all(0,5).map(r=>r.id),[8]);
+  assert.deepEqual(fixture.prepare("SELECT d.id FROM network_devices d WHERE "+OLT_DEVICE_SCOPE_SQL+" ORDER BY d.id").all(1,5).map(r=>r.id),[8,9]);
+  assert.deepEqual(fixture.prepare("SELECT c.id FROM customers c WHERE "+OLT_CUSTOMER_SCOPE_SQL+" ORDER BY c.id").all(0,5).map(r=>r.id),[11]);
+  assert.deepEqual(fixture.prepare("SELECT c.id FROM customers c WHERE "+OLT_CUSTOMER_SCOPE_SQL+" ORDER BY c.id").all(1,5).map(r=>r.id),[11,12]);
   const read=(device=8,pon="pon1",q="",actor=scope)=>readLivePon(d1,actor,device,pon,q,VERIFIED_CUSTOMER_ONU_SQL);
   const result=await read();
   assert.equal(result.pons[0].known,4);
