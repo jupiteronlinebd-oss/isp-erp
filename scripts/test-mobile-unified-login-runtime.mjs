@@ -305,5 +305,42 @@ for (const pathname of ['/api/mobile/session', '/api/mobile/staff', '/api/mobile
 reset(); failSql = 'INSERT INTO staff_login_activity';
 await assert.rejects(signIn('collision'), /Fixture audit unavailable/);
 assert.equal(sessionKeys().length, 0, 'Audit failure must fail closed');
+
+ // Exercise the actual unified staff login while the KV binding is unavailable.
+ // This uses the isolated DB, never production. Legacy client flow is unchanged.
+reset();
+sqlite.exec(fs.readFileSync('migrations/2026-11-29-staff-session-d1-authority.sql','utf8'));
+env.DB.batch=async statements=>{sqlite.exec("BEGIN");try{const results=[];for(const stmt of statements)results.push(await stmt.run());sqlite.exec("COMMIT");return results}catch(e){sqlite.exec("ROLLBACK");throw e}};
+env.STAFF_SESSION_D1_MODE="authoritative";
+env.PAYMENT_POLICY_MODE="owner_standalone";
+const legacyCache=env.CACHE;
+const unavailableKv=async()=>{throw Error("KV temporary timeout")};
+env.CACHE={get:unavailableKv,put:unavailableKv,delete:unavailableKv};
+response=await signIn("admin");
+assert.equal(response.status,200);
+const d1token=(await response.json()).mobileToken;
+const d1request=new Request("https://erp.example.invalid/api/mobile/session",{headers:{Authorization:"Bearer "+d1token}});
+assert.equal((await auth.getStaffSession(env,d1request,false,{throwOnError:true})).staffId,2);
+assert.equal((await invoke(d1request)).status,200);
+assert.equal(cache.size,0);
+for(let n=0;n<8;n++)assert.equal((await signIn("employee",{password:"wrong"})).status,401);
+assert.equal((await signIn("employee")).status,429);
+const quotaDigest=await auth.digestHex("198.51.100.10|employee");
+const ipDigest=await auth.digestHex("198.51.100.10");
+const base=Date.now()+900001;
+assert.equal(await auth.reserveStaffLoginQuota(env,quotaDigest,ipDigest,base),true);
+assert.equal(sqlite.prepare("SELECT attempts FROM staff_auth_login_limits WHERE tenant_id=? AND bucket_key=?").get("owner_standalone","account:"+quotaDigest).attempts,1);
+failSql="INSERT INTO staff_auth_login_limits";
+response=await signIn("admin");
+assert.equal(response.status,503);
+assert.equal(response.headers.get("Set-Cookie"),null);
+failSql="";
+await auth.destroyAdminSession(env,d1request);
+assert.equal(await auth.getStaffSession(env,d1request,false,{throwOnError:true}),null);
+env.CACHE=legacyCache;
+delete env.STAFF_SESSION_D1_MODE;
+delete env.PAYMENT_POLICY_MODE;
+console.log("PASS staff login with D1 quotas and sessions during KV outage; rate limit, reset, outage denial, logout");
+
 sqlite.close();
 console.log('PASS actual Worker + unified login: exact public route, protected siblings, collision throttle/audit, neutral failures, server roles/permissions, wrong/unknown/locked accounts, cookie/bearer restoration and revocation, explicit-block expiry versus alert GPS delay, web compatibility and fail-closed audit.');
