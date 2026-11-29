@@ -82,6 +82,32 @@ const call=(n,raw,options={})=>ingestMfsPersonal(new Request("https://fixture.in
 const msg=(trx,reference="JOS-1",phone="01712345678",amount=500)=>"Received Tk "+amount+" from "+phone+" TrxID "+trx+(reference!==null?" Ref: "+reference:"");
 eq((await call(1,msg("PENDING1"))).status,403);
 eq((await adminCall({intent:"approve",device_uuid:deviceUuid})).status,200);
+const statusPayload={intent:"device_status",device_uuid:deviceUuid,device_token:deviceToken};
+eq((await (await adminCall(statusPayload)).json()).active,true);
+const enrollmentTime=sqlite.prepare("SELECT enrolled_at_ms FROM mfs_authorized_listener_devices WHERE device_uuid=?").get(deviceUuid).enrolled_at_ms;
+const initialApprovals=sqlite.prepare("SELECT count(*) n FROM erp_audit_logs WHERE action='payments.mfs.device_approve'").get().n;
+for(const [change,restore] of [
+ [()=>sqlite.prepare("INSERT INTO hrm_staff_account_controls VALUES(1,1,?)").run(enrollmentTime),"DELETE FROM hrm_staff_account_controls WHERE staff_id=1"],
+ [()=>sqlite.exec("INSERT INTO hrm_staff_account_controls VALUES(1,0,0)"),"DELETE FROM hrm_staff_account_controls WHERE staff_id=1"],
+ [()=>sqlite.exec("UPDATE staff SET is_active=0 WHERE id=1"),"UPDATE staff SET is_active=1 WHERE id=1"],
+ [()=>sqlite.exec("UPDATE staff SET role='staff' WHERE id=1"),"UPDATE staff SET role='admin' WHERE id=1"],
+ [()=>sqlite.exec("INSERT INTO staff_branch_scopes VALUES(1,1,1)"),"DELETE FROM staff_branch_scopes WHERE staff_id=1"]
+]){
+ change();
+ const superEnv={...env,session:{staffId:3,role:"super_admin",permissions:["*"]}};
+ const snapshot=await (await loadMfsManagement(superEnv,new Request("https://fixture.invalid/api/mfs-listener-management"))).json();
+ eq(snapshot.devices.find(d=>d.device_uuid===deviceUuid).account_eligible,0);
+ eq((await adminCall({intent:"approve",device_uuid:deviceUuid},superEnv)).status,403);
+ eq((await call(1,msg("FENCED01"))).status,403);
+ eq(sqlite.prepare("SELECT count(*) n FROM erp_audit_logs WHERE action='payments.mfs.device_approve'").get().n,initialApprovals);
+ // A current session can still ask about its retired enrollment after a login
+ // epoch change; a branch-scoped admin is denied at the outer boundary.
+ if(!sqlite.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=1").get()){
+  const state=await (await adminCall(statusPayload)).json();eq(state.active,false);eq(state.revoked,true);
+ }
+ sqlite.exec(restore);
+}
+eq((await (await adminCall(statusPayload)).json()).active,true);
 eq((await call(1,msg("BADTOKEN1"),{deviceToken:"00".repeat(32)})).status,403);
 eq((await call(1,msg("BADSECRET"),{webhookSecret:"00".repeat(32)})).status,403);
 eq((await call(1,msg("STALE123"),{captured_at:now-600000})).status,400);
