@@ -4,16 +4,19 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
   endpoint_url:string|null;health_status:string;latency_ms:number|null;last_checked_at:string|null;
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
 type Maintenance={paused:number;revision:number;outage_delay_minutes:number|null};
-type SettingsResult={snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
+type Candidate={id:number;source:number|null;source_name:string|null;name:string;client_code:string};
+type SettingsResult={reprovision?:boolean;snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean}){
   const {t}=useUiLanguage();
   const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
+  const [reprovision,setReprovision]=useState(false),[candidates,setCandidates]=useState<Candidate[]>([]),[selected,setSelected]=useState<number[]>([]),[cursor,setCursor]=useState(0);
   const [snapshots,setSnapshots]=useState(false);
   const [maintenance,setMaintenance]=useState<Maintenance|null>(null);
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
   useEffect(()=>{
+    setCandidates([]);setSelected([]);setCursor(0);setReprovision(false);setSnapshots(false);
     const controller=new AbortController();
     let loading=false;
     async function refresh(){
@@ -32,7 +35,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
           const checked=await probe.json() as SettingsResult;
           if(probe.ok && checked.success)latest=checked.modes;
         }
-        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);}
+        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);setReprovision(j.reprovision===true);}
       }catch(e){if(!controller.signal.aborted)setMessage(e instanceof Error?e.message:"Connection check failed");}
       finally{loading=false;}
     }
@@ -62,6 +65,19 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
     setMaintenance(j.maintenance);setDelay(null);setMessage(t("Saved"));
    }catch(err){setMessage(err instanceof Error?err.message:"Could not save");}finally{setBusy(false);}
   }
+  async function loadCandidates(after:number){
+   setBusy(true);
+   try{const r=await fetch(url+"?view=candidates&router_id="+id+"&after="+after,{cache:"no-store"});if(!r.ok)throw Error("Could not load eligible customers");
+    const payload=await r.json() as {candidates:Candidate[]};setCandidates(payload.candidates);setSelected([]);setCursor(after);
+   }catch(e){setMessage(e instanceof Error?e.message:"Could not load");}finally{setBusy(false);}
+  }
+  async function pushSelected(){
+   setBusy(true);
+   try{const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"bulk_reprovision",router_id:id,customers:candidates.filter(c=>selected.includes(c.id)).map(c=>({id:c.id,source:c.source}))})});
+    if(!r.ok)throw Error("Router reassignment failed");
+    const payload=await r.json() as {moved:number};setMessage(payload.moved+" customers assigned and queued out of "+selected.length);await loadCandidates(cursor);
+   }catch(e){setMessage(e instanceof Error?e.message:"Push failed");}finally{setBusy(false);}
+  }
   const active=live.find(m=>m.is_active_route);
   return <section className={"nm-failover-settings"+(compact?" nm-failover-compact":"")} data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
     <h3>{name} · {t("Router connections")}</h3>
@@ -69,6 +85,13 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
      <form onSubmit={e=>{e.preventDefault();const value=delay??String(maintenance.outage_delay_minutes??"");void updateMaintenance(!!maintenance.paused,value===""?null:Number(value));}}>
       <label>Outage alert delay (minutes) <input type="number" min="1" max="1440" value={delay??maintenance.outage_delay_minutes??""} placeholder="Use alert rule" onChange={e=>setDelay(e.target.value)}/></label> <button disabled={busy||delay===null}>Save delay</button>
      </form></div>}
+    {reprovision&&canManage&&<details><summary>Bulk push / Replace router</summary>
+      <p>Select billing-only customers or customers on a stopped router in the same branch and POP. Their profile must already exist on this router. The agent applies queued changes after it connects.</p>
+      <button type="button" disabled={busy} onClick={()=>void loadCandidates(0)}>Find eligible clients</button>
+      {candidates.map(c=><label key={c.id} style={{display:"block"}}><input type="checkbox" checked={selected.includes(c.id)} disabled={busy||(!selected.includes(c.id)&&selected.length>=25)} onChange={e=>setSelected(e.target.checked?[...selected,c.id]:selected.filter(x=>x!==c.id))}/> {c.client_code} · {c.name} · {c.source_name||"Billing only"}</label>)}
+      {candidates.length===50&&<button type="button" disabled={busy} onClick={()=>void loadCandidates(candidates[49].id)}>Next 50</button>}
+      {selected.length>0&&<button type="button" disabled={busy} onClick={()=>void pushSelected()}>Bulk push to {name} ({selected.length})</button>}
+    </details>}
     {snapshots&&canManage&&<details><summary>Encrypted router configuration snapshots</summary>
       <form method="post" encType="multipart/form-data" action={url+"?router_id="+id} target="_blank">
        <label>Current administrator password <input name="current_password" type="password" autoComplete="current-password" required/></label>

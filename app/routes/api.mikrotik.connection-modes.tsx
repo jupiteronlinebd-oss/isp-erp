@@ -1,3 +1,5 @@
+import {routerCandidates,moveCustomers} from "../lib/router-reprovision.server";
+import {canManageFeatures} from "../lib/enterprise-controls.server";
 import {routerSnapshot,snapshotOwner} from "../lib/router-snapshot.server";
 import {routerMaintenance} from "../lib/router-maintenance.server";
 import {installationTenant} from "../lib/installation-identity.server";
@@ -29,7 +31,9 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   const router=await authorize(request,env,Number(new URL(request.url).searchParams.get("router_id")),false);
   if(router instanceof Response)return router;
   const actor=await getStaffSession(env,request);
-  return reply({snapshots:!!actor&&await snapshotOwner(env,actor),success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
+  const query=new URL(request.url).searchParams;
+  if(query.get("view")==="candidates"&&actor)return reply({candidates:await routerCandidates(env,actor,router.id,Number(query.get("after")||0))});
+  return reply({reprovision:!!actor&&router.connection_mode==="router_agent"&&await canManageFeatures(env,actor),snapshots:!!actor&&await snapshotOwner(env,actor),success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
 }
 export async function action({request,context}:ActionFunctionArgs) {
   if(request.method!=="POST")return reply({success:false,error:"POST required"},405);
@@ -47,6 +51,10 @@ export async function action({request,context}:ActionFunctionArgs) {
   let body;try{body=await request.json() as any;}catch{return reply({success:false,error:"Invalid JSON"},400);}
   const router=await authorize(request,env,Number(body?.router_id),true);
   if(router instanceof Response)return router;
+  if(body.op==="bulk_reprovision"){
+    const actor=await getStaffSession(env,request);if(!actor)return reply({error:"Sign in required"},401);
+    return reply({moved:await moveCustomers(env,actor,router.id,body.customers)});
+  }
   if(body.op==="maintenance"){
     const actor=await getStaffSession(env,request);
     const delay=body.outage_delay_minutes;

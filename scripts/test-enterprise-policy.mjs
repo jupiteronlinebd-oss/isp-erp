@@ -147,3 +147,29 @@ form.set("current_password","incorrect");
 assert.equal((await routerSnapshot(archiveEnv,snapshotActor,12,form)).status,403);
 console.log("PASS encrypted native snapshot archive, router scope, reauthentication and exact-byte download");
 }
+
+{
+const {routerCandidates,moveCustomers}=require("../app/lib/router-reprovision.server.ts");
+const testDb=new DatabaseSync(":memory:");
+testDb.exec(`CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active,connection_mode,branch_id,pop_id,name);
+CREATE TABLE customers(id INTEGER PRIMARY KEY,name,client_code,username,archived_at,protocol_type,pppoe_secret_ciphertext,mikrotik_router_id,package_id,mikrotik_profile);
+CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id,mikrotik_profile_name);
+CREATE TABLE customer_network_devices(customer_id,router_id,status);
+CREATE TABLE enterprise_staff_scopes(staff_id);CREATE TABLE staff_branch_scopes(staff_id);CREATE TABLE staff(id INTEGER PRIMARY KEY);
+CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY,router_id,customer_id,operation,status,force_password);
+CREATE TABLE mikrotik_router_agent_tokens(router_id,is_active);CREATE TABLE mikrotik_ppp_profiles(router_id,profile_name);
+CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id UNIQUE);
+INSERT INTO staff VALUES(1);INSERT INTO erp_mikrotik_routers VALUES(1,1,'router_agent',1,1,'New'),(2,0,'router_agent',1,1,'Old'),(3,0,'router_agent',2,1,'Unrelated');
+INSERT INTO mikrotik_router_agent_tokens VALUES(1,1);INSERT INTO mikrotik_ppp_profiles VALUES(1,'Basic');
+INSERT INTO packages VALUES(4,NULL,'Basic');INSERT INTO customers VALUES(10,'a','a','alice',NULL,'pppoe','fixture',NULL,4,NULL),(11,'b','b','ben',NULL,'pppoe','fixture',2,4,NULL),(12,'c','c','carol',NULL,'pppoe','fixture',3,4,NULL);
+INSERT INTO customer_network_devices VALUES(11,2,'active');`);
+testDb.exec(readFileSync("migrations/2026-12-03-router-maintenance.sql","utf8"));
+testDb.exec(readFileSync("migrations/2026-12-04-router-reprovision.sql","utf8"));
+function stmt(sql,args=[]){const q=testDb.prepare(sql);return {bind:(...a)=>stmt(sql,a),first:()=>q.get(...args),all:()=>({results:q.all(...args)}),run:()=>({meta:q.run(...args)})};}
+const env={DB:{prepare:stmt,batch:async rows=>{testDb.exec("BEGIN");try{const rs=rows.map(s=>s.run());testDb.exec("COMMIT");return rs;}catch(e){testDb.exec("ROLLBACK");throw e;}}},PAYMENT_POLICY_MODE:"owner_standalone"};
+const actor={role:"admin",staffId:1},rows=await routerCandidates(env,actor,1,0);
+assert.deepEqual(rows.map(r=>r.id),[10,11]);assert.equal(await moveCustomers(env,actor,1,[...rows,{id:12,source:3}]),2);
+assert.equal(await moveCustomers(env,actor,1,rows),0);assert.equal(testDb.prepare("SELECT count(*) n FROM mikrotik_agent_commands").get().n,2);
+assert.equal(testDb.prepare("SELECT router_id FROM customer_network_devices WHERE customer_id=11").get().router_id,1);
+console.log("PASS offline replacement, standalone bulk push, cross-branch denial and replay");
+}
