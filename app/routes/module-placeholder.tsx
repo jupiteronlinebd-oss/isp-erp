@@ -1,3 +1,4 @@
+import { isSmsModuleEnabled, SMS_MODULE_SETTING } from "../lib/sms";
 import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
 import OracleSetupCard from "../components/OracleSetupCard";
 import { NetworkLocationFields, type NetworkLocationOptions } from "../components/NetworkLocationFields";
@@ -7,9 +8,9 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import MikrotikPppoeAgentSetup, { type RegistrationRequest } from "../components/MikrotikPppoeAgentSetup";
 import { buildMikrotikRouterAgentInstaller } from "../lib/mikrotik-router-agent-installer";
 import type {FrozenV7PreviewData,FrozenV7PreviewEnv} from "../lib/mikrotik-v7-preview.server";
-import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { useEffect, useRef, useState } from "react";
-import { useLoaderData, useParams } from "react-router";
+import { Form, redirect, useLoaderData, useParams } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 type RouterRow = { id: number; name: string; host: string; port: number; username: string; protocol_version: string; timeout_seconds: number; routeros_version: string | null; board_name: string | null; last_test_at: string | null; last_test_status: string; last_test_message: string | null; api_ssl_configured?:number; telemetry_router_id:number|null; telemetry_last_seen_at:string|null; telemetry_online:number; connection_mode?:string; router_agent_last_seen_at?:string|null; router_agent_version?:string|null; router_agent_online?:number; ui_hidden?:number; is_active: number; branch_id:number|null; pop_id:number|null; branch_name?:string|null; pop_name?:string|null };
@@ -29,6 +30,11 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const session=await getStaffSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
  const isAdmin=session.role==="admin"||session.role==="super_admin";
+ if(params.module==="settings"||params.module==="sms"){
+ const enabled=await isSmsModuleEnabled(db),canManageSms=isAdmin&&hasPermission(session,"roles.manage");
+ if(params.module==="sms"&&(!enabled||!canManageSms))throw redirect("/modules/settings");
+ return {routers:[] as RouterRow[],smsModuleEnabled:enabled,canManageSms};
+ }
  if(params.module==="mikrotik"||params.module==="olts"||params.module==="switches"){
   // Scoped data read errors must not masquerade as an empty inventory or
   // grant write access while Branch/POP scope information is unavailable.
@@ -60,6 +66,24 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
    manageTypes:loadError?[]:["olt","switch"].filter(type=>(params.module==="switches"?type==="switch":type==="olt")&&(isAdmin||hasPermission(session,type==="olt"?"network.olt.manage":"network.switch.manage")))};
  }
  return {routers:[] as RouterRow[]};
+}
+
+export async function action({context,params,request}:ActionFunctionArgs){
+ if((params.module!=="sms"&&params.module!=="settings")||request.method!=="POST")return new Response("Method not allowed",{status:405});
+ if(!isSameOrigin(request))return new Response("Forbidden",{status:403});
+ const env=context.cloudflare.env as AuthEnv;
+ const actor=await getStaffSession(env,request);
+ if(!actor)return new Response("Unauthorized",{status:401});
+ if(!(actor.role==="admin"||actor.role==="super_admin")||!hasPermission(actor,"roles.manage"))return new Response("Forbidden",{status:403});
+ const form=await request.formData();
+ const value=form.get("sms_module_enabled");
+ if(form.get("intent")!=="update_sms_switch"||(value!=="0"&&value!=="1"))return new Response("Invalid switch",{status:400});
+ // The switch and its explicit administrative audit entry commit together.
+ await env.DB.batch([
+  env.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(SMS_MODULE_SETTING,value),
+  env.DB.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms-settings',?,?)").bind(JSON.stringify({action:"sms_master_switch",status:value==="1"?"enabled":"disabled"}),actor.staffId)
+ ]);
+ return redirect(value==="1"&&params.module==="sms"?"/modules/sms":"/modules/settings",303);
 }
 
 const modules:Record<string,{title:string;description:string;status:string}>={
@@ -863,8 +887,14 @@ export default function ModulePlaceholder() {
   const { t } = useUiLanguage();
   const { module = "" } = useParams();
   const data = useLoaderData<typeof loader>();
-  if (module === "sms") return <SmsServicePreview/>;
-  if (module === "settings") return <AdminSecuritySettings/>;
+  if (module === "sms" || module === "settings") {
+    const enabled="smsModuleEnabled" in data && data.smsModuleEnabled===true;
+    const manage="canManageSms" in data && data.canManageSms===true;
+    return <>{manage&&<Form method="post" style={{display:"flex",gap:12,alignItems:"center",flexWrap:"wrap",marginBottom:16}}>
+    <input type="hidden" name="intent" value="update_sms_switch"/>
+    <label>Master SMS <select key={String(enabled)} name="sms_module_enabled" defaultValue={enabled?"1":"0"}><option value="0">OFF</option><option value="1">ON</option></select></label><button type="submit">Save</button>
+    </Form>}{module==="settings"?<AdminSecuritySettings/>:enabled&&manage?<SmsServicePreview/>:null}</>;
+  }
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
   if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; standaloneTelemetry?:TelemetryRegistration[]|null; canEditTelemetry?:boolean; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean; frozenV7?:FrozenV7PreviewData|null }; return <MikroTikPage routers={moduleData.routers || []} standaloneTelemetry={moduleData.standaloneTelemetry??null} canEditTelemetry={Boolean(moduleData.canEditTelemetry)} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)} frozenV7={moduleData.frozenV7}/>; }
   if (module === "olts" || module === "switches") { const moduleData=data as {devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];loadError?:boolean}; return <NetworkDeviceInventory key={module} devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]} deviceType={module==="switches"?"switch":"olt"} loadError={Boolean(moduleData.loadError)}/>; }
