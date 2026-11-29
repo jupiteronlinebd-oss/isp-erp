@@ -1,7 +1,80 @@
 export type Mode = "light" | "dark";
 export type Colors = { background?: string; text?: string; border?: string };
 export type Palette = Record<string, Colors>;
-export type Appearance = { revision: string; light: Palette; dark: Palette; hiddenHelp?:string[] };
+export type Appearance = { revision: string; light: Palette; dark: Palette; hiddenHelp?:string[]; studio?: AppearanceStudioConfig };
+export const SHORTCUT_PLACEMENTS = ["pin_top_header", "pin_left_sidebar", "pin_dashboard_top_bar", "pin_dashboard_widget", "pin_floating_drawer"] as const;
+export type ShortcutPlacement = (typeof SHORTCUT_PLACEMENTS)[number];
+export type AppearanceStudioConfig = {
+  fontScale: number;
+  fontWeight: 400 | 500 | 600 | 700;
+  fontStyle: "modern" | "corporate" | "system";
+  primary: string;
+  accent: string;
+  text: string;
+  sidebarTheme: Mode;
+  buttonStyle: "flat" | "tactile";
+  tableDensity: "compact" | "comfortable";
+  button_placements_json: Record<ShortcutPlacement, boolean>;
+};
+export const DEFAULT_APPEARANCE_CONFIG: AppearanceStudioConfig = {
+  fontScale: 100, fontWeight: 400, fontStyle: "modern",
+  primary: "#0088CC", accent: "#7A2382", text: "#1E293B",
+  sidebarTheme: "light", buttonStyle: "flat", tableDensity: "comfortable",
+  button_placements_json: {
+    pin_top_header: false, pin_left_sidebar: false, pin_dashboard_top_bar: false,
+    pin_dashboard_widget: false, pin_floating_drawer: false,
+  },
+};
+export function validAppearanceStudio(input: unknown): input is AppearanceStudioConfig {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const value = input as AppearanceStudioConfig;
+  const placements = value.button_placements_json;
+  return Number.isInteger(value.fontScale) && value.fontScale >= 85 && value.fontScale <= 125 &&
+    [400, 500, 600, 700].includes(value.fontWeight) &&
+    ["modern", "corporate", "system"].includes(value.fontStyle) &&
+    [value.primary, value.accent, value.text].every(color => typeof color === "string" && /^#[\da-f]{6}$/i.test(color)) &&
+    ["light", "dark"].includes(value.sidebarTheme) && ["flat", "tactile"].includes(value.buttonStyle) &&
+    ["compact", "comfortable"].includes(value.tableDensity) &&
+    !!placements && typeof placements === "object" && !Array.isArray(placements) &&
+    Object.keys(placements).length === SHORTCUT_PLACEMENTS.length &&
+    SHORTCUT_PLACEMENTS.every(key => Object.hasOwn(placements, key) && typeof placements[key] === "boolean") &&
+    Object.keys(value).length === Object.keys(DEFAULT_APPEARANCE_CONFIG).length &&
+    Object.keys(DEFAULT_APPEARANCE_CONFIG).every(key => Object.hasOwn(value, key));
+}
+const fontStacks: Record<AppearanceStudioConfig["fontStyle"], string> = {
+  modern: '"Plus Jakarta Sans", "Hind Siliguri", system-ui, sans-serif',
+  corporate: 'Inter, "Noto Sans Bengali", system-ui, sans-serif',
+  system: 'system-ui, "Noto Sans Bengali", sans-serif',
+};
+/** Generates CSS only from validated scalars and fixed tokens, never arbitrary CSS text. */
+export function appearanceTokens(config: AppearanceStudioConfig, mode: Mode): Record<string, string> {
+  const c = validAppearanceStudio(config) ? config : DEFAULT_APPEARANCE_CONFIG;
+  const dark = mode === "dark";
+  const primaryChannels = (c.primary.slice(1).match(/../g) ?? []).map(channel => {
+    const n = Number.parseInt(channel, 16) / 255;
+    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+  });
+  const primaryLuminance = primaryChannels[0] * 0.2126 + primaryChannels[1] * 0.7152 + primaryChannels[2] * 0.0722;
+  const darkSidebar = dark || c.sidebarTheme === "dark";
+  return {
+    "--font-family-base": fontStacks[c.fontStyle],
+    "--font-size-scale": String(c.fontScale / 100),
+    "--font-weight-body": String(c.fontWeight),
+    "--font-weight-heading": String(Math.max(600, c.fontWeight)),
+    "--color-primary": c.primary,
+    "--color-on-primary": primaryLuminance > 0.179 ? "#000000" : "#FFFFFF",
+    "--color-accent": c.accent,
+    "--color-text-main": dark && c.text.toUpperCase() === DEFAULT_APPEARANCE_CONFIG.text ? "#E2E8F0" : c.text,
+    "--bg-app": dark ? "#0F172A" : "#F8FAFC",
+    "--bg-surface": dark ? "#17243A" : "#FFFFFF",
+    "--bg-sidebar": darkSidebar ? "#0F172A" : "#FFFFFF",
+    "--color-sidebar-text": darkSidebar ? "#E2E8F0" : c.text,
+    "--radius-card": "0.75rem",
+    "--table-row-density": c.tableDensity === "compact" ? "0.375rem" : "0.625rem",
+    "--button-shadow": c.buttonStyle === "tactile" ? "0 3px 0 color-mix(in srgb, var(--color-primary) 65%, #000)" : "none",
+  };
+}
+
 export const emptyAppearance: Appearance = {
   revision: "",
   light: {},
@@ -21,6 +94,7 @@ export function validAppearance(input: unknown): input is Appearance {
   const value = input as Appearance;
   if (typeof value.revision !== "string" || value.revision.length > 80)
     return false;
+  if (value.studio !== undefined && !validAppearanceStudio(value.studio)) return false;
   if(value.hiddenHelp!==undefined && (!Array.isArray(value.hiddenHelp) || value.hiddenHelp.length>500 ||
     value.hiddenHelp.some(k=>typeof k!=="string" || !/^[\w%./:#-]{1,360}$/.test(k)))) return false;
   return (["light", "dark"] as const).every((mode) => {

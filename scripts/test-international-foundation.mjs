@@ -15,6 +15,14 @@ const sql=read("apps/control-plane/schema.sql").match(/INSERT OR IGNORE INTO saa
 assert.deepEqual([...registry.moduleKeys].sort(),Array.from(sql.matchAll(/\('([^']+)'\)/g),m=>m[1]).sort());
 const profile={country_code:"GB",phone_dial_code:"+44",address_region_label:"County / City",kyc_id_label:"Passport",default_locale:"en-GB",number_grouping:"international",timezone:"Europe/London",date_format:"DD/MM/YYYY",time_format:"24h",week_start_day:"monday",currency_code:"GBP",currency_symbol:"£",currency_position:"before",currency_decimals:2,fiscal_year_start_month:4};
 const p=l.validateTenantLocalization(profile);
+for(const code of l.localizationPresetCountries){
+ const suggested=l.suggestTenantLocalization(code);
+ assert.equal(suggested.country_code,code);
+ assert.equal(l.validateTenantLocalization(suggested).timezone,suggested.timezone);
+ assert.equal(typeof l.formatTenantMoney(100,suggested),"string");
+}
+assert.equal(l.suggestTenantLocalization("XX"),null);
+assert.equal(l.suggestTenantLocalization("bd").phone_dial_code,"+880");
 assert.equal(l.formatTenantMoney(123456.5,p),"£ 123,456.50");
 assert.equal(l.formatTenantMoney(-123456.5,{...p,number_grouping:"south_asian",currency_position:"after"}),"-1,23,456.50 £");
 assert.equal(l.formatTenantDateTime(Date.UTC(2026,5,1,23,30),p),"02/06/2026 00:30");

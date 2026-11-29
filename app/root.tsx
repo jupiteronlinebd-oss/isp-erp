@@ -8,8 +8,10 @@ import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./compone
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
 import { NetworkManagementNav, isNetworkManagementPath, visibleNetworkSections } from "./components/NetworkManagementNav";
-import {ErpAppearance} from "./components/ErpAppearance";
-import {validAppearance, appearanceKey, type Appearance} from "./lib/erp-appearance";
+import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
+import "./styles/theme-tokens.css";
+import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
+import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
 import { PageHelp } from "./components/PageHelp";
 import { CustomerSearch } from "./components/CustomerSearch";
@@ -36,7 +38,13 @@ export const meta: MetaFunction = () => [
   { name: "description", content: "JupiterBD ISP Management System" },
 ];
 
+const publicShellPath = (path: string) => ["/login", "/forgot-password", "/internet-expired"].includes(path) || path === "/client" || path.startsWith("/client/");
+
 export async function loader({ context, request }: LoaderFunctionArgs) {
+  const readAppearance = (db: D1Database) => db.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row => {
+    if (!row) return null;
+    try { const value: unknown = JSON.parse(row.value); return validAppearance(value) ? value : null; } catch { return null; }
+  }).catch(() => null);
   const language=requestLanguage(request.headers.get("Cookie"));
   const pathname = new URL(request.url).pathname;
   const runtime = context.cloudflare.env as Env;
@@ -58,15 +66,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     }
   }
   const brand=uiSnapshot?{...uiSnapshot.config.branding,address:"",helpline:"",publicTheme:uiSnapshot.config.theme}:null;
-  if (["/login","/forgot-password","/client/register","/client/login","/internet-expired"].includes(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
-    return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  if (publicShellPath(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
+    const studio = publicShellPath(pathname) ? (await readAppearance(runtime.DB))?.studio : null;
+    // Public presentation shares only design tokens, never staff preferences or navigation grants.
+    const portalStudio = studio ? {...studio, button_placements_json: DEFAULT_APPEARANCE_CONFIG.button_placements_json} : null;
+    return { language,ui:null,brand,portalStudio,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
   // Fail closed on session-store/DB outages without falsely declaring logout.
   // An actually missing or revoked session still returns null as before.
   const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
     .catch((error) => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"X-Verify-Reason":sessionVerifyReason(error),"Retry-After":"10"}}); });
-  if (!session) return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  if (!session) return { language,ui:null,brand,portalStudio:null,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
@@ -84,14 +95,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
           ORDER BY name COLLATE NOCASE`).bind(session.staffId).all<{name:string}>()
         .then(rows=>rows.results.map(row=>row.name)).catch(()=>[])
       : Promise.resolve([]),
-    env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row=>{
-      if(!row)return null;
-      try {const value:unknown=JSON.parse(row.value);return validAppearance(value)?value:null;} catch {return null;}
-    }).catch(() => null)
+    readAppearance(env.DB)
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { language,ui:uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  return { language,ui:uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
@@ -187,9 +195,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
-  const { ui,brand,appearance, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   useCustomerUpdates(Boolean(sessionRole));
   const location = useLocation();
+  const [appliedAppearance, setAppliedAppearance] = useState<Appearance | null>(null);
+  useEffect(() => { setAppliedAppearance(null); }, [appearance]);
+  const canEditAppearance = Boolean(sessionRole && (sessionPermissions.includes("*") || sessionPermissions.includes("settings.appearance.manage")));
   const networkSections=visibleNetworkSections(sessionRole,sessionPermissions);
   const networkHome=networkSections[0]?.links[0]?.to;
   const networkWorkspaceActive=isNetworkManagementPath(location.pathname);
@@ -222,6 +233,8 @@ export default function App() {
   },[ui?.theme.mode,brand?.publicTheme.mode]);
 
   const {language:uiLanguage,t,select:setUiLanguage}=useUiLanguage();
+  const appearanceLabel = uiLanguage === "bn" ? "অ্যাপের চেহারা ও ডিসপ্লে" : "Appearance & Display";
+  const appearanceHint = uiLanguage === "bn" ? "ফন্ট, রং ও টেবিলের ঘনত্ব বদলান" : "Customize fonts, colors, and table density";
   useEffect(()=>{
     if(location.pathname==="/login")document.title=loginIdentity(brand,uiLanguage).title||(uiLanguage==="bn"?"লগইন":"Sign in");
   },[location.pathname,brand,uiLanguage]);
@@ -308,9 +321,9 @@ export default function App() {
     return()=>document.removeEventListener("keydown",focusSearch);
   },[hasDirectorySearch,location.pathname]);
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
-  if (["/login","/forgot-password","/client/login","/client/register","/internet-expired"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
+  if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></UnifiedAppShell>;
   return (
-    <div className="j-shell" data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
+    <UnifiedAppShell className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
       {sessionRole && sessionRole!=="admin" && sessionRole!=="super_admin" && <SessionLocationGuard />}
       {sessionRole && <StaffErpPageAudit />}
@@ -446,6 +459,7 @@ export default function App() {
           <section className="j-nav-group">
             <NavLink to="/modules/tutorials"><span className="j-nav-icon">▶</span>{t("Tutorials")}</NavLink>
           </section>
+          <AppearanceShortcut placement="pin_left_sidebar" label={appearanceLabel}/>
         </nav>
         <form className="j-mobile-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }}><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
         <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
@@ -457,6 +471,7 @@ export default function App() {
           {hasDirectorySearch&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {canSearchCustomers && location.pathname!=="/" && !hasDirectorySearch && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
+            <AppearanceShortcut placement="pin_top_header" label={appearanceLabel}/>
             <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
               if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);
             }}>
@@ -465,7 +480,7 @@ export default function App() {
               </button>
               <div className="j-preferences-panel" id="j-header-preferences-panel" role="group" aria-label={t("Display & language")}>
                 <div className="j-preferences-heading"><strong>{t("Display & language")}</strong><button type="button" aria-label={t("Close")} onClick={()=>{setPreferencesOpen(false);preferencesTrigger.current?.focus();}}>×</button></div>
-            {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={sessionPermissions.includes("*")||sessionPermissions.includes("settings.appearance.manage")} t={t}/>}
+            {sessionRole && <AppearanceModeToggle mode={erpTheme} t={t}/>}
 
             <div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
@@ -493,9 +508,14 @@ export default function App() {
         </header>
         <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
           <NetworkManagementNav role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
+          {location.pathname === "/modules/settings" && canEditAppearance && <section id="appearance-display" className="appearance-settings-entry">
+            <AppearanceShortcut label={appearanceLabel} description={appearanceHint}/>
+          </section>}
           <Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
-    </div>
+      {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={canEditAppearance} t={t} onAppliedChange={setAppliedAppearance}/>}
+      <AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>
+    </UnifiedAppShell>
   );
 }
 

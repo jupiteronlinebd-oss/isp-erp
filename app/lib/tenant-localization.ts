@@ -67,3 +67,24 @@ export function formatTenantPhone(value:string,profile:TenantLocalization):strin
  if((!compact.startsWith("+")&&!/^[1-9]\d*$/.test(compact))||!/^\+[1-9]\d{6,14}$/.test(full))throw new Error("Use international format or national significant digits");
  return full;
 }
+
+/** Reference suggestions only; never applied automatically to stored financial
+ * records or chosen from the deployment's IP, brand or browser location. */
+export const localizationPresetCountries=["BD","TH","CN","MY","AE","IN","US"] as const;
+export type LocalizationPresetCountry=typeof localizationPresetCountries[number];
+const countryPresets:Record<LocalizationPresetCountry,{locale:string;timezone:string;dial:string;currency:string;grouping:TenantLocalization["number_grouping"];date:TenantLocalization["date_format"];week:TenantLocalization["week_start_day"];region:string;kyc:string}> = {
+ BD:{locale:"bn-BD",timezone:"Asia/Dhaka",dial:"+880",currency:"BDT",grouping:"south_asian",date:"DD/MM/YYYY",week:"saturday",region:"District / Zone",kyc:"NID / Passport"},
+ TH:{locale:"th-TH",timezone:"Asia/Bangkok",dial:"+66",currency:"THB",grouping:"international",date:"DD/MM/YYYY",week:"monday",region:"Province / City",kyc:"National ID / Passport"},
+ CN:{locale:"zh-CN",timezone:"Asia/Shanghai",dial:"+86",currency:"CNY",grouping:"international",date:"YYYY-MM-DD",week:"monday",region:"Province / City",kyc:"National ID / Passport"},
+ MY:{locale:"ms-MY",timezone:"Asia/Kuala_Lumpur",dial:"+60",currency:"MYR",grouping:"international",date:"DD/MM/YYYY",week:"monday",region:"State / District",kyc:"National ID / Passport"},
+ AE:{locale:"ar-AE",timezone:"Asia/Dubai",dial:"+971",currency:"AED",grouping:"international",date:"DD/MM/YYYY",week:"monday",region:"Emirate / City",kyc:"Emirates ID / Passport"},
+ IN:{locale:"en-IN",timezone:"Asia/Kolkata",dial:"+91",currency:"INR",grouping:"south_asian",date:"DD/MM/YYYY",week:"sunday",region:"State / District",kyc:"Identity document / Passport"},
+ US:{locale:"en-US",timezone:"America/New_York",dial:"+1",currency:"USD",grouping:"international",date:"MM/DD/YYYY",week:"sunday",region:"State / County",kyc:"Identity document / Passport"},
+};
+export function suggestTenantLocalization(country:string):TenantLocalization|null{
+ const code=country.trim().toUpperCase();
+ if(!Object.hasOwn(countryPresets,code))return null;
+ const preset=countryPresets[code as LocalizationPresetCountry];
+ const currency_symbol=new Intl.NumberFormat(preset.locale,{style:"currency",currency:preset.currency,currencyDisplay:"narrowSymbol"}).formatToParts(0).find(p=>p.type==="currency")?.value??preset.currency;
+ return validateTenantLocalization({country_code:code,phone_dial_code:preset.dial,address_region_label:preset.region,kyc_id_label:preset.kyc,default_locale:preset.locale,number_grouping:preset.grouping,timezone:preset.timezone,date_format:preset.date,time_format:"24h",week_start_day:preset.week,currency_code:preset.currency,currency_symbol,currency_position:"before",currency_decimals:2,fiscal_year_start_month:1});
+}

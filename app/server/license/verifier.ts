@@ -5,12 +5,14 @@ export type LicenseResult={status:"active"|"expired";claims:LicenseClaims;centra
 // bytes, not reserialized JSON. The verification key and installation identity
 // MUST come from trusted deployment configuration; never from the signed token.
 const prefix=new TextEncoder().encode("ERP-LICENSE-V1\n");
-function decode(value:string,max:number):Uint8Array{
+function decode(value:string,max:number):Uint8Array<ArrayBuffer>{
  if(!value||value.length>max||!/^[A-Za-z0-9_-]+$/.test(value))throw Error("Invalid encoding");
  const raw=atob(value.replace(/-/g,"+").replace(/_/g,"/"));
  const canonical=btoa(raw).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
  if(canonical!==value)throw Error("Noncanonical encoding");
- return Uint8Array.from(raw,c=>c.charCodeAt(0));
+ const bytes=new Uint8Array(new ArrayBuffer(raw.length));
+ for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+ return bytes;
 }
 function domain(value:unknown):string{
  if(typeof value!=="string"||value.length>253||!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(value)||value.includes(".."))throw Error("Invalid domain");
