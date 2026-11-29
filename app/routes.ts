@@ -66,6 +66,8 @@ export default [
   route("modules/network", "routes/modules-network.tsx"),
   route("network/accounting", "routes/network-accounting.tsx"),
   route("btrc/settings", "routes/btrc-settings.tsx"),
+  route("btrc/log-control", "routes/btrc-log-control.tsx"),
+  route("downloads/log-agent", "routes/downloads.log-agent.tsx"),
   route("api/dnsb-collectors", "routes/api.dnsb-collectors.tsx"),
   route("network/traffic-analytics", "routes/traffic-analytics.tsx"),
   route("network/traffic-graphs", "routes/network-traffic-graphs.tsx"),
