@@ -617,4 +617,35 @@ for (const kind of ['staff', 'client']) {
   }
 }
 
+
+ // Confirmed revocation must fail closed even when SecureStore deletion fails.
+ // Do not claim the old disk token was removed or retry it on foreground.
+for (const kind of ['staff', 'client']) {
+  const identityPath = kind === 'staff' ? '/api/mobile/session' : '/api/client/me';
+  const revokePath = kind === 'staff' ? '/api/session-location' : '/api/client/session-heartbeat';
+  for (const initiallyVerified of [false, true]) {
+    const app = fixture({
+      saved: bound(kind, TOKEN_A),
+      beforeDelete: async () => { throw new Error('Secure storage unavailable'); },
+      respond: request => {
+        if (request.path === identityPath && initiallyVerified) return json(kind === 'staff' ? staffBody : clientBody);
+        if (request.path === identityPath || request.path === revokePath) return json({ error: 'Session revoked' }, 401);
+        if (request.path === '/api/session-heartbeat') return json({ success: true });
+        throw new Error('Unexpected request after revocation: ' + request.path);
+      },
+    });
+    await app.flush();
+    assert.equal(app.value.identity?.kind ?? null, initiallyVerified ? kind : null);
+    await app.foreground();
+    assert.equal(app.value.identity, null, 'Confirmed revocation must retire the actor even when deletion fails');
+    assert.equal(app.value.loading, false);
+    assert.match(app.value.error, /Session revoked.*Secure storage could not be cleared/);
+    assert.deepEqual(app.saved, bound(kind, TOKEN_A), 'Storage deletion failure must not be reported as success');
+    assert.equal(app.clearCalls, 1);
+    const count = app.requests.length;
+    await app.foreground();
+    assert.equal(app.requests.length, count, 'No foreground retries or heartbeat after confirmed revocation');
+  }
+}
+
 console.log('Mobile auth runtime: web discovery, transient restore, foreground revalidation, confirmed revocation, new-login isolation, overlapping login ordering and verified identities passed');

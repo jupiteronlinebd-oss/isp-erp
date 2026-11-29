@@ -106,10 +106,16 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     } catch (error) {
       if (revision !== sessionRevision.current) return;
       if (error instanceof SessionVerificationError && error.revoked) {
-        await clearMobileSession();
-        if (revision !== sessionRevision.current) return;
         setRetryOnForeground(false);
+        setIdentity(null);
         setError(error.message);
+        try {
+          await clearMobileSession();
+        } catch {
+          if (revision === sessionRevision.current) {
+            setError(error.message + ' Secure storage could not be cleared.');
+          }
+        }
       } else {
         // Preserve the encrypted token through network/503/permission failures.
         // A later foreground transition will attempt server verification again.
@@ -141,15 +147,26 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     // An old location/heartbeat response must never revoke a newer login.
     // Both a fresh login and explicit logout advance this generation.
     const activeSessionRevision = sessionRevision.current;
-    const isCurrentSession = () => !cancelled && activeSessionRevision === sessionRevision.current;
+    let endingSession = false;
+    const isCurrentSession = () => !cancelled && !endingSession && activeSessionRevision === sessionRevision.current;
     let checkpointInFlight = false;
     const endSession = async (message: string) => {
       if (!isCurrentSession()) return;
-      await clearMobileSession();
-      if (!isCurrentSession()) return;
+      // Server-confirmed revocation must retire the actor even if local
+      // secure storage is unavailable. Fence duplicate in-flight revocations.
+      endingSession = true;
       setRetryOnForeground(false);
       setError(message);
       setIdentity(null);
+      try {
+        await clearMobileSession();
+      } catch {
+        // The identity effect may already have cleaned up after sign-out;
+        // only a newer auth transition should suppress this storage warning.
+        if (activeSessionRevision === sessionRevision.current) {
+          setError(message + ' Secure storage could not be cleared.');
+        }
+      }
     };
     const rejectExpiredSession = async (response: Response) => {
       if (!isCurrentSession() || (response.status !== 401 && response.status !== 403)) return false;
