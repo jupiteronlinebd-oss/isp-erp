@@ -1,3 +1,4 @@
+import { CustomerImagePreview } from "./CustomerImagePreview";
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { Link } from "react-router";
 import { createPortal } from "react-dom";
@@ -11,6 +12,19 @@ import { CustomerBillsPanel } from "./CustomerBillsPanel";
 import { CustomerBillingSettings } from "./CustomerBillingSettings";
 import { subscribeCustomerUpdates } from "../lib/customer-updates";
 import "../styles/client-roster.css";
+
+export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",children}:{id:number;name?:string;hasPhoto?:boolean;className?:string;children?:ReactNode}){
+ const {language}=useUiLanguage(),bn=language==="bn";
+ const [unavailable,setUnavailable]=useState(false);
+ const permitted=Boolean(hasPhoto&&Number.isSafeInteger(id)&&id>0),label=bn?"ক্লায়েন্টের ছবি":"Customer photo";
+ const fallback=className.includes("roster-avatar")?(String(name||"?").trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join("").toUpperCase()||"?"):(Array.from(String(name||"?").trim())[0]||"?");
+ useEffect(()=>{setUnavailable(false);},[id,hasPhoto]);
+ if(!permitted||unavailable)return <span className={className} data-customer-number={id} aria-hidden="true"><span>{fallback}</span>{children}</span>;
+ const src="/api/customer-documents/"+id+"/photo";
+ return <CustomerImagePreview key={id} src={src} label={label+": "+(name||id)} className={className+" roster-photo-trigger"} customerNumber={id}>
+  <span aria-hidden="true">{fallback}</span><img src={src} loading="lazy" decoding="async" alt="" onError={()=>setUnavailable(true)}/>{children}
+ </CustomerImagePreview>;
+}
 
 export type ListView=ListLayout & {canManage:boolean};
 export type ListCommands=Record<string,ReactElement<any>|undefined|false>;
