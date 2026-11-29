@@ -18,15 +18,33 @@ spec=importlib.util.spec_from_file_location("forwarder",Path(__file__).with_name
 forwarder=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(forwarder)
 
+class ReceiverConnection(sqlite3.Connection):
+    pass
+
+def verify_receiver_identity(db):
+    # Bind the read-only connection to the file observed at open, not the
+    # pathname's possibly different inode at the first checkpoint.
+    path=db.receiver_path
+    try: current=os.stat(path)
+    except OSError as e: raise ValueError("Receiver unavailable; reconcile source") from e
+    if (current.st_dev,current.st_ino)!=db.receiver_identity:
+        raise ValueError("Receiver replaced; reconcile source")
+    return path,db.receiver_identity
+
 def open_receiver(path):
     path=Path(path).resolve(strict=True)
-    db=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=5)
-    db.execute("PRAGMA query_only=ON")
-    columns={x[1] for x in db.execute("PRAGMA table_info(events)")}
-    if not {"event_id","source","payload","received_at"}<=columns:
-        db.close()
-        raise ValueError("Unsupported receiver schema")
-    return db
+    identity=os.stat(path)
+    db=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=5,factory=ReceiverConnection)
+    try:
+        db.receiver_path=str(path)
+        db.receiver_identity=(identity.st_dev,identity.st_ino)
+        db.execute("PRAGMA query_only=ON")
+        columns={x[1] for x in db.execute("PRAGMA table_info(events)")}
+        if not {"event_id","source","payload","received_at"}<=columns: raise ValueError("Unsupported receiver schema")
+        verify_receiver_identity(db)
+        return db
+    except BaseException:
+        db.close();raise
 
 def strict_object(pairs):
     out={}
@@ -41,6 +59,7 @@ def examine(db,source,after,limit,spool=None,namespace=None):
     # Explicit source selection prevents cross-router source inference. Cursor
     # is returned to the operator, not persisted or advanced automatically.
     if not 1<=limit<=500 or after<0:raise ValueError("Invalid batch window")
+    verify_receiver_identity(db)
     result={"examined":0,"eligible":0,"unsupported":0,"staged":0,"duplicate":0,"last_rowid":after,"blocked_at":None}
     rows=db.execute("SELECT rowid,event_id,source,payload FROM events WHERE source=? AND rowid>? ORDER BY rowid LIMIT ?",(source,after,limit))
     for rid,eid,src,raw in rows:
@@ -62,9 +81,11 @@ def examine(db,source,after,limit,spool=None,namespace=None):
             continue
         result["eligible"]+=1
         if spool is not None:
+            verify_receiver_identity(db)
             if forwarder.enqueue(spool,batch,namespace):result["staged"]+=1
             else:result["duplicate"]+=1
         result["last_rowid"]=rid
+    verify_receiver_identity(db)
     return result
 
 def anchor_at(db, source, rowid):
@@ -76,9 +97,8 @@ def anchor_at(db, source, rowid):
 def checkpointed_stage(db,spool,source,namespace,limit):
     # This metadata lives only in the separate private forwarder spool.
     # Never change the existing receiver DB, D1, or the saved raw events.
-    db_path=db.execute("PRAGMA database_list").fetchone()[2]
-    identity=os.stat(db_path)
-    source_key=hashlib.sha256(json.dumps([db_path,identity.st_dev,identity.st_ino,source],ensure_ascii=True).encode()).hexdigest()
+    db_path,identity=verify_receiver_identity(db)
+    source_key=hashlib.sha256(json.dumps([db_path,*identity,source],ensure_ascii=True).encode()).hexdigest()
     with spool:
         spool.execute("BEGIN IMMEDIATE")
         spool.execute("""CREATE TABLE IF NOT EXISTS oracle_sync_checkpoint(
@@ -116,11 +136,10 @@ def checkpointed_stage(db,spool,source,namespace,limit):
                     "duplicate":0,"last_rowid":after,"blocked_at":None}
         result["capacity_limited"]=slots<limit
         last=result["last_rowid"]
-        current=os.stat(db_path)
-        if (current.st_dev,current.st_ino)!=(identity.st_dev,identity.st_ino):
-            raise ValueError("Receiver replaced during staging; reconcile before sync")
+        verify_receiver_identity(db)
         if last>after:
             new_anchor=anchor_at(db,source,last)
+            verify_receiver_identity(db)
             # Every eligible row was committed to the spool first. A crash
             # before this cursor commit safely replays stable event IDs.
             with spool:
@@ -145,8 +164,11 @@ def sync_once(db,spool,source,namespace,router,limit,enable_send=False,token="",
     result["delivery_attempted"]=bool(enable_send and result["blocked_at"] is None)
     result["acked_batches"]=0
     if result["delivery_attempted"]:
+        # Recheck before every delivery/retry, including after backoff.
+        # A replaced receiver must not silently authorize old staged data.
         result["acked_batches"]=forwarder.drain(spool,router,token,drain_limit,
-                                                  send=send,pause=pause,retry_attempts=retry_attempts)
+                                                  send=send,pause=pause,retry_attempts=retry_attempts,
+                                                  before_attempt=lambda:verify_receiver_identity(db))
     # Report post-drain headroom separately from the pre-stage window flag.
     # ACKed rows still consume the durable event-ID/digest ledger limit.
     # Never roll over, purge, or increase either limit automatically.

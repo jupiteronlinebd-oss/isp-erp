@@ -206,4 +206,47 @@ class AdapterTest(unittest.TestCase):
                     self.assertEqual(spool.execute("SELECT last_rowid FROM oracle_sync_checkpoint").fetchone()[0],2)
                     self.assertEqual(spool.execute("SELECT event_id,digest,state FROM spool ORDER BY rowid").fetchall(),ledger)
             self.assertEqual(path.read_bytes(),before)
+    def test_receiver_replaced_after_open_refuses_initial_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                db.commit()
+            before=path.read_bytes()
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(Path(tmp)/"spool.db",1,"s")) as spool:
+                replacement=Path(tmp)/"replacement.db"
+                replacement.write_bytes(before)
+                replacement.replace(path)
+                with self.assertRaisesRegex(ValueError,"Receiver replaced"):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=lambda *_:self.fail("Replaced source must not send"))
+                self.assertIsNone(spool.execute("SELECT 1 FROM sqlite_master WHERE name='oracle_sync_checkpoint'").fetchone())
+                self.assertEqual(spool.execute("SELECT COUNT(*) FROM spool").fetchone()[0],0)
+            self.assertEqual(path.read_bytes(),before)
+
+    def test_receiver_replacement_between_retry_attempts_retains_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            now=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+            record={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1",
+                    "public_port":60000,"protocol":"tcp","mapping_started_at":now}
+            event={"event_id":"e1","source":"s","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                db.execute("INSERT INTO events VALUES(?,?,?,?)",("e1","s",json.dumps(event),now))
+                db.commit()
+            before=path.read_bytes()
+            sent=[]
+            def fail(*args):
+                sent.append(args[2]);return 503,{}
+            def rotate(_):
+                replacement=Path(tmp)/"replacement.db"
+                replacement.write_bytes(before)
+                replacement.replace(path)
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(Path(tmp)/"spool.db",1,"s")) as spool:
+                with self.assertRaisesRegex(ValueError,"Receiver replaced"):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=fail,pause=rotate)
+                self.assertEqual(len(sent),1)
+                self.assertEqual(spool.execute("SELECT state,payload,attempts FROM spool").fetchone(),("pending",sent[0],1))
+            self.assertEqual(path.read_bytes(),before)
+
 if __name__=="__main__":unittest.main()

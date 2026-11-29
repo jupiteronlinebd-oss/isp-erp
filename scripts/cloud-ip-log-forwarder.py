@@ -170,12 +170,14 @@ def post(router,token,payload):
     except (OSError,ValueError,urllib.error.URLError,http.client.HTTPException,RecursionError):
         return status,{}
 
-def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1):
+def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1,before_attempt=None):
     if not re.fullmatch(r"[a-fA-F0-9]{64}",token or ""): raise ValueError("Router token required in environment")
     if not 1<=limit<=100 or type(retry_attempts) is not int or not 1<=retry_attempts<=5:
         raise ValueError("Invalid drain or retry limit")
     if db.execute("SELECT router_id FROM binding WHERE id=1").fetchone()!=(router,):
         raise ValueError("Spool router binding mismatch")
+    if before_attempt is not None and not callable(before_attempt):
+        raise ValueError("Invalid delivery authorization guard")
     # Keep the existing default (one attempt). Explicitly enabled bounded
     # transient retries never hold the SQLite lock while backing off.
     # All failures retain the payload and stable event ID for later replay.
@@ -208,6 +210,9 @@ def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1):
             if age>30*86400 or age < -300:
                 db.execute("UPDATE spool SET last_status='outside_ingest_time_window' WHERE event_id=?",(eid,))
                 break
+            # Guard rejection is not a transport error. Preserve the pending
+            # record and do not send or retry under a changed source binding.
+            if before_attempt is not None: before_attempt()
             try: status,reply=send(router,token,payload)
             except (OSError,ValueError): status,reply=0,{}
             tries+=1
