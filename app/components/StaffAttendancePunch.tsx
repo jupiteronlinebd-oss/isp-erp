@@ -25,6 +25,7 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
  const [month,setMonth]=useState(localMonth),[workDate,setWorkDate]=useState(todayDhaka),[attendance,setAttendance]=useState<Attendance[]>([]),[punches,setPunches]=useState<Punch[]>([]);
  const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[ready,setReady]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [sharedKiosk,setSharedKiosk]=useState(false);
+ const [summaryRevision,setSummaryRevision]=useState(0);
  const [activePunch,setActivePunch]=useState<HrmPunchName|null>(null);
  async function reload(){
   setLoading(true);setReady(false);setError("");
@@ -113,6 +114,9 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
    const punchLabel=punch==="check_in"?t("Check In"):punch==="check_out"?t("Check Out"):punch==="break_start"?t("Lunch Out"):t("Lunch In");
    const gpsNotice=data.location_verification==="approximate"?(language==="bn"?"আনুমানিক GPS ±":"Approximate GPS ±")+Math.round(Number(data.gps_accuracy_m||0))+" m":"";
    setNotice((data.requires_review?punchLabel+" · "+t("HR review pending"):punchLabel+" · "+t("Saved"))+(data.location?" · "+data.location:"")+(gpsNotice?" · "+gpsNotice:""));
+   // The monthly summary owns a separate request. Invalidate it after every
+   // persisted punch, including pending review, without remounting its child UI.
+   setSummaryRevision(value=>value+1);
    await reload();onRecorded?.();
   }catch(e){setError(e instanceof Error?e.message:t("Camera/GPS verification failed. Allow access and retry."));}
   finally{setBusy(false);setActivePunch(null);}
@@ -165,7 +169,7 @@ export default function MyMobileAttendance({compact=false,onRecorded}:{compact?:
      <input type="month" aria-label={t("My attendance report month")} value={month} onChange={e=>setMonth(e.target.value)}
       style={{padding:"9px 12px",borderRadius:8,border:"1px solid #cedbe5",minWidth:0}}/>
     </div>
-    <StaffSelfSummary month={month}/>
+    <StaffSelfSummary month={month} refreshRevision={summaryRevision}/>
     <div style={{display:"flex",gap:12,flexWrap:"wrap",fontSize:13}}>
      <a href="/modules/hrm-attendance-history" style={{color:"#136892",fontWeight:700}}>{t("My GPS / Selfie History")}</a>
      <a href="/modules/leave" style={{color:"#136892",fontWeight:700}}>{t("My Leave Requests")}</a>
