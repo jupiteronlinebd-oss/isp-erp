@@ -13,7 +13,7 @@ function loadTs(path,imports={}){
  const source=readFileSync(new URL("../"+path,import.meta.url),"utf8");
  const js=ts.transpileModule(source,{fileName:path,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  const exports={};
- runInNewContext(js,{exports,module:{exports},crypto:webcrypto,TextEncoder,TextDecoder,Request,Response,URL,Headers,Date,Intl,console,require(name){
+ runInNewContext(js,{exports,module:{exports},crypto:webcrypto,TextEncoder,TextDecoder,Request,Response,URL,Headers,Date,Intl,console,setTimeout,require(name){
   if(!Object.hasOwn(imports,name))throw Error("Unexpected dependency: "+name);
   return imports[name];
  }},{filename:path,timeout:5000});
@@ -118,6 +118,22 @@ try{
   assert.equal(await routerCredentials.decryptRouterPassword(own.encrypted,own.key),own.routerPassword);
   await assert.rejects(routerCredentials.decryptRouterPassword(other.encrypted,own.key));
  }
+
+ // Transient KV read failure must recover, but a permanently unavailable
+ // revocation read or an explicit revocation must never authorize a staff token.
+ const realGet=b.env.CACHE.get;
+ let failures=0;
+ b.env.CACHE.get=async k=>{if(k==="auth:session:"+b.staffToken&&failures++<1)throw Error("KV temporary timeout");return realGet(k)};
+ assert.equal((await auth.getStaffSession(b.env,bearer(b,b.staffToken),false,{throwOnError:true}))?.staffId,1);
+ assert.equal(failures,2);
+ let revokedReads=0;
+ b.env.CACHE.get=async k=>{if(k==="auth:revoked:"+b.staffToken){revokedReads++;throw Error("KV temporary timeout")}return realGet(k)};
+ await assert.rejects(auth.getStaffSession(b.env,bearer(b,b.staffToken),false,{throwOnError:true}),/timeout/);
+ assert.equal(revokedReads,3);
+ b.env.CACHE.get=async k=>k==="auth:revoked:"+b.staffToken?"1":realGet(k);
+ assert.equal(await auth.getStaffSession(b.env,bearer(b,b.staffToken),false,{throwOnError:true}),null);
+ b.env.CACHE.get=realGet;
+
  // Reused codes across installations are valid, but ambiguous local codes fail closed.
  a.sqlite.prepare("INSERT INTO customers VALUES(2,'Ambiguous fixture',?,?,?,'active',NULL)").run(code,"other-user","192.168.1.11");
  assert.equal((await payment.resolvePaybillCustomerCode(a.env.DB,code)).reason,"ambiguous_code");
