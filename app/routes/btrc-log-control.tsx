@@ -10,7 +10,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(!session)throw new Response("Unauthorized",{status:401});
  if(!(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"btrc.accounting.manage")))throw new Response("Forbidden",{status:403});
  const requested=new URL(request.url).searchParams.get("tab");
- return {initialTab:requested==="forensic"?"forensic":requested==="disk"?"disk":"servers"};
+ return {initialTab:(requested==="forensic"?"forensic":requested==="disk"?"disk":"servers") as Tab};
 }
 type Tab="servers"|"forensic"|"disk";
 type Server={id:string;server_name:string;os_type:string;connection_mode:string;listen_bind_ip:string;syslog_port:number;query_api_port:number;priority_role:"primary"|"backup";max_storage_gb:number;retention_days:number;status:string;last_heartbeat_at:string|null;config_version:number;applied_config_version:number;offline_alert_pending:number};
@@ -79,6 +79,6 @@ function ForensicSearch(){
 }
 function LegacyBtrc(){
  const [rows,setRows]=useState<any[]>([]);const [error,setError]=useState("");
- useEffect(()=>{fetch("/api/btrc-accounting-settings",{cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unavailable");setRows(j.routers||[])}).catch(e=>setError(e.message))},[]);
+ useEffect(()=>{fetch("/api/btrc-accounting-settings",{cache:"no-store"}).then(async r=>{const j=await r.json() as any;if(!r.ok||!j.success)throw Error(j.error||"Unavailable");setRows(j.routers||[])}).catch(e=>setError(e.message))},[]);
  return <section style={{border:"1px solid #dbe3ef",borderRadius:14,background:"#fff",padding:18}}><h2 style={{marginTop:0}}>Router BTRC Collection Controls</h2><p>Existing router collection settings remain available.</p>{error&&<p role="alert">{error}</p>}{rows.map(row=><article key={row.router_id} style={{padding:10,borderTop:"1px solid #e2e8f0"}}><strong>{row.router_name}</strong> · accounting {row.accounting_enabled?"ON":"OFF"} · retention {row.retention_days} days</article>)}</section>;
 }
