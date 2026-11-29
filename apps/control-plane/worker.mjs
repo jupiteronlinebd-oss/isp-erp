@@ -175,7 +175,7 @@ function saasAdminPage(data){
  const features=v=>{let selected=[];try{selected=JSON.parse(v?.feature_keys_json||"[]")}catch{}return '<fieldset><legend>Canonical module feature flags</legend>'+modules.map(m=>check(m.module_key,"feature",selected.includes(m.module_key),m.module_key)).join("")+'</fieldset>'};
  const serviceForm=v=>'<form method="post" action="/saas">'+hidden("intent","service")+revision(v)+(v?hidden("service_id",v.service_id):field("Service ID","service_id","","text","required maxlength=63"))+field("English name","name_en",v?.name_en,"text","required maxlength=120")+field("বাংলা নাম","name_bn",v?.name_bn,"text","required maxlength=120")+field("Icon key","icon",v?.icon,"text","maxlength=80")+field("English description","description_en",v?.description_en,"text","maxlength=2000")+field("বাংলা বিবরণ","description_bn",v?.description_bn,"text","maxlength=2000")+features(v)+check("Published in catalog","enabled",v?.enabled===1)+'<button>Save service</button></form>';
  const planForm=v=>'<form method="post" action="/saas">'+hidden("intent","plan")+revision(v)+hidden("service_id",service.service_id)+(v?hidden("plan_id",v.plan_id):field("Plan ID","plan_id","","text","required maxlength=63"))+field("English name","name_en",v?.name_en,"text","required maxlength=120")+field("বাংলা নাম","name_bn",v?.name_bn,"text","required maxlength=120")+'<label>Billing cycle<select name="billing_cycle"><option value="monthly">Monthly</option><option value="yearly" '+(v?.billing_cycle==="yearly"?"selected":"")+'>Yearly</option></select></label>'+field("Currency code","currency",v?.currency,"text","required maxlength=3")+field("Price in minor units","price_minor",v?.price_minor,"number","required min=0 step=1")+field("Client limit (blank = unlimited)","client_limit",v?.client_limit,"number","min=0 step=1")+field("Trial days","trial_days",v?.trial_days??0,"number","required min=0 max=366 step=1")+check("Published plan","enabled",v?.enabled===1)+'<button>Save plan</button></form>';
- return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Platform administration</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:Canvas;color:CanvasText}header,main{max-width:1160px;margin:auto;padding:16px}header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1,h2,h3{margin:0 0 12px}section,details{border:1px solid GrayText;border-radius:12px;padding:16px;margin-bottom:16px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px;align-items:end}label{display:grid;gap:5px;font-weight:600}input,select,button{font:inherit;color:CanvasText;background:Canvas;border:1px solid GrayText;padding:10px;border-radius:6px;min-width:0;width:100%}button{font-weight:700;cursor:pointer;background:Highlight;color:HighlightText}.check{display:flex;align-items:center;gap:8px}.check input{width:auto}fieldset{border:1px solid GrayText;border-radius:6px;grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px}nav{display:flex;flex-wrap:wrap;gap:12px}a{color:LinkText}small{display:block;margin:8px 0}summary{cursor:pointer;font-weight:700}</style></head><body><header><a href="/">Registry</a><h1>Platform Branding &amp; Service Catalog</h1></header><main><section><h2>Platform branding &amp; domain control</h2><p>Draft revision only. DNS, TLS, Access audience and merchant callbacks are not changed.</p><form method="post" action="/saas">'+hidden("intent","branding")+revision(brand)+field("Platform name","platform_name",brand?.platform_name,"text","required maxlength=120")+field("Light logo URL or asset path","light_logo",brand?.light_logo)+field("Dark logo URL or asset path","dark_logo",brand?.dark_logo)+field("Favicon URL or asset path","favicon",brand?.favicon)+field("Primary color (#RRGGBB)","primary_color",brand?.primary_color,"text","required maxlength=7")+field("Secondary color (#RRGGBB)","secondary_color",brand?.secondary_color,"text","required maxlength=7")+field("Primary domain","primary_domain",brand?.primary_domain,"text","required maxlength=253")+field("Wildcard client suffix","wildcard_suffix",brand?"*."+brand.wildcard_suffix:"","text","required maxlength=253")+'<button>Save branding draft</button></form><small>Revision '+esc(brand?.revision||0)+' · Unverified hostnames cannot receive sessions or payment callbacks.</small></section><section><h2>Service catalog</h2><details><summary>Add service</summary>'+serviceForm(null)+'</details><nav>'+services.map(v=>'<a href="/saas?service='+encodeURIComponent(v.service_id)+'">'+esc(v.name_en)+' · '+(v.enabled?"Published":"Disabled")+'</a>').join("")+(data.next?'<a href="/saas?after='+encodeURIComponent(data.next)+'">Next services</a>':"")+'</nav></section>'+(service?'<section><h2>'+esc(service.name_en)+'</h2>'+serviceForm(service)+'</section><section><h2>Plan &amp; pricing manager</h2><details><summary>Add plan</summary>'+planForm(null)+'</details>'+plans.map(v=>'<details><summary>'+esc(v.name_en)+' · '+esc(v.billing_cycle)+' · '+esc(v.price_minor)+' '+esc(v.currency)+' (minor units)</summary>'+planForm(v)+'</details>').join("")+(data.planNext?'<a href="/saas?service='+encodeURIComponent(service.service_id)+'&amp;plan_after='+encodeURIComponent(data.planNext)+'">Next plans</a>':"")+'</section>':"")+'<p>Commercial catalog records do not activate tenant licenses or payment settlement. Disable entries instead of deleting subscribed history.</p></main></body></html>';
+ return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Platform administration</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:Canvas;color:CanvasText}header,main{max-width:1160px;margin:auto;padding:16px}header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1,h2,h3{margin:0 0 12px}section,details{border:1px solid GrayText;border-radius:12px;padding:16px;margin-bottom:16px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px;align-items:end}label{display:grid;gap:5px;font-weight:600}input,select,button{font:inherit;color:CanvasText;background:Canvas;border:1px solid GrayText;padding:10px;border-radius:6px;min-width:0;width:100%}button{font-weight:700;cursor:pointer;background:Highlight;color:HighlightText}.check{display:flex;align-items:center;gap:8px}.check input{width:auto}fieldset{border:1px solid GrayText;border-radius:6px;grid-column:1/-1;display:flex;flex-wrap:wrap;gap:12px}nav{display:flex;flex-wrap:wrap;gap:12px}a{color:LinkText}small{display:block;margin:8px 0}summary{cursor:pointer;font-weight:700}</style></head><body><header><a href="/">Registry</a><h1>Platform Branding &amp; Service Catalog</h1><a href="/saas/members">Client access &amp; support</a></header><main><section><h2>Platform branding &amp; domain control</h2><p>Draft revision only. DNS, TLS, Access audience and merchant callbacks are not changed.</p><form method="post" action="/saas">'+hidden("intent","branding")+revision(brand)+field("Platform name","platform_name",brand?.platform_name,"text","required maxlength=120")+field("Light logo URL or asset path","light_logo",brand?.light_logo)+field("Dark logo URL or asset path","dark_logo",brand?.dark_logo)+field("Favicon URL or asset path","favicon",brand?.favicon)+field("Primary color (#RRGGBB)","primary_color",brand?.primary_color,"text","required maxlength=7")+field("Secondary color (#RRGGBB)","secondary_color",brand?.secondary_color,"text","required maxlength=7")+field("Primary domain","primary_domain",brand?.primary_domain,"text","required maxlength=253")+field("Wildcard client suffix","wildcard_suffix",brand?"*."+brand.wildcard_suffix:"","text","required maxlength=253")+'<button>Save branding draft</button></form><small>Revision '+esc(brand?.revision||0)+' · Unverified hostnames cannot receive sessions or payment callbacks.</small></section><section><h2>Service catalog</h2><details><summary>Add service</summary>'+serviceForm(null)+'</details><nav>'+services.map(v=>'<a href="/saas?service='+encodeURIComponent(v.service_id)+'">'+esc(v.name_en)+' · '+(v.enabled?"Published":"Disabled")+'</a>').join("")+(data.next?'<a href="/saas?after='+encodeURIComponent(data.next)+'">Next services</a>':"")+'</nav></section>'+(service?'<section><h2>'+esc(service.name_en)+'</h2>'+serviceForm(service)+'</section><section><h2>Plan &amp; pricing manager</h2><details><summary>Add plan</summary>'+planForm(null)+'</details>'+plans.map(v=>'<details><summary>'+esc(v.name_en)+' · '+esc(v.billing_cycle)+' · '+esc(v.price_minor)+' '+esc(v.currency)+' (minor units)</summary>'+planForm(v)+'</details>').join("")+(data.planNext?'<a href="/saas?service='+encodeURIComponent(service.service_id)+'&amp;plan_after='+encodeURIComponent(data.planNext)+'">Next plans</a>':"")+'</section>':"")+'<p>Commercial catalog records do not activate tenant licenses or payment settlement. Disable entries instead of deleting subscribed history.</p></main></body></html>';
 }
 async function saveSaasAdmin(db,tenant,actor,form,origin){
  const intent=boundedText(form,"intent",20,true);
@@ -218,15 +218,196 @@ async function saveSaasAdmin(db,tenant,actor,form,origin){
  }catch{return reply("Record conflict or storage unavailable; no activation performed.",409)}
 }
 
+
+// Client authentication uses a separate, explicitly configured Access audience
+// and HTTPS origin. The trusted Access email is mapped to one registry account;
+// no caller-provided tenant ID can select a commercial account.
+async function clientPrincipal(db,env,ctx){
+ const aud=env.SAAS_CLIENT_ACCESS_AUD,access=ctx?.access;
+ if(typeof aud!=="string"||!aud||aud===env.MASTER_ACCESS_AUD||!access||!(access.aud===aud||(Array.isArray(access.aud)&&access.aud.includes(aud)))||typeof access.getIdentity!=="function")return null;
+ if(Array.isArray(access.aud)&&access.aud.includes(env.MASTER_ACCESS_AUD))return null;
+ let email;try{const i=await access.getIdentity();email=typeof i?.email==="string"?i.email.trim().toLowerCase():""}catch{return null}
+ if(!EMAIL.test(email)||email.length>200)return null;
+ return await db.prepare("SELECT m.tenant_id,m.email,t.display_name FROM saas_client_memberships m JOIN saas_tenants t ON t.tenant_id=m.tenant_id WHERE m.email=? AND m.enabled=1").bind(email).first();
+}
+const memberGuard="EXISTS(SELECT 1 FROM saas_client_memberships m WHERE m.tenant_id=? AND m.email=? AND m.enabled=1)";
+const portalId=(form,key)=>{const v=boundedText(form,key,128,true);if(!/^[a-zA-Z0-9_-]+$/.test(v))throw Error("Invalid ID");return v;};
+const portalAudit=(db,tenant,actor,action)=>db.prepare("INSERT INTO saas_control_audit(actor_subject,tenant_id,action,request_id) VALUES(?,?,?,?)").bind("access-email:"+actor,tenant,action,crypto.randomUUID());
+const portalHtml=body=>reply(body,200,{"Content-Type":"text/html; charset=utf-8"});
+const portalRedirect=path=>reply("Saved",303,{Location:path});
+const portalDate=value=>Number.isSafeInteger(value)&&value>0&&value<=8640000000000000?new Date(value).toISOString().slice(0,10):"—";
+function portalMoney(value,currency){
+ if(!Number.isSafeInteger(value)||value<0||!/^[A-Z]{3}$/.test(currency))return "Unavailable";
+ try{const fmt=new Intl.NumberFormat("en",{style:"currency",currency});return fmt.format(value/10**fmt.resolvedOptions().maximumFractionDigits)}catch{return String(value)+" "+currency+" (minor units)"}
+}
+function cycleEnd(start,cycle){
+ const d=new Date(start),day=d.getUTCDate();
+ if(!Number.isFinite(d.getTime())||!["monthly","yearly"].includes(cycle))throw Error("Invalid period");
+ d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+(cycle==="yearly"?12:1));
+ const last=new Date(d.getTime());last.setUTCMonth(last.getUTCMonth()+1,0);
+ d.setUTCDate(Math.min(day,last.getUTCDate()));
+ if(!Number.isSafeInteger(d.getTime())||d.getTime()<=start)throw Error("Invalid period");
+ return d.getTime();
+}
+const supportCategories=env=>typeof env.SAAS_SUPPORT_CATEGORIES==="string"?Array.from(new Set(env.SAAS_SUPPORT_CATEGORIES.split(",").map(x=>x.trim()).filter(x=>x&&x.length<=120&&!/[\u0000-\u001f\u007f]/.test(x)))).slice(0,30):[];
+async function portalView(db,principal,issuer,url,env){
+ const tenant=principal.tenant_id,now=Date.now(),after=url.searchParams.get("after_service")||"",ticket=url.searchParams.get("ticket")||"";
+ if(after&&!SLUG.test(after)||ticket&&!/^[a-zA-Z0-9_-]{1,128}$/.test(ticket))throw Error("Invalid cursor");
+ const [brand,businesses,stats,dues,invoices,catalog,tickets]=await Promise.all([
+  currentBrand(db,issuer),
+  db.prepare("SELECT b.business_id,b.display_name,b.slug,(SELECT MAX(s.valid_until_ms) FROM saas_subscriptions s WHERE s.tenant_id=b.tenant_id AND s.business_id=b.business_id AND s.status='active') valid_until_ms FROM saas_client_businesses b WHERE b.tenant_id=? ORDER BY b.created_at,b.business_id LIMIT 100").bind(tenant).all(),
+  db.prepare("SELECT (SELECT COUNT(DISTINCT business_id) FROM saas_subscriptions WHERE tenant_id=? AND status='active' AND valid_until_ms>?) active_businesses,(SELECT COUNT(*) FROM saas_subscriptions WHERE tenant_id=? AND status='active' AND valid_until_ms>?) subscribed_services,(SELECT COUNT(*) FROM saas_invoices WHERE tenant_id=? AND status='unpaid') payable_invoices").bind(tenant,now,tenant,now,tenant).first(),
+  db.prepare("SELECT currency,SUM(amount_minor) AS total FROM saas_invoices WHERE tenant_id=? AND status='unpaid' GROUP BY currency ORDER BY currency").bind(tenant).all(),
+  db.prepare("SELECT i.invoice_id,i.amount_minor,i.currency,i.due_at_ms,i.status,b.display_name,sv.name_en FROM saas_invoices i JOIN saas_subscriptions s ON s.tenant_id=i.tenant_id AND s.subscription_id=i.subscription_id JOIN saas_client_businesses b ON b.tenant_id=s.tenant_id AND b.business_id=s.business_id JOIN saas_services sv ON sv.tenant_id=s.catalog_tenant_id AND sv.service_id=s.service_id WHERE i.tenant_id=? AND i.status='unpaid' ORDER BY i.due_at_ms,i.invoice_id LIMIT 25").bind(tenant).all(),
+  db.prepare("SELECT s.service_id,s.name_en,s.name_bn,s.icon,s.description_en,s.description_bn FROM saas_services s WHERE s.tenant_id=? AND s.enabled=1 AND s.service_id>? ORDER BY s.service_id LIMIT 21").bind(issuer,after).all(),
+  db.prepare("SELECT ticket_id,subject,category,status,created_at FROM saas_support_tickets WHERE tenant_id=? ORDER BY created_at DESC,ticket_id LIMIT 50").bind(tenant).all()
+ ]);
+ const services=catalog.results.slice(0,20),next=catalog.results.length>20?services.at(-1).service_id:null;
+ const plans=services.length?(await db.prepare("SELECT service_id,plan_id,name_en,name_bn,billing_cycle,currency,price_minor,client_limit,trial_days,revision FROM saas_service_plans WHERE tenant_id=? AND enabled=1 AND service_id IN (SELECT value FROM json_each(?)) ORDER BY service_id,price_minor,plan_id LIMIT 201").bind(issuer,JSON.stringify(services.map(s=>s.service_id))).all()).results:[];
+ const selected=ticket?await db.prepare("SELECT ticket_id,subject,category,status FROM saas_support_tickets WHERE tenant_id=? AND ticket_id=?").bind(tenant,ticket).first():null;
+ const replies=selected?(await db.prepare("SELECT reply_id,actor_subject,body,attachment_key,created_at FROM saas_ticket_replies WHERE tenant_id=? AND ticket_id=? ORDER BY created_at,reply_id LIMIT 201").bind(tenant,ticket).all()).results:[];
+ return {principal,brand,businesses:businesses.results,stats,dues:dues.results,invoices:invoices.results,services,next,plans:plans.slice(0,200),plansTruncated:plans.length>200,tickets:tickets.results,selected,replies:replies.slice(0,200),repliesTruncated:replies.length>200,categories:supportCategories(env),attachments:Boolean(env.SAAS_ATTACHMENTS)};
+}
+function clientPage(d){
+ const input=(key,label,value="",type="text",extra="")=>'<label>'+esc(label)+'<input type="'+type+'" name="'+key+'" value="'+esc(value)+'" '+extra+'></label>';
+ const hidden=(key,value)=>'<input type="hidden" name="'+key+'" value="'+esc(value)+'">';
+ const money=d.dues.map(x=>esc(portalMoney(x.total,x.currency))).join(" · ")||"0";
+ const businessOptions=d.businesses.map(b=>'<option value="'+esc(b.business_id)+'">'+esc(b.display_name)+'</option>').join("");
+ const businessSelect='<label>Business<select name="business_id" required>'+businessOptions+'</select></label>';
+ const brand=d.brand?.platform_name||"Subscription portal";
+ const colors=[d.brand?.primary_color,d.brand?.secondary_color].map(v=>/^#[0-9a-f]{6}$/i.test(v||"")?v:"");
+ const vars=(colors[0]?"--primary:"+colors[0]+";":"")+(colors[1]?"--secondary:"+colors[1]+";":"");
+ const attachment=d.attachments?'<label>Attachment (PDF, PNG, JPEG or text; max 512 KiB)<input type="file" name="attachment" accept="application/pdf,image/png,image/jpeg,text/plain"></label>':'<small>Private attachment storage is not configured.</small>';
+ const postForm=(intent,body,label,multipart=false)=>'<form method="post" action="/client" '+(multipart?'enctype="multipart/form-data"':'')+'>'+hidden("intent",intent)+body+'<button>'+esc(label)+'</button></form>';
+ const invoices=d.invoices.map(i=>'<tr><td>'+esc(i.display_name)+'</td><td>'+esc(i.name_en)+'</td><td>'+esc(portalDate(i.due_at_ms))+'</td><td>'+esc(portalMoney(i.amount_minor,i.currency))+'</td><td><button disabled title="Verified SaaS payment settlement is not available">Pay now</button></td></tr>').join("");
+ const services=d.services.map(s=>'<article><h3>'+esc(s.name_en)+' · '+esc(s.name_bn)+'</h3><p>'+esc(s.description_en)+'</p><p>'+esc(s.description_bn)+'</p><div class="plans">'+d.plans.filter(p=>p.service_id===s.service_id).map(p=>'<div class="plan"><strong>'+esc(p.name_en)+' / '+esc(p.name_bn)+'</strong><p class="amount">'+esc(portalMoney(p.price_minor,p.currency))+' <small>/ '+esc(p.billing_cycle)+'</small></p><p>Client limit: '+esc(p.client_limit===null?"Unlimited":p.client_limit)+' · Trial: '+esc(p.trial_days)+' days (activation pending)</p>'+(d.businesses.length?postForm("subscribe",businessSelect+hidden("service_id",s.service_id)+hidden("plan_id",p.plan_id)+hidden("revision",p.revision),"Create subscription invoice"):"<small>Add a business first.</small>")+'</div>').join("")+'</div></article>').join("");
+ const replies=d.selected?'<section id="thread"><h2>'+esc(d.selected.subject)+'</h2><p>'+esc(d.selected.category)+' · '+esc(d.selected.status)+'</p>'+d.replies.map(x=>'<article><strong>'+esc(x.actor_subject===("access-email:"+d.principal.email)?"You":"Support")+'</strong> <small>'+esc(x.created_at)+'</small><p class="message">'+esc(x.body)+'</p>'+(x.attachment_key?'<a href="/client/attachment?ticket='+encodeURIComponent(d.selected.ticket_id)+'&amp;reply='+encodeURIComponent(x.reply_id)+'">Download attachment</a>':"")+'</article>').join("")+(d.repliesTruncated?"<p>Only the first 200 replies are displayed.</p>":"")+(d.selected.status!=="closed"?postForm("reply",hidden("ticket_id",d.selected.ticket_id)+'<label>Reply<textarea name="body" required maxlength="8000"></textarea></label>'+attachment,"Send reply",true):"")+'</section>':"";
+ return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(brand)+'</title><style>:root{color-scheme:light dark;font:15px system-ui,sans-serif;--primary:Highlight;--secondary:LinkText;'+vars+'}*{box-sizing:border-box}body{margin:0;background:Canvas;color:CanvasText}header,main{max-width:1180px;margin:auto;padding:16px}header{border-bottom:2px solid var(--primary)}nav{display:flex;flex-wrap:wrap;gap:16px}a{color:LinkText}h1,h2,h3{margin:0 0 12px}section,article,.plan,.metric{border:1px solid GrayText;border-radius:12px;padding:14px;margin-bottom:12px;min-width:0}section{border-top:3px solid var(--primary)}.metrics,.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}.metric strong,.amount{font-size:1.4rem;overflow-wrap:anywhere}.due{border-left:5px solid var(--secondary)}form{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));align-items:end}label{display:grid;gap:4px;font-weight:600}input,select,textarea,button{font:inherit;padding:10px;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:7px;width:100%;min-width:0}button:not(:disabled){background:Highlight;color:HighlightText;font-weight:700;cursor:pointer}button:disabled{opacity:.65}small{display:block}.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:9px;border-bottom:1px solid GrayText}.message{white-space:pre-wrap;overflow-wrap:anywhere}.plan small{display:inline}summary{cursor:pointer} @media(max-width:540px){header,main{padding:10px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:10px}}</style></head><body><header><h1>'+esc(brand)+'</h1><p>'+esc(d.principal.display_name)+'</p><nav><a href="#dashboard">Dashboard</a><a href="#businesses">Businesses</a><a href="#marketplace">Marketplace</a><a href="#support">Support</a></nav></header><main><section id="dashboard">'+(d.stats.payable_invoices?'<article class="due"><h2>Payment due</h2><p>'+money+' · '+esc(d.stats.payable_invoices)+' unpaid invoices</p><a href="#invoices">View payable invoices</a><small>Online payment is not activated.</small></article>':"")+'<div class="metrics">'+[["Total due",money],["Active businesses",esc(d.stats.active_businesses)],["Subscribed services",esc(d.stats.subscribed_services)],["Payable invoices",esc(d.stats.payable_invoices)]].map(x=>'<div class="metric"><small>'+x[0]+'</small><strong>'+x[1]+'</strong></div>').join("")+'</div><h2 id="invoices">Recent unpaid invoices</h2><div class="table"><table><thead><tr><th>Business</th><th>Service</th><th>Due date</th><th>Amount</th><th>Payment</th></tr></thead><tbody>'+invoices+'</tbody></table></div>'+(!invoices?"<p>No unpaid invoices.</p>":"")+'</section><section id="businesses"><h2>Business profiles</h2>'+d.businesses.map(b=>'<article><h3>'+esc(b.display_name)+'</h3><p>Proposed subdomain: '+esc(d.brand?.wildcard_suffix?b.slug+"."+d.brand.wildcard_suffix:"Domain not configured")+' (not activated)</p><p>Valid till: '+esc(portalDate(b.valid_until_ms))+'</p>'+postForm("business_edit",hidden("business_id",b.business_id)+input("display_name","Business name",b.display_name,"text","required maxlength=120"),"Save profile")+'</article>').join("")+postForm("business_create",input("display_name","Business name","","text","required maxlength=120")+input("slug","Subdomain label","","text","required maxlength=63"),"Add business")+'</section><section id="marketplace"><h2>Services &amp; solutions</h2>'+services+(!services?"<p>No published services.</p>":"")+(d.next?'<a href="/client?after_service='+encodeURIComponent(d.next)+'#marketplace">Next services</a>':"")+(d.plansTruncated?"<p>Showing up to 200 plans for this page.</p>":"")+'<p>Subscription invoices are pending until independently verified settlement. No module or trial is activated by selecting a plan.</p></section><section id="support"><h2>Support tickets</h2>'+d.tickets.map(t=>'<p><a href="/client?ticket='+encodeURIComponent(t.ticket_id)+'#thread">'+esc(t.subject)+'</a> · '+esc(t.category)+' · '+esc(t.status)+'</p>').join("")+(d.businesses.length&&d.categories.length?postForm("ticket",businessSelect+'<label>Category<select name="category">'+d.categories.map(c=>'<option>'+esc(c)+'</option>').join("")+'</select></label>'+input("subject","Subject","","text","required maxlength=200")+'<label>Message<textarea name="body" required maxlength="8000"></textarea></label>'+attachment,"Create ticket",true):"<p>Add a business and ask the administrator to configure support categories.</p>")+'</section>'+replies+'</main></body></html>';
+}
+async function readPortalForm(request){
+ const type=request.headers.get("Content-Type")||"";
+ if(!type.toLowerCase().startsWith("multipart/form-data;"))return readBoundedForm(request,32768);
+ const max=600*1024;
+ if(!request.body||Number(request.headers.get("Content-Length")||0)>max)throw Error("Form too large");
+ const reader=request.body.getReader(),chunks=[];let size=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw Error("Form too large")}chunks.push(value)}}finally{reader.releaseLock()}
+ const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength}
+ return new Response(bytes,{headers:{"Content-Type":type}}).formData();
+}
+async function storePortalAttachment(env,tenant,ticket,id,form){
+ const values=form.getAll("attachment");
+ if(!values.length)return "";
+ if(values.length!==1||typeof values[0]==="string")throw Error("Invalid attachment");
+ const file=values[0];if(!file.size&&!file.name)return "";
+ if(!env.SAAS_ATTACHMENTS||file.size<1||file.size>512*1024||!["application/pdf","image/png","image/jpeg","text/plain"].includes(file.type))throw Error("Unsupported attachment");
+ const key=["saas-support",tenant,ticket,id].join("/");
+ await env.SAAS_ATTACHMENTS.put(key,await file.arrayBuffer(),{httpMetadata:{contentType:"application/octet-stream"}});
+ return key;
+}
+async function saveClientPortal(db,env,principal,issuer,form){
+ const tenant=principal.tenant_id,email=principal.email,intent=boundedText(form,"intent",25,true),audit=()=>portalAudit(db,tenant,email,"saas.client."+intent+".attempt");
+ const guard=[tenant,email],now=Date.now();let statements=[],location="/client",expect=0;
+ if(intent==="business_create"){
+  const name=boundedText(form,"display_name",120,true),slug=catalogId(form,"slug");
+  statements=[db.prepare("INSERT INTO saas_client_businesses(tenant_id,business_id,display_name,slug) SELECT ?,?,?,? WHERE "+memberGuard).bind(tenant,crypto.randomUUID(),name,slug,...guard)];
+  location+="#businesses";
+ }else if(intent==="business_edit"){
+  const name=boundedText(form,"display_name",120,true),business=portalId(form,"business_id");
+  statements=[db.prepare("UPDATE saas_client_businesses SET display_name=? WHERE tenant_id=? AND business_id=? AND "+memberGuard).bind(name,tenant,business,...guard)];
+  location+="#businesses";
+ }else if(intent==="subscribe"){
+  const business=portalId(form,"business_id"),service=catalogId(form,"service_id"),plan=catalogId(form,"plan_id"),revision=integerField(form,"revision");
+  const p=await db.prepare("SELECT p.price_minor,p.currency,p.billing_cycle,p.revision FROM saas_service_plans p JOIN saas_services s ON s.tenant_id=p.tenant_id AND s.service_id=p.service_id WHERE p.tenant_id=? AND p.service_id=? AND p.plan_id=? AND p.revision=? AND p.enabled=1 AND s.enabled=1").bind(issuer,service,plan,revision).first();
+  if(!p)return reply("Plan changed; reload the catalog.",409);
+  const old=await db.prepare("SELECT subscription_id,plan_id,status,valid_until_ms FROM saas_subscriptions WHERE tenant_id=? AND business_id=? AND catalog_tenant_id=? AND service_id=?").bind(tenant,business,issuer,service).first();
+  if(old&&(old.plan_id!==plan||old.status==="cancelled"))return reply("Plan changes require verified subscription review.",409);
+  const start=Math.max(now,old?.valid_until_ms||0),end=cycleEnd(start,p.billing_cycle),id=old?.subscription_id||crypto.randomUUID();
+  const validPlan="EXISTS(SELECT 1 FROM saas_service_plans p JOIN saas_services s ON s.tenant_id=p.tenant_id AND s.service_id=p.service_id WHERE p.tenant_id=? AND p.service_id=? AND p.plan_id=? AND p.revision=? AND p.enabled=1 AND s.enabled=1)";
+  if(!old)statements.push(db.prepare("INSERT INTO saas_subscriptions(tenant_id,subscription_id,business_id,catalog_tenant_id,service_id,plan_id) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM saas_client_businesses WHERE tenant_id=? AND business_id=?) AND "+memberGuard+" AND "+validPlan).bind(tenant,id,business,issuer,service,plan,tenant,business,...guard,issuer,service,plan,revision));
+  expect=statements.length;
+  statements.push(db.prepare("INSERT INTO saas_invoices(tenant_id,invoice_id,subscription_id,amount_minor,currency,billing_cycle,period_start_ms,period_end_ms,due_at_ms) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM saas_subscriptions WHERE tenant_id=? AND subscription_id=? AND business_id=? AND catalog_tenant_id=? AND service_id=? AND plan_id=? AND status<>'cancelled' AND valid_until_ms IS ?) AND "+memberGuard+" AND "+validPlan+" AND NOT EXISTS(SELECT 1 FROM saas_invoices WHERE tenant_id=? AND subscription_id=? AND status='unpaid')").bind(tenant,crypto.randomUUID(),id,p.price_minor,p.currency,p.billing_cycle,start,end,now,tenant,id,business,issuer,service,plan,old?.valid_until_ms??null,...guard,issuer,service,plan,revision,tenant,id));
+  location+="#invoices";
+ }else if(intent==="ticket"||intent==="reply"){
+  const message=boundedText(form,"body",8000,true),ticket=intent==="ticket"?crypto.randomUUID():portalId(form,"ticket_id"),id=crypto.randomUUID();
+  if(intent==="ticket"){
+   const category=boundedText(form,"category",120,true),subject=boundedText(form,"subject",200,true),business=portalId(form,"business_id");
+   if(!supportCategories(env).includes(category)||!await db.prepare("SELECT 1 FROM saas_client_businesses WHERE tenant_id=? AND business_id=?").bind(tenant,business).first())return reply("Invalid business or category",400);
+   statements.push(db.prepare("INSERT INTO saas_support_tickets(tenant_id,ticket_id,business_id,category,subject) SELECT ?,?,?,?,? WHERE "+memberGuard).bind(tenant,ticket,business,category,subject,...guard));
+  }else if(!await db.prepare("SELECT 1 FROM saas_support_tickets WHERE tenant_id=? AND ticket_id=? AND status<>'closed'").bind(tenant,ticket).first())return reply("Ticket unavailable",404);
+  const attachment=await storePortalAttachment(env,tenant,ticket,id,form);
+  expect=statements.length;
+  statements.push(db.prepare("INSERT INTO saas_ticket_replies(tenant_id,ticket_id,reply_id,actor_subject,body,attachment_key) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM saas_support_tickets WHERE tenant_id=? AND ticket_id=? AND status<>'closed') AND "+memberGuard).bind(tenant,ticket,id,"access-email:"+email,message,attachment,tenant,ticket,...guard));
+  location+="?ticket="+encodeURIComponent(ticket)+"#thread";
+ }else if(intent==="pay")return reply("Verified SaaS payment adapter unavailable; no transaction started.",503);
+ else throw Error("Unknown action");
+ const results=await db.batch([...statements,audit()]);
+ if(Number(results[expect]?.meta?.changes)!==1)return reply("Record changed, is unavailable, or already has an unpaid invoice.",409);
+ return portalRedirect(location);
+}
+async function handleClientPortal(request,env,ctx,origin){
+ const db=env.CONTROL_DB,url=new URL(request.url);
+ if(!db)return reply("Portal unavailable",503);
+ if(!["/client","/client/attachment"].includes(url.pathname))return reply("Not found",404);
+ if(request.method==="POST"&&request.headers.get("Origin")!==origin)return reply("Forbidden",403);
+ if(!["GET","POST"].includes(request.method))return reply("Method not allowed",405);
+ let principal,issuer;
+ try{principal=await clientPrincipal(db,env,ctx);if(!principal)return reply("Forbidden",403);issuer=await catalogTenant(db,env);if(!issuer)return reply("Portal unavailable",503)}catch{return reply("Portal unavailable",503)}
+ if(url.pathname==="/client/attachment"){
+  if(request.method!=="GET")return reply("Method not allowed",405);
+  const ticket=url.searchParams.get("ticket")||"",id=url.searchParams.get("reply")||"";
+  if(!env.SAAS_ATTACHMENTS||!(/^[a-zA-Z0-9_-]{1,128}$/.test(ticket)&&/^[a-zA-Z0-9_-]{1,128}$/.test(id)))return reply("Not found",404);
+  try{const row=await db.prepare("SELECT attachment_key FROM saas_ticket_replies WHERE tenant_id=? AND ticket_id=? AND reply_id=?").bind(principal.tenant_id,ticket,id).first();
+   const key=["saas-support",principal.tenant_id,ticket,id].join("/");
+   if(row?.attachment_key!==key)return reply("Not found",404);
+   const object=await env.SAAS_ATTACHMENTS.get(key);if(!object||object.size>512*1024)return reply("Not found",404);
+   return new Response(object.body,{headers:{...HEADERS,"Content-Type":"application/octet-stream","Content-Disposition":'attachment; filename="support-attachment"'}});
+  }catch{return reply("Attachment unavailable",503)}
+ }
+ if(request.method==="GET"){try{return portalHtml(clientPage(await portalView(db,principal,issuer,url,env)))}catch{return reply("Portal unavailable",503)}}
+ try{return await saveClientPortal(db,env,principal,issuer,await readPortalForm(request))}catch{return reply("Invalid request or record conflict. No payment initiated.",409)}
+}
+async function masterClientMembership(request,db,actor,origin){
+ const url=new URL(request.url);
+ if(request.method==="GET"){
+  const tenant=url.searchParams.get("tenant_id")||"";
+  if(tenant&&!SLUG.test(tenant))return reply("Invalid tenant",400);
+  const rows=tenant?(await db.prepare("SELECT email,enabled,revision FROM saas_client_memberships WHERE tenant_id=? ORDER BY email LIMIT 100").bind(tenant).all()).results:[];
+  const tickets=tenant?(await db.prepare("SELECT ticket_id,subject,category,status FROM saas_support_tickets WHERE tenant_id=? ORDER BY created_at DESC LIMIT 50").bind(tenant).all()).results:[];
+  const form=(email,revision,enabled)=>'<form method="post" action="/saas/members"><input type="hidden" name="intent" value="membership"><input type="hidden" name="tenant_id" value="'+esc(tenant)+'"><input type="hidden" name="revision" value="'+esc(revision)+'"><label>Email <input type="email" name="email" required maxlength="200" value="'+esc(email)+'" '+(revision?"readonly":"")+'></label><label><input type="checkbox" name="enabled" value="1" '+(enabled?"checked":"")+'>Enabled</label><button>Save</button></form>';
+  const ticket=url.searchParams.get("ticket")||"";
+  const selected=tenant&&/^[a-zA-Z0-9_-]{1,128}$/.test(ticket)?await db.prepare("SELECT ticket_id,subject,status FROM saas_support_tickets WHERE tenant_id=? AND ticket_id=?").bind(tenant,ticket).first():null;
+  const replies=selected?(await db.prepare("SELECT body,created_at,actor_subject FROM saas_ticket_replies WHERE tenant_id=? AND ticket_id=? ORDER BY created_at,reply_id LIMIT 200").bind(tenant,ticket).all()).results:[];
+  return portalHtml('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Client access and support</title><style>:root{color-scheme:light dark;font:16px system-ui}body{max-width:960px;margin:24px auto;padding:16px}form,article{border:1px solid GrayText;padding:12px;border-radius:8px;margin:12px 0}input,textarea,button{font:inherit;padding:8px;max-width:100%}textarea{display:block;width:100%}p{white-space:pre-wrap;overflow-wrap:anywhere}</style><a href="/saas">Catalog</a><h1>Client access and support</h1><form method="get"><label>Existing tenant ID <input name="tenant_id" value="'+esc(tenant)+'" required></label><button>Open account</button></form>'+(tenant?form("",0,false)+rows.map(x=>form(x.email,x.revision,x.enabled===1)).join("")+'<h2>Support tickets</h2>'+tickets.map(t=>'<p><a href="/saas/members?tenant_id='+encodeURIComponent(tenant)+'&amp;ticket='+encodeURIComponent(t.ticket_id)+'">'+esc(t.subject)+'</a> · '+esc(t.status)+'</p>').join(""):"")+(selected?'<h2>'+esc(selected.subject)+'</h2>'+replies.map(x=>'<article><small>'+esc(x.actor_subject)+' · '+esc(x.created_at)+'</small><p>'+esc(x.body)+'</p></article>').join("")+(selected.status!=="closed"?'<form method="post" action="/saas/members"><input type="hidden" name="intent" value="support_reply"><input type="hidden" name="tenant_id" value="'+esc(tenant)+'"><input type="hidden" name="ticket_id" value="'+esc(ticket)+'"><label>Support reply<textarea name="body" required maxlength="8000"></textarea></label><button>Send reply</button></form>':""):""));
+ }
+ if(request.method!=="POST")return reply("Method not allowed",405);
+ if(request.headers.get("Origin")!==origin)return reply("Forbidden",403);
+ const form=await readBoundedForm(request,32768),tenant=catalogId(form,"tenant_id"),intent=boundedText(form,"intent",20,true);
+ if(!await db.prepare("SELECT tenant_id FROM saas_tenants WHERE tenant_id=?").bind(tenant).first())return reply("Tenant not found",404);
+ let sql,location="/saas/members?tenant_id="+encodeURIComponent(tenant);
+ if(intent==="membership"){
+  const email=boundedText(form,"email",200,true).toLowerCase(),revision=integerField(form,"revision"),enabled=flag(form,"enabled");
+  if(!EMAIL.test(email))throw Error("Invalid email");
+  sql=revision===0?db.prepare("INSERT INTO saas_client_memberships(tenant_id,email,enabled) VALUES(?,?,?)").bind(tenant,email,enabled):db.prepare("UPDATE saas_client_memberships SET enabled=?,revision=revision+1 WHERE tenant_id=? AND email=? AND revision=?").bind(enabled,tenant,email,revision);
+ }else if(intent==="support_reply"){
+  const ticket=portalId(form,"ticket_id"),body=boundedText(form,"body",8000,true);
+  sql=db.prepare("INSERT INTO saas_ticket_replies(tenant_id,ticket_id,reply_id,actor_subject,body) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM saas_support_tickets WHERE tenant_id=? AND ticket_id=? AND status<>'closed')").bind(tenant,ticket,crypto.randomUUID(),"access-email:"+actor,body,tenant,ticket);
+  location+="&ticket="+encodeURIComponent(ticket);
+ }else throw Error("Invalid action");
+ const results=await db.batch([sql,portalAudit(db,tenant,actor,"saas.master."+intent+".attempt")]);
+ return Number(results[0]?.meta?.changes)===1?portalRedirect(location):reply("Record changed or unavailable",409);
+}
+
 export default {
  async fetch(request,env,ctx){
-  const origin=controlOrigin(env.MASTER_ORIGIN);
+  const origin=controlOrigin(env.MASTER_ORIGIN),clientOrigin=controlOrigin(env.SAAS_CLIENT_ORIGIN);
+  if(clientOrigin&&clientOrigin!==origin&&new URL(request.url).origin===clientOrigin)return handleClientPortal(request,env,ctx,clientOrigin);
   if(!origin||new URL(request.url).origin!==origin)return reply("Forbidden",403);
   const actor=await masterIdentity(env,ctx);
   if(!actor)return reply("Forbidden",403);
   const db=env.CONTROL_DB;
   if(!db||typeof db.prepare!=="function")return reply("Registry unavailable",503);
   const url=new URL(request.url);
+  if(url.pathname==="/saas/members"){try{return await masterClientMembership(request,db,actor,origin)}catch{return reply("Client account unavailable or record conflict",409)}}
   if(url.pathname==="/saas"){
    if(!["GET","POST"].includes(request.method))return reply("Method not allowed",405);
    if(request.method==="POST"&&request.headers.get("Origin")!==origin)return reply("Forbidden",403);
