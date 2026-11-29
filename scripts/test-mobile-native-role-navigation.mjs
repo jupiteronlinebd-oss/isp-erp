@@ -94,6 +94,8 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   'react-native-safe-area-context': {}, '@/auth/auth-context': {},
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
   '@/lib/staff-modules': modules,
+  // Support/navigation tests must not invoke Android capture or permission APIs.
+  '@/lib/mfs-native': Object.fromEntries(['mfsNativeAvailable', 'mfsNativeEnabled', 'openMfsNotificationAccess', 'startMfsNative', 'stopMfsNative'].map(name => [name, () => { throw new Error(`Unexpected native MFS call: ${name}`); }])),
 });
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];
