@@ -75,6 +75,36 @@ class TestForwarder(unittest.TestCase):
             self.assertEqual(calls,[payload,payload])
             self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("acked",""))
             db.close()
+    def test_checkpoint_owned_spool_requires_runtime_guard(self):
+        stamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+        row={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1","public_port":60000,"protocol":"tcp","mapping_started_at":stamp}
+        batch={"source_id":"checkpoint-guard","event_type":"nat_mapping_batch","timestamp":stamp,"records":[row]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"spool.db"
+            db=f.open_spool(path,1,"fixture")
+            self.assertTrue(f.enqueue(db,batch,"fixture"))
+            payload=db.execute("SELECT payload FROM spool").fetchone()[0]
+            calls=[]
+            def fail(*args):
+                calls.append(args[2])
+                return 503,{}
+            def claim_during_backoff(_):
+                with db:
+                    db.execute("CREATE TABLE oracle_sync_checkpoint(id INTEGER PRIMARY KEY,source_key TEXT,last_rowid INTEGER,anchor TEXT)")
+            with self.assertRaisesRegex(ValueError,"receiver delivery guard"):
+                f.drain(db,1,"a"*64,send=fail,pause=claim_during_backoff,retry_attempts=2)
+            self.assertEqual(calls,[payload])
+            self.assertEqual(db.execute("SELECT state,payload,attempts FROM spool").fetchone(),("pending",payload,1))
+            db.close()
+            db=f.open_spool(path,1,"fixture")
+            with self.assertRaisesRegex(ValueError,"receiver delivery guard"):
+                f.drain(db,1,"a"*64,send=lambda *_:self.fail("guardless send"))
+            guards=[]
+            self.assertEqual(f.drain(db,1,"a"*64,send=lambda *_:(200,{"success":True,"accepted":0,"duplicate":True}),
+                                     pause=lambda _:None,before_attempt=lambda:guards.append(True)),1)
+            self.assertEqual(guards,[True])
+            self.assertEqual(db.execute("SELECT state,payload,attempts FROM spool").fetchone(),("acked","",2))
+            db.close()
     def test_http_ack_parsing_and_lost_response_retention(self):
         stamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
         row={"private_ip":"10.0.0.1","private_port":12345,"public_ip":"203.0.113.1",

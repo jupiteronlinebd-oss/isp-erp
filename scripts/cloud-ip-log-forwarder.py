@@ -254,6 +254,10 @@ def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1,b
     while count<limit:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            # Checkpoint-owned spools must use the receiver adapter guard,
+            # including when ownership changes during retry backoff.
+            if before_attempt is None and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oracle_sync_checkpoint'").fetchone():
+                raise ValueError("Checkpoint-owned spool requires the receiver delivery guard")
             row=db.execute("SELECT event_id,payload,record_count,digest FROM spool WHERE state='pending' ORDER BY rowid LIMIT 1").fetchone()
             if not row: break
             eid,payload,n,digest=row
