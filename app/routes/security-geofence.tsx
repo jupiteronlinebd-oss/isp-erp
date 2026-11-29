@@ -51,7 +51,7 @@ export default function SecurityGeofence(){
    }catch(e){setError(e instanceof Error?e.message:"Could not save");}finally{setBusy(null);}
   }}><h2>VPN &amp; proxy detector / ভিপিএন শনাক্তকরণ</h2>
   <label><input type="checkbox" name="enabled" defaultChecked={payload.guard.enabled}/> Enable on staff login and attendance / লগইন ও হাজিরায় চালু করুন</label>
-  <p>Flag records a security decision. Block rejects a matching request. Owner login remains available for recovery.</p>
+  <p>Flag records a security decision. Block rejects a matching request. The user and IP whitelist applies to all roles, including administrators.</p>
   <label>Action <select name="mode" defaultValue={payload.guard.mode}><option value="flag">Flag</option><option value="block">Block</option></select></label>
   {([["countries","Allowed country codes"],["proxy_asns","Known VPN or proxy network ASNs"],["allowed_ips","Exempt IP addresses"],["allowed_staff","Exempt staff IDs"]] as const).map(([key,title])=><label key={key} style={{display:"block"}}>{title}<input style={input} name={key} maxLength={2048} defaultValue={payload.guard![key]}/></label>)}
   <small>Separate values with commas. Empty lists apply no restriction. / একাধিক মান কমা দিয়ে লিখুন।</small><button disabled={busy===0}>Save network policy</button></form>}

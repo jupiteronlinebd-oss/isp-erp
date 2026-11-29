@@ -3,7 +3,7 @@ import {useUiLanguage} from "../lib/use-ui-language";
 type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:number;enabled:number;
   endpoint_url:string|null;health_status:string;latency_ms:number|null;last_checked_at:string|null;
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
-type Maintenance={paused:number;revision:number};
+type Maintenance={paused:number;revision:number;outage_delay_minutes:number|null};
 type SettingsResult={maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
@@ -50,15 +50,24 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
       setMessage(t(op==="save"?"Connection settings saved":"Health check complete"));
     }catch(e){setMessage(e instanceof Error?e.message:"Request failed");}finally{setBusy(false);}
   }
+  const [delay,setDelay]=useState<string|null>(null);
+  async function updateMaintenance(paused:boolean,minutes:number|null){
+   if(!maintenance)return;
+   setBusy(true);
+   try{
+    const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"maintenance",router_id:id,paused,revision:maintenance.revision,outage_delay_minutes:minutes})});
+    const j=await r.json() as SettingsResult;
+    if(!r.ok)throw Error(j.error||"Could not save maintenance settings");
+    setMaintenance(j.maintenance);setDelay(null);setMessage(t("Saved"));
+   }catch(err){setMessage(err instanceof Error?err.message:"Could not save");}finally{setBusy(false);}
+  }
   const active=live.find(m=>m.is_active_route);
   return <section className={"nm-failover-settings"+(compact?" nm-failover-compact":"")} data-section-key="mikrotik-connection-settings" aria-label={t("Router connection settings")} style={{display:"grid",gap:10,padding:16}}>
     <h3>{name} · {t("Router connections")}</h3>
-    {canManage&&maintenance&&<label><input type="checkbox" checked={!!maintenance.paused} disabled={busy} onChange={async e=>{
-      setBusy(true);const paused=e.target.checked;
-      try{const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"maintenance",router_id:id,paused,revision:maintenance.revision})});
-       const j=await r.json() as SettingsResult;if(!r.ok)throw Error(j.error||"Could not save maintenance mode");setMaintenance(j.maintenance);}
-      catch(err){setMessage(err instanceof Error?err.message:"Could not save");}finally{setBusy(false);}
-    }}/> Temporary Off / Maintenance Mode · রাউটার সিঙ্ক সাময়িক বন্ধ</label>}
+    {canManage&&maintenance&&<div><label><input type="checkbox" checked={!!maintenance.paused} disabled={busy} onChange={e=>void updateMaintenance(e.target.checked,maintenance.outage_delay_minutes)}/> Temporary Off / Maintenance Mode</label>
+     <form onSubmit={e=>{e.preventDefault();const value=delay??String(maintenance.outage_delay_minutes??"");void updateMaintenance(!!maintenance.paused,value===""?null:Number(value));}}>
+      <label>Outage alert delay (minutes) <input type="number" min="1" max="1440" value={delay??maintenance.outage_delay_minutes??""} placeholder="Use alert rule" onChange={e=>setDelay(e.target.value)}/></label> <button disabled={busy||delay===null}>Save delay</button>
+     </form></div>}
     {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+labels[active.mode_key]:t("No confirmed active path")}</strong>}
     {(draft??live).map(m=>{
       const state=live.find(r=>r.mode_key===m.mode_key)??m;

@@ -26,6 +26,7 @@ function validIp(value:string){
  const octets=value.split(".");
  return octets.length===4&&octets.every(n=>/^(0|[1-9]\d{0,2})$/.test(n)&&Number(n)<=255);
 }
+function canonicalIp(value:string){return value.includes(":")?new URL("https://["+value+"]").hostname:value;}
 export async function saveGuard(env:AuthEnv,actor:StaffSession,raw:GuardPolicy){
  if(!await canSetGuard(env,actor))throw new Response("Permission required",{status:403});
  const tenant=await installationTenant(env);
@@ -44,12 +45,12 @@ export async function saveGuard(env:AuthEnv,actor:StaffSession,raw:GuardPolicy){
  const [result]=await env.DB.batch([write,env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id) SELECT ?,'network_guard.update','security','tenant',? WHERE changes()=1").bind(actor.staffId,tenant)]);
  if(!result.meta.changes)throw new Response("Policy changed; reload",{status:409});
 }
-export async function checkNetworkGuard(env:IntelEnv,request:Request,staffId:number,role:string,event:"login"|"attendance"){
+export async function checkNetworkGuard(env:IntelEnv,request:Request,staffId:number,_role:string,event:"login"|"attendance"){
  const policy=await readGuard(env);
  if(!policy.enabled||tokens(policy.allowed_staff).includes(String(staffId)))return;
  const edge=(request as Request & {cf?:{country?:string;asn?:number}}).cf;
  const ip=edge?request.headers.get("CF-Connecting-IP")||"":"";
- if(ip&&tokens(policy.allowed_ips).includes(ip))return;
+ if(ip&&validIp(ip)&&tokens(policy.allowed_ips).some(allowed=>canonicalIp(allowed)===canonicalIp(ip)))return;
  const reasons:string[]=[];
  if(edge?.country&&policy.countries&&!tokens(policy.countries).includes(edge.country))reasons.push("country");
  if(edge?.asn&&tokens(policy.proxy_asns).includes(String(edge.asn)))reasons.push("proxy_asn");
@@ -62,7 +63,7 @@ export async function checkNetworkGuard(env:IntelEnv,request:Request,staffId:num
   }catch{reasons.push("intel_unavailable");}
  }
  if(!reasons.length)return;
- const block=policy.mode==="block"&&reasons.some(r=>r!=="intel_unavailable")&&!(event==="login"&&["admin","super_admin"].includes(role));
+ const block=policy.mode==="block"&&reasons.some(r=>r!=="intel_unavailable");
  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'network_guard.decision','security',?,?,?)")
   .bind(staffId,event,String(staffId),JSON.stringify({tenant:paymentPortalTenant(env),reasons,decision:block?"block":"flag",country:edge?.country,asn:edge?.asn})).run();
  if(block)return Response.json({success:false,error:"Access blocked by your ISP network policy."},{status:403,headers:{"Cache-Control":"no-store"}});

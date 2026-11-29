@@ -23,7 +23,7 @@ sqlite.exec("INSERT INTO staff_network_guard VALUES('owner_standalone',1,'block'
 const request=new Request("https://example.invalid/");
 Object.defineProperty(request,"cf",{value:{country:"BD",asn:123}});
 assert.equal((await checkNetworkGuard(env,request,1,"staff","login")).status,403);
-assert.equal(await checkNetworkGuard(env,request,1,"admin","login"),undefined);
+assert.equal((await checkNetworkGuard(env,request,1,"admin","login")).status,403);
 sqlite.exec("UPDATE staff_network_guard SET allowed_staff='1'");
 assert.equal(await checkNetworkGuard(env,request,1,"staff","attendance"),undefined);
 sqlite.exec("UPDATE staff_network_guard SET enabled=0,allowed_staff=''");
@@ -31,6 +31,7 @@ assert.equal(await checkNetworkGuard(env,request,1,"staff","login"),undefined);
 assert.equal(sqlite.prepare("SELECT count(*) n FROM erp_audit_logs").get().n,2);
 sqlite.exec("CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY);CREATE TABLE reseller_wallet_installation(tenant_id TEXT UNIQUE);CREATE TABLE network_ingest_routers(id,mikrotik_router_id);INSERT INTO reseller_wallet_installation VALUES('owner_standalone');INSERT INTO erp_mikrotik_routers VALUES(12);INSERT INTO network_ingest_routers VALUES(4,12);");
 sqlite.exec(readFileSync("migrations/2026-12-03-router-maintenance.sql","utf8"));
+sqlite.exec(readFileSync("migrations/2026-12-04-router-outage-delay.sql","utf8"));
 assert.equal((await routerMaintenance(env.DB,12)).paused,0);
 sqlite.exec("INSERT INTO router_maintenance_policies(router_id,tenant_id,paused) VALUES(12,'owner_standalone',1)");
 assert.equal((await routerMaintenance(env.DB,4,true)).paused,1);

@@ -15,6 +15,9 @@ async function authorize(request:Request,env:AuthEnv,id:number,manage:boolean) {
   const admin=["admin","super_admin"].includes(session.role);
   if(!admin && !hasPermission(session,"network.mikrotik.manage") && (manage || !hasPermission(session,"network.mikrotik.view")))
     return reply({success:false,error:"Permission required"},403);
+  const assignment=await env.DB.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(id).first<{branch_id:number|null;pop_id:number|null}>();
+  const rights=await hardwareAccess(env.DB,session);
+  if(!assignment||!hardwareAllowed(rights,manage?"mikrotik.edit":"mikrotik.view",assignment.branch_id,assignment.pop_id))return reply({success:false,error:"Router permission required"},403);
   if(!admin && !await env.DB.prepare(`SELECT 1 FROM erp_mikrotik_routers r JOIN staff_branch_scopes s ON s.branch_id=r.branch_id
     AND (s.pop_id IS NULL OR s.pop_id=r.pop_id) WHERE s.staff_id=? AND r.id=?`).bind(session.staffId,id).first())
     return reply({success:false,error:"Router outside assigned scope"},403);
@@ -35,15 +38,15 @@ export async function action({request,context}:ActionFunctionArgs) {
   if(router instanceof Response)return router;
   if(body.op==="maintenance"){
     const actor=await getStaffSession(env,request);
-    const scope=await env.DB.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(router.id).first<{branch_id:number|null;pop_id:number|null}>();
-    if(!actor||!scope||!hardwareAllowed(await hardwareAccess(env.DB,actor),"mikrotik.edit",scope.branch_id,scope.pop_id))return reply({success:false,error:"Router permission required"},403);
-    if(typeof body.paused!=="boolean"||!Number.isSafeInteger(body.revision)||body.revision<0)return reply({success:false,error:"Invalid policy"},400);
+    const delay=body.outage_delay_minutes;
+    if(!actor)return reply({success:false,error:"Router permission required"},403);
+    if((delay!=null&&(!Number.isSafeInteger(delay)||delay<1||delay>1440))||typeof body.paused!=="boolean"||!Number.isSafeInteger(body.revision)||body.revision<0)return reply({success:false,error:"Invalid policy"},400);
     const tenant=await installationTenant(env);
-    const write=body.revision===0?env.DB.prepare("INSERT INTO router_maintenance_policies(router_id,tenant_id,paused) VALUES(?,?,?) ON CONFLICT DO NOTHING").bind(router.id,tenant,Number(body.paused)):
-     env.DB.prepare("UPDATE router_maintenance_policies SET paused=?,revision=revision+1 WHERE router_id=? AND tenant_id=? AND revision=?").bind(Number(body.paused),router.id,tenant,body.revision);
+    const write=body.revision===0?env.DB.prepare("INSERT INTO router_maintenance_policies(router_id,tenant_id,paused,outage_delay_minutes) VALUES(?,?,?,?) ON CONFLICT DO NOTHING").bind(router.id,tenant,Number(body.paused),delay??null):
+     env.DB.prepare("UPDATE router_maintenance_policies SET paused=?,outage_delay_minutes=?,revision=revision+1 WHERE router_id=? AND tenant_id=? AND revision=?").bind(Number(body.paused),delay??null,router.id,tenant,body.revision);
     const [,result]=await env.DB.batch([
      env.DB.prepare("INSERT INTO reseller_wallet_installation(singleton,tenant_id) VALUES(1,?) ON CONFLICT DO NOTHING").bind(tenant),write,
-     env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'router.maintenance','network','router',?,? WHERE changes()=1").bind(actor.staffId,String(router.id),JSON.stringify({paused:body.paused}))
+     env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'router.maintenance','network','router',?,? WHERE changes()=1").bind(actor.staffId,String(router.id),JSON.stringify({paused:body.paused,outage_delay_minutes:delay??null}))
     ]);
     return result.meta.changes?reply({success:true,maintenance:await routerMaintenance(env.DB,router.id)}):reply({success:false,error:"Settings changed; refresh"},409);
   }
