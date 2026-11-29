@@ -45,7 +45,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    // This page's loader authorizes any permitted graph category; the Worker
    // intentionally has no single permission for it.
    if(path==="/network/traffic-graphs")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
-   const p=permissionFor?.(path,"GET");
+   const p=permissionFor?.(path.split(/[?#]/)[0],"GET");
    return p?hasPermission(staff,p):path==="/my-profile"||path==="/customers/requests"&&hasPermission(staff,"customers.view");
  };
  const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)&&controls["menu."+n.key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+n.key]!=="default_off")).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});

@@ -8,7 +8,7 @@ import {published,staffProjection} from "./lib/ui-settings.server";
 import {validateUi} from "./lib/ui-contract";
 import {imageUrl,routeKey,loginIdentity,defaultUi,destinations} from "./lib/ui-catalog";
 import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} from "./lib/hardware-permissions";
-import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
+import {ContextualMenuTabs,PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
 import { NetworkManagementNav, isNetworkManagementPath, visibleNetworkSections } from "./components/NetworkManagementNav";
@@ -534,6 +534,7 @@ export default function App() {
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
+        {rootData&&"contextualMenu" in rootData&&rootData.contextualMenu&&<ContextualMenuTabs items={visibleMenu(rootData.contextualMenu)} lang={uiLanguage} pathname={location.pathname} hash={location.hash}/>}
         <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}>
           <NetworkManagementNav allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
           {location.pathname === "/modules/settings" && canEditAppearance && <section id="appearance-display" className="appearance-settings-entry">

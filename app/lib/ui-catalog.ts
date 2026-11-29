@@ -6,7 +6,7 @@ import {translateText} from "../locales";
 export const defaultLoginDesign=defaults.branding.loginDesign;
 export const defaultUi=()=>structuredClone(defaults) as UiConfig;
 export const label=(en:string,bn=translateText(en,"bn")):UiLabel=>({en,bn});
-export const routeKey=(path:string)=>path==="/"?"dashboard":path.replace(/^\//,"").replace(/[^a-zA-Z0-9_.:-]/g,"-");
+export const routeKey=(path:string)=>path==="/"?"dashboard":path.startsWith("/#")?"dashboard."+path.slice(2):path.replace(/^\//,"").replace(/[^a-zA-Z0-9_.:-]/g,"-");
 const allRoutes=new Map<string,{path:string;name:string}>();
 function catalog(items:NavItem[]){for(const item of items){allRoutes.set(routeKey(item.to),{path:item.to,name:item.label});if(item.children)catalog(item.children);}}
 navGroups.forEach(group=>catalog(group.items));
@@ -19,6 +19,13 @@ for(const tab of mikrotikDestinations.slice(1)){
 for(const [path,name] of [["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
 // Route keys remain stable when administrators rename or move a menu.
 const contextualLinks = [
+  ["/#dashboard-card-settings", "Dashboard settings", "dashboard"],
+  ["/settings/list-layout/clients", "Client list settings", "clients"],
+  ["/settings/list-layout/billing", "Billing list settings", "billing"],
+  ["/settings/network-connectors", "Network and sync settings", "network"],
+  ["/settings/expired-access", "Expired portal builder", "reports"],
+  ["/settings/mobile-presentation", "Mobile app and menu settings", "reports"],
+  ["/support/noc", "Support NOC", "support"],
   ["/customers/bulk-import", "Bulk import and migration", "clients"],
   ["/finance/reseller-wallets", "Wallet and credit ledger", "branch"],
   ["/finance/journal", "Accounting journal", "billing"],
@@ -50,6 +57,11 @@ export function defaultMenu(){
     ["reports","Reports, BTRC & Master Control","রিপোর্ট, বিটিআরসি ও নিয়ন্ত্রণ"]
   ];
   const explicit:Record<string,string>={
+    "/configuration/zone":"clients","/configuration/sub-zone":"clients","/configuration/box":"clients",
+    "/configuration/client-type":"clients","/network/online-clients":"clients",
+    "/configuration/package":"network","/network/olt-dashboard":"fiber","/network/olt-snmp-monitoring":"fiber",
+    "/network/olt-router-discovery":"fiber","/network#olt-topology-details":"fiber","/modules/network":"fiber",
+    "/configuration/billing-status":"billing","/portal-notices":"support",
     "/":"dashboard","/customers":"clients","/billing/list":"billing","/modules/hr-payroll":"hr",
     "/network":"network","/branches":"branch","/support":"support","/modules/bandwidth-buy":"network",
     "/modules/inventory":"inventory","/modules/accounting":"billing","/modules/sms":"sms",
@@ -57,16 +69,18 @@ export function defaultMenu(){
     "/settings/payments":"billing","/settings/invoice-brand":"billing","/security-geofence":"hr"
   };
   const items = new Map(groups.map(([id])=>[id,[] as UiNavItem[]]));
+  const distribute=(node:UiNavItem,inherited:string):UiNavItem|null=>{
+    const path=node.routeKey&&destinations[node.routeKey]?.path;
+    const group=(path&&explicit[path])||inherited;
+    const children=node.children.map(child=>distribute(child,group)).filter((child):child is UiNavItem=>child!==null);
+    const entry={...node,children};
+    if(group===inherited)return entry;
+    items.get(group)!.push(entry);
+    return null;
+  };
   for(const node of navGroups.flatMap((g,i)=>visit(g.items,"nav"+i))){
-    const path=destinations[node.routeKey!].path;
-    const group=explicit[path]||"reports";
-    const children=node.children.filter(child=>{
-      const target=explicit[destinations[child.routeKey!].path];
-      if(!target||target===group)return true;
-      items.get(target)!.push(child);
-      return false;
-    });
-    items.get(group)!.push({...node,children});
+    const retained=distribute(node,"reports");
+    if(retained)items.get("reports")!.push(retained);
   }
   for(const [path,name,group] of contextualLinks){
     const key=routeKey(path);
