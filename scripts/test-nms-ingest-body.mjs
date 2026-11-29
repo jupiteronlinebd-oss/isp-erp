@@ -246,8 +246,9 @@ assert.equal((await wrongAgent.json()).receipt,undefined);
 assert.deepEqual(state(),newest);
 // Exercise the actual alert engine with the already installed NMS schema.
 sqlite.exec("ALTER TABLE network_devices ADD COLUMN name TEXT; UPDATE network_devices SET name='Fixture OLT' WHERE id=1; INSERT INTO branches VALUES(2); INSERT INTO network_devices(id,branch_id,pop_id,name) VALUES(2,2,NULL,'Other OLT'); INSERT INTO nms_alert_rules(id,branch_id,pop_id,rule_type,is_enabled) VALUES(101,1,1,'group_power_drop',1),(102,2,NULL,'group_power_drop',1)");
-const alertSource=stripTypeScriptTypes(readFileSync("workers/lib/nms-alerts.ts","utf8")).replace(/export async function /g,"async function ");
-const {evaluatePonLos,evaluateNmsAlerts}=new Function(alertSource+"\nreturn {evaluatePonLos,evaluateNmsAlerts};")();
+// Keep the actual module exports intact, including synchronous exports added by collector alerts.
+const alertSource=stripTypeScriptTypes(readFileSync("workers/lib/nms-alerts.ts","utf8"));
+const {evaluatePonLos,evaluateNmsAlerts}=await import(`data:text/javascript;base64,${Buffer.from(alertSource,"utf8").toString("base64")}`);
 const recent=new Date(Date.now()-1000).toISOString(),stale=new Date(Date.now()-600000).toISOString();
 const setOnu=(device,port,key,status,stamp)=>sqlite.prepare("INSERT INTO nms_olt_onus(olt_device_id,pon_port_key,onu_key,status,last_seen_at) VALUES(?,?,?,?,?) ON CONFLICT(olt_device_id,pon_port_key,onu_key) DO UPDATE SET status=excluded.status,last_seen_at=excluded.last_seen_at").run(device,port,key,status,stamp);
 const incidents=()=>sqlite.prepare("SELECT rule_id,device_id,entity_key,resolved_at FROM nms_alert_events WHERE entity_kind='pon' ORDER BY id").all();
