@@ -1,20 +1,20 @@
-name: Build and deploy ISP ERP (GitHub Ubuntu)
+name: Manual Emergency Backup Release (GitHub Ubuntu)
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
   workflow_dispatch:
     inputs:
+      confirm_emergency_deploy:
+        description: 'Emergency only: Cloudflare primary deployment is inactive and no release is running'
+        required: false
+        type: boolean
+        default: false
       release_schema:
         description: 'Check or apply the selected additive ERP schema release'
         required: false
         type: choice
         default: none
         options: [none, check, apply, check-advance, apply-advance, check-mikrotik, apply-mikrotik, check-ipam, apply-ipam, check-scheduler, apply-scheduler]
-  # Default production workflow: GitHub-hosted Ubuntu, tests and build before deploy.
+  # Cloudflare Workers Native Builds is primary. Never dispatch this fallback concurrently.
 
 permissions:
   contents: read
@@ -44,7 +44,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
   test-oracle:
-    if: github.event_name == 'push' || inputs.release_schema == 'none' || inputs.release_schema == ''
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_emergency_deploy == true && inputs.release_schema == 'none'
 
     # Keep Oracle host deferred: run the same compatibility checks on ephemeral GitHub Ubuntu.
     runs-on: ubuntu-latest
@@ -79,6 +79,7 @@ jobs:
           python3 scripts/test-payment-settlement.py
 
   deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_emergency_deploy == true && inputs.release_schema == 'none'
     needs: test-oracle
     runs-on: ubuntu-latest
     timeout-minutes: 45

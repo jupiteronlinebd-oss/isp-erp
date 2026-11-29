@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { getSmsConfig } from "../lib/sms";
+import { getSmsConfig, isSmsModuleEnabled } from "../lib/sms";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 
 type OutstandingInvoiceRow = {
@@ -45,6 +45,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   if (channel === "sms") {
+    if (!await isSmsModuleEnabled(env.DB)) return Response.json({ success: false, skipped: true, error: "SMS module is disabled." }, { status: 403 });
     const config = await getSmsConfig(env.DB);
     if (!config?.apiUrl) return Response.json({ success: false, error: "SMS gateway is not configured." }, { status: 503 });
   } else if (!env.RESEND_API_KEY?.trim() || !env.INVOICE_FROM_EMAIL?.trim()) {
@@ -104,12 +105,12 @@ export async function action({ context, request }: ActionFunctionArgs) {
           continue;
         }
         statements.push(env.DB.prepare(
-          "INSERT OR IGNORE INTO invoice_notification_queue(invoice_id,channel,status,attempts,next_attempt_at,last_error) VALUES(?,?,'queued',0,datetime('now'),NULL)"
-        ).bind(invoiceId, channel));
+          "INSERT OR IGNORE INTO invoice_notification_queue(invoice_id,channel,status,attempts,next_attempt_at,last_error) SELECT ?,?,'queued',0,datetime('now'),NULL WHERE ?<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')"
+        ).bind(invoiceId, channel, channel));
         queued++;
       } else if (status === "not_configured") {
         statements.push(env.DB.prepare(
-          "UPDATE invoice_notification_queue SET status='queued',attempts=0,next_attempt_at=datetime('now'),last_error=NULL,updated_at=datetime('now') WHERE invoice_id=? AND channel=? AND status='not_configured'"
+          "UPDATE invoice_notification_queue SET status='queued',attempts=0,next_attempt_at=datetime('now'),last_error=NULL,updated_at=datetime('now') WHERE invoice_id=? AND channel=? AND status='not_configured' AND (channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1'))"
         ).bind(invoiceId, channel));
         queued++;
       } else if (status === "sent") {
@@ -122,7 +123,10 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
   }
 
-  if (statements.length) await env.DB.batch(statements);
+  if (statements.length) {
+    const writes=await env.DB.batch(statements);
+    queued=writes.reduce((count, write)=>count + Number(write.meta?.changes || 0), 0);
+  }
   const summary = channel.toUpperCase() + " notices queued for " + queued + " selected client(s); " +
     alreadyQueued + " already queued, " + alreadySent + " already sent, " + noInvoice + " without an outstanding invoice, " +
     noContact + " missing contact, " + failed + " previously failed.";

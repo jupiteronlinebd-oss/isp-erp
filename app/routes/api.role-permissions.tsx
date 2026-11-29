@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { getStaffSession, type AuthEnv } from "../lib/auth.server";
+import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 
 async function requireAdmin(env:AuthEnv,request:Request) {
   const session=await getStaffSession(env,request);
@@ -21,22 +21,43 @@ export async function action({context,request}:ActionFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
   const session=await requireAdmin(env,request);
   if(!session) return Response.json({success:false,error:"Administrator permission required"},{status:403});
+  if (!isSameOrigin(request)) return Response.json({success:false,error:"Invalid request origin"},{status:403});
   if(!request.headers.get("Content-Type")?.toLowerCase().includes("application/json")) return Response.json({success:false,error:"JSON request body required"},{status:415});
   let body:unknown; try{body=await request.json();}catch{return Response.json({success:false,error:"Malformed JSON"},{status:400});}
   if(!body||typeof body!=="object"||Array.isArray(body)) return Response.json({success:false,error:"Invalid request body"},{status:400});
   const input=body as Record<string,unknown>;
   const roleKey=typeof input.role_key==="string"?input.role_key.trim():"";
-  const permissionKey=typeof input.permission_key==="string"?input.permission_key.trim():"";
-  if(typeof input.allowed!=="boolean"||!roleKey||!permissionKey) return Response.json({success:false,error:"role_key, permission_key and boolean allowed are required"},{status:400});
+  if(!roleKey||roleKey.length>128) return Response.json({success:false,error:"Valid role_key is required"},{status:400});
   if(roleKey==="super_admin"||roleKey==="admin") return Response.json({success:false,error:"Built-in administrator permissions are protected"},{status:403});
+  // Accept the original single-permission payload unchanged, or an atomic group
+  // of explicit decisions. Neither format lets the client supply database IDs.
+  const raw=Object.hasOwn(input,"changes")?input.changes:[input];
+  if(!Array.isArray(raw)||!raw.length||raw.length>200) return Response.json({success:false,error:"Provide 1–200 permission changes"},{status:400});
+  const changes:{permission_key:string;allowed:boolean}[]=[];
+  const keys=new Set<string>();
+  for(const item of raw){
+    const key=typeof item?.permission_key==="string"?item.permission_key.trim():"";
+    if(!key||key.length>128||typeof item?.allowed!=="boolean"||keys.has(key)) return Response.json({success:false,error:"Every permission needs a unique key and boolean allowed value"},{status:400});
+    keys.add(key);
+    changes.push({permission_key:key,allowed:item.allowed});
+  }
   const role=await env.DB.prepare("SELECT id FROM roles WHERE role_key=?").bind(roleKey).first<{id:number}>();
-  const permission=await env.DB.prepare("SELECT id FROM permissions WHERE permission_key=?").bind(permissionKey).first<{id:number}>();
-  if(!role||!permission) return Response.json({success:false,error:"Role or permission not found"},{status:404});
+  if(!role) return Response.json({success:false,error:"Role or permission not found"},{status:404});
+  const payload=JSON.stringify(changes);
+  const listing=await env.DB.prepare(
+    "SELECT p.permission_key FROM json_each(?) input JOIN permissions p ON p.permission_key=json_extract(input.value,'$.permission_key')"
+  ).bind(payload).all<{permission_key:string}>();
+  if(listing.results.length!==changes.length) return Response.json({success:false,error:"Role or permission not found"},{status:404});
   try{
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO role_permissions(role_id,permission_id,allowed) VALUES(?,?,?) ON CONFLICT(role_id,permission_id) DO UPDATE SET allowed=excluded.allowed").bind(role.id,permission.id,input.allowed?1:0),
-      env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,"role.permission.update","security","role",roleKey,JSON.stringify({permission_key:permissionKey,allowed:input.allowed}))
+      env.DB.prepare("INSERT INTO role_permissions(role_id,permission_id,allowed) "+
+        "SELECT ?,p.id,json_extract(input.value,'$.allowed') FROM json_each(?) input "+
+        "JOIN permissions p ON p.permission_key=json_extract(input.value,'$.permission_key') WHERE 1 "+
+        "ON CONFLICT(role_id,permission_id) DO UPDATE SET allowed=excluded.allowed").bind(role.id,payload),
+      env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+        .bind(session.staffId,changes.length===1?"role.permission.update":"role.permissions.update","security","role",roleKey,
+          changes.length===1?JSON.stringify(changes[0]):payload)
     ]);
-    return Response.json({success:true,message:"Role permission updated"});
+    return Response.json({success:true,message:changes.length===1?"Role permission updated":"Role permissions updated"});
   }catch{return Response.json({success:false,error:"Permission could not be updated"},{status:500});}
 }

@@ -1,0 +1,26 @@
+services:
+  receiver:
+    image: python:3.12-slim
+    restart: unless-stopped
+    working_dir: /app
+    command: ["python", "-u", "receiver.py"]
+    environment:
+      COLLECTOR_TOKEN: "${COLLECTOR_TOKEN:?Set receiver credential}"
+      COLLECTOR_DB_PATH: "/data/receiver.db"
+      COLLECTOR_BIND_HOST: "0.0.0.0"
+      COLLECTOR_BIND_PORT: "${COLLECTOR_BIND_PORT:?Set private receiver port}"
+      COLLECTOR_MIN_FREE_BYTES: "${COLLECTOR_MIN_FREE_BYTES:-0}"
+    volumes:
+      - type: bind
+        source: ./app
+        target: /app
+        read_only: true
+      - type: bind
+        source: "${COLLECTOR_DATA_DIR:?Set the existing absolute local data directory}"
+        target: /data
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${COLLECTOR_BIND_PORT}:${COLLECTOR_BIND_PORT}"
+    security_opt:
+      - no-new-privileges:true

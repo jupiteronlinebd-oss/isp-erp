@@ -1,11 +1,11 @@
 import type { ActionFunctionArgs } from "react-router";
+import {completeTenantInstallation,type InstallationEnv} from "../lib/tenant-installation.server";
 import {
   createAdminSession,
   hashPassword,
   isSameOrigin,
   safeSecretEqual,
   sessionCookie,
-  type AuthEnv,
 } from "../lib/auth.server";
 
 export async function action({ request, context }: ActionFunctionArgs) {
@@ -13,7 +13,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
     return Response.json({ success: false, error: "Invalid request origin" }, { status: 403 });
   }
 
-  const env = context.cloudflare.env as AuthEnv;
+  const env = context.cloudflare.env as InstallationEnv;
+  // Explicit installer mode cannot bypass signed-license validation by posting
+  // directly to this existing bootstrap endpoint. Legacy deployments unchanged.
+  if (env.ERP_INSTALL_MODE) return completeTenantInstallation(env,request);
   if (!env.ADMIN_SETUP_TOKEN || env.ADMIN_SETUP_TOKEN.length < 32) {
     return Response.json(
       { success: false, error: "Administrator setup is not configured. Set the ADMIN_SETUP_TOKEN Worker secret first." },

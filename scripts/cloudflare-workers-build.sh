@@ -22,7 +22,13 @@ npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
 npx playwright install --only-shell chromium
 
 npm run typecheck
+node scripts/test-international-foundation.mjs
+node scripts/test-tenant-first-installation.mjs
+node scripts/test-export-clean-source.mjs
+node --experimental-strip-types scripts/test-mikrotik-v7-frozen-naming.mjs
+node scripts/test-tenant-installation-preflight.mjs
 npm run test:appearance
+node --experimental-vm-modules scripts/test-erp-parent-navigation.mjs
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
 node scripts/test-shared-browser-kiosk.mjs
@@ -55,13 +61,17 @@ node scripts/test-billing-status-action.mjs
 node scripts/test-connection-duration-clock.mjs
 node scripts/test-daily-billing-preflight.mjs
 node scripts/test-btrc-ha-kit.mjs
+node --experimental-vm-modules scripts/test-log-agent-download.mjs
+python3 tools/oracle-receiver/test_receiver.py
 node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
 python3 scripts/test-nms-onu-pppoe-mapping.py
 node --experimental-vm-modules scripts/test-staff-api-scope.mjs
+node --test scripts/test-staff-permission-matrix.mjs
 node --experimental-vm-modules scripts/test-dashboard-scope.mjs
 node --experimental-vm-modules scripts/test-billing-list-scope.mjs
 node scripts/test-sms-preview.mjs
+node --experimental-sqlite scripts/test-sms-master-switch.mjs
 node scripts/test-geofence-alert-sessions.mjs
 node scripts/test-session-location-guard.mjs
 node scripts/test-network-inventory-ssr.cjs
@@ -198,6 +208,7 @@ FONTCONFIG_EOF
 )
 npm run build
 node scripts/test-worker-navigation.mjs
+node scripts/test-portable-runtime.mjs
 npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
 npm run build:mobile
 echo "All configured release checks and ERP/mobile builds passed: $release_sha"

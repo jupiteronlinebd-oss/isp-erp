@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 os.environ["COLLECTOR_TOKEN"] = "receiver-test-token-not-a-production-secret"
 spec = importlib.util.spec_from_file_location("receiver", Path(__file__).parent / "app/receiver.py")
@@ -110,6 +111,34 @@ class ReceiverTests(unittest.TestCase):
         # the receiver closes the connection (which can race into BrokenPipe).
         self.assertEqual(self.post(b"", declared_length=receiver.MAX_BODY + 1)[0], 413)
         self.assertEqual(self.rows(), [])
+
+    def get(self, path, token=None):
+        with_connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            with_connection.request("GET", path, headers={"Authorization": "Bearer " + token} if token else {})
+            reply = with_connection.getresponse()
+            return reply.status, json.loads(reply.read())
+        finally:
+            with_connection.close()
+
+    def test_private_readiness_checks_storage_independently_of_liveness(self):
+        self.assertEqual(self.get("/health"), (200, {"status": "ok"}))
+        self.assertEqual(self.get("/ready")[0], 401)
+        self.assertEqual(self.get("/ready", receiver.TOKEN), (200, {"status": "ready"}))
+        receiver.DB = str(Path(self.temp.name) / "not-created.db")
+        self.assertEqual(self.get("/ready", receiver.TOKEN), (503, {"status": "storage_unavailable"}))
+        self.assertFalse(Path(receiver.DB).exists())
+        self.assertEqual(self.get("/health")[0], 200)
+
+    def test_storage_reserve_does_not_delete_or_ack_an_unwritten_event(self):
+        committed = {"event_id": "retained", "source": "lan-a"}
+        self.assertEqual(self.post(committed)[0], 200)
+        with patch.object(receiver, "MIN_FREE_BYTES", 10**30):
+            self.assertEqual(self.get("/ready", receiver.TOKEN)[0], 503)
+            self.assertEqual(self.post(committed), (200, {"ack": True, "event_id": "retained", "duplicate": True}))
+            self.assertEqual(self.post({"event_id": "retained", "source": "lan-b"})[0], 409)
+            self.assertEqual(self.post({"event_id": "new", "source": "lan-a"}), (503, {"ack": False, "error": "storage_unavailable"}))
+        self.assertEqual([r[0] for r in self.rows()], ["retained"])
 
     def test_storage_failure_never_returns_ack(self):
         receiver.DB = str(Path(self.temp.name) / "missing-directory" / "receiver.db")
