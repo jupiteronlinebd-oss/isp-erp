@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import {useEffect,useState} from "react";
 import {Form,Link,useActionData,useLoaderData,useSearchParams} from "react-router";
 import {requestList,saveRequest} from "../lib/request-intake.server";
@@ -38,7 +39,7 @@ export default function CustomerRequestsPage(){
     <section><Form method="get" className="rq-fields" aria-label={t("Filter requests")} key={params.toString()}>
       <label>{t("From Date")}<input name="from" type="date" defaultValue={d.filters.from}/></label><label>{t("To Date")}<input name="to" type="date" defaultValue={d.filters.to}/></label>
       {select("state","Setup status",opts(states),d.filters.state,"All")}{select("assigned","Assigned to",people,d.filters.assigned,"All")}{select("creator","Created By",people,d.filters.creator,"All")}
-      <label>{t("Search")}<input type="search" name="q" defaultValue={d.filters.q}/></label>{select("size","Show entries",["10","25","50","100","all"].map(id=>({id,name:id==="all"?t("All"):id})),d.size)}
+      <label>{t("Search")}<UnifiedSearchBar name="q" defaultValue={d.filters.q} /></label>{select("size","Show entries",["10","25","50","100","all"].map(id=>({id,name:id==="all"?t("All"):id})),d.size)}
       <button>{t("Apply filters")}</button><Link to="/customers/requests">{t("Reset")}</Link></Form></section>
     {item&&d.canAssign&&<section><h2>{t("Update setup")} · {item.applicant_name}</h2><Form method="post" key={item.id} className="rq-fields">
       {Object.entries({intent:"setup",id:item.id,previous_state:item.setup_status,previous_staff:item.assigned_to||0,previous_connectivity:item.connectivity}).map(([k,v])=><input key={k} type="hidden" name={k} value={String(v)}/>)}

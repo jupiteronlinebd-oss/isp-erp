@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { buildMikrotikTelemetrySource } from "../lib/mikrotik-telemetry-source";
 import { useEffect, useState } from "react";
@@ -522,7 +523,7 @@ const [data, setData] = useState<Payload | null>(null);
         <div style={{background:"#f8fafc",border:"1px solid #e5eaf2",borderRadius:9,padding:11}}><div style={{fontSize:11,color:"#64748b"}}>{t("Telemetry Source")}</div><strong style={{fontSize:14}}>{latestAggregateTraffic.router_name}</strong><div style={{fontSize:10,color:"#94a3b8"}}>{latestAggregateTraffic.source_timestamp}</div></div>
       </div> : null}
 
-      {selected.ports?.length>0&&<div className="nt-router-controls"><input aria-label={t("Search ports")} placeholder={t("Search ports")} value={portSearch} onChange={e=>setPortSearch(e.target.value)}/><label>{t("Status")} <select value={portFilter} onChange={e=>setPortFilter(e.target.value)}>{["all","up","down","disabled"].map(k=><option key={k} value={k}>{t(k.toUpperCase())}</option>)}</select></label></div>}
+      {selected.ports?.length>0&&<div className="nt-router-controls"><UnifiedSearchBar aria-label={t("Search ports")} placeholder={t("Search ports")} value={portSearch} onQuery={value => setPortSearch(value)} /><label>{t("Status")} <select value={portFilter} onChange={e=>setPortFilter(e.target.value)}>{["all","up","down","disabled"].map(k=><option key={k} value={k}>{t(k.toUpperCase())}</option>)}</select></label></div>}
       {selected.ports?.length?<div style={{overflowX:"auto",marginTop:12,border:"1px solid #e5eaf2",borderRadius:9}}>
         <table style={{width:"100%",borderCollapse:"collapse",fontSize:11,minWidth:720}}>
           <thead><tr style={{background:"#f6f9fc",textAlign:"left"}}>{["Port / Interface","Type","Status","RX","TX","RX pps","TX pps","Last Link Up"].map(h=><th key={h} style={{padding:9,borderBottom:"1px solid #e5eaf2",whiteSpace:"nowrap"}}>{t(h)}</th>)}</tr></thead>

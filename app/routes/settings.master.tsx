@@ -1,3 +1,6 @@
+import { useUiLanguage } from "../lib/use-ui-language";
+import { useState } from "react";
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { Link, useLoaderData } from "react-router";
@@ -30,9 +33,14 @@ export async function loader({context,request}:LoaderFunctionArgs) {
 export default function MasterSettings(){
   const data=useLoaderData<typeof loader>();
   const rolesLabel = useIspRolesLabel();
+  const {t} = useUiLanguage();
+  const [query,setQuery] = useState("");
+  const sections = data.sections.filter(section => section.show && [section.to === "/staff-permissions" ? rolesLabel : section.title,section.description].some(text => text.toLowerCase().includes(query.trim().toLowerCase())));
   return <main className="master-settings">
     <SettingsWorkspaceNav visible={data.visibility}/>
     <header><p>Settings / Workspace</p><h1>Master Settings</h1><span>Eight focused sections for this tenant installation.</span></header>
-    <section className="master-settings-grid">{data.sections.filter(section=>section.show).map(section=><Link key={section.title} to={section.to} className="master-settings-card"><span>{section.to === "/staff-permissions" ? rolesLabel : section.title}</span><p>{section.description}</p><b>Open section →</b></Link>)}</section>
+    <UnifiedSearchBar value={query} onQuery={setQuery} placeholder={t("Search settings")}/>
+    <section className="master-settings-grid">{sections.map(section=><Link key={section.title} to={section.to} className="master-settings-card"><span>{section.to === "/staff-permissions" ? rolesLabel : section.title}</span><p>{section.description}</p><b>Open section →</b></Link>)}</section>
+    {!sections.length && <p role="status">{t("No matching sections")}</p>}
   </main>;
 }

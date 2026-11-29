@@ -1,58 +1,66 @@
 import { useEffect, useId, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
+import type { SearchGroup } from "../routes/api.global-search";
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 
-type CustomerMatch = { id:number; name:string; customer_code?:string; client_code?:string; phone?:string; username?:string };
-
-export function CustomerSearch({t,initialQuery="",autoFocus=false,onSelect}:{t:(label:string)=>string;initialQuery?:string;autoFocus?:boolean;onSelect?:()=>void}) {
-  const listId=useId();
-  const [query,setQuery]=useState(initialQuery);
-  const [focused,setFocused]=useState(autoFocus);
-  const [matches,setMatches]=useState<CustomerMatch[]>([]);
-  const [state,setState]=useState<"loading"|"ready"|"error">("loading");
-  const term=query.trim();
-  const open=focused && term.length>=2;
-
-  useEffect(()=>{
-    if(!open) return;
-    setState("loading");
-    const controller=new AbortController();
-    const timer=window.setTimeout(async()=>{
+export function CustomerSearch({t}:{t:(label:string)=>string}) {
+  const id = useId();
+  const navigate = useNavigate();
+  const [query, setQuery] = useState("");
+  const [focus, setFocus] = useState(false);
+  const [active, setActive] = useState(-1);
+  const [result, setResult] = useState<{term:string; groups:SearchGroup[]; failed?:boolean} | null>(null);
+  const term = query.trim();
+  const open = focus && term.length >= 2;
+  const listId = id + "-results";
+  const groups = result?.term === term ? result.groups : [];
+  const links = groups.flatMap(group => group.matches);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
       try {
-        const params=new URLSearchParams({q:term,page:"1",limit:"8"});
-        const response=await fetch("/api/customers?"+params,{credentials:"same-origin",headers:{Accept:"application/json"},signal:controller.signal});
-        const result=await response.json() as {success?:boolean; data?:CustomerMatch[]};
-        if(!response.ok || !result.success) throw Error("Search unavailable");
-        if(!controller.signal.aborted) {
-          setMatches(Array.isArray(result.data)?result.data:[]);
-          setState("ready");
-        }
-      } catch { if(!controller.signal.aborted) setState("error"); }
-    },250);
-    return ()=>{window.clearTimeout(timer);controller.abort();};
-  },[open,term]);
-
-  return <div className="j-top-search-wrap" onBlur={event=>{
-    if(!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
-  }} onKeyDown={event=>{
-    if(event.key==="Escape"){event.currentTarget.querySelector("input")?.focus();setFocused(false);}
+        const response = await fetch("/api/global-search?" + new URLSearchParams({q:term}), {signal:controller.signal,cache:"no-store"});
+        if (!response.ok) throw new Error();
+        const data: {groups:SearchGroup[]} = await response.json();
+        if (!controller.signal.aborted) setResult({term,groups:data.groups});
+      } catch {
+        if (!controller.signal.aborted) setResult({term,groups:[],failed:true});
+      }
+    }, 220);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [open,term]);
+  let position = -1;
+  return <div className="j-top-search-wrap" onBlur={e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setFocus(false);
   }}>
-    <form action="/customers" method="get" className="j-top-search" role="search">
-      <input name="q" autoFocus={autoFocus} value={query} placeholder={t("Search Customer")} aria-label={t("Search Customer")}
-        autoComplete="off" role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={open?listId:undefined}
-        onFocus={()=>setFocused(true)} onChange={event=>{
-          setQuery(event.currentTarget.value);setFocused(true);
+    <form method="get" action="/search" role="search" aria-label={t("Global search")}
+      onSubmit={e => { if (open && links[active]) {e.preventDefault();setFocus(false);navigate(links[active].href);} }}>
+      <UnifiedSearchBar name="q" value={query} minLength={2} maxLength={80} required data-global-search
+        autoComplete="off" placeholder={t("Search ERP")} aria-label={t("Global search")}
+        role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={open?listId:undefined}
+        aria-activedescendant={open && links[active] ? id+"-"+active : undefined}
+        onFocus={()=>setFocus(true)} onChange={e=>{setQuery(e.target.value);setActive(-1);setFocus(true);}}
+        onKeyDown={e=>{
+          if (e.key === "Escape") {setFocus(false);setActive(-1);return;}
+          if (!links.length || !open || !["ArrowDown","ArrowUp"].includes(e.key)) return;
+          e.preventDefault();
+          const next = e.key === "ArrowDown" ? (active+1)%links.length : (active<=0?links.length-1:active-1);
+          setActive(next);
+          document.getElementById(id+"-"+next)?.scrollIntoView({block:"nearest"});
         }}/>
-      <button type="submit" aria-label={t("Search Customer")}>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
-      </button>
     </form>
-    {open && <div className="j-search-results" id={listId} role="listbox" aria-label={t("Search Customer")}>
-      {state==="loading"?<div className="j-search-state">{t("Searching customers…")}</div>:
-        state==="error"?<div className="j-search-state">{t("Search unavailable. Press Enter to open the customer list.")}</div>:
-        matches.length?<>{matches.map(customer=><Link onClick={onSelect} className="j-search-result" role="option" key={customer.id} to={"/customers/"+customer.id}>
-          <strong>{customer.name}</strong><small>{[customer.client_code||customer.customer_code,customer.phone,customer.username].filter(Boolean).join(" · ")}</small>
-        </Link>)}<Link onClick={onSelect} className="j-search-all" to={"/customers?q="+encodeURIComponent(term)}>{t("See all matching customers")}</Link></>:
-        <div className="j-search-state">{t("No matching customers")}</div>}
+    {open && <div className="j-search-results" id={listId} role="listbox" aria-label={t("Search results")}>
+      {result?.term !== term ? <div className="j-search-state" role="status">{t("Searching…")}</div>
+        : result.failed ? <div className="j-search-state" role="status">{t("Search unavailable")}</div>
+        : !links.length ? <div className="j-search-state" role="status">{t("No matches")}</div>
+        : groups.map(group=><div role="group" className="erp-search-group" aria-label={t(group.category)} key={group.category}>
+          <strong>{t(group.category)}</strong>{group.matches.map(match=>{
+            const index=++position;
+            return <Link id={id+"-"+index} role="option" aria-selected={index===active} className="j-search-result"
+              key={match.href} to={match.href} onClick={()=>setFocus(false)}>{match.label}</Link>;
+          })}
+        </div>)}
     </div>}
   </div>;
 }

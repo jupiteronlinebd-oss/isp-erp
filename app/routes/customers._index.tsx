@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
 import { ListColumns, ListActions, GroupedListCells, type ListGroup } from "../components/ListColumns";
@@ -425,7 +426,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=unknown" title={t("Unverified or stale")}><span className="roster-kpi-icon" aria-hidden="true">?</span><span><strong>{stats.presence.available?stats.presence.unknown?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Unknown / Stale Clients")}</small></span></Link>}
       </section>
       <nav className="roster-filterbar" aria-label={t("Client filters")}>
-        <div className="list-search"><input data-list-search form="client-list-filters" aria-label={t("Search")} type="search" name="q" defaultValue={search} placeholder={t("Search name, code, PPPoE, mobile…")} /><button type="submit" form="client-list-filters">{t("Search")}</button></div>
+        <div className="list-search"><UnifiedSearchBar data-list-search form="client-list-filters" aria-label={t("Search")} name="q" defaultValue={search} placeholder={t("Search name, code, PPPoE, mobile…")} /></div>
         <select aria-label={t("Area")} value={filters.zone} onChange={e=>navigate(filterUrl({zone:e.target.value,sub_zone:"",box:""}))}><option value="">{t("All areas")}</option>{filterOptions.zones.map((z:any)=><option key={z.id} value={z.id}>{z.name}</option>)}</select>
         <select aria-label={t("Package")} value={filters.packageId} onChange={e=>navigate(filterUrl({package:e.target.value}))}><option value="">{t("All Packages")}</option>{filterOptions.packages.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
         <div className="roster-tabs">

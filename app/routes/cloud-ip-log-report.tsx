@@ -1,3 +1,4 @@
+import { UnifiedSearchBar, SearchButton } from "../components/UnifiedSearchBar";
 import type { LoaderFunctionArgs } from "react-router";
 import { Form, Link, useLoaderData } from "react-router";
 import { logContext, readLogRows, readLogRouters, readLogExportHistory, noStore } from "../lib/cloud-ip-log.server";
@@ -19,7 +20,7 @@ export default function CloudIpLogReport(){
   const {t}=useUiLanguage();
   const {filters:f,routers,rows,hasNext,canExport,history}=useLoaderData<typeof loader>();
   const params=(page?:number)=>{const p=new URLSearchParams();for(const [k,v] of Object.entries(f))if(v&&k!=="start"&&k!=="end"&&k!=="page")p.set(k,String(v));if(page)p.set("page",String(page));return p.toString();};
-  const field=(name:"user"|"router_ip"|"mac"|"source_ip"|"source_port"|"destination_ip"|"destination_port"|"nat_ip"|"nat_port",label:string)=><label style={{display:"grid",gap:5,fontSize:12}}>{t(label)}<input name={name} defaultValue={f[name]} style={input} maxLength={128}/></label>;
+  const field=(name:"user"|"router_ip"|"mac"|"source_ip"|"source_port"|"destination_ip"|"destination_port"|"nat_ip"|"nat_port",label:string)=><label style={{display:"grid",gap:5,fontSize:12}}>{t(label)}<UnifiedSearchBar name={name} defaultValue={f[name]} maxLength={128} separateButton /></label>;
   return <main style={{display:"grid",gap:12,padding:12,minWidth:0}}>
     <header><small>{t("Report")} / BTRC</small><h1>{t("Cloud IP Log Report")}</h1><p>{t("Search stored connection metadata by exact values and time (Asia/Dhaka). Flow and NAT records are separate sources.")}</p></header>
     <section style={card}><strong>{t("Router source configuration")}</strong><p>{t("Enabled in ERP does not prove an external collector is sending logs.")}</p>
@@ -33,7 +34,7 @@ export default function CloudIpLogReport(){
       <label style={{fontSize:12}}>{t("To (Dhaka)")}<input required name="to" type="datetime-local" step="1" defaultValue={f.to} style={input}/></label>
       {field("user","User / PPPoE")}{field("router_ip","Router IP (session NAS)")}{field("mac","MAC (session caller ID)")}{field("source_ip","Source IP")}{field("source_port","Source Port")}{field("destination_ip","Destination IP")}{field("destination_port","Destination Port")}{field("nat_ip","NAT IP")}{field("nat_port","NAT Port")}
       <label style={{fontSize:12}}>{t("Protocol")}<select name="protocol" defaultValue={f.protocol} style={input}><option value="">{t("All")}</option>{["tcp","udp","icmp","icmpv6","gre","esp","other"].map(p=><option key={p} value={p}>{p.toUpperCase()}</option>)}</select></label>
-      <div style={{display:"flex",alignItems:"end",gap:9}}><button type="submit">{t("Search")}</button><Link to="/reports/btrc-ip-log">{t("Reset")}</Link></div>
+      <div style={{display:"flex",alignItems:"end",gap:9}}><SearchButton type="submit" /><Link to="/reports/btrc-ip-log">{t("Reset")}</Link></div>
     </Form>
     <section style={card}><div style={{display:"flex",flexWrap:"wrap",justifyContent:"space-between",gap:8}}><strong>{t("Jupiter Online Log Report")}</strong>{canExport&&f.start&&<div style={{display:"flex",gap:12,flexWrap:"wrap"}}><a href={"/reports/btrc-ip-log.csv?"+params()}>{t("Download CSV")}</a><a href={"/reports/btrc-ip-log.xlsx?"+params()}>{t("Download Excel")}</a><a href={"/reports/btrc-ip-log.print?"+params()} target="_blank" rel="noopener noreferrer">{t("Print / Save PDF")}</a><small>{t("Maximum 1,000 matching records per export")}</small></div>}</div>
       <p style={{fontSize:12}}>{t("Router IP and MAC are shown only when matching historical PPPoE session evidence exists (NAS IP and caller ID). Missing fields stay blank; no live IP substitution.")}</p>

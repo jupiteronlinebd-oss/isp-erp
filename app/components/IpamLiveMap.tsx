@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import { useEffect, useState } from "react";
 import { categories, dotted, subnetRange, type IpamMap, type IpamSource, type MapRow } from "../lib/ipam";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -187,7 +188,7 @@ function RouterMap({source,canManage,canConfigureRouter,active}:{source:IpamSour
         <button type="button" name="ipam-removed" aria-pressed={removed} onClick={()=>{setRemoved(!removed);setToday(false);chooseKind("all");setView("list");setEditor(undefined);setNotice("");}}>{t(removed?"Back to active list":"Removed IPs")}</button></div>}
       {notice&&<p className="ipam-action-notice" role="status">{notice}</p>}
       {editor!==undefined&&summary.managementReady&&canManage&&<IpamAddressEditor key={editor?.ip||"new"} row={editor} source={source} canConfigureRouter={canConfigureRouter} onClose={()=>setEditor(undefined)} onSaved={message=>{setNotice(message);setEditor(undefined);setRev(n=>n+1);}}/>}
-      {view==="list"?<div className="ipam-query"><label className="ipam-search"><Icon name="search"/><input name="ipam-search" type="search" aria-label={t("Search IP, MAC, VLAN or PPPoE")} placeholder={t("Search IP, MAC, VLAN or PPPoE")} value={q} onChange={e=>setQ(e.target.value)}/></label></div>:
+      {view==="list"?<div className="ipam-query"><label className="ipam-search"><UnifiedSearchBar name="ipam-search" aria-label={t("Search IP, MAC, VLAN or PPPoE")} placeholder={t("Search IP, MAC, VLAN or PPPoE")} value={q} onQuery={value => setQ(value)} /></label></div>:
         <form className="ipam-query" onSubmit={e=>{e.preventDefault();const r=subnetRange(draft);if(!draft||r&&[24,30,31,32].includes(r.bits)){setCidr(r?.cidr||"");setFailure("");}else setFailure(t("Choose /24, /30, /31 or /32."));}}>
           <input name="ipam-cidr" aria-label={t("Subnet")} list={"ipam-subnets-"+source.id} placeholder={details?.cidr||"IPv4 /24, /30, /31, /32"} value={draft} onChange={e=>setDraft(e.target.value)}/>
           <datalist id={"ipam-subnets-"+source.id}>{details?.subnets.map(n=><option key={n} value={n}/>)}</datalist>

@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -47,7 +48,7 @@ export default function BtrcDetailedClientReport(){
   <header style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,flexWrap:"wrap"}}><div><small>{t("JupiterBD ERP / BTRC")}</small><h1 style={{margin:"5px 0",fontSize:24}}>{t("BTRC Detailed Client Report")}</h1><small>{t("Filterable subscriber register · server-side pagination")}</small></div>{d.canExport?<a href={csv} style={{background:"#12344a",color:"#fff",padding:"10px 14px",borderRadius:8,fontWeight:700}}>{t("Export CSV (max 10,000)")}</a>:null}</header>
   <section style={{background:"#fff",border:"1px solid #dce6ed",borderRadius:12,padding:14}}>
    <form method="get" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}>
-    <label style={label}>{t("Search")}<input name="q" defaultValue={f.q} placeholder={t("Code, PPPoE, name, mobile…")} style={input}/></label>
+    <label style={label}>{t("Search")}<UnifiedSearchBar name="q" defaultValue={f.q} placeholder={t("Code, PPPoE, name, mobile…")} /></label>
     <label style={label}>{t("User Type")}{select("clientType",d.types,f.clientType,"All client types")}</label>
     <label style={label}>{t("Connection Type")}{select("connectionType",d.connections,f.connectionType,"All connections")}</label>
     <label style={label}>{t("Server / POP")}{select("server",d.servers,f.server,"All servers")}</label>

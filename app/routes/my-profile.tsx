@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useEffect, useState, type FormEvent } from "react";
 import { useRevalidator } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -149,12 +150,7 @@ function History({ login }: { login: boolean }) {
         <button>{t("Apply filter")}</button>
       </form>
       <div className="profile-tools">
-        <input
-          aria-label={t("Search this page")}
-          placeholder={t("Search this page")}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
+        <UnifiedSearchBar aria-label={t("Search this page")} placeholder={t("Search this page")} value={query} onQuery={value => setQuery(value)} />
         <button type="button" disabled={!rows.length} onClick={download}>
           CSV
         </button>

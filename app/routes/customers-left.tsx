@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -107,7 +108,7 @@ export default function CustomersLeftPage(){
   <header style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:14}}><div><div style={{fontSize:11,color:"#718096"}}>{t("JupiterBD ERP / Clients")}</div><h1 style={{fontSize:21,margin:"4px 0"}}>{t("Left Clients")}</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{d.total.toLocaleString("en-BD")} {t("records · recovery history is retained")}</p></div><div className="left-no-print" style={{display:"flex",gap:7,flexWrap:"wrap"}}>{d.canExport&&<a href={csvUrl} style={actionButton}>{t("Excel / CSV")}</a>}<button type="button" onClick={()=>window.print()} style={actionButton}>{t("PDF / Print")}</button><Link to="/customers" style={actionButton}>{t("Client List")}</Link></div></header>
   {actionData?.error&&<div role="alert" style={{padding:9,background:"#fff1f0",color:"#a33b35",borderRadius:7,marginBottom:10}}>{actionData.error}</div>}
   <section className="left-no-print" style={card}><Form method="get" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:8,alignItems:"end"}}>
-   <label style={label}>{t("Search")}<input name="q" defaultValue={d.filters.q} placeholder={t("Name, phone, code or PPPoE")} style={field}/></label>
+   <label style={label}>{t("Search")}<UnifiedSearchBar name="q" defaultValue={d.filters.q} placeholder={t("Name, phone, code or PPPoE")} /></label>
    <label style={label}>{t("Zone")}<select name="zone" defaultValue={d.filters.zone} style={field}><option value="">{t("All zones")}</option>{d.zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
    <label style={label}>{t("Connection Type")}<select name="connection" defaultValue={d.filters.connection} style={field}><option value="">{t("All")}</option>{d.connections.map((x:any)=><option key={x.name} value={x.name}>{x.name}</option>)}</select></label>
    <label style={label}>{t("Client Type")}<select name="client_type" defaultValue={d.filters.clientType} style={field}><option value="">{t("All")}</option>{d.clientTypes.map((x:any)=><option key={x.name} value={x.name}>{x.name}</option>)}</select></label>

@@ -210,7 +210,8 @@ vm.runInNewContext(graphOutput, {
       getStaffSession: async () => loaderSession,
       hasPermission: (session, permission) => session.permissions.includes('*') || session.permissions.includes(permission),
     };
-    throw new Error('Unexpected traffic graph import: ' + specifier);
+    if(specifier.endsWith("/UnifiedSearchBar"))return require("./unified-search-fixture.cjs");
+      throw new Error('Unexpected traffic graph import: ' + specifier);
   },
   console, URL, Date, Response, fetch: unexpected,
 }, { filename: 'network-traffic-graphs.ssr.cjs' });

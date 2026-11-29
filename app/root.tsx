@@ -33,6 +33,7 @@ import "./styles/erp-responsive.css";
 import "./styles/client-list-shell.css";
 import "./styles/settings-workspace.css";
 import "./styles/global-layout-margins.css";
+import "./styles/unified-search.css";
 import { useCustomerUpdates } from "./lib/customer-updates";
 
 export const meta: MetaFunction = () => [
@@ -302,9 +303,6 @@ export default function App() {
     void import("./lib/readable-ink").then(({watchReadableInk})=>{if(!disposed)stop=watchReadableInk(root);});
     return ()=>{disposed=true;stop?.();};
   },[erpTheme,location.pathname]);
-  const canSearchCustomers = sessionRole === "admin" || sessionRole === "super_admin"
-    || sessionPermissions.includes("*") || sessionPermissions.includes("customers.view");
-  // These directories own the single, scoped search form for their results.
   const hasDirectorySearch = ["/customers", "/billing/list", "/billing/collections", "/network/online-clients"].includes(location.pathname.replace(/\/$/, ""));
   // Publishing a menu or table layout does not itself select custom colours.
   // Upgrade the shipped palette too, while retaining intentionally edited ones.
@@ -315,16 +313,13 @@ export default function App() {
   useEffect(()=>{
     const focusSearch=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.altKey||!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=="k")return;
-      const selector=hasDirectorySearch
-        ? '[data-list-search], .list-search input[type="search"], .ocm-filter-form input[name="q"]'
-        : '.j-top-search input[name="q"]';
-      const input=document.querySelector<HTMLInputElement>(selector);
+      const input=document.querySelector<HTMLInputElement>("[data-global-search]");
       if(!input)return;
       event.preventDefault();input.focus();input.select();
     };
     document.addEventListener("keydown",focusSearch);
     return()=>document.removeEventListener("keydown",focusSearch);
-  },[hasDirectorySearch,location.pathname]);
+  },[location.pathname]);
   if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined}><Outlet context={{ stats }} /></UnifiedAppShell>;
   return (
     <UnifiedAppShell className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
@@ -471,7 +466,7 @@ export default function App() {
           
           <button type="button" className="j-menu-toggle" aria-label={sidebarOpen ? "Close menu" : "Open menu"} aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(v => !v)}>{sidebarOpen ? "×" : "☰"}</button>
           {hasDirectorySearch&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
-          {canSearchCustomers && location.pathname!=="/" && !hasDirectorySearch && <CustomerSearch key={location.pathname} t={t}/>}
+          {sessionRole && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
             {(location.pathname !== "/" || !(appliedAppearance ?? appearance)?.studio?.button_placements_json.pin_dashboard_top_bar) && (
               <AppearanceShortcut placement="pin_top_header" label={appearanceLabel}/>

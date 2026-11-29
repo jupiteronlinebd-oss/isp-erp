@@ -2,6 +2,8 @@ import { index, route, type RouteConfig } from "@react-router/dev/routes";
 
 export default [
   index("routes/_index.tsx"),
+  route("search", "routes/search.tsx"),
+  route("api/global-search", "routes/api.global-search.ts"),
   route("my-profile","routes/my-profile.tsx"),
   route("api/my-profile","routes/api.my-profile.tsx"),
   route("api/erp-appearance","routes/api.erp-appearance.tsx"),

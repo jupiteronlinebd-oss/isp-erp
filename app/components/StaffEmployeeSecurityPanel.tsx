@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import {useEffect,useMemo,useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 type Permission={permission_id:number;permission_key:string;module:string;action:string;description:string|null;role_granted:number;override_allowed:number|null;effective:boolean};
@@ -77,7 +78,7 @@ export default function StaffEmployeeSecurityPanel({staffId,staffName}:{staffId:
     <button type="button" disabled={busy} style={{...btn,background:"#6b7280"}} onClick={()=>void perform("/api/hrm/staff-permissions",{operation:"clear_roles"})}>{t("Remove Assigned Roles")}</button>
    </div>:null}
    <label style={{fontSize:12,fontWeight:700,display:"grid",gap:5}}>{t("Search all ERP permissions, modules & Dashboard Cards")}
-    <input style={input} value={search} onChange={e=>setSearch(e.target.value)} placeholder={t("Dashboard cards, Billing, Client, HR, Network, View, Download, Edit…")}/></label>
+    <UnifiedSearchBar value={search} onQuery={value => setSearch(value)} placeholder={t("Dashboard cards, Billing, Client, HR, Network, View, Download, Edit…")} /></label>
    <p style={{fontSize:12,margin:0,color:"#64748b"}}><strong>{t("Inherit:")}</strong> {t("follow assigned role.")} <strong>{t("Allow:")}</strong> {t("grant individually.")} <strong>{t("Deny:")}</strong> {t("block individually. Module presets: No Access, Read, Write, Full. Existing API safety rules and Branch/POP limitations remain enforced.")}</p>
    {grouped.map(([module,items])=><details key={module} style={{border:"1px solid #dee8f0",borderRadius:9,padding:"11px 12px"}} open={module==="dashboard.cards"||search.trim().length>0?true:undefined}>
     <summary style={{fontSize:14,fontWeight:750,cursor:"pointer",textTransform:"capitalize"}}>{module.replaceAll("."," / ")} · {items.length} permission(s)</summary>

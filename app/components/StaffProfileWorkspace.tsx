@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import {useEffect,useMemo,useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 type Staff={id:number;name:string;email:string;role:string;is_active:number;department?:string|null};
@@ -80,7 +81,7 @@ export default function StaffProfileWorkspace({staff,onChanged,onClose}:{staff:S
    <p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Each ERP module and Dashboard Card uses the selected employee's effective permission. Inherit follows role settings; Allow or Deny overrides only this employee.")}</p>
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:8}}>
     <label style={{fontSize:12}}>{t("Module")}<select style={field} value={permModule} onChange={e=>setPermModule(e.target.value)}><option value="">{t("All modules")}</option>{modules.map(m=><option value={m} key={m}>{m}</option>)}</select></label>
-    <label style={{fontSize:12}}>{t("Find permission")}<input style={field} value={permissionSearch} onChange={e=>setPermissionSearch(e.target.value)} placeholder={t("dashboard.cards / export / read / write")}/></label>
+    <label style={{fontSize:12}}>{t("Find permission")}<UnifiedSearchBar value={permissionSearch} onQuery={value => setPermissionSearch(value)} placeholder={t("dashboard.cards / export / read / write")} /></label>
    </div>
    <div style={{display:"grid",gap:7,maxHeight:480,overflowY:"auto"}}>
     {visiblePerms.map(p=><div key={p.permission_key} style={{border:"1px solid #dde6ee",padding:9,borderRadius:8,display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",flexWrap:"wrap"}}>

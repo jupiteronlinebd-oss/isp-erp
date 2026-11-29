@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import {useEffect,useMemo,useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 type Legacy={
@@ -70,7 +71,7 @@ export default function LegacyEmployeeImport(){
   </form>:null}
   <p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Expected CSV columns:")} <code>employee_code, name, mobile, office_phone, comment, department, designation, position_name, original_profile_url</code>. {t("Employee ID prevents repeated imports. A matching existing staff member is not overwritten.")}</p>
   <label style={{fontSize:12,fontWeight:700,display:"grid",gap:4}}>{t("Search imported records")}
-   <input style={input} value={search} onChange={e=>setSearch(e.target.value)} placeholder={t("Employee ID, name, department, phone or position")}/>
+   <UnifiedSearchBar value={search} onQuery={value => setSearch(value)} placeholder={t("Employee ID, name, department, phone or position")} />
   </label>
   <div className="legacy-hrm-mobile" style={{display:"none"}}>
    {rows.map(r=><article key={r.employee_code} style={{padding:12,border:"1px solid #e1e9ef",borderRadius:10,display:"grid",gap:8}}>

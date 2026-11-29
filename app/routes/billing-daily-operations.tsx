@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { Form, Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -141,10 +142,7 @@ export default function DailyBillingOperations(){
         <Form method="get" action="/billing/daily-operations"
           style={{display:"flex",flexWrap:"wrap",gap:9,margin:"12px 0"}}>
           <input type="hidden" name="category" value={data.category}/>
-          <input aria-label={t("Search selected clients")} name="q" defaultValue={data.q} maxLength={100}
-            placeholder={t("Search name, Customer Code, PPPoE or phone")}
-            style={{flex:"1 1 200px",minWidth:0,padding:"10px 12px",borderRadius:8,border:"1px solid #cbd5e1"}}/>
-          <button type="submit" style={{padding:"9px 16px",borderRadius:8,border:0,color:"#fff",background:"#164e91",cursor:"pointer"}}>{t("Search")}</button>
+          <UnifiedSearchBar aria-label={t("Search selected clients")} name="q" defaultValue={data.q} maxLength={100} placeholder={t("Search name, Customer Code, PPPoE or phone")} />
         </Form>
         <div style={{overflowX:"auto"}}>
           <table style={{width:"100%",minWidth:630,borderCollapse:"collapse",fontSize:13}}>

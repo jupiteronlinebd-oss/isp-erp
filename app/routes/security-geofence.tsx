@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useUiLanguage } from "../lib/use-ui-language";
 import {useEffect,useMemo,useState} from "react";
 type Staff={id:number;name:string;email:string;role:string;department:string|null;is_active:number;mode:"disabled"|"alert"|"block"};
@@ -47,7 +48,7 @@ export default function SecurityGeofence(){
    <div style={{display:"flex",flexWrap:"wrap",alignItems:"end",gap:10}}>
     <label style={{display:"grid",gap:5,fontSize:12}}>{t("From")} <input style={input} type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
     <label style={{display:"grid",gap:5,fontSize:12}}>{t("To")} <input style={input} type="date" value={to} onChange={e=>setTo(e.target.value)}/></label>
-    <label style={{display:"grid",gap:5,fontSize:12}}>{t("Employee")} <input style={input} placeholder={t("Name or email")} value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    <label style={{display:"grid",gap:5,fontSize:12}}>{t("Employee")} <UnifiedSearchBar placeholder={t("Name or email")} value={search} onQuery={value => setSearch(value)} /></label>
     <label style={{display:"grid",gap:5,fontSize:12}}>{t("Events")} <select style={input} value={filter} onChange={e=>setFilter(e.target.value)}><option value="alerts">{t("Alerts & blocks")}</option><option value="all">{t("All records")}</option></select></label>
     <button type="button" style={input} onClick={()=>void refresh()} disabled={loading}>{loading?"Loading...":"Refresh"}</button>
    </div>

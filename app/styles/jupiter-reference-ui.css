@@ -326,7 +326,7 @@
 @media(min-width:1101px){
   .j-shell:has(.jbd-dashboard) .j-main { position:relative }
   .j-shell:has(.jbd-dashboard) .j-main>.j-topbar { position:absolute; z-index:50; inset:0 0 auto auto; width:auto; height:46px!important; min-height:46px!important; gap:3px; padding:0 6px!important; box-sizing:border-box; border:0!important; box-shadow:none!important; background:transparent!important }
-  .j-topbar[data-dashboard="true"] :is(.j-top-search-wrap,.j-top-link,.j-monitor-menu,.j-next-bill,.j-top-icon) { display:none!important }
+  .j-topbar[data-dashboard="true"] :is(.j-top-link,.j-monitor-menu,.j-next-bill,.j-top-icon) { display:none!important }
   .j-shell:has(.jbd-dashboard) .j-content { padding:0!important }
   .j-shell .j-content>.jbd-dashboard { margin:0; padding:0 10px 12px!important }
   .j-shell .j-content .jbd-dashboard .jbd-command-bar { box-sizing:border-box; min-height:46px; margin:0 -10px; padding:4px 122px 4px 12px!important; border:0!important; border-radius:0!important; background:linear-gradient(100deg,#112855,#42316b 37%,#142653 67%,#0b224d)!important; flex-wrap:nowrap }

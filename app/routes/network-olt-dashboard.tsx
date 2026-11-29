@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { UiText } from "../components/UiText";
 import { Form, Link, redirect, useLoaderData, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -251,7 +252,7 @@ export default function OltDashboard(){
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:12}}>
         {olts.map(olt=>{
           const percentage=olt.total?Math.round(1000*olt.recorded_online/olt.total)/10:0;
-          return <article key={olt.id} style={card}>
+          return <article id={"olt-"+olt.id} key={olt.id} style={card}>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
               <strong style={{fontSize:16}}>{olt.name}</strong>
               <span style={pill(olt.monitoring_status==="Online"?"green":olt.monitoring_status==="Offline"?"red":"gray")}>{olt.monitoring_status}</span>
@@ -282,8 +283,7 @@ export default function OltDashboard(){
       </div>
       <Form method="get" style={{display:"flex",gap:8,margin:"15px 0 10px",flexWrap:"wrap"}}>
         <input type="hidden" name="filter" value={filter}/>
-        <input name="q" aria-label="Search ONU, customer code or PPPoE username" defaultValue={q} placeholder={canCustomerDetails?"Customer ID / PPPoE username / ONU serial or name":"ONU serial or name"} maxLength={80} style={{flex:"1 1 280px",minWidth:0,border:"1px solid #d6e0eb",borderRadius:8,padding:"10px 12px"}}/>
-        <button style={{...miniButton,background:"#0d3150",color:"#fff"}} type="submit"><UiText value={"Search"} /></button>
+        <UnifiedSearchBar name="q" aria-label="Search ONU, customer code or PPPoE username" defaultValue={q} placeholder={canCustomerDetails?"Customer ID / PPPoE username / ONU serial or name":"ONU serial or name"} maxLength={80} />
       </Form>
       <div style={{display:"flex",gap:7,flexWrap:"wrap",marginBottom:12}}>
         {filters.map(value=><Link key={value} to={"?filter="+value+(q?"&q="+encodeURIComponent(q):"")} style={{...miniButton,padding:"7px 11px",background:filter===value?"#174866":"#f5f8fb",color:filter===value?"#fff":"#344961"}}>{labels[value]}</Link>)}

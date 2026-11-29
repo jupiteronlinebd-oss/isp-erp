@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import {useEffect,useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 type Device={
@@ -108,7 +109,7 @@ export default function HrmAttendanceDevices(){
    </form>:null}
    <div style={{display:"flex",gap:10,alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",margin:"15px 0"}}>
     <label style={{fontSize:12,fontWeight:750,display:"grid",gap:5,minWidth:0,flex:"1 1 225px"}}>{t("Search device / status / branch")}
-     <input style={input} placeholder={t("Name, UID, branch, Online, Offline…")} value={search} onChange={e=>setSearch(e.target.value)}/>
+     <UnifiedSearchBar placeholder={t("Name, UID, branch, Online, Offline…")} value={search} onQuery={value => setSearch(value)} />
     </label>
     <a href="/modules/hrm-device-enrollment" style={{...button,textDecoration:"none",display:"inline-block"}}>{t("Device Enrollment & Staff Mapping")}</a>
    </div>

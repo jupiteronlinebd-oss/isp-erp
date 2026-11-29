@@ -1,3 +1,4 @@
+import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useEffect, useState } from "react";
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
@@ -91,7 +92,7 @@ export default function JosInventory() {
     </section>
     <section className="flex flex-wrap items-center gap-3 rounded-xl border bg-white p-4">
       <label htmlFor="jos-stock-search" className="sr-only">{t("Search inventory")}</label>
-      <input id="jos-stock-search" type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder={t("Search product, SKU or category")} className="min-w-0 flex-1 rounded-lg border p-2" />
+      <UnifiedSearchBar id="jos-stock-search" value={search} onQuery={value => setSearch(value)} placeholder={t("Search product, SKU or category")} className="min-w-0 flex-1 rounded-lg border p-2" />
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={lowOnly} onChange={e => setLowOnly(e.target.checked)} />{t("Low stock only")}</label>
       <button type="button" disabled={loading || !!error} onClick={exportCsv} className="rounded-lg bg-blue-800 px-4 py-2 font-semibold text-white disabled:opacity-50">{t("Export filtered CSV")}</button>
     </section>

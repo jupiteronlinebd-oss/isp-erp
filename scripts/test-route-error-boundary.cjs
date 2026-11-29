@@ -119,12 +119,13 @@ for (const [error, title, detail, signIn] of [
 console.log('PASS actual shared ErrorBoundary:401 sign-in,403 access denied,404 not found,503 manual retry,500/unknown safe fallback; no internal detail, automatic redirects or server calls.');
 
 // Render the real shell and CustomerSearch. The outlet represents a page-owned
-// GET form; global navigation must neither add a second launcher nor remove it.
+// GET form. The shared staff header and the local filter have distinct scopes.
 const link = ({to, children, end, ...props}) => React.createElement('a', {...props, href:to}, children);
+const sharedSearch = require("./unified-search-fixture.cjs");
 const searchModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSearch.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
-}).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link}:require(name)});
+}).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link,useNavigate:()=>unexpected}:name==='./UnifiedSearchBar'?sharedSearch:require(name)});
 const networkNavModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
@@ -176,14 +177,13 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     throw Error('Unexpected shell dependency: '+name);
   },
 });
-for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],true],['staff',['customers.view'],true],['staff',['*'],true],['staff',['billing.view'],false],['staff',['customers.list'],false],[null,[],false]]) {
+for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['staff',['customers.view'],true],['staff',['*'],true],['staff',['billing.view'],false],['staff',['customers.list'],false],[null,[],false]]) {
   shellData={ui:null,brand:null,appearance:null,stats:null,subscription:null,sessionRole:role,sessionPermissions:permissions,assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
   for(const pathname of ['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients','/customers/42','/support','/','/login']) {
     shellPath=pathname;
     const html=renderToStaticMarkup(React.createElement(shell.default));
-    const customerForms=Array.from(html.matchAll(/<form\b[^>]*action="\/customers"[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
-    const localDirectory=['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients'].includes(pathname);
-    assert.equal(customerForms.length,allowed&&!localDirectory&&!['/','/login'].includes(pathname)?1:0,'Header search respects access; directories keep only their page-owned search');
+    const customerForms=Array.from(html.matchAll(/<form\b[^>]*action="\/search"[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
+    assert.equal(customerForms.length,role && pathname!=="/login" ? 1 : 0,"All staff pages expose one global search");
     for(const form of customerForms) {
       assert.match(form,/method="get"/);
       assert.equal((form.match(/name="q"/g)||[]).length,1);
@@ -195,7 +195,7 @@ for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],tru
   }
 }
 assert.equal(apiCalls,0);
-console.log('PASS actual App/CustomerSearch: permitted header GET search on other pages; no duplicate directory/dashboard/public search; local page search preserved.');
+console.log('PASS actual App/CustomerSearch: one shared GET search on every staff page; public shell excluded; local page search preserved.');
 
 // A published menu with untouched colours still receives the V4 defaults.
 // Explicitly edited palettes and pages outside the list retain their theme.
@@ -390,6 +390,7 @@ void (async () => {
           },
           hasPermission: (session, permission) => session.permissions.includes(permission),
         };
+        if (specifier.endsWith('/UnifiedSearchBar')) return sharedSearch;
         if (specifier.endsWith('/btrc-client-report-data')) return {
           readFilters: () => { reportReads++; return {}; },
           validDate: () => true, validMonth: () => true,
@@ -699,6 +700,7 @@ void (async () => {
         },
         hasPermission:(s,p)=>s.permissions.includes(p),
       };
+      if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
       throw Error('Unexpected import: '+name);
     },
   });
@@ -765,6 +767,7 @@ void (async () => {
       if(name==='../lib/storage-governance.server')return {async readStorageGovernance(value){
         assert.equal(value,db);reads++;return report;
       }};
+      if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
       throw Error('Unexpected import: '+name);
     },
   });
@@ -809,6 +812,7 @@ void (async () => {
     require(name){
       if(name==='react/jsx-runtime')return require(name);
       if(name==='react-router')return {redirect:location=>new Response(null,{status:302,headers:{Location:location}})};
+      if(name.endsWith("/UnifiedSearchBar"))return require("./unified-search-fixture.cjs");
       if(name==='../components/UiText')return {};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
@@ -819,6 +823,7 @@ void (async () => {
         },
         hasPermission:(s,p)=>s.permissions.includes(p),
       };
+      if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
       throw Error('Unexpected import: '+name);
     },
   });
@@ -886,6 +891,7 @@ void (async () => {
         },
         hasPermission:(s,p)=>s.permissions.includes('*')||s.permissions.includes(p),
       };
+      if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
       throw Error('Unexpected import: '+name);
     },
   });
@@ -940,7 +946,8 @@ void (async () => {
           },
           hasPermission:(s,p)=>s.permissions.includes(p),
         };
-        throw Error('Unexpected import: '+name);
+        if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
+      throw Error('Unexpected import: '+name);
       },
     });
     const stop=new Error('Authorized discovery inventory query reached');
