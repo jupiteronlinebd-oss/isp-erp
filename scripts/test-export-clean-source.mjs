@@ -16,6 +16,10 @@ try{
  symlinkSync("../.env",join(repo,"app/link.ts"));
  const git=(...args)=>execFileSync("git",["-C",repo,...args],{stdio:["ignore","pipe","pipe"]}).toString().trim();
  git("init");git("add",".");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-m","Synthetic export fixture");
+  const fontPaths = [["public/fonts/appearance/noto-sans-bengali-bengali-wght-normal.woff2","public/fonts/appearance/noto-sans-bengali.OFL.txt"],["public/fonts/appearance/plus-jakarta-sans-latin-wght-normal.woff2","public/fonts/appearance/plus-jakarta-sans.OFL.txt"]];
+ mkdirSync(join(repo,"public/fonts/appearance"),{recursive:true});
+ for(const paths of fontPaths)for(const path of paths)writeFileSync(join(repo,path),readFileSync(new URL("../"+path,import.meta.url)));
+ git("add","public");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-m","Reviewed distributable font fixtures");
  const sha=git("rev-parse","HEAD");
  const row=(path,content)=>({path,sha256:createHash("sha256").update(content).digest("hex")});
  const manifest=files=>({schema_version:1,commit_sha:sha,files});
@@ -38,5 +42,14 @@ try{
  assert.throws(()=>run([row("app/good.ts","wrong hash")],"bad"));
  assert.throws(()=>run([row("app/good.ts",good),row("app/good.ts",good)],"bad"));
  assert.throws(()=>exportReviewedSource({repo,manifest:manifest([row("app/good.ts",good)]),output:join(repo,"output")}));
+ const fontRows=fontPaths.flat().map(path=>row(path,readFileSync(join(repo,path))));
+ assert.equal(run(fontRows,"fonts").files,4);
+ for(const item of fontRows)assert.deepEqual(readFileSync(join(temp,"fonts",item.path)),readFileSync(join(repo,item.path)));
+ assert.throws(()=>run([fontRows[0]],"missing-license"));
+ assert.equal(permittedExportPath("public/fonts/appearance/other.woff2"),false);
+ const newFont=join(repo,fontRows[0].path);
+ writeFileSync(newFont,Buffer.from("wOF2 altered bytes"));
+ git("add","public");git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-m","Unapproved font change");
+ assert.throws(()=>exportReviewedSource({repo,manifest:{...manifest([row(fontRows[0].path,readFileSync(newFont)),fontRows[1]]),commit_sha:git("rev-parse","HEAD")},output:join(temp,"changed-font")}));
  console.log("PASS reviewed source export: exact tracked blobs, hash verification, secret/path/symlink denial, no overwrite or working-tree leakage");
 }finally{rmSync(temp,{recursive:true,force:true});}

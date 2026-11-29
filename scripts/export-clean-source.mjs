@@ -12,13 +12,31 @@ const digest=b=>createHash("sha256").update(b).digest("hex");
 const exactKeys=(obj,keys)=>obj&&typeof obj==="object"&&!Array.isArray(obj)&&Object.keys(obj).length===keys.length&&keys.every(k=>Object.hasOwn(obj,k));
 const rootFiles=new Set(["package.json","package-lock.json","tsconfig.json","vite.config.ts","react-router.config.ts","Dockerfile","docker-compose.yml","server.js","README.md"]);
 const allowedSuffix=/\.(ts|tsx|js|mjs|cjs|jsx|css|json|sql|md|html|txt|sh|py|yaml|yml)$/i;
+// Reviewed, byte-pinned vendored fonts; never permit arbitrary binary uploads.
+const reviewedFonts = new Map([
+  [
+    "public/fonts/appearance/noto-sans-bengali-bengali-wght-normal.woff2",
+    {
+      "digest": "4ccdc6269af7581727fc3eea491831bda1962c1baaca7f2c0dec054bfddde478",
+      "license": "public/fonts/appearance/noto-sans-bengali.OFL.txt"
+    }
+  ],
+  [
+    "public/fonts/appearance/plus-jakarta-sans-latin-wght-normal.woff2",
+    {
+      "digest": "153fc85b70298beeb1d61a5f723331649e7f23bb77302a66e61cb3e2fbdb5e79",
+      "license": "public/fonts/appearance/plus-jakarta-sans.OFL.txt"
+    }
+  ]
+]);
+const fontLicenses = new Set([...reviewedFonts.values()].map(font=>font.license));
 export function permittedExportPath(path){
  if(typeof path!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,239}$/.test(path))return false;
  const parts=path.split("/");
  if(parts.some(s=>!s||s.startsWith(".")||/^(node_modules|dist|build|artifacts|coverage|data|dumps|uploads|backups|snapshots|private|secrets|credentials|certificates)$/i.test(s)))return false;
  if(/(^|[._/-])(env|secrets?|credentials?|seed|dump|private-key|service-account)([._/-]|$)/i.test(path))return false;
  if(/(^|\/)(wrangler[^/]*|docker-compose\.override[^/]*)(\/|$)/i.test(path))return false;
- return rootFiles.has(path)||(/^(app|workers|apps|packages|scripts|migrations)\//.test(path)&&allowedSuffix.test(path));
+ return reviewedFonts.has(path)||fontLicenses.has(path)||rootFiles.has(path)||(/^(app|workers|apps|packages|scripts|migrations)\//.test(path)&&allowedSuffix.test(path));
 }
 // Heuristic defense in depth, not a proof that arbitrary proprietary source is
 // safe to distribute. The manifest reviewer must check branding, licensing,
@@ -51,7 +69,10 @@ export function exportReviewedSource({repo,manifest,output}){
   const bytes=git(["cat-file","blob",record[2]]);
   total+=bytes.length;
   if(bytes.length>LIMIT_FILE||total>LIMIT_TOTAL||digest(bytes)!==item.sha256)throw Error("Reviewed file hash or export size mismatch");
-  checkContent(bytes);
+  const font=reviewedFonts.get(item.path);
+  if(font){
+   if(item.sha256!==font.digest||bytes.subarray(0,4).toString("ascii")!=="wOF2"||!manifest.files.some(entry=>entry?.path===font.license))throw Error("Unreviewed font bytes or missing reviewed font license");
+  }else checkContent(bytes);
   prepared.push({path:item.path,bytes,mode:record[1]==="100755"?0o700:0o600});
  }
  // Validate all data before creating the exclusive output directory.
