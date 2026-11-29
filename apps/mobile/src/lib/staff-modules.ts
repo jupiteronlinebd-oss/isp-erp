@@ -1,4 +1,4 @@
-import type { MobileIdentity } from './api';
+type MobileIdentity={kind:'staff'|'client';role:string;permissions:string[]};
 
 // Match the permission enforced by each API, not the web menu's legacy aliases.
 export const STAFF_MODULES = [

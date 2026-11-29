@@ -29,6 +29,9 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
      if(!allowed)allowed=!!await env.DB.prepare("SELECT 1 FROM expired_portal_templates t JOIN expired_portal_templates m ON m.tenant_id=t.tenant_id AND m.scope='tenant' AND m.overrides_enabled=1 WHERE t.tenant_id=? AND t.enabled=1 AND t.branding_enabled=1 AND (json_extract(t.identity_json,'$.logo')=? OR json_extract(t.identity_json,'$.favicon')=?) LIMIT 1").bind(a.tenant,"/ui-assets/"+id,"/ui-assets/"+id).first();
    }catch{ /* Existing brand and document asset checks continue. */ }
  }
+ if(!allowed){
+   try{const {readMobileProfile}=await import("../lib/mobile-presentation.server");const {profile}=await readMobileProfile(env);allowed=[profile.logo,profile.splash].includes("/ui-assets/"+id)}catch{}
+ }
  let invoiceLogo=false;
  if(!allowed){
  const billingBrand=await readInvoiceBrand(env.DB);

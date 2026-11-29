@@ -93,6 +93,7 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   'react-native': { StyleSheet: { create: value => value } },
   'react-native-safe-area-context': {}, '@/auth/auth-context': {},
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
+  '@/lib/mobile-presentation': {useMobilePresentation:()=>({name:'Fixture',visible:()=>true})},
   '@/lib/staff-modules': modules,
 });
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
@@ -146,3 +147,22 @@ assert.match(clientSource, /finally\{submittingTicket\.current=false;setSending\
 console.log('Native customer refresh ordering, unmount cancellation and ticket double-tap lock passed');
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
+
+const presentation=loadTs('app/lib/mobile-presentation.server.ts',{
+  './installation-identity.server':{installationTenant:async env=>env.installation},
+  './ui-settings.server':{published:async()=>({revision:0})},
+  '../../apps/mobile/src/lib/staff-modules':modules,
+  './expired-portal':loadTs('app/lib/expired-portal.ts'),
+});
+const baseline={...presentation.mobileDefaults};
+assert.throws(()=>presentation.normalizeMobile({...baseline,logo:'javascript:alert(1)'}));
+assert.throws(()=>presentation.normalizeMobile({...baseline,hidden:['unknown']}));
+assert.throws(()=>presentation.normalizeMobile({...baseline,minimum:'2.0.0',release:'1.99.99',android:'https://example.test/a',ios:'https://example.test/i'}));
+assert.equal(presentation.normalizeMobile({...baseline,minimum:'1.10.0',release:'2.0.0',android:'https://example.test/a',ios:'https://example.test/i'}).release,'2.0.0');
+const records=new Map([['mobile.presentation.a', JSON.stringify({...baseline,name:'One',hidden:['staff.hrm','client.history']})]]);
+const db={prepare(sql){return {bind(key){return {first:async()=>records.has(key)?{value:records.get(key)}:null}},first:async()=>({value:'Two'})}}};
+assert.deepEqual(Array.from((await presentation.readMobileProfile({installation:'a',DB:db})).profile.hidden),['staff.hrm','client.history']);
+assert.equal((await presentation.readMobileProfile({installation:'b',DB:db})).profile.name,'Two');
+assert.match(operationsSource,/!brand.visible\("staff."\+module.key\)/);
+assert.match(clientSource,/filter\(\(\[key\]\)=>brand.visible\('client.'\+key\)\)/);
+console.log('Mobile profile scope, release constraints, safe URLs and menu guards passed');

@@ -4,6 +4,8 @@ export default [
   index("routes/_index.tsx"),
   route("search", "routes/search.tsx"),
   route("settings/network-connectors","routes/settings.network-connectors.tsx"),
+  route("api/mobile/presentation","routes/api.mobile.presentation.ts"),
+  route("settings/mobile-presentation","routes/settings.mobile-presentation.tsx"),
   route("api/client/expired-portal","routes/api.client.expired-portal.ts"),
   route("api/client/support-assistant","routes/api.client.support-assistant.ts"),
   route("api/mobile/support-assistant","routes/api.mobile.support-assistant.ts"),
