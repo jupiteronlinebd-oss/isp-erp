@@ -1,5 +1,9 @@
+import {TenantLocalizationEditor} from "../components/TenantLocalizationEditor";
+import {readTenantLocalization,saveTenantLocalization} from "../lib/tenant-localization.server";
+import {localizationKeys} from "../lib/tenant-localization";
+import {hasPermission} from "../lib/auth.server";
 import {useRef,useState} from "react";
-import {Link,useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-router";
+import {Link,useLoaderData,useRevalidator,type LoaderFunctionArgs,type ActionFunctionArgs} from "react-router";
 import {editPage,requireUi,type UiEnv} from "../lib/ui-settings.server";
 import {BillReceiveDesignEditor,BillReceiveDesignPreview} from "../components/BillReceiveDesignEditor";
 import {assertBillReceiveDesign} from "../lib/bill-receive-design";
@@ -11,12 +15,29 @@ import {useUiLanguage} from "../lib/use-ui-language";
 import {downloadSettings,readSettings} from "../lib/ui-files.client";
 import {RolesPanel} from "../components/UiRoles";
 import type {UiConfig} from "../lib/ui-types";
-const initialTabFor=(tab:string|null)=>tab==="login"?8:tab==="bill-receive"?9:0;
-export async function loader({request,context}:LoaderFunctionArgs){const env=context.cloudflare.env as UiEnv;return {...await editPage(env,await requireUi(env,request,"ui.customize")),initialTab:initialTabFor(new URL(request.url).searchParams.get("tab"))};}
+const initialTabFor=(tab:string|null)=>tab==="login"?8:tab==="bill-receive"?9:tab==="localization"?10:0;
+export async function loader({request,context}:LoaderFunctionArgs){
+ const env=context.cloudflare.env as UiEnv,actor=await requireUi(env,request,"ui.customize");
+ const canLocalize=["admin","super_admin"].includes(actor.role)&&hasPermission(actor,"ui.publish");
+ const requested=initialTabFor(new URL(request.url).searchParams.get("tab"));
+ return {...await editPage(env,actor),initialTab:requested===10&&!canLocalize?0:requested,canLocalize,localization:canLocalize?await readTenantLocalization(env).catch(()=>null):null};
+}
+export async function action({request,context}:ActionFunctionArgs){
+ const env=context.cloudflare.env as UiEnv,actor=await requireUi(env,request,"ui.publish");
+ if(!["admin","super_admin"].includes(actor.role)||!hasPermission(actor,"ui.customize"))throw new Response("Permission required",{status:403});
+ if(!request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded")||Number(request.headers.get("Content-Length")||0)>16000)throw new Response("Invalid profile request",{status:400});
+ const raw=await request.text();if(raw.length>16000)throw new Response("Profile too large",{status:413});
+ const form=new URLSearchParams(raw),expected=["intent","revision",...localizationKeys];
+ if([...form.keys()].length!==expected.length||expected.some(k=>form.getAll(k).length!==1)||form.get("intent")!=="save-localization-profile"||!/^\d{1,15}$/.test(form.get("revision")??""))throw new Response("Invalid profile request",{status:400});
+ const profile:Record<string,unknown>=Object.fromEntries(localizationKeys.map(k=>[k,form.get(k)]));
+ for(const k of ["currency_decimals","fiscal_year_start_month"]){const value=profile[k];profile[k]=typeof value==="string"&&/^\d{1,2}$/.test(value)?Number(value):null;}
+ try{await saveTenantLocalization(env,actor,Number(form.get("revision")),profile);return {saved:true,message:"Localization profile saved (preview only)."};}
+ catch(e){return {saved:false,message:e instanceof Response&&e.status===409?"Profile changed; reload before saving.":"Profile could not be saved. Verify fields, installation identity and migration."};}
+}
 const modules=[
  ["Brand identity","ব্র্যান্ড পরিচিতি",["branding"]],["Dashboard cards","ড্যাশবোর্ড কার্ড",["widgets"]],["Navigation","মেনু ও নেভিগেশন",["navigation","actions","helpLocations"]],
  ["Theme & typography","থিম ও ফন্ট",["theme","appearanceOverrides"]],["Roles & access","রোল ও অনুমতি",[]],["Forms & tables","ফর্ম ও তালিকা",["forms","tables"]],
- ["Invoices & receipts","ইনভয়েস ও রসিদ",["documents"]],["Backup & history","ব্যাকআপ ও ইতিহাস",[]],["Login page","লগইন পেজ",["branding"]],["Bill Receive","বিল গ্রহণ",[]]
+ ["Invoices & receipts","ইনভয়েস ও রসিদ",["documents"]],["Backup & history","ব্যাকআপ ও ইতিহাস",[]],["Login page","লগইন পেজ",["branding"]],["Bill Receive","বিল গ্রহণ",[]],["Localization profile","লোকালাইজেশন প্রোফাইল",[]]
 ] as const;
 export default function Customizer(){
  const data=useLoaderData<typeof loader>(),{language}=useUiLanguage(),bn=language==="bn",l=(en:string,bd:string)=>bn?bd:en;
@@ -48,8 +69,9 @@ export default function Customizer(){
  {can("ui.publish")&&<button className="uc-primary" disabled={busy||(!dirty&&!version)||designError} onClick={()=>save("publish")}>{l("Publish","প্রকাশ করুন")}</button>}</div></header>
  {designError&&<p className="uc-status" role="alert">{l("Check Bill Receive labels and contrast before saving. The preview uses safe defaults.","সংরক্ষণের আগে বিল গ্রহণের লেখা ও রঙের কনট্রাস্ট দেখুন। প্রিভিউতে নিরাপদ রং ও লেখা ব্যবহার হচ্ছে।")}</p>}
  {message&&<p className="uc-status" role="status">{message}</p>}
- <div className={"uc-workspace"+(tab===8?" uc-login-workspace":"")}><aside className="uc-tabs">{modules.map(([en,bd],i)=><button key={en} aria-current={tab===i?"page":undefined} onClick={()=>setTab(i)}>{l(en,bd)}</button>)}</aside>
+ <div className={"uc-workspace"+(tab===8?" uc-login-workspace":"")}><aside className="uc-tabs">{modules.map(([en,bd],i)=>i===10&&!data.canLocalize?null:<button key={en} aria-current={tab===i?"page":undefined} onClick={()=>setTab(i)}>{l(en,bd)}</button>)}</aside>
  <section className="uc-panel"><h2>{modules[tab][bn?1:0]}</h2>{tab===8&&<LoginDesignPreview branding={config.branding} theme={config.theme} bn={bn} night={night}/>}{modules[tab][2].map(section=><UiEditor key={section} section={section} loginPage={tab===8} config={config} bn={bn} canUpload={can("ui.brand.assets")} onChange={changed}/>)}
+ {tab===10&&data.canLocalize&&<TenantLocalizationEditor key={data.localization?.revision??0} state={data.localization}/>}
  {tab===9&&<BillReceiveDesignEditor config={config.billReceiveDesign??{}} bn={bn} night={night} lang={billLanguage} onLanguage={setBillLanguage} onChange={v=>changed({...config,billReceiveDesign:v})}/>}
  {tab===4&&<RolesPanel bn={bn} administrator={["admin","super_admin"].includes(data.role)}/>}
  {tab===6&&can("settings.invoice_brand.manage")&&<div className="uc-tools"><Link to="/settings/invoice-brand">{l("Upload or change invoice logo","ইনভয়েসের লোগো আপলোড বা পরিবর্তন করুন")}</Link></div>}
