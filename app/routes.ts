@@ -4,6 +4,8 @@ export default [
   index("routes/_index.tsx"),
   route("search", "routes/search.tsx"),
   route("settings/network-connectors","routes/settings.network-connectors.tsx"),
+  route("settings/disaster-recovery","routes/recovery-console.tsx"),
+  route("api/recovery-agent","routes/api.recovery-agent.ts"),
   route("finance/journal","routes/finance-journal.tsx"),
   route("settings/attendance-shifts","routes/settings.attendance-shifts.tsx"),
   route("field/tasks","routes/field-tasks.tsx"),

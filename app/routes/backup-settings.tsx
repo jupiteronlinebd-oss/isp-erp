@@ -1,3 +1,4 @@
+import {linked,type RecoveryEnv} from "../lib/disaster-recovery.server";
 import { useEffect, useState } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 import type { LoaderFunctionArgs } from "react-router";
@@ -13,7 +14,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  if(!(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.view")))throw new Response("Forbidden",{status:403});
  const settings=await env.DB.prepare("SELECT daily_enabled,weekly_enabled,monthly_enabled,recipient_email,timezone,daily_hour,daily_minute,weekly_day,monthly_day,retention_daily_days,retention_weekly_weeks,retention_monthly_months FROM erp_backup_settings WHERE id=1").first();
  const {results:history}=await env.DB.prepare("SELECT id,backup_type,status,size_bytes,table_count,file_count,started_at,completed_at,error_message FROM erp_backup_runs ORDER BY id DESC LIMIT 20").all();
- return {settings,history:history||[],canManage:session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.manage")};
+ return {canRecover:linked(env as RecoveryEnv)&&hasPermission(session,"backup.view")&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),settings,history:history||[],canManage:session.role==="admin"||session.role==="super_admin"||hasPermission(session,"backup.manage")};
 }
 const initial={daily_enabled:false,weekly_enabled:false,monthly_enabled:false,recipient_email:"",daily_hour:2,daily_minute:0,weekly_day:5,monthly_day:1,retention_daily_days:30,retention_weekly_weeks:12,retention_monthly_months:24};
 export default function BackupSettings(){
@@ -35,7 +36,7 @@ export default function BackupSettings(){
  const field=(label:string,key:string,min:number,max:number)=> <label style={{display:"grid",gap:5,fontSize:13,color:"#334155"}}>{t(label)}<input type="number" min={min} max={max} value={form[key]} onChange={e=>update(key,Number(e.target.value))} style={{padding:10,border:"1px solid #cbd5e1",borderRadius:8,width:"100%"}}/></label>;
  const toggle=(label:string,key:string)=><label style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"13px 0",borderBottom:"1px solid #e2e8f0"}}><span>{t(label)}</span><input type="checkbox" checked={form[key]} onChange={e=>update(key,e.target.checked)} disabled={true}/></label>;
  return <main style={{maxWidth:1100,margin:"0 auto",display:"grid",gap:18}}>
-  <header><h1 style={{margin:"0 0 5px",fontSize:24}}>{t("ERP Backup & Recovery")}</h1><p style={{margin:0,color:"#64748b"}}>{t("Configure notification and retention preferences. Automatic schedules remain locked until restore certification.")}</p><p><Link to="/storage-governance" style={{color:"#1e5c86",fontWeight:700}}>{t("Cloudflare Storage Governance · Preserve All Data")}</Link></p></header>
+  <header><h1 style={{margin:"0 0 5px",fontSize:24}}>{t("ERP Backup & Recovery")}</h1>{data.canRecover&&<Link to="/settings/disaster-recovery">Disaster recovery</Link>}<p style={{margin:0,color:"#64748b"}}>{t("Configure notification and retention preferences. Automatic schedules remain locked until restore certification.")}</p><p><Link to="/storage-governance" style={{color:"#1e5c86",fontWeight:700}}>{t("Cloudflare Storage Governance · Preserve All Data")}</Link></p></header>
   <section style={{background:"white",border:"1px solid #e2e8f0",borderRadius:14,padding:20}}>
    <h2 style={{marginTop:0,fontSize:18}}>{t("Infrastructure preflight")}</h2>
    <p style={{fontSize:13,color:"#64748b"}}>{t("Read-only checks. This does not start a backup or change stored objects.")}</p>
