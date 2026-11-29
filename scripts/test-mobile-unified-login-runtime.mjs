@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import { stripTypeScriptTypes, createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
-const context = vm.createContext({ Response, Request, Headers, URL, Date, crypto, TextEncoder, Uint8Array, console });
+const context = vm.createContext({ Response, Request, Headers, URL, Date, crypto, TextEncoder, TextDecoder, Uint8Array, console, setTimeout, atob, btoa });
 const modules = new Map();
 async function load(file) {
   const absolute = path.resolve(file);
