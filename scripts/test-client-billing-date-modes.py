@@ -9,7 +9,13 @@ ROOT = Path(__file__).resolve().parent.parent
 MIGRATION = (ROOT / "migrations/0142_client_billing_date_modes.sql").read_text(encoding="utf-8")
 GENERATOR = (ROOT / "app/lib/monthly-billing.server.ts").read_text(encoding="utf-8")
 BILLING_STATUS = (ROOT / "app/lib/billing-status.ts").read_text(encoding="utf-8")
-RECURRING_MONTHLY_CHARGE_SQL = re.search(r'const RECURRING_MONTHLY_CHARGE_SQL = "([^"]+)"', BILLING_STATUS).group(1)
+ACTIVE_BILLING_STATUS_SQL = re.search(r'const ACTIVE_BILLING_STATUS_SQL = "([^"]+)";', BILLING_STATUS).group(1)
+RECURRING_MONTHLY_CHARGE_TEMPLATE = re.search(r'const RECURRING_MONTHLY_CHARGE_SQL = `([^`]+)`;', BILLING_STATUS).group(1)
+assert RECURRING_MONTHLY_CHARGE_TEMPLATE.count("${ACTIVE_BILLING_STATUS_SQL}") == 1
+RECURRING_MONTHLY_CHARGE_SQL = RECURRING_MONTHLY_CHARGE_TEMPLATE.replace(
+    "${ACTIVE_BILLING_STATUS_SQL}", ACTIVE_BILLING_STATUS_SQL
+)
+assert "${" not in RECURRING_MONTHLY_CHARGE_SQL
 SETTINGS_API = (ROOT / "app/routes/api.monthly-billing-settings.tsx").read_text(encoding="utf-8")
 MANUAL_API = (ROOT / "app/routes/api.billing-runs.tsx").read_text(encoding="utf-8")
 BILLING_UI = (ROOT / "app/routes/billing-run.tsx").read_text(encoding="utf-8")
@@ -169,6 +175,23 @@ class ClientBillingDateTests(unittest.TestCase):
         self.assertEqual(db.execute("SELECT customer_id,issue_date,due_date FROM invoices").fetchall(),
                          [(1,"2026-11-01","2026-11-30")])
         db.close()
+
+    def test_actual_recurring_predicate_rejects_nonactive_and_nonpositive_bills(self):
+        rows = [
+            ("active", 100, 1), (" ACTIVE ", 100, 1),
+            ("inactive", 100, 0), ("free", 100, 0), ("left", 100, 0),
+            ("personal", 100, 0), ("unknown", 100, 0), (None, 100, 0),
+            ("active", 0, 0), ("active", -1, 0), ("active", 0.001, 0),
+            ("active", None, 0),
+        ]
+        for status, amount, expected in rows:
+            with self.subTest(status=status, amount=amount):
+                actual = self.db.execute(
+                    "SELECT " + RECURRING_MONTHLY_CHARGE_SQL
+                    + " FROM (SELECT ? AS billing_status, ? AS monthly_bill) c",
+                    (status, amount),
+                ).fetchone()[0]
+                self.assertEqual(actual, expected)
 
     def test_fixed_mode_issue_date_is_configured_and_month_end_clamped(self):
         # Guard against stamping every fixed-date invoice as the first of month.
