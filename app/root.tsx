@@ -57,7 +57,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     }
   }
   const brand=uiSnapshot?{...uiSnapshot.config.branding,address:"",helpline:"",publicTheme:uiSnapshot.config.theme}:null;
-  if (["/login","/forgot-password","/client/register","/client/login"].includes(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
+  if (["/login","/forgot-password","/client/register","/client/login","/internet-expired"].includes(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
     return { language,ui:null,brand,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
@@ -306,7 +306,7 @@ export default function App() {
     return()=>document.removeEventListener("keydown",focusSearch);
   },[hasDirectorySearch,location.pathname]);
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
-  if (["/login","/forgot-password","/client/login","/client/register"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
+  if (["/login","/forgot-password","/client/login","/client/register","/internet-expired"].includes(location.pathname)) return <div className="erp-public" data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></div>;
   return (
     <div className="j-shell" data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
