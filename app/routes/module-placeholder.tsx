@@ -1,4 +1,4 @@
-import { isSmsModuleEnabled, SMS_MODULE_SETTING } from "../lib/sms";
+import { isSmsModuleEnabled, SMS_MODULE_SETTING, renderSmsTemplate, SMS_GATEWAY_PRESETS, smsGatewayConfigured, type SmsGatewayProvider, type SmsVaultContext } from "../lib/sms";
 import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
 import OracleSetupCard from "../components/OracleSetupCard";
 import { NetworkLocationFields, type NetworkLocationOptions } from "../components/NetworkLocationFields";
@@ -25,6 +25,21 @@ function UniversalOltPowerParser({devices,canManage}:{devices:InventoryDevice[];
  return <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18,display:"grid",gap:10}}><h2 style={{fontSize:17,margin:0,color:"#18364d"}}>Universal OLT Optical Power Parser</h2><p style={{fontSize:12,color:"#64748b",margin:0}}>Paste OLT output with a MAC and receive power. Preview the readings, then select their source OLT to save matching ONUs.</p><textarea value={raw} onChange={e=>{setRaw(e.target.value);setRows([]);setNotice("");}} rows={5} maxLength={200000} placeholder="Paste VSOL / BDCOM / C-Data / Huawei / ZTE / FiberHome / Cisco output" style={{width:"100%",boxSizing:"border-box",border:"1px solid #cbd5e1",borderRadius:8,padding:10,fontFamily:"monospace",fontSize:12}}/><div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}><button type="button" disabled={busy||!raw.trim()} onClick={()=>void parse()} style={{padding:"9px 14px",border:0,borderRadius:8,background:"#155e75",color:"white",fontWeight:700}}>{busy?"Parsing…":"Parse optical power"}</button><span style={{fontSize:12,color:"#64748b"}}>Below −27 dBm: High Loss · −30 dBm or lower: Fiber LOS</span>{canManage&&rows.length>0&&<><label>Source OLT <select value={olt} onChange={e=>setOlt(e.target.value)}><option value="">Select an OLT</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label><button type="button" disabled={!olt||busy||rows.length>100} onClick={()=>void parse(true)}>Save matching readings</button></>}{notice&&<span role="status">{notice}</span>}{error&&<span role="alert" style={{color:"#b42318",fontSize:12}}>{error}</span>}</div>{rows.length>0&&<div style={{maxHeight:260,overflow:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}><thead><tr><th style={{textAlign:"left",padding:7}}>MAC</th><th style={{textAlign:"left",padding:7}}>RX dBm</th><th style={{textAlign:"left",padding:7}}>State</th><th style={{textAlign:"left",padding:7}}>Source</th></tr></thead><tbody>{rows.map((row,i)=><tr key={`${row.source_line}-${i}`} style={{background:row.status==="fiber_los"?"#fee2e2":row.status==="high_loss_warning"?"#fef3c7":"#f0fdf4"}}><td style={{padding:7}}>{row.mac_address||"—"}</td><td style={{padding:7}}>{row.rx_power_dbm.toFixed(2)}</td><td style={{padding:7,fontWeight:700}}>{row.status==="fiber_los"?"Fiber LOS":row.status==="high_loss_warning"?"High Loss Warning":"Online"}</td><td style={{padding:7}}>Line {row.source_line}</td></tr>)}</tbody></table></div>}</section>;
 }
 
+
+type SmsUiEnv=AuthEnv & {SMS_VAULT_ROOT_KEY?:string;SMS_APPROVED_ENDPOINTS_JSON?:string;SMS_VAULT_LIVE_ENABLED?:string};
+function smsUiContext(env:SmsUiEnv):SmsVaultContext|null{
+ if(env.PAYMENT_POLICY_MODE!=="owner_standalone"||env.PAYMENT_POLICY_TENANT_ID||env.PAYMENT_POLICY_DB||!/^[a-f0-9]{64}$/i.test(env.SMS_VAULT_ROOT_KEY||""))return null;
+ try{
+  const raw:unknown=JSON.parse(env.SMS_APPROVED_ENDPOINTS_JSON||"{}");
+  if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
+  const approvedEndpoints:Partial<Record<SmsGatewayProvider,string>>={};
+  for(const key of Object.keys(SMS_GATEWAY_PRESETS) as SmsGatewayProvider[]){
+   const v=(raw as Record<string,unknown>)[key];if(typeof v==="string")approvedEndpoints[key]=v;
+  }
+  return {db:env.DB,tenantId:"owner_standalone",rootSecret:env.SMS_VAULT_ROOT_KEY!,approvedEndpoints};
+ }catch{return null;}
+}
+
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
  const env=context.cloudflare.env as AuthEnv,db=env.DB;
  const session=await getStaffSession(env,request);
@@ -33,7 +48,9 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
  if(params.module==="settings"||params.module==="sms"){
  const enabled=await isSmsModuleEnabled(db),canManageSms=isAdmin&&hasPermission(session,"roles.manage");
  if(params.module==="sms"&&(!enabled||!canManageSms))throw redirect("/modules/settings");
- return {routers:[] as RouterRow[],smsModuleEnabled:enabled,canManageSms};
+ const ctx=params.module==="sms"?smsUiContext(env as SmsUiEnv):null;
+ const smsProviders=ctx?await Promise.all((Object.keys(SMS_GATEWAY_PRESETS) as SmsGatewayProvider[]).map(async provider=>({provider,configured:await smsGatewayConfigured(ctx,provider),approved:Boolean(ctx.approvedEndpoints[provider])}))):[];
+ return {routers:[] as RouterRow[],smsModuleEnabled:enabled,canManageSms,smsProviders,smsVaultAvailable:Boolean(ctx),smsLiveEnabled:Boolean(ctx&&(env as SmsUiEnv).SMS_VAULT_LIVE_ENABLED==="1")};
  }
  if(params.module==="mikrotik"||params.module==="olts"||params.module==="switches"){
   // Scoped data read errors must not masquerade as an empty inventory or
@@ -76,6 +93,19 @@ export async function action({context,params,request}:ActionFunctionArgs){
  if(!actor)return new Response("Unauthorized",{status:401});
  if(!(actor.role==="admin"||actor.role==="super_admin")||!hasPermission(actor,"roles.manage"))return new Response("Forbidden",{status:403});
  const form=await request.formData();
+ if(form.get("intent")==="save_sms_vault"){
+  if(params.module!=="sms"||!await isSmsModuleEnabled(env.DB))return new Response("Forbidden",{status:403});
+  const ctx=smsUiContext(env as SmsUiEnv),provider=String(form.get("provider")||"");
+  if(!ctx||!Object.prototype.hasOwnProperty.call(SMS_GATEWAY_PRESETS,provider))return new Response("Vault unavailable",{status:503});
+  const credentials:Record<string,string>={};
+  for(const key of ["apiKey","apiSecret","senderId","accountSid","chatId","receiverId"]){
+   const v=form.get(key);if(typeof v==="string"&&v.trim())credentials[key]=v.trim();
+  }
+  // Never overwrite a configured vault from a form with masked or omitted fields.
+  // Replacement is deferred until the existing admin password re-auth endpoint
+  // supports an atomic update; new configuration also remains disabled until then.
+  return new Response("Credential save requires the re-authenticated configuration API.",{status:501});
+ }
  const value=form.get("sms_module_enabled");
  if(form.get("intent")!=="update_sms_switch"||(value!=="0"&&value!=="1"))return new Response("Invalid switch",{status:400});
  // The switch and its explicit administrative audit entry commit together.
@@ -883,6 +913,86 @@ function SmsServicePreview(){
  </section>;
 }
 
+
+function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled=false}:{
+ providers?:Array<{provider:SmsGatewayProvider;configured:boolean;approved:boolean}>;
+ vaultAvailable?:boolean;liveEnabled?:boolean;
+}={}){
+ const [tab,setTab]=useState("SMS Gateways");
+ const [provider,setProvider]=useState<SmsGatewayProvider>("ssl_wireless");
+ const [message,setMessage]=useState("");
+ const [recipients,setRecipients]=useState("");
+ const [mode,setMode]=useState("individual");
+ const [password,setPassword]=useState("");
+ const [showReauth,setShowReauth]=useState(false);
+ const [revealed,setRevealed]=useState<Record<string,string>|null>(null);
+ const [notice,setNotice]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [logs,setLogs]=useState<unknown>(null);
+ const [schedule,setSchedule]=useState("");
+ const labels:Record<SmsGatewayProvider,string>={ssl_wireless:"SSL Wireless",bulksmsbd:"BulkSMSBD",greenweb:"GreenWeb",elitbuzz:"ElitBuzz",mimsms:"MimSMS",alpha_sms:"Alpha SMS",adn_digital:"ADN Digital",custom_bd_http:"Custom BD HTTP",twilio:"Twilio",vonage:"Vonage",infobip:"Infobip",meta_whatsapp_cloud:"Meta WhatsApp Cloud",whatsapp_qr_api:"WhatsApp QR API",telegram_bot:"Telegram Bot",viber:"Viber",android_sim_gateway:"Android SIM Gateway"};
+ const selected=status.find(row=>row.provider===provider),ready=Boolean(liveEnabled&&selected?.configured&&selected.approved&&!["telegram_bot","viber"].includes(provider));
+ const chips=["client_name","pppoe_id","bill_amount","due_date","payment_link"];
+ const sample:Record<string,string>={customer_name:"Sample client",customer_code:"C001",client_name:"Sample client",pppoe_id:"sample",bill_amount:"500",due_date:"2026-12-01",payment_link:"[payment link]"};
+ // API currently resolves customer_name and customer_code only; other chips
+ // remain preview-only until the corresponding authoritative fields are wired.
+ const canonical=message.replace(/\{\{client_name\}\}/g,"{{customer_name}}");
+ let counts={characterCount:0,parts:0,encoding:"GSM-7" as string};
+ let previewError="";
+ try{counts=renderSmsTemplate(message,sample);}catch{previewError="Unknown or invalid template variable.";}
+ const unsupported=/\{\{\s*(pppoe_id|bill_amount|due_date|payment_link)\s*\}\}/.test(message);
+ const field={width:"100%",boxSizing:"border-box" as const,padding:9,border:"1px solid var(--line,#cbd5e1)",borderRadius:7,marginTop:4};
+ const panel={border:"1px solid var(--line,#dce6ed)",borderRadius:10,padding:14,background:"var(--surface,#fff)"};
+ const ids=recipients.split(/[\s,;]+/).filter(Boolean).map(Number);
+ const validIds=ids.length>0&&ids.every(id=>Number.isSafeInteger(id)&&id>0)&&new Set(ids).size===ids.length;
+ const send=async(action:"reveal"|"test"|"individual"|"bulk")=>{
+  if(busy)return;
+  setBusy(true);setNotice("");setRevealed(null);
+  try{
+   const data=action==="reveal"?{action,provider,password}:{action,provider,request_id:crypto.randomUUID(),customer_id:ids[0],customer_ids:ids,template:canonical};
+   const response=await fetch("/api/sms-send",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+   const result=await response.json() as {success?:boolean;error?:string;credentials?:Record<string,string>};
+   if(!response.ok||!result.success)throw new Error(result.error||"Request not confirmed; check delivery logs.");
+   if(action==="reveal"){setRevealed(result.credentials||null);setShowReauth(false);}
+   else setNotice("Gateway accepted the request; delivery is not confirmed.");
+  }catch(error){setNotice(error instanceof Error?error.message:"Request unavailable.");}
+  finally{setPassword("");setBusy(false);}
+ };
+ useEffect(()=>{setRevealed(null);setPassword("");setShowReauth(false);},[provider,tab]);
+ useEffect(()=>{if(!revealed)return;const timer=window.setTimeout(()=>setRevealed(null),30000);return()=>window.clearTimeout(timer);},[revealed]);
+ const loadLogs=async()=>{setBusy(true);setNotice("");try{const r=await fetch("/api/sms-logs",{credentials:"same-origin",cache:"no-store"});if(!r.ok)throw new Error("Delivery logs unavailable");setLogs(await r.json());}catch{setNotice("Delivery logs unavailable");}finally{setBusy(false);}};
+ return <section style={{width:"100%",minWidth:0}}>
+  <h1 style={{margin:"4px 0 12px",fontSize:22}}>SMS &amp; Messaging</h1>
+  <nav aria-label="SMS sections" style={{display:"flex",flexWrap:"wrap",gap:6,position:"sticky",top:0,zIndex:2,background:"var(--surface,#fff)",padding:8,borderBottom:"1px solid var(--line,#dce6ed)"}}>{["SMS Gateways","Send SMS","Auto Triggers & Templates","Delivery Logs"].map(name=><button key={name} type="button" aria-pressed={tab===name} onClick={()=>setTab(name)} style={{padding:"9px 12px",border:"1px solid var(--line,#cbd5e1)",borderRadius:7,background:tab===name?"var(--erp-accent,#0088cc)":"var(--surface,#fff)",color:tab===name?"white":"inherit",fontWeight:600}}>{name}</button>)}</nav>
+  {notice&&<p role="status">{notice}</p>}
+  {tab==="SMS Gateways"?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,340px),1fr))",gap:12,marginTop:12}}>
+   <aside style={panel}><h2 style={{fontSize:16}}>SMS Providers List</h2>{(Object.keys(labels) as SmsGatewayProvider[]).map(key=>{const row=status.find(x=>x.provider===key);return <button key={key} type="button" aria-pressed={provider===key} onClick={()=>setProvider(key)} style={{display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%",padding:10,marginBottom:5,border:"1px solid var(--line,#dce6ed)",borderRadius:7,background:provider===key?"var(--jupiter-cyan-soft,#e8f8ff)":"var(--surface,#fff)",color:provider===key?"#12344a":"inherit",textAlign:"left"}}><strong>{labels[key]}</strong><small>{liveEnabled&&row?.configured&&row.approved&&!["telegram_bot","viber"].includes(key)?"READY":"OFF"}</small></button>;})}</aside>
+   <div style={panel}><h2 style={{fontSize:16}}>{labels[provider]} — Credential Vault &amp; Settings</h2><p>{selected?.configured?"Vault: Configured":"Vault: Not configured"}</p>
+    <Form method="post" key={provider} style={{display:"grid",gap:9}}>
+     <input type="hidden" name="intent" value="save_sms_vault"/><input type="hidden" name="provider" value={provider}/>
+     <label>API Key<input name="apiKey" type="password" autoComplete="new-password" placeholder={selected?.configured?"••••••••":"API key"} style={field}/></label>
+     <label>API Secret<input name="apiSecret" type="password" autoComplete="new-password" placeholder={selected?.configured?"••••••••":"API secret"} style={field}/></label>
+     <label>Sender ID / Masking<input name="senderId" style={field}/></label>
+     {provider==="twilio"&&<label>Account SID<input name="accountSid" style={field}/></label>}
+     <label>Gateway Status<select disabled style={field} value={ready?"ready":"off"}><option value="ready">Ready (deployment policy)</option><option value="off">Disabled</option></select></label>
+     <label>Routing Priority<select disabled style={field}><option>Primary / Fallback — pending routing engine</option></select></label>
+     <button type="submit" disabled>Save &amp; Update</button><small>Credential updates require the re-authenticated save API; not enabled yet.</small>
+    </Form>
+    <button type="button" disabled={!vaultAvailable||!selected?.configured||busy} onClick={()=>setShowReauth(true)}>Reveal Keys</button>
+    {showReauth&&<div role="dialog" aria-label="Administrator re-authentication" style={panel}><label>Current password<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} style={field}/></label><button type="button" disabled={!password||busy} onClick={()=>void send("reveal")}>Verify &amp; reveal</button><button type="button" onClick={()=>{setShowReauth(false);setPassword("");}}>Cancel</button></div>}
+    {revealed&&<div style={panel}><p>Revealed for 30 seconds.</p>{Object.entries(revealed).map(([key,value])=><div key={key}><strong>{key}: </strong><code style={{overflowWrap:"anywhere"}}>{value}</code></div>)}<button type="button" onClick={()=>setRevealed(null)}>Hide Keys</button></div>}
+    <label>Authorized test customer ID<input value={recipients} onChange={e=>setRecipients(e.target.value)} style={field}/></label><label>Test message<textarea value={message} onChange={e=>setMessage(e.target.value)} style={field}/></label>
+    <button type="button" disabled={!ready||busy||!validIds||ids.length!==1||!message.trim()||unsupported||!!previewError} onClick={()=>{if(window.confirm("Submit a real test message to the selected customer?"))void send("test");}}>Send Test SMS</button>
+   </div></div>:tab==="Delivery Logs"?<div style={{...panel,marginTop:12}}><h2>Delivery Logs</h2><button type="button" disabled={busy} onClick={()=>void loadLogs()}>Load delivery logs</button>{logs!==null&&<pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify(logs,null,2)}</pre>}</div>:<div style={{...panel,marginTop:12}}><h2>{tab}</h2>
+   {tab==="Auto Triggers & Templates"?<p>Template preview. Persistent templates and automatic trigger configuration are not enabled yet.</p>:<><label>Send mode<select value={mode} onChange={e=>setMode(e.target.value)} style={field}><option value="individual">Individual</option><option value="bulk">Bulk (up to 5 customer IDs)</option><option value="scheduled">Scheduled</option></select></label><label>Customer IDs (comma-separated)<textarea value={recipients} onChange={e=>setRecipients(e.target.value)} style={field}/></label>{mode==="scheduled"&&<label>Schedule time<input type="datetime-local" value={schedule} onChange={e=>setSchedule(e.target.value)} style={field}/></label>}</>}
+   <div style={{display:"flex",gap:5,flexWrap:"wrap",marginTop:10}}>{chips.map(key=><button key={key} type="button" onClick={()=>setMessage(v=>v+" {{"+key+"}}")}>{"{"+key+"}"}</button>)}</div>
+   <label>বাংলা / English message<textarea value={message} onChange={e=>setMessage(e.target.value)} rows={6} maxLength={640} style={field}/></label>
+   <p>Characters: {counts.characterCount} · SMS parts: {counts.parts} · {counts.encoding}</p>{previewError&&<p role="alert">{previewError}</p>}{unsupported&&<p>Some chips are preview-only; sending is blocked until server-side data mapping is available.</p>}
+   {tab==="Send SMS"&&<button type="button" disabled={!ready||busy||!validIds||!message.trim()||!!previewError||unsupported||mode==="scheduled"||(mode==="individual"?ids.length!==1:ids.length>5)} onClick={()=>{if(window.confirm("Submit messages to the selected customers?"))void send(mode==="bulk"?"bulk":"individual");}}>{mode==="scheduled"?"Scheduling unavailable":"Send SMS"}</button>}
+  </div>}
+ </section>;
+}
+
 export default function ModulePlaceholder() {
   const { t } = useUiLanguage();
   const { module = "" } = useParams();
@@ -893,7 +1003,7 @@ export default function ModulePlaceholder() {
     return <>{manage&&<Form method="post" style={{display:"flex",gap:12,alignItems:"center",flexWrap:"wrap",marginBottom:16}}>
     <input type="hidden" name="intent" value="update_sms_switch"/>
     <label>Master SMS <select key={String(enabled)} name="sms_module_enabled" defaultValue={enabled?"1":"0"}><option value="0">OFF</option><option value="1">ON</option></select></label><button type="submit">Save</button>
-    </Form>}{module==="settings"?<AdminSecuritySettings/>:enabled&&manage?<SmsServicePreview/>:null}</>;
+    </Form>}{module==="settings"?<AdminSecuritySettings/>:enabled&&manage?<SmsMessagingPanel providers={"smsProviders" in data?data.smsProviders:[]} vaultAvailable={"smsVaultAvailable" in data&&data.smsVaultAvailable===true} liveEnabled={"smsLiveEnabled" in data&&data.smsLiveEnabled===true}/>:null}</>;
   }
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
   if (module === "mikrotik") { const moduleData = data as { routers: RouterRow[]; standaloneTelemetry?:TelemetryRegistration[]|null; canEditTelemetry?:boolean; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean; frozenV7?:FrozenV7PreviewData|null }; return <MikroTikPage routers={moduleData.routers || []} standaloneTelemetry={moduleData.standaloneTelemetry??null} canEditTelemetry={Boolean(moduleData.canEditTelemetry)} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)} frozenV7={moduleData.frozenV7}/>; }
