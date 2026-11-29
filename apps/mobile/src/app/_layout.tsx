@@ -1,3 +1,4 @@
+import { MobilePresentationProvider } from '@/lib/mobile-presentation';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
@@ -13,5 +14,5 @@ function PwaRegistration() {
   return null;
 }
 export default function RootLayout() {
-  return <AuthProvider><PwaRegistration/><StatusBar style="dark"/><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#f2f6fa' } }} /></AuthProvider>;
+  return <MobilePresentationProvider><AuthProvider><PwaRegistration/><StatusBar style="dark"/><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#f2f6fa' } }} /></AuthProvider></MobilePresentationProvider>;
 }

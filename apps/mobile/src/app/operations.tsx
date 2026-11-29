@@ -1,3 +1,4 @@
+import { useMobilePresentation } from '@/lib/mobile-presentation';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -187,7 +188,7 @@ function SupportEditor({ edit, identity, t, onCancel, onSaved, onRefresh, onSign
   const close = () => { if (!saveInFlight.current) onCancel(); };
   return <Modal visible animationType="slide" onRequestClose={close}>
     <SafeAreaView style={styles.safe}><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View style={styles.header}><View style={styles.headerTitle}><Text style={styles.kicker}>JUPITERBD SUPPORT</Text><Text style={styles.title}>{t(edit.kind === 'create' ? 'Create support ticket' : 'Update ticket status')}</Text></View><Pressable accessibilityRole="button" disabled={busy} onPress={close} style={[styles.outline, busy && styles.disabled]}><Text style={styles.link}>{t('Cancel')}</Text></Pressable></View>
+      <View style={styles.header}><View style={styles.headerTitle}><Text style={styles.kicker}>SUPPORT</Text><Text style={styles.title}>{t(edit.kind === 'create' ? 'Create support ticket' : 'Update ticket status')}</Text></View><Pressable accessibilityRole="button" disabled={busy} onPress={close} style={[styles.outline, busy && styles.disabled]}><Text style={styles.link}>{t('Cancel')}</Text></Pressable></View>
       <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
         {review ? <View style={styles.card}><Text style={styles.cardTitle}>{t('Review before saving')}</Text>
           {edit.kind === 'create' ? <><Detail label="Customer" content={`${value(customer?.name)} · ${value(customer?.client_code || customer?.id)}`} t={t}/><Detail label="Phone" content={customer?.phone} t={t}/><Detail label="Subject" content={subject.trim()} t={t}/><Text style={styles.description}>{description.trim()}</Text><Detail label="Priority" content={t(ticketPriorities.find(([key]) => key === priority)?.[1] || priority)} t={t}/></> : <><Text style={styles.cardTitle}>{value(edit.ticket.ticket_number)}</Text><Text style={styles.description}>{value(edit.ticket.subject)}</Text><Detail label="Current status" content={value(edit.ticket.status)} t={t}/><Detail label="New status" content={t(ticketStatuses.find(([key]) => key === status)?.[1] || status)} t={t}/></>}
@@ -358,17 +359,19 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
 export default function OperationsScreen() {
   const params = useLocalSearchParams<{ module?: string; language?: string }>();
   const { identity, loading } = useAuth();
+  const brand=useMobilePresentation();
   const module = findStaffModule(params.module);
   const language = params.language === 'bn' ? 'bn' : 'en';
   const t: Translate = label => language === 'bn' ? bn[label] || label : label;
   if (loading) return <SafeAreaView style={styles.center}><ActivityIndicator color="#0864c1"/></SafeAreaView>;
-  if (!module || !canOpenStaffModule(identity, module) || module.key === 'hrm') {
+  if (!module || !brand.visible("staff."+module.key) || !canOpenStaffModule(identity, module) || module.key === 'hrm') {
     return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Module unavailable')}</Text><Text style={styles.muted}>{t('Your account cannot open this module.')}</Text><Pressable onPress={() => router.replace('/')} style={styles.button}><Text style={styles.buttonText}>{t('Back')}</Text></Pressable></SafeAreaView>;
   }
   return <StaffRecords key={`${module.key}:${identity?.staffId}`} identity={identity!} module={module} language={language}/>;
 }
 
 function StaffRecords({ identity, module, language }: { identity: MobileIdentity; module: StaffModule; language: string }) {
+  const brand=useMobilePresentation();
   const { logout } = useAuth();
   const t: Translate = label => language === 'bn' ? bn[label] || label : label;
   const allowedReports = reportTabs.filter(([key, , permission]) =>
@@ -472,7 +475,7 @@ function StaffRecords({ identity, module, language }: { identity: MobileIdentity
   </View>;
   const footer = <View style={styles.footer}>{paginated && data && (!error) ? <View style={styles.pagination}><Pressable accessibilityRole="button" disabled={currentPage <= 1 || loading} onPress={() => setPage(Math.max(1, currentPage - 1))} style={[styles.outline, currentPage <= 1 && styles.disabled]}><Text style={styles.link}>{t('Previous')}</Text></Pressable><Text style={styles.muted}>{t('Page')} {currentPage}{knownPages > 0 ? ` / ${knownPages}` : ''}</Text><Pressable accessibilityRole="button" disabled={!hasNext || loading} onPress={() => setPage(currentPage + 1)} style={[styles.outline, !hasNext && styles.disabled]}><Text style={styles.link}>{t('Next')}</Text></Pressable></View> : !paginated && visibleCount < records.length ? <Pressable onPress={() => setVisibleCount(n => n + 25)} style={styles.outline}><Text style={styles.link}>{t('Show more')} ({Math.min(visibleCount, records.length)} / {records.length})</Text></Pressable> : null}<Text style={styles.caption}>{t('These screens show existing ERP records.')}</Text></View>;
   return <SafeAreaView style={styles.safe}>
-    <View style={styles.header}><Pressable accessibilityRole="button" onPress={() => router.replace('/')} style={styles.back}><Text style={styles.backText}>‹ {t('Back')}</Text></Pressable><View style={styles.headerTitle}><Text style={styles.kicker}>JUPITERBD ERP</Text><Text style={styles.title}>{t(module.label)}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={t('Refresh')} onPress={() => setRefresh(n => n + 1)} style={styles.refresh}><Text style={styles.refreshText}>↻</Text></Pressable></View>
+    <View style={styles.header}><Pressable accessibilityRole="button" onPress={() => router.replace('/')} style={styles.back}><Text style={styles.backText}>‹ {t('Back')}</Text></Pressable><View style={styles.headerTitle}><Text style={styles.kicker}>{brand.name||t(module.label)}</Text><Text style={styles.title}>{t(module.label)}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={t('Refresh')} onPress={() => setRefresh(n => n + 1)} style={styles.refresh}><Text style={styles.refreshText}>↻</Text></Pressable></View>
     <FlatList data={paginated ? records : records.slice(0, visibleCount)} keyExtractor={(item, index) => `${module.key}:${tab}:${value(item.id || item['Customer ID'] || item.Sl)}:${index}`} renderItem={({ item }) => <DataCard module={module.key} tab={tab} item={item} t={t} onChangeStatus={canManageSupport ? ticket => { setSupportNotice(''); setSupportEdit({ kind: 'status', ticket }); } : undefined}/>} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page} ListHeaderComponent={header} ListFooterComponent={footer} ListEmptyComponent={loading ? <View style={styles.empty}><ActivityIndicator color="#0864c1"/><Text style={styles.muted}>{t('Loading records…')}</Text></View> : error ? null : <View style={styles.empty}><Text style={styles.cardTitle}>{t('No records found')}</Text><Text style={styles.muted}>{t('No verified records were returned for these filters.')}</Text></View>} refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setRefresh(n => n + 1)} tintColor="#0864c1"/>}/>
     {canManageSupport && supportEdit && <SupportEditor edit={supportEdit} identity={identity} t={t} onCancel={() => setSupportEdit(null)} onSaved={message => { setSupportEdit(null); setSupportNotice(message); setRefresh(n => n + 1); }} onRefresh={() => { setSupportEdit(null); setSupportNotice(''); setRefresh(n => n + 1); }} onSignIn={() => { setSupportEdit(null); void logout().finally(() => router.replace('/')); }}/>}
   </SafeAreaView>;

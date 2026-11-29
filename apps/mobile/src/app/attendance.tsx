@@ -1,7 +1,9 @@
+import { useMobilePresentation } from '@/lib/mobile-presentation';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as Location from 'expo-location';
-import { router } from 'expo-router';
+import {canOpenStaffModule,findStaffModule} from '@/lib/staff-modules';
+import { Redirect, router } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -12,6 +14,12 @@ type Punch = 'check_in'|'break_start'|'break_end'|'check_out';
 const currentTime=()=>Date.now();
 const actions: { key:Punch; label:string; color:string }[]=[{key:'check_in',label:'Check-in',color:'#07836f'},{key:'break_start',label:'Lunch Out',color:'#ac6b20'},{key:'break_end',label:'Lunch In',color:'#216b86'},{key:'check_out',label:'Check-out',color:'#234963'}];
 export default function AttendanceScreen(){
+ const brand=useMobilePresentation();
+ const {identity,loading}=useAuth();
+ if(loading)return null;
+ return brand.visible("staff.hrm")&&canOpenStaffModule(identity,findStaffModule("hrm")!)?<Attendance/>:<Redirect href="/"/>;
+}
+function Attendance(){
  const {identity}=useAuth();const [cameraPermission,requestCameraPermission]=useCameraPermissions();const [locationPermission,requestLocationPermission]=Location.useForegroundPermissions();
  const camera=useRef<CameraView>(null);const [cameraReady,setCameraReady]=useState(false);const [cameraOpen,setCameraOpen]=useState(false);const [captured,setCaptured]=useState<{blob:Blob;at:number}|null>(null);const [busy,setBusy]=useState<Punch|null>(null);const [error,setError]=useState('');const [attendance,setAttendance]=useState<any[]>([]);const [punches,setPunches]=useState<any[]>([]);const [loading,setLoading]=useState(true);const [today,setToday]=useState('');
  useEffect(()=>{const timer=setTimeout(()=>setToday(new Date(Date.now()+21600000).toISOString().slice(0,10)),0);return()=>clearTimeout(timer);},[]);

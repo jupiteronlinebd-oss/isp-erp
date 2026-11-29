@@ -46,6 +46,8 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
+    "eas-build-pre-install": "node scripts/prepare-tenant-brand.mjs --when-enabled",
+    "prepare:tenant-brand": "node scripts/prepare-tenant-brand.mjs",
     "build:web": "expo export -p web",
     "build:android:apk": "npx eas-cli build --platform android --profile production",
     "build:ios:testflight": "npx eas-cli build --platform ios --profile production",

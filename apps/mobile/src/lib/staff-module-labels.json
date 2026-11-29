@@ -1,0 +1,13 @@
+{
+  "customers": "Clients",
+  "billing": "Billing & collections",
+  "support": "Support tickets",
+  "network": "Network monitoring",
+  "hrm": "Attendance & field work",
+  "branches": "Branch / POP",
+  "reports": "Reports",
+  "btrc": "BTRC Reports",
+  "olt": "OLT Monitoring",
+  "accounting": "Network Accounting",
+  "paymentSettings": "Payment Settings"
+}
