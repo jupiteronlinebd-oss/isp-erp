@@ -72,7 +72,10 @@ assert 'onSubmit={dialogRouter?saveMetadata:saveRouter}' in page and '<MikrotikP
 assert 'className="nm-dialog-footer"' in page and 'form="nm-direct-router-form"' in page and 'form="nm-oracle-router-form"' in page
 assert 'data-section-key="mikrotik-primary-connection"' in page
 failover = Path("app/components/RouterFailoverSettings.tsx").read_text(encoding="utf-8")
-assert 'if(autoProbe && canManage && stale)' in failover, "Opening modal settings must not automatically probe a router"
+probe_guard = "if(autoProbe && canManage && stale && !j.maintenance?.paused){"
+assert probe_guard in failover, "Auto-probe requires an enabled, authorized, stale connection outside maintenance"
+probe_block = failover.split(probe_guard, 1)[1].split("if(!controller.signal.aborted)", 1)[0]
+assert 'op:"test_all"' in probe_block, "The automatic network probe must remain inside its guard"
 assert 'onSubmit={prepareOracleConfig}' in page and 'enabled:false,mode:"read-only"' in page
 assert 'source_restriction_confirmed:false' in page and 'private_route_confirmed:false' in page
 assert 'erp_ingest_verified' not in page  # do not fake an ingest receipt
