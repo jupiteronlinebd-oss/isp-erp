@@ -150,6 +150,40 @@ class AdapterTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     a.sync_once(db,spool,"source-a","fixture",1,100)
                 self.assertEqual(spool.execute("SELECT COUNT(*) FROM spool").fetchone()[0],1)
+    def test_staging_and_checkpoint_rollback_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            queue=Path(tmp)/"spool.db"
+            now=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+            record={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1",
+                    "public_port":60000,"protocol":"tcp","mapping_started_at":now}
+            with closing(sqlite3.connect(path)) as writer:
+                writer.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                for eid in ("e1","e2"):
+                    event={"event_id":eid,"source":"s","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+                    writer.execute("INSERT INTO events VALUES(?,?,?,?)",(eid,"s",json.dumps(event),now))
+                writer.commit()
+            before=path.read_bytes()
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                first=a.sync_once(db,spool,"s","s",1,1)
+                self.assertEqual((first["staged"],first["last_rowid"]),(1,1))
+                checkpoint=spool.execute("SELECT * FROM oracle_sync_checkpoint").fetchone()
+                ledger=spool.execute("SELECT event_id,payload,state FROM spool").fetchall()
+                real_anchor=a.anchor_at
+                def interrupted(connection,source,rowid):
+                    if rowid==2: raise ValueError("fixture interrupted before checkpoint")
+                    return real_anchor(connection,source,rowid)
+                with patch.object(a,"anchor_at",side_effect=interrupted):
+                    with self.assertRaisesRegex(ValueError,"fixture interrupted"):
+                        a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=lambda *_:self.fail("Incomplete staging must not send"))
+                self.assertEqual(spool.execute("SELECT * FROM oracle_sync_checkpoint").fetchone(),checkpoint)
+                self.assertEqual(spool.execute("SELECT event_id,payload,state FROM spool").fetchall(),ledger)
+            self.assertEqual(path.read_bytes(),before)
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                resumed=a.sync_once(db,spool,"s","s",1,100)
+                self.assertEqual((resumed["staged"],resumed["last_rowid"],resumed["pending_batches"]),(1,2,2))
+            self.assertEqual(path.read_bytes(),before)
+
     def test_full_pending_queue_can_drain_without_cursor_skip(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"receiver.db"

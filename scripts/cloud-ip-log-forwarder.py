@@ -2,6 +2,7 @@
 """Opt-in spool for NORMALIZED source batches only; not a syslog/IPFIX decoder.
 No router commands, credentials in files, or source-file deletion."""
 import argparse
+from contextlib import nullcontext
 import datetime as dt
 import hashlib
 import http.client
@@ -166,8 +167,12 @@ def enqueue(db,batch,source,origin=None,checkpoint=None):
     bound_source=binding_source(source,origin)
     eid,payload,count=normalize(batch,source)
     digest=hashlib.sha256(payload.encode()).hexdigest()
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    # The receiver owns one transaction for its staging window and cursor.
+    # A manual enqueue retains its original independent transaction.
+    if checkpoint is not None and not db.in_transaction:
+        raise ValueError("Checkpoint-owned spool requires matching staging checkpoint transaction")
+    with (nullcontext() if checkpoint is not None else db):
+        if checkpoint is None: db.execute("BEGIN IMMEDIATE")
         binding=db.execute("SELECT source FROM binding WHERE id=1").fetchone()
         if binding!=(bound_source,): raise ValueError("Spool source binding mismatch")
         # Manual enqueue must not inject rows into a checkpoint-owned spool,

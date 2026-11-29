@@ -114,35 +114,34 @@ def checkpointed_stage(db,spool,source,namespace,limit,origin=None):
             saved=(source_key,0,"")
         if saved[0]!=source_key:
             raise ValueError("Receiver source binding mismatch")
-    after,anchor=saved[1:]
-    if type(after) is not int or after<0 or (after==0 and anchor!=""):
-        raise ValueError("Invalid checkpoint")
-    # Hold a consistent read snapshot across anchor check and staging.
-    # A source restore/rotation that changes the saved anchor fails closed.
-    with db:
-        db.execute("BEGIN")
-        if after and anchor_at(db,source,after)!=anchor:
-            raise ValueError("Source checkpoint changed; reconcile receiver")
-        if not 1<=limit<=500:
-            raise ValueError("Invalid sync limit")
-        pending,total=spool.execute("SELECT SUM(state!='acked'),COUNT(*) FROM spool").fetchone()
-        # A full pending queue must still be able to drain on the next cycle.
-        # Bound this staging window to available capacity; never drop records.
-        slots=max(0,min(limit,forwarder.MAX_PENDING-(pending or 0),forwarder.MAX_ROWS-total))
-        if slots:
-            result=examine(db,source,after,slots,spool,namespace,origin,checkpoint=saved)
-        else:
-            result={"examined":0,"eligible":0,"unsupported":0,"staged":0,
-                    "duplicate":0,"last_rowid":after,"blocked_at":None}
-        result["capacity_limited"]=slots<limit
-        last=result["last_rowid"]
-        verify_receiver_identity(db)
-        if last>after:
-            new_anchor=anchor_at(db,source,last)
+        after,anchor=saved[1:]
+        if type(after) is not int or after<0 or (after==0 and anchor!=""):
+            raise ValueError("Invalid checkpoint")
+        # Hold a consistent read snapshot across anchor check and staging.
+        # A source restore/rotation that changes the saved anchor fails closed.
+        with db:
+            db.execute("BEGIN")
+            if after and anchor_at(db,source,after)!=anchor:
+                raise ValueError("Source checkpoint changed; reconcile receiver")
+            if not 1<=limit<=500:
+                raise ValueError("Invalid sync limit")
+            pending,total=spool.execute("SELECT SUM(state!='acked'),COUNT(*) FROM spool").fetchone()
+            # A full pending queue must still be able to drain on the next cycle.
+            # Bound this staging window to available capacity; never drop records.
+            slots=max(0,min(limit,forwarder.MAX_PENDING-(pending or 0),forwarder.MAX_ROWS-total))
+            if slots:
+                result=examine(db,source,after,slots,spool,namespace,origin,checkpoint=saved)
+            else:
+                result={"examined":0,"eligible":0,"unsupported":0,"staged":0,
+                        "duplicate":0,"last_rowid":after,"blocked_at":None}
+            result["capacity_limited"]=slots<limit
+            last=result["last_rowid"]
             verify_receiver_identity(db)
-            # Every eligible row was committed to the spool first. A crash
-            # before this cursor commit safely replays stable event IDs.
-            with spool:
+            if last>after:
+                new_anchor=anchor_at(db,source,last)
+                verify_receiver_identity(db)
+                # Commit all staged rows and their cursor together. A failed
+                # anchor check or interrupted window must leave neither behind.
                 cursor=spool.execute("""UPDATE oracle_sync_checkpoint SET last_rowid=?,anchor=?
                     WHERE id=1 AND source_key=? AND last_rowid=? AND anchor=?""",
                     (last,new_anchor,source_key,after,anchor))
