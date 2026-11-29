@@ -24,7 +24,7 @@ export default function HomeScreen() {
   const [language, setLanguage] = useState<'en'|'bn'>('en');
   useEffect(()=>{if(identity?.kind==='client')router.replace('/client');},[identity?.kind]);
   const t=(v:string)=>language==='bn'?(bn[v]||v):v;
-  const openModule=(key:StaffModuleKey)=>{if(key==='hrm'){router.push('/attendance');return;}router.push({pathname:'/operations',params:{module:key,language}});};
+  const openModule=(key:StaffModuleKey)=>{if(key==='field'){router.push('/field');return;}if(key==='hrm'){router.push('/attendance');return;}router.push({pathname:'/operations',params:{module:key,language}});};
   const openPasswordRecovery=()=>{const target=`${ERP_ORIGIN}/forgot-password`;if(Platform.OS==='web'&&typeof window!=='undefined')window.location.assign(target);else void Linking.openURL(target);};
   const submit=async()=>{if(busy)return;setMessage('');if(!identifier.trim()){setMessage(t('Identity is required'));return;}if(!password){setMessage(t('Password is required'));return;}setBusy(true);try{if(recoveryCode.trim())await login({identifier:identifier.trim(),password,recoveryCode:recoveryCode.trim()});else await login({identifier:identifier.trim(),password});setPassword('');setRecoveryCode('');}catch(e){setMessage(e instanceof Error?e.message:'Unable to connect.');}finally{setBusy(false);}};
   if(loading)return <SafeAreaView style={styles.center}><ActivityIndicator color="#0685b5"/><Text style={styles.muted}>{t('Connecting securely…')}</Text></SafeAreaView>;
