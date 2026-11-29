@@ -633,9 +633,9 @@ async function main() {
         await inventory.waitFor({state:'visible'});
         await settleLayout(page);
         const routerLayout=await inventory.evaluate(table=>{
-          const row=table.querySelector('tbody tr'),first=row.querySelector('td'),action=row.querySelector('td:last-child button');
+          const row=table.querySelector('tbody tr'),first=row.querySelector('td'),actions=[...row.querySelectorAll('td:last-child button')];
           const wrap=table.parentElement,cardMode=matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (orientation:portrait)').matches;
-          return {cardMode,display:getComputedStyle(row).display,font:parseFloat(getComputedStyle(first).fontSize),actionHeight:action?.getBoundingClientRect().height??0,tableWidth:table.getBoundingClientRect().width,wrapWidth:wrap.clientWidth,wrapScrollWidth:wrap.scrollWidth,labels:[...row.cells].map(cell=>cell.dataset.label),docWidth:document.documentElement.scrollWidth,viewport:innerWidth};
+          return {cardMode,display:getComputedStyle(row).display,font:parseFloat(getComputedStyle(first).fontSize),actionHeights:actions.map(button=>button.getBoundingClientRect().height),tableWidth:table.getBoundingClientRect().width,wrapWidth:wrap.clientWidth,wrapScrollWidth:wrap.scrollWidth,labels:[...row.cells].map(cell=>cell.dataset.label),docWidth:document.documentElement.scrollWidth,viewport:innerWidth};
         });
         assert.equal(routerLayout.labels.length,7,'All original inventory columns retained');
         assert.ok(routerLayout.labels.every(Boolean),'Every router card field has a label');
@@ -643,7 +643,7 @@ async function main() {
         if(routerLayout.cardMode){
           assert.equal(routerLayout.display,'grid','Touch/phone inventory uses individual cards');
           assert.ok(routerLayout.tableWidth<=routerLayout.wrapWidth+1,'Router cards fit their container');
-          assert.ok(routerLayout.actionHeight>=44,'Phone actions have touch-friendly height');
+          assert.ok(routerLayout.actionHeights.length>0&&routerLayout.actionHeights.every(height=>height>=44),'Phone actions have touch-friendly height');
         }else{
           assert.equal(routerLayout.display,'table-row','Desktop keeps the inventory table');
           assert.ok(routerLayout.wrapScrollWidth>=routerLayout.wrapWidth,'Wide table has a local scrolling container');

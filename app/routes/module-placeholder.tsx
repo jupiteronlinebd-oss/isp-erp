@@ -499,10 +499,12 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
   return <div className="nm-router-setup" style={{width:"100%",minWidth:0,display:"grid",gap:12}}>
     <section className="nm-router-registration" style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:9,padding:16}}>
       <div style={{fontSize:12,color:"#718096"}}>{t("MikroTik Server / RouterOS API")}</div>
-      <h1 style={{fontSize:21,margin:"5px 0 5px",color:"#18364d"}}>{t("MikroTik Server")}</h1>
+      <div className="nm-router-heading">
+        <h1 style={{fontSize:21,margin:"5px 0 5px",color:"#18364d"}}>{t("MikroTik Server")}</h1>
+        {canManage&&canAdd&&!routerLoadError&&<button type="button" name="mikrotik-open-connection" disabled={pending} style={button} onClick={()=>openRouterConnection()}>{t("+ Add Server")}</button>}
+      </div>
       <p style={{fontSize:14,color:"#64748b",margin:"0 0 16px"}}>{t("Choose the router registration / monitoring transport. Existing router records, agents and customer connections remain independent.")}</p>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
-        {canManage&&canAdd&&!routerLoadError&&<button type="button" name="mikrotik-open-connection" disabled={pending} style={button} onClick={()=>openRouterConnection()}>{t("+ Add Server")}</button>}
         <button type="button" name="mikrotik-refresh-list" disabled={pending} onClick={()=>{setResult(undefined);void reloadRouters().then(()=>setResult({success:true,message:"Router list refreshed."})).catch(error=>setResult({error:error instanceof Error?error.message:"Could not refresh router list."}));}}>{t("Refresh status")}</button>
         {!connectionDialogOpen&&result&&<span role="status" style={{fontSize:13,color:result.error?"#b42318":"#087443"}}>{result.error||result.message}</span>}
       </div>

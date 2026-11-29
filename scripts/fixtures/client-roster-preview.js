@@ -137,8 +137,8 @@ function billingSettingsRequest(url,payload){
  }
  return JSON.parse(JSON.stringify(settings));
 }
-const fixtureRouter={id:51,name:'DEMO Core-PPPoE',host:'192.0.2.51',port:2207,username:'demo-readonly',protocol_version:'v3',timeout_seconds:10,routeros_version:'7.x',board_name:'Demo CCR',last_test_at:null,last_test_status:'not_tested',last_test_message:null,api_ssl_configured:1,telemetry_router_id:61,telemetry_last_seen_at:null,telemetry_online:0,connection_mode:'api_ssl',router_agent_last_seen_at:null,router_agent_version:null,router_agent_online:0,ui_hidden:0,is_active:1,branch_id:1,pop_id:11,branch_name:'Demo Branch',pop_name:'Demo POP'};
-const routerSettings={routers:[fixtureRouter],standaloneTelemetry:[],canEditTelemetry:true,routerLoadError:false,canManage:true,branches:[{id:1,name:'Demo Branch',can_unassign:1,whole_branch:1}],pops:[{id:11,branch_id:1,name:'Demo POP'}]};
+const fixtureRouter={can_edit:true,id:51,name:'DEMO Core-PPPoE',host:'192.0.2.51',port:2207,username:'demo-readonly',protocol_version:'v3',timeout_seconds:10,routeros_version:'7.x',board_name:'Demo CCR',last_test_at:null,last_test_status:'not_tested',last_test_message:null,api_ssl_configured:1,telemetry_router_id:61,telemetry_last_seen_at:null,telemetry_online:0,connection_mode:'api_ssl',router_agent_last_seen_at:null,router_agent_version:null,router_agent_online:0,ui_hidden:0,is_active:1,branch_id:1,pop_id:11,branch_name:'Demo Branch',pop_name:'Demo POP'};
+const routerSettings={canAdd:true,routers:[fixtureRouter],standaloneTelemetry:[],canEditTelemetry:true,routerLoadError:false,canManage:true,branches:[{id:1,name:'Demo Branch',can_unassign:1,whole_branch:1}],pops:[{id:11,branch_id:1,name:'Demo POP'}]};
 window.fetch=async(url,options={})=>{
  const method=(options.method||'GET').toUpperCase(),u=new URL(String(url),'https://fixture.invalid');
  let body=null;try{body=typeof options.body==='string'?JSON.parse(options.body):null;}catch{}
