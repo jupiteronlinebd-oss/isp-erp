@@ -4,6 +4,7 @@ export default [
   index("routes/_index.tsx"),
   route("search", "routes/search.tsx"),
   route("settings/network-connectors","routes/settings.network-connectors.tsx"),
+  route("settings/attendance-shifts","routes/settings.attendance-shifts.tsx"),
   route("field/tasks","routes/field-tasks.tsx"),
   route("api/field-tasks","routes/api.field-tasks.ts"),
   route("inventory/pos","routes/inventory-pos.tsx"),
