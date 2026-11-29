@@ -1,4 +1,4 @@
-export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string; STAFF_SESSION_D1_MODE?:string; PAYMENT_POLICY_MODE?:string; PAYMENT_POLICY_TENANT_ID?:string; PAYMENT_POLICY_DB?:D1Database };
+export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string; STAFF_SESSION_D1_MODE?:string; PAYMENT_POLICY_MODE?:string; PAYMENT_POLICY_TENANT_ID?:string; PAYMENT_POLICY_DB?:D1Database; STAFF_WEBAUTHN_ORIGIN?:string };
 export type StaffSession = { staffId:number; name:string; email:string; role:string; permissions:string[] };
 export type AdminSession = StaffSession;
 // Finite, revocable session; no ten-minute inactivity expiry.
@@ -81,15 +81,18 @@ export async function staffGeoPolicyMode(env:AuthEnv,staffId:number):Promise<"di
  const policy=await retrySessionRead(()=>env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(staffId).first<{mode:string}>());
  return policy?.mode==="block"?"block":policy?.mode==="disabled"?"disabled":"alert";
 }
-export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=false,geoEnforced=false):Promise<string>{
+export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=false,geoEnforced=false,guard?:{passwordHash:string;passkeyRequired:boolean}):Promise<string>{
  const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32))),tenant=sessionStoreTenant(env);
  if(tenant!==null){
   const now=Date.now(),digest=await digestHex(token),ttl=(rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)*1000;
-  const statements=[env.DB.prepare("INSERT INTO staff_auth_session_records(tenant_id,session_digest,staff_id,created_at_ms,last_activity_at_ms,expires_at_ms,geo_enforced,remember_me) VALUES(?,?,?,?,?,?,?,?)").bind(tenant,digest,staffId,now,now,now+ttl,geoEnforced?1:0,rememberMe?1:0)];
-  if(geoEnforced)statements.push(env.DB.prepare("INSERT INTO staff_geo_active_sessions(session_digest,staff_id,last_verified_ms) VALUES(?,?,?)").bind(digest,staffId,now));
-  await env.DB.batch(statements);
+  const args=[tenant,digest,staffId,now,now,now+ttl,geoEnforced?1:0,rememberMe?1:0];
+  const statements=[guard?env.DB.prepare("INSERT INTO staff_auth_session_records(tenant_id,session_digest,staff_id,created_at_ms,last_activity_at_ms,expires_at_ms,geo_enforced,remember_me) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM staff s JOIN staff_auth a ON a.staff_id=s.id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE s.id=? AND s.is_active=1 AND COALESCE(c.login_enabled,1)=1 AND COALESCE(c.staff_passkey_required,0)=? AND a.password_hash=? AND COALESCE(c.revoked_after_ms,0)<?)").bind(...args,staffId,guard.passkeyRequired?1:0,guard.passwordHash,now):env.DB.prepare("INSERT INTO staff_auth_session_records(tenant_id,session_digest,staff_id,created_at_ms,last_activity_at_ms,expires_at_ms,geo_enforced,remember_me) VALUES(?,?,?,?,?,?,?,?)").bind(...args)];
+  if(geoEnforced)statements.push(env.DB.prepare("INSERT INTO staff_geo_active_sessions(session_digest,staff_id,last_verified_ms) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM staff_auth_session_records WHERE tenant_id=? AND session_digest=?)").bind(digest,staffId,now,tenant,digest));
+  const result=await env.DB.batch(statements);
+  if(!result.length||result.some(r=>Number(r.meta?.changes||0)!==1))throw Error("Account changed; sign in again");
   return token;
  }
+ if(guard?.passkeyRequired)throw Error("Passkey session authority unavailable");
  await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now(),geoEnforced,rememberMe}),{expirationTtl:rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
  if(geoEnforced){
   try{await env.DB.prepare("INSERT INTO staff_geo_active_sessions(session_digest,staff_id,last_verified_ms) VALUES(?,?,?)").bind(await digestHex(token),staffId,Date.now()).run();}
