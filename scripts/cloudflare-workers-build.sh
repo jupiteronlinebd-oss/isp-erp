@@ -202,6 +202,7 @@ FONTCONFIG_EOF
 )
 npm run build
 node scripts/test-worker-navigation.mjs
+node scripts/test-portable-runtime.mjs
 npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
 npm run build:mobile
 echo "All configured release checks and ERP/mobile builds passed: $release_sha"
