@@ -26,6 +26,7 @@ async function load(file){
 }
 for(const [file,names] of [
   ['app/lib/language-preference.ts',['requestLanguage']],
+  ['app/lib/sms.ts',['isSmsModuleEnabled']],
   ['app/lib/dashboard-layout.ts',['defaultDashboardLayout','readDashboardLayout','isDashboardLayout','layoutKey']],
   ['app/lib/software-subscription.ts',['readSoftwareSubscription','subscriptionKey','validSubscription']],
   ['app/lib/db.ts',['getDashboardStats','getTickets']],
@@ -140,6 +141,14 @@ principal=actor(1,['*'],'admin');const admin=await call();
 const softwarePlan={enabled:true,portalUrl:'https://provider.example/login',dueDate:'2026-12-14'};
 sqlite.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(context.subscriptionKey,JSON.stringify(softwarePlan));
 assert.deepEqual(plain((await layoutCall()).subscription),softwarePlan);
+// Use the actual SMS helper against isolated SQLite, not an always-true stub.
+assert.equal((await layoutCall()).smsModuleEnabled,false,'Missing SMS switch defaults OFF');
+sqlite.prepare("INSERT INTO settings(key,value) VALUES('sms_module_enabled','1')").run();
+assert.equal((await layoutCall()).smsModuleEnabled,true,'Persisted ON exposes SMS module');
+sqlite.prepare("UPDATE settings SET value='0' WHERE key='sms_module_enabled'").run();
+assert.equal((await layoutCall()).smsModuleEnabled,false,'Persisted OFF hides SMS module');
+failedQuery='SELECT value FROM settings WHERE key=?';
+try{assert.equal((await layoutCall()).smsModuleEnabled,false,'Unavailable switch fails closed');}finally{failedQuery='';}
 assert.equal(context.validSubscription({...softwarePlan,dueDate:'2026-02-31'}),false);
 assert.equal(context.validSubscription({...softwarePlan,portalUrl:'http://provider.example/login'}),false);
 assert.equal(context.validSubscription({...softwarePlan,portalUrl:'https://account:secret@provider.example/'}),false);
