@@ -10,8 +10,8 @@ import MikrotikPppoeAgentSetup, { type RegistrationRequest } from "../components
 import { buildMikrotikRouterAgentInstaller } from "../lib/mikrotik-router-agent-installer";
 import type {FrozenV7PreviewData,FrozenV7PreviewEnv} from "../lib/mikrotik-v7-preview.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import { useEffect, useRef, useState } from "react";
-import { Form, redirect, useLoaderData, useParams } from "react-router";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Form, redirect, useLoaderData, useParams, useRevalidator } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 
 type RouterRow = { id: number; name: string; host: string; port: number; username: string; protocol_version: string; timeout_seconds: number; routeros_version: string | null; board_name: string | null; last_test_at: string | null; last_test_status: string; last_test_message: string | null; api_ssl_configured?:number; telemetry_router_id:number|null; telemetry_last_seen_at:string|null; telemetry_online:number; connection_mode?:string; router_agent_last_seen_at?:string|null; router_agent_version?:string|null; router_agent_online?:number; ui_hidden?:number; is_active: number; branch_id:number|null; pop_id:number|null; branch_name?:string|null; pop_name?:string|null };
@@ -920,6 +920,8 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
  vaultAvailable?:boolean;liveEnabled?:boolean;
 }={}){
  const [tab,setTab]=useState("SMS Gateways");
+ const revalidator=useRevalidator();
+ const [savedProvider,setSavedProvider]=useState<SmsGatewayProvider|null>(null);
  const [provider,setProvider]=useState<SmsGatewayProvider>("ssl_wireless");
  const [message,setMessage]=useState("");
  const [recipients,setRecipients]=useState("");
@@ -933,6 +935,8 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
  const [schedule,setSchedule]=useState("");
  const labels:Record<SmsGatewayProvider,string>={ssl_wireless:"SSL Wireless",bulksmsbd:"BulkSMSBD",greenweb:"GreenWeb",elitbuzz:"ElitBuzz",mimsms:"MimSMS",alpha_sms:"Alpha SMS",adn_digital:"ADN Digital",custom_bd_http:"Custom BD HTTP",twilio:"Twilio",vonage:"Vonage",infobip:"Infobip",meta_whatsapp_cloud:"Meta WhatsApp Cloud",whatsapp_qr_api:"WhatsApp QR API",telegram_bot:"Telegram Bot",viber:"Viber",android_sim_gateway:"Android SIM Gateway"};
  const selected=status.find(row=>row.provider===provider),ready=Boolean(liveEnabled&&selected?.configured&&selected.approved&&!["telegram_bot","viber"].includes(provider));
+ const credentialFields=SMS_GATEWAY_PRESETS[provider]==="twilio"?["apiKey","accountSid","senderId"]:SMS_GATEWAY_PRESETS[provider]==="vonage"?["apiKey","apiSecret","senderId"]:SMS_GATEWAY_PRESETS[provider]==="meta"?["apiKey"]:SMS_GATEWAY_PRESETS[provider]==="telegram"?["apiKey","chatId"]:SMS_GATEWAY_PRESETS[provider]==="viber"?["apiKey","receiverId","senderId"]:["apiKey","senderId"];
+ const fieldLabels:Record<string,string>={apiKey:"API Key",apiSecret:"API Secret",senderId:"Sender ID / Masking",accountSid:"Account SID",chatId:"Chat ID",receiverId:"Receiver ID"};
  const chips=["client_name","pppoe_id","bill_amount","due_date","payment_link"];
  const sample:Record<string,string>={customer_name:"Sample client",customer_code:"C001",client_name:"Sample client",pppoe_id:"sample",bill_amount:"500",due_date:"2026-12-01",payment_link:"[payment link]"};
  // API currently resolves customer_name and customer_code only; other chips
@@ -959,26 +963,44 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
   }catch(error){setNotice(error instanceof Error?error.message:"Request unavailable.");}
   finally{setPassword("");setBusy(false);}
  };
- useEffect(()=>{setRevealed(null);setPassword("");setShowReauth(false);},[provider,tab]);
+ const saveGateway=async(event:FormEvent<HTMLFormElement>)=>{
+  event.preventDefault();
+  if(busy||!vaultAvailable)return;
+  const form=event.currentTarget,values=new FormData(form);
+  const credentials=Object.fromEntries(credentialFields.map(key=>[key,String(values.get(key)||"")]));
+  const currentPassword=String(values.get("current_password")||"");
+  // Full replacement only: no masked values, partial updates or plaintext persistence.
+  if(!currentPassword||credentialFields.some(key=>!credentials[key].trim())){form.reset();setNotice("Enter all credential fields and your current password.");return;}
+  form.reset();setBusy(true);setNotice("");setSavedProvider(null);setRevealed(null);setPassword("");setShowReauth(false);
+  try{
+   const response=await fetch("/api/sms-send",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"save_gateway",provider,password:currentPassword,credentials})});
+   const result=await response.json() as {success?:boolean;provider?:string;configured?:boolean;error?:string};
+   if(!response.ok||result.success!==true||result.provider!==provider||result.configured!==true)throw new Error(result.error||"Credential save not confirmed.");
+   setSavedProvider(provider);setNotice("Encrypted credentials saved. Gateway acceptance and delivery are not verified.");
+   revalidator.revalidate();
+  }catch(error){setNotice(error instanceof Error?error.message:"Credential save unavailable.");}
+  finally{setBusy(false);}
+ };
+ useEffect(()=>{setRevealed(null);setPassword("");setShowReauth(false);setSavedProvider(null);},[provider,tab]);
  useEffect(()=>{if(!revealed)return;const timer=window.setTimeout(()=>setRevealed(null),30000);return()=>window.clearTimeout(timer);},[revealed]);
  const loadLogs=async()=>{setBusy(true);setNotice("");try{const r=await fetch("/api/sms-logs",{credentials:"same-origin",cache:"no-store"});if(!r.ok)throw new Error("Delivery logs unavailable");setLogs(await r.json());}catch{setNotice("Delivery logs unavailable");}finally{setBusy(false);}};
  return <section style={{width:"100%",minWidth:0}}>
   <h1 style={{margin:"4px 0 12px",fontSize:22}}>SMS &amp; Messaging</h1>
-  <nav aria-label="SMS sections" style={{display:"flex",flexWrap:"wrap",gap:6,position:"sticky",top:0,zIndex:2,background:"var(--surface,#fff)",padding:8,borderBottom:"1px solid var(--line,#dce6ed)"}}>{["SMS Gateways","Send SMS","Auto Triggers & Templates","Delivery Logs"].map(name=><button key={name} type="button" aria-pressed={tab===name} onClick={()=>setTab(name)} style={{padding:"9px 12px",border:"1px solid var(--line,#cbd5e1)",borderRadius:7,background:tab===name?"var(--erp-accent,#0088cc)":"var(--surface,#fff)",color:tab===name?"white":"inherit",fontWeight:600}}>{name}</button>)}</nav>
+  <nav aria-label="SMS sections" style={{display:"flex",flexWrap:"wrap",gap:6,position:"sticky",top:0,zIndex:2,background:"var(--surface,#fff)",padding:8,borderBottom:"1px solid var(--line,#dce6ed)"}}>{["SMS Gateways","Send SMS","Auto Triggers & Templates","Delivery Logs"].map(name=><button key={name} type="button" aria-pressed={tab===name} disabled={busy} onClick={()=>setTab(name)} style={{padding:"9px 12px",border:"1px solid var(--line,#cbd5e1)",borderRadius:7,background:tab===name?"var(--erp-accent,#0088cc)":"var(--surface,#fff)",color:tab===name?"white":"inherit",fontWeight:600}}>{name}</button>)}</nav>
   {notice&&<p role="status">{notice}</p>}
   {tab==="SMS Gateways"?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,340px),1fr))",gap:12,marginTop:12}}>
-   <aside style={panel}><h2 style={{fontSize:16}}>SMS Providers List</h2>{(Object.keys(labels) as SmsGatewayProvider[]).map(key=>{const row=status.find(x=>x.provider===key);return <button key={key} type="button" aria-pressed={provider===key} onClick={()=>setProvider(key)} style={{display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%",padding:10,marginBottom:5,border:"1px solid var(--line,#dce6ed)",borderRadius:7,background:provider===key?"var(--jupiter-cyan-soft,#e8f8ff)":"var(--surface,#fff)",color:provider===key?"#12344a":"inherit",textAlign:"left"}}><strong>{labels[key]}</strong><small>{liveEnabled&&row?.configured&&row.approved&&!["telegram_bot","viber"].includes(key)?"READY":"OFF"}</small></button>;})}</aside>
+   <aside style={panel}><h2 style={{fontSize:16}}>SMS Providers List</h2>{(Object.keys(labels) as SmsGatewayProvider[]).map(key=>{const row=status.find(x=>x.provider===key);return <button key={key} type="button" aria-pressed={provider===key} disabled={busy} onClick={()=>setProvider(key)} style={{display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%",padding:10,marginBottom:5,border:"1px solid var(--line,#dce6ed)",borderRadius:7,background:provider===key?"var(--jupiter-cyan-soft,#e8f8ff)":"var(--surface,#fff)",color:provider===key?"#12344a":"inherit",textAlign:"left"}}><strong>{labels[key]}</strong><small>{liveEnabled&&row?.configured&&row.approved&&!["telegram_bot","viber"].includes(key)?"READY":"OFF"}</small></button>;})}</aside>
    <div style={panel}><h2 style={{fontSize:16}}>{labels[provider]} — Credential Vault &amp; Settings</h2><p>{selected?.configured?"Vault: Configured":"Vault: Not configured"}</p>
-    <Form method="post" key={provider} style={{display:"grid",gap:9}}>
+    {vaultAvailable?<form method="post" key={provider} onSubmit={event=>void saveGateway(event)} style={{display:"grid",gap:9}} autoComplete="off">
      <input type="hidden" name="intent" value="save_sms_vault"/><input type="hidden" name="provider" value={provider}/>
-     <label>API Key<input name="apiKey" type="password" autoComplete="new-password" placeholder={selected?.configured?"••••••••":"API key"} style={field}/></label>
-     <label>API Secret<input name="apiSecret" type="password" autoComplete="new-password" placeholder={selected?.configured?"••••••••":"API secret"} style={field}/></label>
-     <label>Sender ID / Masking<input name="senderId" style={field}/></label>
-     {provider==="twilio"&&<label>Account SID<input name="accountSid" style={field}/></label>}
-     <label>Gateway Status<select disabled style={field} value={ready?"ready":"off"}><option value="ready">Ready (deployment policy)</option><option value="off">Disabled</option></select></label>
-     <label>Routing Priority<select disabled style={field}><option>Primary / Fallback — pending routing engine</option></select></label>
-     <button type="submit" disabled>Save &amp; Update</button><small>Credential updates require the re-authenticated save API; not enabled yet.</small>
-    </Form>
+     <p>Enter every credential to replace the encrypted configuration. Existing values are never prefilled.</p>
+     {credentialFields.map(key=><label key={key}>{fieldLabels[key]}<input name={key} type={key==="apiKey"||key==="apiSecret"?"password":"text"} autoComplete="off" required maxLength={2048} style={field}/></label>)}
+     <label>Current administrator password<input name="current_password" type="password" autoComplete="current-password" required maxLength={1024} style={field}/></label>
+     <button type="submit" disabled={busy||revalidator.state!=="idle"}>Save &amp; Update</button>
+     {savedProvider===provider&&<small role="status">Encrypted save confirmed; provider verification remains pending.</small>}
+    </form>:<p>Credential management requires an isolated installation and a configured server vault.</p>}
+    <label>Gateway Status<select disabled style={field} value={ready?"ready":"off"}><option value="ready">Ready (deployment policy)</option><option value="off">Disabled</option></select></label>
+    <label>Routing Priority<select disabled style={field}><option>Primary / Fallback — pending routing engine</option></select></label>
     <button type="button" disabled={!vaultAvailable||!selected?.configured||busy} onClick={()=>setShowReauth(true)}>Reveal Keys</button>
     {showReauth&&<div role="dialog" aria-label="Administrator re-authentication" style={panel}><label>Current password<input type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} style={field}/></label><button type="button" disabled={!password||busy} onClick={()=>void send("reveal")}>Verify &amp; reveal</button><button type="button" onClick={()=>{setShowReauth(false);setPassword("");}}>Cancel</button></div>}
     {revealed&&<div style={panel}><p>Revealed for 30 seconds.</p>{Object.entries(revealed).map(([key,value])=><div key={key}><strong>{key}: </strong><code style={{overflowWrap:"anywhere"}}>{value}</code></div>)}<button type="button" onClick={()=>setRevealed(null)}>Hide Keys</button></div>}

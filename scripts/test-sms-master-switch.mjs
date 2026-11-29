@@ -131,3 +131,18 @@ assert.equal(saved.length,1);assert.equal(saved[0].tenant,"owner_standalone");as
 assert.equal(saved[0].c.apiKey,"fixture-secret");
 assert.match(routeSource,/await saveSmsGatewayCredentials\(selected.ctx,selected.provider,credentialsToSave,actor.staffId\)/);
 console.log("PASS: SMS gateway save requires isolated installation, administrator permission, current password, atomic quota and current session; no secret response or provider call.");
+
+// UI wiring must use the existing reauthenticated endpoint, never a separate vault write.
+const smsUi=read("app/routes/module-placeholder.tsx");
+const saveUi=smsUi.slice(smsUi.indexOf(" const saveGateway=async"),smsUi.indexOf(" const loadLogs=async"));
+assert.match(saveUi,/event\.preventDefault\(\)/);
+assert.match(saveUi,/form\.reset\(\);setBusy\(true\)/);
+assert.match(saveUi,/fetch\("\/api\/sms-send"/);
+assert.match(saveUi,/action:"save_gateway",provider,password:currentPassword,credentials/);
+assert.match(saveUi,/result\.provider!==provider\|\|result\.configured!==true/);
+assert.match(saveUi,/revalidator\.revalidate\(\)/);
+assert.match(smsUi,/\{vaultAvailable\?<form method="post" key=\{provider\} onSubmit=/);
+assert.match(smsUi,/name="current_password" type="password"/);
+assert.match(smsUi,/enabled&&manage\?<SmsMessagingPanel/);
+assert.doesNotMatch(smsUi,/import\s*\{[^}]*saveSmsGatewayCredentials/);
+console.log("PASS: SMS credential UI uses the existing reauthenticated API, clears form fields, refreshes metadata and remains hidden without vault access.");
