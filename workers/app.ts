@@ -1413,7 +1413,16 @@ export default {
     }
     // Both heartbeat actions authenticate and renew only the caller’s own session.
     // Only the exact POST evidence resource route has independent device authentication.
-    const publicPaths = new Set(["/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config",...(path==="/api/mfs-personal-webhook"&&request.method==="POST"?["/api/mfs-personal-webhook"]:[])]);
+    const publicPaths = new Set([...(page==="/internet-expired"&&["GET","HEAD"].includes(request.method)?["/internet-expired"]:[]),"/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config",...(path==="/api/mfs-personal-webhook"&&request.method==="POST"?["/api/mfs-personal-webhook"]:[])]);
+    // Exact provider ingress for separately admitted commercial merchants.
+    // The route still authenticates the existing encrypted merchant contract,
+    // and cannot fall through into the legacy ISP settlement path.
+    const commercialEnv=env as Env & {SAAS_PAYBILL_MODE?:string;PAYBILL_QUERY_ORIGIN?:string;PAYBILL_PAYMENT_ORIGIN?:string;PAYBILL_QUERY_ENVIRONMENT?:string;PAYBILL_PAYMENT_ENVIRONMENT?:string};
+    const requestOrigin=new URL(request.url).origin;
+    const commercialPaybillOnly=commercialEnv.SAAS_PAYBILL_MODE==="explicit-merchant-v1"&&new URL(request.url).protocol==="https:"&&Boolean(request.headers.get("Authorization"))&&(
+      request.method==="GET"&&["/api/bkash-billquery","/api/nagad-billquery"].includes(path)&&commercialEnv.PAYBILL_QUERY_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_QUERY_ORIGIN||
+      request.method==="POST"&&["/api/bkash-billpayment","/api/nagad-billpayment"].includes(path)&&commercialEnv.PAYBILL_PAYMENT_ENVIRONMENT==="live"&&requestOrigin===commercialEnv.PAYBILL_PAYMENT_ORIGIN
+    );
     const isPublicInvoice = path.startsWith("/invoice/view/");
     const publicNetworkIngest = path.match(/^\/api\/network-ingest\/(\d+)$/);
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
@@ -1457,7 +1466,7 @@ export default {
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
+    } else if (!commercialPaybillOnly && !publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {
@@ -1519,7 +1528,7 @@ export default {
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
-    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission}));
+    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission,commercialPaybillOnly}));
     return securityHeaders(response);
   },
 

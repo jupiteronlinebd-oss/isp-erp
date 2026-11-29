@@ -32,8 +32,13 @@ export async function action({request,context}:ActionFunctionArgs){
  const hashed=await hashPassword(password);
  const result=await env.DB.prepare("UPDATE staff_password_resets SET used_at=datetime('now') WHERE id=? AND used_at IS NULL AND expires_at>datetime('now')").bind(reset.id).run();
  if(!result.meta.changes)return Response.json({success:false,error:"This reset link or OTP has already been used."},{status:400});
- await env.DB.prepare("UPDATE staff_auth SET password_hash=?,password_salt=?,iterations=? WHERE staff_id=?").bind(hashed.passwordHash,hashed.passwordSalt,hashed.iterations,reset.staff_id).run();
- await env.DB.prepare("UPDATE staff_password_resets SET used_at=datetime('now') WHERE staff_id=? AND used_at IS NULL").bind(reset.staff_id).run();
+ // Advance the canonical account revocation fence with the password change.
+ // Both D1-authoritative and legacy KV sessions check this fence on every use.
+ await env.DB.batch([
+  env.DB.prepare("UPDATE staff_auth SET password_hash=?,password_salt=?,iterations=? WHERE staff_id=?").bind(hashed.passwordHash,hashed.passwordSalt,hashed.iterations,reset.staff_id),
+  env.DB.prepare("INSERT INTO hrm_staff_account_controls(staff_id,revoked_after_ms,password_created_at) VALUES(?,?,datetime('now')) ON CONFLICT(staff_id) DO UPDATE SET revoked_after_ms=max(revoked_after_ms,excluded.revoked_after_ms),password_created_at=excluded.password_created_at,changed_at=datetime('now')").bind(reset.staff_id,Date.now()),
+  env.DB.prepare("UPDATE staff_password_resets SET used_at=datetime('now') WHERE staff_id=? AND used_at IS NULL").bind(reset.staff_id)
+ ]);
  let cursor:string|undefined;
  do{const page=await env.CACHE.list({prefix:"auth:session:",cursor});cursor=page.list_complete?undefined:page.cursor;for(const item of page.keys){const raw=await env.CACHE.get(item.name);if(!raw)continue;try{if(Number(JSON.parse(raw).staffId)===Number(reset.staff_id))await env.CACHE.delete(item.name);}catch{await env.CACHE.delete(item.name);}}}while(cursor);
  await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent) VALUES(?,'password_reset',?,?)").bind(reset.staff_id,request.headers.get("CF-Connecting-IP")||"unknown",(request.headers.get("User-Agent")||"").slice(0,512)).run();

@@ -31,6 +31,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const branch=typeof body?.branch_name==="string"?body.branch_name.trim().slice(0,100):"";
  const location=typeof body?.location_name==="string"?body.location_name.trim().slice(0,150):"";
  if(!name||!uid||!vendorLabel)return Response.json({success:false,error:"Device name, vendor/brand and unique Device ID are required."},{status:400});
+ if(vendorLabel==="Shared Kiosk"&&session.role!=="admin"&&session.role!=="super_admin")return Response.json({success:false,error:"Shared kiosk registration requires Admin."},{status:403});
  if(session.role!=="admin"&&session.role!=="super_admin"){
   if(!branch)return Response.json({success:false,error:"Choose an assigned branch for this device"},{status:400});
   const authorized=await env.DB.prepare("SELECT 1 AS ok FROM staff_branch_scopes scope JOIN branches b ON b.id=scope.branch_id WHERE scope.staff_id=? AND lower(trim(b.name))=lower(trim(?)) LIMIT 1").bind(session.staffId,branch).first();
@@ -38,7 +39,7 @@ export async function action({request,context}:ActionFunctionArgs){
  }
  if(adapterCode){const adapter=await env.DB.prepare("SELECT adapter_code FROM hrm_device_adapters WHERE adapter_code=? AND is_enabled=1").bind(adapterCode).first();if(!adapter)return Response.json({success:false,error:"Selected device adapter is not registered or enabled."},{status:400});}
  try{
-  const inserted=await env.DB.prepare("INSERT INTO hrm_attendance_devices(device_name,vendor,vendor_label,model,firmware_version,adapter_code,serial_number,device_uid,branch_name,location_name,connection_mode,status,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?)").bind(name,vendor,vendorLabel,model||null,firmware||null,adapterCode||null,serial||null,uid,branch||null,location||null,vendor==="Mobile GPS"?"mobile_gps":"on_premise_agent",session.staffId).run();
+  const inserted=await env.DB.prepare("INSERT INTO hrm_attendance_devices(device_name,vendor,vendor_label,model,firmware_version,adapter_code,serial_number,device_uid,branch_name,location_name,connection_mode,status,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending',?)").bind(name,vendor,vendorLabel,model||null,firmware||null,adapterCode||null,serial||null,uid,branch||null,location||null,vendor==="Mobile GPS"||vendorLabel==="Shared Kiosk"?"mobile_gps":"on_premise_agent",session.staffId).run();
   await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'hrm.device.register','hrm','attendance_device',?,?)").bind(session.staffId,String(inserted.meta.last_row_id||uid),JSON.stringify({device_uid:uid,vendor,device_name:name,branch_name:branch||null,ingest_enabled:false})).run();
   return Response.json({success:true,message:"Device registered as Pending. Online/Offline status needs a verified on-premises physical-device probe; no inbound LAN access is opened."});
  }catch(error){return Response.json({success:false,error:"Device ID already exists or could not be saved."},{status:409});}

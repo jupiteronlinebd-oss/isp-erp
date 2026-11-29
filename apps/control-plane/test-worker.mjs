@@ -99,5 +99,109 @@ assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_resource_assignments").
 assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_domains WHERE verified_at_ms IS NOT NULL").get().n,0);
 console.log("PASS pending configuration: invalid and stale forms, license types, explicit module grants/limits, per-ISP isolation, atomic rollback, no activation");
 
+
+{
+ // Commercial catalog tests use existing registry and authenticated Master Admin.
+const catalogEnv={...env,PLATFORM_CATALOG_TENANT_ID:"isp-b"};
+const commercial=(path="/saas",options={},e=catalogEnv,c=ctx)=>call(path,options,e,c);
+const commercialSave=(values,e=catalogEnv,c=ctx,requestOrigin=origin)=>commercial("/saas",{method:"POST",headers:{Origin:requestOrigin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(values)},e,c);
+const draft={intent:"branding",revision:"0",platform_name:"Fixture platform",light_logo:"/assets/light",dark_logo:"",favicon:"",primary_color:"#123456",secondary_color:"#abcdef",primary_domain:"fixture.example.test",wildcard_suffix:"*.fixture.example.test"};
+assert.equal((await commercial("/saas",{},env)).status,503);
+assert.equal((await commercial("/saas",{},catalogEnv,{})).status,403);
+assert.equal((await commercialSave(draft,catalogEnv,ctx,"https://other.example.test")).status,403);
+assert.equal((await commercialSave({...draft,primary_domain:"bad..test"})).status,400);
+assert.equal((await commercialSave({...draft,light_logo:"javascript:alert(1)"})).status,400);
+assert.equal((await commercialSave(draft)).status,303);
+assert.equal((await commercialSave(draft)).status,409);
+assert.equal(sqlite.prepare("SELECT wildcard_suffix FROM platform_branding_settings WHERE tenant_id='isp-b'").get().wildcard_suffix,"fixture.example.test");
+assert.equal(sqlite.prepare("SELECT count(*) n FROM platform_branding_settings WHERE tenant_id='isp-a'").get().n,0);
+const service={intent:"service",revision:"0",service_id:"sample",name_en:"<Sample>",name_bn:"নমুনা",icon:"",description_en:"",description_bn:"",feature:"billing",enabled:"1"};
+assert.equal((await commercialSave({...service,feature:"nonexistent"})).status,400);
+assert.equal((await commercialSave(service)).status,303);
+assert.equal((await commercialSave({...service,revision:"1",name_en:"Changed"})).status,303);
+assert.equal((await commercialSave({...service,revision:"1",name_en:"Stale"})).status,409);
+assert.equal(sqlite.prepare("SELECT name_en FROM saas_services WHERE tenant_id='isp-b' AND service_id='sample'").get().name_en,"Changed");
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_services WHERE tenant_id='isp-a'").get().n,0);
+const plan={intent:"plan",revision:"0",service_id:"sample",plan_id:"tier",name_en:"Tier",name_bn:"স্তর",billing_cycle:"monthly",currency:"BDT",price_minor:"10000",client_limit:"",trial_days:"7",enabled:"1"};
+assert.equal((await commercialSave({...plan,price_minor:"0.1"})).status,400);
+assert.equal((await commercialSave({...plan,service_id:"missing"})).status,409);
+assert.equal((await commercialSave(plan)).status,303);
+assert.equal(sqlite.prepare("SELECT price_minor FROM saas_service_plans WHERE tenant_id='isp-b' AND plan_id='tier'").get().price_minor,10000);
+assert.equal((await commercialSave({...plan,revision:"1",price_minor:"20000"})).status,303);
+const html=await (await commercial("/saas?service=sample")).text();
+assert.ok(html.includes("Plan &amp; pricing manager")&&html.includes("20000"));
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_subscriptions").get().n,0);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_invoices").get().n,0);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_domains WHERE verified_at_ms IS NOT NULL").get().n,0);
+sqlite.exec("CREATE TRIGGER fixture_catalog_failure BEFORE INSERT ON saas_control_audit WHEN NEW.action='saas.service.save_attempt' BEGIN SELECT RAISE(ABORT,'fixture'); END");
+assert.equal((await commercialSave({...service,revision:"2",name_en:"Rollback"})).status,409);
+assert.equal(sqlite.prepare("SELECT name_en FROM saas_services WHERE tenant_id='isp-b' AND service_id='sample'").get().name_en,"Changed");
+console.log("PASS commercial catalog: configured issuer, Access and CSRF, immutable draft revisions, scoped catalog, CAS, pricing, audit rollback and no activation");
+
+
+ // Commercial client UI, independent Access audience and tenant isolation.
+const clientOrigin="https://subscriptions.example.test",clientAudience="fixture-client";
+const files=new Map();
+const clientEnv={...catalogEnv,SAAS_CLIENT_ORIGIN:clientOrigin,SAAS_CLIENT_ACCESS_AUD:clientAudience,SAAS_SUPPORT_CATEGORIES:"Billing,Technical",SAAS_ATTACHMENTS:{
+ async put(key,value){files.set(key,new Uint8Array(value))},
+ async get(key){const value=files.get(key);return value?{size:value.byteLength,body:value}:null}
+}};
+const clientCtx=email=>({access:{aud:clientAudience,getIdentity:async()=>({email})}});
+const enroll=(tenant,email,revision="0",enabled=true)=>call("/saas/members",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({intent:"membership",tenant_id:tenant,email,revision,...(enabled?{enabled:"1"}:{})})},clientEnv);
+const clientCall=(email,path="/client",options={},e=clientEnv,c=clientCtx(email))=>worker.fetch(new Request(clientOrigin+path,options),e,c);
+const clientPost=(email,values,requestOrigin=clientOrigin)=>clientCall(email,"/client",{method:"POST",headers:{Origin:requestOrigin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(values)});
+const alice="alice@example.test",bob="bob@example.test";
+assert.equal((await clientCall(alice)).status,403);
+assert.equal((await enroll("isp-a",alice)).status,303);
+assert.equal((await enroll("isp-b",bob)).status,303);
+assert.equal((await enroll("isp-b",alice)).status,409);
+assert.equal((await clientCall(alice,"/client",{},clientEnv,ctx)).status,403);
+assert.equal((await clientCall(alice,"/client",{},clientEnv,{access:{aud:[clientAudience,env.MASTER_ACCESS_AUD],getIdentity:async()=>({email:alice})}})).status,403);
+assert.equal((await clientCall(alice,"/saas")).status,404);
+assert.equal((await call("/client",{},clientEnv,clientCtx(alice))).status,403);
+assert.equal((await clientPost(alice,{intent:"business_create",display_name:"A private company",slug:"company-a"},"https://other.example.test")).status,403);
+assert.equal((await clientPost(alice,{intent:"business_create",display_name:"A private company",slug:"company-a",tenant_id:"isp-b"})).status,303);
+assert.equal((await clientPost(bob,{intent:"business_create",display_name:"B private company",slug:"company-b"})).status,303);
+const companyA=sqlite.prepare("SELECT business_id FROM saas_client_businesses WHERE tenant_id='isp-a'").get().business_id,companyB=sqlite.prepare("SELECT business_id FROM saas_client_businesses WHERE tenant_id='isp-b'").get().business_id;
+const aliceHtml=await (await clientCall(alice)).text();
+assert.ok(aliceHtml.includes("A private company")&&!aliceHtml.includes("B private company")&&aliceHtml.includes("company-a.fixture.example.test")&&aliceHtml.includes("not activated")&&aliceHtml.includes("Changed"));
+assert.equal((await clientPost(alice,{intent:"business_edit",business_id:companyB,display_name:"Wrong tenant"})).status,409);
+const order={intent:"subscribe",business_id:companyA,service_id:"sample",plan_id:"tier",revision:"2",amount_minor:"1"};
+assert.equal((await clientPost(alice,{...order,business_id:companyB})).status,409);
+assert.equal((await clientPost(alice,{...order,revision:"1"})).status,409);
+assert.equal((await clientPost(alice,order)).status,303);
+assert.equal((await clientPost(alice,order)).status,409);
+const sub=sqlite.prepare("SELECT * FROM saas_subscriptions WHERE tenant_id='isp-a'").get();
+const invoice=sqlite.prepare("SELECT * FROM saas_invoices WHERE tenant_id='isp-a'").get();
+assert.equal(sub.status,"pending");assert.equal(sub.valid_until_ms,null);
+assert.equal(invoice.amount_minor,20000);assert.equal(invoice.status,"unpaid");
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_invoices WHERE tenant_id='isp-b'").get().n,0);
+assert.equal((await clientPost(alice,{intent:"pay",invoice_id:invoice.invoice_id})).status,503);
+assert.equal(sqlite.prepare("SELECT status FROM saas_invoices WHERE tenant_id='isp-a'").get().status,"unpaid");
+assert.ok((await (await clientCall(alice)).text()).includes("Payment due"));
+assert.ok(!(await (await clientCall(bob)).text()).includes("A private company"));
+assert.equal((await clientPost(alice,{intent:"ticket",business_id:companyB,category:"Billing",subject:"Wrong",body:"Test"})).status,400);
+const supportForm=new FormData();
+for(const [k,v] of Object.entries({intent:"ticket",business_id:companyA,category:"Billing",subject:"Private support",body:"<script>not executable</script>"}))supportForm.set(k,v);
+supportForm.set("attachment",new Blob(["fixture attachment"],{type:"text/plain"}),"private.txt");
+assert.equal((await clientCall(alice,"/client",{method:"POST",headers:{Origin:clientOrigin},body:supportForm})).status,303);
+const support=sqlite.prepare("SELECT ticket_id FROM saas_support_tickets WHERE tenant_id='isp-a'").get();
+const firstReply=sqlite.prepare("SELECT reply_id,attachment_key FROM saas_ticket_replies WHERE tenant_id='isp-a'").get();
+const attachmentPath="/client/attachment?ticket="+support.ticket_id+"&reply="+firstReply.reply_id;
+assert.equal(await (await clientCall(alice,attachmentPath)).text(),"fixture attachment");
+assert.equal((await clientCall(bob,attachmentPath)).status,404);
+assert.equal((await clientPost(bob,{intent:"reply",ticket_id:support.ticket_id,body:"Wrong tenant"})).status,404);
+const thread=await (await clientCall(alice,"/client?ticket="+support.ticket_id)).text();
+assert.ok(thread.includes("&lt;script&gt;not executable&lt;/script&gt;")&&!thread.includes("<script>"));
+assert.equal((await call("/saas/members",{method:"POST",headers:{Origin:origin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({intent:"support_reply",tenant_id:"isp-a",ticket_id:support.ticket_id,body:"Support response"})},clientEnv)).status,303);
+assert.ok((await (await clientCall(alice,"/client?ticket="+support.ticket_id)).text()).includes("Support response"));
+assert.equal((await enroll("isp-a",alice,"1",false)).status,303);
+assert.equal((await clientCall(alice)).status,403);
+assert.equal((await clientCall(alice,attachmentPath)).status,403);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_module_grants WHERE tenant_id='isp-a' AND enabled=1").get().n,0);
+console.log("PASS client portal: independent Access, enrollment revocation, A/B isolation, server-priced pending invoice, disabled settlement, scoped support threads and private attachments");
+
+}
+
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");

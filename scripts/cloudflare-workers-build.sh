@@ -25,6 +25,8 @@ npm run typegen
 npx react-router typegen
 npx tsc --noEmit
 npm run test:hrm-weekly-off
+node scripts/test-hrm-cumulative-attendance.mjs
+node scripts/test-shared-browser-kiosk.mjs
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
 python3 scripts/test-customer-connection-queue.py
@@ -83,6 +85,13 @@ node scripts/test-nms-ingest-body.mjs
 python3 scripts/test-nms-runtime-schema.py
 python3 scripts/test-mobile-unified-login.py
 node scripts/test-tenant-business-boundaries.mjs
+node scripts/test-native-staff-passkey.mjs
+# Commercial CRM uses the existing isolated control-plane schema and Worker.
+node --check apps/control-plane/worker.mjs
+python3 apps/control-plane/test_registry.py
+node apps/control-plane/test-entitlements.mjs
+node apps/control-plane/test-worker.mjs
+node scripts/test-saas-paybill.mjs
 node scripts/test-mobile-client-optional-data.mjs
 node scripts/test-mobile-native-role-navigation.mjs
 python3 scripts/test-mikrotik-service-state-schema.py

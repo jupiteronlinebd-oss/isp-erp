@@ -1,6 +1,7 @@
 import type {ActionFunctionArgs} from "react-router";
 import {getStaffSession,expiredSessionCookie,hasPermission,type AuthEnv} from "../lib/auth.server";
-import {expiredClientSessionCookie} from "../lib/client-auth.server";
+import {readPppoeBillDueNotice} from "../lib/daily-billing-preflight";
+import {expiredClientSessionCookie,getClientSession} from "../lib/client-auth.server";
 import {action as resolveAccount} from "./api.mobile.unified-login";
 
 export async function action(args:ActionFunctionArgs) {
@@ -11,6 +12,15 @@ export async function action(args:ActionFunctionArgs) {
  const {kind}=await response.json() as {kind:"client"|"staff"};
  const headers=new Headers(response.headers);
  let next="/client";
+ const env=args.context.cloudflare.env as AuthEnv & {PPPOE_BILL_DUE_NOTICE_ENABLED?:string};
+ if(kind==="client"&&env.PPPOE_BILL_DUE_NOTICE_ENABLED==="true"){
+   // Use the new session only. A notice lookup failure must not break login.
+   try{
+     const cookie=headers.get("Set-Cookie")?.split(";")[0];
+     const client=cookie?await getClientSession(env,new Request(args.request.url,{headers:{Cookie:cookie}})):null;
+     if(client&&await readPppoeBillDueNotice(env.DB,client.customerId,new Date()))next="/internet-expired";
+   }catch{/* Optional notice unavailable; keep authenticated portal accessible. */}
+ }
  if(kind==="staff"){
    // Read only the newly authenticated account, even if the browser used another account earlier.
    const cookie=headers.get("Set-Cookie")?.split(";")[0];

@@ -1,4 +1,4 @@
-export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string };
+export type AuthEnv = { DB:D1Database; CACHE:KVNamespace; ADMIN_SETUP_TOKEN?:string; STAFF_SESSION_D1_MODE?:string; PAYMENT_POLICY_MODE?:string; PAYMENT_POLICY_TENANT_ID?:string; PAYMENT_POLICY_DB?:D1Database; STAFF_WEBAUTHN_ORIGIN?:string };
 export type StaffSession = { staffId:number; name:string; email:string; role:string; permissions:string[] };
 export type AdminSession = StaffSession;
 // Finite, revocable session; no ten-minute inactivity expiry.
@@ -15,6 +15,53 @@ export async function retrySessionRead<T>(read:()=>Promise<T>):Promise<T>{
  }
 }
 const ACTIVITY_REFRESH_MS=180_000;
+type StoredStaffSession={staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number;rememberMe?:boolean};
+type D1StaffSession={staff_id:number;created_at_ms:number;last_activity_at_ms:number;expires_at_ms:number;geo_enforced:number;remember_me:number;revoked_at_ms:number|null};
+// Explicit server-owned installation identity. D1-authoritative sessions are
+// never copied to legacy KV keys, so a stale cache or rollback cannot resurrect them.
+// Do not silently switch stores when D1 is unavailable.
+function sessionStoreTenant(env:AuthEnv):string|null{
+ if(!env.STAFF_SESSION_D1_MODE||env.STAFF_SESSION_D1_MODE==="kv")return null;
+ if(env.STAFF_SESSION_D1_MODE!=="authoritative")throw Error("Invalid session store configuration");
+ const id=env.PAYMENT_POLICY_TENANT_ID;
+ if(env.PAYMENT_POLICY_MODE==="owner_standalone"&&!id&&!env.PAYMENT_POLICY_DB)return "owner_standalone";
+ if(env.PAYMENT_POLICY_MODE==="central_managed"&&env.PAYMENT_POLICY_DB&&env.PAYMENT_POLICY_DB!==env.DB&&typeof id==="string"&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id))return id;
+ throw Error("Session tenant identity unavailable");
+}
+// The D1 mode reserves both rate-limit buckets atomically before password
+// verification, including successful attempts. It does not fall back to an
+// empty KV counter on error and never stores raw user identifiers or IPs.
+export async function reserveStaffLoginQuota(env:AuthEnv,emailIpDigest:string,ipDigest:string,now=Date.now()):Promise<boolean|null>{
+ const tenant=sessionStoreTenant(env);
+ if(tenant===null)return null;
+ if(!/^[0-9a-f]{64}$/.test(emailIpDigest)||!/^[0-9a-f]{64}$/.test(ipDigest)||!Number.isSafeInteger(now)||now<=0)throw Error("Invalid quota key");
+ const emailKey="account:"+emailIpDigest,ipKey="ip:"+ipDigest,expiry=now+900000;
+ const result=await env.DB.prepare("INSERT INTO staff_auth_login_limits(tenant_id,bucket_key,attempts,expires_at_ms) VALUES(?,?,1,?),(?,?,1,?) ON CONFLICT(tenant_id,bucket_key) DO UPDATE SET attempts=CASE WHEN expires_at_ms<=? THEN 1 ELSE min(attempts+1,41) END,expires_at_ms=CASE WHEN expires_at_ms<=? THEN excluded.expires_at_ms ELSE expires_at_ms END RETURNING bucket_key,attempts").bind(tenant,emailKey,expiry,tenant,ipKey,expiry,now,now).all<{bucket_key:string;attempts:number}>();
+ const account=result.results.find(x=>x.bucket_key===emailKey),ip=result.results.find(x=>x.bucket_key===ipKey);
+ if(result.results.length!==2||!account||!ip||!Number.isInteger(account.attempts)||!Number.isInteger(ip.attempts))throw Error("Quota reservation unavailable");
+ // Expired counters are non-business security housekeeping, bounded to 64
+ // rows per successful reservation. Failure cannot relax the current quota.
+ if(account.attempts===1)await env.DB.prepare("DELETE FROM staff_auth_login_limits WHERE rowid IN (SELECT rowid FROM staff_auth_login_limits WHERE tenant_id=? AND expires_at_ms<=? LIMIT 64)").bind(tenant,now).run().catch(()=>{});
+ return account.attempts<=8&&ip.attempts<=40;
+}
+async function readStoredStaffSession(env:AuthEnv,token:string,tenant=sessionStoreTenant(env)):Promise<StoredStaffSession|null>{
+ if(tenant!==null){
+  const digest=await digestHex(token);
+  const row=await retrySessionRead(()=>env.DB.prepare("SELECT staff_id,created_at_ms,last_activity_at_ms,expires_at_ms,geo_enforced,remember_me,revoked_at_ms FROM staff_auth_session_records WHERE tenant_id=? AND session_digest=?").bind(tenant,digest).first<D1StaffSession>());
+  if(!row||row.revoked_at_ms!==null||!Number.isSafeInteger(row.expires_at_ms)||row.expires_at_ms<=Date.now())return null;
+  return {staffId:row.staff_id,createdAt:row.created_at_ms,lastActivityAt:row.last_activity_at_ms,geoEnforced:row.geo_enforced===1,rememberMe:row.remember_me===1};
+ }
+ const [stored,revoked]=await Promise.all([retrySessionRead(()=>env.CACHE.get("auth:session:"+token)),retrySessionRead(()=>env.CACHE.get("auth:revoked:"+token))]);
+ if(!stored||revoked==="1")return null;
+ try{const parsed=JSON.parse(stored);return parsed&&typeof parsed==="object"&&!Array.isArray(parsed)?parsed:null;}catch{return null;}
+}
+async function revokeD1StaffSession(env:AuthEnv,tenant:string,token:string){
+ const digest=await digestHex(token),now=Date.now();
+ await env.DB.batch([
+  env.DB.prepare("UPDATE staff_auth_session_records SET revoked_at_ms=max(created_at_ms,?) WHERE tenant_id=? AND session_digest=? AND revoked_at_ms IS NULL").bind(now,tenant,digest),
+  env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest)
+ ]);
+}
 const PASSWORD_ITERATIONS=100_000;
 function bytesToHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
 function hexToBytes(value:string):Uint8Array<ArrayBuffer>{if(!/^(?:[0-9a-f]{2})+$/i.test(value))throw new Error("Invalid encoded value");const bytes=new Uint8Array(value.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(value.slice(i*2,i*2+2),16);return bytes;}
@@ -34,8 +81,18 @@ export async function staffGeoPolicyMode(env:AuthEnv,staffId:number):Promise<"di
  const policy=await retrySessionRead(()=>env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(staffId).first<{mode:string}>());
  return policy?.mode==="block"?"block":policy?.mode==="disabled"?"disabled":"alert";
 }
-export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=false,geoEnforced=false):Promise<string>{
- const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=false,geoEnforced=false,guard?:{passwordHash:string;passkeyRequired:boolean}):Promise<string>{
+ const token=bytesToHex(crypto.getRandomValues(new Uint8Array(32))),tenant=sessionStoreTenant(env);
+ if(tenant!==null){
+  const now=Date.now(),digest=await digestHex(token),ttl=(rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)*1000;
+  const args=[tenant,digest,staffId,now,now,now+ttl,geoEnforced?1:0,rememberMe?1:0];
+  const statements=[guard?env.DB.prepare("INSERT INTO staff_auth_session_records(tenant_id,session_digest,staff_id,created_at_ms,last_activity_at_ms,expires_at_ms,geo_enforced,remember_me) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM staff s JOIN staff_auth a ON a.staff_id=s.id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE s.id=? AND s.is_active=1 AND COALESCE(c.login_enabled,1)=1 AND COALESCE(c.staff_passkey_required,0)=? AND a.password_hash=? AND COALESCE(c.revoked_after_ms,0)<?)").bind(...args,staffId,guard.passkeyRequired?1:0,guard.passwordHash,now):env.DB.prepare("INSERT INTO staff_auth_session_records(tenant_id,session_digest,staff_id,created_at_ms,last_activity_at_ms,expires_at_ms,geo_enforced,remember_me) VALUES(?,?,?,?,?,?,?,?)").bind(...args)];
+  if(geoEnforced)statements.push(env.DB.prepare("INSERT INTO staff_geo_active_sessions(session_digest,staff_id,last_verified_ms) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM staff_auth_session_records WHERE tenant_id=? AND session_digest=?)").bind(digest,staffId,now,tenant,digest));
+  const result=await env.DB.batch(statements);
+  if(!result.length||result.some(r=>Number(r.meta?.changes||0)!==1))throw Error("Account changed; sign in again");
+  return token;
+ }
+ if(guard?.passkeyRequired)throw Error("Passkey session authority unavailable");
  await env.CACHE.put("auth:session:"+token,JSON.stringify({staffId,createdAt:Date.now(),geoEnforced,rememberMe}),{expirationTtl:rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
  if(geoEnforced){
   try{await env.DB.prepare("INSERT INTO staff_geo_active_sessions(session_digest,staff_id,last_verified_ms) VALUES(?,?,?)").bind(await digestHex(token),staffId,Date.now()).run();}
@@ -45,16 +102,14 @@ export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=f
 }
 export async function isStaffGeoEnforced(env:AuthEnv,request:Request):Promise<boolean>{
  const token=readSessionToken(request);if(!token)return false;
- const data=await env.CACHE.get("auth:session:"+token);if(!data)return false;
- try{return JSON.parse(data).geoEnforced===true}catch{return false}
+ return (await readStoredStaffSession(env,token))?.geoEnforced===true;
 }
 // Only a server-checked alert policy may refresh stale monitoring metadata.
 // This updates an existing geo row; it never creates or extends an auth session.
 export async function refreshStaffGeoVerification(env:AuthEnv,request:Request,options:{allowStale?:boolean}={}):Promise<boolean>{
  const token=readSessionToken(request);if(!token)return false;
- const key="auth:session:"+token,stored=await env.CACHE.get(key);if(!stored)return false;
- const parsed=JSON.parse(stored) as {geoEnforced?:boolean};
- if(!parsed.geoEnforced)return false;
+ const parsed=await readStoredStaffSession(env,token);
+ if(!parsed?.geoEnforced)return false;
  const digest=await digestHex(token),last=await env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>();
  if(!last||(!options.allowStale&&Date.now()-Number(last.last_verified_ms)>GEO_VERIFICATION_TTL_MS))return false;
  const verifiedAt=Date.now();
@@ -66,7 +121,13 @@ export async function refreshStaffGeoVerification(env:AuthEnv,request:Request,op
 export const createStaffSession=createAdminSession;
 export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void>{
  const token=readSessionToken(request);
- if(token)await Promise.all([env.CACHE.put("auth:revoked:"+token,"1",{expirationTtl:Math.max(SESSION_TTL_SECONDS,REMEMBER_SESSION_TTL_SECONDS)}),env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
+ if(!token)return;
+ // Invalidate any memoized read from this request and its derived requests.
+ const scope=verificationScopes.get(request);
+ if(scope){scope.invalidated=true;scope.promise=undefined;verificationScopes.delete(request);}
+ const tenant=sessionStoreTenant(env);
+ if(tenant!==null){await revokeD1StaffSession(env,tenant,token);return;}
+ await Promise.all([env.CACHE.put("auth:revoked:"+token,"1",{expirationTtl:Math.max(SESSION_TTL_SECONDS,REMEMBER_SESSION_TTL_SECONDS)}),env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
 }
 export const destroyStaffSession=destroyAdminSession;
 /** Current database permissions shared by interactive sessions and scheduled work.
@@ -85,11 +146,11 @@ export async function currentStaffPermissions(db:D1Database,staffId:number,role:
 // Memoize only explicitly registered read-only requests, never cross-request
 // authorization. React Router receives a derived Request; the Worker binds
 // that request to the original scope before dispatch.
-type VerificationScope={db:D1Database;cache:KVNamespace;token:string;promise?:Promise<StaffSession|null>};
+type VerificationScope={db:D1Database;cache:KVNamespace;token:string;mode?:string;policyMode?:string;tenant?:string;policyDb?:D1Database;invalidated?:boolean;promise?:Promise<StaffSession|null>};
 const verificationScopes=new WeakMap<Request,VerificationScope>();
 export function beginStaffVerification(env:AuthEnv,request:Request):void{
  const token=readSessionToken(request);
- if(token&&request.method==="GET")verificationScopes.set(request,{db:env.DB,cache:env.CACHE,token});
+ if(token&&request.method==="GET")verificationScopes.set(request,{db:env.DB,cache:env.CACHE,token,mode:env.STAFF_SESSION_D1_MODE,policyMode:env.PAYMENT_POLICY_MODE,tenant:env.PAYMENT_POLICY_TENANT_ID,policyDb:env.PAYMENT_POLICY_DB});
 }
 export function shareStaffVerification(original:Request,derived:Request):void{
  const scope=verificationScopes.get(original);
@@ -111,9 +172,11 @@ export function sessionVerifyReason(error:unknown):string{
 export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false,options:{throwOnError?:boolean}={}):Promise<StaffSession|null>{
  try{
   const scope=verificationScopes.get(request);
-  if(!touchActivity&&scope&&scope.db===env.DB&&scope.cache===env.CACHE&&scope.token===readSessionToken(request)){
+  if(scope?.invalidated)return null;
+  if(!touchActivity&&scope&&scope.db===env.DB&&scope.cache===env.CACHE&&scope.mode===env.STAFF_SESSION_D1_MODE&&scope.policyMode===env.PAYMENT_POLICY_MODE&&scope.tenant===env.PAYMENT_POLICY_TENANT_ID&&scope.policyDb===env.PAYMENT_POLICY_DB&&scope.token===readSessionToken(request)){
    scope.promise??=verifyStaffSession(env,request,false,{throwOnError:true});
    const result=await scope.promise;
+   if(scope.invalidated)return null;
    return result?{...result,permissions:[...result.permissions]}:null;
   }
   return await verifyStaffSession(env,request,touchActivity,{throwOnError:true});
@@ -123,17 +186,21 @@ async function verifyStaffSession(env:AuthEnv,request:Request,touchActivity=fals
  const token=readSessionToken(request);if(!token)return null;
  let stage="kv_session";
  try{
-  const key="auth:session:"+token;const [stored,revoked]=await Promise.all([env.CACHE.get(key),env.CACHE.get("auth:revoked:"+token)]);if(!stored||revoked==="1")return null;
-  let parsed:{staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number;rememberMe?:boolean}|null;
-  try{parsed=JSON.parse(stored)}catch{return null;}
-  if(!parsed||typeof parsed!=="object")return null;
+  const key="auth:session:"+token,tenant=sessionStoreTenant(env);
+  if(tenant!==null)stage="d1_session";
+  const parsed=await readStoredStaffSession(env,token,tenant);
+  if(!parsed)return null;
   const staffId=Number(parsed.staffId);
-  if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
+  if(!Number.isSafeInteger(staffId)||staffId<=0){
+   if(tenant!==null)await revokeD1StaffSession(env,tenant,token);else await env.CACHE.delete(key);
+   return null;
+  }
   stage="staff_account";
   const staff=await retrySessionRead(()=>env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>());
   if(!staff||Number(staff.is_active)!==1||Number(staff.login_enabled)!==1||
    !Number.isFinite(Number(parsed.createdAt))||Number(parsed.createdAt)<=Number(staff.revoked_after_ms)){
-   await env.CACHE.delete(key);return null;
+   if(tenant!==null)await revokeD1StaffSession(env,tenant,token);else await env.CACHE.delete(key);
+   return null;
   }
   const admin=staff.role==="admin"||staff.role==="super_admin";
   // GPS delays revoke only explicitly blocked employees. The current role and
@@ -149,13 +216,20 @@ async function verifyStaffSession(env:AuthEnv,request:Request,touchActivity=fals
     // This is a location-security expiry, not an attendance absence or payroll deduction.
     await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'security.geofence.location_timeout','security','staff',?,?)")
       .bind(staffId,String(staffId),JSON.stringify({seconds_without_verified_location:Math.max(60,Math.floor((Date.now()-last)/1000))})).run().catch(()=>{});
-    await Promise.all([env.CACHE.delete(key),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).run()]);
+    if(tenant!==null)await revokeD1StaffSession(env,tenant,token);
+    else await Promise.all([env.CACHE.delete(key),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).run()]);
     return null;
    }
   }
   // Only the explicit activity heartbeat extends the idle TTL; background API traffic does not.
   stage="activity";
-  if(touchActivity&&(!Number.isFinite(parsed.lastActivityAt)||Date.now()-Number(parsed.lastActivityAt)>=ACTIVITY_REFRESH_MS))await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
+  if(touchActivity&&(!Number.isFinite(parsed.lastActivityAt)||Date.now()-Number(parsed.lastActivityAt)>=ACTIVITY_REFRESH_MS)){
+   if(tenant!==null){
+    const now=Date.now(),ttl=(parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS)*1000;
+    const updated=await env.DB.prepare("UPDATE staff_auth_session_records SET last_activity_at_ms=?,expires_at_ms=? WHERE tenant_id=? AND session_digest=? AND staff_id=? AND revoked_at_ms IS NULL AND expires_at_ms>? AND last_activity_at_ms<=?").bind(now,now+ttl,tenant,await digestHex(token),staffId,now,now).run();
+    if(Number(updated.meta?.changes||0)!==1)return null;
+   }else await env.CACHE.put(key,JSON.stringify({...parsed,staffId,createdAt:parsed.createdAt||Date.now(),lastActivityAt:Date.now()}),{expirationTtl:parsed.rememberMe?REMEMBER_SESSION_TTL_SECONDS:SESSION_TTL_SECONDS});
+  }
   stage="permissions";
   return{staffId:Number(staff.id),name:staff.name,email:staff.email,role:staff.role,permissions:await currentStaffPermissions(env.DB,staffId,staff.role)};
  }catch(error){console.error("staff_session_verify_failed",{stage,reason:sessionVerifyReason(error),ray:request.headers.get("CF-Ray")||undefined});if(options.throwOnError)throw error;return null;}

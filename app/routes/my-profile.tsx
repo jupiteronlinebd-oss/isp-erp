@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useRevalidator } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
+import { registerBrowserPasskey } from "../lib/passkey-browser";
 
 const tabs = [
   "Personal Information",
@@ -9,6 +10,7 @@ const tabs = [
   "Change Email",
   "Activity Log",
   "Login History",
+  "Passkey & Recovery",
 ] as const;
 type Tab = (typeof tabs)[number];
 type Profile = {
@@ -437,6 +439,27 @@ function ProfileForm({
     </>
   );
 }
+function PasskeyEnrollment(){
+  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[codes,setCodes]=useState<string[]>([]);
+  async function setup(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(busy||codes.length)return;
+    const form=new FormData(event.currentTarget),password=String(form.get("current_password")||"");
+    if(!password)return;
+    setBusy(true);setError("");
+    try{
+      const begin=new FormData();begin.set("intent","passkey_begin");begin.set("current_password",password);
+      const options=await requestProfile<{challenge:string;rpId:string;userHandle:string;userName:string}>("",begin);
+      const registration=await registerBrowserPasskey(options);
+      const finish=new FormData();finish.set("intent","passkey_finish");finish.set("current_password",password);finish.set("challenge",options.challenge);finish.set("registration",JSON.stringify(registration));
+      const response=await requestProfile<{recoveryCodes:string[]}>("",finish);
+      if(!Array.isArray(response.recoveryCodes)||response.recoveryCodes.length!==8||response.recoveryCodes.some(code=>typeof code!=="string"||!/^[0-9a-f]{32}$/.test(code)))throw Error("Enrollment result unavailable. Use authorized account recovery if already enrolled.");
+      setCodes(response.recoveryCodes);
+    }catch(e){setError(e instanceof Error?e.message:"Passkey setup failed.");}finally{setBusy(false);}
+  }
+  if(codes.length)return <section><h3>Save your 8 recovery codes now</h3><p>Each code can be used once with your password. They will not be shown again. Earlier staff sessions are revoked.</p><textarea aria-label="One-time recovery codes" readOnly rows={8} value={codes.join("\n")} style={{width:"100%",fontFamily:"monospace"}}/><button type="button" onClick={()=>void navigator.clipboard?.writeText(codes.join("\n"))}>Copy codes</button><p><a href="/login">I have saved the codes — sign in again</a></p></section>;
+  return <section><p>Register a passkey on this verified HTTPS origin. Your password and biometric/security-key verification will both be required at the next login. Store the eight recovery codes privately. Setup is unavailable until the tenant security configuration and D1 migration are ready.</p><form onSubmit={setup} className="profile-form"><label>Current password<input name="current_password" type="password" autoComplete="current-password" required maxLength={256}/></label><button type="submit" disabled={busy}>{busy?"Verifying…":"Register passkey"}</button></form>{error&&<p role="alert">{error}</p>}</section>;
+}
+
 export default function MyProfile() {
   const { t } = useUiLanguage(),
     [tab, setTab] = useState<Tab>(tabs[0]),
@@ -508,7 +531,7 @@ export default function MyProfile() {
             </nav>
             <div className="profile-pane">
               <h2>{t(tab)}</h2>
-              {tab === tabs[4] || tab === tabs[5] ? (
+              {tab === tabs[6] ? <PasskeyEnrollment key={tab}/> : tab === tabs[4] || tab === tabs[5] ? (
                 <History key={tab} login={tab === tabs[5]} />
               ) : (
                 <ProfileForm

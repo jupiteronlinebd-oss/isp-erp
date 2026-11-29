@@ -1,5 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { reconcileAttendanceDay } from "../lib/hrm-attendance-reconcile.server";
+import {allowedPunches,type HrmPunchName} from "../lib/hrm-punch-state";
+import {resolveSharedKiosk,kioskMembershipGuard,kioskGuardBindings,type KioskContext} from "../lib/hrm-shared-kiosk.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 const admin=(s:any)=>s.role==="admin"||s.role==="super_admin";
 const haversineMeters=(aLat:number,aLon:number,bLat:number,bLon:number)=>{
@@ -11,17 +13,21 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
  if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
  if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Staff Attendance permission not granted. Ask Admin to allow hrm.attendance.self for your assigned role.",required_permission:"hrm.attendance.self"},{status:403});
+ let kiosk:KioskContext|null;
+ try{kiosk=await resolveSharedKiosk(env,request,session.staffId);}catch{return Response.json({success:false,error:"This browser kiosk is not authorized for your employee account. Ask Admin."},{status:403,headers:{"Cache-Control":"no-store"}});}
  const url=new URL(request.url);const month=url.searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
  if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))return Response.json({success:false,error:"Invalid month"},{status:400});
  const {results}=await env.DB.prepare("SELECT id,staff_id,date,check_in,check_out,status,gross_hours,break_minutes,work_hours,overtime_hours FROM employee_attendance WHERE staff_id=? AND substr(date,1,7)=? ORDER BY date DESC LIMIT 40").bind(session.staffId,month).all();
  const punches=await env.DB.prepare("SELECT id,occurred_at,punch_type,source,processing_status FROM hrm_attendance_events WHERE staff_id=? AND substr(occurred_at,1,7)=? ORDER BY occurred_at DESC,id DESC LIMIT 160").bind(session.staffId,month).all();
- return Response.json({success:true,attendance:results||[],punches:punches.results||[]},{headers:{"Cache-Control":"no-store"}});
+ return Response.json({success:true,attendance:results||[],punches:punches.results||[],sharedKiosk:Boolean(kiosk)},{headers:{"Cache-Control":"no-store"}});
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return Response.json({success:false,error:"Invalid request"},{status:403});
  const env=context.cloudflare.env as AuthEnv;const session=await getStaffSession(env,request);
  if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
  if(!admin(session)&&!hasPermission(session,"hrm.attendance.self"))return Response.json({success:false,error:"Staff Attendance permission not granted. Ask Admin to allow hrm.attendance.self for your assigned role.",required_permission:"hrm.attendance.self"},{status:403});
+ let kiosk:KioskContext|null;
+ try{kiosk=await resolveSharedKiosk(env,request,session.staffId);}catch{return Response.json({success:false,error:"This browser kiosk is not authorized for your employee account. Ask Admin."},{status:403,headers:{"Cache-Control":"no-store"}});}
  const envWithFiles=env as AuthEnv & {CUSTOMER_DOCUMENTS?:R2Bucket};
  if(!envWithFiles.CUSTOMER_DOCUMENTS)return Response.json({success:false,error:"Private attendance selfie storage is unavailable. Contact HR."},{status:503});
  if(!(request.headers.get("Content-Type")||"").toLowerCase().startsWith("multipart/form-data"))return Response.json({success:false,error:"A fresh camera selfie is required with each Mobile GPS punch."},{status:415});
@@ -54,7 +60,14 @@ export async function action({request,context}:ActionFunctionArgs){
  const locationNeedsReview=!verifiedSite;
  const locationReviewReason=!siteChecks.length?"no_approved_site":!matched?"outside_approved_site":!verifiedSite?"approximate_gps":null;
  const now=new Date();const localBangladesh=new Date(now.getTime()+6*60*60*1000).toISOString();const date=localBangladesh.slice(0,10);const stamp=localBangladesh.replace("Z","+06:00");const ip=request.headers.get("CF-Connecting-IP")||"unknown";const ua=(request.headers.get("User-Agent")||"").slice(0,512);
- const prior=await env.DB.prepare("SELECT check_in FROM employee_attendance WHERE staff_id=? AND date=? LIMIT 1").bind(session.staffId,date).first<{check_in:string|null}>();
+ const prior=await env.DB.prepare("SELECT check_in,check_out FROM employee_attendance WHERE staff_id=? AND date=? LIMIT 1").bind(session.staffId,date).first<{check_in:string|null;check_out:string|null}>();
+ let kioskSnapshot:{n:number;max_id:number}|null=null;
+ if(kiosk){
+  const daily=await env.DB.prepare("SELECT id,occurred_at,punch_type,processing_status FROM hrm_attendance_events WHERE staff_id=? AND substr(occurred_at,1,10)=? AND processing_status IN ('processed','pending') ORDER BY occurred_at,id LIMIT 301").bind(session.staffId,date).all<{id:number;occurred_at:string;punch_type:string;processing_status:string}>();
+  const evidence=daily.results||[];
+  if(evidence.length>300||!allowedPunches(prior,evidence,true)[punch as HrmPunchName])return Response.json({success:false,error:"Punch unavailable for the current shift or awaiting HR review."},{status:409});
+  kioskSnapshot={n:evidence.length,max_id:evidence.reduce((max,e)=>Math.max(max,e.id),0)};
+ }else{
  if(punch==="check_in"&&prior?.check_in)return Response.json({success:false,error:"আজ Check In আগেই রেকর্ড হয়েছে। আবার Check In করা যাবে না।"},{status:409});
  if(punch==="check_out"&&!prior?.check_in)return Response.json({success:false,error:"Check-out-এর আগে যেকোনো অনুমোদিত উৎস থেকে Check-in করতে হবে।"},{status:409});
  if(["break_start","break_end","check_out"].includes(String(punch))){
@@ -71,10 +84,12 @@ export async function action({request,context}:ActionFunctionArgs){
   if(punch==="check_out"&&breakOpen)return Response.json({success:false,error:"Lunch চলছে, আগে Lunch In দিন।"},{status:409});
   if(punch==="check_out"&&done?.check_out)return Response.json({success:false,error:"আজ Check-out আগেই সম্পন্ন হয়েছে।"},{status:409});
  }
+ }
  const locked=await env.DB.prepare("SELECT id FROM payroll WHERE staff_id=? AND month=? AND status IN ('approved','paid') LIMIT 1").bind(session.staffId,date.slice(0,7)).first();
  const manualConflict=await env.DB.prepare("SELECT id FROM employee_attendance WHERE staff_id=? AND date=? AND lower(status) IN ('absent','leave','on_leave') LIMIT 1").bind(session.staffId,date).first();
+ if(kiosk&&(locked||manualConflict||locationNeedsReview))return Response.json({success:false,error:"Shared kiosk requires verified location and an unlocked attendance day. Contact HR."},{status:409});
  const status=locked||manualConflict||locationNeedsReview?"pending":"processed";
- const metadata=JSON.stringify({attendance_location_id:reviewSite?.id??null,attendance_location:reviewSite?.name??null,location_verification:locationVerification,gps_accuracy_m:accuracy,site_distance_m:reviewSite?Number(reviewSite.distance.toFixed(1)):null,site_radius_m:reviewSite?Number(reviewSite.radius_m):null,gps_fix_age_ms:ageMs,gps_review_reason:locationReviewReason,origin:"browser_geolocation",client_user_agent:ua,selfie_required:true});
+ const metadata=JSON.stringify({attendance_location_id:reviewSite?.id??null,attendance_location:reviewSite?.name??null,location_verification:locationVerification,gps_accuracy_m:accuracy,site_distance_m:reviewSite?Number(reviewSite.distance.toFixed(1)):null,site_radius_m:reviewSite?Number(reviewSite.radius_m):null,gps_fix_age_ms:ageMs,gps_review_reason:locationReviewReason,origin:kiosk?"shared_browser_kiosk":"browser_geolocation",kiosk_device_id:kiosk?.deviceId??null,client_user_agent:ua,selfie_required:true});
  const digestBytes=new Uint8Array(await crypto.subtle.digest("SHA-256",photoBytes));
  const sha256=Array.from(digestBytes,b=>b.toString(16).padStart(2,"0")).join("");
  const suffix=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -83,6 +98,13 @@ export async function action({request,context}:ActionFunctionArgs){
  catch{return Response.json({success:false,error:"Could not save private selfie evidence. Attendance was not recorded."},{status:503});}
  let inserted;
  try{
+  if(kiosk&&kioskSnapshot){
+   // Recheck current membership, same-day evidence and payroll fences inside
+   // the INSERT. Concurrent clicks or revocation during selfie upload fail closed.
+   const seq="staff_id=? AND substr(occurred_at,1,10)=? AND processing_status IN ('processed','pending')";
+   inserted=await env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,staff_id,occurred_at,punch_type,source,latitude,longitude,location_accuracy,raw_payload_json,processing_status,selfie_r2_key,selfie_sha256,selfie_captured_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE "+kioskMembershipGuard+" AND (SELECT count(*) FROM hrm_attendance_events WHERE "+seq+")=? AND (SELECT coalesce(max(id),0) FROM hrm_attendance_events WHERE "+seq+")=? AND NOT EXISTS(SELECT 1 FROM payroll WHERE staff_id=? AND month=? AND status IN ('approved','paid')) AND NOT EXISTS(SELECT 1 FROM employee_attendance WHERE staff_id=? AND date=? AND lower(status) IN ('absent','leave','on_leave'))")
+    .bind(kiosk.deviceId,session.staffId,stamp,punch,"Mobile GPS",lat,lon,accuracy,metadata,status,selfieKey,sha256,new Date(capturedAt).toISOString(),...kioskGuardBindings(kiosk,session.staffId),session.staffId,date,kioskSnapshot.n,session.staffId,date,kioskSnapshot.max_id,session.staffId,date.slice(0,7),session.staffId,date).run();
+  }else
   inserted=await env.DB.prepare("INSERT INTO hrm_attendance_events(device_id,staff_id,occurred_at,punch_type,source,latitude,longitude,location_accuracy,raw_payload_json,processing_status,selfie_r2_key,selfie_sha256,selfie_captured_at) SELECT NULL,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM hrm_attendance_events WHERE staff_id=? AND source='Mobile GPS' AND punch_type=? AND substr(occurred_at,1,10)=?)")
    .bind(session.staffId,stamp,punch,"Mobile GPS",lat,lon,accuracy,metadata,status,selfieKey,sha256,new Date(capturedAt).toISOString(),session.staffId,punch,date).run();
  }catch{
@@ -94,6 +116,6 @@ export async function action({request,context}:ActionFunctionArgs){
   return Response.json({success:false,error:"আজকের Mobile GPS "+punch+" আগেই রেকর্ড হয়েছে। Device-এর Punch আলাদা History-তে থাকবে।"},{status:409});
  }
  const result=status==="processed"?await reconcileAttendanceDay(env.DB,session.staffId,date):{reconciled:false,needsReview:true};
- await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,punch,"hrm","employee_attendance",String(session.staffId)+":"+date,JSON.stringify({punch_type:punch,at:stamp,latitude:lat,longitude:lon,accuracy,attendance_location_id:reviewSite?.id??null,attendance_location:reviewSite?.name??null,location_verification:locationVerification,gps_review_reason:locationReviewReason,site_distance_m:reviewSite?Number(reviewSite.distance.toFixed(1)):null,site_radius_m:reviewSite?Number(reviewSite.radius_m):null,gps_age_ms:ageMs,ip,user_agent:ua,source:"Mobile GPS",status,reconciled:result.reconciled,selfie_sha256:sha256,selfie_stored:true})).run();
+ await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,punch,"hrm","employee_attendance",String(session.staffId)+":"+date,JSON.stringify({punch_type:punch,at:stamp,latitude:lat,longitude:lon,accuracy,attendance_location_id:reviewSite?.id??null,attendance_location:reviewSite?.name??null,location_verification:locationVerification,gps_review_reason:locationReviewReason,site_distance_m:reviewSite?Number(reviewSite.distance.toFixed(1)):null,site_radius_m:reviewSite?Number(reviewSite.radius_m):null,gps_age_ms:ageMs,ip,user_agent:ua,source:"Mobile GPS",kiosk_device_id:kiosk?.deviceId??null,status,reconciled:result.reconciled,selfie_sha256:sha256,selfie_stored:true})).run();
  return Response.json({success:true,message:status==="pending"?"GPS Punch saved for HR review; finalized payroll and prior attendance were unchanged.":punch==="check_in"?"GPS Check-in saved.":punch==="check_out"?"GPS Check-out saved.":punch==="break_start"?"Lunch Out saved.":"Lunch In saved. Break time recorded.",at:stamp,location:reviewSite?.name||"Location needs review",location_verification:locationVerification,gps_accuracy_m:accuracy,site_distance_m:reviewSite?Number(reviewSite.distance.toFixed(1)):null,site_radius_m:reviewSite?Number(reviewSite.radius_m):null,source:"Mobile GPS",reconciled:result.reconciled,selfie_saved:true,requires_review:status==="pending"},{status:status==="pending"?202:200,headers:{"Cache-Control":"no-store"}});
 }

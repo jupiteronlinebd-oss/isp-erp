@@ -15,6 +15,7 @@ export default function HomeScreen() {
   const { identity, loading, login, logout } = useAuth();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [recoveryCode,setRecoveryCode]=useState('');
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState('');
@@ -23,7 +24,7 @@ export default function HomeScreen() {
   const t=(v:string)=>language==='bn'?(bn[v]||v):v;
   const openModule=(key:StaffModuleKey)=>{if(key==='hrm'){router.push('/attendance');return;}router.push({pathname:'/operations',params:{module:key,language}});};
   const openPasswordRecovery=()=>{const target=`${ERP_ORIGIN}/forgot-password`;if(Platform.OS==='web'&&typeof window!=='undefined')window.location.assign(target);else void Linking.openURL(target);};
-  const submit=async()=>{if(busy)return;setMessage('');if(!identifier.trim()){setMessage(t('Identity is required'));return;}if(!password){setMessage(t('Password is required'));return;}setBusy(true);try{await login({identifier:identifier.trim(),password});setPassword('');}catch(e){setMessage(e instanceof Error?e.message:'Unable to connect.');}finally{setBusy(false);}};
+  const submit=async()=>{if(busy)return;setMessage('');if(!identifier.trim()){setMessage(t('Identity is required'));return;}if(!password){setMessage(t('Password is required'));return;}setBusy(true);try{if(recoveryCode.trim())await login({identifier:identifier.trim(),password,recoveryCode:recoveryCode.trim()});else await login({identifier:identifier.trim(),password});setPassword('');setRecoveryCode('');}catch(e){setMessage(e instanceof Error?e.message:'Unable to connect.');}finally{setBusy(false);}};
   if(loading)return <SafeAreaView style={styles.center}><ActivityIndicator color="#0685b5"/><Text style={styles.muted}>{t('Connecting securely…')}</Text></SafeAreaView>;
   if(identity)return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.page}>
     <View style={styles.header}><View><Text style={styles.kicker}>JUPITERBD ERP</Text><Text style={styles.title}>{t('Welcome')}, {identity.name}</Text><Text style={styles.muted}>{identity.kind==='client'?t('Client self-service portal'):identity.role}</Text></View><Pressable onPress={()=>void logout()} style={styles.outline}><Text style={styles.outlineText}>{t('Sign out')}</Text></Pressable></View>
@@ -44,6 +45,7 @@ export default function HomeScreen() {
     <View style={styles.premiumForm}>
       <TextInput value={identifier} onChangeText={setIdentifier} placeholder={language==='bn'?'ইউজার আইডি':'User ID'} placeholderTextColor="#687589" autoCapitalize="none" autoCorrect={false} style={styles.premiumInput} accessibilityLabel="Client Code or User Name"/>
       <View style={styles.passwordRow}><TextInput value={password} onChangeText={setPassword} placeholder={t('Password')} placeholderTextColor="#687589" secureTextEntry={!showPassword} autoCapitalize="none" style={styles.passwordInput} onSubmitEditing={()=>void submit()} accessibilityLabel={t('Password')}/><Pressable accessibilityRole="button" accessibilityLabel={showPassword?t('Hide password'):t('Show password')} onPress={()=>setShowPassword(!showPassword)} style={styles.eyeButton}><Text style={styles.eyeText}>{showPassword?t('Hide'):t('Show')}</Text></Pressable></View>
+      <TextInput value={recoveryCode} onChangeText={setRecoveryCode} placeholder={language==='bn'?'রিকভারি কোড (প্রযোজ্য হলে)':'Recovery code (if required)'} placeholderTextColor="#687589" secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={32} style={styles.premiumInput} accessibilityLabel="Single-use recovery code"/>
       <View style={[styles.optionsRow,{justifyContent:'flex-end'}]}><Pressable onPress={openPasswordRecovery} accessibilityRole="link" accessibilityLabel={language==='bn'?'স্টাফ পাসওয়ার্ড পুনরুদ্ধার':'Staff password recovery'}><Text style={styles.forgotText}>{language==='bn'?'স্টাফ পাসওয়ার্ড পুনরুদ্ধার':'Staff password recovery'}</Text></Pressable></View>
       <Text style={styles.recoveryHint}>{language==='bn'?'গ্রাহক হলে পোর্টাল পাসওয়ার্ড পুনরায় সেট করতে আপনার ISP-র অনুমোদিত সহায়তায় যোগাযোগ করুন।':'Customers: contact your ISP’s authorized support to reset portal credentials.'}</Text>
       {!!message&&<Text accessibilityRole="alert" style={styles.error}>{message}</Text>}

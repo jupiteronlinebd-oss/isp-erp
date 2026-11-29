@@ -108,3 +108,36 @@ const tzPart=(type)=>timezoneParts.find(p=>p.type===type)?.value;
 assert.equal([tzPart("year"),tzPart("month"),tzPart("day"),tzPart("hour"),tzPart("minute")].join("-"),
   "2026-11-16-00-05","UTC 18:05 must be next calendar day 00:05 Dhaka");
 console.log("PASS: preserve all cron triggers; Dhaka 00:05; read-only expiry stats/VIP; protected API; no deletes, SMS or disconnects");
+
+{
+
+ // Run the actual read-only notice helper against isolated customer/invoice fixtures.
+ const ts=(await import("typescript")).default;
+ const load=(source,imports={})=>{
+  const m={exports:{}};
+  new Function("exports","module","require",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(m.exports,m,k=>{if(!Object.hasOwn(imports,k))throw Error(k);return imports[k]});
+  return m.exports;
+ };
+ const {readPppoeBillDueNotice}=load(service,{"./customer-grace":load(read("app/lib/customer-grace.ts"))});
+ const noticeDb=new DatabaseSync(":memory:");
+ noticeDb.exec(`CREATE TABLE customers(id INTEGER PRIMARY KEY,status TEXT,billing_status TEXT,protocol_type TEXT,archived_at TEXT,expire_date TEXT,is_vip INTEGER);
+ CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+ CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,archived_at TEXT,status TEXT,due_date TEXT,amount REAL);
+ CREATE TABLE payments(invoice_id INTEGER,payment_status TEXT,amount REAL);
+ INSERT INTO settings VALUES('auto_off_enabled','true'),('auto_off_grace_days','7');
+ `);
+ const insert=noticeDb.prepare("INSERT INTO customers VALUES(?,?,?,?,?,?,?)");
+ const invoice=noticeDb.prepare("INSERT INTO invoices VALUES(?,?,NULL,'unpaid','2026-11-01',100)");
+ for(let id=1;id<=8;id++){insert.run(id,id===5?"inactive":"active","active",id===6?"ipoe":"pppoe",id===4?"2026-11-01":null,id===3?"2026-11-24":"2026-11-01",id===2?1:0);invoice.run(id,id);}
+ noticeDb.exec("INSERT INTO settings VALUES('billing.customer_grace_until.7','2026-11-29'); INSERT INTO payments VALUES(8,'completed',100)");
+ const handle={prepare:sql=>({all:()=>({results:noticeDb.prepare(sql).all()}),bind:(...args)=>({first:()=>noticeDb.prepare(sql).get(...args)||null})})};
+ const when=new Date("2026-11-28T18:05:00Z");
+ assert.equal(await readPppoeBillDueNotice(handle,1,when),true);
+ for(let id=2;id<=8;id++)assert.equal(await readPppoeBillDueNotice(handle,id,when),false,"ineligible customer "+id);
+ assert.equal(await readPppoeBillDueNotice(handle,999,when),false);
+ noticeDb.exec("UPDATE settings SET value='false' WHERE key='auto_off_enabled'");
+ assert.equal(await readPppoeBillDueNotice(handle,1,when),false);
+ noticeDb.close();
+ console.log("PASS authenticated PPPoE bill-due decision: existing grace/VIP/status/debt safeguards; no router mutation");
+
+}

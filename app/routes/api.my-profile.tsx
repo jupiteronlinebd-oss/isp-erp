@@ -7,6 +7,8 @@ import {
   isSameOrigin,
   type AuthEnv,
 } from "../lib/auth.server";
+import {readSessionToken,reserveStaffLoginQuota} from "../lib/auth.server";
+import {configuredPasskeyScope,readPasskeyRequirement,passkeyUserHandle,issueNativeChallenge,enrollNativePasskey,type RegistrationWire} from "../lib/staff-webauthn.server";
 import { permittedStaffDocumentAction } from "../lib/hrm-staff-document-access.server";
 import { normalizeBangladeshMobile } from "../lib/customer-onboarding-otp.server";
 import { STAFF_DOCUMENT_MAX_BYTES } from "../lib/hrm-staff-document-utils";
@@ -190,6 +192,32 @@ export async function action(args: ActionFunctionArgs) {
   const intent = get("intent"),
     id = session.staffId,
     db = env.DB;
+  if (intent === "passkey_begin" || intent === "passkey_finish") {
+    const scope=configuredPasskeyScope(env,id,request),token=readSessionToken(request);
+    if(!scope||!token)return fail("Passkey enrollment is not configured on this verified origin.",503);
+    const password=get("current_password");
+    if(!password||password.length>256)return fail("Current password required.",400);
+    try {
+      const state=await readPasskeyRequirement(env,id);
+      if(!state.schemaReady||state.required)return fail("A passkey is already enrolled or setup is unavailable. Use the authorized account recovery procedure.",409);
+      const ip=request.headers.get("CF-Connecting-IP")||"unknown";
+      const allowed=await reserveStaffLoginQuota(env,await digestHex("passkey-enroll|"+id+"|"+ip),await digestHex(ip));
+      if(allowed!==true)return fail("Too many attempts. Try again in 15 minutes.",429);
+      const auth=await db.prepare("SELECT password_hash,password_salt,iterations FROM staff_auth WHERE staff_id=?").bind(id).first<{password_hash:string;password_salt:string;iterations:number}>();
+      if(!auth||!await verifyPassword(password,auth.password_hash,auth.password_salt,auth.iterations))return fail("Current password is incorrect.",403);
+      const sessionDigest=await digestHex(token);
+      if(intent==="passkey_begin"){
+        const challenge=await issueNativeChallenge(db,scope,"register",auth.password_hash,sessionDigest);
+        return reply({success:true,challenge,rpId:scope.rpId,userHandle:await passkeyUserHandle(scope),userName:session.email||String(id)});
+      }
+      const challenge=get("challenge"),raw=get("registration");
+      if(!challenge||!raw||raw.length>30000)return fail("Invalid passkey registration.",400);
+      const codes=await enrollNativePasskey(db,scope,auth.password_hash,sessionDigest,challenge,JSON.parse(raw) as RegistrationWire);
+      // Codes are shown once and never stored in plaintext. The enrollment
+      // transaction advances the account revocation fence for older sessions.
+      return reply({success:true,recoveryCodes:codes,signIn:true});
+    }catch{return fail("Passkey setup failed or changed. Do not retry a successful enrollment; use the account recovery procedure if needed.",409);}
+  }
   if (intent === "photo") {
     if (!permittedStaffDocumentAction(session, id, "upload"))
       return fail("Photo upload permission required.", 403);
