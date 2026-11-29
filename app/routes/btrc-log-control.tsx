@@ -9,7 +9,8 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const session=await getStaffSession(env,request);
  if(!session)throw new Response("Unauthorized",{status:401});
  if(!(session.role==="admin"||session.role==="super_admin"||hasPermission(session,"btrc.accounting.manage")))throw new Response("Forbidden",{status:403});
- return {canManage:session.role==="admin"||session.role==="super_admin"};
+ const requested=new URL(request.url).searchParams.get("tab");
+ return {initialTab:requested==="forensic"?"forensic":requested==="disk"?"disk":"servers"};
 }
 type Tab="servers"|"forensic"|"disk";
 type Server={id:string;server_name:string;os_type:string;connection_mode:string;listen_bind_ip:string;syslog_port:number;query_api_port:number;priority_role:"primary"|"backup";max_storage_gb:number;retention_days:number;status:string;last_heartbeat_at:string|null;config_version:number;applied_config_version:number;offline_alert_pending:number};
@@ -18,9 +19,9 @@ const card:React.CSSProperties={border:"1px solid #dbe3ef",borderRadius:14,backg
 const field:React.CSSProperties={display:"grid",gap:6,fontSize:12,fontWeight:650,color:"#334155"};
 const input:React.CSSProperties={width:"100%",boxSizing:"border-box",padding:10,border:"1px solid #cbd5e1",borderRadius:8};
 const button:React.CSSProperties={border:0,borderRadius:8,padding:"10px 14px",background:"#174ea6",color:"#fff",fontWeight:700,cursor:"pointer"};
-const initial={server_name:"",os_type:"ubuntu_linux",connection_mode:"remote_public",listen_bind_ip:"",syslog_port:5514,query_api_port:8443,priority_role:"primary",max_storage_gb:100,retention_days:90};
+const initial={server_name:"",os_type:"ubuntu_linux",connection_mode:"remote_public",listen_bind_ip:"",syslog_port:0,query_api_port:0,priority_role:"primary",max_storage_gb:100,retention_days:90};
 export default function BtrcLogControl(){
- const {t}=useUiLanguage();const [tab,setTab]=useState<Tab>("servers");
+ const {initialTab}=useLoaderData<typeof loader>();const {t}=useUiLanguage();const [tab,setTab]=useState<Tab>(initialTab);
  const [data,setData]=useState<{settings:Settings;servers:Server[];selected_server_id:string|null}|null>(null);
  const [form,setForm]=useState(initial);const [edit,setEdit]=useState<Server|null>(null);const [notice,setNotice]=useState("");const [error,setError]=useState("");const [busy,setBusy]=useState(false);const [pairing,setPairing]=useState<{id:string;token:string}|null>(null);
  const [disk,setDisk]=useState<Settings>({log_module_enabled:1,local_btrc_disk_log_enabled:0,max_local_log_gb:10,retention_days:90,auto_purge_enabled:1,alert_on_server_offline:1});
