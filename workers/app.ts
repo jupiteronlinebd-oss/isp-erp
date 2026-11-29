@@ -4,6 +4,7 @@ import {collectionKeyPrefix,collectionPreset,routerCollection,inventoryCollectio
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import { rollupNmsMetrics } from "./lib/nms-rollup";
+import {monitoringGate,monitoringInstallation,type MonitoringEnvironment} from "../app/lib/monitoring-product";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
 import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
@@ -1404,6 +1405,10 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const page = documentPath(path);
+    if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
+      const productResponse=await monitoringGate(env as MonitoringEnvironment,request,page);
+      if(productResponse)return securityHeaders(productResponse);
+    }
     if (path === "/__manifest") {
       // Older open tabs still ask for lazy route patches after a deployment.
       // Tell their router to load the current document and its bundled manifest.
@@ -1555,6 +1560,12 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
+      if(!await monitoringInstallation(env as MonitoringEnvironment))return;
+      if(event.cron==="*/5 * * * *")await detectNmsDeviceOutages(env.DB);
+      if(event.cron==="0 2 * * *")await rollupNmsMetrics(env.DB);
+      return;
+    }
     // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
     // Keep the existing 5-minute invoice queue, operator PPPoE controls, and
     // the original HRM / BTRC schedule and all storage retention untouched.

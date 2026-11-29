@@ -35,6 +35,7 @@ import "./styles/settings-workspace.css";
 import "./styles/global-layout-margins.css";
 import "./styles/unified-search.css";
 import "./styles/support-assistant.css";
+import "./styles/monitoring-product.css";
 import { SupportLauncher } from "./components/SupportLauncher";
 import { useCustomerUpdates } from "./lib/customer-updates";
 
@@ -83,6 +84,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
     .catch((error) => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"X-Verify-Reason":sessionVerifyReason(error),"Retry-After":"10"}}); });
   if (!session) return { language,ui:null,brand,portalStudio:null,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  if((runtime as {ISP_PRODUCT_MODE?:string}).ISP_PRODUCT_MODE==="monitoring")return {
+    monitoring:true,language,ui:null,brand,portalStudio:null,appearance:await readAppearance(env.DB),stats:null,subscription:null,
+    sessionRole:session.role,assignedRoleNames:[] as string[],staffPhotoId:null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions
+  };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
@@ -211,7 +216,8 @@ export default function App() {
   const smsEnabled=Boolean(rootData && "smsModuleEnabled" in rootData && rootData.smsModuleEnabled===true);
   const withoutSms=(items:UiNavItem[]):UiNavItem[]=>items.filter(item=>!item.routeKey||destinations[item.routeKey]?.path!=="/modules/sms").map(item=>({...item,children:withoutSms(item.children)}));
   const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = rootData ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
-  useCustomerUpdates(Boolean(sessionRole));
+  const monitoring=Boolean(rootData&&"monitoring" in rootData&&rootData.monitoring);
+  useCustomerUpdates(Boolean(sessionRole)&&!monitoring);
   const location = useLocation();
   const [appliedAppearance, setAppliedAppearance] = useState<Appearance | null>(null);
   useEffect(() => { setAppliedAppearance(null); }, [appearance]);
@@ -222,8 +228,8 @@ export default function App() {
   useEffect(()=>{if(!brand)return;
     const favicon=document.querySelector<HTMLLinkElement>("link[rel=icon]")||document.head.appendChild(document.createElement("link"));
     favicon.rel="icon";favicon.href=imageUrl(brand.faviconMode,brand.faviconAsset,"/jupiter-logo.svg")||"data:,";
-    if(location.pathname!=="/login")document.title=brand.companyName+" | ISP ERP";
-  },[brand,location.pathname]);
+    if(location.pathname!=="/login")document.title=brand.companyName+(monitoring?" | Network monitoring":" | ISP ERP");
+  },[brand,location.pathname,monitoring]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const preferencesMenu = useRef<HTMLDivElement>(null);
@@ -329,6 +335,10 @@ export default function App() {
     document.addEventListener("keydown",focusSearch);
     return()=>document.removeEventListener("keydown",focusSearch);
   },[location.pathname]);
+  if(monitoring)return <UnifiedAppShell className="monitor-shell" appearance={appearance?.studio} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined}>
+    <header><strong>{brand?.companyName} · Network monitoring</strong><nav aria-label="Monitoring"><a href="#monitor-inventory">Inventory</a><a href="#network-map">Fiber map</a><a href="#nms-devices">Devices &amp; agents</a></nav>
+    <button type="button" onClick={async()=>{const response=await fetch("/api/logout",{method:"POST",credentials:"same-origin"});if(response.ok)window.location.assign("/login");}}>Sign out</button></header><Outlet context={{stats:null}}/>
+  </UnifiedAppShell>;
   if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined}><Outlet context={{ stats }} />{["/client","/client/usage"].includes(location.pathname)&&<SupportLauncher company={brand?.companyName}/>}</UnifiedAppShell>;
   return (
     <UnifiedAppShell className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
