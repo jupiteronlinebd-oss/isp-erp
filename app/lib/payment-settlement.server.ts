@@ -52,7 +52,26 @@ async function ensurePayment(db:D1Database,paymentId:number){
  * code alone: the provider order and payment must be verified separately.
  * A missing, archived or ambiguous code is treated as unmatched.
  */
-export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string){
+export async function resolvePaybillCustomerCode(db:D1Database,rawCode:string,strictKind?:"reference"|"phone"){
+ // Strict SMS evidence matching uses the same canonical resolver but never
+ // falls through from an explicitly supplied reference to a phone lookup.
+ if(strictKind){
+  const code=rawCode.trim();
+  type Match={id:number;client_code:string;archived_at:string|null};
+  const noMatch={matched:false as const,reason:"unknown_code" as const};
+  if(!/^[A-Za-z0-9+][A-Za-z0-9._/+ -]{0,63}$/.test(code))return {matched:false as const,reason:"invalid_code" as const};
+  let rows:Match[];
+  if(strictKind==="reference"){
+   rows=(await db.prepare("SELECT DISTINCT id,client_code,archived_at FROM (SELECT id,client_code,archived_at FROM customers WHERE trim(client_code)=? COLLATE NOCASE OR trim(username)=? COLLATE NOCASE UNION ALL SELECT c.id,c.client_code,c.archived_at FROM legacy_client_codes l JOIN customers c ON c.id=l.customer_id WHERE l.client_code=? COLLATE NOCASE) LIMIT 2").bind(code,code,code).all<Match>()).results||[];
+  }else{
+   const mobile=code.replace(/[ -]/g,"").replace(/^\+/,"").replace(/^88(?=01)/,"");
+   if(!/^01[3-9][0-9]{8}$/.test(mobile))return noMatch;
+   const normalized="replace(replace(replace(trim(phone),' ',''),'-',''),'+','')";
+   rows=(await db.prepare("SELECT id,client_code,archived_at FROM customers WHERE archived_at IS NULL AND "+normalized+" IN (?,?) LIMIT 2").bind(mobile,"88"+mobile).all<Match>()).results||[];
+  }
+  if(rows.length>1)return {matched:false as const,reason:"ambiguous_code" as const};
+  return rows.length===1&&rows[0].archived_at===null&&rows[0].client_code?{matched:true as const,customerId:rows[0].id,customerCode:rows[0].client_code}:noMatch;
+ }
  // DB must be the authenticated installation's isolated business binding.
  const code=rawCode.trim();
  if(!/^[A-Za-z0-9+][A-Za-z0-9._/+ -]{0,63}$/.test(code))

@@ -121,6 +121,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  return response({success:true,paymentLogos,extendedScopes,resellers,extendedScopesReady,effectiveFeatures,roleMappings,masterLink,allowedProviders,modes:modes.filter(m=>permitsGateway(policy,m.gateway)),branches:(branches.results||[]).filter(b=>assigned===null||assigned.some(a=>a.branch_id===b.id)),pops:(pops.results||[]).filter(p=>allowed(p.branch_id,p.id)),scopes:(scopes.results||[]).filter(x=>allowed(x.branch_id,x.pop_id)&&permitsGateway(policy,x.provider)),merchants:visibleMerchants.map(m=>({...m,last_verification_at:evidenceById.get(String(m.id))||null,last_callback_at:callbackById.get(m.id)||null})),
   callbackOrigin:new URL(request.url).origin,
   credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
+  canManageMfs:Boolean(scopeTenant)&&assigned===null&&permitsFeature(policy,"configure_credentials")&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
   canEdit:permitsFeature(policy,"configure_credentials")&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
   note:"Auto applies only after server-to-server merchant verification; it never trusts a redirect or customer-entered TrxID."});
 }
@@ -341,9 +342,62 @@ function ApplicablePortals({rows,options,resellers,accountId,canEdit,ready}:{
  </div>;
 }
 
+
+type MfsConfigRow={id:number;provider:string;receiver_number:string;allowed_senders:string;environment:string;auto_renew_enabled:number;is_enabled:number};
+type MfsDeviceRow={device_uuid:string;device_name:string;assigned_providers:string;is_active:number;revoked_at:string|null;last_seen_at:string|null};
+type MfsLogRow={id:number;provider:string;parsed_trx_id:string|null;parsed_amount:number|null;payer_mask:string|null;parsed_reference:string|null;matched_customer_id:number|null;match_method:string;status:string;audit_note:string;created_at:string};
+type MfsSnapshot={mode:string;providers:string[];configs:MfsConfigRow[];devices:MfsDeviceRow[];logs:MfsLogRow[]};
+const mfsProviderLabels:Record<string,string>={bkash_personal:"bKash Personal",bkash_merchant_sms:"bKash Merchant SMS",nagad_personal:"Nagad Personal",nagad_merchant_sms:"Nagad Merchant SMS",rocket_personal:"Rocket Personal",upay_personal:"upay Personal"};
+function PersonalMfsPanel(){
+ const [data,setData]=useState<MfsSnapshot|null>(null);
+ const [notice,setNotice]=useState("");
+ const [provider,setProvider]=useState("");
+ const [receiver,setReceiver]=useState("");
+ const [oneTimeSecret,setOneTimeSecret]=useState("");
+ const [busy,setBusy]=useState(false);
+ const pending=useRef(false),alive=useRef(false);
+ const load=async(signal?:AbortSignal)=>{
+  const res=await fetch("/api/mfs-listener-management",{cache:"no-store",credentials:"same-origin",signal});
+  const value=await res.json();
+  if(!res.ok||!value.success)throw Error(value.error||"MFS settings unavailable");
+  if(alive.current){setData(value);setProvider(p=>value.providers.includes(p)?p:value.providers[0]||"");}
+ };
+ useEffect(()=>{alive.current=true;const controller=new AbortController();void load(controller.signal).catch(e=>{if(alive.current&&!controller.signal.aborted)setNotice(e instanceof Error?e.message:"MFS settings unavailable");});return ()=>{alive.current=false;controller.abort();};},[]);
+ const save=async(payload:Record<string,unknown>)=>{
+  if(pending.current)return;
+  pending.current=true;setBusy(true);setNotice("");setOneTimeSecret("");
+  try{
+   const res=await fetch("/api/mfs-listener-management",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+   const value=await res.json();if(!res.ok||!value.success)throw Error(value.error||"Unable to save");
+   if(!alive.current)return;
+   if(typeof value.webhookSecret==="string")setOneTimeSecret(value.webhookSecret);
+   setNotice(value.message||"Saved");await load();
+  }catch(e){if(alive.current)setNotice(e instanceof Error?e.message:"Check existing settings before retrying.");}
+  finally{pending.current=false;if(alive.current)setBusy(false);}
+ };
+ return <section aria-label="Personal and Merchant SMS Auto-Settlement"><div className="pg-mfs-row"><h2>Personal &amp; Merchant SMS Auto-Settlement</h2><span className="pg-badge">Sandbox / {data?.mode==="review-only"?"Review only":"OFF"}</span><button type="button" disabled={busy} onClick={()=>void load().catch(()=>setNotice("Refresh unavailable"))}>Refresh</button></div>
+ <p className="pg-muted">SMS is evidence, not independent proof of payment. Automatic settlement and PPPoE renewal require verified funds; existing manual approval remains mandatory when verification is unavailable.</p>
+ {notice&&<p role="status">{notice}</p>}
+ {!data?<p role="status">Receiver configuration not available.</p>:<div className="pg-mfs-grid">
+ <section className="pg-panel"><h3>Receiver Settings</h3><form className="pg-mfs-form" onSubmit={e=>{e.preventDefault();void save({intent:"create_config",provider,receiver_number:receiver});}}>
+ <label>Provider<select value={provider} onChange={e=>setProvider(e.target.value)} required>{data.providers.map(p=><option value={p} key={p}>{mfsProviderLabels[p]||p}</option>)}</select></label>
+ <label>Receiver number<input value={receiver} onChange={e=>setReceiver(e.target.value)} required maxLength={16} autoComplete="off" inputMode="tel"/></label>
+ <button type="submit" className="pg-primary pg-full-field" disabled={busy||!provider}>Create sandbox receiver (OFF)</button></form>
+ <p className="pg-muted">Webhook endpoint: <code>/api/mfs-personal-webhook</code></p>
+ {oneTimeSecret&&<section className="pg-panel"><h3>Webhook secret — shown once</h3><p className="pg-mfs-secret">{oneTimeSecret}</p><div className="pg-mfs-row"><button type="button" onClick={()=>void navigator.clipboard.writeText(oneTimeSecret).then(()=>setNotice("Secret copied")).catch(()=>setNotice("Copy manually"))}>Copy</button><button type="button" onClick={()=>setOneTimeSecret("")}>Hide</button></div></section>}
+ <div className="pg-mfs-table">{data.configs.map(c=><div key={c.id} className="pg-panel"><strong>{mfsProviderLabels[c.provider]||c.provider} · {c.receiver_number}</strong><p className="pg-muted">Config #{c.id} · {c.environment} · Sender: {c.allowed_senders} · Secret: configured</p><div className="pg-mfs-row">
+ <label><input type="checkbox" checked={c.is_enabled===1} disabled={busy||(data.mode!=="review-only"&&c.is_enabled!==1)} onChange={e=>void save({intent:"configure",id:c.id,enabled:e.target.checked,autoRenew:c.auto_renew_enabled===1})}/> Review intake</label>
+ <label><input type="checkbox" checked={c.auto_renew_enabled===1} disabled={busy} onChange={e=>void save({intent:"configure",id:c.id,enabled:c.is_enabled===1,autoRenew:e.target.checked})}/> Auto-Renew preference (verification required)</label></div></div>)}</div>
+ </section>
+ <section className="pg-panel"><h3>Authorized Receiver Devices</h3><p className="pg-muted">Register from an explicitly opted-in administrator Android installation. Approval is separate; revoked devices require new enrollment.</p>
+ <div className="pg-mfs-table">{data.devices.length===0?<p>No registered devices.</p>:data.devices.map(d=><div key={d.device_uuid} className="pg-panel"><strong>{d.device_name}</strong><p className="pg-muted">{d.revoked_at?"Revoked":d.is_active?"Approved":"Pending approval"} · {d.assigned_providers}</p><small>Last seen: {d.last_seen_at||"Never"}</small><div className="pg-mfs-row"><button type="button" disabled={busy||!!d.revoked_at||d.is_active===1} onClick={()=>void save({intent:"approve",device_uuid:d.device_uuid})}>Approve</button><button type="button" disabled={busy||!!d.revoked_at} onClick={()=>void save({intent:"revoke",device_uuid:d.device_uuid})}>Revoke</button></div></div>)}</div>
+ </section>
+ <section className="pg-panel pg-mfs-logs"><h3>Incoming SMS &amp; Manual Review Logs</h3><div className="pg-mfs-table"><table><thead><tr>{["Time","Provider","TrxID","Amount (BDT)","Payer","Reference","Candidate","Status","Action"].map(x=><th key={x}>{x}</th>)}</tr></thead><tbody>{data.logs.map(l=><tr key={l.id}><td>{l.created_at}</td><td>{mfsProviderLabels[l.provider]||l.provider}</td><td>{l.parsed_trx_id||"—"}</td><td>{l.parsed_amount===null?"—":(l.parsed_amount/100).toFixed(2)}</td><td>{l.payer_mask||"—"}</td><td>{l.parsed_reference||"—"}</td><td>{l.matched_customer_id??"—"} · {l.match_method}</td><td><strong>{l.status}</strong><p>{l.audit_note}</p></td><td>{l.status!=="DUPLICATE_TRX"&&l.status!=="REJECTED_SPOOF"&&l.status!=="SETTLED"&&<Link to={l.matched_customer_id?"/billing/collections?customer_id="+encodeURIComponent(String(l.matched_customer_id)):"/billing/collections"}>Verify &amp; manual collection</Link>}</td></tr>)}</tbody></table>{!data.logs.length&&<p>No evidence received.</p>}</div></section></div>}</section>;
+}
+
 export default function PaymentSettings(){
  const {t}=useUiLanguage();
- const [activeTab,setActiveTab]=useState<"gateways"|"permissions">("gateways");
+ const [activeTab,setActiveTab]=useState<"gateways"|"permissions"|"mfs">("gateways");
  const [category,setCategory]=useState("All");
  const [filterBranch,setFilterBranch]=useState("");
  const [filterPop,setFilterPop]=useState("");
@@ -360,7 +414,7 @@ export default function PaymentSettings(){
  const [merchantPop,setMerchantPop]=useState("");
  const [draftEnvironment,setDraftEnvironment]=useState("sandbox");
  const [desiredEnabled,setDesiredEnabled]=useState(false);
-  const data=useLoaderData<typeof loader>() as {success:boolean;paymentLogos:Record<string,string>;extendedScopes:ExtendedScopeRow[];resellers:ScopeOption[];extendedScopesReady:boolean;effectiveFeatures:Array<{key:string;allowed:boolean}>;roleMappings:Array<{role_key:string;role_name:string;permission_key:string;allowed:number}>;masterLink:string|null;allowedProviders:string[];branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string;activation_at_ms:number|null;expiry_at_ms:number|null;last_verification_at?:string|null;last_callback_at?:string|null}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;credentialStorageReady:boolean;callbackOrigin:string;error?:string;note:string};
+  const data=useLoaderData<typeof loader>() as {success:boolean;paymentLogos:Record<string,string>;extendedScopes:ExtendedScopeRow[];resellers:ScopeOption[];extendedScopesReady:boolean;effectiveFeatures:Array<{key:string;allowed:boolean}>;roleMappings:Array<{role_key:string;role_name:string;permission_key:string;allowed:number}>;masterLink:string|null;allowedProviders:string[];branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string;activation_at_ms:number|null;expiry_at_ms:number|null;last_verification_at?:string|null;last_callback_at?:string|null}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;canManageMfs?:boolean;credentialStorageReady:boolean;callbackOrigin:string;error?:string;note:string};
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string;masked?:Record<string,string>}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  const defaultBranch=data.branches.length===1?String(data.branches[0].id):"";
@@ -428,10 +482,39 @@ export default function PaymentSettings(){
  @media(min-width:1280px) and (max-width:1439px){.pg-toolbar{gap:6px}.pg-toolbar h1{font-size:16px}.pg-filters select{width:80px}.pg-pills button{padding-inline:4px}.pg-toolbar-actions button{padding-inline:5px}}
  @media(max-width:600px){.pg-page{padding:8px}.pg-toolbar-actions{margin-left:0}.pg-filters{flex-wrap:wrap}.pg-filters select{width:110px}.pg-pills{flex-basis:100%}.pg-validity-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.pg-validity-grid>fieldset{grid-column:1/-1}.pg-portal-checks{grid-template-columns:1fr}.pg-actions .pg-primary{flex-basis:100%}}
  @media(max-width:360px){.pg-field-grid{grid-template-columns:minmax(0,1fr)}}
+ /* Preserve #902 geometry and compact control heights. Only typography/ink,
+    responsive toolbar capacity, and the separate MFS settings panel change. */
+ .pg-page{--pg-ink:#0f172a;--pg-label:#1e293b;--pg-secondary:#334155;color:var(--pg-ink)}
+ .dark .pg-page,.j-shell[data-theme="dark"] .pg-page{--pg-ink:#fff;--pg-label:#f1f5f9;--pg-secondary:#cbd5e1}
+ .pg-page h2,.pg-page h3,.pg-page .pg-master-title strong{font-size:16px;line-height:1.25;font-weight:700;color:var(--pg-ink)}
+ .pg-page label,.pg-page fieldset legend,.pg-detail label,.pg-radio label,.pg-portal-checks label,.pg-validity-grid .pg-radio label{font-size:12px;line-height:1.25;font-weight:600;color:var(--pg-label)}
+ .pg-page input:not([type=hidden]):not([type=checkbox]):not([type=radio]),.pg-page select,.pg-page textarea{font-size:14px;font-weight:600;color:var(--pg-ink)}
+ .pg-page button:not(.page-help-button),.pg-toolbar-actions a,.pg-page .pg-primary{font-size:14px;font-weight:700;line-height:1.2}
+ .pg-page .pg-list-name strong,.pg-pills button{font-size:14px;font-weight:700;color:var(--pg-ink)}
+ .pg-page .pg-list-name small,.pg-page .pg-muted,.pg-page .pg-mode-note,.pg-page .pg-advanced summary,.pg-page .pg-vault{font-size:12px;font-weight:600;color:var(--pg-secondary)}
+ .pg-page .pg-badge,.pg-page .pg-status{font-size:11px;font-weight:700}
+ .pg-page .pg-primary,.pg-page .pg-primary:hover{color:white;background:#006ba1;border-color:#006ba1}
+ .pg-page .pg-toolbar-actions{gap:4px}.pg-page .pg-toolbar-actions a{padding:6px}
+ .pg-page .pg-toolbar-actions button{font-size:12px;padding:4px 6px}
+ .pg-page .pg-pills button{padding:3px 6px}
+ .pg-page .pg-validity-grid input[type=date]{font-size:14px!important}
+ .pg-page .pg-filters select{width:clamp(76px,8vw,124px)}
+ .pg-mfs-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+ .pg-mfs-table{overflow:auto;max-height:360px}
+ .pg-mfs-table table{width:100%;border-collapse:collapse;font-size:12px}
+ .pg-mfs-table td,.pg-mfs-table th{text-align:left;border-bottom:1px solid var(--pg-border);padding:7px;vertical-align:top;overflow-wrap:anywhere}
+ .pg-mfs-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .pg-mfs-form label{display:grid;gap:4px}
+ .pg-mfs-form .pg-full-field{grid-column:1/-1}
+ .pg-mfs-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0}
+ .pg-mfs-secret{overflow-wrap:anywhere;word-break:break-all}
+ @media(min-width:1280px){.pg-mfs-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.pg-mfs-logs{grid-column:1/-1}}
+ @media(max-width:600px){.pg-mfs-form{grid-template-columns:minmax(0,1fr)}}
+
 `}</style>
- <header className="pg-toolbar"><div className="pg-toolbar-title"><h1>{t("Payment Gateways")}</h1></div>{activeTab==="gateways"&&<><div className="pg-filters"><label>Branch <select value={filterBranch} onChange={e=>{setFilterBranch(e.target.value);setMerchantBranch(e.target.value||null);setFilterPop("");setMerchantPop("");setSelectedAccount("");setAccountPopup(null);}}><option value="">All branches</option>{data.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label><label>POP <select value={filterPop} onChange={e=>{setFilterPop(e.target.value);setMerchantPop(e.target.value);setSelectedAccount("");setAccountPopup(null);}}><option value="">All POPs</option>{data.pops.filter(p=>!filterBranch||String(p.branch_id)===filterBranch).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div><div className="pg-pills">{["All","Mobile Banking","PayBill","Cards & International","Webhook"].map(c=><button key={c} className="pg-tab" aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}</div></>}<div className="pg-toolbar-actions"><button type="button" aria-pressed={activeTab==="permissions"} onClick={()=>setActiveTab(activeTab==="gateways"?"permissions":"gateways")}>{activeTab==="gateways"?"ISP & Roles":"Back to Gateways"}</button><Link className="pg-primary" to="/billing/payment-settlements">{t("View Payment Settlements")}</Link></div></header>
+ <header className="pg-toolbar"><div className="pg-toolbar-title"><h1>{t("Payment Gateways")}</h1></div>{activeTab==="gateways"&&<><div className="pg-filters"><label>Branch <select value={filterBranch} onChange={e=>{setFilterBranch(e.target.value);setMerchantBranch(e.target.value||null);setFilterPop("");setMerchantPop("");setSelectedAccount("");setAccountPopup(null);}}><option value="">All branches</option>{data.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label><label>POP <select value={filterPop} onChange={e=>{setFilterPop(e.target.value);setMerchantPop(e.target.value);setSelectedAccount("");setAccountPopup(null);}}><option value="">All POPs</option>{data.pops.filter(p=>!filterBranch||String(p.branch_id)===filterBranch).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div><div className="pg-pills">{["All","Mobile Banking","PayBill","Cards & International","Webhook"].map(c=><button key={c} className="pg-tab" aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}</div></>}<div className="pg-toolbar-actions">{data.canManageMfs&&<button type="button" aria-label="Personal & Merchant SMS Auto-Settlement" aria-pressed={activeTab==="mfs"} onClick={()=>{setAccountPopup(null);setActiveTab(activeTab==="mfs"?"gateways":"mfs")}}>MFS SMS</button>}<button type="button" aria-pressed={activeTab==="permissions"} onClick={()=>{setAccountPopup(null);setActiveTab(activeTab==="permissions"?"gateways":"permissions")}}>{activeTab==="permissions"?"Back":"ISP & Roles"}</button><Link className="pg-primary" to="/billing/payment-settlements">{t("View Payment Settlements")}</Link></div></header>
  <div className="pg-feedback">{actionData?.message&&<p role="status">{actionData.message}</p>}{actionData?.error&&<p role="alert" style={{color:"#b42318"}}>{actionData.error}</p>}{copyNotice&&<p role="status">{copyNotice}</p>}</div>
- {activeTab==="permissions"?<div style={{display:"grid",gap:16}}><section className="pg-card" style={{borderTopColor:"#7A2382"}}><h2>ISP / Tenant Gateway &amp; Feature Access</h2><p className="pg-muted">Effective access for this installation. Only the authenticated Central Master Admin can edit ISP grants.</p><div className="pg-meta">{known.map(c=><div key={c.id}><span>{c.name}</span><b>{providers.includes(c.id)?"Allowed":"Blocked"}</b></div>)}{data.effectiveFeatures.map(f=><div key={f.key}><span>{f.key.replaceAll("_"," ")}</span><b>{f.allowed?"Allowed":"Blocked"}</b></div>)}</div>{data.masterLink?<a href={data.masterLink}>Manage ISP permissions in Master Admin</a>:<p className="pg-muted">Master Admin origin has not been configured for this installation.</p>}</section><section className="pg-card" style={{borderTopColor:"#0088cc"}}><h2>Staff Role Payment Permissions</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",fontSize:12,textAlign:"left"}}><thead><tr><th>Role</th><th>Permission</th><th>Mapping</th></tr></thead><tbody>{data.roleMappings.map(r=><tr key={r.role_key+r.permission_key}><td>{r.role_name}</td><td>{r.permission_key}</td><td>{r.allowed?"Allowed":"Blocked"}</td></tr>)}</tbody></table></div><p className="pg-muted">Stored custom-role grants; effective access also depends on Central Policy and existing server checks. Built-in administrator roles remain protected.</p>{data.roleMappings.length>0&&<Link to="/staff-permissions">Manage staff roles</Link>}<h3>Manual collection settings</h3>{SETTLEMENT_GATEWAYS.filter(g=>["cash","manual_send_money"].includes(g)&&providers.includes(g)).map(g=><Form method="post" key={g}><input type="hidden" name="gateway" value={g}/><label>{labels[g]} <select name="settlement_mode" defaultValue={data.modes.find(m=>m.gateway===g)?.settlement_mode||"manual"} disabled={!data.canEdit}><option value="manual">Manual</option><option value="auto">Auto</option></select></label><button disabled={!data.canEdit}>Save Mode</button></Form>)}</section></div>:<>
+ {activeTab==="mfs"&&data.canManageMfs?<PersonalMfsPanel/>:activeTab==="permissions"?<div style={{display:"grid",gap:16}}><section className="pg-card" style={{borderTopColor:"#7A2382"}}><h2>ISP / Tenant Gateway &amp; Feature Access</h2><p className="pg-muted">Effective access for this installation. Only the authenticated Central Master Admin can edit ISP grants.</p><div className="pg-meta">{known.map(c=><div key={c.id}><span>{c.name}</span><b>{providers.includes(c.id)?"Allowed":"Blocked"}</b></div>)}{data.effectiveFeatures.map(f=><div key={f.key}><span>{f.key.replaceAll("_"," ")}</span><b>{f.allowed?"Allowed":"Blocked"}</b></div>)}</div>{data.masterLink?<a href={data.masterLink}>Manage ISP permissions in Master Admin</a>:<p className="pg-muted">Master Admin origin has not been configured for this installation.</p>}</section><section className="pg-card" style={{borderTopColor:"#0088cc"}}><h2>Staff Role Payment Permissions</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",fontSize:12,textAlign:"left"}}><thead><tr><th>Role</th><th>Permission</th><th>Mapping</th></tr></thead><tbody>{data.roleMappings.map(r=><tr key={r.role_key+r.permission_key}><td>{r.role_name}</td><td>{r.permission_key}</td><td>{r.allowed?"Allowed":"Blocked"}</td></tr>)}</tbody></table></div><p className="pg-muted">Stored custom-role grants; effective access also depends on Central Policy and existing server checks. Built-in administrator roles remain protected.</p>{data.roleMappings.length>0&&<Link to="/staff-permissions">Manage staff roles</Link>}<h3>Manual collection settings</h3>{SETTLEMENT_GATEWAYS.filter(g=>["cash","manual_send_money"].includes(g)&&providers.includes(g)).map(g=><Form method="post" key={g}><input type="hidden" name="gateway" value={g}/><label>{labels[g]} <select name="settlement_mode" defaultValue={data.modes.find(m=>m.gateway===g)?.settlement_mode||"manual"} disabled={!data.canEdit}><option value="manual">Manual</option><option value="auto">Auto</option></select></label><button disabled={!data.canEdit}>Save Mode</button></Form>)}</section></div>:<>
  {!data.branches.length&&<p role="status" className="pg-muted">No authorized branches · Ask Super Admin for Branch/POP access.</p>}
  <div className="pg-split"><nav className="pg-master" aria-label="Payment providers"><div className="pg-master-title"><strong>Payment providers</strong><small className="pg-muted">{cards.length} allowed</small></div>{cards.filter(c=>category==="All"||c.category===category).map(c=>{
  const rows=data.merchants.filter(m=>matchesProvider(m.provider,c.id)&&withinScope(m));

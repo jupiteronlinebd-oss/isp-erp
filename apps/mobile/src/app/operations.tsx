@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/auth-context';
-import { apiRequest, type MobileIdentity } from '@/lib/api';
+import { apiRequest, canEnrollMfsDevice, readMfsEnrollment, saveMfsEnrollment, clearMfsEnrollment, type MobileIdentity } from '@/lib/api';
 import { canOpenStaffModule, findStaffModule, hasStaffPermission, isStaffAdministrator, staffDataPath, type StaffModule } from '@/lib/staff-modules';
 
 type Row = Record<string, unknown>;
@@ -273,6 +273,77 @@ function DataCard({ module, tab, item, t, onChangeStatus }: { module: string; ta
   </View>;
 }
 
+
+/** Enrollment-only UI. A real, audited Android SMS/notification receiver
+ * must be supplied and signed/device-tested before any capture is enabled.
+ * This Web/Expo build requests no SMS/notification access. */
+function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
+  const [providers,setProviders]=useState<string[]>([]);
+  const [selected,setSelected]=useState<string[]>([]);
+  const [name,setName]=useState('');
+  const [registered,setRegistered]=useState(false);
+  const [consent,setConsent]=useState(false);
+  const [notice,setNotice]=useState('Listener OFF · native receiver not yet verified.');
+  const [busy,setBusy]=useState(false);
+  const inFlight=useRef(false),generation=useRef(0);
+  const refresh=async()=>{
+    const seq=++generation.current;
+    if(!canEnrollMfsDevice(identity))return;
+    try{
+      const response=await apiRequest('/api/mfs-listener-management?purpose=enrollment');
+      const result=await response.json();
+      if(seq!==generation.current)return;
+      if(!response.ok||!result.success)throw Error(result.error||'Enrollment unavailable');
+      setProviders(Array.isArray(result.providers)?result.providers.filter((p:unknown):p is string=>typeof p==='string'):[]);
+      const existing=await readMfsEnrollment(identity);
+      if(seq!==generation.current)return;
+      setRegistered(Boolean(existing));
+      if(existing){
+        const status=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'device_status',device_uuid:existing.deviceUuid,device_token:existing.deviceToken})});
+        const v=await status.json();
+        if(seq!==generation.current)return;
+        setNotice(status.ok&&v.success?(v.revoked?'Device revoked · capture OFF':v.active?'Device approved · capture OFF pending native receiver':'Pending approval · capture OFF'):'Enrollment unavailable · capture OFF');
+      }
+    }catch{if(seq===generation.current)setNotice('Enrollment unavailable · capture OFF');}
+  };
+  useEffect(()=>{void refresh();return ()=>{generation.current++;};},[identity.staffId,identity.role]);
+  const enroll=async()=>{
+    if(inFlight.current||!canEnrollMfsDevice(identity)||registered||!consent||!name.trim()||!selected.length)return;
+    inFlight.current=true;setBusy(true);
+    try{
+      const response=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'enroll',device_name:name.trim(),providers:selected,consent:true})});
+      const result=await response.json();
+      if(!response.ok||!result.success)throw Error('Enrollment denied');
+      await saveMfsEnrollment(identity,result.deviceUuid,result.deviceToken);
+      setConsent(false);setRegistered(true);setNotice('Pending approval in ERP · capture OFF');
+    }catch{setNotice('Enrollment not confirmed. Review ERP devices before retrying.');}
+    finally{setBusy(false);inFlight.current=false;}
+  };
+  const revoke=async()=>{
+    if(inFlight.current||!canEnrollMfsDevice(identity))return;
+    inFlight.current=true;setBusy(true);
+    try{
+      const existing=await readMfsEnrollment(identity);
+      if(existing){const response=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'revoke',device_uuid:existing.deviceUuid})});if(!response.ok)throw Error('Revoke not confirmed');}
+      await clearMfsEnrollment();setRegistered(false);setNotice('Device revoked · capture OFF');
+    }catch{setNotice('Revoke not confirmed. Revoke this device in ERP. Capture remains OFF.');}
+    finally{setBusy(false);inFlight.current=false;}
+  };
+  if(!canEnrollMfsDevice(identity))return null;
+  return <View style={styles.notice}>
+    <Text style={styles.cardTitle}>Personal &amp; Merchant MFS listener</Text>
+    <Text style={styles.muted}>Enable Auto-Settlement on This Device: OFF</Text>
+    <Text style={styles.muted}>Enrollment is available only for approved administrator devices. This build has no SMS or notification receiver; no messages are collected or sent. Verified financial evidence is required for settlement.</Text>
+    {!registered&&<><TextInput style={styles.input} value={name} onChangeText={setName} placeholder="Hotline device name" maxLength={100} editable={!busy}/>
+    <View style={styles.tabs}>{providers.map(p=><Pressable key={p} accessibilityRole="checkbox" accessibilityState={{checked:selected.includes(p)}} disabled={busy} style={[styles.tab,selected.includes(p)&&styles.tabSelected]} onPress={()=>setSelected(old=>old.includes(p)?old.filter(x=>x!==p):[...old,p])}><Text style={[styles.tabText,selected.includes(p)&&styles.tabTextSelected]}>{p.replaceAll('_',' ')}</Text></Pressable>)}</View>
+    <Pressable accessibilityRole="checkbox" accessibilityState={{checked:consent}} disabled={busy} onPress={()=>setConsent(v=>!v)}><Text style={styles.muted}>{consent?'☑':'☐'} I explicitly authorize enrollment for this ISP-owned or personally authorized device. No SMS/notification capture is enabled by enrollment.</Text></Pressable>
+    <Pressable accessibilityRole="button" disabled={busy||!consent||!name.trim()||!selected.length} onPress={()=>void enroll()} style={styles.button}><Text style={styles.buttonText}>Register this device (OFF)</Text></Pressable></>}
+    {registered&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void revoke()} style={styles.button}><Text style={styles.buttonText}>Revoke this device</Text></Pressable>}
+    <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void refresh()}><Text style={styles.muted}>Refresh approval status</Text></Pressable>
+    <Text style={styles.muted}>{notice}</Text>
+  </View>;
+}
+
 export default function OperationsScreen() {
   const params = useLocalSearchParams<{ module?: string; language?: string }>();
   const { identity, loading } = useAuth();
@@ -385,7 +456,7 @@ function StaffRecords({ identity, module, language }: { identity: MobileIdentity
     {module.key !== 'btrc' && <View style={styles.searchRow}><TextInput value={draft} onChangeText={setDraft} onSubmitEditing={apply} placeholder={t('Search these records')} placeholderTextColor="#718096" accessibilityLabel={t('Search')} style={styles.input} autoCorrect={false}/><Pressable onPress={apply} style={styles.button}><Text style={styles.buttonText}>{t('Search')}</Text></Pressable></View>}
     {showDates && <View style={styles.dates}><TextInput value={fromDraft} onChangeText={setFromDraft} placeholder={t('From (YYYY-MM-DD)')} placeholderTextColor="#718096" accessibilityLabel={t('From (YYYY-MM-DD)')} style={styles.input} maxLength={10}/><TextInput value={toDraft} onChangeText={setToDraft} placeholder={t('To (YYYY-MM-DD)')} placeholderTextColor="#718096" accessibilityLabel={t('To (YYYY-MM-DD)')} style={styles.input} maxLength={10}/><Pressable onPress={apply} style={styles.button}><Text style={styles.buttonText}>{t('Apply')}</Text></Pressable></View>}
     {module.key === 'btrc' && <View style={styles.notice}><Text style={styles.cardTitle}>{t('Saved monthly reports')}</Text><Text style={styles.muted}>{t('Select a month to view its saved report.')}</Text><ScrollView horizontal contentContainerStyle={styles.tabs}>{list(data?.months).map(item => <Pressable accessibilityRole="button" key={value(item.report_month)} onPress={() => { setMonth(String(item.report_month)); setPage(1); }} style={[styles.tab, month === item.report_month && styles.tabSelected]}><Text style={[styles.tabText, month === item.report_month && styles.tabTextSelected]}>{value(item.report_month)} · {value(item.subscriber_count)}</Text></Pressable>)}</ScrollView>{data && !list(data.months).length && <Text style={styles.muted}>{t('No saved monthly reports available.')}</Text>}{month && data && <><Detail label="Subscribers" content={data.total} t={t}/><Detail label="Recorded sessions" content={data.sessionCount} t={t}/><Detail label="Report generated" content={data.generatedAt} t={t}/></>}</View>}
-    {module.key === 'paymentSettings' && <View style={styles.notice}><Text style={styles.cardTitle}>{t('Read-only configuration')}</Text><Text style={styles.muted}>{t('Gateway activation and merchant credentials are managed in ERP settings.')}</Text></View>}
+    {module.key === 'paymentSettings' && <><View style={styles.notice}><Text style={styles.cardTitle}>{t('Read-only configuration')}</Text><Text style={styles.muted}>{t('Gateway activation and merchant credentials are managed in ERP settings.')}</Text></View>{canEnrollMfsDevice(identity)&&<MfsDeviceEnrollment key={String(identity.staffId)+':'+identity.role} identity={identity}/>}</>}
     {error !== '' && <View style={styles.errorBox}><Text accessibilityRole="alert" style={styles.error}>{error}</Text><Pressable onPress={() => expired ? void logout().then(() => router.replace('/')) : setRefresh(n => n + 1)} style={styles.outline}><Text style={styles.link}>{t(expired ? 'Sign in again' : 'Retry')}</Text></Pressable></View>}
   </View>;
   const footer = <View style={styles.footer}>{paginated && data && (!error) ? <View style={styles.pagination}><Pressable accessibilityRole="button" disabled={currentPage <= 1 || loading} onPress={() => setPage(Math.max(1, currentPage - 1))} style={[styles.outline, currentPage <= 1 && styles.disabled]}><Text style={styles.link}>{t('Previous')}</Text></Pressable><Text style={styles.muted}>{t('Page')} {currentPage}{knownPages > 0 ? ` / ${knownPages}` : ''}</Text><Pressable accessibilityRole="button" disabled={!hasNext || loading} onPress={() => setPage(currentPage + 1)} style={[styles.outline, !hasNext && styles.disabled]}><Text style={styles.link}>{t('Next')}</Text></Pressable></View> : !paginated && visibleCount < records.length ? <Pressable onPress={() => setVisibleCount(n => n + 25)} style={styles.outline}><Text style={styles.link}>{t('Show more')} ({Math.min(visibleCount, records.length)} / {records.length})</Text></Pressable> : null}<Text style={styles.caption}>{t('These screens show existing ERP records.')}</Text></View>;
