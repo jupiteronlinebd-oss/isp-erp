@@ -27,7 +27,7 @@ const mocks = {
   'auth.server.ts': auth,
   'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
-  'sms.ts': {sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
+  'sms.ts': {isSmsModuleEnabled: async () => sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get()?.value === '1',sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
 function loaderDeclaration(original) {
@@ -278,10 +278,15 @@ setDeniedClientColumn('c3');
 profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
 assert.equal(profile.customer.phone,undefined,'Profile drawer keeps field denial');
 const smsApi=await route('api.sms-send.tsx');
-let composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+let composer;
 assert.equal(composer.phone,null,'Message composer cannot recover a denied phone');
 const message=(overrides={})=>({customer_id:1,message:'Fixture message',request_id:crypto.randomUUID(),...overrides});
 const callsBefore=notificationCalls;
+assert.equal((await smsApi.loader(args('/api/sms-send?customer_id=1'))).status,403,'Master OFF denies composer');
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403,'Master OFF denies send');
+assert.equal(notificationCalls,callsBefore);
+sqlite.prepare("INSERT INTO settings VALUES('sms_module_enabled','1')").run();
+composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
 for(const list of ['clients','billing']){
   const key='staff_list_layout_v1:'+list;
   const original=sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key);

@@ -66,6 +66,7 @@ node --experimental-vm-modules scripts/test-staff-api-scope.mjs
 node --experimental-vm-modules scripts/test-dashboard-scope.mjs
 node --experimental-vm-modules scripts/test-billing-list-scope.mjs
 node scripts/test-sms-preview.mjs
+node scripts/test-sms-master-switch.mjs
 node scripts/test-geofence-alert-sessions.mjs
 node scripts/test-session-location-guard.mjs
 node scripts/test-network-inventory-ssr.cjs

@@ -17,7 +17,7 @@ import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { readDailyBillingPreflight } from "../app/lib/daily-billing-preflight";
 // @ts-expect-error Existing JavaScript module has no declaration; covered by month-end regression tests.
 import { runMonthEndCustomerInactivity } from "../app/lib/customer-month-end-inactivity.server.mjs";
-import { sendSms } from "../app/lib/sms";
+import { isSmsModuleEnabled, sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
@@ -1339,7 +1339,7 @@ function requiredPermission(path: string, method: string): string | null {
 }
 
 type InvoiceNoticeRow = {
-  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number;
+  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number; status:string; updated_at:string;
   customer_name:string; phone:string|null; email:string|null;
   invoice_number:string; amount:number; due_date:string|null;
 };
@@ -1347,33 +1347,44 @@ type InvoiceNoticeRow = {
 async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
   const db=env.DB;
   const {results}=await db.prepare(`
-    SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
+    SELECT q.id,q.invoice_id,q.channel,q.attempts,q.status,q.updated_at,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
       i.invoice_number,i.amount,i.due_date
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
     JOIN customers c ON c.id=i.customer_id
-    WHERE (q.status IN ('queued','failed') AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
-       OR (q.status='sending' AND q.updated_at<datetime('now','-30 minutes'))
+    WHERE ((q.status IN ('queued','failed') AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
+       OR (q.status='sending' AND q.updated_at<datetime('now','-30 minutes')))
+      AND (q.channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1'))
     ORDER BY q.id LIMIT ?
   `).bind(limit).all<InvoiceNoticeRow>();
 
   for(const row of results||[]) {
-    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND ((status IN ('queued','failed') AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (status='sending' AND updated_at<datetime('now','-30 minutes')))`)
-      .bind(row.id).run();
+    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND status=? AND attempts=? AND updated_at=? AND (channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')) AND ((status IN ('queued','failed') AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (status='sending' AND updated_at<datetime('now','-30 minutes')))`)
+      .bind(row.id,row.status,row.attempts,row.updated_at).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
-    let result:{success:boolean;error?:string};
-    const publicAppUrl=((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL||"https://portal.jupiterbd.net").trim().replace(/\/+$/,"");
-    const portalUrl=`${publicAppUrl}/client/login`;
+    let result:{success:boolean;skipped?:boolean;error?:string};
+    // Never default a portable tenant's customer link to another ISP.
+    let portalUrl = "";
+    try {
+      const configured = new URL(((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL||"").trim());
+      if(configured.protocol==="https:"&&!configured.username&&!configured.password)portalUrl=new URL("/client/login",configured).href;
+    } catch {/* Omit an unavailable public link. */}
     try {
       if(row.channel==="sms") {
-        const message=`JupiterBD: Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}. Sign in: ${portalUrl}`;
-        result=row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
+        const message=`Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}.${portalUrl?" Sign in: "+portalUrl:""}`;
+        result=!await isSmsModuleEnabled(db)?{success:false,skipped:true}:row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
       } else {
         result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,amount:Number(row.amount),dueDate:row.due_date||null}):{success:false,error:"Customer email missing"};
       }
     } catch(error) {
       result={success:false,error:error instanceof Error?error.message:"Notification provider request failed"};
+    }
+    if(result.skipped) {
+      // An OFF race after claim must not log a provider error or spend a retry.
+      await db.prepare("UPDATE invoice_notification_queue SET status=?,attempts=?,updated_at=? WHERE id=? AND status='sending' AND attempts=?")
+        .bind(row.status,row.attempts,row.updated_at,row.id,attempts).run();
+      continue;
     }
     const notConfigured=result.error?.toLowerCase().includes("not configured")===true;
     const status=result.success?"sent":notConfigured?"not_configured":"failed";
