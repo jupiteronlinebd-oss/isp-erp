@@ -76,3 +76,166 @@ Any AI agent (ChatGPT, Cline, Lovable, Bolt.new, Copilot, Cursor, Windsurf) modi
 
 ## Safety note for implementation
 These requirements do not authorize bypassing provider merchant verification, disabling existing safeguards, or modifying customer/router state without an audited, authenticated and verified settlement. Where a capability is absent, keep it disabled until it can be implemented safely.
+
+---
+
+## স্থায়ী কোড সুরক্ষা ও MikroTik RouterOS v7 Policy (অপরিবর্তনীয়)
+
+Owner-approved permanent addition. All previous AI_RULES remain in force.
+
+### ১. অনুমতি ছাড়া কোড পরিবর্তন নিষিদ্ধ (Ask Before Any Code Change)
+
+- ব্যবহারকারীর স্পষ্ট অনুমতি (Explicit Approval) ছাড়া কোনো বিদ্যমান কোড, ফর্ম, বা স্ক্রিপ্ট টেমপ্লেট পরিবর্তন করা যাবে না।
+- Obtain explicit owner approval for the specific scope before changing existing source, UI forms, script templates, or their behavior. Approval for one task is not blanket authorization for another task. Read-only inspection, analysis and reporting remain permitted. A bug, automated task, or failed build is not itself permission to modify a frozen template.
+- Existing feature, credential, production data, backup/rollback, multi-tenant, authorization and QA safeguards remain mandatory.
+
+### ২. Thin Router, Smart ERP (Set & Forget) এবং Zero-Touch Auto-Discovery
+
+- রাউটারের স্ক্রিপ্ট মাত্র কয়েক সেকেন্ডে ইনস্টল হবে এবং ভবিষ্যতে আর বারবার পরিবর্তন করতে হবে না; সব বিজনেস লজিক, কমান্ড জেনারেশন ও আপডেট ERP ব্যাকএন্ডের ভেতরেই থাকবে।
+- রাউটার যোগ করার সময় অ্যাডমিন শুধুমাত্র রাউটারের নাম ও Manual/Default Sync Interval (10s / 15s / 20s / 30s) দেবেন; প্রথম কানেকশনেই রাউটার তার identity, serial-number/software-id, board_name ও routeros_version অটো-সিঙ্ক করবে এবং ERP-তে Serial লক (Auto-Bind) হয়ে যাবে যাতে এক রাউটারের স্ক্রিপ্ট অন্য রাউটারে না চলে।
+- ERP must derive endpoints, enrollment tokens and other installation values from trusted tenant configuration. Never embed real IPs, ports, domains, tenant values, tokens or credentials in repository templates.
+- The initial authenticated registration must atomically bind a nonempty, verified router serial/software ID to its tenant and router record on the ERP side. Subsequent mismatches must be rejected; an empty expected serial is an enrollment state, not authorization for write operations. Use tenant-scoped, revocable credentials and existing authorized command/acknowledgment mechanisms. No arbitrary remote script execution.
+- Router sync intervals do not override the existing D1 storage and write-rate protection rules. Aggregate, deduplicate and rate-limit persistence at the backend; preserve telemetry and existing API/API-SSL, agent, VPN and read-only SNMP modes.
+
+### ৩. সর্বোচ্চ ২টি ফ্রোজেন MikroTik RouterOS v7 স্ক্রিপ্ট টেমপ্লেট (অনুমতি ছাড়া বদলানো যাবে না)
+
+- Only two approved future canonical RouterOS v7 script templates: {{ISP_SLUG}}-erp-pppoe-sync (read/write/test) and {{ISP_SLUG}}-erp-monitor-readonly (read/test). Do not add a third ERP script or duplicate scheduler. Monitoring remains read-only with no router configuration writes.
+- The following owner-supplied source is frozen as a documentation reference, including the supplied escape/syntax sequences. No AI may silently repair, rename, replace, or add behavior to these templates. Any correction requires explicit owner approval.
+- This policy addition does not authorize removal or replacement of existing live scripts, schedulers, credentials or working endpoints. Coordinate a separately approved, tested migration and rollback before adopting these templates.
+- The supplied templates are not yet syntax-tested or runtime-verified on RouterOS v7. Backend routes, serial auto-binding, typed and authorized commands, backup transport, encrypted private storage and restore/rollback must be independently verified before generating an installable script or activating it. Treat exports as sensitive; never expose backup data or tokens. No claim of complete PPPoE write control or monitoring coverage is made by the reference snippets alone.
+
+### স্ক্রিপ্ট ১: {{ISP_SLUG}}-erp-pppoe-sync (Read + Write: PPPoE কন্ট্রোল ও অটো-ব্যাকআপ — policy=read,write,test)
+
+```routeros
+{
+  :local scriptName "{{ISP_SLUG}}-erp-pppoe-sync";
+  :local expectedSerial "{{EXPECTED_SERIAL}}";
+  :local endpoint "{{ERP_BASE_URL}}/api/network-ingest/{{ROUTER_ID}}/pppoe";
+  :local token "{{AGENT_TOKEN}}";
+  :local interval "{{SYNC_INTERVAL}}";
+
+  :local currentSerial "";
+  :do { :set currentSerial [/system routerboard get serial-number] } on-error={};
+  :if (\$currentSerial = "") do={ :set currentSerial [/system license get software-id] };
+  :if (\$expectedSerial != "" && currentSerial != expectedSerial) do={
+    :error "JupiterBD Security: Router Serial/ID mismatch! Script aborted.";
+  };
+
+  :local src (":if ([:len [/system script job find where script=\"\$scriptName\"]] > 1) do={ :return }\n" . \
+    ":local ep \"\$endpoint\"\n" . \
+    ":local tk \"\$token\"\n" . \
+    ":local expSer \"\$expectedSerial\"\n" . \
+    ":local curSer \"\"\n" . \
+    ":do { :set curSer [/system routerboard get serial-number] } on-error={}\n" . \
+    ":if (\$curSer = \"\") do={ :set curSer [/system license get software-id] }\n" . \
+    ":if (\$expSer != \"\" && \$curSer != \$expSer) do={ :log error \"JupiterBD: Serial mismatch\"; :return }\n" . \
+    ":local id [:pick [/system identity get name] 0 64]\n" . \
+    ":local activeCnt [:len [/ppp active find]]\n" . \
+    ":local secretCnt [:len [/ppp secret find]]\n" . \
+    ":local d [/system clock get date]; :local t [/system clock get time]\n" . \
+    ":local payload (\"{\\\"event_type\\\":\\\"pppoe_sync\\\",\\\"identity\\\":\\\"\" . \$id . \"\\\",\\\"serial\\\":\\\"\" . \$curSer . \"\\\",\\\"timestamp\\\":\\\"\" . \$d . \"T\" . \$t . \"\\\",\\\"active\\\":\" . \$activeCnt . \",\\\"total\\\":\" . \$secretCnt . \"}\")\n" . \
+    ":do {\n" . \
+    "  :local res [/tool fetch url=\$ep mode=https http-method=post http-header-field=(\"Authorization: Bearer \" . \$tk . \",Content-Type: application/json\") http-data=\$payload check-certificate=yes output=user as-value]\n" . \
+    "  :local parsed [:deserialize from=json value=(\$res->\"data\") options=json.no-string-conversion]\n" . \
+    "  :if ((\$parsed->\"backup_now\") = true) do={\n" . \
+    "    :local bkpFile \"jos-auto-bkp.rsc\"\n" . \
+    "    :do { /file remove \$bkpFile } on-error={}\n" . \
+    "    /export compact file=\$bkpFile\n" . \
+    "    :delay 2s\n" . \
+    "    /tool fetch url=(\$ep . \"/backup\") mode=https http-method=post upload=yes src-path=\$bkpFile http-header-field=(\"Authorization: Bearer \" . \$tk . \",X-Router-Serial: \" . \$curSer) check-certificate=yes output=none\n" . \
+    "    :do { /file remove \$bkpFile } on-error={}\n" . \
+    "  }\n" . \
+    "} on-error={ :log warning \"JupiterBD PPPoE sync retry pending\" }\n");
+
+  :if ([:len [/system script find where name=\$scriptName]] > 0) do={
+    /system script set [find where name=\(scriptName] source=\)src policy=read,write,test
+  } else={
+    /system script add name=scriptName source=src policy=read,write,test
+  };
+  :if ([:len [/system scheduler find where name=\$scriptName]] > 0) do={
+    /system scheduler set [find where name=\(scriptName] interval=\)interval on-event="/system script run \$scriptName" disabled=no
+  } else={
+    /system scheduler add name=scriptName interval=interval on-event="/system script run \$scriptName" start-time=startup
+  };
+}
+```
+
+### স্ক্রিপ্ট ২: {{ISP_SLUG}}-erp-monitor-readonly (Read-only monitoring — policy=read,test)
+
+```routeros
+{
+  :local scriptName "{{ISP_SLUG}}-erp-monitor-readonly";
+  :local expectedSerial "{{EXPECTED_SERIAL}}";
+  :local endpoint "{{ERP_BASE_URL}}/api/network-ingest/{{ROUTER_ID}}";
+  :local token "{{AGENT_TOKEN}}";
+  :local interval "{{MONITOR_INTERVAL}}";
+
+  :local currentSerial "";
+  :do { :set currentSerial [/system routerboard get serial-number] } on-error={};
+  :if (\$currentSerial = "") do={ :set currentSerial [/system license get software-id] };
+  :if (\$expectedSerial != "" && currentSerial != expectedSerial) do={
+    :error "JupiterBD Security: Router Serial/ID mismatch! Script aborted.";
+  };
+
+  :local src (":if ([:len [/system script job find where script=\"\$scriptName\"]] > 1) do={ :return }\n" . \
+    ":local ep \"\$endpoint\"\n" . \
+    ":local tk \"\$token\"\n" . \
+    ":local expSer \"\$expectedSerial\"\n" . \
+    ":local curSer \"\"\n" . \
+    ":do { :set curSer [/system routerboard get serial-number] } on-error={}\n" . \
+    ":if (\$curSer = \"\") do={ :set curSer [/system license get software-id] }\n" . \
+    ":if (\$expSer != \"\" && \$curSer != \$expSer) do={ :return }\n" . \
+    ":local d [/system clock get date]; :local t [/system clock get time]\n" . \
+    ":local id [:pick [/system identity get name] 0 64]\n" . \
+    ":local board \"unknown\"\n" . \
+    ":do { :set board [/system routerboard get model] } on-error={}\n" . \
+    ":local ver [/system resource get version]\n" . \
+    ":local up [/system resource get uptime]\n" . \
+    ":local cpu [/system resource get cpu-load]\n" . \
+    ":local free [/system resource get free-memory]\n" . \
+    ":local tot [/system resource get total-memory]\n" . \
+    ":local hb (\"{\\\"event_type\\\":\\\"heartbeat\\\",\\\"serial\\\":\\\"\" . \$curSer . \"\\\",\\\"timestamp\\\":\\\"\" . \$d . \"T\" . \$t . \"\\\",\\\"identity\\\":\\\"\" . \$id . \"\\\",\\\"board_name\\\":\\\"\" . \$board . \"\\\",\\\"version\\\":\\\"\" . \$ver . \"\\\",\\\"uptime\\\":\\\"\" . \$up . \"\\\",\\\"cpu_load\\\":\" . \$cpu . \",\\\"free_memory\\\":\" . \$free . \",\\\"total_memory\\\":\" . \$tot . \"}\")\n" . \
+    ":do {\n" . \
+    "  /tool fetch url=\$ep mode=https http-method=post http-header-field=(\"Authorization: Bearer \" . \$tk . \",Content-Type: application/json\") http-data=\$hb check-certificate=yes output=none\n" . \
+    "} on-error={ :log warning \"JupiterBD monitor heartbeat retry pending\" }\n");
+
+  :if ([:len [/system script find where name=\$scriptName]] > 0) do={
+    /system script set [find where name=\(scriptName] source=\)src policy=read,test
+  } else={
+    /system script add name=scriptName source=src policy=read,test
+  };
+  :if ([:len [/system scheduler find where name=\$scriptName]] > 0) do={
+    /system scheduler set [find where name=\(scriptName] interval=\)interval on-event="/system script run \$scriptName" disabled=no
+  } else={
+    /system scheduler add name=scriptName interval=interval on-event="/system script run \$scriptName" start-time=startup
+  };
+}
+```
+
+### ৪. অতিরিক্ত অপরিবর্তনীয় সুরক্ষা শর্ত (RouterOS v6, API & Hybrid Mode Protection)
+
+- বিদ্যমান **RouterOS v6 স্ক্রিপ্ট ও এন্ডপয়েন্ট**, **Direct API / API-SSL Mode**, **SNMP**, এবং **Hybrid Mode**-এর কোনো কোড, টেবিল বা অপশন পরিবর্তন বা ডিলিট করা যাবে না—এগুলো সম্পূর্ণ আগের মতোই সচল ও Selectable থাকবে।
+- নতুন দুটি ফ্রোজেন স্ক্রিপ্ট (`{{ISP_SLUG}}-erp-pppoe-sync` ও `{{ISP_SLUG}}-erp-monitor-readonly`) শুধুমাত্র **RouterOS v7 Agent / Hybrid Mode**-এর জন্য যুক্ত হবে। সব মোডে Zero-Touch Auto Identity & Serial Lock সমর্থন বাধ্যতামূলক।
+- Preserve all existing v6 scripts, endpoints, database schemas, credentials, transport choices and Hybrid fallback behavior. Do not force existing devices to use a new agent, replace a working API/API-SSL or SNMP path, or silently migrate an installation.
+- Apply verified identity and serial/software-ID binding through a shared, tenant-scoped ERP enrollment and authorization layer, using the identity evidence actually available from each selected transport. Never invent a serial, accept an unverified identity or weaken existing authorization. If identity evidence is unavailable or conflicts, flag it as unverified and deny new write authorization rather than silently rebinding the router. Existing SNMP remains strictly read-only.
+- The two frozen templates are limited to RouterOS v7 Agent/Hybrid enrollment and must not be installed on RouterOS v6 or forced into Direct API/API-SSL/SNMP-only modes. Preserve existing working scripts and credentials until an explicitly approved, tested and reversible adoption is authorized. No change to protected source, tables, options or frozen templates without explicit owner approval; no third canonical v7 ERP script.
+- This is a permanent compatibility and implementation requirement, not a statement that every transport already provides verified automatic identity/serial binding. Validate each mode separately, including backward compatibility, mismatch rejection, tenant isolation, fallback and rollback, before production activation.
+
+### ৫. ডাইনামিক White-Label Script Naming (অপরিবর্তনীয়)
+
+- নতুন RouterOS v7 Agent/Hybrid টেমপ্লেট বা জেনারেটরে কোনো নির্দিষ্ট ISP-র script/scheduler prefix হার্ডকোড করা যাবে না। `{{ISP_SLUG}}` কেবল ERP-তে যাচাইকৃত টেন্যান্টের branding settings থেকে resolve হবে।
+- Slug priority: explicitly configured tenant custom prefix (if valid), then `brand_short_name`, then `organization_name`. Normalize and lowercase ASCII; use a short, safe ASCII token (for a multi-word organization name, use the first suitable word). A blank or Bengali-only/non-ASCII name with no suitable ASCII token falls back to `isp`. Examples: Jupiter Online Services → `jupiter`; SpeedNet → `speednet`; বাংলা ISP নাম with no suitable ASCII token → `isp`. A valid custom prefix takes precedence.
+- Validate the resolved slug against `^[a-z][a-z0-9-]{0,31}$` with no trailing or repeated hyphen. Reject invalid explicitly entered custom prefixes; do not interpolate untrusted branding text, whitespace, quotes, control characters, or RouterOS syntax into executable scripts. The slug is a presentation identifier, never a tenant ID, credential, or authorization boundary.
+- The only two canonical new v7 script and matching scheduler names are:
+  1. `{{ISP_SLUG}}-erp-pppoe-sync` — read/write/test, PPPoE control and auto-backup.
+  2. `{{ISP_SLUG}}-erp-monitor-readonly` — read/test, strictly read-only monitoring.
+- Resolve once during enrollment from trusted tenant settings; persist the resolved names with the tenant/router enrollment identity. Keep script name, scheduler name, scheduler on-event target, and concurrent-job guard consistent. Refuse collisions with unrelated scripts or schedulers and never create a third ERP script.
+- Backward compatibility: discover and preserve already-installed ERP script/scheduler names, endpoints, tokens and serial binding, including legacy fixed-prefix names. Never rename, remove, reinstall, duplicate or rotate them automatically, including after a branding change. An explicitly approved migration must verify ownership, preserve intervals and identity, avoid simultaneous old/new jobs, and provide a tested rollback path. RouterOS v6, API/API-SSL, SNMP and existing Hybrid mode protections remain unchanged.
+- Owner approval for this policy revision covers only the canonical name placeholder in the two frozen documentation templates and their matching policy references. All other template syntax, permissions and behavior remain frozen. The slug resolver and installer integration still require implementation, synthetic validation and RouterOS v7 acceptance before production use.
+
+
+### ৬. CI/CD একক ডিপ্লয়মেন্ট সুরক্ষা (অপরিবর্তনীয়)
+
+- Cloudflare Workers Native Build (`scripts/cloudflare-workers-build.sh`) is the sole normal ERP release pipeline. Verify the exact commit SHA and existing build list before submitting a build; never run a duplicate exact-head build or parallel deployment writer.
+- `.github/workflows/github-ubuntu-deploy.yml` is retained as **Manual Emergency Backup Release**, with only `on: workflow_dispatch`; no automatic push trigger. Emergency deployment is restricted to explicitly dispatched main releases, with the existing tests, approvals, D1 health/recovery and production activation gates. Manual dispatch is not permission to bypass a running Cloudflare operation, deploy unverified code, or change live data. No workflow file deletion.
+- Candidate version upload is not production activation. Independently verify D1 health, exact artifact identity, backups and all mandatory release gates before changing traffic; keep production unchanged without owner-approved activation.
