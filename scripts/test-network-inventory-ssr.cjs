@@ -46,6 +46,20 @@ const translations = {
 };
 let translationsUsed = 0;
 const unexpected = () => { throw new Error('SSR must not call a server/device API'); };
+// SMS is unrelated to network inventory rendering. Deny all side effects in
+// this isolated fixture; the dedicated SMS tests exercise the real module.
+const smsFixture = Object.freeze({
+  SMS_MODULE_SETTING: 'sms_module_enabled',
+  SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:'relay',bulksmsbd:'relay',greenweb:'relay',elitbuzz:'relay',mimsms:'relay',alpha_sms:'relay',adn_digital:'relay',custom_bd_http:'relay',twilio:'twilio',vonage:'vonage',infobip:'infobip',meta_whatsapp_cloud:'meta',whatsapp_qr_api:'relay',telegram_bot:'telegram',viber:'viber',android_sim_gateway:'relay'}),
+  isSmsModuleEnabled: async () => false,
+  smsGatewayConfigured: async () => false,
+  revealSmsGatewayCredentials: unexpected,
+  saveSmsGatewayCredentials: unexpected,
+  renderSmsTemplate: unexpected,
+  sendSms: unexpected,
+  sendSmsViaVault: unexpected,
+  getSmsConfig: unexpected,
+});
 const source = fs.readFileSync(path.resolve('app/routes/module-placeholder.tsx'), 'utf8');
 // Guard the client-side navigation regression that server-only SSR cannot observe:
 // category changes must remount the form; data revalidation must replace cached rows.
@@ -95,6 +109,7 @@ vm.runInNewContext(output, {
   require(specifier) {
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === 'react-router') return { useParams: () => routeParams, useLoaderData: () => routeData };
+    if (specifier === '../lib/sms' || specifier === '~/lib/sms') return smsFixture;
     if (specifier === '../lib/use-ui-language') return {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
