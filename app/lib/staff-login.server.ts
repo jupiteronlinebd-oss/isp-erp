@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { createAdminSession,digestHex,isSameOrigin,sessionCookie,verifyPassword,reserveStaffLoginQuota,retrySessionRead,type AuthEnv } from "./auth.server";
 import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "./hrm-login-geofence";
+import {configuredPasskeyScope,readPasskeyRequirement,loadStaffPasskey,issueNativeChallenge,consumeNativeAssertion,consumeNativeRecoveryCode} from "./staff-webauthn.server";
 const LOGIN_WINDOW_SECONDS=900,MAX_EMAIL_IP_ATTEMPTS=8,MAX_IP_ATTEMPTS=40;
 export async function handleStaffLogin(args:ActionFunctionArgs){return staffLoginAttempt(args);}
 // Server-only fail-closed entry point for an ambiguous unified-mobile ID. Reuse
@@ -39,6 +40,27 @@ async function staffLoginAttempt({request,context}:ActionFunctionArgs,denyAuthen
   await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy,actor_type,actor_identifier) VALUES(NULL,'login_failed',?,?,?,?,?,'staff',?)").bind(ip,ua,lat,lon,accuracy,email).run();
   return Response.json({success:false,error:"Login ID/email or password is incorrect"},{status:401,headers:{"Cache-Control":"no-store"}});
  }
+ // A required factor is checked in the canonical password path shared by web
+ // and mobile. A missing runtime origin or D1 authority cannot downgrade it.
+ let mfa:{required:boolean;schemaReady:boolean};
+ try{mfa=await readPasskeyRequirement(env,Number(staff.id));}catch{return Response.json({success:false,error:"Account security verification unavailable.",retryable:true},{status:503,headers:{"Cache-Control":"no-store"}});}
+ if(mfa.required){
+  const scope=configuredPasskeyScope(env,Number(staff.id),request);
+  if(!scope)return Response.json({success:false,error:"Account security verification unavailable.",retryable:true},{status:503,headers:{"Cache-Control":"no-store"}});
+  try{
+   const credential=await loadStaffPasskey(env.DB,scope);
+   if(!credential||credential.origin!==scope.origin)throw Error("Credential unavailable");
+   if(body?.mfa===undefined){
+    const challenge=await issueNativeChallenge(env.DB,scope,"authenticate",staff.password_hash);
+    return Response.json({success:false,mfaRequired:true,challenge,rpId:scope.rpId,credentialId:credential.credential_id,error:"Passkey or recovery code required."},{status:428,headers:{"Cache-Control":"no-store"}});
+   }
+   const verified=body.mfa?.method==="recovery"?await consumeNativeRecoveryCode(env.DB,scope,staff.password_hash,body.mfa.code):body.mfa?.method==="passkey"&&typeof body.mfa.challenge==="string"?await consumeNativeAssertion(env.DB,scope,staff.password_hash,body.mfa.challenge,body.mfa.assertion):false;
+   if(!verified)throw Error("Factor invalid");
+  }catch{
+   await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy,actor_type,actor_identifier) VALUES(NULL,'login_failed',?,?,?,?,?,'staff',?)").bind(ip,ua,lat,lon,accuracy,email).run();
+   return Response.json({success:false,error:"Unable to verify sign-in."},{status:401,headers:{"Cache-Control":"no-store"}});
+  }
+ }
  if(d1Quota===null)await env.CACHE.delete(throttleKey);
  // Approved attendance sites double as employee ERP login zones. Default is alert only;
  // blocking is per employee, explicitly enabled by an authorized administrator.
@@ -55,7 +77,7 @@ async function staffLoginAttempt({request,context}:ActionFunctionArgs,denyAuthen
  VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(Number(staff.id),mode,assessed.verdict,decision,lat,lon,accuracy,assessed.nearest_location_id,assessed.nearest_distance_m,ip).run();
  if(decision==="block")return Response.json({success:false,error:"Login restricted: your location is outside the approved duty area. Contact your administrator."},
   {status:403,headers:{"Cache-Control":"no-store"}});
- const token=await createAdminSession(env,Number(staff.id),rememberMe,mode!=="disabled"&&staff.role!=="admin"&&staff.role!=="super_admin");
+ const token=await createAdminSession(env,Number(staff.id),rememberMe,mode!=="disabled"&&staff.role!=="admin"&&staff.role!=="super_admin",mfa.schemaReady?{passwordHash:staff.password_hash,passkeyRequired:mfa.required}:undefined);
  await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy) VALUES(?,'login',?,?,?,?,?)").bind(Number(staff.id),ip,ua,lat,lon,accuracy).run();
  return Response.json({success:true,user:{name:staff.name,email:staff.email,role:staff.role},...(request.headers.get("X-Jupiter-Mobile")==="1"?{mobileToken:token}:{})},{headers:{"Set-Cookie":sessionCookie(token,rememberMe),"Cache-Control":"no-store"}});
 }
