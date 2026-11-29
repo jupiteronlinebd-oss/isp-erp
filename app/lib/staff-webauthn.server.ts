@@ -45,7 +45,8 @@ export function configuredPasskeyScope(env:AuthEnv&{STAFF_WEBAUTHN_ORIGIN?:strin
 class CborReader{
  private pos=0;
  private nodes=0;
- constructor(private readonly data:Bytes){}
+ private readonly data:Bytes;
+ constructor(data:Bytes){this.data=data;}
  get offset(){return this.pos;}
  private byte(){if(this.pos>=this.data.length)invalid();return this.data[this.pos++];}
  private size(extra:number):number{
