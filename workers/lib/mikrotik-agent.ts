@@ -374,7 +374,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
       // A split-agent snapshot must be complete and unambiguous. Never clear
       // the last verified profile cache for malformed/duplicate names.
       if (rawProfiles.every((row: any) => typeof row?.name === "string" && row.name.trim().length > 0 && row.name.trim().length <= 128) &&
-          profiles.length === rawProfiles.length && new Set(profiles.map(p => p.name)).size === profiles.length) {
+          profiles.length === rawProfiles.length && new Set(profiles.map((p: {name:string}) => p.name)).size === profiles.length) {
         // D1 batch is atomic. Use one JSON-backed insert, rather than
         // deleting the cache and committing a series of 100-row batches.
         await env.DB.batch([
@@ -825,7 +825,7 @@ export async function handleMikrotikAgentAccounting(request: Request, env: { DB:
       SELECT r.slot,c.id,c.client_code FROM requested r JOIN eligible e ON e.username=lower(trim(r.username)) AND e.match_count=1
         JOIN customers c ON c.id=e.customer_id ORDER BY r.slot`)
       .bind(...validated.map(row => row.username),identity.routerId).all<any>();
-    if (!Array.isArray(matches.results) || matches.success === false) throw Error("Accounting customer lookup unavailable");
+    if (!Array.isArray(matches.results) || (matches as {success?:boolean}).success === false) throw Error("Accounting customer lookup unavailable");
     for (const match of matches.results) customerBySlot.set(Number(match.slot), match);
   }
   const matched = validated.flatMap((row, i) => {
@@ -845,7 +845,7 @@ export async function handleMikrotikAgentAccounting(request: Request, env: { DB:
       FROM requested r JOIN network_pppoe_usage_samples s ON s.id=(
         SELECT p.id FROM network_pppoe_usage_samples p WHERE p.router_id=? AND p.session_id=r.session_id
         ORDER BY p.sampled_at DESC,p.id DESC LIMIT 1)`).bind(...sessionIds,networkRouterId).all<any>();
-    if (!Array.isArray(previous.results) || previous.success === false) throw Error("Accounting previous counters unavailable");
+    if (!Array.isArray(previous.results) || (previous as {success?:boolean}).success === false) throw Error("Accounting previous counters unavailable");
     for (const row of previous.results) previousBySession.set(row.session_id,row);
   }
   for (const row of matched) {

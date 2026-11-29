@@ -157,9 +157,9 @@ export function OracleRouterCollectionPanel({routerId}:{routerId:number}){
  const validPingTarget=/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}$/.test(pingTarget)&&pingTarget.split(".").every(x=>Number(x)<=255)&&Number(pingTarget.split(".")[0])>0&&Number(pingTarget.split(".")[0])<224&&Number(pingTarget.split(".")[0])!==127;
  const [busy,setBusy]=useState(false),[notice,setNotice]=useState("");
  const active=useRef(false),pending=useRef(false),request=useRef<AbortController|null>(null);
- async function call(operation:string,extra:Record<string,unknown>,signal:AbortSignal){
+ async function call<T extends object=Record<string,unknown>>(operation:string,extra:Record<string,unknown>,signal:AbortSignal){
   const res=await fetch("/api/nms",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},signal,body:JSON.stringify({operation,router_id:routerId,...extra})});
-  const data=await res.json();
+  const data=await res.json() as (T & {success?:unknown}) | null;
   if(!res.ok||data?.success!==true)throw Error("request_failed");
   return data;
  }
@@ -176,7 +176,7 @@ export function OracleRouterCollectionPanel({routerId}:{routerId:number}){
   const controller=new AbortController();request.current=controller;
   try{
    if(operation)await call(operation,extra,controller.signal);
-   const [status,options]=await Promise.all([call("oracle_router_collection_status",{},controller.signal),call("oracle_router_collection_options",{},controller.signal)]);
+   const [status,options]=await Promise.all([call<OracleCollectionStatus>("oracle_router_collection_status",{},controller.signal),call<OracleCollectionOptions>("oracle_router_collection_options",{},controller.signal)]);
    if(!active.current||controller.signal.aborted)return;
    if(options.router_id!==routerId||typeof options.can_authorize!=="boolean"||!Array.isArray(options.devices)||!["authorized","not_configured","stale_or_revoked"].includes(status.state))throw Error("invalid_status");
    setSnapshot({status,options,checkedAt:new Date().toISOString()});
