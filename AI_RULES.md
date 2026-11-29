@@ -211,3 +211,12 @@ Owner-approved permanent addition. All previous AI_RULES remain in force.
   };
 }
 ```
+
+### ৪. অতিরিক্ত অপরিবর্তনীয় সুরক্ষা শর্ত (RouterOS v6, API & Hybrid Mode Protection)
+
+- বিদ্যমান **RouterOS v6 স্ক্রিপ্ট ও এন্ডপয়েন্ট**, **Direct API / API-SSL Mode**, **SNMP**, এবং **Hybrid Mode**-এর কোনো কোড, টেবিল বা অপশন পরিবর্তন বা ডিলিট করা যাবে না—এগুলো সম্পূর্ণ আগের মতোই সচল ও Selectable থাকবে।
+- নতুন দুটি ফ্রোজেন স্ক্রিপ্ট (`jos-erp-pppoe-sync` ও `jos-erp-monitor-readonly`) শুধুমাত্র **RouterOS v7 Agent / Hybrid Mode**-এর জন্য যুক্ত হবে। সব মোডে Zero-Touch Auto Identity & Serial Lock সমর্থন বাধ্যতামূলক।
+- Preserve all existing v6 scripts, endpoints, database schemas, credentials, transport choices and Hybrid fallback behavior. Do not force existing devices to use a new agent, replace a working API/API-SSL or SNMP path, or silently migrate an installation.
+- Apply verified identity and serial/software-ID binding through a shared, tenant-scoped ERP enrollment and authorization layer, using the identity evidence actually available from each selected transport. Never invent a serial, accept an unverified identity or weaken existing authorization. If identity evidence is unavailable or conflicts, flag it as unverified and deny new write authorization rather than silently rebinding the router. Existing SNMP remains strictly read-only.
+- The two frozen templates are limited to RouterOS v7 Agent/Hybrid enrollment and must not be installed on RouterOS v6 or forced into Direct API/API-SSL/SNMP-only modes. Preserve existing working scripts and credentials until an explicitly approved, tested and reversible adoption is authorized. No change to protected source, tables, options or frozen templates without explicit owner approval; no third canonical v7 ERP script.
+- This is a permanent compatibility and implementation requirement, not a statement that every transport already provides verified automatic identity/serial binding. Validate each mode separately, including backward compatibility, mismatch rejection, tenant isolation, fallback and rollback, before production activation.
