@@ -229,3 +229,76 @@ CREATE TABLE IF NOT EXISTS saas_client_memberships (
 -- One outstanding invoice per subscription. The staged portal creates pending
 -- invoices only and never alters the existing ERP financial ledger.
 CREATE UNIQUE INDEX IF NOT EXISTS saas_one_open_invoice ON saas_invoices(tenant_id,subscription_id) WHERE status='unpaid';
+
+
+-- Commercial PayBill orders reference an explicitly admitted, dedicated issuer
+-- merchant account. No merchant secrets or customer-ERP invoice IDs live here.
+CREATE TABLE IF NOT EXISTS saas_paybill_gateways (
+ issuer_tenant_id TEXT NOT NULL REFERENCES saas_tenants(tenant_id) ON DELETE RESTRICT,
+ provider TEXT NOT NULL CHECK(provider IN ('bkash','nagad')),
+ merchant_account_id INTEGER NOT NULL CHECK(typeof(merchant_account_id)='integer' AND merchant_account_id>0),
+ biller_label TEXT NOT NULL CHECK(length(trim(biller_label)) BETWEEN 1 AND 120),
+ verification_contract TEXT NOT NULL CHECK(verification_contract IN ('inquiry','approved_authenticated_callback')),
+ enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+ PRIMARY KEY(issuer_tenant_id,provider),
+ UNIQUE(issuer_tenant_id,merchant_account_id)
+);
+CREATE TABLE IF NOT EXISTS saas_paybill_orders (
+ order_code TEXT PRIMARY KEY NOT NULL CHECK(length(order_code)=37 AND substr(order_code,1,5)='SAAS-' AND substr(order_code,6) NOT GLOB '*[^0-9A-F]*'),
+ tenant_id TEXT NOT NULL,
+ invoice_id TEXT NOT NULL,
+ issuer_tenant_id TEXT NOT NULL REFERENCES saas_tenants(tenant_id) ON DELETE RESTRICT,
+ provider TEXT NOT NULL CHECK(provider IN ('bkash','nagad')),
+ merchant_account_id INTEGER NOT NULL CHECK(typeof(merchant_account_id)='integer' AND merchant_account_id>0),
+ biller_label TEXT NOT NULL CHECK(length(trim(biller_label)) BETWEEN 1 AND 120),
+ amount_minor INTEGER NOT NULL CHECK(typeof(amount_minor)='integer' AND amount_minor BETWEEN 1 AND 10000000000),
+ currency TEXT NOT NULL CHECK(currency='BDT'),
+ created_at_ms INTEGER NOT NULL CHECK(typeof(created_at_ms)='integer' AND created_at_ms>0),
+ UNIQUE(tenant_id,invoice_id),
+ FOREIGN KEY(tenant_id,invoice_id) REFERENCES saas_invoices(tenant_id,invoice_id) ON DELETE RESTRICT
+);
+CREATE TRIGGER IF NOT EXISTS saas_paybill_order_immutable_update BEFORE UPDATE ON saas_paybill_orders BEGIN SELECT RAISE(ABORT,'commercial order immutable'); END;
+CREATE TRIGGER IF NOT EXISTS saas_paybill_order_immutable_delete BEFORE DELETE ON saas_paybill_orders BEGIN SELECT RAISE(ABORT,'commercial order immutable'); END;
+-- Receipts are immutable confirmation evidence. Renewal and invoice status
+-- change in the same SQLite transaction; retries never extend twice.
+CREATE TABLE IF NOT EXISTS saas_payment_receipts (
+ receipt_id TEXT PRIMARY KEY NOT NULL CHECK(length(receipt_id)=36),
+ tenant_id TEXT NOT NULL,
+ invoice_id TEXT NOT NULL,
+ order_code TEXT NOT NULL UNIQUE REFERENCES saas_paybill_orders(order_code) ON DELETE RESTRICT,
+ issuer_tenant_id TEXT NOT NULL REFERENCES saas_tenants(tenant_id) ON DELETE RESTRICT,
+ provider TEXT NOT NULL CHECK(provider IN ('bkash','nagad')),
+ merchant_account_id INTEGER NOT NULL CHECK(typeof(merchant_account_id)='integer' AND merchant_account_id>0),
+ transaction_id TEXT NOT NULL CHECK(length(transaction_id) BETWEEN 4 AND 100),
+ normalized_reference TEXT NOT NULL CHECK(normalized_reference=lower(trim(transaction_id))),
+ amount_minor INTEGER NOT NULL CHECK(typeof(amount_minor)='integer' AND amount_minor>0),
+ currency TEXT NOT NULL CHECK(currency='BDT'),
+ evidence_kind TEXT NOT NULL CHECK(evidence_kind IN ('live_verified','callback_authenticated')),
+ paid_at_ms INTEGER NOT NULL CHECK(typeof(paid_at_ms)='integer' AND paid_at_ms>0),
+ previous_valid_until_ms INTEGER,
+ valid_until_ms INTEGER NOT NULL CHECK(typeof(valid_until_ms)='integer' AND valid_until_ms>paid_at_ms AND valid_until_ms<=8640000000000000 AND (previous_valid_until_ms IS NULL OR valid_until_ms>previous_valid_until_ms)),
+ business_label TEXT NOT NULL CHECK(length(trim(business_label)) BETWEEN 1 AND 120),
+ service_label TEXT NOT NULL CHECK(length(trim(service_label)) BETWEEN 1 AND 120),
+ UNIQUE(issuer_tenant_id,normalized_reference),
+ UNIQUE(tenant_id,invoice_id),
+ FOREIGN KEY(tenant_id,invoice_id) REFERENCES saas_invoices(tenant_id,invoice_id) ON DELETE RESTRICT
+);
+CREATE TRIGGER IF NOT EXISTS saas_payment_receipt_guard BEFORE INSERT ON saas_payment_receipts
+WHEN NOT EXISTS(
+ SELECT 1 FROM saas_paybill_orders o JOIN saas_invoices i ON i.tenant_id=o.tenant_id AND i.invoice_id=o.invoice_id
+ JOIN saas_subscriptions s ON s.tenant_id=i.tenant_id AND s.subscription_id=i.subscription_id
+ WHERE o.order_code=NEW.order_code AND o.tenant_id=NEW.tenant_id AND o.invoice_id=NEW.invoice_id
+ AND o.issuer_tenant_id=NEW.issuer_tenant_id AND s.catalog_tenant_id=o.issuer_tenant_id
+ AND o.provider=NEW.provider AND o.merchant_account_id=NEW.merchant_account_id
+ AND o.amount_minor=NEW.amount_minor AND i.amount_minor=NEW.amount_minor AND o.currency=NEW.currency AND i.currency=NEW.currency
+ AND i.status='unpaid' AND s.status<>'cancelled' AND s.valid_until_ms IS NEW.previous_valid_until_ms
+ AND NEW.paid_at_ms>=o.created_at_ms
+)
+BEGIN SELECT RAISE(ABORT,'commercial receipt order or renewal mismatch'); END;
+CREATE TRIGGER IF NOT EXISTS saas_payment_receipt_apply AFTER INSERT ON saas_payment_receipts BEGIN
+ UPDATE saas_invoices SET status='paid',paid_at_ms=NEW.paid_at_ms WHERE tenant_id=NEW.tenant_id AND invoice_id=NEW.invoice_id AND status='unpaid';
+ UPDATE saas_subscriptions SET status='active',valid_until_ms=NEW.valid_until_ms WHERE tenant_id=NEW.tenant_id AND subscription_id=(SELECT subscription_id FROM saas_invoices WHERE tenant_id=NEW.tenant_id AND invoice_id=NEW.invoice_id);
+ INSERT INTO saas_control_audit(actor_subject,tenant_id,action,request_id) VALUES('verified-paybill:'+NEW.provider,NEW.tenant_id,'saas.invoice.settled',NEW.receipt_id);
+END;
+CREATE TRIGGER IF NOT EXISTS saas_payment_receipt_no_update BEFORE UPDATE ON saas_payment_receipts BEGIN SELECT RAISE(ABORT,'commercial receipt immutable'); END;
+CREATE TRIGGER IF NOT EXISTS saas_payment_receipt_no_delete BEFORE DELETE ON saas_payment_receipts BEGIN SELECT RAISE(ABORT,'commercial receipt immutable'); END;
