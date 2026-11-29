@@ -25,6 +25,7 @@ import { listTelemetryRegistrations, registerScopedHttpsRouter } from "../app/li
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
 import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
 import { normalizePingTargetAddress } from "../app/lib/network-ping-target-address";
+import {frozenIngressEnabled,normalizeFrozenHeartbeat,handleFrozenPppoeIngress,type FrozenIngestEnv} from "./lib/mikrotik-frozen-ingest";
 
 
 import {encryptRouterPassword,decryptRouterPassword,routerHostIsPublic} from "../app/lib/mikrotik-credentials.server";
@@ -638,6 +639,12 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
   let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return Response.json({success:false,error:"Request body must be valid UTF-8."},{status:400});}
   let body:any;try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  let frozenSnapshot=false;
+  if(!ipamOnly&&agent&&frozenIngressEnabled(env as FrozenIngestEnv,request)&&body?.event_type==="heartbeat"&&!Object.hasOwn(body,"event_id")){
+    const normalized=await normalizeFrozenHeartbeat(env as FrozenIngestEnv,request,routerId,body);
+    if(!normalized)return Response.json({success:false,error:"Invalid or unauthorized frozen v7 heartbeat."},{status:403,headers:{"Cache-Control":"no-store"}});
+    body=normalized;frozenSnapshot=true;
+  }
   const eventId=typeof body?.event_id==="string"?body.event_id.trim():"";
   const eventType=String(body?.event_type||"");
   const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
@@ -678,7 +685,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     const cpu=Number(body?.cpu_load),free=Number(body?.free_memory),total=Number(body?.total_memory);
     if((identity&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,64}$/.test(identity))||(board&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,80}$/.test(board))||(version&&!/^[A-Za-z0-9._+() -]{1,40}$/.test(version))||(uptime&&!/^[A-Za-z0-9 dhmsw:,.+-]{1,80}$/.test(uptime))||!Number.isFinite(cpu)||cpu<0||cpu>100||!Number.isSafeInteger(free)||free<0||!Number.isSafeInteger(total)||total<0||free>total)
       return Response.json({success:false,error:"router_snapshot contains invalid metadata."},{status:400});
-    inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')").bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
+    inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')"+(frozenSnapshot?" WHERE network_router_telemetry.source_timestamp<excluded.source_timestamp":"")).bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
   }else if(eventType==="ping_sample"){
     const target=String(body?.target_key||"").toLowerCase();
     const labels:Record<string,string>={google:"Google",facebook:"Facebook",youtube:"YouTube",whatsapp:"WhatsApp",imo:"IMO",cloudflare:"Cloudflare",gateway:"Gateway"};
@@ -739,7 +746,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     }
     if(!inserted)inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,isoTimestamp).run();
   }
-  if(eventType!=="router_snapshot"&&Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
+  if((eventType!=="router_snapshot"||frozenSnapshot)&&Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
   await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
   await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
   if(eventType==="device_status"&&deviceId&&status){
@@ -1447,6 +1454,8 @@ export default {
       if(!Number.isSafeInteger(id)||id<=0)return securityHeaders(Response.json({error:"Valid telemetry router ID required."},{status:400}));
       return securityHeaders(await handleNetworkIngest(request,env,id,true));
     }
+    const frozenPppoePath=path.match(/^\/api\/network-ingest\/([1-9]\d*)\/pppoe(?:\/(ack|backup))?$/);
+    if(frozenPppoePath&&frozenIngressEnabled(env as FrozenIngestEnv,request))return securityHeaders(await handleFrozenPppoeIngress(request,env as FrozenIngestEnv,Number(frozenPppoePath[1]),frozenPppoePath[2]==="ack"?"ack":frozenPppoePath[2]==="backup"?"backup":"sync"));
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
       return securityHeaders(await handleNetworkIngest(request,env,id));
