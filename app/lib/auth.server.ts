@@ -119,6 +119,9 @@ export const createStaffSession=createAdminSession;
 export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<void>{
  const token=readSessionToken(request);
  if(!token)return;
+ // Invalidate any memoized read from this request and its derived requests.
+ const scope=verificationScopes.get(request);
+ if(scope){scope.invalidated=true;scope.promise=undefined;verificationScopes.delete(request);}
  const tenant=sessionStoreTenant(env);
  if(tenant!==null){await revokeD1StaffSession(env,tenant,token);return;}
  await Promise.all([env.CACHE.put("auth:revoked:"+token,"1",{expirationTtl:Math.max(SESSION_TTL_SECONDS,REMEMBER_SESSION_TTL_SECONDS)}),env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
@@ -140,7 +143,7 @@ export async function currentStaffPermissions(db:D1Database,staffId:number,role:
 // Memoize only explicitly registered read-only requests, never cross-request
 // authorization. React Router receives a derived Request; the Worker binds
 // that request to the original scope before dispatch.
-type VerificationScope={db:D1Database;cache:KVNamespace;token:string;mode?:string;policyMode?:string;tenant?:string;policyDb?:D1Database;promise?:Promise<StaffSession|null>};
+type VerificationScope={db:D1Database;cache:KVNamespace;token:string;mode?:string;policyMode?:string;tenant?:string;policyDb?:D1Database;invalidated?:boolean;promise?:Promise<StaffSession|null>};
 const verificationScopes=new WeakMap<Request,VerificationScope>();
 export function beginStaffVerification(env:AuthEnv,request:Request):void{
  const token=readSessionToken(request);
@@ -166,9 +169,11 @@ export function sessionVerifyReason(error:unknown):string{
 export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false,options:{throwOnError?:boolean}={}):Promise<StaffSession|null>{
  try{
   const scope=verificationScopes.get(request);
+  if(scope?.invalidated)return null;
   if(!touchActivity&&scope&&scope.db===env.DB&&scope.cache===env.CACHE&&scope.mode===env.STAFF_SESSION_D1_MODE&&scope.policyMode===env.PAYMENT_POLICY_MODE&&scope.tenant===env.PAYMENT_POLICY_TENANT_ID&&scope.policyDb===env.PAYMENT_POLICY_DB&&scope.token===readSessionToken(request)){
    scope.promise??=verifyStaffSession(env,request,false,{throwOnError:true});
    const result=await scope.promise;
+   if(scope.invalidated)return null;
    return result?{...result,permissions:[...result.permissions]}:null;
   }
   return await verifyStaffSession(env,request,touchActivity,{throwOnError:true});
