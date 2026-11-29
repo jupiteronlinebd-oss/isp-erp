@@ -63,7 +63,7 @@ export type ConnectionRequestTransaction = {
  condition:string; bindings:(string|number|null)[];
  afterAccepted:(version:number)=>D1PreparedStatement[];
 };
-export async function requestConnection(db:D1Database,customerId:number,desired:DesiredConnection,actor:number,expectedVersion:number,transaction?:ConnectionRequestTransaction){
+export async function requestConnection(db:D1Database,customerId:number,desired:DesiredConnection,actor:number|null,expectedVersion:number,transaction?:ConnectionRequestTransaction){
  const customer=await db.prepare("SELECT trim(COALESCE(username,'')) AS username FROM customers WHERE id=? AND archived_at IS NULL").bind(customerId).first<{username:string}>();
  if(!customer)return json({success:false,error:"Customer unavailable"},404);
  const requestedPppoe=customer.username;

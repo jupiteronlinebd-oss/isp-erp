@@ -31,7 +31,7 @@ export async function submitPortalAction(env:BillingPortalEnv,request:Request){
     const control=await db.prepare("SELECT version FROM customer_connection_control WHERE customer_id=? AND desired_state='off' AND requested_by_staff_id IS NULL").bind(customer).first<{version:number}>();
     if(!control)return reply("Grace applies to automated billing suspensions only",409);
     const condition=revisionGuard+" AND NOT EXISTS(SELECT 1 FROM expired_portal_requests WHERE tenant_id=? AND customer_id=? AND kind='grace' AND (invoice_id=? OR state='active')) AND NOT EXISTS(SELECT 1 FROM customer_mikrotik_service_desired WHERE customer_id=? AND manual_override=1)";
-    const queued=await requestConnection(db,customer,"on",config.grantor,control.version,{condition,bindings:[...revisionArgs,tenant,customer,invoice.id,customer],afterAccepted:version=>[
+    const queued=await requestConnection(db,customer,"on",null,control.version,{condition,bindings:[...revisionArgs,tenant,customer,invoice.id,customer],afterAccepted:version=>[
       db.prepare("INSERT INTO expired_portal_requests(tenant_id,customer_id,invoice_id,kind,reference,scope,state,expires_at,connection_version,grantor) SELECT ?,?,?,'grace','promise',?,'active',?,?,? WHERE changes()=1").bind(tenant,customer,invoice.id,config.scope,Date.now()+block.hours*3600000,version,config.grantor)
     ]});
     return queued.ok?reply("Temporary reconnection queued. Router confirmation is pending."):reply("The account or its grace eligibility changed",409);
@@ -60,9 +60,8 @@ export async function expirePortalPromises(env:BillingPortalEnv){
       await db.prepare("UPDATE expired_portal_requests SET state='closed' WHERE id=? AND tenant_id=? AND state='active'").bind(r.id,tenant).run();continue;
     }
     const condition="EXISTS(SELECT 1 FROM expired_portal_requests WHERE tenant_id=? AND id=? AND state='active') AND EXISTS(SELECT 1 FROM invoices i WHERE i.id=? AND i.customer_id=? AND "+available+") AND EXISTS(SELECT 1 FROM customers c WHERE c.id=? AND c.archived_at IS NULL AND coalesce(c.is_vip,0)=0 AND substr(c.expire_date,1,10)<date('now','+6 hours') AND NOT EXISTS(SELECT 1 FROM settings WHERE key='billing.customer_grace_until.'||c.id AND value>=date('now','+6 hours'))) AND NOT EXISTS(SELECT 1 FROM customer_mikrotik_service_desired WHERE customer_id=? AND manual_override=1)";
-    await requestConnection(db,r.customer_id,"off",r.grantor,r.connection_version,{condition,bindings:[tenant,r.id,r.invoice_id,r.customer_id,r.customer_id,r.customer_id],afterAccepted:()=>[
-      db.prepare("UPDATE expired_portal_requests SET state='expired' WHERE tenant_id=? AND id=? AND changes()=1").bind(tenant,r.id),
-      db.prepare("UPDATE customer_connection_control SET requested_by_staff_id=NULL WHERE customer_id=? AND changes()=1").bind(r.customer_id)
+    await requestConnection(db,r.customer_id,"off",null,r.connection_version,{condition,bindings:[tenant,r.id,r.invoice_id,r.customer_id,r.customer_id,r.customer_id],afterAccepted:()=>[
+      db.prepare("UPDATE expired_portal_requests SET state='expired' WHERE tenant_id=? AND id=? AND changes()=1").bind(tenant,r.id)
     ]});
   }
 }

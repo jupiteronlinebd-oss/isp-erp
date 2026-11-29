@@ -5,6 +5,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { dhakaCalendarParts } from "../lib/invoice-generation-calendar";
 
+import {activationCycleSql,prorateActivation} from "../lib/billing-proration.server";
 function currentPeriod() {
   const today = dhakaCalendarParts(new Date());
   return `${today.year}-${String(today.month).padStart(2,"0")}`;
@@ -44,23 +45,28 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const fallbackBillingDay = Number(settings.fixed_billing_day || settings.billing_day || 1);
   const issueDateExpr = `('${period}' || '-' || printf('%02d', min(coalesce(c.billing_day,${fallbackBillingDay}), CAST(strftime('%d', date('${period}-01', '+1 month', '-1 day')) AS INTEGER))))`;
   const dueEligibility = mode === "client_billing_date" ? `AND (c.billing_start_month IS NULL OR c.billing_start_month <= '${period}') AND ${issueDateExpr} <= ?` : "";
+  const prorate=await prorateActivation(db);
+  const canProrate=hasPermission(session,"billing.create_invoice")&&["admin","super_admin"].includes(session.role)&&!await db.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first();
+  const issue=mode==="client_billing_date"?issueDateExpr:"('"+period+"-'||printf('%02d',min("+fallbackBillingDay+",cast(strftime('%d',date('"+period+"-01','+1 month','-1 day')) as integer))))";
+  const cycle=activationCycleSql(issue,mode==="client_billing_date"?"coalesce(c.billing_day,"+fallbackBillingDay+")":String(fallbackBillingDay),"'"+asOfDate+"'");
+  const amount=prorate?cycle.amount:"round(c.monthly_bill,2)";
   const preview = await db.prepare(`
     SELECT
-      SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
+      SUM(CASE WHEN (${amount})>0
         ${dueEligibility}
         AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?))) THEN 1 ELSE 0 END) AS eligible,
-      SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
+      SUM(CASE WHEN (${amount})>0
         AND EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?))) THEN 1 ELSE 0 END) AS already_billed,
       SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)<=0 THEN 1 ELSE 0 END) AS no_monthly_charge,
-      coalesce(SUM(CASE WHEN round(coalesce(c.monthly_bill,0),2)>0
+      coalesce(SUM(CASE WHEN (${amount})>0
         ${dueEligibility}
         AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND (i.billing_period=? OR (i.billing_period IS NULL AND substr(i.issue_date,1,7)=?)))
-        THEN round(c.monthly_bill,2) ELSE 0 END),0) AS total_amount
+        THEN (${amount}) ELSE 0 END),0) AS total_amount
     FROM customers c
     WHERE c.archived_at IS NULL AND lower(c.status)='active'
   `).bind(...(mode === "client_billing_date" ? [asOfDate] : []),period,period,period,period,
     ...(mode === "client_billing_date" ? [asOfDate] : []),period,period).first();
-  return { period, defaultDueDate: lastDayOfPeriod(period), preview, settings, mode, canCreate: hasPermission(session, "billing.create_invoice") };
+  return { prorate,canProrate,period, defaultDueDate: lastDayOfPeriod(period), preview, settings, mode, canCreate: hasPermission(session, "billing.create_invoice") };
 }
 
 export default function BillingRunPage() {
@@ -78,16 +84,17 @@ export default function BillingRunPage() {
   const [billingHour, setBillingHour] = useState(Number(initialSettings?.billing_hour ?? 8));
   const [billingMinute, setBillingMinute] = useState(Number(initialSettings?.billing_minute ?? 0));
   const [dueDay, setDueDay] = useState(Number(initialSettings?.invoice_due_day || initialSettings?.due_day || 10));
+  const [prorate,setProrate]=useState(data.prorate);
   const [notifySms, setNotifySms] = useState(Boolean(initialSettings?.notify_sms));
   const [notifyEmail, setNotifyEmail] = useState(Boolean(initialSettings?.notify_email));
   const [notice, setNotice] = useState("");
   const [settingsNotice, setSettingsNotice] = useState("");
   useEffect(() => {
-    setDueDate(data.defaultDueDate);
+    setProrate(data.prorate);setDueDate(data.defaultDueDate);
     const s = data.settings as typeof initialSettings;
     setScheduleEnabled(Boolean(s?.enabled));setGenerationMode(data.mode);setBillingDay(Number(s?.fixed_billing_day||s?.billing_day||1));setBillingHour(Number(s?.billing_hour??8));setBillingMinute(Number(s?.billing_minute??0));
     setDueDay(Number(s?.invoice_due_day||s?.due_day||10));setNotifySms(Boolean(s?.notify_sms));setNotifyEmail(Boolean(s?.notify_email));
-  }, [data.period, data.defaultDueDate, data.settings, data.mode]);
+  }, [data.period, data.defaultDueDate, data.settings, data.mode,data.prorate]);
   useEffect(() => {
     if (!fetcher.data) return;
     setNotice(fetcher.data.success
@@ -105,7 +112,7 @@ export default function BillingRunPage() {
   };
   const saveSchedule = (event:React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();setSettingsNotice("");
-    settingsFetcher.submit({enabled:scheduleEnabled,generation_mode:generationMode,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
+    settingsFetcher.submit({...(data.canProrate?{prorate_activation:prorate}:{}),enabled:scheduleEnabled,generation_mode:generationMode,billing_day:billingDay,billing_hour:billingHour,billing_minute:billingMinute,due_day:dueDay,notify_sms:notifySms,notify_email:notifyEmail},{method:"post",action:"/api/monthly-billing-settings",encType:"application/json"});
   };
   useEffect(()=>{if(!settingsFetcher.data)return;setSettingsNotice(settingsFetcher.data.success?t("Automatic billing schedule saved."):settingsFetcher.data.error||t("Settings could not be saved."));if(settingsFetcher.data.success)revalidator.revalidate();},[settingsFetcher.data,revalidator]);
 
@@ -149,6 +156,9 @@ export default function BillingRunPage() {
         <div><label htmlFor="schedule-minute">{t("Minute")}</label><select id="schedule-minute" value={billingMinute} onChange={event=>setBillingMinute(Number(event.currentTarget.value))}>{Array.from({length:12},(_,i)=><option key={i*5} value={i*5}>{String(i*5).padStart(2,"0")}</option>)}</select></div>
         <div><label htmlFor="schedule-due-day">{t("Due day each month")}</label><select id="schedule-due-day" value={dueDay} onChange={event=>setDueDay(Number(event.currentTarget.value))}>{Array.from({length:31},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></div>
         <div className="run-checks"><label><input type="checkbox" checked={notifySms} onChange={event=>setNotifySms(event.currentTarget.checked)}/> {t("Automatic SMS")}</label><label><input type="checkbox" checked={notifyEmail} onChange={event=>setNotifyEmail(event.currentTarget.checked)}/> {t("Automatic email")}</label></div>
+        {data.canProrate&&<label><input type="checkbox" checked={prorate} onChange={e=>setProrate(e.target.checked)}/> Prorate the first service cycle from the activation date</label>}
+        {data.canProrate&&<nav aria-label="Billing lifecycle"><a href="/settings/automatic-activity">Automatic disconnection</a> · <a href="/settings/expired-access">Promise-to-pay settings</a></nav>}
+        {prorate&&<p>New connections are billed for the remaining calendar days up to their next billing date. The scheduler checks late activations daily.</p>}
         <button className="run-button" type="submit" disabled={settingsFetcher.state!=="idle"}>{settingsFetcher.state!=="idle"?t("Saving."):t("Save Schedule")}</button>
       </Form>
       {settingsNotice&&<div className="run-notice" role="status">{settingsNotice}</div>}

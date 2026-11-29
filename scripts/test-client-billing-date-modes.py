@@ -28,10 +28,10 @@ def invoice_insert_sql(mode):
     due_period = CLIENT_DUE_PERIOD.replace("${effectiveCustomerBillingDay}", effective_day)
     due_expr = CLIENT_DUE_DATE.replace("${clientDuePeriod}", due_period)
     due_expr = due_expr.replace("${effectiveCustomerBillingDay}", effective_day)
-    return INSERT_TEMPLATE.replace(
-        "${issueDateExpr}", issue_expr if mode == "client_billing_date" else "cycle.issue_date"
+    return INSERT_TEMPLATE.replace("${amount}","round(c.monthly_bill, 2)").replace("${activationFilter}","").replace(
+        "${billedOn}", issue_expr if mode == "client_billing_date" else "cycle.issue_date"
     ).replace(
-        "${dueDateExpr}", due_expr if mode == "client_billing_date" else "cycle.due_date"
+        "${payableOn}", due_expr if mode == "client_billing_date" else "cycle.due_date"
     ).replace(
         "${clientDueFilter}",
         f"AND (c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period) AND {issue_expr} <= ?"
