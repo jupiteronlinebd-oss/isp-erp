@@ -15,7 +15,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!hasPermission(session, "network.view")) return json({ success: false, error: "Forbidden" }, 403);
   const networkId = Number(new URL(request.url).searchParams.get("network_id"));
   if (!Number.isSafeInteger(networkId) || networkId <= 0) return json({ success: false, error: "Valid network_id is required" }, 400);
-  if(!await env.DB.prepare("SELECT 1 FROM ip_networks n WHERE n.id=? AND "+inventoryScope("n.router_id")).bind(networkId,...scopeArgs(session)).first())return json({error:"Subnet unavailable in your Branch/POP."},404);
+  const visible=await env.DB.prepare("SELECT ip_version FROM ip_networks n WHERE n.id=? AND "+inventoryScope("n.router_id")).bind(networkId,...scopeArgs(session)).first<{ip_version:number}>();
+  if(!visible||(visible.ip_version===6&&!await featureEnabled(env,"ipam_visual")))return json({error:"Subnet unavailable in your Branch/POP."},404);
   const customerFilter=unrestricted(session)?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
   const result = await env.DB.prepare(
     "SELECT a.id,a.network_id,a.ip_address,c.id AS customer_id,c.name AS customer_name,a.allocation_type,a.label,a.status,a.created_at FROM ip_address_allocations a JOIN ip_networks n ON n.id=a.network_id LEFT JOIN customers c ON c.id=a.customer_id"+customerFilter+" WHERE a.network_id=? AND "+inventoryScope("n.router_id")+" ORDER BY a.ip_address LIMIT 1000"
@@ -31,7 +32,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method === "DELETE") {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid allocation ID" }, 400);
-    const result = await env.DB.prepare("UPDATE ip_address_allocations SET status='released' WHERE id=? AND status!='released' AND EXISTS(SELECT 1 FROM ip_networks n WHERE n.id=ip_address_allocations.network_id AND "+inventoryScope("n.router_id")+")").bind(id,...scopeArgs(session)).run();
+    const result = await env.DB.prepare("UPDATE ip_address_allocations SET status='released' WHERE id=? AND status!='released' AND EXISTS(SELECT 1 FROM ip_networks n WHERE n.id=ip_address_allocations.network_id AND (n.ip_version<>6 OR ?=1) AND "+inventoryScope("n.router_id")+")").bind(id,Number(await featureEnabled(env,"ipam_visual")),...scopeArgs(session)).run();
     if (!result.meta?.changes) return json({ success: false, error: "Active allocation not found" }, 404);
     return json({ success: true });
   }

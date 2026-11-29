@@ -1,3 +1,4 @@
+import {featureEnabled} from "../lib/enterprise-controls.server";
 import {headquarters,networkPolicy,networkInventory} from "../lib/package-network.server";
 import {resolvePackageNetwork} from "../lib/package-network";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -69,6 +70,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
+  if(request.headers.get("X-ERP-Migration")==="1"&&!await featureEnabled(env,"migration_wizard"))return Response.json({error:"Feature unavailable"},{status:403});
   if (!hasPermission(session, "customers.create")) return Response.json({ success: false, message: "Customer creation permission required" }, { status: 403 });
   const contentType = request.headers.get("Content-Type") || "";
   if (!contentType.toLowerCase().includes("application/json")) {

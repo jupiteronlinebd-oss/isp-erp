@@ -1,3 +1,5 @@
+import {WalletReturns} from "../components/WalletReturns";
+import {returnWorkspace,handleReturn} from "../lib/wallet-return.server";
 import {Form,useActionData,useLoaderData} from "react-router";
 import type {LoaderFunctionArgs,ActionFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
@@ -6,7 +8,8 @@ async function access(env:AuthEnv,request:Request,write=true){
  const actor=await getStaffSession(env,request,false,{throwOnError:true});
  if(!actor)throw new Response("Staff required",{status:401});
  const scoped=!!await env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
- const manage=!scoped&&["admin","super_admin"].includes(actor.role)&&hasPermission(actor,"payments.settlement.settings");
+ const legacyScoped=await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
+ const manage=!legacyScoped&&!scoped&&["admin","super_admin"].includes(actor.role)&&hasPermission(actor,"payments.settlement.settings");
  if(!manage&&(write||!scoped||!hasPermission(actor,"payments.branch_ledger.view")))throw new Response("Wallet permission required",{status:403});
  return {tenant:await installationTenant(env),actor,manage};
 }
@@ -32,7 +35,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const choices=manage?(await env.DB.prepare(`SELECT 'branch:'||id scope,name FROM branches WHERE status='active' UNION ALL
    SELECT 'pop:'||id,name FROM pops WHERE status='active' UNION ALL SELECT 'reseller:'||id,name FROM bw_resellers WHERE status='active' ORDER BY name`).all<{scope:string;name:string}>()).results:[];
  const accounts=manage?(await env.DB.prepare("SELECT id,account_name FROM finance_accounts WHERE branch_id IS NULL AND pop_id IS NULL AND status='active' ORDER BY account_name").all<Account>()).results:[];
- return {wallets:wallets.results,entries:entries.results,accounts,choices,manage};
+ return {returns:manage?await returnWorkspace(env.DB,tenant):null,wallets:wallets.results,entries:entries.results,accounts,choices,manage};
 }
 function amount(v:FormDataEntryValue|null){
  const value=String(v??"").trim();
@@ -43,6 +46,7 @@ export async function action({context,request}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,{tenant,actor}=await access(env,request);
  if(!isSameOrigin(request)||request.method!=="POST")throw new Response("Invalid request",{status:403});
  const f=await request.formData(),scope=String(f.get("scope")||""),intent=String(f.get("intent")||"save");
+ if(["service-terms","save-return-policy","approve-return","request-return"].includes(intent))return handleReturn(env.DB,tenant,actor.staffId,f);
  const match=/^(branch|pop|reseller):([1-9]\d*)$/.exec(scope);if(!match)throw new Response("Invalid owner",{status:400});
  const wallet=await env.DB.prepare("SELECT * FROM reseller_wallets WHERE tenant_id=? AND scope=?").bind(tenant,scope).first<Wallet>();
  if(intent==="clawback"){
@@ -127,8 +131,9 @@ function Clawback({wallet,accounts}:{wallet:Wallet;accounts:Account[]}){
  </Form></details>;
 }
 export default function Wallets(){
- const {wallets,entries,choices,accounts,manage}=useLoaderData<typeof loader>(),result=useActionData<typeof action>();
+ const {wallets,entries,choices,accounts,manage,returns}=useLoaderData<typeof loader>(),result=useActionData<typeof action>();
  return <main className="support-workspace"><h1>Branch, POP &amp; reseller wallets</h1>{result&&<p role="status">{result.message}</p>}
+ {returns&&<WalletReturns data={returns} scopes={wallets.filter(w=>w.enabled&&/^(branch|pop):/.test(w.scope)).map(w=>w.scope)}/>}
  {manage&&<details><summary>Add wallet</summary><Terms choices={choices.filter(c=>!wallets.some(w=>w.scope===c.scope))}/></details>}
  {wallets.map(w=><section className="expired-editor" key={w.id}><h2>{choices.find(c=>c.scope===w.scope)?.name||w.scope}</h2>{manage&&<details><summary>Wallet terms</summary><Terms w={w} choices={choices} key={w.revision}/></details>}
  {!!w.enabled&&<><p>Balance · BDT {money(w.balance)}</p>{manage&&<Form method="post" className="expired-grid"><input type="hidden" name="scope" value={w.scope}/><input type="hidden" name="intent" value="entry"/><label>Transaction<select name="kind"><option value="funding">Funding</option><option value="charge">Charge</option></select></label><label>Amount (BDT)<input name="amount" type="number" min=".01" step=".01" required/></label><label>Unique reference<input name="ref" required/></label><button>Record entry</button></Form>}

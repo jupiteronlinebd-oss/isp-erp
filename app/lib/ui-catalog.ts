@@ -19,6 +19,7 @@ for(const tab of mikrotikDestinations.slice(1)){
 for(const [path,name] of [["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
 // Route keys remain stable when administrators rename or move a menu.
 const contextualLinks = [
+  ["/customers/bulk-import", "Bulk import and migration", "clients"],
   ["/finance/reseller-wallets", "Wallet and credit ledger", "branch"],
   ["/finance/journal", "Accounting journal", "billing"],
   ["/settings/upstream-failover", "Upstream failover settings", "network"],

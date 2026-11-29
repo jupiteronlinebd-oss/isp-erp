@@ -1,3 +1,4 @@
+import {exportPolicy,setExportPolicy} from "../lib/export-guard.server";
 import {enterpriseFeatures,canManageFeatures,saveFeature} from "../lib/enterprise-controls.server";
 import {isSameOrigin} from "../lib/auth.server";
 import {Form,type ActionFunctionArgs} from "react-router";
@@ -12,7 +13,7 @@ import { SettingsWorkspaceNav, useIspRolesLabel } from "../components/SettingsWo
 export async function action({context,request}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
  if(!actor||request.method!=="POST"||!isSameOrigin(request))throw new Response("Unauthorized",{status:403});
- const form=await request.formData();await saveFeature(env,actor,String(form.get("feature")),String(form.get("mode")));
+ const form=await request.formData();if(form.get("intent")==="export-policy"){await setExportPolicy(env,actor,String(form.get("mode")));return {saved:true};}await saveFeature(env,actor,String(form.get("feature")),String(form.get("mode")));
  return {saved:true};
 }
 export async function loader({context,request}:LoaderFunctionArgs) {
@@ -20,7 +21,11 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   if(!session) throw new Response("Staff login required",{status:401});
   const admin=session.role==="admin"||session.role==="super_admin"||session.permissions.includes("*");
   const may=(...permissions:string[])=>admin||permissions.some(permission=>hasPermission(session,permission));
+  const head=await canManageFeatures(context.cloudflare.env,session);
+  const exportSettings=head?await exportPolicy(context.cloudflare.env):null;
+  const exportAlerts=exportSettings?.tenant?(await (context.cloudflare.env as AuthEnv).DB.prepare("SELECT actor_staff_id,created_at FROM erp_audit_logs WHERE action='export.owner_alert' AND entity_id=? ORDER BY id DESC LIMIT 10").bind(exportSettings.tenant).all<{actor_staff_id:number;created_at:string}>()).results:[];
   return {
+    exportSettings,exportAlerts,
     enterprise:await canManageFeatures(context.cloudflare.env,session)?(await enterpriseFeatures(context.cloudflare.env)).filter(f=>!f.locked):[],
     canPostJournal:hasPermission(session,"finance.journal.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
     canSetShifts:["admin","super_admin"].includes(session.role)&&hasPermission(session,"hrm.devices.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
@@ -57,6 +62,10 @@ export default function MasterSettings(){
   return <main className="master-settings">
     <SettingsWorkspaceNav visible={data.visibility}/>
     <header><p>Settings / Workspace</p><h1>Master Settings</h1><span>Eight focused sections for this tenant installation.</span></header>
+    {data.exportSettings&&<details><summary>Report export controls</summary><Form method="post"><input type="hidden" name="intent" value="export-policy"/>
+    <label>Mass export lock <select name="mode" defaultValue={data.exportSettings.locked?"on":"off"}><option value="off">OFF</option><option value="on">ON</option></select></label>
+    <p>When enabled, staff need the bulk export permission for report and finance journal CSV downloads.</p><button>Save</button></Form>
+    {data.exportAlerts.length>0&&<ul aria-label="Owner alerts">{data.exportAlerts.map((r,i)=><li key={i}>{r.created_at} · Blocked export by staff {r.actor_staff_id}</li>)}</ul>}</details>}
     {data.enterprise.length>0&&<details><summary>Enterprise features / এন্টারপ্রাইজ ফিচার</summary>
       {data.enterprise.map(f=><Form key={f.id+String(f.enabled)} method="post"><input type="hidden" name="feature" value={f.id}/>
        <label>{f.label} · {f.enabled?"ON":"OFF"} <select name="mode" defaultValue="inherit"><option value="inherit">Use ISP default</option><option value="on">ON</option><option value="off">OFF</option></select></label> <button>Save</button></Form>)}</details>}

@@ -42,8 +42,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method === "DELETE") {
     const id = Number(new URL(request.url).searchParams.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return json({ success: false, error: "Invalid network ID" }, 400);
-    const existing = await env.DB.prepare("SELECT id FROM ip_networks n WHERE id=? AND "+inventoryScope("n.router_id")).bind(id,...scopeArgs(session)).first();
-    if (!existing) return json({ success: false, error: "IP network not found" }, 404);
+    const existing = await env.DB.prepare("SELECT id,ip_version FROM ip_networks n WHERE id=? AND "+inventoryScope("n.router_id")).bind(id,...scopeArgs(session)).first();
+    if (!existing || (existing.ip_version===6&&!await featureEnabled(env,"ipam_visual"))) return json({ success: false, error: "IP network not found" }, 404);
     await env.DB.prepare("DELETE FROM ip_networks WHERE id=? AND "+inventoryScope("ip_networks.router_id")).bind(id,...scopeArgs(session)).run();
     return json({ success: true });
   }

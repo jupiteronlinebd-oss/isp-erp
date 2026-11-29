@@ -1,3 +1,4 @@
+import {authorizeExport,markCsv} from "../lib/export-guard.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
@@ -28,12 +29,13 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   if (!adminScope && key === "security") return Response.json({success:false,error:"Administrator access required for company security audit"},{status:403});
   const scopeMarker = "/* staff_customer_scope */";
   if (!adminScope && !config.sql.includes(scopeMarker)) return Response.json({success:false,error:"Report scope is unavailable"},{status:403});
+  const fingerprint=url.searchParams.get("format")==="csv"?await authorizeExport(env,session,key):"";
   const sql = config.sql.replace(scopeMarker, adminScope ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL);
   const {results=[]}=await env.DB.prepare(sql).bind(...config.params(url), ...(adminScope ? [] : [session.staffId])).all<Record<string,unknown>>();
   if(url.searchParams.get("format")==="csv"){
     const headers=Object.keys(results[0]||{}); const body=[headers.map(csvCell).join(","),...results.map(row=>headers.map(h=>csvCell(row[h])).join(","))].join("\r\n");
     await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(session.staffId,"report.export","reports",key,String(results.length),JSON.stringify({report:key,rows:results.length,filters:Object.fromEntries(url.searchParams)})).run();
-    return new Response("\uFEFF"+body,{headers:{"Content-Type":"text/csv; charset=utf-8","Content-Disposition":`attachment; filename="${key}-report.csv"`,"Cache-Control":"no-store"}});
+    return new Response("\uFEFF"+markCsv(body,fingerprint),{headers:{"X-ERP-Document":fingerprint,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":`attachment; filename="${key}-report.csv"`,"Cache-Control":"no-store"}});
   }
   return Response.json({success:true,report:key,rows:results},{headers:{"Cache-Control":"no-store"}});
 }

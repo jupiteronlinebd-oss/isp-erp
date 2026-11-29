@@ -200,9 +200,12 @@ async function approveOrReject(
   if(receipt){
    // Place expiry before the invoice status change, while the invoice is still
    // open. changes() ties the write to this exact pending->completed transition.
+   const installed=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='wallet_client_service_limits'").first();
+   const serviceLimit=installed?"AND NOT EXISTS(SELECT 1 FROM wallet_client_service_limits cap WHERE cap.id=customers.id AND cap.balance_minor<0 AND (cap.minus_renew=0 OR cap.balance_minor < -cap.limit_minor))":"";
    statements.splice(2,0,db.prepare(`UPDATE customers SET expire_date=date(MAX(COALESCE(date(expire_date),date('now','+6 hours')),date('now','+6 hours')),
      '+'||(SELECT pkg.duration_days FROM invoices i JOIN packages pkg ON pkg.id=i.package_id WHERE i.id=?)||' days'),updated_at=datetime('now')
      WHERE id=? AND archived_at IS NULL AND COALESCE(is_vip,0)=0 AND changes()=1
+     ${serviceLimit}
      AND (expire_date IS NULL OR trim(expire_date)='' OR date(expire_date) IS NOT NULL)
      AND EXISTS(SELECT 1 FROM invoices i JOIN packages pkg ON pkg.id=i.package_id
        WHERE i.id=? AND i.customer_id=customers.id AND i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
