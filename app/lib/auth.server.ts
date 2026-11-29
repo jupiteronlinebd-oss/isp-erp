@@ -28,6 +28,22 @@ function sessionStoreTenant(env:AuthEnv):string|null{
  if(env.PAYMENT_POLICY_MODE==="central_managed"&&env.PAYMENT_POLICY_DB&&env.PAYMENT_POLICY_DB!==env.DB&&typeof id==="string"&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(id))return id;
  throw Error("Session tenant identity unavailable");
 }
+// The D1 mode reserves both rate-limit buckets atomically before password
+// verification, including successful attempts. It does not fall back to an
+// empty KV counter on error and never stores raw user identifiers or IPs.
+export async function reserveStaffLoginQuota(env:AuthEnv,emailIpDigest:string,ipDigest:string,now=Date.now()):Promise<boolean|null>{
+ const tenant=sessionStoreTenant(env);
+ if(tenant===null)return null;
+ if(!/^[0-9a-f]{64}$/.test(emailIpDigest)||!/^[0-9a-f]{64}$/.test(ipDigest)||!Number.isSafeInteger(now)||now<=0)throw Error("Invalid quota key");
+ const emailKey="account:"+emailIpDigest,ipKey="ip:"+ipDigest,expiry=now+900000;
+ const result=await env.DB.prepare("INSERT INTO staff_auth_login_limits(tenant_id,bucket_key,attempts,expires_at_ms) VALUES(?,?,1,?),(?,?,1,?) ON CONFLICT(tenant_id,bucket_key) DO UPDATE SET attempts=CASE WHEN expires_at_ms<=? THEN 1 ELSE min(attempts+1,41) END,expires_at_ms=CASE WHEN expires_at_ms<=? THEN excluded.expires_at_ms ELSE expires_at_ms END RETURNING bucket_key,attempts").bind(tenant,emailKey,expiry,tenant,ipKey,expiry,now,now).all<{bucket_key:string;attempts:number}>();
+ const account=result.results.find(x=>x.bucket_key===emailKey),ip=result.results.find(x=>x.bucket_key===ipKey);
+ if(result.results.length!==2||!account||!ip||!Number.isInteger(account.attempts)||!Number.isInteger(ip.attempts))throw Error("Quota reservation unavailable");
+ // Expired counters are non-business security housekeeping, bounded to 64
+ // rows per successful reservation. Failure cannot relax the current quota.
+ if(account.attempts===1)await env.DB.prepare("DELETE FROM staff_auth_login_limits WHERE rowid IN (SELECT rowid FROM staff_auth_login_limits WHERE tenant_id=? AND expires_at_ms<=? LIMIT 64)").bind(tenant,now).run().catch(()=>{});
+ return account.attempts<=8&&ip.attempts<=40;
+}
 async function readStoredStaffSession(env:AuthEnv,token:string,tenant=sessionStoreTenant(env)):Promise<StoredStaffSession|null>{
  if(tenant!==null){
   const digest=await digestHex(token);
