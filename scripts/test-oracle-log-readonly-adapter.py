@@ -249,4 +249,32 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(spool.execute("SELECT state,payload,attempts FROM spool").fetchone(),("pending",sent[0],1))
             self.assertEqual(path.read_bytes(),before)
 
+    def test_in_place_checkpoint_change_between_retries_retains_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            queue=Path(tmp)/"spool.db"
+            now=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+            record={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1",
+                    "public_port":60000,"protocol":"tcp","mapping_started_at":now}
+            event={"event_id":"e1","source":"s","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                db.execute("INSERT INTO events VALUES(?,?,?,?)",("e1","s",json.dumps(event),now))
+                db.commit()
+            sent=[]
+            def fail(*args):
+                sent.append(args[2]);return 503,{}
+            def rewrite(_):
+                with closing(sqlite3.connect(path)) as writer:
+                    writer.execute("UPDATE events SET received_at=? WHERE event_id='e1'",(now+"-changed",))
+                    writer.commit()
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                with self.assertRaisesRegex(ValueError,"Source checkpoint changed"):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=fail,pause=rewrite)
+                self.assertEqual(len(sent),1)
+                self.assertEqual(spool.execute("SELECT state,payload,attempts FROM spool").fetchone(),("pending",sent[0],1))
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                with self.assertRaisesRegex(ValueError,"Source checkpoint changed"):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=lambda *_:self.fail("Changed anchor must not send"))
+
 if __name__=="__main__":unittest.main()

@@ -163,11 +163,22 @@ def sync_once(db,spool,source,namespace,router,limit,enable_send=False,token="",
     result["delivery_attempted"]=bool(enable_send and result["blocked_at"] is None)
     result["acked_batches"]=0
     if result["delivery_attempted"]:
-        # Recheck before every delivery/retry, including after backoff.
-        # A replaced receiver must not silently authorize old staged data.
+        # Recheck the checkpoint as well as the inode after every backoff.
+        # An in-place restore or concurrent staging cycle may invalidate it.
+        checkpoint=spool.execute("SELECT source_key,last_rowid,anchor FROM oracle_sync_checkpoint WHERE id=1").fetchone()
+        if checkpoint is None or checkpoint[1]!=result["last_rowid"]:
+            raise ValueError("Sync checkpoint changed; reconcile source")
+        def verify_delivery_checkpoint():
+            verify_receiver_identity(db)
+            current=spool.execute("SELECT source_key,last_rowid,anchor FROM oracle_sync_checkpoint WHERE id=1").fetchone()
+            if current!=checkpoint:
+                raise ValueError("Sync checkpoint changed; reconcile source")
+            if checkpoint[1] and anchor_at(db,source,checkpoint[1])!=checkpoint[2]:
+                raise ValueError("Source checkpoint changed; reconcile receiver")
+            verify_receiver_identity(db)
         result["acked_batches"]=forwarder.drain(spool,router,token,drain_limit,
                                                   send=send,pause=pause,retry_attempts=retry_attempts,
-                                                  before_attempt=lambda:verify_receiver_identity(db),
+                                                  before_attempt=verify_delivery_checkpoint,
                                                   origin=origin,source=namespace)
     # Report post-drain headroom separately from the pre-stage window flag.
     # ACKed rows still consume the durable event-ID/digest ledger limit.
