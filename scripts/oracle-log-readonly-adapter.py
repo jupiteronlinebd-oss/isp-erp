@@ -55,7 +55,7 @@ def strict_object(pairs):
 
 def reject_constant(_): raise ValueError("Nonfinite JSON")
 
-def examine(db,source,after,limit,spool=None,namespace=None,origin=None):
+def examine(db,source,after,limit,spool=None,namespace=None,origin=None,checkpoint=None):
     # Explicit source selection prevents cross-router source inference. Cursor
     # is returned to the operator, not persisted or advanced automatically.
     if not 1<=limit<=500 or after<0:raise ValueError("Invalid batch window")
@@ -82,7 +82,7 @@ def examine(db,source,after,limit,spool=None,namespace=None,origin=None):
         result["eligible"]+=1
         if spool is not None:
             verify_receiver_identity(db)
-            if forwarder.enqueue(spool,batch,namespace,origin):result["staged"]+=1
+            if forwarder.enqueue(spool,batch,namespace,origin,checkpoint=checkpoint):result["staged"]+=1
             else:result["duplicate"]+=1
         result["last_rowid"]=rid
     verify_receiver_identity(db)
@@ -130,7 +130,7 @@ def checkpointed_stage(db,spool,source,namespace,limit,origin=None):
         # Bound this staging window to available capacity; never drop records.
         slots=max(0,min(limit,forwarder.MAX_PENDING-(pending or 0),forwarder.MAX_ROWS-total))
         if slots:
-            result=examine(db,source,after,slots,spool,namespace,origin)
+            result=examine(db,source,after,slots,spool,namespace,origin,checkpoint=saved)
         else:
             result={"examined":0,"eligible":0,"unsupported":0,"staged":0,
                     "duplicate":0,"last_rowid":after,"blocked_at":None}

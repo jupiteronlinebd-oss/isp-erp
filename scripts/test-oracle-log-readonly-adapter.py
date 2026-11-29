@@ -67,6 +67,19 @@ class AdapterTest(unittest.TestCase):
                 self.assertIsNone(spool.execute("SELECT 1 FROM sqlite_master WHERE name='oracle_sync_checkpoint'").fetchone())
                 staged=a.sync_once(db,spool,"source-a","source-a",1,1,send=lambda *_:self.fail("Unexpected network"))
                 self.assertEqual((staged["staged"],staged["pending_batches"],staged["delivery_attempted"]),(1,1,False))
+                # A CLI preflight is not sufficient: library callers and a
+                # concurrent manual producer must not inject foreign rows.
+                saved=spool.execute("SELECT source_key,last_rowid,anchor FROM oracle_sync_checkpoint WHERE id=1").fetchone()
+                foreign={"source_id":"manual-foreign","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+                before_spool=spool.execute("SELECT event_id,payload,state FROM spool").fetchall()
+                with closing(a.forwarder.open_spool(spool_path,1,"source-a")) as manual:
+                    with self.assertRaisesRegex(ValueError,"matching staging checkpoint"):
+                        a.forwarder.enqueue(manual,foreign,"source-a")
+                    with self.assertRaisesRegex(ValueError,"matching staging checkpoint"):
+                        a.forwarder.enqueue(manual,foreign,"source-a",checkpoint=(saved[0],0,""))
+                    with self.assertRaisesRegex(ValueError,"matching staging checkpoint"):
+                        a.examine(db,"source-b",0,100,manual,"source-a")
+                self.assertEqual(spool.execute("SELECT event_id,payload,state FROM spool").fetchall(),before_spool)
                 outage=a.sync_once(db,spool,"source-a","source-a",1,100,True,token,
                                    send=fail,pause=lambda _:None)
                 self.assertEqual((outage["last_rowid"],outage["staged"],outage["pending_batches"],outage["acked_batches"]),(3,1,2,0))

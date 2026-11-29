@@ -162,13 +162,23 @@ CREATE TABLE IF NOT EXISTS spool(event_id TEXT PRIMARY KEY,payload TEXT NOT NULL
         db.close()
         raise
 
-def enqueue(db,batch,source,origin=None):
-    binding=db.execute("SELECT source FROM binding WHERE id=1").fetchone()
-    if binding!=(binding_source(source,origin),): raise ValueError("Spool source binding mismatch")
+def enqueue(db,batch,source,origin=None,checkpoint=None):
+    bound_source=binding_source(source,origin)
     eid,payload,count=normalize(batch,source)
     digest=hashlib.sha256(payload.encode()).hexdigest()
     with db:
         db.execute("BEGIN IMMEDIATE")
+        binding=db.execute("SELECT source FROM binding WHERE id=1").fetchone()
+        if binding!=(bound_source,): raise ValueError("Spool source binding mismatch")
+        # Manual enqueue must not inject rows into a checkpoint-owned spool,
+        # even if ownership changed after the caller's CLI preflight.
+        owned=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oracle_sync_checkpoint'").fetchone()
+        if owned:
+            current=db.execute("SELECT source_key,last_rowid,anchor FROM oracle_sync_checkpoint WHERE id=1").fetchone()
+            if checkpoint is None or current!=checkpoint:
+                raise ValueError("Checkpoint-owned spool requires matching staging checkpoint")
+        elif checkpoint is not None:
+            raise ValueError("Staging checkpoint missing")
         prior=db.execute("SELECT digest FROM spool WHERE event_id=?",(eid,)).fetchone()
         if prior:
             if prior[0]!=digest: raise ValueError("Source event ID reused with changed data")
