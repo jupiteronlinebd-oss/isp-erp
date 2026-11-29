@@ -213,3 +213,65 @@ export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayPro
     return smsProviderAccepted(provider,data)?{success:true}:{success:false,error:"Gateway acceptance unconfirmed"};
   }catch{return {success:false,error:"Gateway configuration or delivery unconfirmed"};}
 }
+
+
+/** Server-only reveal primitive. The HTTP caller MUST authenticate the admin,
+ * verify the current password, enforce tenant scope and rate-limit attempts
+ * before invoking this helper. Audit storage failure prevents disclosure.
+ * Never use this helper in a loader, log, or cached response.
+ */
+export async function revealSmsGatewayCredentials(
+  ctx:SmsVaultContext,provider:SmsGatewayProvider,staffId:number
+):Promise<SmsGatewayCredentials>{
+  if(!Number.isSafeInteger(staffId)||staffId<1)throw new Error("Invalid audit actor");
+  const credentials=await openSmsGatewayCredentials(ctx,provider);
+  const audit=await ctx.db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms-settings',?,?)")
+    .bind(JSON.stringify({action:"gateway_vault_revealed",tenant:ctx.tenantId,provider}),staffId).run();
+  if(!audit.success||Number(audit.meta.changes)!==1)throw new Error("SMS reveal audit unavailable");
+  return credentials;
+}
+
+export type SmsTemplateResult={
+  message:string;
+  characterCount:number;
+  encoding:"GSM-7"|"UCS-2";
+  encodedUnits:number;
+  parts:number;
+};
+
+/** Render literal {{variable_name}} chips once; never evaluate code or recurse.
+ * Count GSM 03.38 extension characters as two septets and Unicode as UTF-16
+ * units (including surrogate pairs). Provider-specific segmentation may differ.
+ */
+export function renderSmsTemplate(template:string,variables:Readonly<Record<string,string|number>>):SmsTemplateResult{
+  if(typeof template!=="string"||template.length>4096)throw new Error("Invalid SMS template");
+  const message=template.replace(/\{\{\s*([a-zA-Z][a-zA-Z0-9_]{0,63})\s*\}\}/g,(_match,key:string)=>{
+    if(!Object.prototype.hasOwnProperty.call(variables,key))throw new Error("Missing SMS template variable: "+key);
+    const value=variables[key];
+    if(typeof value!=="string"&&(typeof value!=="number"||!Number.isFinite(value)))throw new Error("Invalid SMS template variable");
+    if(String(value).length>4096)throw new Error("SMS template variable too long");
+    return String(value);
+  });
+  if(message.length>4096||/[\u0000-\u0009\u000b\u000c\u000e-\u001f]/.test(message))throw new Error("Invalid rendered SMS template");
+  const basic=new Set(Array.from("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"));
+  const extension=new Set(Array.from("^{}\\[~]|€"));
+  let septets=0,gsm=true;
+  for(const char of message){
+    if(basic.has(char))septets++;
+    else if(extension.has(char))septets+=2;
+    else{gsm=false;break;}
+  }
+  const encodedUnits=gsm?septets:message.length;
+  const single=gsm?160:70,multipart=gsm?153:67;
+  // An extension escape or Unicode surrogate pair cannot straddle segments.
+  let parts=encodedUnits===0?0:1;
+  if(encodedUnits>single){
+    let used=0;
+    for(const char of message){
+      const units=gsm?(extension.has(char)?2:1):char.length;
+      if(used+units>multipart){parts++;used=0;}
+      used+=units;
+    }
+  }
+  return {message,characterCount:Array.from(message).length,encoding:gsm?"GSM-7":"UCS-2",encodedUnits,parts};
+}
