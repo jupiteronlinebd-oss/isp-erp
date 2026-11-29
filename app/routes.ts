@@ -19,6 +19,8 @@ export default [
   route("billing/payment-settlements", "routes/payment-settlements.tsx"),
   route("settings/payments", "routes/settings-payments.tsx"),
   route("settings/software-subscription", "routes/settings-software-subscription.tsx"),
+  route("api/support/consent","routes/api.support-consent.ts"),
+  route("api/support/consent-diagnostics","routes/api.support-consent-diagnostics.ts"),
   route("api/ui-settings","routes/api.ui-settings.ts"),
   route("api/ui-settings/roles","routes/api.ui-roles.ts"),
   route("settings/customizer","routes/settings-customizer.tsx"),
