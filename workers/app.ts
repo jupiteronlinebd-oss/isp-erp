@@ -1,3 +1,4 @@
+import {installationGate} from "../app/lib/installation-guard.server";
 import {hardwareAccess} from "../app/lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardware-permissions";
 import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
@@ -1435,6 +1436,8 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const gate=await installationGate(env,url.origin);
+    if(gate)return securityHeaders(gate);
     const page = documentPath(path);
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       const productResponse=await monitoringGate(env as MonitoringEnvironment,request,page);
@@ -1621,7 +1624,8 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    if(event.cron==="5 18 * * *")ctx.waitUntil(syncTenantPackage(env).catch(()=>console.warn("Tenant package refresh unavailable")));
+    if(event.cron==="5 18 * * *")await syncTenantPackage(env).catch(()=>console.warn("Tenant package refresh unavailable"));
+    if(await installationGate(env))return;
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       if(!await monitoringInstallation(env as MonitoringEnvironment))return;
       if(event.cron==="*/5 * * * *")await detectNmsDeviceOutages(env.DB);

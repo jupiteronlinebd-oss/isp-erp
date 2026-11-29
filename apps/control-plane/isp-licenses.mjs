@@ -1,3 +1,4 @@
+import {acceptHeartbeat} from "./heartbeat.mjs";
 const encode=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const hash=async v=>encode(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v)));
@@ -32,6 +33,8 @@ export async function ispLicensing(request,env,actor,origin,reply){
   const token=request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
   if(request.method!=='GET'||!token)return reply('Forbidden',403);
   if(!await db.prepare("SELECT 1 FROM saas_isp_license_terms WHERE tenant_id=? AND sync_token_digest=?").bind(id,await hash(token)).first())return reply('Forbidden',403);
+  const guard=await db.prepare('SELECT public_key,blocked FROM saas_installation_guard WHERE tenant_id=?').bind(id).first();
+  if(guard?.blocked||(guard?.public_key&&!await acceptHeartbeat(request,db,id,guard,Date.now())))return reply('Installation rejected',403);
   return reply(await issue(db,id,env),200);
  }
  if(!actor)return reply('Forbidden',403);
