@@ -3,7 +3,7 @@ import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../l
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { listActionGranted, listForStaff, readListLayout } from "../lib/list-layout.server";
 import { mergeTable, tableSettings } from "../lib/ui-table.server";
-import { getSmsConfig, sendSms } from "../lib/sms";
+import { getSmsConfig, isSmsModuleEnabled, sendSms } from "../lib/sms";
 
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const phoneNumber=(value:unknown)=>{const raw=String(value||"").trim();if(!/^[+\d\s().-]+$/.test(raw))return null;let digits=raw.replace(/\D/g,"");if(/^01[3-9]\d{8}$/.test(digits))digits="88"+digits;return /^8801[3-9]\d{8}$/.test(digits)?digits:null;};
@@ -11,6 +11,7 @@ async function authorized(input:LoaderFunctionArgs|ActionFunctionArgs,id:number)
   const env=input.context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,input.request);
   if(!actor)throw json({success:false,error:"Authentication required."},401);
   if(!hasPermission(actor,"customers.view"))throw json({success:false,error:"Customer view permission required."},403);
+  if(!await isSmsModuleEnabled(env.DB))throw json({success:false,skipped:true,error:"SMS module is disabled."},403);
   const admin=actor.role==="admin"||actor.role==="super_admin",scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,args=admin?[]:[actor.staffId];
   const customer=await env.DB.prepare(`SELECT c.id,c.name,c.client_code,c.phone,c.mobile_number FROM customers c WHERE c.id=? AND c.archived_at IS NULL${scope}`).bind(id,...args).first<Record<string,any>>();
   if(!customer)throw json({success:false,error:"Customer unavailable."},404);
@@ -53,14 +54,15 @@ export async function action(input:ActionFunctionArgs){
     // browser request cannot submit the same message to the gateway twice.
     const claim=await a.db.prepare(`INSERT INTO system_logs(level,category,message,entity_type,entity_id,staff_id)
       SELECT 'info','sms',?,'customer',c.id,? FROM customers c WHERE c.id=? AND c.archived_at IS NULL${a.scope}
+      AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
       AND COALESCE(NULLIF(c.phone,''),c.mobile_number,'')=?
       AND NOT EXISTS(SELECT 1 FROM system_logs WHERE category='sms' AND ${requestPath}=?)
       AND (SELECT COUNT(*) FROM system_logs WHERE category='sms' AND staff_id=? AND created_at>=datetime('now','-1 minute'))<30`)
       .bind(JSON.stringify(audit),a.actor.staffId,id,...a.args,a.storedPhone,requestId,a.actor.staffId).run();
     if(!claim.meta.changes)return json({success:false,error:"Message already submitted, customer changed, or sending limit reached. Refresh before continuing."},409);
-    const outcome=await sendSms(a.db,a.phone,message),status=outcome.success?"accepted":/^HTTP 4\d\d$/.test(outcome.error||"")?"rejected":"unknown";
+    const outcome=await sendSms(a.db,a.phone,message),status=outcome.success?"accepted":outcome.skipped?"skipped_off":/^HTTP 4\d\d$/.test(outcome.error||"")?"rejected":"unknown";
     await a.db.prepare("UPDATE system_logs SET level=?,message=? WHERE id=? AND staff_id=? AND entity_id=?")
       .bind(outcome.success?"info":"warning",JSON.stringify({...audit,status}),claim.meta.last_row_id,a.actor.staffId,id).run();
-    return json({success:outcome.success,customer_id:id,status,message:outcome.success?"Message submitted to the SMS gateway.":undefined,error:outcome.success?undefined:"Delivery could not be confirmed. Check the gateway before sending again."},outcome.success?200:502);
+    return json({success:outcome.success,customer_id:id,status,message:outcome.success?"Message submitted to the SMS gateway.":undefined,error:outcome.success?undefined:outcome.skipped?"SMS module is disabled.":"Delivery could not be confirmed. Check the gateway before sending again."},outcome.success?200:outcome.skipped?403:502);
   }catch(error){if(error instanceof Response)return error;throw error;}
 }
