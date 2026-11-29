@@ -1,3 +1,4 @@
+import { ClientSupportAssistant } from '@/components/ClientSupportAssistant';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -44,6 +45,7 @@ export default function ClientMobileScreen(){
         <Text style={styles.heading}>Support & Tickets</Text><View style={styles.card}><Text style={styles.cardTitle}>Create support ticket</Text><TextInput value={subject} onChangeText={setSubject} placeholder="Subject" maxLength={200} style={styles.input}/><TextInput value={description} onChangeText={setDescription} placeholder="Describe the problem" maxLength={5000} multiline style={[styles.input,{height:104,textAlignVertical:'top'}]}/>{notice?<Text style={styles.muted}>{notice}</Text>:null}<Pressable onPress={()=>void createTicket()} disabled={sending} style={styles.button}><Text style={styles.buttonText}>{sending?'Sending…':'Create support ticket'}</Text></Pressable></View>{data.tickets.map(item=><View key={item.id} style={styles.row}><Text style={styles.text}>{item.subject}</Text><Text style={styles.muted}>{item.ticket_number} · {item.status}</Text></View>)}
       </>}</>:null}
     </ScrollView>
+    <ClientSupportAssistant/>
     <View style={styles.bottomNav}>{([['home','⌂','Home'],['ping','◉','Connection'],['history','▤','History'],['support','♧','Support']] as const).map(([key,icon,label])=><Pressable accessibilityRole="tab" accessibilityState={{selected:tab===key}} key={key} onPress={()=>setTab(key)} style={styles.navItem}><Text style={[styles.navIcon,tab===key&&styles.navSelected]}>{icon}</Text><Text style={[styles.navLabel,tab===key&&styles.navSelected]}>{label}</Text></Pressable>)}</View>
   </SafeAreaView>;
 }

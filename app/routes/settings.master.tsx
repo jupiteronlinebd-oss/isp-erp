@@ -12,6 +12,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   const admin=session.role==="admin"||session.role==="super_admin"||session.permissions.includes("*");
   const may=(...permissions:string[])=>admin||permissions.some(permission=>hasPermission(session,permission));
   return {
+    canConfigureConnectors:session.role==="admin"||session.role==="super_admin",
     visibility:{
       payments:may("payment.view","payment.configure","payments.settlement.settings"),
       mfs:may("sms.manage","payment.configure"),
@@ -39,6 +40,7 @@ export default function MasterSettings(){
   return <main className="master-settings">
     <SettingsWorkspaceNav visible={data.visibility}/>
     <header><p>Settings / Workspace</p><h1>Master Settings</h1><span>Eight focused sections for this tenant installation.</span></header>
+    {data.canConfigureConnectors&&<nav className="settings-workspace-tabs"><Link to="/settings/network-connectors">Network &amp; Connectors</Link></nav>}
     <UnifiedSearchBar value={query} onQuery={setQuery} placeholder={t("Search settings")}/>
     <section className="master-settings-grid">{sections.map(section=><Link key={section.title} to={section.to} className="master-settings-card"><span>{section.to === "/staff-permissions" ? rolesLabel : section.title}</span><p>{section.description}</p><b>Open section →</b></Link>)}</section>
     {!sections.length && <p role="status">{t("No matching sections")}</p>}

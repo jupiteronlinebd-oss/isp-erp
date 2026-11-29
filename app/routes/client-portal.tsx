@@ -196,7 +196,6 @@ const {paymentLogos,paymentProviders,customer,audit,canViewUsageGraph,announceme
         </section>
       </div>
     </section>
-    <section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}><h2 style={{fontSize:16,marginTop:0}}>{t("Jos AI Help")}</h2><p style={{fontSize:13,color:"#64748b"}}>{t("Ask Jos AI for help with bills and general use of the Customer Portal.")}</p><a href="/client/jos-ai" style={{display:"inline-block",padding:"9px 14px",borderRadius:7,background:"#21465e",color:"#fff"}}>{t("Open Jos AI")}</a></section>
     {canViewUsageGraph?<section style={{marginTop:16,padding:20,border:"1px solid #dbe7ef",borderRadius:10}}>
       <h2 style={{fontSize:16,marginTop:0}}>{t("My Internet Usage Graph")}</h2>
       <p style={{fontSize:13,color:"#64748b"}}>{t("View your download and upload usage history. Other customers' or network devices' data are not shown here.")}</p>
