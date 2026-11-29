@@ -3,6 +3,7 @@ import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
 import {verifyProviderPayment,unavailableInquiryAdapter,type MerchantIdentity,type PaymentClaim,type InquiryAdapter} from "../lib/payment-provider-verification.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
+import {settleCommercialPaybill,type CommercialPaybillEnv} from "../lib/saas-paybill.server";
 import {saveVerifiedUnmatchedPaybill,settleMatchedProviderPayment} from "../lib/payment-unmatched-provider.server";
 import {SettlementError,PaymentSettlementEngine,resolvePaybillCustomerCode,getPaymentSettlementScope} from "../lib/payment-settlement.server";
 
@@ -111,6 +112,10 @@ export async function action({request,context}:ActionFunctionArgs){
   if(candidates.length!==1)return reply(401,"Unauthorized");
   const {verification,identity}=candidates[0];
   if(verification.kind==="rejected")return reply(verification.status,verification.reason);
+  // Explicit dedicated issuer merchants only. Never route a SaaS payment into
+  // ISP customer matching, and never substitute browser data for verification.
+  const commercial=await settleCommercialPaybill(env as CommercialPaybillEnv,identity,claim,verification);
+  if(commercial)return commercial.status===200?received():reply(commercial.status,commercial.message);
   // The installation owner confirms the aggregator's authenticated callback
   // contract. Only the explicit encrypted merchant Mode A, verified live
   // merchant, exact HTTPS origin, token, API key, shortcode and success
