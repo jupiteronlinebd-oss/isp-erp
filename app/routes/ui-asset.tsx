@@ -15,6 +15,20 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  if(!/^a[a-f0-9-]{36}$/.test(id))throw new Response("Not found",{status:404});
  const {config,revision}=await published(env.DB,env.CACHE);
  let allowed=[config.branding.loginLogoMode==="uploaded"?config.branding.loginLogoAsset:null,config.branding.logoAsset,config.branding.faviconAsset,config.branding.bannerAsset].includes(id);
+ if(!allowed){
+   const {installationTenant}=await import("../lib/installation-identity.server");
+   const {billingAudience,resolvedTemplate}=await import("../lib/expired-portal-scope.server");
+   const {getClientSession}=await import("../lib/client-auth.server");
+   try{
+     await installationTenant(env);
+     const client=await getClientSession(env,request);
+     const a=await billingAudience(env,client?.customerId??null);
+     const {template}=await resolvedTemplate(env,a);
+     allowed=[template.identity.logo,template.identity.favicon].includes("/ui-assets/"+id);
+     // Scoped logos published for a proof-based public lookup are public image assets.
+     if(!allowed)allowed=!!await env.DB.prepare("SELECT 1 FROM expired_portal_templates t JOIN expired_portal_templates m ON m.tenant_id=t.tenant_id AND m.scope='tenant' AND m.overrides_enabled=1 WHERE t.tenant_id=? AND t.enabled=1 AND t.branding_enabled=1 AND (json_extract(t.identity_json,'$.logo')=? OR json_extract(t.identity_json,'$.favicon')=?) LIMIT 1").bind(a.tenant,"/ui-assets/"+id,"/ui-assets/"+id).first();
+   }catch{ /* Existing brand and document asset checks continue. */ }
+ }
  let invoiceLogo=false;
  if(!allowed){
  const billingBrand=await readInvoiceBrand(env.DB);

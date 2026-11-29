@@ -77,6 +77,7 @@ node scripts/test-global-search.mjs
 node scripts/test-support-assistant.mjs
 node scripts/test-fiber-gis.mjs
 node scripts/test-monitoring-profile.mjs
+node scripts/test-expired-portal.cjs
 node --experimental-vm-modules scripts/test-record-archive-scope.mjs
 node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
 node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs

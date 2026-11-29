@@ -44,7 +44,7 @@ export const meta: MetaFunction = () => [
   { name: "description", content: "JupiterBD ISP Management System" },
 ];
 
-const publicShellPath = (path: string) => ["/login", "/forgot-password", "/internet-expired", "/install"].includes(path) || path === "/client" || path.startsWith("/client/");
+const publicShellPath = (path: string) => ["/login", "/forgot-password", "/internet-expired", "/billing/lookup", "/install"].includes(path) || path === "/client" || path.startsWith("/client/");
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const readAppearance = (db: D1Database) => db.prepare("SELECT value FROM settings WHERE key=?").bind(appearanceKey).first<{value:string}>().then(row => {
@@ -71,7 +71,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       // Presentation-only failure: retain default menu and auth/RBAC checks.
     }
   }
-  const brand=uiSnapshot?{...uiSnapshot.config.branding,address:"",helpline:"",publicTheme:uiSnapshot.config.theme}:null;
+  const brand=uiSnapshot&&!['/internet-expired','/billing/lookup'].includes(pathname)?{...uiSnapshot.config.branding,address:"",helpline:"",publicTheme:uiSnapshot.config.theme}:null;
   if (publicShellPath(pathname) || pathname === "/api/login" || pathname === "/api/bootstrap-admin") {
     const studio = publicShellPath(pathname) ? (await readAppearance(runtime.DB))?.studio : null;
     // Public presentation shares only design tokens, never staff preferences or navigation grants.

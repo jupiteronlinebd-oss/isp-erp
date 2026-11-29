@@ -1,4 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import {projectPortal} from "../lib/expired-portal-view.server";
+import {dueForPortal,portalPppoeName} from "../lib/billing-portal.server";
 import { createTicket } from "../lib/db";
 import { type AuthEnv, isSameOrigin } from "../lib/auth.server";
 import { getClientSession } from "../lib/client-auth.server";
@@ -11,7 +13,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   if (!session) return Response.json({ success: false, error: "Client login required." }, { status: 401, headers: noStore });
 
   const customer = await env.DB.prepare(`
-    SELECT c.id,c.name,c.client_code,c.pppoe_username,c.status,c.billing_status,c.monthly_bill,
+    SELECT c.id,c.name,c.client_code,${await portalPppoeName(env.DB)} AS pppoe_username,c.status,c.billing_status,c.monthly_bill,
       c.expire_date,p.name AS package_name,p.speed_mbps,p.duration_days,
       CASE WHEN cs.last_checked_at>=datetime('now','-3 minutes') THEN cs.connection_status ELSE 'unknown' END AS connection_status,
       cs.status_source,cs.last_checked_at,cs.offline_since
@@ -33,8 +35,10 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
     console.error("Mobile client optional data unavailable:", label, result.reason instanceof Error ? result.reason.message : String(result.reason));
     return [];
   };
+  const expired=await dueForPortal(env,session.customerId).catch(()=>false);
+  const portal=expired?await projectPortal(env,session.customerId,true):null;
   return Response.json({
-    success: true,
+    success: true,billDue:portal,
     customer: {
       name: session.name,
       customerCode: session.clientCode,

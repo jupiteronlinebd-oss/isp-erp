@@ -76,14 +76,14 @@ export async function readDailyBillingPreflight(db: D1Database, when: Date): Pro
 
 // Read-only portal notice for a freshly authenticated customer. This does
 // not infer network state, identify customers by IP, or change router policy.
-export async function readPppoeBillDueNotice(db:D1Database,customerId:number,when:Date):Promise<boolean>{
+export async function readPppoeBillDueNotice(db:D1Database,customerId:number,when:Date,portalNotice=false):Promise<boolean>{
  if(!Number.isSafeInteger(customerId)||customerId<=0)return false;
  const date=dhakaCalendarDate(when);
  const rows=await db.prepare("SELECT key,value FROM settings WHERE key IN ('auto_off_enabled','auto_off_grace_days')").all<{key:string;value:string}>();
  const settings=Object.fromEntries((rows.results||[]).map(row=>[row.key,row.value]));
- if(settings.auto_off_enabled!=="true")return false;
+ if(!portalNotice&&settings.auto_off_enabled!=="true")return false;
  const grace=Number(settings.auto_off_grace_days);
- const cutoff=addUtcCalendarDays(date,-(Number.isSafeInteger(grace)&&grace>=0&&grace<=90?grace:7));
+ const cutoff=addUtcCalendarDays(date,-(Number.isSafeInteger(grace)&&grace>=0&&grace<=90?grace:portalNotice?0:7));
  const row=await db.prepare(`
  SELECT substr(c.expire_date,1,10) AS expiry FROM customers c
  WHERE c.id=? AND c.archived_at IS NULL
@@ -94,7 +94,7 @@ export async function readPppoeBillDueNotice(db:D1Database,customerId:number,whe
  AND substr(coalesce(c.expire_date,''),1,10) BETWEEN '2000-01-01' AND ?
  AND EXISTS(SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND i.archived_at IS NULL
  AND i.status IN ('unpaid','overdue','partial') AND substr(coalesce(i.due_date,''),1,10)<?
- AND i.amount>COALESCE((SELECT SUM(pmt.amount) FROM payments pmt
+ AND i.amount>COALESCE((SELECT SUM(pmt.amount+COALESCE(pmt.discount_amount,0)) FROM payments pmt
  WHERE pmt.invoice_id=i.id AND pmt.payment_status='completed'),0))
  `).bind(customerId,date,cutoff,date).first<{expiry:string}>();
  return !!row&&validCalendarDate(row.expiry);
