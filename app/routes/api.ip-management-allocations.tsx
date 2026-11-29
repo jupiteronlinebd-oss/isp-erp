@@ -1,3 +1,5 @@
+import {address,cidrRange,inRange} from "../lib/ipam-prefix";
+import {featureEnabled} from "../lib/enterprise-controls.server";
 import {inventoryScope,scopeArgs,unrestricted} from "../lib/ipam.server";
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
@@ -5,22 +7,6 @@ import { getStaffSession, hasPermission, isSameOrigin } from "../lib/auth.server
 
 function json(data: unknown, status = 200) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
-}
-function validIpv4(value: string): boolean {
-  const parts = value.split(".");
-  return parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
-}
-function ipNumber(value: string): number {
-  return value.split(".").reduce((n, part) => ((n << 8) | Number(part)) >>> 0, 0);
-}
-function rangeFor(cidr: string): { start: number; end: number; prefix: number } | null {
-  const parts = cidr.split("/");
-  if (parts.length !== 2 || !validIpv4(parts[0]) || !/^\d{1,2}$/.test(parts[1])) return null;
-  const prefix = Number(parts[1]);
-  if (prefix < 0 || prefix > 32) return null;
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  const start = (ipNumber(parts[0]) & mask) >>> 0;
-  return { start, end: (start | (~mask >>> 0)) >>> 0, prefix };
 }
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as Env;
@@ -54,20 +40,21 @@ export async function action({ context, request }: ActionFunctionArgs) {
   let body: any;
   try { body = await request.json(); } catch { return json({ success: false, error: "Malformed JSON" }, 400); }
   const networkId = Number(body?.network_id);
-  const ip = typeof body?.ip_address === "string" ? body.ip_address.trim() : "";
+  const parsed=address(typeof body?.ip_address==="string"?body.ip_address.trim():""),ip=parsed?.canonical||"";
+  if(parsed?.bits===128&&!await featureEnabled(env,"ipam_visual"))return json({error:"Feature unavailable"},403);
   const customerId = body?.customer_id === "" || body?.customer_id == null ? null : Number(body.customer_id);
   const type = typeof body?.allocation_type === "string" ? body.allocation_type : "reserved";
   const label = typeof body?.label === "string" ? body.label.trim().slice(0, 120) : null;
-  if (!Number.isSafeInteger(networkId) || networkId <= 0 || !validIpv4(ip)) return json({ success: false, error: "Valid network and IPv4 address are required" }, 400);
+  if (!Number.isSafeInteger(networkId) || networkId <= 0 || !parsed) return json({ success: false, error: "Valid network and IP address are required" }, 400);
   if (customerId !== null && (!Number.isSafeInteger(customerId) || customerId <= 0)) return json({ success: false, error: "Invalid customer ID" }, 400);
   if (!["gateway","reserved","static","dhcp_lease","pppoe","management"].includes(type)) return json({ success: false, error: "Invalid allocation type" }, 400);
   const network = await env.DB.prepare("SELECT network_cidr,gateway_ip,status,router_id FROM ip_networks n WHERE id=? AND "+inventoryScope("n.router_id")).bind(networkId,...scopeArgs(session)).first<{network_cidr:string;gateway_ip:string|null;status:string;router_id:number|null}>();
   if (!network) return json({ success: false, error: "IP network not found" }, 404);
   if (network.status !== "active") return json({ success: false, error: "Only active IP networks can receive allocations" }, 409);
-  const range = rangeFor(network.network_cidr);
-  const value = ipNumber(ip);
-  if (!range || value < range.start || value > range.end) return json({ success: false, error: "IP address is outside the selected subnet" }, 400);
-  if (range.prefix <= 30 && (value === range.start || value === range.end)) return json({ success: false, error: "Network and broadcast addresses cannot be allocated" }, 400);
+  const range = cidrRange(network.network_cidr);
+  const value = parsed.value;
+  if (!range || !inRange(ip,range)) return json({ success: false, error: "IP address is outside the selected subnet" }, 400);
+  if (range.bits===32 && range.prefix <= 30 && (value === range.start || value === range.end)) return json({ success: false, error: "Network and broadcast addresses cannot be allocated" }, 400);
   if (network.gateway_ip === ip && type !== "gateway") return json({ success: false, error: "This address is reserved as the subnet gateway" }, 409);
   const customerFilter=unrestricted(session)?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
   const customerOk="EXISTS(SELECT 1 FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL AND (? IS NULL OR COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=?)"+customerFilter+")";

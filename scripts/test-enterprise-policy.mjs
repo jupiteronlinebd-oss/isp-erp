@@ -36,3 +36,19 @@ sqlite.exec("INSERT INTO router_maintenance_policies(router_id,tenant_id,paused)
 assert.equal((await routerMaintenance(env.DB,4,true)).paused,1);
 assert.equal((await routerMaintenance(env.DB,4)).paused,0);
 console.log("PASS eleven navigation groups and published schema, staff network guard and exemptions, router maintenance identity");
+
+const {locateFiberEvent}=require("../app/lib/fiber-gis.ts");
+assert.deepEqual(locateFiberEvent([[0,0],[0,1]],250,1000),[0,.25]);
+assert.deepEqual(locateFiberEvent([[0,0],[0,1]],250,1000,true),[0,.75]);
+assert.equal(locateFiberEvent([[0,0],[0,0]],0,20),null);
+assert.equal(locateFiberEvent([[0,0],[0,1]],1001,1000),null);
+console.log("PASS calibrated OTDR distance, opposite launch end and invalid trace");
+
+const {address,cidrRange,inRange}=require("../app/lib/ipam-prefix.ts");
+assert.equal(address("2001:0db8:0000::1").canonical,"2001:db8::1");
+assert.equal(inRange("2001:db8::ffff",cidrRange("2001:db8::/64")),true);
+assert.equal(inRange("2001:db9::1",cidrRange("2001:db8::/64")),false);
+assert.equal(inRange("0.0.0.1",cidrRange("::/0")),false);
+assert.equal(cidrRange("::/128").end,0n);
+assert.equal(address("2001:::1"),null);
+console.log("PASS IPv4 and IPv6 boundaries, address identity and canonicalization");

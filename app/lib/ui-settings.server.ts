@@ -33,7 +33,7 @@ export async function requireUi(env:UiEnv,request:Request,permission:string){
  if(request.method!=="GET"&&(!isSameOrigin(request)||request.method!=="POST"))throw new Response("Invalid request",{status:403});
  return staff;
 }
-export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config}:Snapshot,permissionFor?:(path:string,method:string)=>string|null):Promise<StaffUi>{
+export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config}:Snapshot,permissionFor?:((path:string,method:string)=>string|null),controls:Record<string,string>={}):Promise<StaffUi>{
  const entries=revision?(await db.prepare("SELECT p.permission_key FROM erp_ui_capabilities c JOIN permissions p ON p.id=c.permission_id").all<{permission_key:string}>()).results:[];
  const managed=new Set(entries.map(r=>r.permission_key));
  const allowed=(kind:string,key:string)=>!managed.has(capability(kind,key))||hasPermission(staff,capability(kind,key));
@@ -48,7 +48,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    const p=permissionFor?.(path,"GET");
    return p?hasPermission(staff,p):path==="/my-profile"||path==="/customers/requests"&&hasPermission(staff,"customers.view");
  };
- const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
+ const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)&&controls["menu."+n.key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+n.key]!=="default_off")).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
  // Older published layouts stored the MikroTik manager as a leaf. Keep published labels,
  // explicit hidden links and capability checks when exposing its former workspace tabs.
  const configuredPaths=new Set<string>();

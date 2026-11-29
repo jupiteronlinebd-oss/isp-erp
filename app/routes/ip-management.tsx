@@ -1,3 +1,4 @@
+import {cidrRange} from "../lib/ipam-prefix";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import IpamLiveMap from "../components/IpamLiveMap";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -6,14 +7,14 @@ import { Link } from "react-router";
 type Network={id:number;name:string;network_cidr:string;network_type:string;gateway_ip:string|null;dns_servers:string|null;vlan_id:number|null;pool_start:string|null;pool_end:string|null;zone_name:string|null;sub_zone_name:string|null;box_name:string|null;description:string|null;status:string;source:string;allocated_count:number};
 const blank={router_id:"",name:"",network_cidr:"",network_type:"private",gateway_ip:"",dns_servers:"",vlan_id:"",pool_start:"",pool_end:"",zone_name:"",sub_zone_name:"",box_name:"",description:"",status:"planned"};
 const types=["private","public","pppoe","static","dhcp","management","transit"];
-function validCidr(v:string){const p=v.trim().split("/");if(p.length!==2)return false;const o=p[0].split(".");const b=Number(p[1]);return o.length===4&&o.every(x=>/^\d{1,3}$/.test(x)&&Number(x)<=255)&&Number.isInteger(b)&&b>=0&&b<=32;}
 export default function IpManagementPage(){
   const { t } = useUiLanguage();
+const [visualPools,setVisualPools]=useState(false);
 const [view,setView]=useState<"monitor"|"registry">("monitor");
 const [rows,setRows]=useState<Network[]>([]),[form,setForm]=useState(blank),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[error,setError]=useState(""),[query,setQuery]=useState("");
 const [inventory,setInventory]=useState<{id:number;name:string}[]>([]),[allowUnassigned,setAllowUnassigned]=useState(false),[canManage,setCanManage]=useState(false);
 const [selectedNetwork,setSelectedNetwork]=useState(""),[allocations,setAllocations]=useState<any[]>([]),[allocIp,setAllocIp]=useState(""),[allocCustomer,setAllocCustomer]=useState(""),[allocType,setAllocType]=useState("reserved"),[allocLabel,setAllocLabel]=useState(""),[allocBusy,setAllocBusy]=useState(false);
-async function load(){setLoading(true);try{const r=await fetch("/api/ip-management",{cache:"no-store"});const j=await r.json() as {success:boolean;error?:string;data:Network[];inventory:{id:number;name:string}[];allowUnassigned:boolean;canManage:boolean};if(!r.ok||!j.success)throw new Error(j.error||"Load failed");setRows(j.data||[]);setInventory(j.inventory);setAllowUnassigned(j.allowUnassigned);setCanManage(j.canManage);setError("");}catch(e){setRows([]);setInventory([]);setCanManage(false);setSelectedNetwork("");setError(e instanceof Error?e.message:"Load failed");}finally{setLoading(false);}}
+async function load(){setLoading(true);try{const r=await fetch("/api/ip-management",{cache:"no-store"});const j=await r.json() as {success:boolean;error?:string;data:Network[];inventory:{id:number;name:string}[];allowUnassigned:boolean;canManage:boolean;visualPools:boolean};if(!r.ok||!j.success)throw new Error(j.error||"Load failed");setRows(j.data||[]);setVisualPools(j.visualPools===true);setInventory(j.inventory);setAllowUnassigned(j.allowUnassigned);setCanManage(j.canManage);setError("");}catch(e){setRows([]);setInventory([]);setCanManage(false);setSelectedNetwork("");setError(e instanceof Error?e.message:"Load failed");}finally{setLoading(false);}}
 useEffect(()=>{void load();},[]);
 useEffect(()=>{
   setAllocations([]);
@@ -27,7 +28,7 @@ useEffect(()=>{
 async function addAllocation(e:React.FormEvent){e.preventDefault();if(!selectedNetwork)return;setAllocBusy(true);setError("");try{const r=await fetch("/api/ip-management/allocations",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({network_id:Number(selectedNetwork),ip_address:allocIp,customer_id:allocCustomer||null,allocation_type:allocType,label:allocLabel})});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Allocation failed");setAllocIp("");setAllocCustomer("");setAllocLabel("");const refresh=await fetch("/api/ip-management/allocations?network_id="+selectedNetwork,{cache:"no-store"});const data=await refresh.json() as any;if(data.success)setAllocations(data.data||[]);}catch(e){setError(e instanceof Error?e.message:"Allocation failed");}finally{setAllocBusy(false);}}
 async function releaseAllocation(id:number){if(!confirm("এই IP allocation release করবেন?"))return;try{const r=await fetch("/api/ip-management/allocations?id="+id,{method:"DELETE"});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Release failed");setAllocations(old=>old.map(a=>a.id===id?{...a,status:"released"}:a));}catch(e){setError(e instanceof Error?e.message:"Release failed");}}
 const filtered=useMemo(()=>rows.filter(x=>(x.name+" "+x.network_cidr+" "+x.network_type).toLowerCase().includes(query.toLowerCase())),[rows,query]);
-async function save(e:React.FormEvent){e.preventDefault();setError("");if(!validCidr(form.network_cidr)){setError("সঠিক IPv4 CIDR দিন, যেমন 10.10.0.0/24");return;}setSaving(true);try{const r=await fetch("/api/ip-management",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setForm(blank);await load();}catch(e){setError(e instanceof Error?e.message:"Save failed");}finally{setSaving(false);}}
+async function save(e:React.FormEvent){e.preventDefault();setError("");if(!cidrRange(form.network_cidr)||(!visualPools&&form.network_cidr.includes(":"))){setError("সঠিক IPv4 CIDR দিন, যেমন 10.10.0.0/24");return;}setSaving(true);try{const r=await fetch("/api/ip-management",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setForm(blank);await load();}catch(e){setError(e instanceof Error?e.message:"Save failed");}finally{setSaving(false);}}
 async function remove(id:number){if(!confirm("এই IP network এবং allocation record মুছে ফেলবেন?"))return;try{const r=await fetch("/api/ip-management?id="+id,{method:"DELETE"});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Delete failed");await load();}catch(e){setError(e instanceof Error?e.message:"Delete failed");}}
 function textField(key:keyof typeof blank,label:string,options:React.InputHTMLAttributes<HTMLInputElement>={}){
   return <label htmlFor={"ip-network-"+key}>{t(label)}<input {...options} name={key} id={"ip-network-"+key} value={form[key]} onChange={e=>setForm(s=>({...s,[key]:e.target.value}))}/></label>;
@@ -51,7 +52,7 @@ return <main className="ipam-page">
         {["Name / CIDR","Type","Gateway / Pool","Location","Status","Allocation","Action"].map(key=><th scope="col" key={key}>{t(key)}</th>)}</tr></thead>
         <tbody>{filtered.map(n=><tr key={n.id}><td><strong>{n.name}</strong><small className="ipam-mono">{n.network_cidr}</small>{n.vlan_id&&<small>VLAN {n.vlan_id}</small>}</td>
           <td>{n.network_type.toUpperCase()}</td><td>{n.gateway_ip||"—"}<small>{n.pool_start||"—"} – {n.pool_end||"—"}</small></td>
-          <td>{[n.zone_name,n.sub_zone_name,n.box_name].filter(Boolean).join(" / ")||"—"}</td><td>{t(n.status)}<small>{t("Manual record")}</small></td><td>{n.allocated_count}</td>
+          <td>{[n.zone_name,n.sub_zone_name,n.box_name].filter(Boolean).join(" / ")||"—"}</td><td>{t(n.status)}<small>{t("Manual record")}</small></td><td>{n.allocated_count}{visualPools&&<small>{n.network_cidr.includes(":")?"IPv6":"IPv4"} · {String((cidrRange(n.network_cidr)?.end??0n)-(cidrRange(n.network_cidr)?.start??0n)+1n)} addresses</small>}</td>
           <td>{canManage&&<button className="ipam-danger" type="button" onClick={()=>remove(n.id)}>{t("Delete")}</button>}</td></tr>)}</tbody></table></div>}
     </section>
     {canManage&&<details className="ipam-panel ipam-create" data-menu-key="ipam-add-network"><summary>{t("Add IP Network / Subnet")}</summary>

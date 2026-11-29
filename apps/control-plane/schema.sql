@@ -309,3 +309,8 @@ CREATE TABLE IF NOT EXISTS saas_isp_license_terms (
  auto_renew INTEGER NOT NULL DEFAULT 0 CHECK(auto_renew IN(0,1)),subscription_id TEXT,issuer_tenant_id TEXT,
  sync_token_digest TEXT,change_id TEXT,revision INTEGER NOT NULL DEFAULT 1,updated_by TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS saas_enterprise_controls (
+ tenant_id TEXT NOT NULL REFERENCES saas_tenants(tenant_id),
+ control_key TEXT NOT NULL, policy TEXT NOT NULL CHECK(policy IN('allow','default_on','default_off','locked')),
+ revision INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL, PRIMARY KEY(tenant_id,control_key)
+);

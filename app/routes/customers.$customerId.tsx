@@ -1,3 +1,5 @@
+import {useRef} from "react";
+import {featureEnabled} from "../lib/enterprise-controls.server";
 import { BillReceiveButton } from "../components/BillReceiveButton";
 import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
@@ -254,7 +256,7 @@ FROM daily ORDER BY daily.usage_date DESC LIMIT 500`).bind(id,usageFrom,usageFro
    .bind(id).first<any>().catch(() => null);
  const customData:Record<string,string>=JSON.parse(customer.custom_form_data||"{}");
  const extraRows=Object.keys(customData).length?(await readEntryLayout(db)).fields.filter(f=>f.kind!=="standard" && customData[f.id]!==undefined).map(f=>[f.label,customData[f.id]] as [string,string]):[];
- return {canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
+ return {showTimeline:await featureEnabled(env as AuthEnv,"client_timeline"),canReceivePayment:Boolean(staff&&hasPermission(staff,"payments.view")&&hasPermission(staff,"payments.create")),canViewInvoices,canViewPayments,extraRows,customer,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments:canViewNid,canToggle: Boolean(staff && (staff.role === "admin" || staff.role === "super_admin" || hasPermission(staff,"customers.update"))), canInternet: Boolean(staff && hasPermission(staff,"customers.update") && hasPermission(staff,"network.mikrotik.manage"))};
 }
 const money=(v:any)=>v==null||v===""?"—":"৳"+Number(v).toLocaleString("en-BD");
 const date=(v:any)=>v?String(v).replace("T"," ").slice(0,19):"—";
@@ -341,7 +343,8 @@ function CustomerTrafficGraph({samples,customer}:{samples:CustomerTrafficSample[
 
 export default function CustomerProfile(){
    const { t } = useUiLanguage();
-const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
+const timelineDialog=useRef<HTMLDialogElement>(null);
+const {showTimeline,canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,payments,tickets,usage,liveTrafficSamples,networkObservation,sessions,audit,messages,devices,deviceHistory,monitoringSources,routerAgentState,lastPppoeCommand,from,to,rangeValid,nidBackAvailable,nidBackUnavailable,canViewSensitiveDocuments,canToggle,canInternet}=useLoaderData<typeof loader>();
  const revalidator=useRevalidator();
  const navigation=useNavigation();
  const [params,setParams]=useSearchParams();
@@ -375,6 +378,12 @@ const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,pa
  const section=(name:string,body:any)=><section style={{marginBottom:18}}><h2 className="cp-bar">{t(name)}</h2>{body}</section>;
  const invoiceStatusFilter=params.get("invoice_status")||"all";
  const paymentRows=payments.map((p:any)=>({id:p.id,cells:[date(p.payment_date),date(p.created_at),money(p.amount),p.payment_method,p.transaction_id||p.reference,p.invoice_id,p.entry_by_name||t("Not recorded"),p.received_by_name||t("Not recorded"),p.approved_by_name||t("Not recorded"),p.payment_status]}));
+ const events=showTimeline?[
+  {stamp:c.created_at,title:"Customer created",detail:c.name},
+  ...audit.filter((a:any)=>a.action!=="customer_created").map((a:any)=>({stamp:a.created_at,title:"Profile activity",detail:a.action})),
+  ...(canViewPayments?payments.map((p:any)=>({stamp:p.payment_date,title:"Payment",detail:money(p.amount)+" · "+p.payment_status})):[]),
+  ...tickets.map((t:any)=>({stamp:t.created_at,title:"Support ticket",detail:t.ticket_number+" · "+t.status})),
+ ].filter(e=>e.stamp).sort((a,b)=>String(b.stamp).localeCompare(String(a.stamp))):[];
  const ticketRows=tickets.map((t:any)=>({id:t.id,cells:[t.ticket_number,t.subject,t.priority,t.status,date(t.created_at),date(t.updated_at)]}));
  const formatPeakMbps=(value:any)=>{if(value==null||value==="")return "—";const n=Number(value);return Number.isFinite(n)?n.toFixed(2):"—";};
  const formatOnlineHours=(value:any)=>{if(value==null||value==="")return "—";const n=Number(value);return Number.isFinite(n)?formatDuration(Math.round(Math.max(0,n)*60)*60):"—";};
@@ -414,7 +423,9 @@ const {canReceivePayment,canViewInvoices,canViewPayments,extraRows,customer:c,pa
  const sessionRows=sessions.map((s:any,i:number)=>({id:i,cells:[monitoringDate(s.session_start),monitoringDate(s.session_end),formatDuration(s.duration_sec),bytes(s.download_bytes),bytes(s.upload_bytes),s.ip_address,monitoringSessionStatus(s)]}));
  const deviceRows=devices.map((d:any)=>({id:d.id,cells:[d.hostname||"—",d.mac_address||"—",d.ip_address||"—",d.device_type||"—",d.ownership||"unknown",d.brand||"—",d.model||"—",d.serial_number||"—",d.pppoe_username||"—",monitoringDeviceStatus(d),d.connection_source||"—",monitoringDate(d.last_seen_at)]}));
  const deviceHistoryRows=deviceHistory.map((h:any)=>({id:h.id,cells:[monitoringDate(h.created_at),h.event_type,h.old_mac_address,h.new_mac_address,h.source]}));
- return <main className="customer-profile"><style>{`
+ return <main className="customer-profile">{showTimeline&&<><button onClick={()=>timelineDialog.current?.showModal()}>Client 360° timeline / গ্রাহকের ইতিহাস</button>
+ <dialog ref={timelineDialog} aria-label="Client timeline"><header><h2>{c.name} · Client 360°</h2><form method="dialog"><button>Close / বন্ধ</button></form></header>
+ <ol>{events.map((e,i)=><li key={i}><time>{date(e.stamp)}</time> · <strong>{e.title}</strong> · {e.detail}</li>)}</ol></dialog></>}<style>{`
  .customer-profile{max-width:1280px;margin:auto;color:#243448;min-width:0}.cp-layout{display:grid;grid-template-columns:225px minmax(0,1fr);gap:15px;align-items:start}.cp-side,.cp-main{background:white;border:1px solid #dfe5eb;border-radius:9px;overflow:hidden}.cp-cover{height:70px;background:#21465e}.cp-avatar{width:92px;height:92px;border-radius:50%;border:5px solid white;background:#e3e9ee;color:#21465e;display:grid;place-items:center;font-size:30px;font-weight:800;margin:-43px auto 10px;position:relative}.cp-name{text-align:center;font-size:18px;margin:0 8px 12px}.cp-summary{padding:0 13px 14px}.cp-summary div{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #edf1f5;font-size:11px}.cp-summary b{text-align:right;overflow-wrap:anywhere}.cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:12px}.cp-summary .cp-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;justify-content:stretch;align-items:stretch}.cp-actions a{background:#21465e;color:white;text-align:center;padding:10px 5px;border-radius:5px;font-size:11px;font-weight:700;min-width:0;overflow-wrap:anywhere}.cp-tabs{display:flex;flex-wrap:wrap;gap:0 17px;padding:12px 15px 0;border-bottom:1px solid #e5eaf0}.cp-tabs a{font-size:11px;color:#64748b;padding:9px 0;border-bottom:2px solid transparent}.cp-tabs a.active{color:#21465e;border-color:#159cc1;font-weight:800}.cp-content{padding:15px}.cp-bar{background:#21465e;color:white;border-radius:7px;padding:9px 12px;font-size:12px;margin:0 0 12px}.cp-info{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid #edf1f5}.cp-info>div{display:flex;justify-content:space-between;gap:10px;padding:11px;background:#f6f8fa;border-bottom:1px solid white;font-size:11px}.cp-info>div:nth-child(4n+2),.cp-info>div:nth-child(4n+3){background:#e9eef2}.cp-info small{color:#536273}.cp-info b{text-align:right;overflow-wrap:anywhere;font-weight:600}.cp-muted{font-size:11px;color:#64748b;line-height:1.5}
  .cp-monitoring-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0;margin:0 0 16px}
  .cp-monitoring-nav a{display:flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:0;min-height:44px;padding:10px 12px;border:1px solid var(--jos-line,#ded7e1);border-radius:8px;background:var(--jos-paper,#fff);color:var(--jos-ink,#292334);font-size:13px;font-weight:700;line-height:1.4;text-align:center;text-decoration:none;white-space:normal;overflow-wrap:anywhere}

@@ -1,3 +1,6 @@
+import {enterpriseFeatures,canManageFeatures,saveFeature} from "../lib/enterprise-controls.server";
+import {isSameOrigin} from "../lib/auth.server";
+import {Form,type ActionFunctionArgs} from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { useState } from "react";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
@@ -6,12 +9,19 @@ import type { LoaderFunctionArgs } from "react-router";
 import { Link, useLoaderData } from "react-router";
 import { SettingsWorkspaceNav, useIspRolesLabel } from "../components/SettingsWorkspaceNav";
 
+export async function action({context,request}:ActionFunctionArgs){
+ const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
+ if(!actor||request.method!=="POST"||!isSameOrigin(request))throw new Response("Unauthorized",{status:403});
+ const form=await request.formData();await saveFeature(env,actor,String(form.get("feature")),String(form.get("mode")));
+ return {saved:true};
+}
 export async function loader({context,request}:LoaderFunctionArgs) {
   const session=await getStaffSession(context.cloudflare.env as AuthEnv,request);
   if(!session) throw new Response("Staff login required",{status:401});
   const admin=session.role==="admin"||session.role==="super_admin"||session.permissions.includes("*");
   const may=(...permissions:string[])=>admin||permissions.some(permission=>hasPermission(session,permission));
   return {
+    enterprise:await canManageFeatures(context.cloudflare.env,session)?(await enterpriseFeatures(context.cloudflare.env)).filter(f=>!f.locked):[],
     canPostJournal:hasPermission(session,"finance.journal.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
     canSetShifts:["admin","super_admin"].includes(session.role)&&hasPermission(session,"hrm.devices.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
     canUseField:hasPermission(session,"field.dispatch.manage")||hasPermission(session,"field.dispatch.work"),
@@ -47,6 +57,9 @@ export default function MasterSettings(){
   return <main className="master-settings">
     <SettingsWorkspaceNav visible={data.visibility}/>
     <header><p>Settings / Workspace</p><h1>Master Settings</h1><span>Eight focused sections for this tenant installation.</span></header>
+    {data.enterprise.length>0&&<details><summary>Enterprise features / এন্টারপ্রাইজ ফিচার</summary>
+      {data.enterprise.map(f=><Form key={f.id+String(f.enabled)} method="post"><input type="hidden" name="feature" value={f.id}/>
+       <label>{f.label} · {f.enabled?"ON":"OFF"} <select name="mode" defaultValue="inherit"><option value="inherit">Use ISP default</option><option value="on">ON</option><option value="off">OFF</option></select></label> <button>Save</button></Form>)}</details>}
     {data.canPostJournal&&<Link to="/finance/journal">Accounting &amp; VAT journal</Link>}
     {data.canSetShifts&&<Link to="/settings/attendance-shifts">Attendance modes</Link>}
     {data.canUseField&&<Link to="/field/tasks">Field dispatch</Link>}
