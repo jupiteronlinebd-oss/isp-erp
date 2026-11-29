@@ -1,5 +1,5 @@
 import { useLocalSearchParams, router } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/auth-context';
@@ -286,7 +286,7 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
   const [notice,setNotice]=useState('Listener OFF · native receiver not yet verified.');
   const [busy,setBusy]=useState(false);
   const inFlight=useRef(false),generation=useRef(0);
-  const refresh=async()=>{
+  const refresh=useCallback(async()=>{
     const seq=++generation.current;
     if(!canEnrollMfsDevice(identity))return;
     try{
@@ -305,8 +305,19 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
         setNotice(status.ok&&v.success?(v.revoked?'Device revoked · capture OFF':v.active?'Device approved · capture OFF pending native receiver':'Pending approval · capture OFF'):'Enrollment unavailable · capture OFF');
       }
     }catch{if(seq===generation.current)setNotice('Enrollment unavailable · capture OFF');}
-  };
-  useEffect(()=>{void refresh();return ()=>{generation.current++;};},[identity.staffId,identity.role]);
+  },[identity]);
+  useEffect(()=>{
+    let cancelled=false;
+    const requestGeneration=generation;
+    // Start asynchronous synchronization after effect setup; cancel stale results.
+    void Promise.resolve().then(()=>{
+      if(!cancelled)return refresh();
+    });
+    return ()=>{
+      cancelled=true;
+      requestGeneration.current++;
+    };
+  },[refresh]);
   const enroll=async()=>{
     if(inFlight.current||!canEnrollMfsDevice(identity)||registered||!consent||!name.trim()||!selected.length)return;
     inFlight.current=true;setBusy(true);
