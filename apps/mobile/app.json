@@ -70,7 +70,8 @@
         {
           "locationWhenInUsePermission": "JupiterBD ERP uses your location for attendance and verified field operations."
         }
-      ]
+      ],
+      "./plugins/withMfsListener.cjs"
     ],
     "experiments": {
       "typedRoutes": true,

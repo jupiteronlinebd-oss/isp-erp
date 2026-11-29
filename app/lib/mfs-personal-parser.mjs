@@ -1,14 +1,40 @@
 // Conservative receipt-only parser. These are synthetic format contracts, not
 // verified official provider templates. A parsed message is never proof of funds.
 export const MFS_PROVIDERS=Object.freeze(["bkash_personal","bkash_merchant_sms","nagad_personal","nagad_merchant_sms","rocket_personal","upay_personal"]);
-const OFFICIAL=Object.freeze({bkash_personal:"bkash",bkash_merchant_sms:"bkash",nagad_personal:"nagad",nagad_merchant_sms:"nagad",rocket_personal:"16216",upay_personal:"upay"});
+const BKASH=Object.freeze(["bkash","16247"]);
+const NAGAD=Object.freeze(["nagad","16167"]);
+const OFFICIAL=Object.freeze({bkash_personal:BKASH,bkash_merchant_sms:BKASH,nagad_personal:NAGAD,nagad_merchant_sms:NAGAD,rocket_personal:Object.freeze(["16216","rocket","dbbl"]),upay_personal:Object.freeze(["upay","16268"])});
+export function defaultMfsSenders(provider){
+ return typeof provider==="string"&&Object.hasOwn(OFFICIAL,provider)?[...OFFICIAL[provider]]:[];
+}
+export function normalizeMfsSender(value){
+ if(typeof value!=="string")return null;
+ const sender=value.trim();
+ // Do not treat an ordinary mobile sender number as a provider sender ID.
+ if(!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(sender)||/^\d{8,}$/.test(sender))return null;
+ return sender.toLowerCase();
+}
+export function normalizeMfsSenderList(value){
+ if(!Array.isArray(value)||value.length>24)return null;
+ const result=[];
+ for(const item of value){
+  const id=normalizeMfsSender(item);
+  if(id===null||result.includes(id))return null;
+  result.push(id);
+ }
+ return result;
+}
+export function matchesMfsSender(allowed,sender){
+ const id=normalizeMfsSender(sender);
+ return id!==null&&(normalizeMfsSenderList(allowed)?.includes(id)??false);
+}
 export function normalizeMfsMobile(value){
  if(typeof value!=="string")return null;
  const compact=value.replace(/[০-৯]/g,x=>String("০১২৩৪৫৬৭৮৯".indexOf(x))).trim().replace(/[\s-]/g,"").replace(/^\+88(?=01)/,"").replace(/^88(?=01)/,"");
  return /^01[3-9]\d{8}$/.test(compact)?compact:null;
 }
 export function officialMfsSender(provider,sender){
- return typeof provider==="string"&&Object.hasOwn(OFFICIAL,provider)&&typeof sender==="string"&&sender.trim().toLowerCase()===OFFICIAL[provider];
+ return matchesMfsSender(defaultMfsSenders(provider),sender);
 }
 export function parseMfsReceipt(raw){
  if(typeof raw!=="string"||raw.length<10||raw.length>2048)return null;
@@ -45,4 +71,17 @@ export function parseMfsReceipt(raw){
  // Bengali commonly places "থেকে" after the number.
  for(const m of s.matchAll(/(\+?8801[3-9]\d{8}|01[3-9]\d{8})\s*থেকে/gu)){const mobile=normalizeMfsMobile(m[1]);if(mobile)phones.push(mobile);}
  return {amountMinor,trxId:trx[0],senderMobile:new Set(phones).size===1?phones[0]:null,reference,invalidReference};
+}
+
+// Native clients forward structured hints, never the notification body.
+// These fields are user/device claims and are not provider verification.
+export function parseNativeMfsReceipt(input){
+ if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).sort().join(",")!=="amount_minor,invalid_reference,reference,sender_mobile,trx_id")return null;
+ const {amount_minor:amountMinor,trx_id:trxId,sender_mobile:senderMobile,reference,invalid_reference:invalidReference}=input;
+ if(typeof amountMinor!=="number"||!Number.isSafeInteger(amountMinor)||amountMinor<1||amountMinor>10000000000||
+  typeof trxId!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._/-]{3,79}$/.test(trxId)||
+  (senderMobile!==null&&(typeof senderMobile!=="string"||!/^01[3-9]\d{8}$/.test(senderMobile)))||
+  typeof invalidReference!=="boolean"||typeof reference!=="string"||
+  (invalidReference?reference!=="":reference!==""&&!/^[A-Za-z0-9+][A-Za-z0-9._/+ -]{0,63}$/.test(reference)))return null;
+ return {amountMinor,trxId:trxId.toUpperCase(),senderMobile,reference,invalidReference};
 }

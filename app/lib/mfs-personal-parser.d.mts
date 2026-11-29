@@ -4,3 +4,8 @@ export function normalizeMfsMobile(value:unknown):string|null;
 export function officialMfsSender(provider:unknown,sender:unknown):boolean;
 export type MfsReceipt={amountMinor:number;trxId:string;senderMobile:string|null;reference:string;invalidReference:boolean};
 export function parseMfsReceipt(raw:unknown):MfsReceipt|null;
+export function defaultMfsSenders(provider:unknown):string[];
+export function normalizeMfsSender(input:unknown):string|null;
+export function normalizeMfsSenderList(input:unknown):string[]|null;
+export function matchesMfsSender(allowed:unknown,sender:unknown):boolean;
+export function parseNativeMfsReceipt(input:unknown):MfsReceipt|null;

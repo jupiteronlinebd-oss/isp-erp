@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { stopMfsNative } from '@/lib/mfs-native';
 
 export const ERP_ORIGIN = (process.env.EXPO_PUBLIC_ERP_ORIGIN || 'https://erp.jupiterbd.net').replace(/\/$/, '');
 const SESSION_KEY = 'jupiter-mobile-session-v1';
@@ -35,7 +36,7 @@ export async function readMfsEnrollment(identity:MobileIdentity){
   const raw=await SecureStore.getItemAsync(MFS_ENROLLMENT_KEY);
   if(!raw)return null;
   try{const v:unknown=JSON.parse(raw);if(validMfsEnrollment(v)&&v.staffId===identity.staffId)return v;}catch{}
-  await SecureStore.deleteItemAsync(MFS_ENROLLMENT_KEY);
+  await clearMfsEnrollment();
   return null;
 }
 export async function saveMfsEnrollment(identity:MobileIdentity,deviceUuid:unknown,deviceToken:unknown){
@@ -45,7 +46,7 @@ export async function saveMfsEnrollment(identity:MobileIdentity,deviceUuid:unkno
   await SecureStore.setItemAsync(MFS_ENROLLMENT_KEY,JSON.stringify(v));
   return v;
 }
-export async function clearMfsEnrollment(){if(Platform.OS==='android')await SecureStore.deleteItemAsync(MFS_ENROLLMENT_KEY);}
+export async function clearMfsEnrollment(){if(Platform.OS==='android'){try{await stopMfsNative();}finally{await SecureStore.deleteItemAsync(MFS_ENROLLMENT_KEY);}}}
 export async function clearMobileSession() { if (Platform.OS !== 'web') { try { await clearMfsEnrollment(); } finally { await SecureStore.deleteItemAsync(SESSION_KEY); } } }
 export async function apiRequest(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);

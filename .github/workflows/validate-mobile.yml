@@ -20,6 +20,56 @@ jobs:
         with:
           node-version: '22'
       - name: Install mobile dependencies
-        run: npm install --include=dev --no-audit --no-fund
+        run: npm ci --include=dev --no-audit --no-fund
       - name: Typecheck mobile app
         run: npm run typecheck
+
+  android-mfs-variants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: production
+            expected: play
+            enabled: 'false'
+          - profile: private-admin
+            expected: private-admin
+            enabled: 'true'
+    env:
+      CI: '1'
+      EAS_BUILD_PROFILE: ${{ matrix.profile }}
+      ENABLE_MFS_SMS_LISTENER: ${{ matrix.enabled }}
+      EXPO_PUBLIC_ENABLE_MFS_SMS_LISTENER: ${{ matrix.enabled }}
+      MFS_EXPECTED_VARIANT: ${{ matrix.expected }}
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install mobile dependencies
+        run: npm ci --include=dev --no-audit --no-fund
+      - name: Generate the Android project
+        run: npx --no-install expo prebuild --platform android --clean --no-install
+      - name: Kotlin compile and merged manifest (no signing or publish)
+        run: bash android/gradlew -p android :app:processReleaseMainManifest :mfs-listener:compileReleaseKotlin :app:compileReleaseKotlin --no-daemon
+      - name: Verify the actual merged manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t manifests < <(find android/app/build/intermediates -path '*/processReleaseMainManifest/AndroidManifest.xml' -type f)
+          if [ "${#manifests[@]}" -ne 1 ]; then
+            echo "Expected exactly one merged Release manifest, found ${#manifests[@]}." >&2
+            exit 1
+          fi
+          node scripts/verify-mfs-merged-manifest.cjs "${manifests[0]}" "$MFS_EXPECTED_VARIANT"

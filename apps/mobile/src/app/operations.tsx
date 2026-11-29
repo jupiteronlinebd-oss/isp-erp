@@ -4,6 +4,7 @@ import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform, Pre
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/auth-context';
 import { apiRequest, canEnrollMfsDevice, readMfsEnrollment, saveMfsEnrollment, clearMfsEnrollment, type MobileIdentity } from '@/lib/api';
+import { mfsNativeAvailable, mfsNativeEnabled, openMfsNotificationAccess, startMfsNative, stopMfsNative, type MfsReceiver } from '@/lib/mfs-native';
 import { canOpenStaffModule, findStaffModule, hasStaffPermission, isStaffAdministrator, staffDataPath, type StaffModule } from '@/lib/staff-modules';
 
 type Row = Record<string, unknown>;
@@ -283,13 +284,24 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
   const [name,setName]=useState('');
   const [registered,setRegistered]=useState(false);
   const [consent,setConsent]=useState(false);
-  const [notice,setNotice]=useState('Listener OFF · native receiver not yet verified.');
+  const [notice,setNotice]=useState('Listener OFF');
+  const [available,setAvailable]=useState(false);
+  const [enabled,setEnabled]=useState(false);
+  const [receivers,setReceivers]=useState<MfsReceiver[]>([]);
+  const [receiverId,setReceiverId]=useState<number|null>(null);
+  const [secret,setSecret]=useState('');
+  const [notificationPackage,setNotificationPackage]=useState('');
+  const [smsCapture,setSmsCapture]=useState(true);
+  const [captureConsent,setCaptureConsent]=useState(false);
   const [busy,setBusy]=useState(false);
   const inFlight=useRef(false),generation=useRef(0);
   const refresh=useCallback(async()=>{
     const seq=++generation.current;
     if(!canEnrollMfsDevice(identity))return;
     try{
+      const nativeAvailable=await mfsNativeAvailable();
+      if(seq!==generation.current)return;
+      setAvailable(nativeAvailable);
       const response=await apiRequest('/api/mfs-listener-management?purpose=enrollment');
       const result=await response.json();
       if(seq!==generation.current)return;
@@ -302,9 +314,21 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
         const status=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'device_status',device_uuid:existing.deviceUuid,device_token:existing.deviceToken})});
         const v=await status.json();
         if(seq!==generation.current)return;
-        setNotice(status.ok&&v.success?(v.revoked?'Device revoked · capture OFF':v.active?'Device approved · capture OFF pending native receiver':'Pending approval · capture OFF'):'Enrollment unavailable · capture OFF');
+        const approved=status.ok&&v.success===true&&v.active===true&&!v.revoked&&v.mode==='review-only';
+        const allowed: MfsReceiver[]=approved&&Array.isArray(v.receivers)?v.receivers.filter((r: unknown):r is MfsReceiver=>{
+          if(!r||typeof r!=='object')return false;
+          const x=r as Partial<MfsReceiver>;
+          return Number.isSafeInteger(x.id)&&Number(x.id)>0&&typeof x.provider==='string'
+            &&Array.isArray(x.allowed_senders)&&x.allowed_senders.length>0&&x.allowed_senders.every(a=>typeof a==='string');
+        }):[];
+        const active=approved&&allowed.length>0&&nativeAvailable&&await mfsNativeEnabled();
+        if(seq!==generation.current)return;
+        if(!approved||!allowed.length)await stopMfsNative();
+        if(seq!==generation.current)return;
+        setReceivers(allowed);setEnabled(active);
+        setNotice(v.revoked?'Device revoked · capture OFF':!approved?'Awaiting approval or sandbox intake · capture OFF':!allowed.length?'Enable an assigned sandbox receiver in ERP · capture OFF':active?'Receipt capture ON · review-only':'Device approved · capture OFF');
       }
-    }catch{if(seq===generation.current)setNotice('Enrollment unavailable · capture OFF');}
+    }catch{if(seq===generation.current){await stopMfsNative().catch(()=>{});if(seq===generation.current){setReceivers([]);setEnabled(false);setNotice('Enrollment unavailable · capture OFF');}}}
   },[identity]);
   useEffect(()=>{
     let cancelled=false;
@@ -334,21 +358,57 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
     if(inFlight.current||!canEnrollMfsDevice(identity))return;
     inFlight.current=true;setBusy(true);
     try{
+      await stopMfsNative();setEnabled(false);
       const existing=await readMfsEnrollment(identity);
       if(existing){const response=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'revoke',device_uuid:existing.deviceUuid})});if(!response.ok)throw Error('Revoke not confirmed');}
       await clearMfsEnrollment();setRegistered(false);setNotice('Device revoked · capture OFF');
     }catch{setNotice('Revoke not confirmed. Revoke this device in ERP. Capture remains OFF.');}
     finally{setBusy(false);inFlight.current=false;}
   };
+  const startCapture=async()=>{
+    if(inFlight.current||!available||!captureConsent||!receiverId||!/^[0-9a-f]{64}$/.test(secret)||(!smsCapture&&!notificationPackage.trim()))return;
+    inFlight.current=true;setBusy(true);
+    try{
+      const existing=await readMfsEnrollment(identity);
+      if(!existing)throw Error('Enrollment unavailable');
+      const response=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'device_status',device_uuid:existing.deviceUuid,device_token:existing.deviceToken})});
+      const data=await response.json();
+      const receiver=receivers.find(r=>r.id===receiverId);
+      const fresh=Array.isArray(data.receivers)&&data.receivers.find((r:MfsReceiver)=>r?.id===receiverId&&r?.provider===receiver?.provider&&JSON.stringify(r?.allowed_senders)===JSON.stringify(receiver?.allowed_senders));
+      if(!response.ok||data.success!==true||data.active!==true||data.revoked||data.mode!=='review-only'||!receiver||!fresh)throw Error('Device or receiver approval unavailable');
+      const pkg=notificationPackage.trim();
+      if(!await startMfsNative({origin:existing.origin,device_uuid:existing.deviceUuid,device_token:existing.deviceToken,
+        webhook_secret:secret,receiver_id:receiver.id,provider:receiver.provider,allowed_senders:receiver.allowed_senders,consent:true,sms:smsCapture,
+        ...(pkg?{notification_source:{package:pkg,sender:receiver.allowed_senders[0]}}:{})}))throw Error('Native permission or source check failed');
+      setSecret('');setCaptureConsent(false);setEnabled(true);setNotice('Receipt capture ON · review-only (up to 12 hours)');
+    }catch{setNotice('Capture was not enabled. Verify device approval, receiver settings and Android permissions.');}
+    finally{setBusy(false);inFlight.current=false;}
+  };
+  const stopCapture=async()=>{
+    if(inFlight.current)return;inFlight.current=true;setBusy(true);
+    try{await stopMfsNative();setEnabled(false);setNotice('Capture OFF · queued evidence cleared');}
+    catch{setNotice('Stop not confirmed. Revoke this device in ERP and remove Android permissions.');}
+    finally{setBusy(false);inFlight.current=false;}
+  };
   if(!canEnrollMfsDevice(identity))return null;
   return <View style={styles.notice}>
     <Text style={styles.cardTitle}>Personal &amp; Merchant MFS listener</Text>
-    <Text style={styles.muted}>Enable Auto-Settlement on This Device: OFF</Text>
-    <Text style={styles.muted}>Enrollment is available only for approved administrator devices. This build has no SMS or notification receiver; no messages are collected or sent. Verified financial evidence is required for settlement.</Text>
+    <Text style={styles.muted}>Payment receipt capture: {enabled?'ON':'OFF'}</Text>
+    <Text style={styles.muted}>Private administrator builds only. Receipt fields are parsed on this phone and sent for review, never as proof of payment. Raw SMS, OTP and PIN are not sent.</Text>
     {!registered&&<><TextInput style={styles.input} value={name} onChangeText={setName} placeholder="Hotline device name" maxLength={100} editable={!busy}/>
     <View style={styles.tabs}>{providers.map(p=><Pressable key={p} accessibilityRole="checkbox" accessibilityState={{checked:selected.includes(p)}} disabled={busy} style={[styles.tab,selected.includes(p)&&styles.tabSelected]} onPress={()=>setSelected(old=>old.includes(p)?old.filter(x=>x!==p):[...old,p])}><Text style={[styles.tabText,selected.includes(p)&&styles.tabTextSelected]}>{p.replaceAll('_',' ')}</Text></Pressable>)}</View>
     <Pressable accessibilityRole="checkbox" accessibilityState={{checked:consent}} disabled={busy} onPress={()=>setConsent(v=>!v)}><Text style={styles.muted}>{consent?'☑':'☐'} I explicitly authorize enrollment for this ISP-owned or personally authorized device. No SMS/notification capture is enabled by enrollment.</Text></Pressable>
     <Pressable accessibilityRole="button" disabled={busy||!consent||!name.trim()||!selected.length} onPress={()=>void enroll()} style={styles.button}><Text style={styles.buttonText}>Register this device (OFF)</Text></Pressable></>}
+    {registered&&available&&receivers.length>0&&!enabled&&<>
+      <View style={styles.tabs}>{receivers.map(r=><Pressable key={r.id} accessibilityRole="radio" accessibilityState={{checked:r.id===receiverId}} disabled={busy} style={[styles.tab,r.id===receiverId&&styles.tabSelected]} onPress={()=>{setReceiverId(r.id);setSecret('');}}><Text style={r.id===receiverId?styles.tabTextSelected:styles.tabText}>{r.provider.replaceAll('_',' ')} · #{r.id}</Text></Pressable>)}</View>
+      <TextInput style={styles.input} value={secret} onChangeText={setSecret} placeholder="ERP receiver webhook secret" secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={64} editable={!busy}/>
+      <Pressable accessibilityRole="checkbox" accessibilityState={{checked:smsCapture}} disabled={busy} onPress={()=>setSmsCapture(v=>!v)}><Text style={styles.muted}>{smsCapture?'☑':'☐'} Capture allowed payment SMS</Text></Pressable>
+      <TextInput style={styles.input} value={notificationPackage} onChangeText={setNotificationPackage} placeholder="Verified provider app package (optional)" autoCapitalize="none" autoCorrect={false} maxLength={180} editable={!busy}/>
+      {!!notificationPackage.trim()&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void openMfsNotificationAccess()}><Text style={styles.muted}>Open Android notification access settings</Text></Pressable>}
+      <Pressable accessibilityRole="checkbox" accessibilityState={{checked:captureConsent}} disabled={busy} onPress={()=>setCaptureConsent(v=>!v)}><Text style={styles.muted}>{captureConsent?'☑':'☐'} I authorize this phone to capture only the selected receiver’s payment receipt fields for ERP review.</Text></Pressable>
+      <Pressable accessibilityRole="button" disabled={busy||!captureConsent||!receiverId||secret.length!==64} onPress={()=>void startCapture()} style={styles.button}><Text style={styles.buttonText}>Enable receipt capture on this device</Text></Pressable>
+    </>}
+    {enabled&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void stopCapture()} style={styles.button}><Text style={styles.buttonText}>Turn capture OFF</Text></Pressable>}
     {registered&&<Pressable accessibilityRole="button" disabled={busy} onPress={()=>void revoke()} style={styles.button}><Text style={styles.buttonText}>Revoke this device</Text></Pressable>}
     <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void refresh()}><Text style={styles.muted}>Refresh approval status</Text></Pressable>
     <Text style={styles.muted}>{notice}</Text>
