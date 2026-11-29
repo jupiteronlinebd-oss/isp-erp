@@ -18,7 +18,7 @@
 - **Strict QA Gate:** NO update, patch, or feature may be pushed to Production without passing full end-to-end testing.
 
 ## 4. Deployment & Client Applications
-- **CI/CD Pipeline:** **Cloudflare** (Pages/Workers/Tunnels) must be used as the primary ERP Build and Deployment Pipeline.
+- **CI/CD Pipeline:** **Cloudflare** (Pages/Workers/Tunnels) must be used as the primary ERP Build and Deployment Pipeline. Routine ERP releases use Cloudflare Workers Native Builds and `scripts/cloudflare-workers-build.sh`; GitHub Actions may run validation but must not automatically deploy on push, pull request, or schedule. `.github/workflows/github-ubuntu-deploy.yml` is a Manual Emergency Backup Release (`workflow_dispatch` only). It may deploy only from `main` after an explicit emergency confirmation and after the operator verifies that Cloudflare primary deployment is inactive and no release is running. Never trigger a duplicate build/deployment for the same release; a version upload alone is not activation.
 - **Dynamic Mobile Control:** The Android App's navigation **Menu, UI themes, and Branding** must be dynamically controllable from the central ERP without requiring app store updates for basic changes.
 
 ## 5. Zero-Touch Portable Deployment & Auto-Discovery
