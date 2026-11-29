@@ -68,6 +68,19 @@ const success=await action(), successBody=await success.json();
 assert.equal(success.status,200);assert.equal(successBody.reconciled,true);assert.equal(successBody.requires_review,false);
 assert.equal(db.prepare("SELECT work_hours AS value FROM employee_attendance WHERE staff_id=3").get().value,9);
 assert.equal(db.prepare("SELECT count(*) AS n FROM hrm_attendance_events WHERE staff_id=3").get().n,3);
+// Distant source observations do not establish a single shift. The checkout
+// remains reviewable and does not change the pre-existing daily summary.
+db.exec("DELETE FROM hrm_attendance_events WHERE staff_id=3;DELETE FROM employee_attendance WHERE staff_id=3;");
+dailySummary.run(3,day,p("09:00","check_in").occurred_at);
+event(3,"09:00","check_in");
+event(3,"13:00","check_in","Authorized Device",1);
+const distant=await action(), distantBody=await distant.json();
+assert.equal(distant.status,202);assert.equal(distantBody.reconciled,false);assert.equal(distantBody.requires_review,true);
+const unchanged=db.prepare("SELECT check_in,check_out,work_hours FROM employee_attendance WHERE staff_id=3").get();
+assert.equal(unchanged.check_in,p("09:00","check_in").occurred_at);assert.equal(unchanged.check_out,null);assert.equal(unchanged.work_hours,null);
+const distantPending=db.prepare("SELECT processing_status,raw_payload_json FROM hrm_attendance_events WHERE staff_id=3 AND punch_type='check_out'").get();
+assert.equal(distantPending.processing_status,"pending");
+assert.match(JSON.parse(distantPending.raw_payload_json).reconciliation_review_reason,/too far apart/);
 // Add a kiosk observation to exercise the review branch through the same GPS route.
 db.exec("DELETE FROM hrm_attendance_events WHERE staff_id=3;DELETE FROM employee_attendance WHERE staff_id=3;");
 dailySummary.run(3,day,p("09:03","check_in").occurred_at);
@@ -109,6 +122,6 @@ assert.equal(lockedResponse.status,202);assert.equal(lockedBody.reconciled,false
 assert.equal(db.prepare("SELECT check_out FROM employee_attendance WHERE staff_id=3").get().check_out,null);
 assert.equal(db.prepare("SELECT status FROM payroll WHERE staff_id=3").get().status,"approved");
 assert.equal(db.prepare("SELECT processing_status FROM hrm_attendance_events WHERE staff_id=3 AND punch_type='check_out'").get().processing_status,"pending");
-console.log("PASS actual GPS checkout: ordinary mixed-source 9h, strict kiosk review, payroll approval race and retained evidence");
+console.log("PASS actual GPS checkout: ordinary mixed-source 9h, distant punches queued without hours, strict kiosk review, payroll approval race and retained evidence");
 db.close();
 console.log("PASS cumulative attendance: separate closed shifts, off-duty gaps, lunch, duplicate evidence, open shifts, staff isolation and payroll locks");

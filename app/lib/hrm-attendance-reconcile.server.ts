@@ -56,6 +56,7 @@ export function summarizeVerifiedAttendance(events:readonly Pick<Punch,"occurred
  * supported by both GPS and an enrolled device. Genuine separate shifts,
  * malformed lunch sequences, device-only and kiosk evidence stay strict.
  */
+const MIXED_ENDPOINT_CORROBORATION_MS = 3 * 60 * 1000; // Evidence tolerance only, not a shift or payroll rule.
 function summarizeMixedOrdinaryAttendance(events:readonly (Punch&{device_id:number|null})[],current:DayEndpoints|null):AttendanceTotals|AttendanceReview|undefined {
  const endpoints=events.filter(e=>e.punch_type==="check_in"||e.punch_type==="check_out");
  const gps=(e:Punch&{device_id:number|null})=>e.source==="Mobile GPS"&&e.device_id===null;
@@ -66,6 +67,9 @@ function summarizeMixedOrdinaryAttendance(events:readonly (Punch&{device_id:numb
  if(!ins.length||(outs.length>0&&Date.parse(ins.at(-1)!.occurred_at)>=Date.parse(outs[0].occurred_at)))return;
  if(ins.length<=1&&outs.length<=1)return;
  if([ins,outs].some(group=>group.length>1&&(!group.some(gps)||!group.some(device))))return;
+ // Bound the entire repeated direction, not only neighbor-to-neighbor gaps.
+ if([ins,outs].some(group=>group.length>1&&Date.parse(group.at(-1)!.occurred_at)-Date.parse(group[0].occurred_at)>MIXED_ENDPOINT_CORROBORATION_MS))
+  return {ok:false,reason:"Mixed-source punches are too far apart to verify a single shift"};
  const first=ins[0],last=outs.at(-1);
  return summarizeVerifiedAttendance(events.filter(e=>e.punch_type==="check_in"?e===first:e.punch_type==="check_out"?e===last:true),current);
 }
