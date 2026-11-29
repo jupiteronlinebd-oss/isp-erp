@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { AppearanceStudioPanel } from "./AppearanceStudioPanel";
 import {
   appearanceTarget,
   emptyAppearance,
+  DEFAULT_APPEARANCE_CONFIG,
   groups,
   themeCss,
   validAppearance,
@@ -14,9 +16,10 @@ type Props = {
   mode: Mode;
   path: string;
   canEdit: boolean;
+  onAppliedChange?: (appearance: Appearance) => void;
   t: (key: string) => string;
 };
-export function ErpAppearance({ saved, mode, path, canEdit, t }: Props) {
+export function ErpAppearance({ saved, mode, path, canEdit, onAppliedChange, t }: Props) {
   const initial = saved || emptyAppearance;
   const [current, setCurrent] = useState(initial),
     [draft, setDraft] = useState<Appearance | null>(null),
@@ -27,10 +30,18 @@ export function ErpAppearance({ saved, mode, path, canEdit, t }: Props) {
     [error, setError] = useState("");
   const [locations,setLocations]=useState<Record<string,string>>({});
   const dialog = useRef<HTMLDialogElement>(null);
+  const saving = useRef(false);
+  const appliedCallback = useRef(onAppliedChange);
+  useEffect(() => {
+    appliedCallback.current = onAppliedChange;
+  }, [onAppliedChange]);
   useEffect(() => {
     setCurrent(saved || emptyAppearance);
   }, [saved]);
   const applied = draft || current;
+  useEffect(() => {
+    appliedCallback.current?.(applied);
+  }, [applied]);
   const hasItems = Object.keys(applied.light)
     .concat(Object.keys(applied.dark))
     .some((k) => k.startsWith("field:") || k.startsWith("item:"));
@@ -90,25 +101,27 @@ export function ErpAppearance({ saved, mode, path, canEdit, t }: Props) {
       document.removeEventListener("keydown", escape, true);
     };
   }, [picking, path]);
-  function changeMode(next: Mode) {
-    try {
-      localStorage.setItem("jupiter-dashboard-theme", next);
-    } catch {}
-    window.dispatchEvent(new Event("jupiter-theme-change"));
-  }
-  function open() {
-    const places:Record<string,string>={};
-    document.querySelectorAll<HTMLElement>("button[data-help-location]").forEach(el=>{
-      const k=el.dataset.helpLocation;
-      if(k)places[k]=el.getAttribute("aria-label")||k;
-    });
-    for(const k of current.hiddenHelp||[])if(!places[k])places[k]=k;
-    setLocations(places);
-    setDraft(current);
-    setKey("menu");
-    setError("");
-    dialog.current?.showModal();
-  }
+  useEffect(() => {
+    if (!canEdit) return;
+    window.addEventListener("erp-open-appearance-studio", open);
+    return () => window.removeEventListener("erp-open-appearance-studio", open);
+
+    function open() {
+      if (dialog.current?.open || saving.current) return;
+      const places:Record<string,string>={};
+      document.querySelectorAll<HTMLElement>("button[data-help-location]").forEach(el=>{
+        const k=el.dataset.helpLocation;
+        if(k)places[k]=el.getAttribute("aria-label")||k;
+      });
+      for(const k of current.hiddenHelp||[])if(!places[k])places[k]=k;
+      setLocations(places);
+      setDraft(current);
+      setPicked("");
+      setKey("menu");
+      setError("");
+      dialog.current?.showModal();
+    }
+  }, [canEdit, current]);
   function close() {
     dialog.current?.close();
     setDraft(null);
@@ -124,15 +137,16 @@ export function ErpAppearance({ saved, mode, path, canEdit, t }: Props) {
     else delete colors[key];
     setDraft({ ...draft, [mode]: colors });
   }
-  async function save() {
-    if (!draft) return;
+  async function save(next: Appearance) {
+    if (saving.current) return;
+    saving.current = true;
     setBusy(true);
     setError("");
     try {
       const res = await fetch("/api/erp-appearance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft),
+        body: JSON.stringify(next),
       });
       const data = await res.json() as {appearance?:unknown;error?:string};
       if (!res.ok || !validAppearance(data.appearance))
@@ -142,6 +156,7 @@ export function ErpAppearance({ saved, mode, path, canEdit, t }: Props) {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save settings.");
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -153,30 +168,6 @@ export function ErpAppearance({ saved, mode, path, canEdit, t }: Props) {
   return (
     <>
       <style>{themeCss(applied)}</style>
-      <div className="erp-theme-tools" data-appearance-editor="">
-        <button
-          type="button"
-          aria-label={t(
-            mode === "dark" ? "Switch to Normal mode" : "Switch to Dark mode",
-          )}
-          title={t(
-            mode === "dark" ? "Switch to Normal mode" : "Switch to Dark mode",
-          )}
-          onClick={() => changeMode(mode === "dark" ? "light" : "dark")}
-        >
-          {mode === "dark" ? "☀" : "☾"}
-        </button>
-        {canEdit && (
-          <button
-            type="button"
-            aria-label={t("Menu and field colors")}
-            title={t("Menu and field colors")}
-            onClick={open}
-          >
-            ◐
-          </button>
-        )}
-      </div>
       {picking && (
         <div data-appearance-editor="" className="appearance-pick-note">
           {t("Select a menu item or a form field.")}{" "}
@@ -193,16 +184,23 @@ export function ErpAppearance({ saved, mode, path, canEdit, t }: Props) {
       {canEdit && (
         <dialog
           data-appearance-editor=""
-          className="appearance-dialog"
+          className="appearance-dialog appearance-dialog--studio"
           ref={dialog}
-          aria-label={t("Menu and field colors")}
+          aria-label={t("Appearance & Display Studio")}
           onCancel={(e) => {
             e.preventDefault();
-            close();
+            if (!saving.current) close();
           }}
         >
-          <h2>{t("Menu and field colors")}</h2>
+          <h2>{t("Appearance & Display Studio")}</h2>
           <fieldset disabled={busy}>
+            <AppearanceStudioPanel
+              config={draft?.studio ?? current.studio ?? DEFAULT_APPEARANCE_CONFIG}
+              mode={mode} t={t}
+              onChange={studio => setDraft(previous => ({ ...(previous || current), studio }))}
+            />
+            <details className="appearance-dialog-advanced">
+              <summary>{t("Advanced menu, field & help appearance")}</summary>
             <label>
               {t("Mode")}
               <select
@@ -295,18 +293,54 @@ export function ErpAppearance({ saved, mode, path, canEdit, t }: Props) {
             >
               {picked || t(groups[key as keyof typeof groups] || "Preview")}
             </output>
+            </details>
           </fieldset>
           {error && <p role="alert">{t(error)}</p>}
           <footer>
             <button disabled={busy} onClick={close}>
               {t("Cancel")}
             </button>
-            <button disabled={busy} onClick={save}>
-              {t("Save settings")}
+            <button type="button" disabled={busy || !draft} onClick={() => {
+              // Reset visual overrides and placements without changing unrelated Help visibility.
+              const next = { ...current, light: {}, dark: {}, studio: DEFAULT_APPEARANCE_CONFIG };
+              setDraft(next);
+              void save(next);
+            }}>
+              {t("Restore Defaults")}
+            </button>
+            <button type="button" disabled={busy || !draft} onClick={() => { if (draft) void save(draft); }}>
+              {busy ? t("Saving…") : t("Save settings")}
             </button>
           </footer>
         </dialog>
       )}
     </>
+  );
+}
+
+  function changeMode(next: Mode) {
+    try {
+      localStorage.setItem("jupiter-dashboard-theme", next);
+    } catch {}
+    window.dispatchEvent(new Event("jupiter-theme-change"));
+  }
+
+export function AppearanceModeToggle({mode,t}: Pick<Props,"mode"|"t">) {
+  return (
+      <div className="erp-theme-tools" data-appearance-editor="">
+        <button
+          type="button"
+          aria-label={t(
+            mode === "dark" ? "Switch to Normal mode" : "Switch to Dark mode",
+          )}
+          title={t(
+            mode === "dark" ? "Switch to Normal mode" : "Switch to Dark mode",
+          )}
+          onClick={() => changeMode(mode === "dark" ? "light" : "dark")}
+        >
+          {mode === "dark" ? "☀" : "☾"}
+        </button>
+
+      </div>
   );
 }
