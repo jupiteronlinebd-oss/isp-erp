@@ -91,6 +91,7 @@ node --check apps/control-plane/worker.mjs
 python3 apps/control-plane/test_registry.py
 node apps/control-plane/test-entitlements.mjs
 node apps/control-plane/test-worker.mjs
+node scripts/test-saas-paybill.mjs
 node scripts/test-mobile-client-optional-data.mjs
 node scripts/test-mobile-native-role-navigation.mjs
 python3 scripts/test-mikrotik-service-state-schema.py
