@@ -26,6 +26,7 @@ npx react-router typegen
 npx tsc --noEmit
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
+node scripts/test-shared-browser-kiosk.mjs
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
 python3 scripts/test-customer-connection-queue.py
