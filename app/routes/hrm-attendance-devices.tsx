@@ -91,7 +91,7 @@ export default function HrmAttendanceDevices(){
      {label("Device name","device_name",true,"Head Office Attendance 01")}
      <label style={{display:"grid",gap:5,fontSize:12,fontWeight:750}}>{t("Vendor / Brand")}
       <select style={input} value={form.vendor} onChange={e=>setForm(v=>({...v,vendor:e.target.value}))}>
-       <option>ZKTeco</option><option>Hikvision</option><option>{t("Other")}</option><option>{t("Mobile GPS")}</option>
+       <option>ZKTeco</option><option>Hikvision</option><option value="Shared Kiosk">{t("Shared Kiosk")}</option><option>{t("Other")}</option><option>{t("Mobile GPS")}</option>
       </select>
      </label>
      {form.vendor==="Other"?label("Other vendor / brand","other_vendor",true,"Brand name"):null}
