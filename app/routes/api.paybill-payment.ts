@@ -116,6 +116,7 @@ export async function action({request,context}:ActionFunctionArgs){
   // ISP customer matching, and never substitute browser data for verification.
   const commercial=await settleCommercialPaybill(env as CommercialPaybillEnv,identity,claim,verification);
   if(commercial)return commercial.status===200?received():reply(commercial.status,commercial.message);
+  if((context as {commercialPaybillOnly?:boolean}).commercialPaybillOnly===true)return reply(403,"Dedicated commercial merchant required");
   // The installation owner confirms the aggregator's authenticated callback
   // contract. Only the explicit encrypted merchant Mode A, verified live
   // merchant, exact HTTPS origin, token, API key, shortcode and success
