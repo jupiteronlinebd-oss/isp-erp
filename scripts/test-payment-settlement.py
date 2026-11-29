@@ -166,19 +166,19 @@ db.executescript((ROOT/"migrations/2026-11-29-payment-merchant-validity.sql").re
 assert db.execute("SELECT activation_at_ms,expiry_at_ms FROM payment_merchant_accounts WHERE id=1").fetchone()==(None,None)
 assert db.execute("SELECT COUNT(*) FROM permissions WHERE permission_key IN ('payment.view','payment.configure','payment.approve_settlement','payment.reveal_secret')").fetchone()[0]==4
 assert db.execute("SELECT COUNT(*) FROM role_permissions r JOIN permissions p ON p.id=r.permission_id WHERE p.permission_key='payment.reveal_secret' AND r.allowed=1").fetchone()[0]==0
-portal=(ROOT/"app/routes/client-portal.tsx").read_text("utf8")
+portal=(ROOT/"app/lib/billing-portal.server.ts").read_text("utf8")
 import re
-query=re.search(r'env.DB.prepare\("(SELECT DISTINCT m.provider FROM payment_merchant_accounts[^"]+)"\+merchantPortalScopeSql\)',portal).group(1)
+query=re.search(r'env.DB.prepare\(`(SELECT m.id,m.provider FROM payment_merchant_accounts[\s\S]+?ORDER BY \(m.pop_id IS NOT NULL\) DESC,m.id)`\)',portal).group(1)
 extended=(ROOT/"migrations/2026-11-29-payment-portal-reseller-scopes.sql").read_text("utf8")
 db.executescript(extended)
 db.executescript(extended)
 policy_source=(ROOT/"app/lib/payment-tenant-policy.server.ts").read_text("utf8")
 predicate=re.search(r"export const merchantPortalScopeSql = `([\s\S]+?)`;",policy_source).group(1)
-query+=predicate
+query=query.replace("${merchantPortalScopeSql}",predicate)
 def portal_args(tenant="owner_standalone",kind="customer_portal",pop=None,reseller=None):
     return (tenant,tenant,kind,tenant,kind,pop,reseller)
 def portal_query(branch,pop,now1,now2,legacy_pop):
-    return db.execute(query,(branch,pop,now1,now2,legacy_pop,*portal_args())).fetchall()
+    return [(row[1],) for row in db.execute(query,(branch,pop,now1,now2,"customer",legacy_pop,*portal_args()))]
 db.execute("INSERT INTO payment_merchant_accounts(provider,account_name,branch_id,pop_id,environment,merchant_id,encrypted_credentials,encryption_iv,status,activation_at_ms,expiry_at_ms) VALUES('NAGAD_PAYBILL','Synthetic',1,1,'live','[encrypted]','fixture','fixture','verified',100,200)")
 db.execute("INSERT INTO payment_gateway_scopes(provider,branch_id,pop_id,portal,enabled) VALUES('NAGAD_PAYBILL',1,NULL,'customer',1)")
 assert portal_query(1,1,150,150,1)==[('NAGAD_PAYBILL',)]

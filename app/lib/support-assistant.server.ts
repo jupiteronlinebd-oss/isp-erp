@@ -1,4 +1,4 @@
-import { paymentPortalTenant } from "./payment-tenant-policy.server";
+import {installationTenant} from "./installation-identity.server";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 import { routeWifiChange, wifiGuide, type WifiBindings } from "./wifi-management";
 import type { AuthEnv } from "./auth.server";
@@ -8,15 +8,7 @@ export const supportHeaders = {"Cache-Control":"private, no-store"};
 export function supportError(status:number, error:string):never {
   throw Response.json({success:false,error},{status,headers:supportHeaders});
 }
-export async function supportTenant(env:SupportEnv) {
-  const tenant=paymentPortalTenant(env);
-  if(!tenant || env.PAYMENT_POLICY_DB===env.DB)return supportError(503,"Support installation is unavailable");
-  if(env.PAYMENT_POLICY_MODE==="central_managed"){
-    const installation=await env.DB.prepare("SELECT tenant_id FROM tenant_installation_state LIMIT 2").all<{tenant_id:string}>();
-    if(installation.results.length!==1||installation.results[0].tenant_id!==tenant)return supportError(403,"Installation identity mismatch");
-  }
-  return tenant;
-}
+export const supportTenant=installationTenant;
 export type AssistantConfig = {
   portal_enabled:number; app_enabled:number; acs_enabled:number; cpe_enabled:number;
   technician_id:number|null; guide:string; knowledge_rules:string; notify_sms:number; notify_whatsapp:number;

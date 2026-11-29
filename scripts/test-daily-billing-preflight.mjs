@@ -123,13 +123,13 @@ console.log("PASS: preserve all cron triggers; Dhaka 00:05; read-only expiry sta
  noticeDb.exec(`CREATE TABLE customers(id INTEGER PRIMARY KEY,status TEXT,billing_status TEXT,protocol_type TEXT,archived_at TEXT,expire_date TEXT,is_vip INTEGER);
  CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,archived_at TEXT,status TEXT,due_date TEXT,amount REAL);
- CREATE TABLE payments(invoice_id INTEGER,payment_status TEXT,amount REAL);
+ CREATE TABLE payments(invoice_id INTEGER,payment_status TEXT,amount REAL,discount_amount REAL DEFAULT 0);
  INSERT INTO settings VALUES('auto_off_enabled','true'),('auto_off_grace_days','7');
  `);
  const insert=noticeDb.prepare("INSERT INTO customers VALUES(?,?,?,?,?,?,?)");
  const invoice=noticeDb.prepare("INSERT INTO invoices VALUES(?,?,NULL,'unpaid','2026-11-01',100)");
  for(let id=1;id<=8;id++){insert.run(id,id===5?"inactive":"active","active",id===6?"ipoe":"pppoe",id===4?"2026-11-01":null,id===3?"2026-11-24":"2026-11-01",id===2?1:0);invoice.run(id,id);}
- noticeDb.exec("INSERT INTO settings VALUES('billing.customer_grace_until.7','2026-11-29'); INSERT INTO payments VALUES(8,'completed',100)");
+ noticeDb.exec("INSERT INTO settings VALUES('billing.customer_grace_until.7','2026-11-29'); INSERT INTO payments VALUES(8,'completed',100,0)");
  const handle={prepare:sql=>({all:()=>({results:noticeDb.prepare(sql).all()}),bind:(...args)=>({first:()=>noticeDb.prepare(sql).get(...args)||null})})};
  const when=new Date("2026-11-28T18:05:00Z");
  assert.equal(await readPppoeBillDueNotice(handle,1,when),true);

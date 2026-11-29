@@ -1,12 +1,13 @@
 import { ClientSupportAssistant } from '@/components/ClientSupportAssistant';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { useAuth } from '@/auth/auth-context';
-import { apiRequest } from '@/lib/api';
+import { apiRequest, ERP_ORIGIN } from '@/lib/api';
 
 type Dashboard = {
+  billDue?:{identity:{name:string;logo:string;tagline:string;helplines:string;primary:string;secondary:string};blocks:{id:string;kind:string;en:string;bn:string;items?:{label:string;value:string}[];links?:{label:string;url:string}[];hours?:number;text?:string}[]}|null;
   customer: { name:string; customerCode:string; pppoeUsername?:string; packageName?:string; speedMbps?:number; monthlyBill?:number; expiresAt?:string; serviceStatus?:string; billingStatus?:string; liveStatus:string; liveStatusSource:string; statusCheckedAt?:string; offlineSince?:string };
   invoices: {id:number;invoice_number:string;amount:number;status:string;issue_date:string;due_date?:string}[];
   tickets: {id:number;ticket_number:string;subject:string;priority:string;status:string;created_at:string}[];
@@ -19,10 +20,20 @@ export default function ClientMobileScreen(){
   const {identity,logout}=useAuth();const [data,setData]=useState<Dashboard|null>(null);const [loading,setLoading]=useState(true);const [error,setError]=useState('');const [subject,setSubject]=useState('');const [description,setDescription]=useState('');const [tab,setTab]=useState<'home'|'history'|'support'|'ping'>('home');const [sending,setSending]=useState(false);const [notice,setNotice]=useState('');
   const requestSequence=useRef(0);
   const submittingTicket=useRef(false);
+  const [billingDismissed,setBillingDismissed]=useState(false);
+  const [fields,setFields]=useState<Record<string,string>>({});
+  const portalAction=async(id:string)=>{try{const r=await apiRequest("/api/client/expired-portal",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({block:id,value:fields[id]||""}).toString()});const b=await asJson(r);setNotice(b.message||b.error);if(r.ok)load()}catch{setNotice("Request unavailable")}};
   const load=useCallback(()=>{const requestId=++requestSequence.current;setLoading(true);setError('');apiRequest('/api/mobile/client').then(async r=>{const body=await asJson(r);if(!r.ok||!body.success){const detail=typeof body.error==='string'?body.error:typeof body.message==='string'?body.message:'';const fallback=r.status===401?'Your customer session has expired. Please sign in again.':r.status===403?'This account is not authorized to view the customer dashboard.':r.status>=500?'The ERP server could not load your dashboard. Please retry shortly.':'Could not load client dashboard.';throw new Error(detail||fallback);}if(requestId===requestSequence.current)setData(body as Dashboard);}).catch(e=>{if(requestId===requestSequence.current)setError(e instanceof Error?e.message:'Could not load client dashboard.');}).finally(()=>{if(requestId===requestSequence.current)setLoading(false);});},[]);
   useEffect(()=>{const timer=setTimeout(()=>void load(),0);return()=>{clearTimeout(timer);requestSequence.current++;};},[load]);
   const createTicket=async()=>{if(submittingTicket.current)return;if(!subject.trim()||!description.trim()){setNotice('Enter a subject and describe the issue.');return;}submittingTicket.current=true;setSending(true);setNotice('');try{const r=await apiRequest('/api/mobile/client',{method:'POST',body:JSON.stringify({subject,description})});const body=await asJson(r);if(!r.ok||!body.success)throw new Error(body.error||'Ticket could not be created.');setSubject('');setDescription('');setNotice(`Support ticket ${body.ticketId?`#${body.ticketId} `:''}created.`);load();}catch(e){setNotice(e instanceof Error?e.message:'Ticket could not be created.');}finally{submittingTicket.current=false;setSending(false);}};
   if(identity?.kind!=='client')return <SafeAreaView style={styles.center}><Text style={styles.title}>Customer account required</Text><Pressable onPress={()=>router.replace('/')}><Text style={styles.link}>Back</Text></Pressable></SafeAreaView>;
+  if(data?.billDue&&!billingDismissed)return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.page}>{data.billDue.identity.logo&&<Image accessibilityLabel={data.billDue.identity.name} source={{uri:new URL(data.billDue.identity.logo,ERP_ORIGIN).href}} style={{width:72,height:72}}/>}
+    {[data.billDue.identity.name,data.billDue.identity.tagline].filter(Boolean).map((v,i)=><Text key={i} style={[styles.title,{color:data.billDue!.identity.secondary||undefined}]}>{v}</Text>)}
+    {data.billDue.blocks.map(b=><View key={b.id} style={styles.card}>{[b.en,b.bn,b.text].filter(Boolean).map((v,i)=><Text key={i} style={styles.text}>{v}</Text>)}{b.items?.map(i=><Text key={i.label}>{i.label} · {i.value}</Text>)}{b.links?.map((l,i)=><Pressable key={i} style={[styles.button,data.billDue!.identity.primary?{backgroundColor:data.billDue!.identity.primary}:null]} onPress={()=>l.url.startsWith("/")?(setBillingDismissed(true),setTab("history")):void Linking.openURL(l.url).catch(()=>setError("Could not open link"))}><Text style={styles.buttonText}>{l.label}</Text></Pressable>)}
+    {["grace","package","voucher","trx"].includes(b.kind)&&<>{b.kind!=="grace"&&<TextInput accessibilityLabel={b.kind} value={fields[b.id]||""} onChangeText={v=>setFields({...fields,[b.id]:v})}/>}<Pressable onPress={()=>void portalAction(b.id)}><Text style={styles.link}>{{grace:"Promise to pay",package:"Request package change",voucher:"Apply code",trx:"Submit TrxID"}[b.kind]} {b.hours?b.hours+" h":""}</Text></Pressable></>}</View>)}
+    {data.billDue.identity.helplines&&<Text>{data.billDue.identity.helplines}</Text>}{notice&&<Text>{notice}</Text>}{error&&<Text style={styles.error}>{error}</Text>}
+    <Pressable onPress={()=>load()}><Text style={styles.link}>Refresh payment status</Text></Pressable><Pressable onPress={()=>{setBillingDismissed(true);setTab("history")}}><Text style={styles.link}>View account and bills</Text></Pressable>
+  </ScrollView><ClientSupportAssistant/></SafeAreaView>;
   return <SafeAreaView style={styles.safe}>
     <View style={styles.hero}><View style={styles.heroRow}><View><Text style={styles.heroKicker}>JupiterBD ISP · Customer Portal</Text><Text style={styles.heroName}>{identity.name}</Text><Text style={styles.heroMeta}>Client Code: {identity.customerCode}</Text></View><Pressable accessibilityRole="button" onPress={()=>load()} style={styles.refresh}><Text style={styles.refreshText}>↻ Refresh</Text></Pressable></View>
       {data?<Text style={styles.heroStatus}>{data.customer.liveStatus==='online'?'● Connected':data.customer.liveStatus==='offline'?'● Offline':'● Status unavailable'} · {data.customer.liveStatusSource}</Text>:null}
