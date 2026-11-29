@@ -214,3 +214,18 @@ CREATE TABLE IF NOT EXISTS saas_ticket_replies (
  FOREIGN KEY(tenant_id,ticket_id) REFERENCES saas_support_tickets(tenant_id,ticket_id) ON DELETE RESTRICT
 );
 CREATE INDEX IF NOT EXISTS saas_reply_thread_idx ON saas_ticket_replies(tenant_id,ticket_id,created_at);
+
+
+-- Client portal Access membership is separate from Master Admin and ISP staff.
+-- An authenticated principal belongs to exactly one commercial account; that
+-- account can own multiple businesses. No self-enrollment or email transfer.
+CREATE TABLE IF NOT EXISTS saas_client_memberships (
+ tenant_id TEXT NOT NULL REFERENCES saas_tenants(tenant_id) ON DELETE RESTRICT,
+ email TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(length(email) BETWEEN 3 AND 200 AND email=lower(trim(email)) AND instr(email,'@')>1),
+ enabled INTEGER NOT NULL DEFAULT 0 CHECK(typeof(enabled)='integer' AND enabled IN (0,1)),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision>0),
+ PRIMARY KEY(tenant_id,email)
+);
+-- One outstanding invoice per subscription. The staged portal creates pending
+-- invoices only and never alters the existing ERP financial ledger.
+CREATE UNIQUE INDEX IF NOT EXISTS saas_one_open_invoice ON saas_invoices(tenant_id,subscription_id) WHERE status='unpaid';
