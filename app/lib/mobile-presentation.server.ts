@@ -1,9 +1,9 @@
 import {installationTenant} from "./installation-identity.server";
 import {published} from "./ui-settings.server";
-import {STAFF_MODULES} from "../../apps/mobile/src/lib/staff-modules";
+import staffLabels from "../../apps/mobile/src/lib/staff-module-labels.json";
 import type {AuthEnv} from "./auth.server";
 import {httpsUrl} from "./expired-portal";
-export const mobileMenus=[...STAFF_MODULES.map(m=>({key:"staff."+m.key,label:m.label})),...["home","ping","history","support","assistant"].map(key=>({key:"client."+key,label:"Customer · "+key}))];
+export const mobileMenus=[...Object.entries(staffLabels).map(([key,label])=>({key:"staff."+key,label})),...["home","ping","history","support","assistant"].map(key=>({key:"client."+key,label:"Customer · "+key}))];
 export type MobileProfile={name:string;logo:string;splash:string;primary:string;secondary:string;minimum:string;release:string;android:string;ios:string;hidden:string[]};
 export const mobileDefaults:MobileProfile={name:"",logo:"",splash:"",primary:"",secondary:"",minimum:"",release:"",android:"",ios:"",hidden:[]};
 export function normalizeMobile(raw:unknown){
