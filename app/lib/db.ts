@@ -129,6 +129,8 @@ export async function getCustomersPaginated(
   }
   const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
   const returnsInstalled=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wallet_return_approvals'").first();
+  const referralInstalled=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='referral_credits'").first();
+  const referralAdvance=referralInstalled?"coalesce((SELECT sum(rc.credit_minor)/100.0 FROM referral_credits rc JOIN reseller_wallet_installation wi ON wi.tenant_id=rc.tenant_id WHERE rc.sponsor_id=c.id),0)":"0";
   const returnedAdvance=returnsInstalled?"coalesce((SELECT sum(r.customer_minor)/100.0 FROM wallet_unused_returns r JOIN wallet_return_approvals a ON a.return_id=r.id JOIN reseller_wallet_installation wi ON wi.tenant_id=r.tenant_id WHERE r.customer_id=c.id),0)":"0";
   const joins = `
     FROM customers c
@@ -168,7 +170,7 @@ export async function getCustomersPaginated(
       c.device_serial,c.monthly_bill,c.balance,c.connection_date,c.expire_date,c.client_code,c.username,c.server_name,
       c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
       b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,
-      COALESCE(inv.due,0) AS due,COALESCE(pay.advance,0)+${returnedAdvance} AS advance,COALESCE(pay.received,0) AS received,pay.last_payment,
+      COALESCE(inv.due,0) AS due,COALESCE(pay.advance,0)+${returnedAdvance}+${referralAdvance} AS advance,COALESCE(pay.received,0) AS received,pay.last_payment,
       ${paymentState} AS list_payment_status,
       CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') AND datetime(ccs.last_checked_at)<=datetime('now','+1 minute') THEN ccs.connection_status ELSE 'unknown' END AS connection_status,
       ccs.connection_status AS observed_connection_status,

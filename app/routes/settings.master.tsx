@@ -1,3 +1,4 @@
+import {enrollReferral} from "../lib/referral-credit.server";
 import {exportPolicy,setExportPolicy} from "../lib/export-guard.server";
 import {enterpriseFeatures,canManageFeatures,saveFeature} from "../lib/enterprise-controls.server";
 import {isSameOrigin} from "../lib/auth.server";
@@ -13,7 +14,7 @@ import { SettingsWorkspaceNav, useIspRolesLabel } from "../components/SettingsWo
 export async function action({context,request}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
  if(!actor||request.method!=="POST"||!isSameOrigin(request))throw new Response("Unauthorized",{status:403});
- const form=await request.formData();if(form.get("intent")==="export-policy"){await setExportPolicy(env,actor,String(form.get("mode")));return {saved:true};}await saveFeature(env,actor,String(form.get("feature")),String(form.get("mode")));
+ const form=await request.formData();if(form.get("intent")==="enroll-referral"){await enrollReferral(env,actor,form);return {saved:true};}if(form.get("intent")==="export-policy"){await setExportPolicy(env,actor,String(form.get("mode")));return {saved:true};}await saveFeature(env,actor,String(form.get("feature")),String(form.get("mode")));
  return {saved:true};
 }
 export async function loader({context,request}:LoaderFunctionArgs) {
@@ -66,6 +67,13 @@ export default function MasterSettings(){
     <label>Mass export lock <select name="mode" defaultValue={data.exportSettings.locked?"on":"off"}><option value="off">OFF</option><option value="on">ON</option></select></label>
     <p>When enabled, staff need the bulk export permission for report and finance journal CSV downloads.</p><button>Save</button></Form>
     {data.exportAlerts.length>0&&<ul aria-label="Owner alerts">{data.exportAlerts.map((r,i)=><li key={i}>{r.created_at} · Blocked export by staff {r.actor_staff_id}</li>)}</ul>}</details>}
+    {data.enterprise.some(f=>f.id==="referral_cashback"&&f.enabled)&&<details><summary>Refer &amp; Earn · রেফারেল ক্যাশব্যাক</summary>
+     <Form method="post"><input type="hidden" name="intent" value="enroll-referral"/>
+      <label>New customer code <input name="customer_code" required/></label><label>Referring customer code <input name="sponsor_code" required/></label>
+      <label>Cashback % <input type="number" name="percent" min=".01" max="100" step=".01" required/></label>
+      <label>Maximum credit (BDT) <input type="number" name="ceiling" min=".01" max="1000000" step=".01" required/></label>
+      <p>The first verified payment completing an invoice credits the sponsor once. প্রথম যাচাইকৃত পেমেন্টে বিল পরিশোধ হলে রেফারকারী একবার ক্যাশব্যাক পাবেন।</p><button>Register referral</button>
+     </Form></details>}
     {data.enterprise.length>0&&<details><summary>Enterprise features / এন্টারপ্রাইজ ফিচার</summary>
       {data.enterprise.map(f=><Form key={f.id+String(f.enabled)} method="post"><input type="hidden" name="feature" value={f.id}/>
        <label>{f.label} · {f.enabled?"ON":"OFF"} <select name="mode" defaultValue="inherit"><option value="inherit">Use ISP default</option><option value="on">ON</option><option value="off">OFF</option></select></label> <button>Save</button></Form>)}</details>}

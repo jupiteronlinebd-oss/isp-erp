@@ -1,3 +1,6 @@
+import {featureEnabled} from "./enterprise-controls.server";
+import {installationTenant} from "./installation-identity.server";
+import {cashbackWrite} from "./referral-credit.server";
 import {readPaymentPolicy,permitsGateway,permitsFeature,permitsMerchantPortal,merchantPortalScopeSql,merchantPortalScopeBindings,type PaymentPolicyEnv} from "./payment-tenant-policy.server";
 /**
  * JupiterBD PaymentSettlementEngine.
@@ -373,6 +376,7 @@ export async function processIncomingPayment(env:PaymentPolicyEnv,e:VerifiedInco
  const paid="(SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=invoices.id AND customer_id=invoices.customer_id AND payment_status='completed')";
  let expiryExtended=false;
  try{
+  const cashback=await featureEnabled(env,"referral_cashback")?[cashbackWrite(db,await installationTenant(env),paymentKey)]:[];
   const settlementBatch=await db.batch([
    db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'payment',?)").bind(reference,paymentKey),
    db.prepare("INSERT INTO payments(invoice_id,customer_id,amount,discount_amount,payment_method,transaction_id,reference,payment_status,approved_at) SELECT i.id,i.customer_id,?,0,?,?,?,'completed',datetime('now') FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=? AND i.customer_id=? AND i.archived_at IS NULL AND c.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue') AND ROUND((i.amount-COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status IN ('completed','pending')),0))*100)>=? AND NOT EXISTS(SELECT 1 FROM payments WHERE lower(trim(transaction_id))=? OR lower(trim(reference))=?) AND EXISTS(SELECT 1 FROM payment_checkout_attempts a JOIN payment_merchant_accounts m ON m.id=a.merchant_account_id WHERE a.id=? AND a.status='verified' AND a.provider_transaction_id=? AND m.status='verified' AND m.environment='live' AND m.activation_at_ms<=CAST(strftime('%s','now') AS INTEGER)*1000 AND (m.expiry_at_ms IS NULL OR m.expiry_at_ms>CAST(strftime('%s','now') AS INTEGER)*1000) AND m.id=? AND m.branch_id=? AND (m.pop_id IS NULL OR m.pop_id IS ?) AND "+directMerchantFence+" AND "+merchantPortalScopeSql+" AND (SELECT enabled FROM payment_gateway_scopes s WHERE s.provider=m.provider AND s.branch_id=m.branch_id AND s.portal='customer' AND (s.pop_id IS NULL OR s.pop_id IS ?) ORDER BY CASE WHEN s.pop_id IS NULL THEN 1 ELSE 0 END LIMIT 1)=1) AND EXISTS(SELECT 1 FROM payment_gateway_settlement_modes WHERE gateway=? AND settlement_mode='auto')")
@@ -396,7 +400,8 @@ export async function processIncomingPayment(env:PaymentPolicyEnv,e:VerifiedInco
     .bind(e.invoiceId,e.customerId,e.invoiceId,paymentKey),
    db.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',CAST("+paymentLookup+" AS TEXT),'Verified provider payment',NULL WHERE NOT EXISTS(SELECT 1 FROM invoice_tariff_settlements t WHERE t.payment_id="+paymentLookup+" AND t.flow='local')").bind(accounts[0].id,e.amount,paymentKey,paymentKey),
    db.prepare("UPDATE payment_checkout_attempts SET status='settled',updated_at=datetime('now') WHERE id=? AND status='verified'").bind(order.id),
-   db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.settlement.auto_settled','payments','payment',CAST("+paymentLookup+" AS TEXT),?)").bind(paymentKey,audit({gateway:e.gateway,amount:e.amount,order_id:order.id,customer_id:e.customerId}))
+   db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.settlement.auto_settled','payments','payment',CAST("+paymentLookup+" AS TEXT),?)").bind(paymentKey,audit({gateway:e.gateway,amount:e.amount,order_id:order.id,customer_id:e.customerId})),
+   ...cashback
   ]);
   expiryExtended=Number(settlementBatch[4]?.meta?.changes||0)===1;
  }catch{

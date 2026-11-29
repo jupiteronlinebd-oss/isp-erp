@@ -4,6 +4,7 @@ const ts=require("typescript");
 const {DatabaseSync}=require("node:sqlite");
 
 function load(name){
+ if(name.endsWith(".json"))return {default:JSON.parse(fs.readFileSync("app/lib/"+name,"utf8"))};
  const source=fs.readFileSync("app/lib/"+name+".ts","utf8");
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  const exports={};
@@ -62,7 +63,11 @@ async function pay(invoice,amount,gateway,merchant,tx){
 (async()=>{
  const expiry=()=>sql.prepare("SELECT expire_date FROM customers WHERE id=1").get().expire_date;
  const expected=n=>sql.prepare("SELECT date('now','+6 hours',?) AS day").get("+"+n+" days").day;
+ sql.exec("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);INSERT OR REPLACE INTO settings(key,value) VALUES('enterprise.owner_standalone.referral_cashback','on');INSERT OR IGNORE INTO staff VALUES(12);INSERT INTO customers(id) VALUES(2);");
+ sql.exec(fs.readFileSync("migrations/2026-12-04-referral-credit.sql","utf8"));
+ sql.exec("INSERT INTO tenant_referrals(tenant_id,referred_id,sponsor_id,reward_bps,ceiling_minor,created_by) VALUES('owner_standalone',1,2,1000,500,12)");
  const a=await pay(1,19.99,"bkash",1,"TX-A1");assert.equal((await a.send()).invoice_status,"partial");assert.equal(expiry(),expected(0));
+ assert.equal(sql.prepare("SELECT count(*) n FROM referral_credits").get().n,0);
  const b=await pay(1,80.01,"bkash",1,"TX-A2");assert.equal((await b.send()).invoice_status,"paid");assert.equal(expiry(),expected(30));await assert.rejects(b.send);
  const c=await pay(2,100,"nagad",2,"TX-B1");assert.equal((await c.send()).invoice_status,"paid");assert.equal(expiry(),expected(60));assert.equal(sql.prepare("SELECT sum(amount) n FROM finance_ledger_entries").get().n,100);
  assert.equal(sql.prepare("SELECT sum(delta_minor) n FROM reseller_wallet_entries WHERE wallet_id=1").get().n,8000);
@@ -71,5 +76,6 @@ async function pay(invoice,amount,gateway,merchant,tx){
  sql.exec("INSERT INTO tariff_direct_pop_merchants VALUES(1,7)");
  assert.equal((await direct.send()).invoice_status,"paid");assert.equal(expiry(),expected(90));
  assert.equal(sql.prepare("SELECT sum(delta_minor) n FROM reseller_wallet_entries WHERE wallet_id=2").get().n,4000);
+ assert.deepEqual({...sql.prepare("SELECT count(*) n,sum(credit_minor) credited,max(sponsor_id) sponsor FROM referral_credits").get()},{n:1,credited:500,sponsor:2});
  console.log("PASS verified bKash/Nagad order settlement, cash ledger, partial/full renewal, replay and direct-POP merchant authorization");
 })().catch(e=>{console.error(e);process.exitCode=1;});
