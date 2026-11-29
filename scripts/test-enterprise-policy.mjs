@@ -227,3 +227,37 @@ console.log("PASS offline replacement, standalone bulk push, cross-branch denial
  }finally{Object.assign(cascade,original);}
  console.log("PASS overnight profile-only boost, repeat tick and restoration after feature-off");
 }
+
+{
+ const bot=require("../app/lib/receipt-bot.server.ts"),vault=require("../app/lib/sms-vault.server.ts");
+ const db=new DatabaseSync(":memory:");
+ db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at);CREATE TABLE system_logs(level,category,message,staff_id,created_at DEFAULT CURRENT_TIMESTAMP);CREATE TABLE customers(id INTEGER PRIMARY KEY);CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id,archived_at,status,amount);CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id,customer_id,amount,discount_amount,payment_status,transaction_id);CREATE TABLE payment_settlements(id INTEGER PRIMARY KEY,payment_id,customer_id,status,verified_at,currency,amount,transaction_id);INSERT INTO customers VALUES(1),(2);INSERT INTO settings(key,value) VALUES('enterprise.owner_standalone.receipt_bot','on'),('sms_module_enabled','1');");
+ db.exec(readFileSync("migrations/2026-12-04-receipt-bots.sql","utf8"));
+ function stmt(sql,args=[]){const q=db.prepare(sql);return {bind:(...a)=>stmt(sql,a),first:()=>q.get(...args),all:()=>({results:q.all(...args)}),run:()=>({meta:q.run(...args)})};}
+ const adapter={prepare:stmt,batch:async rows=>{db.exec("BEGIN");try{const r=rows.map(x=>x.run());db.exec("COMMIT");return r;}catch(e){db.exec("ROLLBACK");throw e;}}};
+ const endpoints={telegram_bot:"https://api.example.com",meta_whatsapp_cloud:"https://meta.example.com/messages"},env={DB:adapter,PAYMENT_POLICY_MODE:"owner_standalone",SMS_VAULT_LIVE_ENABLED:"1",SMS_VAULT_ROOT_KEY:"ba".repeat(32),SMS_APPROVED_ENDPOINTS_JSON:JSON.stringify(endpoints)};
+ const ctx={db:adapter,tenantId:"owner_standalone",rootSecret:env.SMS_VAULT_ROOT_KEY,approvedEndpoints:endpoints},secret="synthetic".repeat(6);
+ await vault.saveBotCredentials(ctx,"telegram_bot",{apiKey:"12345:synthetic_fixture",webhookSecret:secret},1);
+ await vault.saveBotCredentials(ctx,"meta_whatsapp_cloud",{apiKey:"synthetic",phoneNumberId:"12345",appSecret:secret,verifyToken:"test-verify"},1);
+ const send=async(id,msg,provided=secret)=>bot.botWebhook(env,new Request("https://erp.example.com/api/messaging/receipt-bot?provider=telegram_bot",{method:"POST",headers:{"X-Telegram-Bot-Api-Secret-Token":provided},body:JSON.stringify({update_id:id,message:{date:Math.floor(Date.now()/1000),chat:{type:"private",id:3412},from:{id:3412},text:msg}})}));
+ const original=globalThis.fetch,calls=[];
+ globalThis.fetch=async(_u,init)=>{calls.push(JSON.parse(init.body));return Response.json({ok:true});};
+ try{
+  const {code}=await bot.portalBot(env,1,"telegram_bot",false);assert.equal(code.length,32);
+  assert.equal((await send(1,"/link "+code,"wrong")).status,403);assert.equal(calls.length,0);
+  assert.equal((await send(1,"/link "+code)).status,200);assert.equal(calls[0].chat_id,"3412");
+  await send(1,"/link "+code);assert.equal(calls.length,1);
+  db.exec("INSERT INTO invoices VALUES(1,1,NULL,'unpaid',34),(2,2,NULL,'unpaid',7000)");
+  await send(2,"/bill");assert.match(calls.at(-1).text,/34\.00/);assert.doesNotMatch(calls.at(-1).text,/7000/);
+  db.exec("INSERT INTO payments VALUES(8,1,1,34,0,'completed','internal');INSERT INTO payment_settlements VALUES(1,8,1,'auto_settled',CURRENT_TIMESTAMP,'BDT',34,'gateway-ref')");
+  await bot.queueBotReceipt(adapter,"owner_standalone","internal").run();await bot.dispatchBotReceipts(env);await bot.dispatchBotReceipts(env);
+  assert.equal(calls.length,3);assert.match(calls.at(-1).text,/gateway-ref/);
+  await send(3,"/stop");await send(4,"/receipt");assert.equal(calls.length,3);
+  const req=new Request("https://erp.example.com/api/messaging/receipt-bot?provider=meta_whatsapp_cloud&hub.mode=subscribe&hub.challenge=123456&hub.verify_token=test-verify");
+  assert.equal(await (await bot.botWebhook(env,req)).text(),"123456");
+  const raw=new TextEncoder().encode("{}"),key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const h=new Headers({"X-Hub-Signature-256":"sha256="+Buffer.from(await crypto.subtle.sign("HMAC",key,raw)).toString("hex")});
+  assert.equal(await vault.verifyBotEnvelope(ctx,"meta_whatsapp_cloud",h,raw),"12345");assert.equal(await vault.verifyBotEnvelope(ctx,"meta_whatsapp_cloud",h,new Uint8Array([0])),null);
+ }finally{globalThis.fetch=original;}
+ console.log("PASS consent pairing, verified Telegram and WhatsApp callbacks, scoped bill query, receipt replay and unsubscribe (mock transport)");
+}

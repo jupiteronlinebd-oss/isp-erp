@@ -376,6 +376,7 @@ export async function processIncomingPayment(env:PaymentPolicyEnv,e:VerifiedInco
  const paid="(SELECT COALESCE(SUM(amount+COALESCE(discount_amount,0)),0) FROM payments WHERE invoice_id=invoices.id AND customer_id=invoices.customer_id AND payment_status='completed')";
  let expiryExtended=false;
  try{
+  const receipts=await featureEnabled(env,"receipt_bot")?await (async()=>{const bot=await import("./receipt-bot.server");return (await bot.availableBots(env)).length?[bot.queueBotReceipt(db,await installationTenant(env),paymentKey)]:[];})():[];
   const cashback=await featureEnabled(env,"referral_cashback")?[cashbackWrite(db,await installationTenant(env),paymentKey)]:[];
   const settlementBatch=await db.batch([
    db.prepare("INSERT INTO payment_reference_registry(normalized_reference,source_type,source_id) VALUES(?,'payment',?)").bind(reference,paymentKey),
@@ -401,7 +402,7 @@ export async function processIncomingPayment(env:PaymentPolicyEnv,e:VerifiedInco
    db.prepare("INSERT INTO finance_ledger_entries(account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by) SELECT ?,'in',?,'BDT','customer_payment','payment',CAST("+paymentLookup+" AS TEXT),'Verified provider payment',NULL WHERE NOT EXISTS(SELECT 1 FROM invoice_tariff_settlements t WHERE t.payment_id="+paymentLookup+" AND t.flow='local')").bind(accounts[0].id,e.amount,paymentKey,paymentKey),
    db.prepare("UPDATE payment_checkout_attempts SET status='settled',updated_at=datetime('now') WHERE id=? AND status='verified'").bind(order.id),
    db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(NULL,'payment.settlement.auto_settled','payments','payment',CAST("+paymentLookup+" AS TEXT),?)").bind(paymentKey,audit({gateway:e.gateway,amount:e.amount,order_id:order.id,customer_id:e.customerId})),
-   ...cashback
+   ...cashback,...receipts
   ]);
   expiryExtended=Number(settlementBatch[4]?.meta?.changes||0)===1;
  }catch{

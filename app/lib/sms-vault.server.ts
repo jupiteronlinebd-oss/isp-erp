@@ -162,3 +162,36 @@ export async function revealSmsGatewayCredentials(
   return credentials;
 }
 
+export type ReceiptBot="meta_whatsapp_cloud"|"telegram_bot";
+export async function saveBotCredentials(ctx:SmsVaultContext,provider:ReceiptBot,updates:SmsGatewayCredentials,staffId:number){
+ const previous=await readSmsVaultEnvelope(ctx,provider)?await openSmsGatewayCredentials(ctx,provider):{};
+ await saveSmsGatewayCredentials(ctx,provider,{...previous,...updates},staffId);
+}
+export async function verifyBotEnvelope(ctx:SmsVaultContext,provider:ReceiptBot,headers:Headers,raw:Uint8Array,challengeToken?:string){
+ const c=await openSmsGatewayCredentials(ctx,provider);
+ const equal=async(a:string,b:string)=>{
+  if(!a||!b||a.length>512||b.length>512)return false;
+  const bytes=new TextEncoder(),key=await crypto.subtle.importKey("raw",bytes.encode(b),{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+  const sig=await crypto.subtle.sign("HMAC",key,bytes.encode("verify-webhook"));
+  const other=await crypto.subtle.importKey("raw",bytes.encode(a),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+  return crypto.subtle.verify("HMAC",other,sig,bytes.encode("verify-webhook"));
+ };
+ if(challengeToken!==undefined)return provider==="meta_whatsapp_cloud"&&await equal(challengeToken,c.verifyToken||"")?"challenge":null;
+ if(provider==="telegram_bot")return await equal(headers.get("X-Telegram-Bot-Api-Secret-Token")||"",c.webhookSecret||"")?"telegram":null;
+ const sig=headers.get("X-Hub-Signature-256")?.match(/^sha256=([a-f0-9]{64})$/i)?.[1];
+ if(!sig||!c.appSecret||!/^\d{4,30}$/.test(c.phoneNumberId||""))return null;
+ const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(c.appSecret),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+ return await crypto.subtle.verify("HMAC",key,Uint8Array.from(sig.match(/../g)!,v=>parseInt(v,16)),new Uint8Array(raw))?c.phoneNumberId:null;
+}
+export async function deliverBotMessage(ctx:SmsVaultContext,provider:ReceiptBot,customer:number,recipient:string,message:string,receipt?:{amount:string;reference:string}){
+ const binding=await ctx.db.prepare("SELECT last_contact_ms FROM bot_subscriptions WHERE tenant_id=? AND provider=? AND customer_id=? AND recipient=?").bind(ctx.tenantId,provider,customer,recipient).first<{last_contact_ms:number}>();
+ if(!binding||!await isSmsModuleEnabled(ctx.db))return false;
+ const c=await openSmsGatewayCredentials(ctx,provider);
+ const request=makeSmsGatewayRequest(ctx,provider,{...c,chatId:recipient},recipient,message);
+ if(provider==="meta_whatsapp_cloud"&&Date.now()-binding.last_contact_ms>=24*3600000){
+  if(!receipt||!/^[a-z0-9_]{1,128}$/.test(c.receiptTemplate||"")||!/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(c.templateLanguage||""))return false;
+  request.init.body=JSON.stringify({messaging_product:"whatsapp",to:recipient,type:"template",template:{name:c.receiptTemplate,language:{code:c.templateLanguage},components:[{type:"body",parameters:[{type:"text",text:receipt.amount},{type:"text",text:receipt.reference}]}]}});
+ }
+ const resp=await fetch(request.url,{...request.init,redirect:"error",signal:AbortSignal.timeout(8000)});
+ return resp.ok&&smsProviderAccepted(provider,await resp.json());
+}

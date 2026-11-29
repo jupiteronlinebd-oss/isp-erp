@@ -1438,6 +1438,7 @@ export default {
     const path = url.pathname;
     const gate=await installationGate(env,url.origin);
     if(gate)return securityHeaders(gate);
+    if(path==="/api/messaging/receipt-bot")return securityHeaders(await (await import("../app/lib/receipt-bot.server")).botWebhook(env,request));
     const page = documentPath(path);
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       const productResponse=await monitoringGate(env as MonitoringEnvironment,request,page);
@@ -1633,6 +1634,7 @@ export default {
       return;
     }
     if(event.cron==="*/5 * * * *")ctx.waitUntil(import("../app/lib/night-boost.server").then(m=>m.tickNightBoost(env,event.scheduledTime)).catch(()=>console.warn("Night schedule unavailable")));
+    if(event.cron==="*/5 * * * *")ctx.waitUntil(import("../app/lib/receipt-bot.server").then(m=>m.dispatchBotReceipts(env)).catch(()=>console.warn("Receipt bot delivery unavailable")));
     // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
     // Keep the existing 5-minute invoice queue, operator PPPoE controls, and
     // the original HRM / BTRC schedule and all storage retention untouched.
