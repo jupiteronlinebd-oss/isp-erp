@@ -33,6 +33,7 @@ const deny=()=>{throw Error("Unexpected device write or transport")};
 const agents=loadTs("workers/lib/mikrotik-agent.ts",{
  "../../app/lib/ipam-router-binding.server":{claimAddressBinding:deny,acknowledgeAddressBinding:deny},
  "../../app/lib/mikrotik-collection.server":loadTs("app/lib/mikrotik-collection.server.ts"),
+ "../../app/lib/router-maintenance.server":{routerMaintenance:deny},
  "../../app/lib/mikrotik-cascade.server":{modesFor:deny},
  "../../app/lib/onu-bridge.server":{recordBridgeObservations:deny},
  "../../app/lib/customer-grace":loadTs("app/lib/customer-grace.ts"),

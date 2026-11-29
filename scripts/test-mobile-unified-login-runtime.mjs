@@ -57,6 +57,8 @@ vm.runInNewContext(workerCode, {
       assert.ok(handler, 'Unexpected route reached the isolated dispatcher: ' + pathname);
       return handler({ request, context, params: {} });
     } };
+    if (id.endsWith('/hardware-permissions')) return createRequire(import.meta.url)('../app/lib/hardware-permissions.ts');
+    if (id.endsWith('/installation-guard.server')) return {installationGate:async()=>null};
     return new Proxy({}, { get: () => () => { throw Error('Unexpected Worker dependency: ' + id); } });
   },
   Request, Response, Headers, URL, console, crypto, TextEncoder, TextDecoder,

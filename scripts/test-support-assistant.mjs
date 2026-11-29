@@ -27,6 +27,7 @@ function installation(){
  INSERT INTO staff VALUES(1,'Other POP','technician',1,'other'),(2,'Scoped technician','technician',1,'tech');
  INSERT INTO staff_branch_scopes VALUES(1,4,99),(2,4,5);
  INSERT INTO customer_network_devices VALUES(8,7,'wifi_router','online','fixture-serial',1);`);
+ sql.exec(readFileSync("migrations/2026-12-02-direct-pop-scopes.sql","utf8"));
  sql.exec(readFileSync("migrations/0025_whatsapp_support_offline_notifications.sql","utf8"));
  sql.exec(readFileSync("migrations/2026-11-30_smart_noc_support_assistant.sql","utf8"));
  const db={prepare(query){

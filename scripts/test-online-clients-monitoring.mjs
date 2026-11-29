@@ -535,7 +535,8 @@ assert.ok(queries.every(query=>query.args.length<=100));
 // The click-open summary branch must deny before any broad NMS query and return
 // only the one customer's uniquely verified ONU plus same-session measurements.
 const nms=load('app/routes/api.nms.tsx');
-sqlite.exec(`ALTER TABLE network_devices ADD COLUMN status TEXT;
+sqlite.exec(`CREATE TABLE scope_hardware_permissions(scope TEXT PRIMARY KEY,grants_json TEXT NOT NULL);
+ ALTER TABLE network_devices ADD COLUMN status TEXT;
  CREATE TABLE network_device_router_links(device_id INTEGER,router_id INTEGER,removed_at TEXT);
  CREATE TABLE network_ingest_device_map(device_id INTEGER,router_id INTEGER);
  INSERT INTO network_device_router_links VALUES(10,10,NULL);

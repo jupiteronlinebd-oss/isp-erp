@@ -31,7 +31,7 @@ sql.exec(`PRAGMA foreign_keys=ON;
   INSERT INTO staff_branch_scopes VALUES(7,1,1),(8,2,2);`);
 const migration=readFileSync("migrations/2026-11-30_fiber_gis.sql","utf8");sql.exec(migration);sql.exec(migration);
 const db={prepare(q){const stmt=sql.prepare(q);let args=[];return {bind(...v){args=v;return this},first(){return stmt.get(...args)},all(){return {results:stmt.all(...args)}},run(){return stmt.run(...args)}}},batch(items){sql.exec("BEGIN");try{const rows=items.map(s=>s.run());sql.exec("COMMIT");return rows}catch(error){sql.exec("ROLLBACK");throw error}}};
-const gis=moduleFrom("app/lib/fiber-gis.server.ts",{"./fiber-gis":maps,"./smart-noc.server":{},"./support-assistant.server":{supportTenant:async env=>env.tenant},"./auth.server":{hasPermission:(actor,perm)=>actor.permissions.includes(perm)}});
+const gis=moduleFrom("app/lib/fiber-gis.server.ts",{"./enterprise-controls.server":{enterpriseFeatures:async()=>[],canManageFeatures:async()=>false},"./fiber-gis":maps,"./smart-noc.server":{},"./support-assistant.server":{supportTenant:async env=>env.tenant},"./auth.server":{hasPermission:(actor,perm)=>actor.permissions.includes(perm)}});
 const staff={role:"technician",staffId:7,permissions:["network.nms.topology.manage"]},env={DB:db,tenant:"fixture"};
 const feed={operation:"gis_feed",splitter:1,route:4,core:3,vertex:1,joint:"TJ North"};
 assert.equal((await gis.gisWrite(env,staff,feed)).status,200);

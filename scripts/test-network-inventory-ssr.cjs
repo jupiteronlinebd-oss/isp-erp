@@ -427,9 +427,14 @@ async function verifyGlobalNetworkNavigation() {
   const catalog=loadLocalTypescript('app/lib/ui-catalog.ts');
   const {defaultMenu,defaultUi,routeKey,label,capability}=catalog;
   const flatten=items=>Array.from(items).flatMap(item=>[item,...flatten(item.children)]);
-  const builtIn=defaultMenu().find(item=>item.routeKey==='network');
+  const allNodes=flatten(defaultMenu());
+  const node=key=>allNodes.find(item=>item.key===key);
+  const network=node('nav0.4');
+  assert.ok(network && node('group.network') && node('group.fiber'));
+  // Reconstruct the historical saved group, including its OLT and switch shortcuts.
+  const builtIn={...network,children:Array.from({length:7},(_,i)=>node('nav0.4.'+i))};
   assert.equal(builtIn.key,'nav0.4');
-  assert.equal(defaultMenu().find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
+  assert.equal(allNodes.find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
   const stableRoutes={
     'nav0.4.0':'/network','nav0.4.1':'/network/traffic-analytics','nav0.4.2':'/network/ip-management',
     'nav0.4.3':'/network/online-clients','nav0.4.4':'/modules/mikrotik','nav0.4.5':'/modules/olts','nav0.4.6':'/modules/switches',
@@ -439,7 +444,7 @@ async function verifyGlobalNetworkNavigation() {
     'nav0.4.5.4':'/modules/olts','nav0.4.5.5':'/network#olt-topology-details','nav0.4.5.6':'/modules/network',
     'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
   };
-  for(const [key,to] of Object.entries(stableRoutes))assert.equal(flatten([builtIn]).find(item=>item.key===key)?.routeKey,routeKey(to),key+' retains its destination');
+  for(const [key,to] of Object.entries(stableRoutes))assert.equal(node(key)?.routeKey,routeKey(to),key+' retains its destination');
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
 
   const settings={};

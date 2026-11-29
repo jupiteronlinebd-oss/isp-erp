@@ -83,7 +83,7 @@ const devices=[1,2,3].map(id=>({id,name:"Fixture switch "+id,ip_address:"192.0.2
 const monitorDb={prepare(sql){return {async all(){return {results:sql.includes("FROM erp_mikrotik_routers")
   ?[{collection,id:1,name:"Fixture router",host:"192.0.2.100",port:8729,username:"fixture",password_ciphertext:"fixture",timeout_seconds:5,branch_id:1,pop_id:1}]:devices};}};}};
 runInNewContext(monitorCode,{
-  exports:monitorExports,Response,Date,...collectionExports,
+  exports:monitorExports,Response,Date,hardwareAccess:async()=>({head:true,grants:[]}),hardwareAllowed:()=>true,deviceRight:(kind,action)=>kind+"."+action,...collectionExports,
   hasPermission:()=>true,networkBranchPopAllowed:async()=>true,decryptRouterPassword:async()=>"fixture-only",
   routerDefaultGateways:async()=>[],
   routerPing:async(_host,_port,_user,_password,_timeout,target)=>{

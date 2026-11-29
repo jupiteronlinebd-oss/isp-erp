@@ -39,7 +39,7 @@ class InvoiceLifecycleTests(unittest.TestCase):
         cls.prepared = json.loads(result.stdout)
         cls.invoice_sql = cls.prepared["invoice"]["sql"]
         cls.audit_sql = cls.prepared["audit"]["sql"]
-        for guard in ["actor.is_active=1", "revoked_after_ms", "staff_branch_scopes",
+        for guard in ["actor.is_active=1", "revoked_after_ms", "enterprise_staff_scopes",
                       "erp_ui_publication", "billing_period"]:
             if guard not in cls.invoice_sql:
                 raise AssertionError("Prepared invoice guard missing: " + guard)
@@ -72,6 +72,7 @@ class InvoiceLifecycleTests(unittest.TestCase):
           INSERT INTO invoices(invoice_number,customer_id,amount,status)
             VALUES ('EXISTING-OLD',2,300,'unpaid');
         """)
+        self.db.executescript((ROOT / "migrations/2026-12-02-direct-pop-scopes.sql").read_text(encoding="utf-8"))
         self.db.commit()
 
     def tearDown(self):

@@ -61,6 +61,12 @@ async function load(filename) {
     modules.set(absolute,module); return module;
   }
   let original = fs.readFileSync(absolute,'utf8');
+  if (path.extname(absolute) === '.json') {
+    const data = JSON.parse(original);
+    const module = new vm.SyntheticModule(['default'], function(){ this.setExport('default', data); }, {context, identifier:absolute});
+    modules.set(absolute, module);
+    return module;
+  }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
     const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));

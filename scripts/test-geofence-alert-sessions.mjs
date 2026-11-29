@@ -32,6 +32,8 @@ for(const statement of ts.createSourceFile('workers/app.ts',workerSource,ts.Scri
   workerImports[name]=new Proxy({},{get(_target,key){return()=>{throw Error('Unexpected Worker dependency '+name+':'+String(key))}}});
  }
 }
+workerImports['../app/lib/hardware-permissions']=loadTs('app/lib/hardware-permissions.ts');
+workerImports['../app/lib/installation-guard.server']={installationGate:async()=>null};
 workerImports['../app/lib/auth.server']=auth;
 workerImports['../app/lib/session-continuity.server']=continuity;
 workerImports['react-router']={createRequestHandler:()=>async(request,context)=>{

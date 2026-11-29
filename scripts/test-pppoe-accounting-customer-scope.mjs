@@ -33,6 +33,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
     if (name.endsWith("network-discovery.server")) return { recordNetworkDiscovery: async () => { throw new Error("Accounting must not change discovery"); } };
     if (name.endsWith("mikrotik-cascade.server")) return { modesFor: async () => [] };
     if (name.endsWith("onu-bridge.server")) return { recordBridgeObservations: async () => { throw new Error("Accounting must not change ONU mappings"); } };
+    if (name.endsWith("router-maintenance.server")) return {routerMaintenance:async()=>({paused:0})};
     throw new Error("Unexpected import " + name);
   },
 }, { timeout: 3000 });

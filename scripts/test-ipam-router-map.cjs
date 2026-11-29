@@ -19,6 +19,7 @@ INSERT INTO erp_mikrotik_routers VALUES(4,'Physical',1,11,1),(5,'Second POP',1,1
 INSERT INTO network_ingest_routers VALUES(4,'JOS_GW',NULL,1,NULL),(8,'Physical',4,1,NULL),(9,'Second POP',5,1,NULL);
 INSERT INTO staff_branch_scopes VALUES(7,1,11),(8,1,12);
 INSERT INTO customers VALUES(1,'Local','local',NULL,4,NULL,'pppoe'),(2,'Foreign','foreign',NULL,5,NULL,'pppoe');`);
+sql.exec(fs.readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8'));
 sql.exec(fs.readFileSync('migrations/0026_ip_management.sql','utf8'));
 sql.exec(fs.readFileSync('migrations/0027_cloudflare_network_ingest.sql','utf8'));
 sql.exec(fs.readFileSync('migrations/0039_mikrotik_live_telemetry.sql','utf8'));

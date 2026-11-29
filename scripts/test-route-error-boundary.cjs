@@ -73,7 +73,7 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './components/FeatureFlagProvider') return featureProvider;
     if (specifier === './components/ThemeAppearanceProvider') return appearanceShell;
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
@@ -294,6 +294,7 @@ void (async () => {
         './components/SessionLocationGuard', './components/StaffErpPageAudit',
       ].includes(name)) return {};
       if (name === './lib/db') return { getDashboardStats: unexpected };
+      if (name === './lib/enterprise-controls.server') return {centralControls:async()=>({})};
       throw new Error('Unexpected root loader import: ' + name);
     },
     console, URL, Date, Response, Request, Error, fetch: unexpected,
@@ -571,6 +572,7 @@ void (async () => {
   vm.runInNewContext(js,{
     exports:exported,Response,URL,
     require(name){
+      if(name.endsWith('/staff-network-guard.server'))return {canSetGuard:async()=>false,saveGuard:unexpected,readGuard:unexpected};
       if(!name.endsWith('/auth.server'))throw Error('Unexpected import: '+name);
       return {
         async getStaffSession(_env,_request,touch,options){

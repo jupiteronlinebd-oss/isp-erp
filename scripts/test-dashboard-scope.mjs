@@ -10,6 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 
 let principal=null;
 const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
+context.staffProjection=async()=>({navigation:{items:[]}});
+context.centralControls=async()=>({});
 context.published=async()=>({revision:0,config:{}});
 const modules=new Map();
 async function load(file){
