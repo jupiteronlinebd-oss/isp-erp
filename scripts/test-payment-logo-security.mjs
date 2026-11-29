@@ -38,6 +38,7 @@ const component=compile('app/lib/payment-provider-logo.tsx');
 const policy=compile('app/lib/payment-tenant-policy.server.ts');
 const auth={getStaffSession:async env=>env.testSession,hasPermission:(s,p)=>s.permissions.includes(p)||s.permissions.includes('*'),isSameOrigin:r=>r.headers.get('Origin')===new URL(r.url).origin};
 const route=compile('app/routes/settings-payments.tsx',{
+ '../components/UnifiedSearchBar':compile('app/components/UnifiedSearchBar.tsx',{react:React,'../lib/use-ui-language':{useUiLanguage:()=>({t:value=>value})}}),
  '../components/SettingsWorkspaceNav':{},
  '../lib/payment-provider-logo':component,'../lib/payment-logo.server':logo,'../lib/payment-tenant-policy.server':policy,
  '../lib/payment-merchant-vault.server':{},'../lib/use-ui-language':{},'react-router':{},react:React,'../lib/auth.server':auth,
