@@ -1,5 +1,6 @@
 import {isModuleKey,type ModuleKey} from "../../config/modules.registry";
-export type LicenseClaims={version:1;license_id:string;tenant_id:string;client_name:string;allowed_domains:string[];allowed_modules:ModuleKey[];expires_at:string};
+export type PackageLimits={clients:number|null;routers:number|null;pops:number|null};
+export type LicenseClaims={version:1;license_id:string;tenant_id:string;client_name:string;allowed_domains:string[];allowed_modules:ModuleKey[];expires_at:string;issued_at_ms?:number;limits?:PackageLimits};
 export type LicenseResult={status:"active"|"expired";claims:LicenseClaims;centralSyncAllowed:boolean}|{status:"invalid";centralSyncAllowed:false};
 // Signature is Ed25519 over UTF-8 domain separation prefix plus exact payload
 // bytes, not reserialized JSON. The verification key and installation identity
@@ -33,6 +34,9 @@ export async function verifyLicense(token:string,publicKey:string,installation:{
   if(!await crypto.subtle.verify("Ed25519",key,sig,message))return invalid;
   const c=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(raw)) as Record<string,unknown>;
   const keys=["version","license_id","tenant_id","client_name","allowed_domains","allowed_modules","expires_at"];
+  if(!c||typeof c!=="object"||Array.isArray(c))return invalid;
+  const capped=Object.hasOwn(c,"limits")||Object.hasOwn(c,"issued_at_ms");
+  if(capped)keys.push("limits","issued_at_ms");
   if(!c||typeof c!=="object"||Array.isArray(c)||Object.keys(c).length!==keys.length||keys.some(k=>!Object.hasOwn(c,k)))return invalid;
   if(c.version!==1||typeof c.license_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(c.license_id)||typeof c.tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(c.tenant_id)||c.tenant_id!==installation.tenantId||typeof c.client_name!=="string"||!c.client_name.trim()||c.client_name.length>160||/[\u0000-\u001f\u007f]/u.test(c.client_name))return invalid;
   if(!Array.isArray(c.allowed_domains)||!c.allowed_domains.length||c.allowed_domains.length>32||!Array.isArray(c.allowed_modules)||!c.allowed_modules.length||c.allowed_modules.length>64||!c.allowed_modules.every(isModuleKey))return invalid;
@@ -48,7 +52,13 @@ export async function verifyLicense(token:string,publicKey:string,installation:{
    if(!Number.isFinite(expiry)||new Date(expiry).toISOString()!==c.expires_at)return invalid;
    expired=now>=expiry;
   }
-  const claims:LicenseClaims={version:1,license_id:c.license_id,tenant_id:c.tenant_id,client_name:c.client_name,allowed_domains:domains,allowed_modules:modules,expires_at:c.expires_at};
+  let cap: {issued_at_ms:number;limits:PackageLimits}|undefined;
+  if(capped){
+   const l=c.limits as PackageLimits,issued=c.issued_at_ms;
+   if(!l||typeof l!=="object"||Array.isArray(l)||Object.keys(l).length!==3||!["clients","routers","pops"].every(k=>Object.hasOwn(l,k))||Object.values(l).some(v=>v!==null&&(!Number.isSafeInteger(v)||v<0))||typeof issued!=="number"||!Number.isSafeInteger(issued)||issued<=0||issued>now+60000)return invalid;
+   cap={issued_at_ms:issued,limits:l};
+  }
+  const claims:LicenseClaims={version:1,license_id:c.license_id,tenant_id:c.tenant_id,client_name:c.client_name,allowed_domains:domains,allowed_modules:modules,expires_at:c.expires_at,...cap};
   return {status:expired?"expired":"active",claims,centralSyncAllowed:!expired};
  }catch{return invalid;}
 }

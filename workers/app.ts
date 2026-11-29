@@ -1,3 +1,4 @@
+import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
 import {collectionKeyPrefix,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
@@ -1594,6 +1595,7 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if(event.cron==="5 18 * * *")ctx.waitUntil(syncTenantPackage(env).catch(()=>console.warn("Tenant package refresh unavailable")));
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       if(!await monitoringInstallation(env as MonitoringEnvironment))return;
       if(event.cron==="*/5 * * * *")await detectNmsDeviceOutages(env.DB);
