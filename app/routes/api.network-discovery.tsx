@@ -1,3 +1,5 @@
+import {hardwareAccess} from "../lib/hardware-permissions.server";
+import {hardwareAllowed,deviceRight} from "../lib/hardware-permissions";
 import {advertisedVendor} from "../lib/network-vendor";
 import type {ActionFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
@@ -54,7 +56,8 @@ export async function action({context,request}:ActionFunctionArgs){
    const type=String(form.get("device_type")||candidate.device_type_hint||"").toLowerCase();
    if(op==="ignore"&&!((authorize(session,"olt")||authorize(session,"switch"))))
      return res({success:false,error:"Network device manage permission required"},403);
-   if(op==="approve"&&(!["olt","switch"].includes(type)||!authorize(session,type)))
+   const right=deviceRight(type,"add");
+   if(op==="approve"&&(!right||!hardwareAllowed(await hardwareAccess(db,session),right,candidate.branch_id,candidate.pop_id)||!authorize(session,type)))
      return res({success:false,error:"Confirm type and device manage permission"},403);
    if(op==="ignore"){
      await db.batch([
@@ -106,7 +109,7 @@ export async function action({context,request}:ActionFunctionArgs){
  if(!device)return res({success:false,error:"Device not found"},404);
  if(!["olt","switch"].includes(device.device_type)||!authorize(session,device.device_type))
    return res({success:false,error:"Device manage permission required"},403);
- if(!await ownScope(db,session,device.branch_id,device.pop_id))
+ if(!hardwareAllowed(await hardwareAccess(db,session),deviceRight(device.device_type,"edit")!,device.branch_id,device.pop_id)||!await ownScope(db,session,device.branch_id,device.pop_id))
    return res({success:false,error:"Device outside your Branch/POP scope"},403);
  if(op==="edit"){
    const name=String(form.get("name")||"").trim().slice(0,100);

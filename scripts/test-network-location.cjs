@@ -26,6 +26,10 @@ database.exec(`
   INSERT INTO pops VALUES (11,1,'active'),(12,1,'active'),(21,2,'active'),(22,2,'inactive');
   INSERT INTO staff_branch_scopes VALUES (7,1,11),(8,1,12),(9,2,NULL);
 `);
+database.exec(read('migrations/2026-12-02-direct-pop-scopes.sql'));
+database.exec(read('migrations/2026-12-02-hardware-permissions.sql'));
+const hardwareRules=compiled(read('app/lib/hardware-permissions.ts'));
+const hardwareDb=compiled(read('app/lib/hardware-permissions.server.ts'),{require:()=>hardwareRules});
 for (const path of ['0024_mikrotik_routers','0028_network_ingest_routers','0040_link_telemetry_to_mikrotik_inventory','0126_network_discovery_crud']) {
   database.exec(read('migrations/' + path + '.sql'));
 }
@@ -148,7 +152,7 @@ async function test() {
   const worker = read('workers/app.ts');
   const deviceCode = worker.slice(worker.indexOf('async function handleNetworkDevices('),worker.indexOf('const requestHandler =',worker.indexOf('async function handleNetworkDevices(')));
   const scopeCode = worker.slice(worker.indexOf('async function networkBranchPopAllowed('),worker.indexOf('async function handleMikrotikSelectedClientSync('));
-  const {handleNetworkDevices}=compiled(scopeCode+deviceCode+'\nexport {handleNetworkDevices};',{hasPermission:()=>true});
+  const {handleNetworkDevices}=compiled(scopeCode+deviceCode+'\nexport {handleNetworkDevices};',{hasPermission:()=>true,isSameOrigin:()=>true,...hardwareRules,...hardwareDb});
   for (const id of [null,3]) {
     const form = new FormData();
     for(const [key,value] of Object.entries({op:'save',device_type:'olt',name:'test',branch_id:'1',pop_id:'12'})) form.set(key,value);
@@ -160,6 +164,8 @@ async function test() {
   // management IP in another POP is legitimate. The whole approval is atomic.
   database.exec("ALTER TABLE network_devices ADD COLUMN management_port INTEGER; ALTER TABLE network_devices ADD COLUMN vendor TEXT; ALTER TABLE network_devices ADD COLUMN notes TEXT; ALTER TABLE network_devices ADD COLUMN created_by INTEGER; ALTER TABLE network_devices ADD COLUMN updated_at TEXT");
   const {action}=compiled(read('app/routes/api.network-discovery.tsx'),{require:module=>{
+    if(module.endsWith('/hardware-permissions'))return hardwareRules;
+    if(module.endsWith('/hardware-permissions.server'))return hardwareDb;
     if(module.endsWith('/network-vendor'))return {advertisedVendor:()=>null};
     if(module.endsWith('/auth.server'))return {getStaffSession:()=>staff(7),hasPermission:()=>true,isSameOrigin:()=>true};
     throw Error(module);

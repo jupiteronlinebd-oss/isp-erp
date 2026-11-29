@@ -86,6 +86,7 @@ sqlite.exec(`
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,price REAL DEFAULT 1000,speed_mbps INTEGER DEFAULT 20,duration_days INTEGER DEFAULT 30,mikrotik_router_id INTEGER,is_active INTEGER DEFAULT 1);
   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER DEFAULT 1);
   CREATE TABLE staff_branch_scopes(id INTEGER PRIMARY KEY,staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
   CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id INTEGER,router_id INTEGER,status TEXT);
   CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER,category TEXT,status TEXT,code TEXT);
   CREATE TABLE customer_connection_state(customer_id INTEGER,connection_status TEXT,last_checked_at TEXT,last_online_at TEXT,offline_since TEXT,online_since TEXT);

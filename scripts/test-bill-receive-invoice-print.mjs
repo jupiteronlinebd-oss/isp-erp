@@ -11,6 +11,7 @@ db.exec(`
  CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id,customer_id,payment_status,payment_date,payment_method,amount,advance_amount,discount_amount);
  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id,pop_id,is_active);
  CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
  CREATE TABLE customer_network_devices(customer_id,router_id,status);
  INSERT INTO customers(id,name,client_code,mikrotik_router_id) VALUES(1,'Visible','A',1),(2,'Other','B',2);
  INSERT INTO erp_mikrotik_routers VALUES(1,5,1,1),(2,5,2,1);

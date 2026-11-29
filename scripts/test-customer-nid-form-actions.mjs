@@ -92,6 +92,7 @@ function fixture({history=true}={}) {
     CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER,connection_mode TEXT);
     CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER,role TEXT DEFAULT 'staff');
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
     CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
     CREATE TABLE config_options(id INTEGER PRIMARY KEY,category TEXT,name TEXT,code TEXT,parent_id INTEGER,status TEXT);
     CREATE TABLE customer_audit_logs(id INTEGER PRIMARY KEY,customer_id INTEGER,action TEXT,changes_json TEXT);
@@ -102,6 +103,8 @@ function fixture({history=true}={}) {
     INSERT INTO config_options(id,name,category,status) VALUES(90,'Fixture zone','zone','active');
     INSERT INTO staff_branch_scopes VALUES(100,1,100),(200,2,200);
   `);
+  sqlite.exec("CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_mode TEXT); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE payment_settlements(id INTEGER PRIMARY KEY); CREATE TABLE reseller_wallet_entries(id INTEGER PRIMARY KEY)");
+  sqlite.exec(fs.readFileSync("migrations/2026-12-02-package-network-tariffs.sql","utf8"));
   sqlite.exec("CREATE TABLE permissions(permission_key TEXT PRIMARY KEY,module TEXT,action TEXT,description TEXT)");
   sqlite.exec(fs.readFileSync("migrations/0145_customer_entry_fields.sql","utf8"));
   sqlite.exec(fs.readFileSync("migrations/0146_customer_entry_sections.sql","utf8"));
@@ -325,6 +328,8 @@ principal=actor();
   assert.match((await settings(1,fields.map(f=>f.id===key?{...f,kind:'number'}:f))).error,/contains customer data/i);
   const clear=new FormData();clear.set('intent','extra-values');clear.set(key,'');clear.set('previous',await formJson());
   principal=actor(100,['*'],'admin');
+  assert.equal((await call(edit.action,args(state,clear,id))).status,404,'Scoped admin cannot edit a routerless customer outside its assignment');
+  principal=actor(300,['*'],'admin');
   assert.ok((await call(edit.action,args(state,clear,id))).extraSaved);
   assert.ok((await settings(1,fields.filter(f=>f.id!==key))).saved);
   await assert.rejects(raw.namespace.createCustomer(db,{name:'Race',phone:'01',client_code:'RACE'},undefined,undefined,undefined,{[key]:'stale'}),/field_unavailable/);

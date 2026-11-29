@@ -3,7 +3,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 
 export type NetworkLocationOptions = {
   branches: { id: number; name: string; branch_code?: string; whole_branch?: number; can_unassign?: number }[];
-  pops: { id: number; name: string; branch_id: number }[];
+  pops: { id: number; name: string; branch_id: number|null }[];
 };
 
 const labelStyle = {display:"grid", gap:5, fontSize:13, fontWeight:600};
@@ -31,7 +31,7 @@ export function NetworkLocationFields({branches, pops, initial, allowUnassigned 
       {branches.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>
     <label style={labelStyle}>{t("POP")}<select style={selectStyle} key={String(branchId) + ":" + String(initialPop)} name="pop_id"
-      defaultValue={initialPop ?? ""} disabled={!branch} required={Boolean(branch) && !wholeBranch}>
+      defaultValue={initialPop ?? ""} disabled={!branch&&locations.length===0} required={Boolean(branch) && !wholeBranch}>
       <option value="">{t(wholeBranch ? "Whole Branch" : "Select POP")}</option>
       {locations.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select></label>

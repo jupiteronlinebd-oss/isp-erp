@@ -27,3 +27,37 @@ db.execute("INSERT INTO payment_settlements VALUES(3,2,1,'auto_settled','auto','
 db.execute("INSERT INTO payment_settlements VALUES(4,1,1,'auto_settled','auto',NULL,NULL,'tx-4','BDT',12.00)")
 assert db.execute("SELECT count(*) FROM reseller_wallet_entries WHERE kind='commission'").fetchone()==(2,)
 print("Verified settlement split, rounding, reseller priority, retry, disabled wallet and credit floor passed")
+db.executescript("""
+ALTER TABLE staff ADD COLUMN is_active INTEGER;
+ALTER TABLE staff ADD COLUMN role TEXT;
+CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+CREATE TABLE finance_accounts(id INTEGER PRIMARY KEY,account_name TEXT,branch_id INTEGER,pop_id INTEGER,status TEXT);
+CREATE TABLE finance_ledger_entries(id INTEGER PRIMARY KEY,account_id,direction,amount,currency,entry_type,reference_type,reference_id,description,created_by,created_at,branch_id,pop_id);
+INSERT INTO staff VALUES(10,1,'admin'),(11,1,'admin');
+INSERT INTO staff_branch_scopes VALUES(11,1,NULL);
+INSERT INTO finance_accounts VALUES(2,'Main',NULL,NULL,'active'),(3,'Branch',1,NULL,'active');
+""")
+db.executescript(Path("migrations/2026-12-01-wallet-credit-returns.sql").read_text())
+def claw(ref,amount,actor=10,account=2,tenant="tenant"):
+    db.execute("""INSERT INTO reseller_wallet_clawbacks(tenant_id,wallet_id,reference,amount_minor,account_id,actor_id,reason)
+      VALUES(?,1,?,?,?,?, 'Unused funds') ON CONFLICT(tenant_id,reference) DO NOTHING""",(tenant,ref,amount,account,actor))
+claw("return",1000)
+claw("return",1000)
+assert db.execute("SELECT amount,entry_type FROM finance_ledger_entries").fetchall()==[(10,"BALANCE_CLAWBACK")]
+assert db.execute("SELECT sum(delta_minor) FROM reseller_wallet_entries WHERE wallet_id=1").fetchone()==(500,)
+for args in [("excess",501),("scoped",1,11),("branch",1,10,3),("other",1,10,2,"other-tenant")]:
+    try:claw(*args)
+    except sqlite3.IntegrityError:pass
+    else:raise AssertionError(args)
+for sql in ["DELETE FROM reseller_wallet_clawbacks","UPDATE reseller_wallet_clawbacks SET reason='changed'",
+            "UPDATE finance_ledger_entries SET amount=1","DELETE FROM reseller_wallet_entries WHERE ref LIKE 'clawback:%'"]:
+    try:db.execute(sql)
+    except sqlite3.IntegrityError:pass
+    else:raise AssertionError(sql)
+db.execute("UPDATE reseller_wallets SET credit_limit_minor=0 WHERE id=2")
+assert db.execute("SELECT sum(delta_minor) FROM reseller_wallet_entries WHERE wallet_id=2").fetchone()==(-3000,)
+db.execute("UPDATE reseller_wallets SET enabled=1,credit_limit_minor=100000,credit_expires_ms=1 WHERE id=2")
+try:db.execute("INSERT INTO reseller_wallet_entries(wallet_id,ref,kind,delta_minor) VALUES(2,'expired','charge',-1)")
+except sqlite3.IntegrityError:pass
+else:raise AssertionError("expired credit")
+print("Clawback replay, positive balance ceiling, ISP posting, immutable reason, tenant/branch checks and credit expiry passed")

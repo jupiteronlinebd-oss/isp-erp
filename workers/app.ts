@@ -1,3 +1,5 @@
+import {hardwareAccess} from "../app/lib/hardware-permissions.server";
+import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardware-permissions";
 import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
@@ -170,12 +172,12 @@ async function routerDefaultGateways(host:string,port:number,username:string,pas
 async function handleNetworkMonitoring(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
   if(!networkIsAdmin(session)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(session,key)))return Response.json({success:false,error:"Network category view permission required."},{status:403});
-  const db=env.DB;const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+  const db=env.DB,access=await hardwareAccess(db,session);const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
   try{
     const allRouters=await db.prepare("SELECT r.id,r.name,r.host,r.port,r.username,r.password_ciphertext,r.timeout_seconds,r.routeros_version,r.branch_id,r.pop_id,"+inventoryCollectionSql+" AS collection FROM erp_mikrotik_routers r WHERE r.is_active=1 ORDER BY r.name").all<any>();
     const routers:any[]=[];
     for(const router of allRouters.results||[]){
-      if(await networkBranchPopAllowed(db,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id)))routers.push(router);
+      if((networkIsAdmin(session)||hasPermission(session,"network.mikrotik.view"))&&hardwareAllowed(access,"mikrotik.view",router.branch_id,router.pop_id))routers.push(router);
     }
     if(!routers.length)return Response.json({success:true,mode:"unconfigured",message:"No MikroTik routers are assigned to your permitted Branch/POP scope.",checked_at:new Date().toISOString(),routers:[],targets:[]},{headers:{"Cache-Control":"no-store"}});
     const results:any[]=[];
@@ -192,7 +194,7 @@ async function handleNetworkMonitoring(request:Request,env:Env,session:StaffSess
       for(const d of deviceRows.results||[]){
         const kind=String(d.device_type||d.type||"").toLowerCase();
         const categoryAllowed=kind==="olt"?(networkIsAdmin(session)||hasPermission(session,"network.olt.view")):kind==="switch"?(networkIsAdmin(session)||hasPermission(session,"network.switch.view")):(networkIsAdmin(session)||hasPermission(session,"network.mikrotik.view"));
-        if(!categoryAllowed)continue;
+        if(!categoryAllowed||!hardwareAllowed(access,deviceRight(kind,"view")??"mikrotik.view",d.branch_id,d.pop_id))continue;
         if(!await networkBranchPopAllowed(db,session,d.branch_id==null?null:Number(d.branch_id),d.pop_id==null?null:Number(d.pop_id)))continue;
         if(d.branch_id!==router.branch_id || d.pop_id!==router.pop_id)continue;
         targets.push({name:d.name,address:d.ip_address,kind:kind||"device",device_id:d.id});
@@ -353,14 +355,14 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
 
 async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
-  const admin=networkIsAdmin(session);
+  const access=await hardwareAccess(env.DB,session),admin=access.head;
   const canMikrotik=admin||hasPermission(session,"network.mikrotik.view");
   const canOlt=admin||hasPermission(session,"network.olt.view");
   const canSwitch=admin||hasPermission(session,"network.switch.view");
   const erpRows=canMikrotik?await env.DB.prepare("SELECT id,name,host,port,routeros_version,board_name,last_test_status,branch_id,pop_id FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY name").all<any>():{results:[] as any[]};
   const visibleErp:any[]=[];
   for(const row of erpRows.results||[]){
-    if(await networkBranchPopAllowed(env.DB,session,row.branch_id==null?null:Number(row.branch_id),row.pop_id==null?null:Number(row.pop_id)))visibleErp.push(row);
+    if(hardwareAllowed(access,"mikrotik.view",row.branch_id,row.pop_id))visibleErp.push(row);
   }
   const visibleErpIds=new Set(visibleErp.map(r=>Number(r.id)));
   const ingestRows=canMikrotik?await env.DB.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>():{results:[] as any[]};
@@ -371,7 +373,7 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
   for(const d of deviceRows.results||[]){
     const kind=String(d.device_type||d.type||"").toLowerCase();
     const categoryAllowed=admin||(kind==="olt"?canOlt:kind==="switch"?canSwitch:false);
-    if(categoryAllowed&&await networkBranchPopAllowed(env.DB,session,d.branch_id==null?null:Number(d.branch_id),d.pop_id==null?null:Number(d.pop_id)))visibleDevices.push(d);
+    if(categoryAllowed&&hardwareAllowed(access,deviceRight(kind,"view")??"mikrotik.view",d.branch_id,d.pop_id))visibleDevices.push(d);
   }
   const visibleDeviceIds=new Set(visibleDevices.map(d=>Number(d.id)));
   const hasRouters=visibleRouterIds.length>0,routerMarks=visibleRouterIds.map(()=>"?").join(",");
@@ -899,6 +901,7 @@ async function handleMikrotikPppProfiles(request:Request,env:Env,session:StaffSe
  const router=await env.DB.prepare("SELECT branch_id,pop_id,connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
  if(!router)return Response.json({success:false,error:"Active MikroTik router not found."},{status:404});
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"MikroTik view permission required."},{status:403});
+ if(!hardwareAllowed(await hardwareAccess(env.DB,session),"mikrotik.profiles",router.branch_id,router.pop_id))return Response.json({error:"Router profile permission denied"},{status:403});
  if(!await networkBranchPopAllowed(env.DB,session,router.branch_id==null?null:Number(router.branch_id),router.pop_id==null?null:Number(router.pop_id)))return Response.json({success:false,error:"Router is outside your assigned Branch/POP scope."},{status:403});
  try{
   if(String(router.connection_mode||"")==="router_agent"){
@@ -927,9 +930,9 @@ async function handleMikrotikPppProfiles(request:Request,env:Env,session:StaffSe
 }
 
 async function networkBranchPopAllowed(db:D1Database,session:{staffId:number;role:string},branchId:number|null,popId:number|null):Promise<boolean>{
- if(session.role==="admin"||session.role==="super_admin")return true;
- if(!branchId)return false;
- const row=await db.prepare("SELECT 1 AS ok FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(session.staffId,branchId,popId).first();
+ if((session.role==="admin"||session.role==="super_admin")&&!await db.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first())return true;
+ if(!branchId&&!popId)return false;
+ const row=await db.prepare("SELECT 1 AS ok FROM enterprise_staff_scopes WHERE staff_id=? AND branch_id IS ? AND (pop_id IS NULL OR pop_id=?) LIMIT 1").bind(session.staffId,branchId,popId).first();
  return Boolean(row);
 }
 function networkIsAdmin(session:{role:string}):boolean{return session.role==="admin"||session.role==="super_admin";}
@@ -1032,25 +1035,35 @@ async function handleMikrotikInterfaceStatus(request:Request,env:Env,session:{st
  }finally{if(timer)clearTimeout(timer);try{socket.close();}catch{}}
 }
 
-async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:number;role:string}):Promise<Response>{
+async function handleMikrotikRouters(request:Request,env:Env,session:StaffSession):Promise<Response>{
  const db=env.DB;
  if(request.method==="GET"){const isAdmin=networkIsAdmin(session);const rows=await db.prepare(
   "SELECT r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online "+
   "FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id "+
   "LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id LEFT JOIN network_ingest_routers ir ON ir.mikrotik_router_id=r.id AND ir.is_active=1 LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id "+
-  "WHERE (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name"
+  "WHERE (?=1 OR EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND sc.branch_id IS r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name"
  ).bind(isAdmin?1:0,session.staffId).all();
   let hiddenIds=new Set<number>();
   try{
     const visibility=await db.prepare("SELECT router_id FROM erp_mikrotik_router_visibility WHERE is_hidden=1").all<{router_id:number}>();
     hiddenIds=new Set((visibility.results||[]).map(v=>Number(v.router_id)));
   }catch{ /* Read-only fallback before additive migration is applied; do not hide any router. */ }
-  const data=(rows.results||[]).map((r:any)=>({...r,ui_hidden:hiddenIds.has(Number(r.id))?1:0}));
-  const standaloneTelemetry=await listTelemetryRegistrations(db,session.role,true).catch(()=>null);
+  const access=await hardwareAccess(db,session);
+  const data=(rows.results||[]).filter((r:any)=>hardwareAllowed(access,"mikrotik.view",r.branch_id,r.pop_id)).map((r:any)=>({...r,can_edit:hardwareAllowed(access,"mikrotik.edit",r.branch_id,r.pop_id),ui_hidden:hiddenIds.has(Number(r.id))?1:0}));
+  const standaloneTelemetry=access.head?await listTelemetryRegistrations(db,session.role,true).catch(()=>null):null;
   return Response.json({success:true,data,standaloneTelemetry,telemetry_online_window_seconds:120},{headers:{"Cache-Control":"no-store"}});
  }
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
+ if(!isSameOrigin(request))return Response.json({error:"Invalid origin"},{status:403});
+ const access=await hardwareAccess(db,session);
+ if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.manage"))return Response.json({error:"MikroTik manage permission required"},{status:403});
  const form=await request.formData(),op=String(form.get("op")||"");
+ let delegatedEdit=false;
+ if(op!=="save-test"){
+  const target=await db.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(Number(form.get("id")||0)).first<{branch_id:number|null;pop_id:number|null}>();
+  delegatedEdit=!!target&&hardwareAllowed({head:false,grants:access.grants.filter(g=>g.grants_json!==null)},"mikrotik.edit",target.branch_id,target.pop_id);
+  if(!target||!hardwareAllowed(access,"mikrotik.edit",target.branch_id,target.pop_id))return Response.json({error:"Router edit denied"},{status:403});
+ }
  if(op==="delete")return Response.json({success:false,error:"Permanent Router Delete is disabled to preserve customer mappings and network history. Use Remove (Archive) instead."},{status:409});
 
  if(op==="hide-list"||op==="show-list"){
@@ -1073,7 +1086,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
  }
 
  if(op==="edit-metadata"){
-  if(!networkIsAdmin(session))return Response.json({success:false,error:"Only administrators may edit MikroTik router metadata."},{status:403});
+  if(!networkIsAdmin(session)&&!delegatedEdit)return Response.json({success:false,error:"Router edit permission required."},{status:403});
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
   const id=Number(form.get("id")),name=String(form.get("name")||"").trim(),timeout=Number(form.get("timeoutSeconds")||10);
   if(!Number.isSafeInteger(id)||id<1||!name||name.length>80||!Number.isInteger(timeout)||timeout<5||timeout>30)
@@ -1090,7 +1103,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
 
  if(op==="edit-api-ssl"){
   const reply=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
-  if(!networkIsAdmin(session))return reply({success:false,error:"Only administrators may edit API-SSL connections."},403);
+  if(!networkIsAdmin(session)&&!delegatedEdit)return reply({success:false,error:"Router edit permission required."},403);
   if(!isSameOrigin(request))return reply({success:false,error:"Cross-origin request blocked."},403);
   const id=Number(form.get("id")),port=Number(form.get("port")),username=String(form.get("username")||"").trim(),newPassword=String(form.get("password")||"");
   if(!Number.isSafeInteger(id)||id<1||!Number.isInteger(port)||port<1||port>65535||!username||username.length>128||newPassword.length>256)
@@ -1160,37 +1173,41 @@ async function handleMikrotikRouters(request:Request,env:Env,session:{staffId:nu
  const name=String(form.get("name")||"").trim().slice(0,80),rawHost=String(form.get("host")||""),username=String(form.get("username")||"").trim().slice(0,128),password=String(form.get("password")||""),port=Number(form.get("port")||8729),timeout=Math.max(5,Math.min(30,Number(form.get("timeoutSeconds")||10))),branchId=Number(form.get("branch_id")||0)||null,popId=Number(form.get("pop_id")||0)||null;
  if(!name||!username||!password||password.length>256||!Number.isInteger(port)||port<1||port>65535||!Number.isInteger(timeout))return Response.json({success:false,error:"Router name, public address, username, password, valid port and timeout are required."},{status:400});
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
- if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
+ if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id IS ?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
  if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
  let host:string;try{host=validateRouterHost(rawHost);}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Invalid router address."},{status:400});}
  const existingRouter=await db.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE host=? AND port=?").bind(host,port).first<any>();if(existingRouter&&!await networkBranchPopAllowed(db,session,existingRouter.branch_id==null?null:Number(existingRouter.branch_id),existingRouter.pop_id==null?null:Number(existingRouter.pop_id)))return Response.json({success:false,error:"An existing router with this endpoint is outside your assigned Branch/POP scope."},{status:403});
+ const right=existingRouter?"mikrotik.edit":"mikrotik.add";
+ if(!hardwareAllowed(access,right,branchId,popId)||(existingRouter&&!hardwareAllowed(access,right,existingRouter.branch_id,existingRouter.pop_id)))return Response.json({error:"Router outside granted hardware actions"},{status:403});
  try{const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret),now=new Date().toISOString();
- const saveInventory=db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?,?,?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId);
- if(existingRouter)await saveInventory.run();
+ const saveInventory=db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?,?,?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id WHERE ?=1 AND erp_mikrotik_routers.branch_id IS ? AND erp_mikrotik_routers.pop_id IS ?").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId,existingRouter?1:0,existingRouter?.branch_id??null,existingRouter?.pop_id??null);
+ if(existingRouter){const saved=await saveInventory.run();if(!saved.meta.changes)return Response.json({error:"Router ownership changed. Refresh and retry."},{status:409});}
  else await db.batch([saveInventory,db.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?||id,? FROM erp_mikrotik_routers WHERE host=? AND port=?")
    .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionPreset(form.get("collection_on")==="on")),host,port)]);
 
  return Response.json({success:true,message:"Connected and saved. RouterOS "+result.version+" ("+result.boardName+")."});}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Router API connection failed."},{status:400});}
 }
 async function handleNetworkDevices(request:Request,env:Env,session:StaffSession):Promise<Response>{
- const db=env.DB;
- if(request.method==="GET"){const rows=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.pon_port_count,d.branch_id,d.pop_id,d.serial_number,d.notes,d.last_seen,CASE WHEN lower(d.status) IN ('online','offline') AND (d.last_seen IS NULL OR d.last_seen<datetime('now','-5 minutes')) THEN 'unknown' ELSE d.status END AS status,d.created_at,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id WHERE lower(coalesce(d.status,''))!='archived' ORDER BY d.device_type,d.name").all<any>();const visible:any[]=[];for(const d of rows.results||[]){const key=d.device_type==="olt"?"network.olt.view":"network.switch.view";if((networkIsAdmin(session)||hasPermission(session,key))&&await networkBranchPopAllowed(db,session,d.branch_id==null?null:Number(d.branch_id),d.pop_id==null?null:Number(d.pop_id)))visible.push(d);}return Response.json({success:true,data:visible},{headers:{"Cache-Control":"no-store"}});}
+ const db=env.DB,access=await hardwareAccess(db,session);
+ if(request.method==="POST"&&!isSameOrigin(request))return Response.json({error:"Invalid origin"},{status:403});
+ if(request.method==="GET"){const rows=await db.prepare("SELECT d.id,d.device_type,d.name,d.vendor,d.model,d.management_host,d.management_port,d.pon_port_count,d.branch_id,d.pop_id,d.serial_number,d.notes,d.last_seen,CASE WHEN lower(d.status) IN ('online','offline') AND (d.last_seen IS NULL OR d.last_seen<datetime('now','-5 minutes')) THEN 'unknown' ELSE d.status END AS status,d.created_at,b.name AS branch_name,p.name AS pop_name FROM network_devices d LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id WHERE lower(coalesce(d.status,''))!='archived' ORDER BY d.device_type,d.name").all<any>();const visible:any[]=[];for(const d of rows.results||[]){const key=d.device_type==="olt"?"network.olt.view":"network.switch.view";const right=deviceRight(d.device_type,"view");if(right&&(networkIsAdmin(session)||hasPermission(session,key))&&hardwareAllowed(access,right,d.branch_id,d.pop_id))visible.push({...d,can_edit:hardwareAllowed(access,deviceRight(d.device_type,"edit")!,d.branch_id,d.pop_id)});}return Response.json({success:true,data:visible},{headers:{"Cache-Control":"no-store"}});}
  if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
  const f=await request.formData(),op=String(f.get("op")||""),id=Number(f.get("id")||0);
- if(op==="delete"){if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid device."},{status:400});const target=await db.prepare("SELECT device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!target)return Response.json({success:false,error:"Device not found."},{status:404});const key=target.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,key))return Response.json({success:false,error:"Device-category manage permission required."},{status:403});if(!await networkBranchPopAllowed(db,session,target.branch_id==null?null:Number(target.branch_id),target.pop_id==null?null:Number(target.pop_id)))return Response.json({success:false,error:"Device is outside your assigned Branch/POP scope."},{status:403});await db.batch([
+ if(op==="delete"){if(!Number.isSafeInteger(id)||id<1)return Response.json({success:false,error:"Invalid device."},{status:400});const target=await db.prepare("SELECT device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!target)return Response.json({success:false,error:"Device not found."},{status:404});const key=target.device_type==="olt"?"network.olt.manage":"network.switch.manage";const edit=deviceRight(target.device_type,"edit");if(!edit||!hardwareAllowed(access,edit,target.branch_id,target.pop_id))return Response.json({error:"Device edit denied"},{status:403});if(!networkIsAdmin(session)&&!hasPermission(session,key))return Response.json({success:false,error:"Device-category manage permission required."},{status:403});if(!await networkBranchPopAllowed(db,session,target.branch_id==null?null:Number(target.branch_id),target.pop_id==null?null:Number(target.pop_id)))return Response.json({success:false,error:"Device is outside your assigned Branch/POP scope."},{status:403});await db.batch([
  db.prepare("UPDATE network_devices SET status='archived',updated_at=datetime('now') WHERE id=?").bind(id),
  db.prepare("INSERT INTO network_device_activity_audit(device_id,actor_staff_id,action) VALUES(?,?,'archived')").bind(id,session.staffId)
 ]);return Response.json({success:true,message:"Device archived, not physically deleted."});}
  if(op!=="save")return Response.json({success:false,error:"Unsupported operation."},{status:400});
  const type=String(f.get("device_type")||"").toLowerCase(),name=String(f.get("name")||"").trim().slice(0,100),vendor=String(f.get("vendor")||"").trim().slice(0,80),model=String(f.get("model")||"").trim().slice(0,100),host=String(f.get("management_host")||"").trim().slice(0,253),port=Number(f.get("management_port")||0)||null,ponPortCount=Number(f.get("pon_port_count")||0)||0,serial=String(f.get("serial_number")||"").trim().slice(0,100),notes=String(f.get("notes")||"").trim().slice(0,500),branchId=Number(f.get("branch_id")||0)||null,popId=Number(f.get("pop_id")||0)||null;
  if(!["olt","switch"].includes(type)||!name)return Response.json({success:false,error:"Choose OLT or Switch and enter a device name."},{status:400});
+ if(!hardwareAllowed(access,deviceRight(type,id?"edit":"add")!,branchId,popId))return Response.json({error:"Hardware permission denied"},{status:403});
  const managePermission=type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,managePermission))return Response.json({success:false,error:"Device-category manage permission required."},{status:403});
- if(id){const existingDevice=await db.prepare("SELECT device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!existingDevice)return Response.json({success:false,error:"Device not found."},{status:404});const oldManage=existingDevice.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,oldManage))return Response.json({success:false,error:"You cannot move or edit a device outside your category permission."},{status:403});if(!await networkBranchPopAllowed(db,session,existingDevice.branch_id==null?null:Number(existingDevice.branch_id),existingDevice.pop_id==null?null:Number(existingDevice.pop_id)))return Response.json({success:false,error:"Existing device is outside your assigned Branch/POP scope."},{status:403});}
+ if(id){const existingDevice=await db.prepare("SELECT device_type,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<any>();if(!existingDevice)return Response.json({success:false,error:"Device not found."},{status:404});if(existingDevice.device_type!==type||!hardwareAllowed(access,deviceRight(type,"edit")!,existingDevice.branch_id,existingDevice.pop_id))return Response.json({error:"Device edit denied"},{status:403});const oldManage=existingDevice.device_type==="olt"?"network.olt.manage":"network.switch.manage";if(!networkIsAdmin(session)&&!hasPermission(session,oldManage))return Response.json({success:false,error:"You cannot move or edit a device outside your category permission."},{status:403});if(!await networkBranchPopAllowed(db,session,existingDevice.branch_id==null?null:Number(existingDevice.branch_id),existingDevice.pop_id==null?null:Number(existingDevice.pop_id)))return Response.json({success:false,error:"Existing device is outside your assigned Branch/POP scope."},{status:403});}
  if(!await networkBranchPopAllowed(db,session,branchId,popId))return Response.json({success:false,error:"Selected Branch/POP is outside your assigned scope."},{status:403});
  if(port!==null&&(!Number.isInteger(port)||port<1||port>65535))return Response.json({success:false,error:"Invalid management port."},{status:400});
  if(!Number.isInteger(ponPortCount)||ponPortCount<0||ponPortCount>512||(type==="switch"&&ponPortCount!==0))return Response.json({success:false,error:"PON port count must be 0–512 for an OLT and 0 for a Switch."},{status:400});
  if(branchId&&!await db.prepare("SELECT id FROM branches WHERE id=? AND status='active'").bind(branchId).first())return Response.json({success:false,error:"Select an active branch."},{status:400});
- if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
+ if(popId&&!await db.prepare("SELECT id FROM pops WHERE id=? AND branch_id IS ?").bind(popId,branchId).first())return Response.json({success:false,error:"Selected POP must belong to the selected branch."},{status:400});
  if(id)await db.prepare("UPDATE network_devices SET device_type=?,name=?,vendor=?,model=?,management_host=?,management_port=?,pon_port_count=?,branch_id=?,pop_id=?,serial_number=?,notes=?,updated_at=datetime('now') WHERE id=?").bind(type,name,vendor||null,model||null,host||null,port,ponPortCount,branchId,popId,serial||null,notes||null,id).run();
  else await db.prepare("INSERT INTO network_devices(type,device_type,name,brand,vendor,model,ip_address,management_host,management_port,pon_port_count,branch_id,pop_id,serial_number,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(type,type,name,vendor||null,vendor||null,model||null,host||null,host||null,port,ponPortCount,branchId,popId,serial||null,notes||null).run();
  return Response.json({success:true,message:"Device inventory saved. Live polling requires a vendor-specific connector."});
@@ -1539,6 +1556,11 @@ export default {
       }
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
+      }
+      const hardwareRights=hardwareRouteRights(page);
+      if(hardwareRights.length){
+        const access=await hardwareAccess(env.DB,session);
+        if(!hardwareRights.some(right=>hardwareAllowed(access,right)))return securityHeaders(Response.json({error:"Hardware permission denied"},{status:403}));
       }
       const permission = requiredPermission(page, request.method);
       if (permission && !hasPermission(session, permission)) {

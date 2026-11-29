@@ -55,6 +55,7 @@ function fixture(){
     CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
     CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
     CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER,invoice_number TEXT UNIQUE,package_id INTEGER,amount REAL,notes TEXT,status TEXT,issue_date TEXT DEFAULT CURRENT_TIMESTAMP,due_date TEXT,paid_date TEXT,billing_period TEXT,billing_run_id TEXT,archived_at TEXT,access_token_hash TEXT,access_expires_at TEXT);
     CREATE UNIQUE INDEX invoice_period ON invoices(customer_id,billing_period) WHERE billing_period IS NOT NULL;
     CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL DEFAULT 0,advance_amount REAL DEFAULT 0,payment_status TEXT,approved_at TEXT,approved_by INTEGER,reference TEXT);

@@ -27,6 +27,7 @@ sqlite.exec(`
  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
  CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,archived_at TEXT);
  CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,payment_status TEXT);
  CREATE TABLE record_deletion_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,entity_type TEXT NOT NULL CHECK(entity_type IN ('customer','invoice')),entity_id INTEGER NOT NULL,reason TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',requested_by INTEGER NOT NULL,reviewed_by INTEGER,reviewed_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,CHECK(reviewed_by IS NULL OR reviewed_by<>requested_by));

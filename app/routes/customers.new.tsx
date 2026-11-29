@@ -1,3 +1,6 @@
+import {networkPolicy,networkInventory} from "../lib/package-network.server";
+import {networkFormInput,resolvePackageNetwork,replacedNetworkFields,type AppliedNetwork} from "../lib/package-network";
+import {ClientNetworkFields} from "../components/ClientNetworkFields";
 import {modesFor,routerFor,dispatchPppoe,queueCascade} from "../lib/mikrotik-cascade.server";
 import {entryValueTable} from "../lib/customer-entry-storage";
 import {CustomerEntrySettings} from "../components/CustomerEntrySettings";
@@ -38,7 +41,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const canManageFields=canManageLocations || hasPermission(session,"customers.form.manage");
   const layout=await readEntryLayout(env.DB);
   const used=canManageFields ? (await env.DB.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(env.DB)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key) : [];
-  return { publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
+  const policy=await networkPolicy(env.DB);
+  return { policy,inventory:policy?await networkInventory(env.DB,session):null,publishedSections:await formSections(env.DB,"customer"),layout,used,canManageFields,billingMonth,canEditMonthlyBill:hasPermission(session,"customers.update"),staff, packages:pkg.results, zones:zoneRows.results, subZones:subZoneRows.results, boxes:boxRows.results, configOptions:configRows.results, canManageLocations };
 }
 
 export async function action({ context, request }: ActionFunctionArgs) {
@@ -112,13 +116,17 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const layout=await readEntryLayout(env.DB);
   if(form.has("entry_revision") && Number(form.get("entry_revision"))!==layout.revision) return {error:"The form settings changed. Review the updated fields and save again."};
   let extensionValues;try{extensionValues=await captureFields(env.DB,"customer",fieldInput(form));}catch(e){return {error:(e as Error).message};}
+  const policy=await networkPolicy(env.DB);let binding:AppliedNetwork|undefined;
+  if(policy){try{binding=resolvePackageNetwork(policy,await networkInventory(env.DB,session),Number(input.package_id),networkFormInput(form));}catch(e){return {error:(e as Error).message};}}
   const conditions=Object.fromEntries(conditionSources.map(k=>[k,String(form.get(k)||"")]));
+  if(binding)conditions.protocol_type=binding.protocol_type;
   const rules=new Map(layout.fields.map(f=>[f.id,f]));
   const needed=(id:string)=>entryRequired(rules.get(id)!,conditions);
   const customValues:Record<string,string>={};
   if(rules.get("ekyc")?.hidden && (form.get("onboarding_ekyc")==="1" || (form.get("kyc_document_image") as File|null)?.size)) return {error:"Smart KYC is hidden in the current form."};
   if(rules.get("location")?.hidden && (form.get("latitude") || form.get("longitude"))) return {error:"Location is hidden in the current form."};
   for(const field of layout.fields) {
+    if(binding&&replacedNetworkFields.includes(field.id))continue;
     if(field.hidden) {
       if(form.get(field.id)) return {error:"A submitted field is hidden. Review the updated form."};
       delete input[field.id];continue;
@@ -134,6 +142,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     }
   }
   for(const key of form.keys()) if(key.startsWith("custom_") && !rules.has(key)) return {error:"A custom field was removed. Review the updated form."};
+  if(binding)Object.assign(input,binding);
   if (input.protocol_type && !["pppoe","ipoe","static-ip","hotspot","dhcp"].includes(String(input.protocol_type))) return {field:"protocol_type",error:"Select a valid protocol."};
   const zoneId=Number(input.zone);
   const zone=zoneId?await env.DB.prepare("SELECT id FROM config_options WHERE id=? AND category='zone' AND status='active'").bind(Number.isSafeInteger(zoneId)?zoneId:0).first<{id:number}>():null;
@@ -172,8 +181,8 @@ export async function action({ context, request }: ActionFunctionArgs) {
       monthlyBillOverride=Number(raw);
       packageListPrice=selectedPackage.price;
     }
-    input.server_name=selectedPackage.server_name || "";
-    input.mikrotik_profile=selectedPackage.profile_name || input.mikrotik_profile;
+    if(!binding)input.server_name=selectedPackage.server_name || "";
+    if(!binding)input.mikrotik_profile=selectedPackage.profile_name || input.mikrotik_profile;
     if(needed("package_server") && !input.server_name) return {field:"package_id",error:"Choose a package linked to a server for PPPoE."};
     if(needed("mikrotik_profile") && !String(input.mikrotik_profile || "").trim()) return {field:"mikrotik_profile",error:"Enter the PPPoE profile."};
   }
@@ -297,7 +306,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       uploaded.push(onboardingSignatureKey);
     }
     customerCreateAttempted = true;
-    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues));
+    const created = await createCustomer(env.DB, input, env.PPPOE_ENCRYPTION_KEY, env.NID_ENCRYPTION_KEY, monthlyBillOverride,customValues,layout.revision,fieldWrites(env.DB,"customer",session.staffId,extensionValues),binding);
     const customerId = Number(created.meta?.last_row_id || 0);
     if (!Number.isSafeInteger(customerId) || customerId < 1) throw new Error("The customer save did not return a valid customer ID.");
     customerCreated = true;
@@ -604,7 +613,7 @@ function CustomerAgeField({required=false,label}:{required?:boolean;label:string
 }
 export default function NewCustomerPage() {
   const { t } = useUiLanguage();
-  const { publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
+  const { policy,inventory,publishedSections,layout,used,canManageFields,billingMonth,canEditMonthlyBill,staff,packages,zones,subZones,boxes,configOptions,canManageLocations } = useLoaderData<typeof loader>();
   const choices=(category:string,fallback:string[])=>{const names=(configOptions||[]).filter((o:any)=>o.category===category).map((o:any)=>String(o.name));return names.length?names:fallback;};
   const result = useActionData<typeof action>();
   const locationFetcher = useFetcher();
@@ -628,7 +637,7 @@ export default function NewCustomerPage() {
   const [conditionValues,setConditionValues]=useState<Record<string,string>>({billing_status:"active"});
   const conditions={...conditionValues,protocol_type:protocol};
   const required=(id:string)=>{const spec=layout.fields.find(f=>f.id===id);return !!spec && entryRequired(spec,conditions);};
-  const serverRequired=required("package_server");
+  const serverRequired=!policy&&required("package_server");
   const missingServerMessage=t("Choose a package linked to a server for PPPoE.");
   useEffect(()=>{
     const control=packageControl.current;
@@ -722,7 +731,7 @@ export default function NewCustomerPage() {
   };
   function renderFields(section:EntrySection) {
     const nodes:React.ReactNode[]=[];
-    const visible=layout.fields.filter(f=>f.section===section && !f.hidden);
+    const visible=layout.fields.filter(f=>f.section===section && !f.hidden&&!(policy&&replacedNetworkFields.includes(f.id)));
     const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Field name={f.id} label={f.label} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++) {
@@ -746,6 +755,7 @@ export default function NewCustomerPage() {
     }} onSubmit={e=>{if(kycBusy)e.preventDefault();}} style={{background:"transparent",borderRadius:10,padding:0}}>
 
       {result?.error && !("field" in result)&&<div role="alert" style={{background:"#fee2e2",color:"#991b1b",padding:12,borderRadius:9,marginBottom:12,fontSize:13}}>{result.error}</div>}
+      {policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} packageId={selectedPackageId} onProtocol={setProtocol}/>}
       <input type="hidden" name="entry_revision" value={layout.revision}/>
       <input type="hidden" name="client_profile" value="Home"/>
       {layout.sections.map(({id:section,label:title})=>

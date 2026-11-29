@@ -1,3 +1,5 @@
+import {hardwareAccess} from "../lib/hardware-permissions.server";
+import {hardwareAllowed,deviceRight} from "../lib/hardware-permissions";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { digestHex, getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { encryptNmsSnmpCredential, oracleSyncAdmin, oracleRouterAdmin } from "../lib/nms-snmp-secret.server";
@@ -11,7 +13,10 @@ const can=(s:any,p:string)=>admin(s)||hasPermission(s,p);
 const int=(v:unknown)=>{const n=Number(v);return Number.isSafeInteger(n)&&n>0?n:null;};
 const text=(v:unknown,max=160)=>typeof v==="string"&&v.trim()?v.trim().slice(0,max):null;
 async function audit(db:D1Database,staffId:number,action:string,entity:string,id:string|number|null,after:unknown){await db.prepare("INSERT INTO nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json) VALUES(?,?,?,?,?)").bind(staffId,action,entity,id==null?null:String(id),JSON.stringify(after)).run();}
-async function deviceInScope(db:D1Database,session:any,id:number){if(admin(session))return true;return Boolean(await db.prepare("SELECT 1 FROM network_devices d JOIN staff_branch_scopes sc ON sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id) WHERE d.id=?").bind(session.staffId,id).first());}
+async function deviceInScope(db:D1Database,session:any,id:number){
+ const d=await db.prepare("SELECT lower(coalesce(device_type,type)) kind,branch_id,pop_id FROM network_devices WHERE id=?").bind(id).first<{kind:string;branch_id:number|null;pop_id:number|null}>();
+ const right=d&&deviceRight(d.kind,"edit");return !!(d&&right&&hardwareAllowed(await hardwareAccess(db,session),right,d.branch_id,d.pop_id));
+}
 
 export async function loader({request,context}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv, session=await getStaffSession(env,request);
@@ -19,13 +24,14 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!can(session,"network.nms.view"))return json({success:false,error:"NMS view permission required"},403);
  // A row popover receives only this authorized customer's measurements. Keep
  // this branch before the existing whole-network dashboard reads.
+ const access=await hardwareAccess(env.DB,session);
  const query=new URL(request.url);
  if(query.searchParams.get("view")==="fiber_gis")return (await import("../lib/fiber-gis.server")).gisView(env,session);
  if(query.searchParams.get("view")==="customer"){
   if(!can(session,"customers.view"))return json({success:false,error:"Customer view permission required"},403);
   const customerId=int(query.searchParams.get("customer_id"));
   if(!customerId)return json({success:false,error:"Valid customer_id is required"},400);
-  const allBranches=admin(session),customerScope=allBranches?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
+  const allBranches=access.head,customerScope=allBranches?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
   const customer=await env.DB.prepare("SELECT c.id FROM customers c WHERE c.id=? AND c.archived_at IS NULL"+customerScope)
     .bind(customerId,...(allBranches?[]:[session.staffId])).first<{id:number}>();
   if(!customer)return json({success:false,error:"Customer not found"},404);
@@ -55,7 +61,10 @@ export async function loader({request,context}:LoaderFunctionArgs){
   return json({success:true,customer_id:customerId,optical_state:opticalState,optical,
     traffic:{download_bps:observation?.download_bps??null,upload_bps:observation?.upload_bps??null,sampled_at:observation?.rate_sampled_at??null,history:observation?.rate_history||[],state:observation?.ip_state||"unavailable"}});
  }
- const restricted=!admin(session), scope="(?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id)))";
+ const restricted=!access.head, scope=`(?=1 OR EXISTS(SELECT 1 FROM enterprise_staff_scopes sc LEFT JOIN scope_hardware_permissions hp
+ ON hp.scope=CASE WHEN sc.pop_id IS NULL THEN 'branch:'||sc.branch_id ELSE 'pop:'||sc.pop_id END
+ WHERE sc.staff_id=? AND sc.branch_id IS d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id)
+ AND (hp.scope IS NULL OR EXISTS(SELECT 1 FROM json_each(hp.grants_json) j WHERE j.value=(CASE lower(coalesce(d.device_type,d.type)) WHEN 'router' THEN 'mikrotik' ELSE lower(coalesce(d.device_type,d.type)) END)||'.view'))))`;
  const bindScope=restricted?[0,session.staffId]:[1,session.staffId];
  const [devices,agents,onus,alerts,splitters,fiberRoutes,auditLogs,interfaces]=await Promise.all([
   env.DB.prepare(`SELECT d.id,d.name,d.type,d.brand,d.model,d.vendor,d.management_host,d.management_port,d.firmware_version,d.device_type,d.mikrotik_router_id,d.ip_address,d.status,d.branch_id,d.pop_id,loc.latitude,loc.longitude,COALESCE(s.connection_mode,'outbound_agent') connection_mode,s.snmp_version,s.snmp_port,s.polling_enabled,s.updated_at FROM network_devices d LEFT JOIN nms_device_settings s ON s.device_id=d.id LEFT JOIN device_locations loc ON loc.device_id=d.id WHERE ${scope} ORDER BY d.name LIMIT 500`).bind(...bindScope).all(),
@@ -89,12 +98,14 @@ export async function action({request,context}:ActionFunctionArgs){
    return oracleSyncAdmin(env as AuthEnv&{NID_ENCRYPTION_KEY?:string},session.staffId,body);
  }
  if(operation==="register_monitor_device"){
-  if(!admin(session))return json({success:false,error:"Administrator required"},403);
+  if(!can(session,"network.nms.devices.manage"))return json({success:false,error:"Administrator required"},403);
   const kind=text(body.kind,20),name=text(body.name,120),vendor=text(body.vendor,80),host=text(body.host,253)?.toLowerCase(),port=Number(body.port);
   if(!name||!vendor||!kind||!["mikrotik","olt","switch"].includes(kind)||!host||!host.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))||!Number.isSafeInteger(port)||port<1||port>65535)
     return json({success:false,error:"Provide a device name, vendor, DNS host or IPv4 address, and management port"},400);
   const branch=body.branch?int(body.branch):null,pop=body.pop?int(body.pop):null;
-  if((body.branch&&!branch)||(body.pop&&!pop)||(branch&&!await env.DB.prepare("SELECT id FROM branches WHERE id=?").bind(branch).first())||(pop&&(!branch||!await env.DB.prepare("SELECT id FROM pops WHERE id=? AND branch_id=?").bind(pop,branch).first())))return json({success:false,error:"Select an existing branch and matching POP"},400);
+  const right=deviceRight(kind,"add");
+  if(!right||!hardwareAllowed(await hardwareAccess(env.DB,session),right,branch,pop))return json({error:"Device enrollment denied"},403);
+  if((body.branch&&!branch)||(body.pop&&!pop)||(branch&&!await env.DB.prepare("SELECT id FROM branches WHERE id=?").bind(branch).first())||(pop&&!await env.DB.prepare("SELECT id FROM pops WHERE id=? AND branch_id IS ?").bind(pop,branch).first()))return json({success:false,error:"Select an existing branch and matching POP"},400);
   const [result]=await env.DB.batch([env.DB.prepare(`INSERT INTO network_devices(type,device_type,name,ip_address,management_host,management_port,branch_id,pop_id,vendor,status,created_by)
     SELECT ?,?,?,?,?,?,?,?,?,'unknown',? WHERE NOT EXISTS(SELECT 1 FROM network_devices WHERE branch_id IS ? AND pop_id IS ?
     AND lower(coalesce(management_host,ip_address))=? AND management_port=? AND lower(coalesce(status,''))<>'archived')`)
@@ -148,8 +159,8 @@ export async function action({request,context}:ActionFunctionArgs){
  }
  if(operation==="sync_mikrotik_inventory"){
   if(!can(session,"network.nms.devices.manage"))return json({success:false,error:"NMS device management permission required"},403);
-  const isAdmin=admin(session),routers=await env.DB.prepare("SELECT id,name,host,port,routeros_version,board_name,branch_id,pop_id FROM erp_mikrotik_routers r WHERE is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY name").bind(isAdmin?1:0,session.staffId).all<any>();let linked=0,created=0;
-  for(const router of routers.results||[]){let row=await env.DB.prepare("SELECT id FROM network_devices WHERE mikrotik_router_id=? LIMIT 1").bind(router.id).first<any>();if(!row){const matches=await env.DB.prepare("SELECT id FROM network_devices WHERE mikrotik_router_id IS NULL AND lower(COALESCE(device_type,type,'')) IN ('router','mikrotik') AND lower(coalesce(status,''))!='archived' AND lower(trim(COALESCE(management_host,ip_address,'')))=lower(trim(?)) AND management_port=? AND ? BETWEEN 1 AND 65535 AND branch_id IS ? AND pop_id IS ? LIMIT 2").bind(router.host,router.port,router.port,router.branch_id,router.pop_id).all<any>();if(matches.results?.length===1){row=matches.results[0];const association=await env.DB.prepare("UPDATE network_devices SET mikrotik_router_id=?,updated_at=datetime('now') WHERE id=? AND mikrotik_router_id IS NULL AND lower(COALESCE(device_type,type,'')) IN ('router','mikrotik') AND lower(coalesce(status,''))!='archived' AND lower(trim(COALESCE(management_host,ip_address,'')))=lower(trim(?)) AND management_port=? AND ? BETWEEN 1 AND 65535 AND branch_id IS ? AND pop_id IS ?").bind(router.id,row.id,router.host,router.port,router.port,router.branch_id,router.pop_id).run();if(association.meta.changes!==1)continue;linked++;}else{const result=await env.DB.prepare("INSERT INTO network_devices(name,type,brand,model,ip_address,firmware_version,status,device_type,vendor,management_host,management_port,branch_id,pop_id,mikrotik_router_id) VALUES(?, 'router','MikroTik',?,?,?, 'unknown','mikrotik','MikroTik',?,?,?,?,?)").bind(router.name,router.board_name||null,router.host,router.routeros_version||null,router.host,Number(router.port)||8729,router.branch_id,router.pop_id,router.id).run();row={id:Number(result.meta?.last_row_id)};created++;}}
+  const access=await hardwareAccess(env.DB,session),isAdmin=access.head,routers=await env.DB.prepare("SELECT id,name,host,port,routeros_version,board_name,branch_id,pop_id FROM erp_mikrotik_routers r WHERE is_active=1 AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY name").bind(isAdmin?1:0,session.staffId).all<any>();let linked=0,created=0;
+  for(const router of routers.results||[]){if(!hardwareAllowed(access,"mikrotik.add",router.branch_id,router.pop_id)||!hardwareAllowed(access,"mikrotik.edit",router.branch_id,router.pop_id))continue;let row=await env.DB.prepare("SELECT id FROM network_devices WHERE mikrotik_router_id=? LIMIT 1").bind(router.id).first<any>();if(!row){const matches=await env.DB.prepare("SELECT id FROM network_devices WHERE mikrotik_router_id IS NULL AND lower(COALESCE(device_type,type,'')) IN ('router','mikrotik') AND lower(coalesce(status,''))!='archived' AND lower(trim(COALESCE(management_host,ip_address,'')))=lower(trim(?)) AND management_port=? AND ? BETWEEN 1 AND 65535 AND branch_id IS ? AND pop_id IS ? LIMIT 2").bind(router.host,router.port,router.port,router.branch_id,router.pop_id).all<any>();if(matches.results?.length===1){row=matches.results[0];const association=await env.DB.prepare("UPDATE network_devices SET mikrotik_router_id=?,updated_at=datetime('now') WHERE id=? AND mikrotik_router_id IS NULL AND lower(COALESCE(device_type,type,'')) IN ('router','mikrotik') AND lower(coalesce(status,''))!='archived' AND lower(trim(COALESCE(management_host,ip_address,'')))=lower(trim(?)) AND management_port=? AND ? BETWEEN 1 AND 65535 AND branch_id IS ? AND pop_id IS ?").bind(router.id,row.id,router.host,router.port,router.port,router.branch_id,router.pop_id).run();if(association.meta.changes!==1)continue;linked++;}else{const result=await env.DB.prepare("INSERT INTO network_devices(name,type,brand,model,ip_address,firmware_version,status,device_type,vendor,management_host,management_port,branch_id,pop_id,mikrotik_router_id) VALUES(?, 'router','MikroTik',?,?,?, 'unknown','mikrotik','MikroTik',?,?,?,?,?)").bind(router.name,router.board_name||null,router.host,router.routeros_version||null,router.host,Number(router.port)||8729,router.branch_id,router.pop_id,router.id).run();row={id:Number(result.meta?.last_row_id)};created++;}}
    await env.DB.prepare("INSERT OR IGNORE INTO nms_device_settings(device_id,connection_mode,updated_by_staff_id) VALUES(?,'outbound_agent',?)").bind(row.id,session.staffId).run();
   }
   await audit(env.DB,session.staffId,"mikrotik_inventory_synced","network_devices",null,{linked,created,visible_routers:(routers.results||[]).length});return json({success:true,linked,created,total:(routers.results||[]).length});

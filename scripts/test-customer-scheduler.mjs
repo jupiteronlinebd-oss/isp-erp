@@ -65,6 +65,7 @@ function fixture(migrate=true,filename=':memory:'){
  CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
  CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
  CREATE TABLE package_changes(id INTEGER PRIMARY KEY,customer_id INTEGER,old_package_id INTEGER,new_package_id INTEGER,old_package_name TEXT,new_package_name TEXT,change_type TEXT,old_price REAL,new_price REAL,price_difference REAL,requested_by TEXT,staff_id INTEGER,notes TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT);
  CREATE TABLE payments(id INTEGER PRIMARY KEY,customer_id INTEGER,amount REAL,status TEXT);

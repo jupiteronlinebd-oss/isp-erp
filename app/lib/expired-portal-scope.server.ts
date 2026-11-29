@@ -13,7 +13,8 @@ export async function billingAudience(env:PaymentPolicyEnv,customer:number|null)
   ]);
   const pop=network.pop_id,branch=network.branch_id,reseller=affiliate?.reseller_id??null;
   // An inactive affiliate or ambiguous router never becomes an unscoped payer.
-  const scope=!branch||affiliate&&affiliate.status!=="active"?"unresolved":reseller?"reseller:"+reseller:pop?"pop:"+pop:"tenant";
+  const ownedDirect=!branch&&pop?await env.DB.prepare("SELECT 1 FROM pops WHERE id=? AND branch_id IS NULL AND status='active' AND archived_at IS NULL").bind(pop).first():null;
+  const scope=(!branch&&!ownedDirect)||affiliate&&affiliate.status!=="active"?"unresolved":reseller?"reseller:"+reseller:pop?"pop:"+pop:"tenant";
   return {tenant,branch,pop,reseller,scope};
 }
 export type Audience=Awaited<ReturnType<typeof billingAudience>>;

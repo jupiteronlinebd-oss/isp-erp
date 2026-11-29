@@ -44,6 +44,7 @@ INSERT INTO customers VALUES(1,NULL,10,NULL),(2,NULL,20,NULL),(3,1,NULL,NULL),
 INSERT INTO customer_network_devices VALUES(8,10,'active'),(9,10,'active'),(9,20,'active'),
  (10,20,'active'),(11,40,'retired'),(12,20,'retired');
 """)
+db.executescript(Path("migrations/2026-12-02-direct-pop-scopes.sql").read_text())
 sql = "SELECT c.id FROM customers c WHERE " + predicate + " ORDER BY c.id"
 def visible(staff):
     return [row[0] for row in db.execute(sql,(staff,)).fetchall()]

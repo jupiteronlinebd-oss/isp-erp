@@ -18,7 +18,7 @@ assert.match(source, /name="package_id" value=\{selectedPackageId\} onChange=\{e
 assert.ok(source.includes('price={selectedPackage?.price??null}'),"Use the selected package rate");
 assert.ok(source.includes('name={amount===null?undefined:"monthly_bill_override"}'),"Only explicit manual edits submit an override");
 assert.ok(/monthly_bill_override:<MonthlyBillField[^\n]+key=\{selectedPackageId\}/.test(source),"A package change resets a manual bill");
-assert.ok(backend.includes('SELECT price FROM packages WHERE id = ? AND is_active = 1'), "Authoritative package pricing preserved");
+assert.ok(backend.includes("await customerPackageQuote(db,packageId"), "Authoritative package pricing preserved");
 assert.ok(backend.includes('const protocolType = (value("protocol_type", 40) || "").toLowerCase()'), "Existing PPPoE protocol validation remains");
 assert.ok(source.includes("<CustomerKycOcr"), "Existing Smart KYC/OCR preserved");
 assert.ok(source.includes("<CustomerMapPicker"), "Existing map preserved");

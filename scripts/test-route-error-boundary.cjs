@@ -66,6 +66,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/customer-updates.
 vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
+    if(specifier==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
     if (isSmsFixtureImport(specifier)) return smsFixture;
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === 'react-router') return {
@@ -157,6 +158,7 @@ const localSearch = React.createElement('form', {method:'get',action:'/billing/l
 const shell = {};
 vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetch:unexpected,
   require(name) {
+    if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
     if (isSmsFixtureImport(name)) return smsFixture;
     if(name==='react'||name==='react/jsx-runtime')return require(name);
     if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
@@ -277,6 +279,7 @@ void (async () => {
         },
         hasPermission: () => false,
       };
+      if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
       if (name === './lib/customer-updates') return customerUpdates;
       if (name === './components/FeatureFlagProvider') return featureProvider;
