@@ -1,3 +1,4 @@
+import { readFttx, saveFttxBrand } from "../lib/fttx-network.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { digestHex, getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { encryptNmsSnmpCredential, oracleSyncAdmin, oracleRouterAdmin } from "../lib/nms-snmp-secret.server";
@@ -20,6 +21,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  // A row popover receives only this authorized customer's measurements. Keep
  // this branch before the existing whole-network dashboard reads.
  const query=new URL(request.url);
+ if(["fttx_branding","fttx_topology","fttx_trace"].includes(query.searchParams.get("view")||""))return readFttx(env,request,session);
  if(query.searchParams.get("view")==="customer"){
   if(!can(session,"customers.view"))return json({success:false,error:"Customer view permission required"},403);
   const customerId=int(query.searchParams.get("customer_id"));
@@ -78,6 +80,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!isSameOrigin(request))return json({success:false,error:"Cross-origin request blocked"},403);
  let body:any;try{body=await request.json();}catch{return json({success:false,error:"Malformed JSON"},400);}
  const operation=text(body?.operation,50);
+ if(operation==="save_fttx_branding")return saveFttxBrand(env,request,session,body);
  if(operation?.startsWith("oracle_router_")){
    if(!admin(session)||!hasPermission(session,"network.mikrotik.manage"))return json({success:false,error:"Administrator MikroTik management permission required"},403);
    return oracleRouterAdmin(env as AuthEnv&{NID_ENCRYPTION_KEY?:string},session.staffId,body);
