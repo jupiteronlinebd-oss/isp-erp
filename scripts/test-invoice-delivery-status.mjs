@@ -7,7 +7,7 @@ const load=(file,deps={})=>{
   const source=readFileSync(file,"utf8");
   const result=ts.transpileModule(source,{fileName:file,reportDiagnostics:true,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}});
   assert.equal(result.diagnostics.length,0);
-  vm.runInNewContext(result.outputText,{exports,URL,Intl,Response,fetch:deps.fetch,require:key=>deps[key]});
+  vm.runInNewContext(result.outputText,{exports,URL,Intl,Response,AbortSignal,fetch:deps.fetch??(()=>{throw Error('Unexpected real network');}),require:key=>deps[key]});
   return exports;
 };
 const delivery=load("app/lib/invoice-delivery.ts");
@@ -29,6 +29,8 @@ assert.equal(url("https://app.example.com/admin"),"https://app.example.com/clien
 for(const bad of ["http://app.example.com","https://user:secret@app.example.com","javascript:alert(1)"])assert.equal(url(bad),"https://erp.jupiterbd.net/client/login");
 const seen=[];
 const email=load("app/lib/email.ts",{"./invoice-delivery":delivery,fetch:async(endpoint,opts)=>{
+  assert.equal(opts.redirect,"error");
+  assert.ok(opts.signal instanceof AbortSignal);
   seen.push([endpoint,JSON.parse(opts.body)]);
   return {ok:false,status:403,text(){throw Error("Provider body must not be read");}};
 }});
@@ -55,7 +57,7 @@ for(const part of [paidMail.html,paidMail.text]){
 const worker=readFileSync("workers/app.ts","utf8");
 assert.match(worker,/const portalUrl=monthlyInvoicePortalUrl\(/);
 const dispatchStart=worker.indexOf("async function dispatchInvoiceNotificationQueue(");
-const dispatchEnd=worker.indexOf("\nexport default {",dispatchStart);
+const dispatchEnd=worker.indexOf("\n}\n",dispatchStart)+2;
 assert.ok(dispatchStart>=0&&dispatchEnd>dispatchStart);
 const compiledDispatch=ts.transpileModule(worker.slice(dispatchStart,dispatchEnd),{
  compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
@@ -64,12 +66,13 @@ const compiledDispatch=ts.transpileModule(worker.slice(dispatchStart,dispatchEnd
 const {DatabaseSync}=await import("node:sqlite");
 const noticeLedger=new DatabaseSync(":memory:");
 noticeLedger.exec(`
- CREATE TABLE customers(id,name,phone,mobile_number,email);
- CREATE TABLE invoices(id,customer_id,invoice_number,status,amount,due_date,billing_period,issue_date);
+ CREATE TABLE customers(id,name,phone,mobile_number,email,archived_at);
+ CREATE TABLE invoices(id,customer_id,invoice_number,status,amount,due_date,billing_period,issue_date,archived_at);
  CREATE TABLE payments(invoice_id,customer_id,amount,discount_amount,payment_status,advance_amount);
- CREATE TABLE invoice_notification_queue(id,invoice_id,channel,status,attempts,next_attempt_at,updated_at);
- INSERT INTO customers VALUES(1,'Test','01000000000',NULL,'billing@example.invalid'),(2,'Other','01000000002',NULL,'other@example.invalid');
- INSERT INTO invoices VALUES(101,1,'DEMO-A','paid',525,'2026-12-12','2026-11','2026-10-31'),
+ CREATE TABLE invoice_notification_queue(id,invoice_id,channel,status,attempts,next_attempt_at,updated_at,last_error);
+ CREATE TABLE invoice_notifications(invoice_id,channel,recipient,status,detail);
+ INSERT INTO customers(id,name,phone,mobile_number,email) VALUES(1,'Test','01000000000',NULL,'billing@example.invalid'),(2,'Other','01000000002',NULL,'other@example.invalid');
+ INSERT INTO invoices(id,customer_id,invoice_number,status,amount,due_date,billing_period,issue_date) VALUES(101,1,'DEMO-A','paid',525,'2026-12-12','2026-11','2026-10-31'),
    (102,1,'DEMO-B','partial',525,'2026-12-12',NULL,'2026-11-01'),
    (103,1,'DEMO-C','unpaid',525,'2026-12-12','2026-11','2026-11-01'),
    (104,1,'DEMO-D','paid',800,'2027-01-12','2026-12','2026-12-01');
@@ -77,7 +80,7 @@ noticeLedger.exec(`
    (102,1,200,25,'Completed',100),
    (102,1,300,30,'pending',0),(102,1,500,90,'reversed',0),
    (102,2,200,50,'completed',0),(104,1,800,0,'completed',0);
- INSERT INTO invoice_notification_queue VALUES
+ INSERT INTO invoice_notification_queue(id,invoice_id,channel,status,attempts,next_attempt_at,updated_at) VALUES
    (1,101,'sms','queued',0,NULL,NULL),(2,102,'sms','queued',0,NULL,NULL),
    (3,103,'sms','queued',0,NULL,NULL),(4,101,'email','queued',0,NULL,NULL);
 `);
@@ -93,7 +96,11 @@ await runDispatch({DB:{
   run:async()=>({meta:{changes:Number(noticeLedger.prepare(sql).run(...args).changes)}}),
   audit:[sql,args],
  };}};},
- async batch(stmts){auditCalls.push(...stmts.map(stmt=>stmt.audit));},
+ async batch(stmts){
+  noticeLedger.exec("BEGIN");
+  try{const out=[];for(const stmt of stmts){out.push(await stmt.run());auditCalls.push(stmt.audit);}noticeLedger.exec("COMMIT");return out;}
+  catch(error){noticeLedger.exec("ROLLBACK");throw error;}
+ },
 }});
 const [paidSms,partialSms,dueSms]=smsCaptures.map(sent=>sent.message);
 assert.match(paidSms,/Status: Paid/);
@@ -120,6 +127,8 @@ assert.equal(emailCaptures[0].period,"2026-11");
 assert.equal(emailCaptures[0].paidMinor,50000);
 assert.equal(emailCaptures[0].discountMinor,2500);
 assert.equal(auditCalls.filter(([sql])=>sql.includes("INSERT INTO invoice_notifications")).length,4);
+assert.equal(noticeLedger.prepare("SELECT COUNT(*) n FROM invoice_notifications WHERE status='sent'").get().n,4);
+assert.equal(noticeLedger.prepare("SELECT COUNT(*) n FROM invoice_notification_queue WHERE status='sent' AND attempts=1 AND next_attempt_at IS NULL").get().n,4);
 noticeLedger.close();
 console.log("PASS: actual notice dispatch selects same-invoice completed applied payments and discounts; Paid, Partial, Due verified without sending.");
 for(const file of ["app/routes/billing.tsx","workers/app.ts"]){
