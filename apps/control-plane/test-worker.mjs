@@ -100,6 +100,7 @@ assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_domains WHERE verified_
 console.log("PASS pending configuration: invalid and stale forms, license types, explicit module grants/limits, per-ISP isolation, atomic rollback, no activation");
 
 
+{
  // Commercial catalog tests use existing registry and authenticated Master Admin.
 const catalogEnv={...env,PLATFORM_CATALOG_TENANT_ID:"isp-b"};
 const commercial=(path="/saas",options={},e=catalogEnv,c=ctx)=>call(path,options,e,c);
@@ -199,6 +200,8 @@ assert.equal((await clientCall(alice)).status,403);
 assert.equal((await clientCall(alice,attachmentPath)).status,403);
 assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_module_grants WHERE tenant_id='isp-a' AND enabled=1").get().n,0);
 console.log("PASS client portal: independent Access, enrollment revocation, A/B isolation, server-priced pending invoice, disabled settlement, scoped support threads and private attachments");
+
+}
 
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");
