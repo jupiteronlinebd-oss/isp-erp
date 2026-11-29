@@ -54,6 +54,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   if(codes.length!==1||!codes[0]||codes[0].length>64)return reply(400,"Valid clientcode required");
   const commercial=await queryCommercialPaybill(env as CommercialPaybillEnv,provider==="BKASH_PAYBILL"?"bkash":"nagad",merchant.id,codes[0]);
   if(commercial)return reply(commercial.status,commercial.message,commercial.fields);
+  if((context as {commercialPaybillOnly?:boolean}).commercialPaybillOnly===true)return reply(403,"Dedicated commercial merchant required");
   const result=await resolvePaybillOutstandingInvoices(db,codes[0]);
   if(!result.matched)return reply(404,"Customer not available in this payment scope");
   const scope=await getPaymentSettlementScope(db,result.customerId,null);
