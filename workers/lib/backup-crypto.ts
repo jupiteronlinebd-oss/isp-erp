@@ -16,7 +16,7 @@ export type BackupObjectReceipt = {
   format: "jupiterbd-backup-chunk-v1";
 };
 
-function parseKey(hex: string): Uint8Array {
+function parseKey(hex: string): Uint8Array<ArrayBuffer> {
   if (!/^[0-9a-f]{64}$/i.test(hex)) throw new Error("Invalid backup encryption key configuration");
   const bytes = new Uint8Array(32);
   for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -28,7 +28,7 @@ function toHex(data: Uint8Array): string {
 }
 
 async function sha256(data: Uint8Array): Promise<string> {
-  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(data))));
 }
 
 async function objectKey(secret: string, runId: string, key: string, usage: KeyUsage[]): Promise<CryptoKey> {
@@ -40,7 +40,7 @@ async function objectKey(secret: string, runId: string, key: string, usage: KeyU
   );
 }
 
-function aad(runId: string, key: string): Uint8Array {
+function aad(runId: string, key: string): Uint8Array<ArrayBuffer> {
   return encoder.encode(JSON.stringify(["jupiterbd-backup-chunk-v1", runId, key]));
 }
 
@@ -62,7 +62,7 @@ export async function writeVerifiedBackupChunk(
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encrypted = new Uint8Array(await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: aad(runId, key) },
-    await objectKey(secret, runId, key, ["encrypt"]), plain
+    await objectKey(secret, runId, key, ["encrypt"]), new Uint8Array(plain)
   ));
   const packed = new Uint8Array(iv.length + encrypted.length);
   packed.set(iv);
