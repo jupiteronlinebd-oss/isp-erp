@@ -3,7 +3,8 @@ import fs from "node:fs";
 import ts from "typescript";
 import {DatabaseSync} from "node:sqlite";
 import {webcrypto,createHash,timingSafeEqual} from "node:crypto";
-import {MFS_PROVIDERS,normalizeMfsMobile,officialMfsSender,parseMfsReceipt} from "../app/lib/mfs-personal-parser.mjs";
+import * as parser from "../app/lib/mfs-personal-parser.mjs";
+const {normalizeMfsMobile,officialMfsSender,parseMfsReceipt}=parser;
 
 globalThis.crypto??=webcrypto;
 const read=p=>fs.readFileSync(new URL("../"+p,import.meta.url),"utf8");
@@ -12,7 +13,6 @@ const compile=(path,imports={})=>{
  const exports={};new Function("exports","require",code)(exports,key=>{if(!Object.hasOwn(imports,key))throw Error("Unexpected import "+key);return imports[key]});
  return exports;
 };
-const parser={MFS_PROVIDERS,normalizeMfsMobile,officialMfsSender,parseMfsReceipt};
 const auth={
  digestHex:async s=>createHash("sha256").update(s).digest("hex"),
  safeSecretEqual:(a,b)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b)),
@@ -21,9 +21,8 @@ const auth={
  isSameOrigin:req=>req.headers.get("Origin")===new URL(req.url).origin
 };
 const policy=compile("app/lib/payment-tenant-policy.server.ts");
-const vault=compile("app/lib/payment-merchant-vault.server.ts");
 const settlement=compile("app/lib/payment-settlement.server.ts",{"./auth.server":auth,"./customer-connection.server":{},"./payment-settlement.constants":{SETTLEMENT_GATEWAYS:["bkash","nagad","rocket","sslcommerz","cash","manual_send_money"]},"./payment-tenant-policy.server":policy});
-const {ingestMfsPersonal,manageMfs,loadMfsManagement,classifyMfsEvidence}=compile("app/lib/mfs-personal-evidence.server.ts",{"./auth.server":auth,"./payment-tenant-policy.server":policy,"./payment-merchant-vault.server":vault,"./payment-settlement.server":settlement,"./mfs-personal-parser.mjs":parser});
+const {ingestMfsPersonal,manageMfs,loadMfsManagement,classifyMfsEvidence}=compile("app/lib/mfs-personal-evidence.server.ts",{"./auth.server":auth,"./payment-tenant-policy.server":policy,"./payment-settlement.server":settlement,"./mfs-personal-parser.mjs":parser});
 
 let checks=0;const eq=(a,b)=>{assert.deepEqual(a,b);checks++};
 const fixtures=[
@@ -44,7 +43,7 @@ const sqlite=new DatabaseSync(":memory:");sqlite.exec(`
  INSERT INTO staff VALUES(1,'admin',1),(2,'staff',1),(3,'super_admin',1);
  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
  CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
- CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,after_json TEXT);
+ CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT);
  CREATE TABLE customers(id INTEGER PRIMARY KEY,client_code TEXT,username TEXT,phone TEXT,archived_at TEXT);
  INSERT INTO customers VALUES(1,'JOS-1','ppp-1','01712345678',NULL),(2,'JOS-2','ppp-2','01712345678',NULL),(3,'JOS-3','ppp-3','01812345678',NULL),(4,'OLD','ppp-old','01912345678','2026-01-01');
  CREATE TABLE legacy_client_codes(client_code TEXT PRIMARY KEY,customer_id INTEGER);
@@ -82,6 +81,47 @@ const call=(n,raw,options={})=>ingestMfsPersonal(new Request("https://fixture.in
 const msg=(trx,reference="JOS-1",phone="01712345678",amount=500)=>"Received Tk "+amount+" from "+phone+" TrxID "+trx+(reference!==null?" Ref: "+reference:"");
 eq((await call(1,msg("PENDING1"))).status,403);
 eq((await adminCall({intent:"approve",device_uuid:deviceUuid})).status,200);
+const superEnv={...env,session:{staffId:3,role:"super_admin",permissions:["*"]}};
+const save={intent:"save_senders",id:config.id,allowed_senders:["Bkash","16247","Custom-ID"],expected_allowed_senders:config.allowed_senders};
+eq((await adminCall(save)).status,403);
+sqlite.exec("INSERT INTO staff_branch_scopes VALUES (1,1,NULL)");
+eq((await adminCall(save)).status,403);
+sqlite.exec("DELETE FROM staff_branch_scopes");
+eq((await adminCall(save)).status,403); // Removing the final grant never confers authority.
+eq((await adminCall(save,superEnv)).status,200);
+eq((await adminCall(save,superEnv)).status,409); // CAS preserves the saved list.
+eq(sqlite.prepare("SELECT allowed_senders FROM mfs_personal_webhook_configs").get().allowed_senders,'["bkash","16247","custom-id"]');
+const deviceStatus=await adminCall({intent:"device_status",device_uuid:deviceUuid,device_token:deviceToken});
+eq((await deviceStatus.json()).receivers,[{id:config.id,provider:"bkash_personal",allowed_senders:["bkash","16247","custom-id"]}]);
+
+ // The fixture deliberately retains a stale session to exercise the stored
+ // enrollment fence independently of the upstream session middleware.
+ const enrolledAt=sqlite.prepare("SELECT enrolled_at_ms FROM mfs_authorized_listener_devices WHERE device_uuid=?").get(deviceUuid).enrolled_at_ms;
+ const auditCount=()=>sqlite.prepare("SELECT count(*) n FROM erp_audit_logs WHERE action='payments.mfs.device_approve' AND entity_id=?").get(deviceUuid).n;
+ const countBefore=auditCount();
+ for(const change of [
+  "INSERT INTO hrm_staff_account_controls VALUES(1,0,0)",
+  "INSERT INTO hrm_staff_account_controls VALUES(1,1,"+enrolledAt+")",
+  "INSERT INTO hrm_staff_account_controls VALUES(1,1,"+(enrolledAt+1)+")",
+  "UPDATE staff SET is_active=0 WHERE id=1",
+  "UPDATE staff SET role='staff' WHERE id=1"
+ ]){
+  sqlite.exec(change);
+  const status=await adminCall({intent:"device_status",device_uuid:deviceUuid,device_token:deviceToken});
+  eq(status.status,200);const rejected=await status.json();eq(rejected.active,false);eq(rejected.revoked,true);eq(rejected.receivers,[]);
+  const list=await loadMfsManagement(superEnv,new Request("https://fixture.invalid/api/mfs-listener-management"));
+  eq(list.status,200);const device=(await list.json()).devices.find(d=>d.device_uuid===deviceUuid);eq(device.account_eligible,0);eq(device.is_active,0);
+  eq((await adminCall({intent:"approve",device_uuid:deviceUuid},superEnv)).status,403);eq(auditCount(),countBefore);
+  eq((await call(91,msg("RETIRED91"))).status,403);
+  sqlite.exec("DELETE FROM hrm_staff_account_controls WHERE staff_id=1; UPDATE staff SET is_active=1,role='admin' WHERE id=1");
+ }
+ sqlite.exec("INSERT INTO staff_branch_scopes VALUES(1,1,NULL)");
+ eq((await adminCall({intent:"approve",device_uuid:deviceUuid},superEnv)).status,403);eq(auditCount(),countBefore);
+ sqlite.exec("DELETE FROM staff_branch_scopes WHERE staff_id=1");
+ const restored=await adminCall({intent:"device_status",device_uuid:deviceUuid,device_token:deviceToken});
+ const restoredData=await restored.json();eq(restoredData.active,true);eq(restoredData.revoked,false);eq(restoredData.receivers.length,1);
+
+
 eq((await call(1,msg("BADTOKEN1"),{deviceToken:"00".repeat(32)})).status,403);
 eq((await call(1,msg("BADSECRET"),{webhookSecret:"00".repeat(32)})).status,403);
 eq((await call(1,msg("STALE123"),{captured_at:now-600000})).status,400);
@@ -89,7 +129,11 @@ eq((await call(1,msg("OFF12345"),{env:{...env,MFS_SMS_INGEST_MODE:undefined}})).
 eq((await call(2,msg("SPOOF123"),{sender:"01712345678"})).status,403);
 eq({...sqlite.prepare("SELECT raw_message,parsed_trx_id,status FROM mfs_personal_sms_logs WHERE event_id=?").get(event(2))},{raw_message:null,parsed_trx_id:null,status:"REJECTED_SPOOF"});
 let v=await call(3,msg("VALID123"));eq(v.status,201);eq((await v.json()).status,"UNMATCHED_REVIEW");
-const row=sqlite.prepare("SELECT * FROM mfs_personal_sms_logs WHERE event_id=?").get(event(3));eq(row.matched_customer_id,1);eq(row.match_method,"REFERENCE");eq(row.parsed_amount,50000);eq(row.parsed_sender_mobile,"01712345678");assert.ok(!row.raw_message.includes("Received"));checks++;
+const nativeRequest=sender=>ingestMfsPersonal(new Request("https://fixture.invalid/api/mfs-personal-webhook",{method:"POST",headers:{"Content-Type":"application/json","X-Webhook-Secret":webhookSecret,"X-Device-Token":deviceToken,"X-Device-UUID":deviceUuid,"X-MFS-Config-ID":String(config.id)},body:JSON.stringify({captured_at:now,event_id:event(90),sender_id:sender,receipt:{trx_id:"NATIVE-90",amount_minor:50000,sender_mobile:"01712345678",reference:"JOS-1",invalid_reference:false}})}),env,now);
+eq((await nativeRequest("CUSTOM-ID")).status,201);
+eq((await nativeRequest("CUSTOM-ID")).status,200);
+eq({...sqlite.prepare("SELECT raw_message,parsed_sender_mobile,sender_id FROM mfs_personal_sms_logs WHERE event_id=?").get(event(90))},{raw_message:null,parsed_sender_mobile:"*******5678",sender_id:"custom-id"});
+const row=sqlite.prepare("SELECT * FROM mfs_personal_sms_logs WHERE event_id=?").get(event(3));eq(row.matched_customer_id,1);eq(row.match_method,"REFERENCE");eq(row.parsed_amount,50000);eq(row.parsed_sender_mobile,"*******5678");eq(row.raw_message,null);
 v=await call(3,msg("VALID123"));eq(v.status,200);eq((await v.json()).duplicate,true);
 eq((await call(3,msg("CONFLICT1"))).status,409);
 eq((await call(4,msg("valid123"))).status,409);

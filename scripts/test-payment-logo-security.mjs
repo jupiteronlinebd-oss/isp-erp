@@ -4,6 +4,7 @@ import ts from 'typescript';
 import {DatabaseSync} from 'node:sqlite';
 import {renderToStaticMarkup} from 'react-dom/server';
 import React from 'react';
+import * as mfsParser from '../app/lib/mfs-personal-parser.mjs';
 // Execute actual route action and logo implementation. Only session lookup and
 // Cloudflare bindings are substituted; SQL runs against isolated SQLite DBs.
 const read=p=>fs.readFileSync(new URL('../'+p,import.meta.url),'utf8');
@@ -17,7 +18,9 @@ const logo=compile('app/lib/payment-logo.server.ts');
 const component=compile('app/lib/payment-provider-logo.tsx');
 const policy=compile('app/lib/payment-tenant-policy.server.ts');
 const auth={getStaffSession:async env=>env.testSession,hasPermission:(s,p)=>s.permissions.includes(p)||s.permissions.includes('*'),isSameOrigin:r=>r.headers.get('Origin')===new URL(r.url).origin};
+const merchantLifecycle=compile('app/lib/payment-merchant-lifecycle.server.ts');
 const route=compile('app/routes/settings-payments.tsx',{
+ '../lib/mfs-personal-parser.mjs':mfsParser,'../lib/payment-merchant-lifecycle.server':merchantLifecycle,
  '../lib/payment-provider-logo':component,'../lib/payment-logo.server':logo,'../lib/payment-tenant-policy.server':policy,
  '../lib/payment-merchant-vault.server':{},'../lib/use-ui-language':{},'react-router':{},react:React,'../lib/auth.server':auth,
  '../lib/payment-settlement.constants':{SETTLEMENT_GATEWAYS:['bkash','nagad','rocket','sslcommerz','cash','manual_send_money'],SETTLEMENT_GATEWAY_LABELS:{}}

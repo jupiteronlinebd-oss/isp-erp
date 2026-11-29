@@ -13,7 +13,8 @@
         "distribution": "internal"
       },
       "env": {
-        "EXPO_PUBLIC_ENABLE_MFS_SMS_LISTENER": "false"
+        "EXPO_PUBLIC_ENABLE_MFS_SMS_LISTENER": "false",
+        "ENABLE_MFS_SMS_LISTENER": "false"
       }
     },
     "production": {
@@ -25,7 +26,18 @@
         "distribution": "store"
       },
       "env": {
-        "EXPO_PUBLIC_ENABLE_MFS_SMS_LISTENER": "false"
+        "EXPO_PUBLIC_ENABLE_MFS_SMS_LISTENER": "false",
+        "ENABLE_MFS_SMS_LISTENER": "false"
+      }
+    },
+    "private-admin": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "ENABLE_MFS_SMS_LISTENER": "true",
+        "EXPO_PUBLIC_ENABLE_MFS_SMS_LISTENER": "true"
       }
     }
   },
