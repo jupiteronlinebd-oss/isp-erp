@@ -36,3 +36,7 @@ CREATE TABLE IF NOT EXISTS staff_passkey_recovery_codes (
  UNIQUE(tenant_id,staff_id,ordinal),
  FOREIGN KEY(tenant_id,staff_id) REFERENCES staff_passkey_credentials(tenant_id,staff_id) ON DELETE RESTRICT
 );
+
+-- Account-level requirement survives a missing/changed feature configuration.
+-- This is a tracked, one-time additive migration (not a runtime migration).
+ALTER TABLE hrm_staff_account_controls ADD COLUMN staff_passkey_required INTEGER NOT NULL DEFAULT 0 CHECK(staff_passkey_required IN (0,1));
