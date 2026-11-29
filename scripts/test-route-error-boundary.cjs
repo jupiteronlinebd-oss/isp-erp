@@ -16,6 +16,11 @@ const output = ts.transpileModule(fs.readFileSync(path.resolve('app/root.tsx'), 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 const exported = {};
+// Use the real optional POP label helper in each isolated root context.
+const popLabelsModule = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/pop-display-labels.server.ts','utf8'), {
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+}).outputText,{exports:popLabelsModule});
 // Exercise the real update hook during shell SSR without a browser or network.
 // Effects stay deferred until hydration; error presentation must never call it.
 const customerUpdates = {};
@@ -41,6 +46,7 @@ vm.runInNewContext(output, {
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
     if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (specifier === './lib/pop-display-labels.server') return popLabelsModule;
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
     if (specifier === './lib/customer-updates') return customerUpdates;
     if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected };
@@ -126,7 +132,8 @@ const shell = {};
 vm.runInNewContext(output, {exports:shell,console,URL,URLSearchParams,Date,Response,Request,fetch:unexpected,
   require(name) {
     if(name==='react'||name==='react/jsx-runtime')return require(name);
-    if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
+    if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:'',search:''}),Link:link,NavLink:link,Outlet:()=>localSearch};
+    if(name==='./lib/pop-display-labels.server')return popLabelsModule;
     if(name==='./components/CustomerSearch')return searchModule;
     if(name==='./components/NetworkManagementNav')return networkNavModule;
     if(name==='./lib/customer-updates')return customerUpdates;
@@ -150,7 +157,7 @@ for(const [role,permissions,allowed] of [['admin',[],true],['super_admin',[],tru
     const html=renderToStaticMarkup(React.createElement(shell.default));
     const customerForms=Array.from(html.matchAll(/<form\b[^>]*action="\/customers"[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
     const localDirectory=['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients'].includes(pathname);
-    assert.equal(customerForms.length,allowed&&!localDirectory&&pathname!=='/login'&&(pathname!=='/'||permissions.includes('billing.view'))?1:0,'Header search respects access; directories keep only their page-owned search');
+    assert.equal(customerForms.length,allowed&&!localDirectory&&pathname!=='/login'&&(pathname!=='/'||!(role==='admin'||role==='super_admin'||permissions.includes('*')||permissions.includes('customers.view')))?1:0,'Header search respects access; directories keep only their page-owned search');
     for(const form of customerForms) {
       assert.match(form,/method="get"/);
       assert.equal((form.match(/name="q"/g)||[]).length,1);
@@ -227,7 +234,7 @@ void (async () => {
     navigation: { items: [] }, actions: [], widgets: [], tables: []
   } };
   const scopedUi = { revision: 4, navigation: { items: [] }, actions: [] };
-  let sessionChecks = 0, projectionChecks = 0, authFault = 'none';
+  let sessionChecks = 0, projectionChecks = 0, authFault = 'none', labelFault = false, labelReads = 0;
   const rootExports = {};
   vm.runInNewContext(output, {
     exports: rootExports,
@@ -277,6 +284,7 @@ void (async () => {
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
       if (name === './lib/customer-updates') return customerUpdates;
       if (name === './lib/erp-appearance') return { appearanceKey: 'erp.appearance', validAppearance: () => false };
+      if (name === './lib/pop-display-labels.server') return popLabelsModule;
       if (name.endsWith('.css')) return {};
       if ([
         './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
@@ -293,7 +301,12 @@ void (async () => {
   const env = {
     CACHE: {},
     DB: { prepare(sql) {
-      assert.ok(sql.includes('FROM settings'), 'Only the optional appearance read is needed for the scoped fixture');
+      assert.ok(sql.includes('FROM settings'), 'Only optional presentation reads are needed for the scoped fixture');
+      if (sql.includes("key IN ('pop_label','master_pop_label','sub_pop_label')")) return { async all() {
+        labelReads++;
+        if (labelFault) throw new Error('Optional POP label read failed');
+        return { results:[{key:'pop_label',value:'  Fixture POP  '},{key:'master_pop_label',value:'<invalid>'}] };
+      }};
       return { bind: () => ({ first: async () => null }) };
     } },
   };
@@ -353,6 +366,18 @@ void (async () => {
   assert.equal(revoked.sessionRole, null, 'Actual absent/revoked session remains anonymous');
   assert.deepEqual(Array.from(revoked.sessionPermissions), [], 'A missing session never grants permissions');
   assert.equal(sessionChecks, 9);
+  assert.equal(labelReads, 7, 'Public and missing/revoked sessions never read POP labels');
+  assert.equal(healthy.popLabels.pop, 'Fixture POP');
+  assert.equal(healthy.popLabels.master, null, 'Invalid presentation text must not be returned');
+  assert.equal(healthy.popLabels.sub, null);
+  authFault = 'none';
+  labelFault = true;
+  const labelUnavailable = await load('/dashboard');
+  assert.equal(labelUnavailable.sessionRole, 'staff');
+  assert.equal(labelUnavailable.ui, scopedUi);
+  assert.equal(JSON.stringify(labelUnavailable.popLabels), JSON.stringify(popLabelsModule.noPopLabels));
+  assert.deepEqual(Array.from(labelUnavailable.sessionPermissions), []);
+  assert.equal(labelReads, 8);
   assert.equal(apiCalls, 0, 'Optional UI tests must never access a real service');
   console.log('PASS actual root loader: public/staff navigation survives optional publication or scoped UI projection failures without broadening permissions.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
