@@ -34,7 +34,7 @@ function verifiedIdentity(kind: ActorKind, body: any): MobileIdentity {
     const user = body?.user;
     if (!user || typeof user.name !== 'string' || typeof user.role !== 'string' || !user.role.trim() ||
         !Number.isSafeInteger(user.staffId) || user.staffId <= 0 ||
-        !Array.isArray(body.permissions) || !body.permissions.every(permission => typeof permission === 'string' && permission.trim().length > 0)) {
+        !Array.isArray(body.permissions) || !body.permissions.every((permission: unknown) => typeof permission === 'string' && permission.trim().length > 0)) {
       throw invalid();
     }
     return { kind, name: user.name, role: user.role, staffId: user.staffId, permissions: [...body.permissions] };
