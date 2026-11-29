@@ -225,6 +225,8 @@ export default [
   route("api/orders", "routes/api.orders.tsx"),
   route("api/package-history", "routes/api.package-history.tsx"),
   route("api/pay", "routes/api.pay.tsx"),
+  route("api/mfs-personal-webhook", "routes/api.mfs-personal-webhook.ts"),
+  route("api/mfs-listener-management", "routes/api.mfs-listener-management.ts"),
   route("api/bkash-billquery", "routes/api.paybill-query.ts", {id:"bkash-paybill-query"}),
   route("api/nagad-billquery", "routes/api.paybill-query.ts", {id:"nagad-paybill-query"}),
   route("api/bkash-billpayment", "routes/api.paybill-payment.ts", {id:"bkash-paybill-payment"}),
