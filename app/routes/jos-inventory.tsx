@@ -1,7 +1,7 @@
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { useEffect, useState } from "react";
 import type { LoaderFunctionArgs } from "react-router";
-import { useLoaderData } from "react-router";
+import { Link,useLoaderData } from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 
@@ -16,7 +16,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session) throw new Response("Authentication required", { status: 401 });
   const allowed = session.role === "admin" || session.role === "super_admin" || hasPermission(session, "inventory.view");
   if (!allowed) throw new Response("Inventory view permission required", { status: 403 });
-  return { canView: true };
+  return { canView: true, canSell:hasPermission(session,"inventory.pos.manage") };
 }
 
 function csvCell(value: string | number): string {
@@ -27,7 +27,7 @@ function csvCell(value: string | number): string {
 
 export default function JosInventory() {
   const {t}=useUiLanguage();
-  useLoaderData<typeof loader>();
+  const {canSell}=useLoaderData<typeof loader>();
   const [branch, setBranch] = useState("");
   const [search, setSearch] = useState("");
   const [categories, setCategories] = useState<CategorySummary[]>([]);
@@ -82,7 +82,7 @@ export default function JosInventory() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <main className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
-    <header><h1 className="text-2xl font-bold">{t("JOS Inventory")}</h1><p className="text-sm text-slate-600">{t("Branch-scoped stock overview. Stock updates remain disabled until transactional controls are verified.")}</p></header>
+    <header><h1 className="text-2xl font-bold">{t("JOS Inventory")}</h1>{canSell&&<Link to="/inventory/pos">Point of sale &amp; stock receipts</Link>}</header>
     <section className="rounded-xl border bg-white p-4">
       <label htmlFor="jos-branch" className="mb-2 block font-semibold">{t("Branch / POP")}</label>
       <select id="jos-branch" className="w-full rounded-lg border p-2 sm:max-w-sm" value={branch} onChange={e => setBranch(e.target.value)}>
