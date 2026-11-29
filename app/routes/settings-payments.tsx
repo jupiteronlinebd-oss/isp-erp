@@ -347,6 +347,30 @@ type MfsConfigRow={id:number;provider:string;receiver_number:string;allowed_send
 type MfsDeviceRow={device_uuid:string;device_name:string;assigned_providers:string;is_active:number;revoked_at:string|null;last_seen_at:string|null};
 type MfsLogRow={id:number;provider:string;parsed_trx_id:string|null;parsed_amount:number|null;payer_mask:string|null;parsed_reference:string|null;matched_customer_id:number|null;match_method:string;status:string;audit_note:string;created_at:string};
 type MfsSnapshot={mode:string;providers:string[];configs:MfsConfigRow[];devices:MfsDeviceRow[];logs:MfsLogRow[]};
+function isMfsRecord(value:unknown):value is Record<string,unknown>{return typeof value==="object"&&value!==null&&!Array.isArray(value);}
+function mfsString(value:unknown):value is string{return typeof value==="string";}
+function mfsNumber(value:unknown):value is number{return typeof value==="number"&&Number.isFinite(value);}
+function mfsNullableString(value:unknown):value is string|null{return value===null||mfsString(value);}
+function mfsNullableNumber(value:unknown):value is number|null{return value===null||mfsNumber(value);}
+function isMfsConfig(value:unknown):value is MfsConfigRow{
+ return isMfsRecord(value)&&mfsNumber(value.id)&&mfsString(value.provider)&&mfsString(value.receiver_number)&&mfsString(value.allowed_senders)&&mfsString(value.environment)&&mfsNumber(value.auto_renew_enabled)&&mfsNumber(value.is_enabled);
+}
+function isMfsDevice(value:unknown):value is MfsDeviceRow{
+ return isMfsRecord(value)&&mfsString(value.device_uuid)&&mfsString(value.device_name)&&mfsString(value.assigned_providers)&&mfsNumber(value.is_active)&&mfsNullableString(value.revoked_at)&&mfsNullableString(value.last_seen_at);
+}
+function isMfsLog(value:unknown):value is MfsLogRow{
+ return isMfsRecord(value)&&mfsNumber(value.id)&&mfsString(value.provider)&&mfsNullableString(value.parsed_trx_id)&&mfsNullableNumber(value.parsed_amount)&&mfsNullableString(value.payer_mask)&&mfsNullableString(value.parsed_reference)&&mfsNullableNumber(value.matched_customer_id)&&mfsString(value.match_method)&&mfsString(value.status)&&mfsString(value.audit_note)&&mfsString(value.created_at);
+}
+function isMfsSnapshot(value:unknown):value is MfsSnapshot & {success:true}{
+ return isMfsRecord(value)&&value.success===true&&mfsString(value.mode)&&Array.isArray(value.providers)&&value.providers.every(mfsString)&&Array.isArray(value.configs)&&value.configs.every(isMfsConfig)&&Array.isArray(value.devices)&&value.devices.every(isMfsDevice)&&Array.isArray(value.logs)&&value.logs.every(isMfsLog);
+}
+type MfsMutationResponse={success:true;message?:string;webhookSecret?:string};
+function isMfsMutationResponse(value:unknown):value is MfsMutationResponse{
+ return isMfsRecord(value)&&value.success===true&&(value.message===undefined||mfsString(value.message))&&(value.webhookSecret===undefined||mfsString(value.webhookSecret));
+}
+function mfsResponseError(value:unknown,fallback:string):string{
+ return isMfsRecord(value)&&mfsString(value.error)&&value.error?value.error:fallback;
+}
 const mfsProviderLabels:Record<string,string>={bkash_personal:"bKash Personal",bkash_merchant_sms:"bKash Merchant SMS",nagad_personal:"Nagad Personal",nagad_merchant_sms:"Nagad Merchant SMS",rocket_personal:"Rocket Personal",upay_personal:"upay Personal"};
 function PersonalMfsPanel(){
  const [data,setData]=useState<MfsSnapshot|null>(null);
@@ -358,8 +382,8 @@ function PersonalMfsPanel(){
  const pending=useRef(false),alive=useRef(false);
  const load=async(signal?:AbortSignal)=>{
   const res=await fetch("/api/mfs-listener-management",{cache:"no-store",credentials:"same-origin",signal});
-  const value=await res.json();
-  if(!res.ok||!value.success)throw Error(value.error||"MFS settings unavailable");
+  const value:unknown=await res.json();
+  if(!res.ok||!isMfsSnapshot(value))throw Error(mfsResponseError(value,"MFS settings unavailable"));
   if(alive.current){setData(value);setProvider(p=>value.providers.includes(p)?p:value.providers[0]||"");}
  };
  useEffect(()=>{alive.current=true;const controller=new AbortController();void load(controller.signal).catch(e=>{if(alive.current&&!controller.signal.aborted)setNotice(e instanceof Error?e.message:"MFS settings unavailable");});return ()=>{alive.current=false;controller.abort();};},[]);
@@ -368,7 +392,7 @@ function PersonalMfsPanel(){
   pending.current=true;setBusy(true);setNotice("");setOneTimeSecret("");
   try{
    const res=await fetch("/api/mfs-listener-management",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-   const value=await res.json();if(!res.ok||!value.success)throw Error(value.error||"Unable to save");
+   const value:unknown=await res.json();if(!res.ok||!isMfsMutationResponse(value))throw Error(mfsResponseError(value,"Unable to save"));
    if(!alive.current)return;
    if(typeof value.webhookSecret==="string")setOneTimeSecret(value.webhookSecret);
    setNotice(value.message||"Saved");await load();
