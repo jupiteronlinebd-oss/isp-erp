@@ -1,3 +1,5 @@
+import {nightSettings,saveNight} from "../lib/night-boost.server";
+import {readConflictPolicy} from "../lib/router-conflict.server";
 import {routerCandidates,moveCustomers} from "../lib/router-reprovision.server";
 import {canManageFeatures} from "../lib/enterprise-controls.server";
 import {routerSnapshot,snapshotOwner} from "../lib/router-snapshot.server";
@@ -33,7 +35,7 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   const actor=await getStaffSession(env,request);
   const query=new URL(request.url).searchParams;
   if(query.get("view")==="candidates"&&actor)return reply({candidates:await routerCandidates(env,actor,router.id,Number(query.get("after")||0))});
-  return reply({reprovision:!!actor&&router.connection_mode==="router_agent"&&await canManageFeatures(env,actor),snapshots:!!actor&&await snapshotOwner(env,actor),success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
+  return reply({night:actor?await nightSettings(env,actor,router.id):null,canSetConflict:!!actor&&await canManageFeatures(env,actor),conflict:await readConflictPolicy(env.DB,router.id),reprovision:!!actor&&router.connection_mode==="router_agent"&&await canManageFeatures(env,actor),snapshots:!!actor&&await snapshotOwner(env,actor),success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
 }
 export async function action({request,context}:ActionFunctionArgs) {
   if(request.method!=="POST")return reply({success:false,error:"POST required"},405);
@@ -51,6 +53,23 @@ export async function action({request,context}:ActionFunctionArgs) {
   let body;try{body=await request.json() as any;}catch{return reply({success:false,error:"Invalid JSON"},400);}
   const router=await authorize(request,env,Number(body?.router_id),true);
   if(router instanceof Response)return router;
+  if(body.op==="night_schedule"){
+    const actor=await getStaffSession(env,request);if(!actor)return reply({error:"Sign in required"},401);
+    if(!(await modesFor(env.DB,router.id)).some(m=>m.enabled&&m.mode_key!=="outbound_agent"))return reply({error:"A REST connection is required"},409);
+    await saveNight(env,actor,router.id,body.schedule||{});
+    return reply({night:await nightSettings(env,actor,router.id)});
+  }
+  if(body.op==="conflict_policy"){
+    const actor=await getStaffSession(env,request);
+    if(!actor||!await canManageFeatures(env,actor))return reply({error:"Main ISP administrator required"},403);
+    if(!["erp","hybrid","router","quarantine"].includes(body.mode)||!Number.isSafeInteger(body.revision)||body.revision<0)return reply({error:"Invalid conflict settings"},400);
+    if(!(await modesFor(env.DB,router.id)).some(m=>m.enabled&&m.mode_key!=="outbound_agent"))return reply({error:"Enable a verified REST connection for RouterOS identities"},409);
+    const tenant=await installationTenant(env);
+    const write=body.revision===0?env.DB.prepare("INSERT INTO router_conflict_policies(router_id,tenant_id,mode) VALUES(?,?,?) ON CONFLICT DO NOTHING").bind(router.id,tenant,body.mode):
+     env.DB.prepare("UPDATE router_conflict_policies SET mode=?,revision=revision+1 WHERE router_id=? AND tenant_id=? AND revision=?").bind(body.mode,router.id,tenant,body.revision);
+    const [,result]=await env.DB.batch([env.DB.prepare("INSERT INTO reseller_wallet_installation(singleton,tenant_id) VALUES(1,?) ON CONFLICT DO NOTHING").bind(tenant),write,env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'router.conflict_policy','network','router',?,? WHERE changes()=1").bind(actor.staffId,String(router.id),JSON.stringify({mode:body.mode}))]);
+    return result.meta.changes?reply({conflict:await readConflictPolicy(env.DB,router.id)}):reply({error:"Settings changed; reload"},409);
+  }
   if(body.op==="bulk_reprovision"){
     const actor=await getStaffSession(env,request);if(!actor)return reply({error:"Sign in required"},401);
     return reply({moved:await moveCustomers(env,actor,router.id,body.customers)});

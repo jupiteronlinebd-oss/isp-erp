@@ -1,4 +1,6 @@
-export async function routerMaintenance(db:D1Database,routerId:number,ingest=false){
+import {readConflictPolicy} from "./router-conflict.server";
+export async function routerMaintenance(db:D1Database,routerId:number,ingest=false,agentDelivery=false){
+ if(agentDelivery&&await readConflictPolicy(db,routerId,ingest))return {paused:1,revision:0,outage_delay_minutes:null};
  const target=ingest?"(SELECT mikrotik_router_id FROM network_ingest_routers WHERE id=?)":"?";
  try{
   return await db.prepare(`SELECT p.paused,p.revision,p.outage_delay_minutes FROM router_maintenance_policies p

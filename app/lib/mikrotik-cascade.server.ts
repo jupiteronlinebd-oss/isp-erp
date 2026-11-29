@@ -1,3 +1,4 @@
+import {readConflictPolicy,reconcileSecret,quarantine,RouterConflict,type ConflictMode} from "./router-conflict.server";
 import {routerMaintenance} from "./router-maintenance.server";
 import { decryptRouterPassword, routerHostIsPublic } from "./mikrotik-credentials.server";
 import { decryptPppoeSecret } from "./pppoe-secret.server";
@@ -108,23 +109,25 @@ export async function probeModes(env:CascadeEnv,router:Router,rows:RouteMode[]) 
 }
 class AccountConflict extends Error {}
 type Subject={customerId:number;username:string;enabled:boolean;create:boolean;profile?:string; ciphertext?:string|null};
-async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv) {
+async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv,router:number,mode:ConflictMode|null) {
   const marker="JupiterBD ERP customer "+subject.customerId;
-  const fields="?.proplist=.id,name,service,disabled,profile,comment&name="+encodeURIComponent(subject.username);
+  const fields="?.proplist=.id,name,service,disabled,profile,comment"+(mode?",caller-id,password":"")+"&name="+encodeURIComponent(subject.username);
   const list=()=>call("/ppp/secret"+fields);
   const initial=await list();
   if(!Array.isArray(initial)||initial.length>1)throw new AccountConflict("Ambiguous secret");
   const existing=initial[0],disabled=subject.enabled?"false":"true";
   if(existing){
     if(existing.name!==subject.username || !["pppoe","any"].includes(existing.service) || !/^\*[0-9a-f]+$/i.test(existing[".id"]))throw new AccountConflict("Invalid secret");
-    if(subject.create && (existing.profile!==subject.profile || existing.comment!==marker))throw new AccountConflict("Existing account does not match the provisioning request");
-    if(String(existing.disabled)!==disabled)await call("/ppp/secret/"+encodeURIComponent(existing[".id"]),"PATCH",{disabled});
+    if(!mode && subject.create && (existing.profile!==subject.profile || existing.comment!==marker))throw new AccountConflict("Existing account does not match the provisioning request");
+    const changes=mode?await reconcileSecret(env,router,mode,subject,existing):String(existing.disabled)!==disabled?{disabled}:null;
+    if(changes&&Object.keys(changes).length)await call("/ppp/secret/"+encodeURIComponent(existing[".id"]),"PATCH",changes);
   } else {
+    if(mode&&(mode==="quarantine"||mode==="router"||await env.DB.prepare("SELECT 1 FROM router_secret_bindings WHERE router_id=? AND customer_id=?").bind(router,subject.customerId).first()))return quarantine(env.DB,router,subject.customerId,"Bound account missing or creation not permitted");
     if(!subject.create||!subject.ciphertext||!subject.profile)throw Error("Missing provisioning data");
     const password=await decryptPppoeSecret(subject.ciphertext,env.PPPOE_ENCRYPTION_KEY);
     await call("/ppp/secret","PUT",{name:subject.username,password,service:"pppoe",profile:subject.profile,comment:marker,disabled});
   }
-  if(!subject.enabled){
+  if(!subject.enabled&&mode!=="router"&&mode!=="quarantine"){
     const sessions=await call("/ppp/active?.proplist=.id,name,service&name="+encodeURIComponent(subject.username)+"&service=pppoe");
     if(!Array.isArray(sessions))throw Error("Invalid active sessions");
     for(const session of sessions){
@@ -135,7 +138,8 @@ async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv) {
   const verified=await list();
   if(!Array.isArray(verified)||verified.length!==1||verified[0].name!==subject.username||
      !["pppoe","any"].includes(verified[0].service)||String(verified[0].disabled)!==disabled||
-     (subject.create&&verified[0].profile!==subject.profile))throw Error("Readback mismatch");
+     ((!mode||mode==="erp"||mode==="hybrid")&&subject.create&&verified[0].profile!==subject.profile))throw Error("Readback mismatch");
+  if(mode&&!existing)await reconcileSecret(env,router,mode,subject,verified[0]);
 }
 export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>) {
   if((await routerMaintenance(env.DB,router.id)).paused){
@@ -143,15 +147,16 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
     await dbQueueMaintenance(env.DB,router.id,subject.customerId);
     return "queued";
   }
+  const policy=await readConflictPolicy(env.DB,router.id);
   for (const mode of [...rows].sort((a,b)=>a.priority-b.priority)) {
     if (!mode.enabled) continue;
     if (mode.mode_key==="outbound_agent") {
-      if(agentOnline(router.agent_last_seen) && await queue()) return "queued";
+      if(!policy&&agentOnline(router.agent_last_seen) && await queue()) return "queued";
       continue;
     }
     const start=Date.now();let error:string|null=null;
-    try {await withRest(env,router,mode,call=>applyPppoe(call,subject,env));}
-    catch(e){if(e instanceof AccountConflict)return "failed";error=failure(e);}
+    try {await withRest(env,router,mode,call=>applyPppoe(call,subject,env,router.id,policy?.mode??null));}
+    catch(e){if(e instanceof AccountConflict||e instanceof RouterConflict)return "failed";error=failure(e);}
     await recordHealth(env.DB,router.id,mode,error,error?null:Date.now()-start,!error);
     if(!error)return "applied";
   }

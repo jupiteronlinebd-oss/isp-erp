@@ -5,13 +5,17 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
 type Maintenance={paused:number;revision:number;outage_delay_minutes:number|null};
 type Candidate={id:number;source:number|null;source_name:string|null;name:string;client_code:string};
-type SettingsResult={reprovision?:boolean;snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
+type NightSettings={profiles:string[];schedule:{zone:string;start_min:number;end_min:number;base_profile:string;boost_profile:string;enabled:number;revision:number}|null};
+const clock=(minutes:number)=>String(Math.floor(minutes/60)).padStart(2,"0")+":"+String(minutes%60).padStart(2,"0");
+type SettingsResult={night?:NightSettings|null;canSetConflict?:boolean;conflict?:{mode:string;revision:number}|null;reprovision?:boolean;snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean}){
   const {t}=useUiLanguage();
   const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
   const [reprovision,setReprovision]=useState(false),[candidates,setCandidates]=useState<Candidate[]>([]),[selected,setSelected]=useState<number[]>([]),[cursor,setCursor]=useState(0);
+  const [night,setNight]=useState<NightSettings|null>(null);
+  const [canSetConflict,setCanSetConflict]=useState(false),[conflict,setConflict]=useState<SettingsResult["conflict"]>(null);
   const [snapshots,setSnapshots]=useState(false);
   const [maintenance,setMaintenance]=useState<Maintenance|null>(null);
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
@@ -35,7 +39,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
           const checked=await probe.json() as SettingsResult;
           if(probe.ok && checked.success)latest=checked.modes;
         }
-        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);setReprovision(j.reprovision===true);}
+        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);setReprovision(j.reprovision===true);setNight(j.night||null);setConflict(j.conflict);setCanSetConflict(j.canSetConflict===true);}
       }catch(e){if(!controller.signal.aborted)setMessage(e instanceof Error?e.message:"Connection check failed");}
       finally{loading=false;}
     }
@@ -85,6 +89,27 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
      <form onSubmit={e=>{e.preventDefault();const value=delay??String(maintenance.outage_delay_minutes??"");void updateMaintenance(!!maintenance.paused,value===""?null:Number(value));}}>
       <label>Outage alert delay (minutes) <input type="number" min="1" max="1440" value={delay??maintenance.outage_delay_minutes??""} placeholder="Use alert rule" onChange={e=>setDelay(e.target.value)}/></label> <button disabled={busy||delay===null}>Save delay</button>
      </form></div>}
+    {night&&canManage&&<details><summary>Off-peak night speed boost</summary><form key={String(id)+"-"+(night.schedule?.revision??0)} onSubmit={async e=>{
+     e.preventDefault();const f=new FormData(e.currentTarget);const minutes=(k:string)=>{const [h,m]=String(f.get(k)).split(":").map(Number);return 60*h+m;};
+     setBusy(true);
+     try{const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"night_schedule",router_id:id,schedule:{enabled:f.has("enabled")?1:0,zone:f.get("zone"),start_min:minutes("start"),end_min:minutes("end"),base_profile:f.get("base"),boost_profile:f.get("boost"),revision:night.schedule?.revision??0}})});
+      if(!r.ok)throw Error("Check router connection, profiles, time zone and schedule revision");const v=await r.json() as SettingsResult;setNight(v.night||null);setMessage("Schedule saved");
+     }catch(err){setMessage(err instanceof Error?err.message:"Could not save");}finally{setBusy(false);}
+    }}><label><input name="enabled" type="checkbox" defaultChecked={!!night.schedule?.enabled}/> Enable schedule</label>
+     <label>Time zone <input name="zone" required defaultValue={night.schedule?.zone||Intl.DateTimeFormat().resolvedOptions().timeZone}/></label>
+     <label>Start <input type="time" name="start" required defaultValue={clock(night.schedule?.start_min??0)}/></label>
+     <label>End <input type="time" name="end" required defaultValue={clock(night.schedule?.end_min??360)}/></label>
+     <label>Daytime profile <select name="base" required defaultValue={night.schedule?.base_profile||""}><option value="">Select</option>{night.profiles.map(p=><option key={p}>{p}</option>)}</select></label>
+     <label>Off-peak profile <select name="boost" required defaultValue={night.schedule?.boost_profile||""}><option value="">Select</option>{night.profiles.map(p=><option key={p}>{p}</option>)}</select></label>
+     <p>The scheduler changes the profile on verified ERP-owned PPPoE accounts and restores it after the window.</p><button disabled={busy}>Save schedule</button>
+    </form></details>}
+    {canSetConflict&&canManage&&<form key={id+":"+(conflict?.revision??0)} onSubmit={async e=>{
+     e.preventDefault();setBusy(true);const mode=String(new FormData(e.currentTarget).get("mode"));
+     try{const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"conflict_policy",router_id:id,revision:conflict?.revision??0,mode})});
+      const payload=await r.json() as SettingsResult;if(!r.ok)throw Error(payload.error||"Could not save policy");setConflict(payload.conflict);setMessage("Conflict policy saved");
+     }catch(err){setMessage(err instanceof Error?err.message:"Could not save");}finally{setBusy(false);}
+    }}><label>RouterOS conflict policy <select name="mode" defaultValue={conflict?.mode||"hybrid"}><option value="hybrid">Smart Hybrid Mode</option><option value="erp">ERP Master Mode</option><option value="router">Router Master Mode</option><option value="quarantine">Conflict Quarantine Mode</option></select></label>
+     <p>Enrollment uses authenticated REST to bind each ERP-owned secret to its RouterOS ID. Agent transports without identity readback hold writes.</p><button disabled={busy}>Save conflict policy</button></form>}
     {reprovision&&canManage&&<details><summary>Bulk push / Replace router</summary>
       <p>Select billing-only customers or customers on a stopped router in the same branch and POP. Their profile must already exist on this router. The agent applies queued changes after it connects.</p>
       <button type="button" disabled={busy} onClick={()=>void loadCandidates(0)}>Find eligible clients</button>

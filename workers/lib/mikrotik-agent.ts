@@ -376,7 +376,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
   // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
   // requested secret change before the next queued command is sent.
   const savedModes=await modesFor(env.DB,identity.routerId);
-  const deliver=!(await routerMaintenance(env.DB,identity.routerId)).paused && (!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
+  const deliver=!(await routerMaintenance(env.DB,identity.routerId,false,true)).paused && (!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
   const pending = !deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
     ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();

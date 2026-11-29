@@ -173,3 +173,57 @@ assert.equal(await moveCustomers(env,actor,1,rows),0);assert.equal(testDb.prepar
 assert.equal(testDb.prepare("SELECT router_id FROM customer_network_devices WHERE customer_id=11").get().router_id,1);
 console.log("PASS offline replacement, standalone bulk push, cross-branch denial and replay");
 }
+
+{
+ const {reconcileSecret}=require("../app/lib/router-conflict.server.ts");
+ const {encryptPppoeSecret,decryptPppoeSecret}=require("../app/lib/pppoe-secret.server.ts");
+ const db=new DatabaseSync(":memory:");
+ db.exec("CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY);INSERT INTO erp_mikrotik_routers VALUES(1);CREATE TABLE reseller_wallet_installation(tenant_id TEXT UNIQUE);INSERT INTO reseller_wallet_installation VALUES('owner_standalone');CREATE TABLE customers(id INTEGER PRIMARY KEY,username,archived_at,mikrotik_router_id,package_id,pppoe_secret_ciphertext,mikrotik_profile);CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id,mikrotik_profile_name);INSERT INTO customers VALUES(5,'alice',NULL,1,NULL,NULL,'Standard');");
+ db.exec(readFileSync("migrations/2026-12-04-router-conflict.sql","utf8"));
+ db.exec("INSERT INTO router_conflict_policies(router_id,tenant_id,mode) VALUES(1,'owner_standalone','hybrid')");
+ function stmt(sql,args=[]){const q=db.prepare(sql);return {bind:(...args)=>stmt(sql,args),first:()=>q.get(...args),run:()=>({meta:q.run(...args)})};}
+ const env={DB:{prepare:stmt},PPPOE_ENCRYPTION_KEY:Buffer.alloc(32,4).toString("base64")},sub={customerId:5,username:"alice",enabled:true};
+ const seen={".id":"*A",name:"alice",comment:"JupiterBD ERP customer 5",disabled:"true",password:"synthetic-router-password",profile:"Old","caller-id":"11:22:33:44:55:66"};
+ assert.deepEqual(await reconcileSecret(env,1,"hybrid",sub,seen),{disabled:"false",profile:"Standard"});
+ const cipher=db.prepare("SELECT pppoe_secret_ciphertext FROM customers").get().pppoe_secret_ciphertext;
+ assert.equal(await decryptPppoeSecret(cipher,env.PPPOE_ENCRYPTION_KEY),seen.password);
+ assert.deepEqual(await reconcileSecret(env,1,"erp",sub,{...seen,password:"other"}),{disabled:"false",profile:"Standard",password:seen.password});
+ await assert.rejects(()=>reconcileSecret(env,1,"quarantine",sub,seen),/differ/);
+ assert.deepEqual(await reconcileSecret(env,1,"router",sub,{...seen,disabled:"false"}),{});
+ assert.equal(db.prepare("SELECT mikrotik_profile FROM customers").get().mikrotik_profile,"Old");
+ await assert.rejects(()=>reconcileSecret(env,1,"hybrid",sub,{...seen,".id":"*B"}),/identity changed/);
+ console.log("PASS ERP, hybrid, router-authoritative and quarantine decisions and internal-ID replacement denial");
+}
+
+{
+ const cascade=require("../app/lib/mikrotik-cascade.server.ts"),original={routerFor:cascade.routerFor,modesFor:cascade.modesFor,withRest:cascade.withRest};
+ const {tickNightBoost,inNightWindow}=require("../app/lib/night-boost.server.ts");
+ const db=new DatabaseSync(":memory:");
+ db.exec(`CREATE TABLE settings(key PRIMARY KEY,value);INSERT INTO settings VALUES('enterprise.owner_standalone.night_boost','on');
+ CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active,connection_mode);INSERT INTO erp_mikrotik_routers VALUES(1,1,'direct_rest');
+ CREATE TABLE customers(id INTEGER PRIMARY KEY,username,archived_at,status,billing_status,protocol_type,mikrotik_router_id,package_id,mikrotik_profile);
+ INSERT INTO customers VALUES(1,'eve',NULL,'active','active','pppoe',1,NULL,'Day');
+ CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id,mikrotik_profile_name);CREATE TABLE customer_connection_control(customer_id,desired_state);
+ CREATE TABLE customer_mikrotik_service_desired(customer_id,desired_enabled,manual_override);
+ CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id UNIQUE);INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');
+ CREATE TABLE router_maintenance_policies(router_id,tenant_id,paused);`);
+ db.exec(readFileSync("migrations/2026-12-04-night-boost.sql","utf8"));
+ db.exec("INSERT INTO router_night_schedules VALUES(1,'owner_standalone',1,'UTC',1380,300,'Day','Night',1)");
+ function stmt(sql,args=[]){const q=db.prepare(sql);return {bind:(...a)=>stmt(sql,a),first:()=>q.get(...args),all:()=>({results:q.all(...args)}),run:()=>({meta:q.run(...args)})};}
+ const env={DB:{prepare:stmt},PAYMENT_POLICY_MODE:"owner_standalone"},time=Date.parse("2026-10-02T01:00:00Z");
+ assert.equal(inNightWindow("UTC",1380,300,time),true);
+ let profile="Day",writes=0;
+ try{
+  cascade.routerFor=async()=>({id:1});cascade.modesFor=async()=>[{enabled:1,mode_key:"direct_rest",priority:1}];
+  cascade.withRest=async(_e,_r,_m,work)=>work(async(path,method,patch)=>{
+   if(method==="PATCH"){assert.deepEqual(Object.keys(patch),["profile"]);assert.equal(path,"/ppp/secret/*A");profile=patch.profile;writes++;return null;}
+   return [{".id":"*A",name:"eve",profile,comment:"JupiterBD ERP customer 1",disabled:"false"}];
+  });
+  await tickNightBoost(env,time);assert.equal(profile,"Night");
+  await tickNightBoost(env,time+300000);assert.equal(writes,1);
+  db.exec("UPDATE settings SET value='off'");
+  await tickNightBoost(env,time+600000);assert.equal(profile,"Day");assert.equal(writes,2);
+  assert.equal(db.prepare("SELECT count(*) n FROM router_night_members").get().n,0);
+ }finally{Object.assign(cascade,original);}
+ console.log("PASS overnight profile-only boost, repeat tick and restoration after feature-off");
+}

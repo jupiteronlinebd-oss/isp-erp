@@ -93,7 +93,7 @@ export async function requestConnection(db:D1Database,customerId:number,desired:
 
 /** Send a small bounded batch; failed ACKs may be retried, but never mistaken for sync. */
 export async function pullConnectionCommands(db:D1Database,routerId:number):Promise<Response>{
- if((await routerMaintenance(db,routerId,true)).paused)return json({success:true,commands:[]});
+ if((await routerMaintenance(db,routerId,true,true)).paused)return json({success:true,commands:[]});
  // Configured routers send staff commands through the cascade. Keep legacy delivery for scheduled system intents.
  let cascade=false;
  try{cascade=!!await db.prepare("SELECT 1 AS ok FROM mikrotik_router_connection_modes m JOIN network_ingest_routers ir ON ir.mikrotik_router_id=m.router_id WHERE ir.id=? LIMIT 1").bind(routerId).first();}

@@ -1632,6 +1632,7 @@ export default {
       if(event.cron==="0 2 * * *")await rollupNmsMetrics(env.DB);
       return;
     }
+    if(event.cron==="*/5 * * * *")ctx.waitUntil(import("../app/lib/night-boost.server").then(m=>m.tickNightBoost(env,event.scheduledTime)).catch(()=>console.warn("Night schedule unavailable")));
     // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
     // Keep the existing 5-minute invoice queue, operator PPPoE controls, and
     // the original HRM / BTRC schedule and all storage retention untouched.

@@ -31,7 +31,7 @@ const payment=loadTs("app/lib/payment-settlement.server.ts",{"./enterprise-contr
 const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts");
 const deny=()=>{throw Error("Unexpected device write or transport")};
 const agents=loadTs("workers/lib/mikrotik-agent.ts",{
- "../../app/lib/router-maintenance.server":loadTs("app/lib/router-maintenance.server.ts"),
+ "../../app/lib/router-maintenance.server":loadTs("app/lib/router-maintenance.server.ts",{"./router-conflict.server":{readConflictPolicy:async()=>null}}),
  "../../app/lib/ipam-router-binding.server":{claimAddressBinding:deny,acknowledgeAddressBinding:deny},
  "../../app/lib/mikrotik-collection.server":loadTs("app/lib/mikrotik-collection.server.ts"),
  "../../app/lib/mikrotik-cascade.server":{modesFor:deny},
