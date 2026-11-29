@@ -1,3 +1,4 @@
+import {prorateActivation,activationCycleSql} from "./billing-proration.server";
 type MonthlyBillingInput = {
   period: string;
   dueDate: string;
@@ -11,6 +12,7 @@ type MonthlyBillingInput = {
   fixedBillingDay: number;
   dueDay: number;
   asOfDate: string;
+  activationCatchUp?:boolean;
 };
 
 export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
@@ -30,19 +32,30 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
   const clientDueFilter = input.generationMode === "client_billing_date"
     ? `AND (c.billing_start_month IS NULL OR c.billing_start_month <= cycle.period) AND ${clientIssueDate} <= ?`
     : "";
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(input.asOfDate))throw Error("Invalid billing date");
+  const enabled=await prorateActivation(db);
+  const day=input.generationMode==="client_billing_date"?"coalesce(c.billing_day,cycle.fixed_billing_day)":"cycle.fixed_billing_day";
+  const cycle=activationCycleSql(issueDateExpr,day,"'"+input.asOfDate+"'");
+  const amount=enabled?cycle.amount:"round(c.monthly_bill, 2)";
+  const activationFilter=enabled?"AND EXISTS(SELECT 1 FROM settings WHERE key='billing.prorate_activation_cycle' AND value='1') AND "+cycle.eligible+(input.activationCatchUp?" AND "+cycle.start+">"+issueDateExpr+" AND "+cycle.end+">'"+input.asOfDate+"'":""):input.activationCatchUp?"AND 0":"";
+  const billedOn=enabled?"max("+issueDateExpr+",coalesce("+cycle.start+","+issueDateExpr+"))":issueDateExpr;
+  const nextDueMonth="date("+dueDateExpr+",'start of month','+1 month')";
+  const nextDue="date("+nextDueMonth+",printf('+%d days',min(cycle.due_day,cast(strftime('%d',date("+nextDueMonth+",'+1 month','-1 day')) as integer))-1))";
+  const payableOn=enabled?"CASE WHEN "+dueDateExpr+"<"+billedOn+" THEN "+nextDue+" ELSE "+dueDateExpr+" END":dueDateExpr;
   const statements = [
     db.prepare(`
       INSERT OR IGNORE INTO invoices
         (invoice_number, customer_id, package_id, amount, status, issue_date, due_date, notes, billing_period, billing_run_id)
       SELECT
         'JBD-' || replace(cycle.period, '-', '') || '-' || upper(hex(randomblob(8))),
-        c.id, c.package_id, round(c.monthly_bill, 2), 'unpaid', ${issueDateExpr}, ${dueDateExpr},
+        c.id, c.package_id, ${amount}, 'unpaid', ${billedOn}, ${payableOn},
         'Monthly bill for ' || cycle.period, cycle.period, cycle.run_id
       FROM customers c
       CROSS JOIN (SELECT ? AS period, ? AS issue_date, ? AS due_date, ? AS run_id, ? AS due_day, ? AS fixed_billing_day) cycle
       WHERE c.archived_at IS NULL
         AND lower(c.status) = 'active'
         AND round(coalesce(c.monthly_bill, 0), 2) > 0
+        ${activationFilter}
         ${clientDueFilter}
         AND NOT EXISTS (
           SELECT 1 FROM invoices existing
@@ -68,6 +81,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
         (run_id,billing_period,due_date,initiated_by,initiated_by_name,initiated_by_email,source,invoice_count,total_amount,sms_requested,email_requested)
       SELECT ?, ?, ?, ?, ?, ?, ?, COUNT(*), coalesce(SUM(amount),0), ?, ?
       FROM invoices WHERE billing_run_id=?
+      ${input.activationCatchUp?"HAVING count(*)>0":""}
     `).bind(runId, input.period, input.dueDate, input.initiatedBy, input.initiatedByName,
       input.initiatedByEmail, input.source, input.notifySms ? 1 : 0, input.notifyEmail ? 1 : 0, runId)
   ];
@@ -103,22 +117,29 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
   const mode = settings.generation_mode === "client_billing_date" ? "client_billing_date" : "monthly_fixed_date";
   const fixedDay = Number(settings.fixed_billing_day || settings.billing_day || 1);
   if (Number(parts.hour) !== Number(settings.billing_hour) || Number(parts.minute) !== Number(settings.billing_minute)) return null;
-  if (mode === "monthly_fixed_date" && Number(parts.day) !== Math.min(fixedDay, new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate())) return null;
-  const period = `${parts.year}-${parts.month}`;
+  const actualDay=Math.min(fixedDay,new Date(Date.UTC(Number(parts.year), Number(parts.month),0)).getUTCDate());
+  const activationCatchUp=mode==="monthly_fixed_date"&&Number(parts.day)!==actualDay;
+  if(activationCatchUp&&!await prorateActivation(db))return null;
+  const period = activationCatchUp&&Number(parts.day)<actualDay?new Date(Date.UTC(Number(parts.year),Number(parts.month)-2,1)).toISOString().slice(0,7): `${parts.year}-${parts.month}`;
   const dueDay = Number(settings.invoice_due_day || settings.due_day || 10);
-  const lastDay = new Date(Date.UTC(Number(parts.year), Number(parts.month), 0)).getUTCDate();
+  const lastDay = new Date(Date.UTC(Number(period.slice(0,4)), Number(period.slice(5)), 0)).getUTCDate();
   const effectiveFixedDay = Math.min(fixedDay,lastDay);
   const invoiceDuePeriod = dueDay < effectiveFixedDay
-    ? new Date(Date.UTC(Number(parts.year),Number(parts.month),1)).toISOString().slice(0,7)
+    ? new Date(Date.UTC(Number(period.slice(0,4)),Number(period.slice(5)),1)).toISOString().slice(0,7)
     : period;
   const [dueYear,dueMonth] = invoiceDuePeriod.split("-").map(Number);
   const dueDate = `${invoiceDuePeriod}-${String(Math.min(dueDay,new Date(Date.UTC(dueYear,dueMonth,0)).getUTCDate())).padStart(2,"0")}`;
-  return generateMonthlyInvoices(db, {
+  const details:MonthlyBillingInput={
     period, dueDate, initiatedBy: null, initiatedByName: "Monthly billing scheduler",
-    initiatedByEmail: "system@jupiterbd.net", source: "scheduled",
+    initiatedByEmail: "", source: "scheduled", activationCatchUp,
     notifySms: Boolean(settings.notify_sms), notifyEmail: Boolean(settings.notify_email),
     generationMode: mode, fixedBillingDay: fixedDay, dueDay,
     asOfDate: `${parts.year}-${parts.month}-${parts.day}`
-  });
+  };
+  if(mode==="client_billing_date"&&await prorateActivation(db)){
+    const previous=new Date(Date.UTC(Number(parts.year),Number(parts.month)-2,1)).toISOString().slice(0,7);
+    await generateMonthlyInvoices(db,{...details,period:previous,activationCatchUp:true});
+  }
+  return generateMonthlyInvoices(db,details);
 }
 

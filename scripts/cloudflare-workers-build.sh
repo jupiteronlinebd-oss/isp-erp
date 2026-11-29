@@ -62,6 +62,7 @@ node scripts/test-btrc-ha-kit.mjs
 node scripts/test-local-archive-policy.mjs
 node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
+node scripts/test-billing-proration.mjs
 python3 scripts/test-nms-onu-pppoe-mapping.py
 node --experimental-vm-modules scripts/test-staff-api-scope.mjs
 node --experimental-vm-modules scripts/test-dashboard-scope.mjs
