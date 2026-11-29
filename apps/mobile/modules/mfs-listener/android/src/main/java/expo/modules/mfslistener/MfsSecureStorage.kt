@@ -44,6 +44,16 @@ internal class MfsSecureStorage(context: Context) {
       prefs.edit().putString(name,Base64.encodeToString(raw,Base64.NO_WRAP)).commit()
     }.getOrDefault(false)
   }
-  fun clear(): Boolean = synchronized(lock) { prefs.edit().clear().commit() }
+  fun clear(): Boolean = synchronized(lock) {
+    if(runCatching { prefs.edit().clear().commit() }.getOrDefault(false))return@synchronized true
+    // A failed preference commit can leave ciphertext on disk after restart.
+    // Invalidate only this listener's dedicated key, not the ERP session store.
+    // Old ciphertext cannot be decrypted using a subsequently generated key.
+    runCatching {
+      val ks=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+      if(ks.containsAlias(alias))ks.deleteEntry(alias)
+      !ks.containsAlias(alias)
+    }.getOrDefault(false)
+  }
   companion object { private val lock=Any() }
 }
