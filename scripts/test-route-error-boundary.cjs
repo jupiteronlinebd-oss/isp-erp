@@ -11,10 +11,41 @@ const { renderToStaticMarkup } = require('react-dom/server');
 let routeError;
 let apiCalls = 0;
 const unexpected = () => { apiCalls++; throw new Error('Error presentation must not invoke a server API'); };
+// Only the root/shell fixtures may resolve SMS. These tests must never
+// expose credentials or send a message. Keep unrelated import guards strict.
+const smsFixture = Object.freeze({
+  SMS_MODULE_SETTING: 'sms_module_enabled',
+  SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:'relay',bulksmsbd:'relay',greenweb:'relay',elitbuzz:'relay',mimsms:'relay',alpha_sms:'relay',adn_digital:'relay',custom_bd_http:'relay',twilio:'twilio',vonage:'vonage',infobip:'infobip',meta_whatsapp_cloud:'meta',whatsapp_qr_api:'relay',telegram_bot:'telegram',viber:'viber',android_sim_gateway:'relay'}),
+  isSmsModuleEnabled: async () => false,
+  smsGatewayConfigured: async () => false,
+  revealSmsGatewayCredentials: unexpected,
+  saveSmsGatewayCredentials: unexpected,
+  renderSmsTemplate: unexpected,
+  sendSmsViaVault: unexpected,
+  sendSms: unexpected,
+  getSmsConfig: unexpected,
+});
+const isSmsFixtureImport = name => ['./lib/sms','../lib/sms','~/lib/sms'].includes(name);
 const output = ts.transpileModule(fs.readFileSync(path.resolve('app/root.tsx'), 'utf8'), {
   fileName: 'root.tsx',
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
+const appearanceLibrary = {}, appearanceShell = {};
+const transpileFixture = file => ts.transpileModule(fs.readFileSync(file,'utf8'), {
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+}).outputText;
+vm.runInNewContext(transpileFixture('app/lib/erp-appearance.ts'), {exports:appearanceLibrary});
+vm.runInNewContext(transpileFixture('app/components/ThemeAppearanceProvider.tsx'), {
+  exports:appearanceShell,
+  require(name) {
+    if(name==='../lib/erp-appearance')return appearanceLibrary;
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    throw Error('Unexpected appearance dependency: '+name);
+  },
+});
+const featureProjection={},featureProvider={};
+vm.runInNewContext(transpileFixture('app/lib/feature-config.ts'),{exports:featureProjection});
+vm.runInNewContext(transpileFixture('app/components/FeatureFlagProvider.tsx'),{exports:featureProvider,require(name){if(name==='react'||name==='react/jsx-runtime')return require(name);if(name==='../lib/feature-config')return featureProjection;throw Error('Unexpected feature provider dependency: '+name);}});
 const exported = {};
 // Exercise the real update hook during shell SSR without a browser or network.
 // Effects stay deferred until hydration; error presentation must never call it.
@@ -35,12 +66,15 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/lib/customer-updates.
 vm.runInNewContext(output, {
   exports: exported,
   require(specifier) {
+    if (isSmsFixtureImport(specifier)) return smsFixture;
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === 'react-router') return {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
     if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (specifier === './components/FeatureFlagProvider') return featureProvider;
+    if (specifier === './components/ThemeAppearanceProvider') return appearanceShell;
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
     if (specifier === './lib/customer-updates') return customerUpdates;
     if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected, sessionVerifyReason: unexpected };
@@ -122,6 +156,7 @@ const localSearch = React.createElement('form', {method:'get',action:'/billing/l
 const shell = {};
 vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetch:unexpected,
   require(name) {
+    if (isSmsFixtureImport(name)) return smsFixture;
     if(name==='react'||name==='react/jsx-runtime')return require(name);
     if(name==='react-router')return {useLoaderData:()=>shellData,useLocation:()=>({pathname:shellPath,hash:''}),NavLink:link,Outlet:()=>localSearch};
     if(name==='./components/CustomerSearch')return searchModule;
@@ -134,7 +169,9 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='./lib/ui-language-context')return {UiLanguageContext:React.createContext('en')};
     if(name==='./components/PageHelp')return {PageHelp:()=>null};
     if(name==='./components/StaffAccountMenu')return {StaffAccountMenu:()=>null};
-    if(name==='./components/ErpAppearance')return {ErpAppearance:()=>null};
+    if(name==='./components/ErpAppearance')return {ErpAppearance:()=>null,AppearanceModeToggle:()=>null};
+    if(name==='./components/FeatureFlagProvider')return featureProvider;
+    if(name==='./components/ThemeAppearanceProvider')return appearanceShell;
     if(name==='./components/SessionLocationGuard'||name==='./components/StaffErpPageAudit')return {default:()=>null};
     if(name.endsWith('.css')||name.startsWith('./lib/')||name==='./components/PublishedUi'||name==='./locales')return {};
     throw Error('Unexpected shell dependency: '+name);
@@ -228,6 +265,7 @@ void (async () => {
   vm.runInNewContext(output, {
     exports: rootExports,
     require(name) {
+      if (isSmsFixtureImport(name)) return smsFixture;
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'react-router') return {};
       if (name === './lib/language-preference') return { requestLanguage: () => 'bn' };
@@ -273,6 +311,8 @@ void (async () => {
       };
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
       if (name === './lib/customer-updates') return customerUpdates;
+      if (name === './components/FeatureFlagProvider') return featureProvider;
+      if (name === './components/ThemeAppearanceProvider') return appearanceShell;
       if (name === './lib/erp-appearance') return { appearanceKey: 'erp.appearance', validAppearance: () => false };
       if (name.endsWith('.css')) return {};
       if ([

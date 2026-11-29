@@ -539,3 +539,60 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
   if(part==="monitor")return telemetryInstaller;
   return telemetryInstaller + "\n\n" + agentInstaller;
 }
+
+
+// Owner-frozen v7 template planning. The legacy installer above remains
+// byte-for-byte unchanged. Never inject real credentials into review output.
+export const frozenV7SyncIntervals=[10,15,20,30] as const;
+export type FrozenV7Interval=typeof frozenV7SyncIntervals[number];
+export type FrozenV7Mode="agent"|"hybrid";
+export type FrozenV7Brand={organizationName?:string|null;brandShortName?:string|null;customPrefix?:string|null};
+const validV7Slug=(value:string)=>/^[a-z][a-z0-9-]{0,31}$/.test(value)&&!value.endsWith("-")&&!value.includes("--");
+export function resolveV7ScriptSlug(brand:FrozenV7Brand):string{
+ const explicit=brand.customPrefix?.trim()||"";
+ if(explicit){
+  const candidate=explicit.toLowerCase();
+  if(!validV7Slug(candidate))throw Error("Invalid configured RouterOS script prefix");
+  return candidate;
+ }
+ for(const raw of [brand.brandShortName,brand.organizationName]){
+  if(typeof raw!=="string"||raw.length>500)continue;
+  // Select an entire safe ASCII word, not a fragment of a Unicode name.
+  for(const word of raw.trim().split(/\s+/u)){
+   const candidate=word.toLowerCase();
+   if(validV7Slug(candidate))return candidate;
+  }
+ }
+ return "isp";
+}
+export function frozenV7ScriptNames(slug:string){
+ if(!validV7Slug(slug))throw Error("Invalid RouterOS script prefix");
+ return {pppoe:slug+"-erp-pppoe-sync",monitor:slug+"-erp-monitor-readonly"};
+}
+export function frozenV7Review(policyText:string,brand:FrozenV7Brand,mode:FrozenV7Mode,interval:FrozenV7Interval){
+ if(mode!=="agent"&&mode!=="hybrid")throw Error("Frozen v7 templates are limited to Agent/Hybrid review");
+ if(!(frozenV7SyncIntervals as readonly number[]).includes(interval))throw Error("Unsupported RouterOS synchronization interval");
+ const slug=resolveV7ScriptSlug(brand),names=frozenV7ScriptNames(slug);
+ const fence=String.fromCharCode(96).repeat(3);
+ const pattern=new RegExp("^"+fence+"routeros\\s*\\r?\\n([\\s\\S]*?)\\r?\\n"+fence+"\\s*$","gm");
+ const blocks=Array.from(policyText.matchAll(pattern),m=>m[1]);
+ if(blocks.length!==2)throw Error("Expected exactly two owner-frozen RouterOS source templates");
+ const specs=[
+  {kind:"pppoe" as const,suffix:"-erp-pppoe-sync",intervalKey:"SYNC_INTERVAL",policy:"read,write,test"},
+  {kind:"monitor" as const,suffix:"-erp-monitor-readonly",intervalKey:"MONITOR_INTERVAL",policy:"read,test"}
+ ];
+ const templates=specs.map((spec,i)=>{
+  const source=blocks[i],placeholder="{{ISP_SLUG}}"+spec.suffix;
+  const keys=Array.from(new Set(Array.from(source.matchAll(/\{\{([A-Z_]+)\}\}/g),m=>m[1]))).sort();
+  const expected=["ISP_SLUG","EXPECTED_SERIAL","ERP_BASE_URL","ROUTER_ID","AGENT_TOKEN",spec.intervalKey].sort();
+  if(JSON.stringify(keys)!==JSON.stringify(expected)||source.split(':local scriptName "'+placeholder+'";').length!==2||
+     !source.includes("policy="+spec.policy)||!source.includes("check-certificate=yes"))throw Error("Frozen RouterOS source contract changed");
+  // Preserve all owner-frozen escapes, syntax and business behavior. Only
+  // substitute nonsecret validated preview fields; never return an installable
+  // script or replace existing names/schedulers automatically.
+  return {kind:spec.kind,name:names[spec.kind],schedulerName:names[spec.kind],policy:spec.policy,
+   source:source.replaceAll("{{ISP_SLUG}}",slug).replaceAll("{{"+spec.intervalKey+"}}",String(interval)+"s")};
+ });
+ return {slug,mode,interval,templates,installAllowed:false as const};
+}
+export type FrozenV7Review=ReturnType<typeof frozenV7Review>;

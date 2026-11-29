@@ -17,7 +17,7 @@ import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { readDailyBillingPreflight } from "../app/lib/daily-billing-preflight";
 // @ts-expect-error Existing JavaScript module has no declaration; covered by month-end regression tests.
 import { runMonthEndCustomerInactivity } from "../app/lib/customer-month-end-inactivity.server.mjs";
-import { sendSms } from "../app/lib/sms";
+import { isSmsModuleEnabled, sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
@@ -25,6 +25,7 @@ import { listTelemetryRegistrations, registerScopedHttpsRouter } from "../app/li
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
 import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
 import { normalizePingTargetAddress } from "../app/lib/network-ping-target-address";
+import {frozenIngressEnabled,normalizeFrozenHeartbeat,handleFrozenPppoeIngress,type FrozenIngestEnv} from "./lib/mikrotik-frozen-ingest";
 
 
 import {encryptRouterPassword,decryptRouterPassword,routerHostIsPublic} from "../app/lib/mikrotik-credentials.server";
@@ -638,6 +639,12 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
   let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return Response.json({success:false,error:"Request body must be valid UTF-8."},{status:400});}
   let body:any;try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  let frozenSnapshot=false;
+  if(!ipamOnly&&agent&&frozenIngressEnabled(env as FrozenIngestEnv,request)&&body?.event_type==="heartbeat"&&!Object.hasOwn(body,"event_id")){
+    const normalized=await normalizeFrozenHeartbeat(env as FrozenIngestEnv,request,routerId,body);
+    if(!normalized)return Response.json({success:false,error:"Invalid or unauthorized frozen v7 heartbeat."},{status:403,headers:{"Cache-Control":"no-store"}});
+    body=normalized;frozenSnapshot=true;
+  }
   const eventId=typeof body?.event_id==="string"?body.event_id.trim():"";
   const eventType=String(body?.event_type||"");
   const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
@@ -678,7 +685,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     const cpu=Number(body?.cpu_load),free=Number(body?.free_memory),total=Number(body?.total_memory);
     if((identity&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,64}$/.test(identity))||(board&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,80}$/.test(board))||(version&&!/^[A-Za-z0-9._+() -]{1,40}$/.test(version))||(uptime&&!/^[A-Za-z0-9 dhmsw:,.+-]{1,80}$/.test(uptime))||!Number.isFinite(cpu)||cpu<0||cpu>100||!Number.isSafeInteger(free)||free<0||!Number.isSafeInteger(total)||total<0||free>total)
       return Response.json({success:false,error:"router_snapshot contains invalid metadata."},{status:400});
-    inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')").bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
+    inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')"+(frozenSnapshot?" WHERE network_router_telemetry.source_timestamp<excluded.source_timestamp":"")).bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
   }else if(eventType==="ping_sample"){
     const target=String(body?.target_key||"").toLowerCase();
     const labels:Record<string,string>={google:"Google",facebook:"Facebook",youtube:"YouTube",whatsapp:"WhatsApp",imo:"IMO",cloudflare:"Cloudflare",gateway:"Gateway"};
@@ -739,7 +746,7 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     }
     if(!inserted)inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_ingest_events (router_id,event_id,event_type,device_id,status,latency_ms,packet_loss,source_timestamp) VALUES (?,?,?,?,?,?,?,?)").bind(routerId,eventId,eventType,deviceId,status,latency,loss,isoTimestamp).run();
   }
-  if(eventType!=="router_snapshot"&&Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
+  if((eventType!=="router_snapshot"||frozenSnapshot)&&Number(inserted.meta?.changes||0)===0)return Response.json({success:true,duplicate:true},{headers:{"Cache-Control":"no-store"}});
   await env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId).run();
   await env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId).run();
   if(eventType==="device_status"&&deviceId&&status){
@@ -1332,7 +1339,7 @@ function requiredPermission(path: string, method: string): string | null {
 }
 
 type InvoiceNoticeRow = {
-  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number;
+  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number; status:string; updated_at:string;
   customer_name:string; phone:string|null; email:string|null;
   invoice_number:string; amount:number; due_date:string|null;
 };
@@ -1340,33 +1347,44 @@ type InvoiceNoticeRow = {
 async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
   const db=env.DB;
   const {results}=await db.prepare(`
-    SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
+    SELECT q.id,q.invoice_id,q.channel,q.attempts,q.status,q.updated_at,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
       i.invoice_number,i.amount,i.due_date
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
     JOIN customers c ON c.id=i.customer_id
-    WHERE (q.status IN ('queued','failed') AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
-       OR (q.status='sending' AND q.updated_at<datetime('now','-30 minutes'))
+    WHERE ((q.status IN ('queued','failed') AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
+       OR (q.status='sending' AND q.updated_at<datetime('now','-30 minutes')))
+      AND (q.channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1'))
     ORDER BY q.id LIMIT ?
   `).bind(limit).all<InvoiceNoticeRow>();
 
   for(const row of results||[]) {
-    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND ((status IN ('queued','failed') AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (status='sending' AND updated_at<datetime('now','-30 minutes')))`)
-      .bind(row.id).run();
+    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND status=? AND attempts=? AND updated_at=? AND (channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')) AND ((status IN ('queued','failed') AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (status='sending' AND updated_at<datetime('now','-30 minutes')))`)
+      .bind(row.id,row.status,row.attempts,row.updated_at).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
-    let result:{success:boolean;error?:string};
-    const publicAppUrl=((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL||"https://portal.jupiterbd.net").trim().replace(/\/+$/,"");
-    const portalUrl=`${publicAppUrl}/client/login`;
+    let result:{success:boolean;skipped?:boolean;error?:string};
+    // Never default a portable tenant's customer link to another ISP.
+    let portalUrl = "";
+    try {
+      const configured = new URL(((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL||"").trim());
+      if(configured.protocol==="https:"&&!configured.username&&!configured.password)portalUrl=new URL("/client/login",configured).href;
+    } catch {/* Omit an unavailable public link. */}
     try {
       if(row.channel==="sms") {
-        const message=`JupiterBD: Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}. Sign in: ${portalUrl}`;
-        result=row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
+        const message=`Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}.${portalUrl?" Sign in: "+portalUrl:""}`;
+        result=!await isSmsModuleEnabled(db)?{success:false,skipped:true}:row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
       } else {
         result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,amount:Number(row.amount),dueDate:row.due_date||null}):{success:false,error:"Customer email missing"};
       }
     } catch(error) {
       result={success:false,error:error instanceof Error?error.message:"Notification provider request failed"};
+    }
+    if(result.skipped) {
+      // An OFF race after claim must not log a provider error or spend a retry.
+      await db.prepare("UPDATE invoice_notification_queue SET status=?,attempts=?,updated_at=? WHERE id=? AND status='sending' AND attempts=?")
+        .bind(row.status,row.attempts,row.updated_at,row.id,attempts).run();
+      continue;
     }
     const notConfigured=result.error?.toLowerCase().includes("not configured")===true;
     const status=result.success?"sent":notConfigured?"not_configured":"failed";
@@ -1413,7 +1431,7 @@ export default {
     }
     // Both heartbeat actions authenticate and renew only the caller’s own session.
     // Only the exact POST evidence resource route has independent device authentication.
-    const publicPaths = new Set([...(page==="/internet-expired"&&["GET","HEAD"].includes(request.method)?["/internet-expired"]:[]),"/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config",...(path==="/api/mfs-personal-webhook"&&request.method==="POST"?["/api/mfs-personal-webhook"]:[])]);
+    const publicPaths = new Set([...(path==="/api/support/consent-diagnostics"&&request.method==="GET"&&(env as Env & {ERP_SUPPORT_MODE?:string}).ERP_SUPPORT_MODE==="consent-diagnostics-v1"?[path]:[]),...(page==="/install"&&["GET","HEAD"].includes(request.method)&&(env as Env & {ERP_INSTALL_MODE?:string}).ERP_INSTALL_MODE==="isolated-d1-v1"?["/install"]:[]),...(page==="/internet-expired"&&["GET","HEAD"].includes(request.method)?["/internet-expired"]:[]),"/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config",...(path==="/api/mfs-personal-webhook"&&request.method==="POST"?["/api/mfs-personal-webhook"]:[])]);
     // Exact provider ingress for separately admitted commercial merchants.
     // The route still authenticates the existing encrypted merchant contract,
     // and cannot fall through into the legacy ISP settlement path.
@@ -1447,6 +1465,8 @@ export default {
       if(!Number.isSafeInteger(id)||id<=0)return securityHeaders(Response.json({error:"Valid telemetry router ID required."},{status:400}));
       return securityHeaders(await handleNetworkIngest(request,env,id,true));
     }
+    const frozenPppoePath=path.match(/^\/api\/network-ingest\/([1-9]\d*)\/pppoe(?:\/(ack|backup))?$/);
+    if(frozenPppoePath&&frozenIngressEnabled(env as FrozenIngestEnv,request))return securityHeaders(await handleFrozenPppoeIngress(request,env as FrozenIngestEnv,Number(frozenPppoePath[1]),frozenPppoePath[2]==="ack"?"ack":frozenPppoePath[2]==="backup"?"backup":"sync"));
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
       return securityHeaders(await handleNetworkIngest(request,env,id));

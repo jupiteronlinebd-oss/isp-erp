@@ -350,7 +350,7 @@ export default function BillingListPage(){
     refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
     download:d.canBulk&&<button disabled={!selected.length||bulkBusy} onClick={downloadInvoices}/>,
     sync:d.canSync&&<button disabled={!selected.length||bulkBusy} onClick={syncSelected}/>,
-    sms:d.canNotify&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,
+    sms:d.canNotify&&d.smsConfigured&&<button disabled={!selected.length||!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}/>,
     email:d.canNotify&&<button disabled={!selected.length||!d.emailConfigured||bulkBusy} onClick={()=>notifySelected("email")}/>,
     ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,d.canBulk&&<button disabled={!selected.length} onClick={()=>setBulkMode(key)}/>])),
     clear:<button disabled={!selected.length||bulkBusy} onClick={()=>{setSelected([]);setBulkMode("");}}/>
@@ -548,7 +548,7 @@ export default function BillingListPage(){
   </section>
   {selected.length>0&&<div className="roster-bulk-bar" role="region" aria-label={t("Selected clients")}>
     <strong>{selected.length} {t("selected")}</strong>
-    {d.canNotify&&d.listView.items.some(item=>item.id==="sms")&&<button type="button" disabled={!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}>{t("Send Bulk SMS")}</button>}
+    {d.canNotify&&d.smsConfigured&&d.listView.items.some(item=>item.id==="sms")&&<button type="button" disabled={!d.smsConfigured||bulkBusy} onClick={()=>notifySelected("sms")}>{t("Send Bulk SMS")}</button>}
     {d.canNotify&&<button type="button" disabled title={t("Selected-client generation unavailable; use the authorized billing run for a complete month")}>{t("Generate Invoice")}</button>}
     <CustomerConnectionBulkControl ids={selected} allowed={d.canBulk&&d.canSync&&d.listView.items.some(item=>item.id==="c18")} onUpdated={()=>revalidator.revalidate()}/>
     <button type="button" onClick={()=>{setSelected([]);setBulkMode("");}}>{t("Clear Selection")}</button>

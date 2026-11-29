@@ -406,7 +406,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
             refresh:<button disabled={revalidator.state!=="idle"} onClick={()=>revalidator.revalidate()}/>,
             download:canBillingView&&<button disabled={downloadInvoicesDisabled} onClick={downloadInvoices}/>,
             sync:canSync&&<button disabled={!selected.length||statusSyncBusy} onClick={()=>void syncSelected()}/>,
-            sms:canNotify&&<button disabled={!selected.length||!smsConfigured||bulkBusy} onClick={()=>void notifySelected("sms")}/>,
+            sms:canNotify&&smsConfigured&&<button disabled={!selected.length||!smsConfigured||bulkBusy} onClick={()=>void notifySelected("sms")}/>,
             email:canNotify&&<button disabled={!selected.length||!emailConfigured||bulkBusy} onClick={()=>void notifySelected("email")}/>,
             ...Object.fromEntries(Object.keys(bulkActions).map(key=>["bulk-"+key,canBulk&&<button disabled={!selected.length} onClick={()=>{
               setBulkAction(key);setBulkValue(key==="set-status"?"inactive":key==="set-vip"?"true":"");setBulkOpen(true);

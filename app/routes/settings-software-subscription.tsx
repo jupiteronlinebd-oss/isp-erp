@@ -1,4 +1,6 @@
 import { useState } from "react";
+import {SupportConsentPanel} from "../components/SupportConsentPanel";
+import {supportConsentAvailable,type SupportConsentEnv} from "../lib/tenant-support-consent.server";
 import { Form, useActionData, useLoaderData, useNavigation, type LoaderFunctionArgs, type ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { readSoftwareSubscription, subscriptionKey, validSubscription } from "../lib/software-subscription";
@@ -9,12 +11,14 @@ async function requireManager(env: AuthEnv, request: Request) {
   if (!actor || !hasPermission(actor, "settings.subscription.manage")) {
     throw new Response("Software subscription management permission required", { status: 403 });
   }
+  return actor;
 }
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   const env = context.cloudflare.env as AuthEnv;
-  await requireManager(env, request);
-  return readSoftwareSubscription(env.DB);
+  const actor=await requireManager(env, request);
+  const settings=await readSoftwareSubscription(env.DB);
+  return {...settings,supportConsent:await supportConsentAvailable(env as SupportConsentEnv,request,actor)};
 }
 export async function action({ context, request }: ActionFunctionArgs) {
   if (request.method !== "POST" || !isSameOrigin(request)) throw new Response("Invalid request", { status: 403 });
@@ -55,5 +59,6 @@ export default function SoftwareSubscriptionSettings() {
       <button type="submit" disabled={navigation.state !== "idle"}>{t("Save")}</button>
       {result?.saved && navigation.state === "idle" && <output>{t("Subscription settings saved.")}</output>}
     </Form>
+    {settings.supportConsent&&<SupportConsentPanel/>}
   </main>;
 }

@@ -21,13 +21,15 @@ const auth = {
   hasPermission: (actor, key) => !!actor && (actor.permissions.includes('*') || actor.permissions.includes(key)),
   isSameOrigin: request => request.headers.get('Origin') === new URL(request.url).origin,
   currentStaffPermissions: async () => principal?.permissions || [],
+  verifyPassword: async () => {throw new Error('Unexpected SMS password re-authentication in legacy staff scope fixture');},
   digestHex: async value => Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))).toString('hex'),
 };
 const mocks = {
   'auth.server.ts': auth,
   'pppoe-secret.server.ts': {encryptPppoeSecret: async () => {throw new Error('Unexpected credential write');}},
   'nid-encryption.server.ts': {encryptNid: async () => {throw new Error('Unexpected NID write');}},
-  'sms.ts': {sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
+  'sms.ts': {smsGatewayCredentialFields: () => {throw new Error('Unexpected gateway credential field lookup in legacy staff scope fixture');},SMS_GATEWAY_PRESETS: Object.freeze({ssl_wireless:"relay",bulksmsbd:"relay",greenweb:"relay",elitbuzz:"relay",mimsms:"relay",alpha_sms:"relay",adn_digital:"relay",custom_bd_http:"relay",twilio:"twilio",vonage:"vonage",infobip:"infobip",meta_whatsapp_cloud:"meta",whatsapp_qr_api:"relay",telegram_bot:"telegram",viber:"viber",android_sim_gateway:"relay"}),revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},renderSmsTemplate: () => {throw new Error('Unexpected template rendering in legacy staff scope fixture');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false,isSmsModuleEnabled: async () => sqlite.prepare("SELECT value FROM settings WHERE key='sms_module_enabled'").get()?.value === '1',sendSms: async (_db,phone,message) => {notificationCalls++; sentMessages.push({phone,message}); return smsOutcome;},getSmsConfig: async () => ({apiUrl:smsGatewayReady?'https://gateway.example.invalid/send':null})},
+  'sms-vault.server.ts': {saveSmsGatewayCredentials: async () => {throw new Error('Unexpected SMS credential write');},revealSmsGatewayCredentials: async () => {throw new Error('Unexpected credential disclosure');},sendSmsViaVault: async () => {throw new Error('Unexpected encrypted gateway dispatch');},smsGatewayConfigured: async () => false},
   'email.ts': {sendInvoiceEmail: async () => {notificationCalls++; return {success:true};}},
 };
 function loaderDeclaration(original) {
@@ -278,10 +280,15 @@ setDeniedClientColumn('c3');
 profile=(await (await customerApi.loader(args('/api/customers?view=profile&customer_id=1'))).json());
 assert.equal(profile.customer.phone,undefined,'Profile drawer keeps field denial');
 const smsApi=await route('api.sms-send.tsx');
-let composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
-assert.equal(composer.phone,null,'Message composer cannot recover a denied phone');
+let composer;
 const message=(overrides={})=>({customer_id:1,message:'Fixture message',request_id:crypto.randomUUID(),...overrides});
 const callsBefore=notificationCalls;
+assert.equal((await smsApi.loader(args('/api/sms-send?customer_id=1'))).status,403,'Master OFF denies composer');
+assert.equal((await smsApi.action(args('/api/sms-send','POST',message()))).status,403,'Master OFF denies send');
+assert.equal(notificationCalls,callsBefore);
+sqlite.prepare("INSERT INTO settings VALUES('sms_module_enabled','1')").run();
+composer=await (await smsApi.loader(args('/api/sms-send?customer_id=1'))).json();
+assert.equal(composer.phone,null,'Message composer cannot recover a denied phone');
 for(const list of ['clients','billing']){
   const key='staff_list_layout_v1:'+list;
   const original=sqlite.prepare('SELECT value FROM settings WHERE key=?').get(key);
