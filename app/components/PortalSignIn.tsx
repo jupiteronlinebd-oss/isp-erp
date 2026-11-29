@@ -36,7 +36,7 @@ export function PortalSignIn({previewBrand}:{previewBrand?:UiBrand}) {
        }catch{setNotice({text:"Passkey verification cancelled or unavailable. You can enter a single-use recovery code below.",error:true});return;}
      }
      if(!response.ok||!result.success){setNotice({text:result.error||"Request failed. Please try again.",error:true});return;}
-     window.location.assign(["/","/client","/pop/list","/my-profile"].includes(result.next||"")?result.next!:"/");
+     window.location.assign(["/","/client","/pop/list","/my-profile","/internet-expired"].includes(result.next||"")?result.next!:"/");
    }catch(error){
      const code=typeof error==="object"&&error!==null&&"code" in error?error.code:undefined;
      const detail=code===1?"Location permission is required. Allow location access in your browser settings, then try again.":code===2?"Your location could not be determined. Enable device location and try again.":code===3?"Location verification timed out. Please try again.":"Could not connect to the server. Please try again.";
