@@ -45,10 +45,11 @@ export async function saveSmsGatewayCredentials(ctx:SmsVaultContext,provider:Sms
   validateSmsCredentials(credentials);
   const key=smsVaultKey(ctx,provider),scope=smsVaultScope(ctx,provider);
   const envelope=await encryptMerchant(credentials,ctx.rootSecret,[scope.provider,scope.branch_id,scope.pop_id,scope.environment,scope.account_name]);
-  await ctx.db.batch([
+  const writes=await ctx.db.batch([
     ctx.db.prepare("INSERT INTO settings(key,value,updated_at) VALUES(?,?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(key,JSON.stringify(envelope)),
     ctx.db.prepare("INSERT INTO system_logs(level,category,message,staff_id) VALUES('info','sms-settings',?,?)").bind(JSON.stringify({action:"gateway_vault_saved",tenant:ctx.tenantId,provider}),staffId)
   ]);
+  if(writes.length!==2||writes.some(write=>!write.success||Number(write.meta?.changes)!==1))throw new Error("SMS credential save not confirmed");
 }
 async function openSmsGatewayCredentials(ctx:SmsVaultContext,provider:SmsGatewayProvider):Promise<SmsGatewayCredentials>{
   const envelope=await readSmsVaultEnvelope(ctx,provider);

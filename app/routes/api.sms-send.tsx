@@ -4,7 +4,7 @@ import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { listActionGranted, listForStaff, readListLayout } from "../lib/list-layout.server";
 import { mergeTable, tableSettings } from "../lib/ui-table.server";
 import { getSmsConfig, isSmsModuleEnabled, sendSms, renderSmsTemplate, SMS_GATEWAY_PRESETS, type SmsGatewayProvider } from "../lib/sms";
-import { revealSmsGatewayCredentials, sendSmsViaVault, smsGatewayConfigured, type SmsVaultContext } from "../lib/sms-vault.server";
+import { saveSmsGatewayCredentials, revealSmsGatewayCredentials, sendSmsViaVault, smsGatewayConfigured, type SmsVaultContext } from "../lib/sms-vault.server";
 
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const phoneNumber=(value:unknown)=>{const raw=String(value||"").trim();if(!/^[+\d\s().-]+$/.test(raw))return null;let digits=raw.replace(/\D/g,"");if(/^01[3-9]\d{8}$/.test(digits))digits="88"+digits;return /^8801[3-9]\d{8}$/.test(digits)?digits:null;};
@@ -41,7 +41,7 @@ export async function action(input:ActionFunctionArgs){
   if(!body||typeof body!=="object"||Array.isArray(body))return json({success:false,error:"Invalid request."},400);
 
   const mode=String(body.action??new URL(input.request.url).searchParams.get("action")??"individual");
-  if(mode==="reveal"||mode==="test"||mode==="bulk"||mode==="scheduled"||mode==="individual"&&("provider" in body||"template" in body)){
+  if(mode==="save_gateway"||mode==="reveal"||mode==="test"||mode==="bulk"||mode==="scheduled"||mode==="individual"&&("provider" in body||"template" in body)){
     try{return await suiteAction(input,body,mode);}
     catch(error){if(error instanceof Response)return error;return json({success:false,error:"SMS operation unavailable."},503);}
   }
@@ -78,14 +78,26 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
     return json({success:false,error:"Isolated installation required."},403);
   if(!await isSmsModuleEnabled(env.DB))return json({success:false,skipped:true,error:"SMS module is disabled."},403);
   const admin=(actor.role==="admin"||actor.role==="super_admin")&&hasPermission(actor,"roles.manage");
-  if(mode==="reveal"){
+  if(mode==="reveal"||mode==="save_gateway"){
     if(!admin)return json({success:false,error:"Administrator permission required."},403);
     const selected=providerSelection(env,body.provider);
+    // Accept only a bounded object of string fields. Never accept tenant IDs,
+    // endpoint URLs, or a live-enable flag from the credential payload.
+    let credentialsToSave:Record<string,string>|undefined;
+    if(mode==="save_gateway"){
+      const value=body.credentials;
+      if(!value||typeof value!=="object"||Array.isArray(value))return json({success:false,error:"Gateway credentials required."},400);
+      const entries=Object.entries(value);
+      if(!entries.length||entries.length>20||entries.some(([key,val])=>!(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key))||typeof val!=="string"||!val.trim()||val.length>2048||/[\r\n\u0000]/.test(val)||["__proto__","constructor","prototype"].includes(key)))
+        return json({success:false,error:"Invalid gateway credentials."},400);
+      credentialsToSave=Object.fromEntries(entries) as Record<string,string>;
+    }
     const password=body.password;
     if(typeof password!=="string"||!password.length||password.length>1024)return json({success:false,error:"Current password required."},400);
     // Atomic admission prevents parallel password attempts bypassing the limit.
     const claim=await env.DB.prepare("INSERT INTO system_logs(level,category,message,staff_id) SELECT 'info','sms-reauth',?,? WHERE (SELECT COUNT(*) FROM system_logs WHERE category='sms-reauth' AND staff_id=? AND created_at>=datetime('now','-10 minutes'))<5")
-      .bind(JSON.stringify({action:"reveal_attempt",provider:selected.provider}),actor.staffId,actor.staffId).run();
+      .bind(JSON.stringify({action:mode==="save_gateway"?"save_attempt":"reveal_attempt",provider:selected.provider}),actor.staffId,actor.staffId).run();
+    if(!claim.success)return json({success:false,error:"Re-authentication audit unavailable."},503);
     if(Number(claim.meta.changes)!==1)return json({success:false,error:"Too many re-authentication attempts."},429);
     const row=await env.DB.prepare("SELECT a.* FROM staff_auth a JOIN staff s ON s.id=a.staff_id WHERE a.staff_id=? AND s.is_active=1").bind(actor.staffId).first<Record<string,unknown>>();
     const iterations=row?.password_iterations??row?.iterations;
@@ -95,6 +107,11 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
     const current=await getStaffSession(env,input.request);
     if(!current||current.staffId!==actor.staffId||!(current.role==="admin"||current.role==="super_admin")||!hasPermission(current,"roles.manage")||!await isSmsModuleEnabled(env.DB))
       return json({success:false,error:"Authorization changed."},403);
+    if(mode==="save_gateway"){
+      if(!credentialsToSave)return json({success:false,error:"Gateway credentials required."},400);
+      await saveSmsGatewayCredentials(selected.ctx,selected.provider,credentialsToSave,actor.staffId);
+      return json({success:true,provider:selected.provider,configured:true});
+    }
     const credentials=await revealSmsGatewayCredentials(selected.ctx,selected.provider,actor.staffId);
     return json({success:true,provider:selected.provider,credentials});
   }

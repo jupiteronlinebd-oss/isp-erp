@@ -92,3 +92,42 @@ assert.equal(shared.renderSmsTemplate("^".repeat(81),{}).parts,2);
 assert.equal(shared.renderSmsTemplate("অ".repeat(71),{}).parts,2);
 assert.throws(()=>shared.renderSmsTemplate("{{missing}}",{}),/Missing SMS template variable/);
 console.log("PASS: SMS client template helper is isolated from credential vault and dispatch exports");
+
+// Exercise the actual SMS route with synthetic credentials. The vault stub
+// records only the call; a provider fetch must never be reachable on save.
+const routeSource=read("app/routes/api.sms-send.tsx");
+let actor={staffId:7,role:"admin",permissions:["roles.manage"]},passwordOK=true,enabled=true,admitted=true,claimOK=true,revoked=false,saved=[],reads=0;
+const auth={getStaffSession:async()=>{reads++;return revoked&&reads>1?null:actor;},hasPermission:(a,p)=>a.permissions.includes(p),isSameOrigin:r=>r.headers.get("Origin")===new URL(r.url).origin,verifyPassword:async()=>passwordOK};
+const routeDb={prepare(q){return {bind(){return this;},async run(){assert.match(q,/sms-reauth/);return {success:claimOK,meta:{changes:admitted?1:0}};},async first(){assert.match(q,/staff_auth/);return {password_hash:"fixture",password_salt:"fixture",iterations:100000};}}}};
+const route=load("app/routes/api.sms-send.tsx",{Response,Request,require:n=>{
+ if(n.endsWith("/auth.server"))return auth;
+ if(n.endsWith("/sms"))return {...shared,isSmsModuleEnabled:async()=>enabled};
+ if(n.endsWith("/sms-vault.server"))return {saveSmsGatewayCredentials:async(ctx,p,c,id)=>{saved.push({tenant:ctx.tenantId,p,c,id});},revealSmsGatewayCredentials:async()=>{throw Error("Unexpected reveal");},sendSmsViaVault:async()=>{throw Error("Unexpected send");}};
+ return {};
+}});
+const routeEnv={DB:routeDb,PAYMENT_POLICY_MODE:"owner_standalone",SMS_VAULT_ROOT_KEY:"ab".repeat(32)};
+const credentialBody={action:"save_gateway",provider:"twilio",password:"fixture-password",credentials:{apiKey:"fixture-secret",senderId:"FIXTURE",accountSid:"fixture-account"}};
+async function saveRequest(overrides={},envOverride={},origin="https://fixture.invalid"){
+ reads=0;
+ return route.action({context:{cloudflare:{env:{...routeEnv,...envOverride}}},request:new Request("https://fixture.invalid/api/sms-send",{method:"POST",headers:{"Content-Type":"application/json",Origin:origin},body:JSON.stringify({...credentialBody,...overrides})})});
+}
+assert.equal((await saveRequest({},{},"https://other.invalid")).status,403);
+assert.equal((await saveRequest({},{PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:"other"})).status,403);
+enabled=false;assert.equal((await saveRequest()).status,403);enabled=true;
+actor={staffId:7,role:"manager",permissions:["roles.manage"]};assert.equal((await saveRequest()).status,403);
+actor={staffId:7,role:"admin",permissions:[]};assert.equal((await saveRequest()).status,403);
+actor={staffId:7,role:"admin",permissions:["roles.manage"]};
+assert.equal((await saveRequest({credentials:{apiKey:1}})).status,400);
+assert.equal((await saveRequest({password:""})).status,400);
+passwordOK=false;assert.equal((await saveRequest()).status,403);passwordOK=true;
+admitted=false;assert.equal((await saveRequest()).status,429);admitted=true;
+claimOK=false;assert.equal((await saveRequest()).status,503);claimOK=true;
+revoked=true;assert.equal((await saveRequest()).status,403);revoked=false;
+assert.equal(saved.length,0);
+const saveResponse=await saveRequest({tenant_id:"untrusted",live_enabled:"1"});
+assert.equal(saveResponse.status,200);
+assert.deepEqual(await saveResponse.json(),{success:true,provider:"twilio",configured:true});
+assert.equal(saved.length,1);assert.equal(saved[0].tenant,"owner_standalone");assert.equal(saved[0].id,7);
+assert.equal(saved[0].c.apiKey,"fixture-secret");
+assert.match(routeSource,/await saveSmsGatewayCredentials\(selected.ctx,selected.provider,credentialsToSave,actor.staffId\)/);
+console.log("PASS: SMS gateway save requires isolated installation, administrator permission, current password, atomic quota and current session; no secret response or provider call.");
