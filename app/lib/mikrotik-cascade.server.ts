@@ -1,3 +1,4 @@
+import {deliveryPolicy,rememberRest} from "./router-delivery.server";
 import {readConflictPolicy,reconcileSecret,quarantine,RouterConflict,type ConflictMode} from "./router-conflict.server";
 import {routerMaintenance} from "./router-maintenance.server";
 import { decryptRouterPassword, routerHostIsPublic } from "./mikrotik-credentials.server";
@@ -141,8 +142,15 @@ async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv,router:number
      ((!mode||mode==="erp"||mode==="hybrid")&&subject.create&&verified[0].profile!==subject.profile))throw Error("Readback mismatch");
   if(mode&&!existing)await reconcileSecret(env,router,mode,subject,verified[0]);
 }
-export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>) {
+export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>,retry=false) {
+  const delivery=await deliveryPolicy(env.DB,router.id);
+  if(delivery?.mode==="manual"&&!retry){
+    if(rows.some(m=>m.enabled&&m.mode_key!=="outbound_agent"))return await rememberRest(env.DB,router.id,subject)?"queued":"failed";
+    await dbQueueMaintenance(env.DB,router.id,subject.customerId);return "queued";
+  }
   if((await routerMaintenance(env.DB,router.id)).paused){
+    if(delivery?.mode==="strict"||retry)return "failed";
+    if(delivery&&rows.some(m=>m.enabled&&m.mode_key!=="outbound_agent"))return await rememberRest(env.DB,router.id,subject)?"queued":"failed";
     // Retain the current intent even when the agent has gone offline.
     await dbQueueMaintenance(env.DB,router.id,subject.customerId);
     return "queued";
@@ -151,7 +159,7 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
   for (const mode of [...rows].sort((a,b)=>a.priority-b.priority)) {
     if (!mode.enabled) continue;
     if (mode.mode_key==="outbound_agent") {
-      if(!policy&&agentOnline(router.agent_last_seen) && await queue()) return "queued";
+      if(!retry&&!policy&&agentOnline(router.agent_last_seen) && await queue()) return "queued";
       continue;
     }
     const start=Date.now();let error:string|null=null;
@@ -160,6 +168,7 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
     await recordHealth(env.DB,router.id,mode,error,error?null:Date.now()-start,!error);
     if(!error)return "applied";
   }
+  if(delivery?.mode==="auto"&&!retry&&rows.some(m=>m.enabled&&m.mode_key!=="outbound_agent")&&await rememberRest(env.DB,router.id,subject))return "queued";
   return "failed";
 }
 
@@ -187,4 +196,34 @@ export async function withCustomerDispatch(db:D1Database,customerId:number,work:
     WHERE mikrotik_dispatch_locks.expires_at<=datetime('now')`).bind(customerId,token).run();
   if(!lock.meta.changes)return Response.json({success:false,error:"A router operation for this customer is in progress"},{status:409});
   try{return await work();}finally{await db.prepare("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=? AND token=?").bind(customerId,token).run();}
+}
+
+
+// Re-read canonical billing, customer, connection version and assignment under the same
+// per-customer dispatch lock used by staff actions. Retry rows never contain PPPoE secrets.
+export async function retryRouterIntents(env:CascadeEnv,now:number){
+ const db=env.DB;
+ if(!await db.prepare("SELECT 1 FROM sqlite_master WHERE name='router_rest_retries'").first())return;
+ const rows=await db.prepare("SELECT j.router_id,j.customer_id,j.revision FROM router_rest_retries j JOIN router_delivery_settings s ON s.router_id=j.router_id JOIN reseller_wallet_installation wi ON wi.tenant_id=s.tenant_id WHERE j.next_try_ms<=? AND (s.mode='auto' OR s.mode='manual' AND j.revision=j.approved_revision) ORDER BY j.next_try_ms,j.customer_id LIMIT 12").bind(now).all<{router_id:number;customer_id:number;revision:number}>();
+ for(const j of rows.results)await withCustomerDispatch(db,j.customer_id,async()=>{
+  const key=[j.router_id,j.customer_id,j.revision],where=" WHERE router_id=? AND customer_id=? AND revision=?";
+  const claim=await db.prepare("UPDATE router_rest_retries SET next_try_ms=?"+where+" AND next_try_ms<=?").bind(now+300000,...key,now).run();
+  if(!claim.meta.changes)return new Response(null,{status:204});
+  const data=await db.prepare(`SELECT j.username,j.enabled,j.provision,j.control_version,c.pppoe_secret_ciphertext cipher,c.status,c.billing_status,c.expire_date,
+    CASE WHEN c.mikrotik_profile<>'' THEN c.mikrotik_profile WHEN p.mikrotik_router_id=j.router_id THEN p.mikrotik_profile_name END profile,
+    q.desired_state,q.requested_by_staff_id FROM router_rest_retries j JOIN customers c ON c.id=j.customer_id LEFT JOIN packages p ON p.id=c.package_id
+    JOIN router_delivery_settings s ON s.router_id=j.router_id LEFT JOIN customer_connection_control q ON q.customer_id=c.id
+    WHERE j.router_id=? AND j.customer_id=? AND j.revision=? AND (s.mode='auto' OR s.mode='manual' AND j.approved_revision=j.revision)
+    AND j.username=c.username AND c.archived_at IS NULL AND j.control_version=coalesce(q.version,0) AND coalesce(nullif(c.mikrotik_router_id,0),p.mikrotik_router_id)=j.router_id
+    AND NOT EXISTS(SELECT 1 FROM customers other WHERE other.id<>c.id AND other.archived_at IS NULL AND lower(trim(other.username))=lower(trim(c.username)))
+    AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.status<>'retired' AND d.router_id<>j.router_id)`).bind(...key).first<{username:string;enabled:number;provision:number;control_version:number;cipher:string|null;status:string;billing_status:string;expire_date:string|null;profile:string|null;desired_state:string|null;requested_by_staff_id:number|null}>();
+  if(!data)return new Response(null,{status:204});
+  const desired=!!data.enabled;
+  if((data.desired_state&&data.desired_state!==(desired?"on":"off"))||(!data.requested_by_staff_id&&(!data.provision||desired&&(data.status!=="active"||["suspended","blocked"].includes(data.billing_status)||!!data.expire_date&&data.expire_date.slice(0,10)<new Date(now).toISOString().slice(0,10)))))return new Response(null,{status:204});
+  const router=await routerFor(db,j.router_id);if(!router)return new Response(null,{status:204});
+  const result=await dispatchPppoe(env,router,await modesFor(db,j.router_id),{customerId:j.customer_id,username:data.username,enabled:desired,create:!!data.provision,profile:data.profile||undefined,ciphertext:data.cipher},async()=>false,true);
+  if(result==="applied")await db.batch([db.prepare("DELETE FROM router_rest_retries"+where).bind(...key),
+   db.prepare("UPDATE customer_connection_control SET sync_state='synced',last_error=NULL,last_synced_at=CURRENT_TIMESTAMP,last_synced_state=desired_state WHERE customer_id=? AND version=? AND requested_pppoe_username=? AND desired_state=? AND changes()=1").bind(j.customer_id,data.control_version,data.username,desired?"on":"off")]);
+  return new Response(null,{status:204});
+ });
 }

@@ -538,6 +538,7 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
    .bind(pppoe.username).first<{total:number}>();
  if(Number(duplicate?.total)!==1)
   return response({success:false,error:"PPPoE username is not unique. Resolve the duplicate client mapping before ON/OFF."},409);
+ if(!await (await import("../app/lib/router-delivery.server")).strictReady(env.DB,mapping.router_id))return response({success:false,error:"Strict online-only router is offline"},409);
  const agentRouter=await env.DB.prepare("SELECT connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1")
    .bind(mapping.router_id).first<{connection_mode:string}>();
  if(agentRouter?.connection_mode==="router_agent"&&Number(pppoe.agent_router_id)!==Number(mapping.router_id))
@@ -1636,6 +1637,7 @@ export default {
     if(event.cron==="*/5 * * * *")ctx.waitUntil(import("../app/lib/night-boost.server").then(m=>m.tickNightBoost(env,event.scheduledTime)).catch(()=>console.warn("Night schedule unavailable")));
     if(event.cron==="*/5 * * * *")ctx.waitUntil(import("../app/lib/receipt-bot.server").then(m=>m.dispatchBotReceipts(env)).catch(()=>console.warn("Receipt bot delivery unavailable")));
     if(event.cron==="*/5 * * * *")ctx.waitUntil(import("../app/lib/router-reprovision.server").then(m=>m.tickStandby(env,event.scheduledTime)).catch(()=>console.warn("Standby recovery unavailable")));
+    if(event.cron==="*/5 * * * *")ctx.waitUntil(import("../app/lib/mikrotik-cascade.server").then(m=>m.retryRouterIntents(env,event.scheduledTime)).catch(()=>console.warn("Router retry unavailable")));
     // UTC 18:05 = 00:05 Asia/Dhaka the next calendar day. Read-only preflight.
     // Keep the existing 5-minute invoice queue, operator PPPoE controls, and
     // the original HRM / BTRC schedule and all storage retention untouched.

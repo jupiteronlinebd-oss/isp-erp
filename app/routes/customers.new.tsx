@@ -119,6 +119,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const policy=await networkPolicy(env.DB);let binding:AppliedNetwork|undefined;
   if(policy){try{binding=resolvePackageNetwork(policy,await networkInventory(env.DB,session),Number(input.package_id),networkFormInput(form));}catch(e){return {error:(e as Error).message};}}
   const conditions=Object.fromEntries(conditionSources.map(k=>[k,String(form.get(k)||"")]));
+  if(binding?.mikrotik_router_id&&!await (await import("../lib/router-delivery.server")).strictReady(env.DB,binding.mikrotik_router_id))return {error:"Strict online-only router is offline"};
   if(binding)conditions.protocol_type=binding.protocol_type;
   const rules=new Map(layout.fields.map(f=>[f.id,f]));
   const needed=(id:string)=>entryRequired(rules.get(id)!,conditions);

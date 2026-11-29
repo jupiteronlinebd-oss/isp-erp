@@ -24,6 +24,11 @@ async function load(file){
   if(modules.has(file))return modules.get(file);
   const mock=mocks[path.basename(file)];
   if(mock){const module=new vm.SyntheticModule(Object.keys(mock),function(){for(const [key,value] of Object.entries(mock))this.setExport(key,value);},{context,identifier:file});modules.set(file,module);return module;}
+  if(file.endsWith('.json')){
+    const value=JSON.parse(readFileSync(file,'utf8'));
+    const module=new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:file});
+    modules.set(file,module);return module;
+  }
   const source=stripTypeScriptTypes(readFileSync(file,'utf8'),{mode:'strip'});
   const module=new vm.SourceTextModule(source,{context,identifier:file});modules.set(file,module);
   await module.link(async(specifier,owner)=>{const base=path.resolve(path.dirname(owner.identifier),specifier);const target=[base,base+'.ts',base+'.tsx',base+'.mjs'].find(candidate=>existsSync(candidate));assert.ok(target,'Resolved '+specifier);return load(target);});

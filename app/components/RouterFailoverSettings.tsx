@@ -8,13 +8,14 @@ type Candidate={id:number;source:number|null;source_name:string|null;name:string
 type NightSettings={profiles:string[];schedule:{zone:string;start_min:number;end_min:number;base_profile:string;boost_profile:string;enabled:number;revision:number}|null};
 const clock=(minutes:number)=>String(Math.floor(minutes/60)).padStart(2,"0")+":"+String(minutes%60).padStart(2,"0");
 type StandbySettings={sources:{id:number;name:string}[];plans:{source_id:number;mode:string;delay_minutes:number;revision:number}[]};
-type SettingsResult={standby?:StandbySettings|null;night?:NightSettings|null;canSetConflict?:boolean;conflict?:{mode:string;revision:number}|null;reprovision?:boolean;snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
+type SettingsResult={delivery?:{mode:string;revision:number}|null;standby?:StandbySettings|null;night?:NightSettings|null;canSetConflict?:boolean;conflict?:{mode:string;revision:number}|null;reprovision?:boolean;snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean}){
   const {t}=useUiLanguage();
   const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
   const [reprovision,setReprovision]=useState(false),[candidates,setCandidates]=useState<Candidate[]>([]),[selected,setSelected]=useState<number[]>([]),[cursor,setCursor]=useState(0);
+  const [delivery,setDelivery]=useState<SettingsResult["delivery"]>(null);
   const [standby,setStandby]=useState<StandbySettings|null>(null),[sourceId,setSourceId]=useState(0);
   const [night,setNight]=useState<NightSettings|null>(null);
   const [canSetConflict,setCanSetConflict]=useState(false),[conflict,setConflict]=useState<SettingsResult["conflict"]>(null);
@@ -41,7 +42,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
           const checked=await probe.json() as SettingsResult;
           if(probe.ok && checked.success)latest=checked.modes;
         }
-        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);setReprovision(j.reprovision===true);setStandby(j.standby||null);setNight(j.night||null);setConflict(j.conflict);setCanSetConflict(j.canSetConflict===true);}
+        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);setReprovision(j.reprovision===true);setDelivery(j.delivery);setStandby(j.standby||null);setNight(j.night||null);setConflict(j.conflict);setCanSetConflict(j.canSetConflict===true);}
       }catch(e){if(!controller.signal.aborted)setMessage(e instanceof Error?e.message:"Connection check failed");}
       finally{loading=false;}
     }
@@ -92,6 +93,13 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
      <form onSubmit={e=>{e.preventDefault();const value=delay??String(maintenance.outage_delay_minutes??"");void updateMaintenance(!!maintenance.paused,value===""?null:Number(value));}}>
       <label>Outage alert delay (minutes) <input type="number" min="1" max="1440" value={delay??maintenance.outage_delay_minutes??""} placeholder="Use alert rule" onChange={e=>setDelay(e.target.value)}/></label> <button disabled={busy||delay===null}>Save delay</button>
      </form></div>}
+    {canSetConflict&&canManage&&<form key={id+"-delivery-"+(delivery?.revision??0)} onSubmit={async e=>{
+      e.preventDefault();const f=new FormData(e.currentTarget);const release=((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement|null)?.value==="release";setBusy(true);
+      try{const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"delivery",router_id:id,revision:delivery?.revision??0,mode:release?"manual":f.get("mode"),release})});
+       if(!r.ok)throw Error("Queue policy changed or unavailable");const v=await r.json() as SettingsResult;setDelivery(v.delivery);setMessage(release?"Current pending batch approved":"Queue policy saved");
+      }catch(err){setMessage(err instanceof Error?err.message:"Could not save");}finally{setBusy(false);}
+     }}><label>Offline sync policy <select name="mode" defaultValue={delivery?.mode||"auto"}><option value="auto">Automatic retry on reconnect</option><option value="manual">Manual batch push</option><option value="strict">Strict online-only</option></select></label>
+      <button disabled={busy}>Save policy</button>{delivery?.mode==="manual"&&<button value="release" disabled={busy}>Release current pending batch</button>}</form>}
     {standby&&standby.sources.length>0&&canManage&&<details><summary>Standby router failover</summary>
      <label>Source router <select value={sourceId} onChange={e=>setSourceId(Number(e.target.value))}><option value={0}>Select</option>{standby.sources.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
      {sourceId>0&&<form key={sourceId+"-"+(standbyPlan?.revision??0)} onSubmit={async e=>{

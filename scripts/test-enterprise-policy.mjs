@@ -180,6 +180,18 @@ const start=Date.now();
 await tickStandby(env,start);assert.equal(testDb.prepare("SELECT mikrotik_router_id r FROM customers WHERE id=13").get().r,2);
 await tickStandby(env,start+300001);assert.equal(testDb.prepare("SELECT mikrotik_router_id r FROM customers WHERE id=13").get().r,1);
 console.log("PASS standby delay, active replacement evidence and same-scope automatic reassignment");
+testDb.exec(readFileSync("migrations/2026-12-04-router-delivery.sql","utf8"));
+testDb.exec("CREATE TABLE system_logs(level,category,message,staff_id);CREATE TABLE customer_connection_control(customer_id,desired_state,version,sync_state);INSERT INTO customer_connection_control VALUES(13,'on',4,'pending')");
+const {rememberRest,configureDelivery,deliveryPolicy}=require("../app/lib/router-delivery.server.ts");
+await configureDelivery(env,actor,1,"manual",0,false);
+assert.equal(await rememberRest(env.DB,1,{customerId:13,username:"dave",enabled:true,create:false}),true);
+await configureDelivery(env,actor,1,"manual",1,true);
+assert.equal(testDb.prepare("SELECT version FROM router_manual_versions WHERE customer_id=13").get().version,4);
+assert.equal(testDb.prepare("SELECT revision=approved_revision ok FROM router_rest_retries").get().ok,1);
+await rememberRest(env.DB,1,{customerId:13,username:"dave",enabled:false,create:false});
+assert.equal(testDb.prepare("SELECT revision=approved_revision ok FROM router_rest_retries").get().ok,0);
+assert.equal((await deliveryPolicy(env.DB,1)).released_command_id,3);
+console.log("PASS persistent router retry and manual release restricted to previously queued versions");
 console.log("PASS offline replacement, standalone bulk push, cross-branch denial and replay");
 }
 

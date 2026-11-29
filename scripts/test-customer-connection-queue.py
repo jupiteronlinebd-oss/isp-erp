@@ -64,6 +64,10 @@ def extended_router_pull_tests():
     grace_sql = re.search(r"export const customerGraceSql = `([^`]+)`", grace, re.S).group(1)
     pull = found.group(1).replace("${customerGraceSql}", grace_sql).replace('${cascade?"AND q.requested_by_staff_id IS NULL":""}', "")
 
+    # Exercise the default automatic delivery query. Manual release has a separate integration fixture.
+    pull, substitutions = re.subn(r'\$\{delivery\.manual\?"[^"]*":""\}', "", pull)
+    assert substitutions == 1
+
     updated = re.search(
         r'const write=db\.prepare\(\s*"(UPDATE customer_connection_control SET .*?)"\s*\)\.bind',
         source, re.S
