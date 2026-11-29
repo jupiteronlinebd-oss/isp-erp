@@ -3,6 +3,7 @@ import type {LoaderFunctionArgs,ActionFunctionArgs} from "react-router";
 import type {AuthEnv} from "../lib/auth.server";
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 import {resolvePaybillOutstandingInvoices,getPaymentSettlementScope} from "../lib/payment-settlement.server";
+import {queryCommercialPaybill,type CommercialPaybillEnv} from "../lib/saas-paybill.server";
 
 type QueryEnv=AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;PAYBILL_QUERY_ORIGIN?:string;PAYBILL_QUERY_AUTH_CONTRACT?:string;PAYBILL_QUERY_ENVIRONMENT?:string};
 type Merchant=MerchantEnvelope & {id:number};
@@ -51,6 +52,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
   if(matched.length!==1)return reply(401,"Unauthorized");
   const merchant=matched[0];
   if(codes.length!==1||!codes[0]||codes[0].length>64)return reply(400,"Valid clientcode required");
+  const commercial=await queryCommercialPaybill(env as CommercialPaybillEnv,provider==="BKASH_PAYBILL"?"bkash":"nagad",merchant.id,codes[0]);
+  if(commercial)return reply(commercial.status,commercial.message,commercial.fields);
   const result=await resolvePaybillOutstandingInvoices(db,codes[0]);
   if(!result.matched)return reply(404,"Customer not available in this payment scope");
   const scope=await getPaymentSettlementScope(db,result.customerId,null);
