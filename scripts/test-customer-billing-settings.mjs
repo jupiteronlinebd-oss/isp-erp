@@ -74,11 +74,14 @@ function fixture(){
  `);
  sql.exec(readFileSync('migrations/2026-11-29-role-active-status.sql', 'utf8'));
  sql.exec(readFileSync('migrations/0011_customer_audit_logs.sql','utf8'));
+ sql.exec("ALTER TABLE customers ADD COLUMN billing_day INTEGER; ALTER TABLE invoices ADD COLUMN billing_period TEXT; ALTER TABLE invoices ADD COLUMN issue_date TEXT; ALTER TABLE payments ADD COLUMN discount_amount REAL DEFAULT 0;");
+ sql.exec("ALTER TABLE roles ADD COLUMN role_key TEXT; UPDATE roles SET role_key='manager' WHERE id=10");
+ sql.exec(readFileSync('migrations/2026-12-01-staff-grace.sql','utf8'));
  sql.exec(readFileSync('migrations/2026-11-13_customer_connection_queue.sql','utf8'));
  const state={writes:0,beforeBatch:null,beforeRun:null};
  function statement(query,args=[]){return {query,args,bind(...values){return statement(query,values);},async first(){return sql.prepare(query).get(...args)||null;},async all(){return {results:sql.prepare(query).all(...args)};},async run(){if(state.beforeRun)state.beforeRun(query,sql);const result=sql.prepare(query).run(...args);state.writes++;return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}};}
  const db={prepare:statement,async batch(statements){if(state.beforeBatch){const before=state.beforeBatch;state.beforeBatch=null;before(sql);}sql.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sql.exec('COMMIT');return results;}catch(error){sql.exec('ROLLBACK');throw error;}}};
- const env={DB:db,CACHE:{async get(key){return key==='auth:session:'+token?JSON.stringify({staffId:100,createdAt:now-1000}):null;},async delete(){},async put(){}}};
+ const env={PAYMENT_POLICY_MODE:"owner_standalone",DB:db,CACHE:{async get(key){return key==='auth:session:'+token?JSON.stringify({staffId:100,createdAt:now-1000}):null;},async delete(){},async put(){}}};
  return {sql,db,env,state};
 }
 const row=f=>({...f.sql.prepare('SELECT * FROM customers WHERE id=1').get()});
@@ -140,6 +143,38 @@ for(const mutation of [f=>f.sql.exec("UPDATE customers SET special_note='Concurr
  assert.equal((await save(f,{isVip:true})).status,200);
 }
 console.log('PASS: billing settings scope, field/action grants, identity, dates, CAS/revocation/policy races, atomic audit and financial preservation');
+{
+ const f=fixture(), expiry=await ns('app/lib/staff-grace-expiry.server.ts');
+ f.sql.exec("CREATE TABLE expired_portal_requests(tenant_id,customer_id,kind,state,expires_at); INSERT INTO staff_grace_limits VALUES('owner_standalone','role:10',1,2,1,1)");
+ const first=await view(f);
+ assert.equal(first.data.graceAllowance.maxDays,2);
+ assert.equal(first.data.graceAllowance.maxDate,day(1));
+ assert.equal((await save(f,{graceUntil:day(2)})).status,400);
+ assert.equal((await save(f,{graceUntil:{unit:'hours',quantity:49}})).status,400);
+ const accepted=await save(f,{graceUntil:{unit:'hours',quantity:4}});
+ assert.equal(accepted.status,200,accepted.data.error);
+ assert.ok(Date.parse(accepted.data.values.graceUntil)>now+3*3600000);
+ assert.equal((await save(f,{graceUntil:{unit:'days',quantity:1}})).status,400);
+ assert.throws(()=>f.sql.exec("UPDATE staff_grace_grants SET actor_staff_id=1"),/immutable/);
+ assert.throws(()=>f.sql.exec("DELETE FROM staff_grace_grants"),/immutable/);
+ f.sql.exec("INSERT INTO staff_grace_limits VALUES('owner_standalone','staff:100',0,NULL,NULL,1)");
+ assert.equal('graceUntil' in (await view(f)).data.values,false);
+ assert.equal((await view(f,1,'grace')).status,403);
+ const command=(db,router,id)=>db.prepare("INSERT INTO mikrotik_agent_commands(router_id,customer_id,status) SELECT ?,?,'pending' WHERE changes()=1").bind(router,id);
+ await expiry.expireStaffGrace(f.env,Date.parse(accepted.data.values.graceUntil)+1,command);
+ assert.equal(f.sql.prepare("SELECT count(*) n FROM mikrotik_agent_commands WHERE status='pending'").get().n,1);
+ assert.equal(f.sql.prepare('SELECT desired_state FROM customer_connection_control').get().desired_state,'off');
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM staff_grace_deadlines').get().n,0);
+}
+for(const mutation of ["UPDATE invoices SET status='paid'","UPDATE customers SET is_vip=1","INSERT INTO customer_mikrotik_service_desired(customer_id,manual_override) VALUES(1,1)"]){
+ const f=fixture(),expiry=await ns('app/lib/staff-grace-expiry.server.ts');
+ f.sql.exec("CREATE TABLE expired_portal_requests(tenant_id,customer_id,kind,state,expires_at)");
+ const r=await save(f,{graceUntil:{unit:'hours',quantity:1}});
+ f.sql.exec(mutation);
+ await expiry.expireStaffGrace(f.env,Date.parse(r.data.values.graceUntil)+1);
+ assert.equal(f.sql.prepare('SELECT count(*) n FROM customer_connection_control').get().n,0);
+}
+console.log('PASS: role and staff grace limits, calendar boundary, hours, cycle count, append-only audit and debt recheck');
 
 // The real auto-OFF candidate may become VIP after read; the final INSERT must recheck.
 for(const protect of ['vip','grace','none']){
@@ -180,6 +215,7 @@ function ui(record=fixtureRecord){
   if(name==='react/jsx-runtime')return{jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})};
   if(name==='react-router')return{useFetcher(){const {i,old}=hook();if(old)return old;const f={state:'idle',data:undefined,async load(url){loads.push(url);this.data=structuredClone(record);owner.dirty=true;},submit(body,options){posts.push({body:structuredClone(body),options});this.state='submitting';owner.dirty=true;return new Promise((resolve,reject)=>{this.resolve=resolve;this.reject=reject;});}};fetchers.push(f);return current.hooks[i]=f;}};
   if(name==='../lib/customer-grace')return grace;
+  if(name==='./GracePeriodInput')return {GracePeriodInput(){}};
   if(name==='../lib/customer-updates')return{publishCustomerUpdate(id,change){published.push({id,change});}};
   if(name==='../lib/use-ui-language')return{useUiLanguage:()=>({language:'en'})};
   if(name.endsWith('.css'))return{};throw Error(name);

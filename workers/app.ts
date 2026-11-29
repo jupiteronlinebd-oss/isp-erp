@@ -27,7 +27,7 @@ import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { linkedCustomerRouter, customerConnectionRead, requestConnection, pullConnectionCommands, acknowledgeConnectionCommand, validPositive, validState } from "../app/lib/customer-connection.server";
 import { listTelemetryRegistrations, registerScopedHttpsRouter } from "../app/lib/mikrotik-telemetry-registrations.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
-import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
+import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, prepareMikrotikAgentCommand, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
 import { normalizePingTargetAddress } from "../app/lib/network-ping-target-address";
 import {frozenIngressEnabled,normalizeFrozenHeartbeat,handleFrozenPppoeIngress,type FrozenIngestEnv} from "./lib/mikrotik-frozen-ingest";
 
@@ -1666,6 +1666,8 @@ export default {
       try {
         const {expirePortalPromises}=await import("../app/lib/expired-portal-actions.server");
         ctx.waitUntil(expirePortalPromises(env).catch(error=>console.error("Expired portal grace check unavailable",error)));
+        const {expireStaffGrace}=await import("../app/lib/staff-grace-expiry.server");
+        ctx.waitUntil(expireStaffGrace(env,event.scheduledTime,prepareMikrotikAgentCommand).catch(error=>console.error("Staff grace expiry unavailable",error)));
         const result=await runCustomerSchedules(env,new Date(event.scheduledTime));
         if(result.checked)console.info("Customer package and Internet schedules",result);
       }catch(error){

@@ -64,7 +64,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    const action=layout.items.find(item=>item.id==="receive");
    return Boolean(action?.enabled&&permitted(action.permission)&&permitted(action.resourcePermission));
  });
- const actionView=await listForStaff(db,session,"clients",[],layouts.find(source=>source.list==="clients")!.layout);
+ const actionView=await listForStaff(db,session,"clients",[],layouts.find(source=>source.list==="clients")!.layout,env);
  if(!canNetworkDetails)actionView.items=actionView.items.filter(item=>item.id!=="laser");
  const scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,scopeArgs=admin?[]:[session.staffId];
  const customerFrom=" FROM customers c LEFT JOIN config_options b ON b.id=c.box_id AND b.category='box' LEFT JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' LEFT JOIN config_options z ON z.id=sz.parent_id AND z.category='zone'";

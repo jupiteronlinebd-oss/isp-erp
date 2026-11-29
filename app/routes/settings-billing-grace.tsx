@@ -1,21 +1,53 @@
 import {Form,useActionData,useLoaderData,type LoaderFunctionArgs,type ActionFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
 import {defaultGraceRules} from "../lib/customer-grace";
+import {installationTenant} from "../lib/installation-identity.server";
+import {useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 
 async function manager({context,request}:LoaderFunctionArgs|ActionFunctionArgs){
   const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
   if(!actor||!hasPermission(actor,"settings.billing_grace.manage"))throw new Response("Grace settings permission required",{status:403});
-  return {db:env.DB,actor};
+  const owner=["admin","super_admin"].includes(actor.role)&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
+  return {db:env.DB,env,actor,owner};
 }
 export async function loader(input:LoaderFunctionArgs){
-  const {db}=await manager(input);
+  const {db,env,owner}=await manager(input);
   const rows=await db.prepare("SELECT key,value FROM settings WHERE key IN ('auto_off_grace_days','suspend_grace_days')").all<{key:string;value:string}>();
-  return {values:Object.fromEntries(rows.results.map(r=>[r.key,r.value])) as Record<string,string>};
+  let subjects:{key:string;name:string}[]=[],limits:Limit[]=[];
+  if(owner){
+    const tenant=await installationTenant(env);
+    const [people,rows]=await Promise.all([
+      db.prepare(`SELECT 'staff:'||id key,name FROM staff WHERE is_active=1 UNION ALL
+        SELECT 'role:'||id,role_key FROM roles WHERE is_active=1 ORDER BY name`).all<{key:string;name:string}>(),
+      db.prepare("SELECT * FROM staff_grace_limits WHERE tenant_id=?").bind(tenant).all<Limit>()]);
+    subjects=people.results;limits=rows.results;
+  }
+  return {values:Object.fromEntries(rows.results.map(r=>[r.key,r.value])) as Record<string,string>,owner,subjects,limits};
 }
 export async function action(input:ActionFunctionArgs){
   if(input.request.method!=="POST"||!isSameOrigin(input.request))throw new Response("Invalid request",{status:403});
-  const {db,actor}=await manager(input), form=await input.request.formData(), rule=String(form.get("rule")||""), value=String(form.get("days")??""), previous=String(form.get("previous")??"");
+  const {db,actor,env,owner}=await manager(input), form=await input.request.formData(), rule=String(form.get("rule")||""), value=String(form.get("days")??""), previous=String(form.get("previous")??"");
+  if(form.get("intent")==="limits"){
+    if(!owner)throw new Response("Installation owner required",{status:403});
+    const tenant=await installationTenant(env),subject=String(form.get("subject")||"");
+    const [kind,id]=subject.split(":");
+    const sources={staff:"SELECT id FROM staff WHERE id=? AND is_active=1",
+      role:"SELECT id FROM roles WHERE id=? AND is_active=1"};
+    if(!Object.hasOwn(sources,kind)||!id||subject!==kind+":"+id||
+       !await db.prepare(sources[kind as keyof typeof sources]).bind(id).first())throw new Response("Unknown staff or role",{status:400});
+    const limit=(key:string)=>{const raw=String(form.get(key)??"").trim();if(!raw)return null;
+      if(!/^\d{1,5}$/.test(raw))throw new Response("Invalid limit",{status:400});return Number(raw);};
+    const days=limit("maxDays"),count=limit("maxCount"),allowed=form.get("can_grant_grace_period")==="on"?1:0;
+    const revision=Number(form.get("revision"));
+    if(!Number.isSafeInteger(revision)||revision<0)throw new Response("Invalid revision",{status:400});
+    const save=revision===0?db.prepare("INSERT OR IGNORE INTO staff_grace_limits(tenant_id,subject,can_grant_grace_period,max_days,max_per_cycle) VALUES(?,?,?,?,?)").bind(tenant,subject,allowed,days,count):
+      db.prepare("UPDATE staff_grace_limits SET can_grant_grace_period=?,max_days=?,max_per_cycle=?,revision=revision+1 WHERE tenant_id=? AND subject=? AND revision=?").bind(allowed,days,count,tenant,subject,revision);
+    const [res]=await db.batch([save,db.prepare("INSERT INTO system_logs(level,category,message,entity_type,staff_id) SELECT 'info','billing',?,'grace_policy',? WHERE changes()=1")
+        .bind(JSON.stringify({subject,allowed,days,count,revision:revision+1}),actor.staffId)]);
+    if(!res.meta.changes)return Response.json({error:"Settings changed. Reload before saving."},{status:409});
+    return {error:""};
+  }
   if(!Object.hasOwn(defaultGraceRules,rule)||!/^\d{1,2}$/.test(value)||Number(value)>90)return Response.json({error:"Choose 0–90 days."},{status:400});
   const update=db.prepare(`INSERT INTO settings(key,value) SELECT ?,? WHERE COALESCE((SELECT value FROM settings WHERE key=?),'')=?
     ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')`).bind(rule,String(Number(value)),rule,previous);
@@ -24,12 +56,30 @@ export async function action(input:ActionFunctionArgs){
   const [saved]=await db.batch([update,audit]);
   return saved.meta.changes?{error:""}:Response.json({error:"Record changed or unavailable. Reload and try again."},{status:409});
 }
+type Limit={subject:string;can_grant_grace_period:number;max_days:number|null;max_per_cycle:number|null;revision:number};
+function LimitEditor({subjects,limits}:{subjects:{key:string;name:string}[];limits:Limit[]}){
+ const [key,setKey]=useState(subjects[0]?.key||""),current=limits.find(l=>l.subject===key);
+ return <section><h2>Staff grace limits · স্টাফ গ্রেস সীমা</h2>
+   <Form method="post"><input type="hidden" name="intent" value="limits"/>
+    <label>Role or staff · রোল বা স্টাফ<select name="subject" value={key} onChange={e=>setKey(e.target.value)}>
+      {subjects.map(s=><option key={s.key} value={s.key}>{s.name}</option>)}</select></label>
+    <fieldset key={key+":"+(current?.revision||0)}>
+     <input type="hidden" name="revision" value={current?.revision||0}/>
+     <label><input type="checkbox" name="can_grant_grace_period" defaultChecked={!!current?.can_grant_grace_period}/>Allow grace · গ্রেস দেওয়ার অনুমতি</label>
+     <label>Max allowed days · সর্বোচ্চ দিন<input type="number" name="maxDays" min="0" max="99999" defaultValue={current?.max_days??""}/></label>
+     <label>Max grants per customer per billing cycle · প্রতি গ্রাহকের প্রতি চক্রে সর্বোচ্চ বার<input type="number" name="maxCount" min="0" max="99999" defaultValue={current?.max_per_cycle??""}/></label>
+     <small>Blank means unlimited. A staff rule takes precedence over role limits. The billing permission is also required.
+       খালি রাখলে সীমাহীন। স্টাফের নিজস্ব সীমা অগ্রাধিকার পাবে। বিলিং অনুমতিও প্রয়োজন।</small>
+    </fieldset><button>Save limits · সীমা সংরক্ষণ</button>
+   </Form></section>;
+}
 export default function BillingGraceSettings(){
-  const {values}=useLoaderData<typeof loader>(),result=useActionData<{error:string}>(),{t}=useUiLanguage();
+  const {values,owner,subjects,limits}=useLoaderData<typeof loader>(),result=useActionData<{error:string}>(),{t}=useUiLanguage();
   return <main className="subscription-settings"><h1>{t("Default grace period")}</h1>
     {Object.entries(defaultGraceRules).map(([rule,label])=><Form method="post" key={rule+values[rule]}>
       <input type="hidden" name="rule" value={rule}/><input type="hidden" name="previous" value={values[rule]||""}/>
       <label>{t(label)} · {t("Days")}<input type="number" name="days" min={0} max={90} step={1} required defaultValue={values[rule]??7}/></label>
       <button type="submit">{t("Save")}</button></Form>)}
+    {owner&&<LimitEditor subjects={subjects} limits={limits}/>}
     {result&&<p role="status">{t(result.error||"Saved")}</p>}</main>;
 }

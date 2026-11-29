@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type ReactNode } from "react";
 import { useFetcher } from "react-router";
 import { validCalendarDate, type CustomerBillingField, type CustomerBillingSettingsData, type CustomerBillingSettingsResult, type CustomerBillingValues } from "../lib/customer-grace";
+import {GracePeriodInput} from "./GracePeriodInput";
 import { publishCustomerUpdate } from "../lib/customer-updates";
 import { useUiLanguage } from "../lib/use-ui-language";
 import "../styles/customer-billing-settings.css";
@@ -56,6 +57,7 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
  const [completedRequest,setCompletedRequest]=useState(0);
  const [record,setRecord]=useState<CustomerBillingSettingsData|null>(null),[values,setValues]=useState<CustomerBillingValues>({});
  const [error,setError]=useState(""),[notice,setNotice]=useState(""),[saving,setSaving]=useState(false),[needsReload,setNeedsReload]=useState(false);
+ const [duration,setDuration]=useState<{unit:"days"|"hours";quantity:number}|null>(null);
  const url=settingsPath(props.customerId,props.from||"clients");
  // Exit the native modal before returning focus to any element outside it.
  const dismiss=()=>{dialog.current?.close();props.onClose();};
@@ -83,19 +85,24 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
  const change=(field:CustomerBillingField,value:string|boolean)=>{setValues(previous=>({...previous,[field]:value}));setNotice("");};
  const changes:CustomerBillingValues={};
  if(record)for(const key of fieldKeys){if(record.editable[key]&&values[key]!==record.values[key])Object.assign(changes,{[key]:values[key]});}
- const changed=Object.keys(changes).length>0;
+ const changed=Object.keys(changes).length>0||!!duration;
  const submit=(event:FormEvent)=>{
   event.preventDefault();if(!record||posting.current||needsReload||!changed)return;
   if(changes.expiry!==undefined&&(!changes.expiry||!validCalendarDate(changes.expiry)||changes.expiry<record.expiryMin)){
    setError(bn?"আজ বা বর্তমান মেয়াদের পরের বৈধ দিন বেছে নিন।":"Choose a valid extension date on or after the allowed date.");return;
   }
-  if(changes.graceUntil&&(!validCalendarDate(changes.graceUntil)||changes.graceUntil<record.today)){
+  if(duration&&(!Number.isSafeInteger(duration.quantity)||duration.quantity<1||
+    (record.graceAllowance?.maxDays!=null&&duration.quantity>(duration.unit==="hours"?24:1)*record.graceAllowance.maxDays))){
+    setError(bn?"অনুমোদিত সময়সীমা বেছে নিন।":"Choose a duration within your limit.");return;
+  }
+  if(!duration&&changes.graceUntil&&(!validCalendarDate(changes.graceUntil)||changes.graceUntil<record.today||
+    (record.graceAllowance?.maxDate!=null&&changes.graceUntil>record.graceAllowance.maxDate))){
    setError(bn?"গ্রেসের জন্য আজ বা পরের বৈধ দিন বেছে নিন।":"Choose today or a later valid grace date.");return;
   }
   if(typeof changes.remarks==="string"&&changes.remarks.length>2000){setError(bn?"মন্তব্য সর্বোচ্চ ২০০০ অক্ষর হতে পারে।":"Remarks can contain up to 2,000 characters.");return;}
   posting.current=true;previousWrite.current=write.data;const sequence=++requestSequence.current;
   setSaving(true);setError("");setNotice("");
-  void write.submit({customer_id:props.customerId,version:record.version,changes} as any,{method:"post",action:url,encType:"application/json"}).then(()=>{
+  void write.submit({customer_id:props.customerId,version:record.version,changes:duration?{...changes,graceUntil:duration}:changes} as any,{method:"post",action:url,encType:"application/json"}).then(()=>{
    if(mounted.current&&sequence===requestSequence.current)setCompletedRequest(sequence);
   }).catch(()=>{
    posting.current=false;if(!mounted.current)return;setSaving(false);setNeedsReload(true);setError(bn?"সংরক্ষণের ফল নিশ্চিত হয়নি। আবার চেষ্টা করার আগে লোড করুন।":"Save outcome is unknown. Reload before trying again.");
@@ -113,7 +120,9 @@ export function CustomerBillingSettingsDialog(props:CustomerBillingSettingsProps
      {visible("remarks")&&<label>{bn?"মন্তব্য / নোট":"Remarks / Note"}<textarea name="remarks" value={values.remarks||""} onChange={event=>change("remarks",event.target.value)} readOnly={!record.editable.remarks} maxLength={Math.max(2000,record.values.remarks?.length||0)} rows={3} data-billing-setting="remarks"/></label>}
      <div className="cbs-grid">
       {visible("expiry")&&<label>{bn?"মেয়াদ শেষের তারিখ":"Expiry date"}<input ref={props.focusField!=="grace"&&props.focusField!=="vip"?firstField:undefined} name="expiry" type="date" value={values.expiry||""} min={record.expiryMin} onChange={event=>change("expiry",event.target.value)} readOnly={!record.editable.expiry} data-billing-setting="expiry"/><small>{bn?"শুধু পরের তারিখে মেয়াদ বাড়ানো যাবে।":"Choose a later date to extend expiry."}</small></label>}
-      {visible("graceUntil")&&<label>{bn?"গ্রেস শেষের তারিখ":"Grace until"}<input ref={props.focusField==="grace"?firstField:undefined} name="graceUntil" type="date" value={values.graceUntil||""} min={record.today} onChange={event=>change("graceUntil",event.target.value)} readOnly={!record.editable.graceUntil} data-billing-setting="grace"/><small>{bn?"এই দিন পর্যন্ত স্বয়ংক্রিয় বিচ্ছিন্নতা থেকে সুরক্ষা।":"Protects through this date. Clear to use company defaults."}</small></label>}
+      {visible("graceUntil")&&record.editable.graceUntil&&<GracePeriodInput bn={bn} today={record.today} date={record.values.graceUntil||""} allowance={record.graceAllowance}
+        name="graceUntil" focusRef={props.focusField==="grace"?firstField:undefined} onDate={value=>change("graceUntil",value)}
+        onDuration={(unit,quantity)=>{setDuration(unit?{unit,quantity}:null);change("graceUntil",record.values.graceUntil||"");}}/>}
      </div>
      {visible("isVip")&&<label className="cbs-vip-option"><input ref={props.focusField==="vip"?firstField:undefined} name="isVip" type="checkbox" checked={values.isVip===true} disabled={!record.editable.isVip||saving||needsReload} onChange={event=>change("isVip",event.target.checked)} data-billing-setting="vip"/><span><strong>{bn?"VIP ক্লায়েন্ট":"VIP Client"}</strong><small>{bn?"বিল, বকেয়া ও আদায় চলবে। বকেয়া বা মেয়াদের কারণে স্বয়ংক্রিয়ভাবে ইন্টারনেট বন্ধ হবে না। ম্যানুয়াল ON/OFF কাজ করবে।":"Bills, dues and collections continue. VIP prevents automatic due/expiry disconnection; manual Internet ON/OFF still works."}</small></span></label>}
     </fieldset>

@@ -159,7 +159,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db.prepare("SELECT v.value, COALESCE(c.name,upper(substr(v.value,1,1))||substr(v.value,2)) AS label FROM (SELECT 'left' AS value UNION ALL SELECT 'free' UNION ALL SELECT 'personal' UNION ALL SELECT 'inactive' UNION ALL SELECT 'active') v LEFT JOIN config_options c ON c.id=(SELECT id FROM config_options WHERE category='billing-status' AND lower(coalesce(code,name))=v.value ORDER BY id LIMIT 1)").all<any>(),
   ]);
 
-  const listView = await listForStaff(db,session,"clients",data,layout);
+  const listView = await listForStaff(db,session,"clients",data,layout,env);
   if (!mayReadColumn("M.Status / Last Seen")) for (const row of data) delete row.last_online_at;
   return {
     data,

@@ -1,4 +1,5 @@
 import {customerGraceSql,validCalendarDate} from "./customer-grace";
+export const remainingBalance="max(0,i.amount-coalesce((SELECT sum(p.amount+coalesce(p.discount_amount,0)) FROM payments p WHERE p.customer_id=i.customer_id AND p.invoice_id=i.id AND p.payment_status='completed'),0))";
 /**
  * JupiterBD daily 00:05 Dhaka billing/expiry PREVIEW.
  *

@@ -78,14 +78,15 @@ function routerOsDurationToMilliseconds(value: unknown): number | null {
   return Number.isFinite(milliseconds) && milliseconds >= 0 && milliseconds <= 60000 ? Math.round(milliseconds * 10) / 10 : null;
 }
 
-export async function enqueueMikrotikAgentCommand(db: D1Database, routerId: number, customerId: number, forcePassword = false): Promise<void> {
-  // Avoid duplicate queue entries if staff requests the same state repeatedly
-  // while the prior command is pending or waiting for a RouterOS ACK.
-  await db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
+export function prepareMikrotikAgentCommand(db:D1Database,routerId:number,customerId:number,forcePassword=false,onlyAfterWrite=false){
+  return db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
     SELECT ?,?,'sync',?,'pending'
-    WHERE EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND connection_mode='router_agent' AND is_active=1)
+    WHERE ${onlyAfterWrite?"changes()=1 AND ":""}EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND connection_mode='router_agent' AND is_active=1)
       AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
-    .bind(routerId, customerId, forcePassword ? 1 : 0, routerId, routerId, customerId).run();
+    .bind(routerId,customerId,forcePassword?1:0,routerId,routerId,customerId);
+}
+export async function enqueueMikrotikAgentCommand(db: D1Database, routerId: number, customerId: number, forcePassword = false): Promise<void> {
+  await prepareMikrotikAgentCommand(db,routerId,customerId,forcePassword).run();
   if (forcePassword) {
     await db.prepare("UPDATE mikrotik_agent_commands SET force_password=1 WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed')")
       .bind(routerId, customerId).run();
@@ -411,17 +412,18 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
       let authorized=false;
       try{
         const preferences=await env.DB.prepare(
-          "SELECT key,value FROM settings WHERE key IN ('auto_off_enabled','auto_off_grace_days')"
-        ).all<{key:string;value:string}>();
+          "SELECT key,value FROM settings WHERE key IN ('auto_off_enabled','auto_off_grace_days',?)"
+        ).bind("billing.grace_disconnect_version."+customer.id).all<{key:string;value:string}>();
         const values=Object.fromEntries((preferences.results||[]).map(row=>[row.key,row.value]));
         const grace=Number(values.auto_off_grace_days);
-        const days=Number.isSafeInteger(grace)&&grace>=0&&grace<=90?grace:7;
+        const staffDeadline=values["billing.grace_disconnect_version."+customer.id]===String(customer.control_version);
+        const days=staffDeadline?0:(Number.isSafeInteger(grace)&&grace>=0&&grace<=90?grace:7);
         const today=dhakaDateString();
         const cutoff=new Date(Date.parse(today+"T00:00:00Z")-days*86400000).toISOString().slice(0,10);
         const outstanding=await env.DB.prepare(
-          "SELECT 1 AS unpaid FROM invoices i WHERE i.customer_id=? AND i.archived_at IS NULL AND i.status IN ('unpaid','overdue','partial') AND substr(coalesce(i.due_date,''),1,10)<? AND i.amount>COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.invoice_id=i.id AND p.payment_status='completed'),0) LIMIT 1"
+          "SELECT 1 AS unpaid FROM invoices i WHERE i.customer_id=? AND i.archived_at IS NULL AND i.status IN ('unpaid','overdue','partial') AND substr(coalesce(i.due_date,''),1,10)<? AND i.amount>COALESCE((SELECT SUM(p.amount+COALESCE(p.discount_amount,0)) FROM payments p WHERE p.customer_id=i.customer_id AND p.invoice_id=i.id AND p.payment_status='completed'),0) LIMIT 1"
         ).bind(customer.id,today).first();
-        authorized=values.auto_off_enabled==="true" &&
+        authorized=(staffDeadline||values.auto_off_enabled==="true") &&
           String(customer.status||"").toLowerCase()==="active" &&
           String(customer.billing_status||"").toLowerCase()==="active" &&
           Number(customer.is_vip||0)===0 &&

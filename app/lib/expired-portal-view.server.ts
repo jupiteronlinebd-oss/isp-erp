@@ -6,7 +6,8 @@ import {readPaymentPolicy,permitsFeature,permitsGateway} from "./payment-tenant-
 export type PublicBlock={id:string;kind:Kind;en:string;bn:string;style:Block["style"];items?:{label:string;value:string}[];links?:{label:string;url:string}[];text?:string;hours?:number};
 export type PortalView={identity:Identity;blocks:PublicBlock[]};
 export const safeLanding=():PortalView=>({identity:defaultTemplate().identity,blocks:[{id:"heading",kind:"heading",en:"Bill Due",bn:"বিল বকেয়া",style:"info"}]});
-export const remainingBalance="max(0,i.amount-coalesce((SELECT sum(p.amount+coalesce(p.discount_amount,0)) FROM payments p WHERE p.customer_id=i.customer_id AND p.invoice_id=i.id AND p.payment_status='completed'),0))";
+import {remainingBalance} from "./daily-billing-preflight";
+export {remainingBalance};
 export async function manualAllowed(env:BillingPortalEnv,a:Audience) {
   if(!a.branch||a.scope==="unresolved"||a.scope==="public")return false;
   const policy=await readPaymentPolicy(env);

@@ -239,7 +239,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const integrationEnv=env as Env & {RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string};
   const smsConfigured=Boolean(smsConfig?.apiUrl);
   const emailConfigured=Boolean(integrationEnv.RESEND_API_KEY?.trim()&&integrationEnv.INVOICE_FROM_EMAIL?.trim());
-  const listView=await listForStaff(db,session,"billing",rows.results,layout);
+  const listView=await listForStaff(db,session,"billing",rows.results,layout,env);
   // New presentation aliases obey the original column's server-side permissions.
   const canNetworkDetails=(adminScope||(hasPermission(session,"customers.view")&&hasPermission(session,"network.nms.view")))&&readable("Server")&&readable("M.Status / Last Seen");
   if(canNetworkDetails&&rows.results.length){

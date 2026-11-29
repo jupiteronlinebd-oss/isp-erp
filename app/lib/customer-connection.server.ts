@@ -104,12 +104,18 @@ export async function pullConnectionCommands(db:D1Database,routerId:number):Prom
   SELECT customer_id,MIN(router_id) AS device_router_id,COUNT(DISTINCT router_id) AS router_count
   FROM customer_network_devices WHERE router_id IS NOT NULL AND status!='retired' GROUP BY customer_id
  ) d ON d.customer_id=c.id
- JOIN erp_mikrotik_routers mr ON mr.id=COALESCE(d.device_router_id,p.mikrotik_router_id)
+ JOIN erp_mikrotik_routers mr ON mr.id=COALESCE(NULLIF(c.mikrotik_router_id,0),NULLIF(p.mikrotik_router_id,0),d.device_router_id)
  AND mr.is_active=1 AND COALESCE(d.router_count,0)<=1
- AND (d.device_router_id IS NULL OR p.mikrotik_router_id IS NULL OR d.device_router_id=p.mikrotik_router_id)
+ AND (d.device_router_id IS NULL OR d.device_router_id=mr.id)
  JOIN network_ingest_routers ir ON ir.mikrotik_router_id=mr.id AND ir.id=? AND ir.is_active=1
  WHERE c.archived_at IS NULL AND q.sync_state IN ('pending','failed')
    AND (q.desired_state!='off' OR q.requested_by_staff_id IS NOT NULL OR (COALESCE(c.is_vip,0)=0 AND COALESCE(${customerGraceSql},'')<date('now','+6 hours')))
+   AND (q.desired_state!='off' OR q.requested_by_staff_id IS NOT NULL OR NOT EXISTS (
+     SELECT 1 FROM settings WHERE key='billing.grace_disconnect_version.'||c.id AND value=CAST(q.version AS TEXT))
+     OR (substr(c.expire_date,1,10)<date('now','+6 hours') AND EXISTS (
+       SELECT 1 FROM invoices i WHERE i.customer_id=c.id AND i.archived_at IS NULL AND i.status IN ('unpaid','partial','overdue')
+       AND substr(i.due_date,1,10)<date('now','+6 hours') AND i.amount>coalesce((SELECT sum(p.amount+coalesce(p.discount_amount,0))
+         FROM payments p WHERE p.invoice_id=i.id AND p.customer_id=i.customer_id AND p.payment_status='completed'),0))))
    AND (q.next_retry_at IS NULL OR datetime(q.next_retry_at)<=datetime('now'))
    AND length(trim(COALESCE(c.username,'')))>0
    AND q.requested_pppoe_username=trim(c.username)
