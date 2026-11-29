@@ -23,7 +23,7 @@ export async function savePackageAdministration(db:D1Database,actor:StaffSession
  let writes:D1PreparedStatement[]=[];
  let details:Record<string,unknown>={};
  if(intent==="network-policy"){
-  const policy=parseNetworkPolicy({mode:f.get("mode"),protocols:f.getAll("protocols"),fields:f.getAll("fields")});
+  const policy=parseNetworkPolicy({requireConnected:f.get("require_connected")==="on",mode:f.get("mode"),protocols:f.getAll("protocols"),fields:f.getAll("fields")});
   writes=[db.prepare("INSERT INTO settings(key,value) VALUES('customer.package.network',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify(policy))];details=policy;
  }else if(intent==="tariff-merchant"){
   const id=Number(f.get("merchant")),owner=String(f.get("owner"));

@@ -1,3 +1,7 @@
+import {routerMaintenance} from "../lib/router-maintenance.server";
+import {installationTenant} from "../lib/installation-identity.server";
+import {hardwareAccess} from "../lib/hardware-permissions.server";
+import {hardwareAllowed} from "../lib/hardware-permissions";
 import type { ActionFunctionArgs,LoaderFunctionArgs } from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
 import {modeKeys,endpointUrl,exposedModes,modesFor,probeModes,routerFor,type CascadeEnv,type ModeKey} from "../lib/mikrotik-cascade.server";
@@ -20,7 +24,7 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
   const router=await authorize(request,env,Number(new URL(request.url).searchParams.get("router_id")),false);
   if(router instanceof Response)return router;
-  return reply({success:true,modes:exposedModes(await modesFor(env.DB,router.id),router)});
+  return reply({success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
 }
 export async function action({request,context}:ActionFunctionArgs) {
   if(request.method!=="POST")return reply({success:false,error:"POST required"},405);
@@ -29,6 +33,20 @@ export async function action({request,context}:ActionFunctionArgs) {
   let body;try{body=await request.json() as any;}catch{return reply({success:false,error:"Invalid JSON"},400);}
   const router=await authorize(request,env,Number(body?.router_id),true);
   if(router instanceof Response)return router;
+  if(body.op==="maintenance"){
+    const actor=await getStaffSession(env,request);
+    const scope=await env.DB.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=?").bind(router.id).first<{branch_id:number|null;pop_id:number|null}>();
+    if(!actor||!scope||!hardwareAllowed(await hardwareAccess(env.DB,actor),"mikrotik.edit",scope.branch_id,scope.pop_id))return reply({success:false,error:"Router permission required"},403);
+    if(typeof body.paused!=="boolean"||!Number.isSafeInteger(body.revision)||body.revision<0)return reply({success:false,error:"Invalid policy"},400);
+    const tenant=await installationTenant(env);
+    const write=body.revision===0?env.DB.prepare("INSERT INTO router_maintenance_policies(router_id,tenant_id,paused) VALUES(?,?,?) ON CONFLICT DO NOTHING").bind(router.id,tenant,Number(body.paused)):
+     env.DB.prepare("UPDATE router_maintenance_policies SET paused=?,revision=revision+1 WHERE router_id=? AND tenant_id=? AND revision=?").bind(Number(body.paused),router.id,tenant,body.revision);
+    const [,result]=await env.DB.batch([
+     env.DB.prepare("INSERT INTO reseller_wallet_installation(singleton,tenant_id) VALUES(1,?) ON CONFLICT DO NOTHING").bind(tenant),write,
+     env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'router.maintenance','network','router',?,? WHERE changes()=1").bind(actor.staffId,String(router.id),JSON.stringify({paused:body.paused}))
+    ]);
+    return result.meta.changes?reply({success:true,maintenance:await routerMaintenance(env.DB,router.id)}):reply({success:false,error:"Settings changed; refresh"},409);
+  }
   const rows=await modesFor(env.DB,router.id);
   if(body.op==="test_all")await probeModes(env,router,rows);
   else if(body.op==="save"){
@@ -63,5 +81,5 @@ export async function action({request,context}:ActionFunctionArgs) {
     }
     await env.DB.batch(statements);
   }else return reply({success:false,error:"Unknown operation"},400);
-  return reply({success:true,modes:exposedModes(await modesFor(env.DB,router.id),router)});
+  return reply({success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
 }

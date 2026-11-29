@@ -1,3 +1,4 @@
+import {routerMaintenance} from "./router-maintenance.server";
 import { decryptRouterPassword, routerHostIsPublic } from "./mikrotik-credentials.server";
 import { decryptPppoeSecret } from "./pppoe-secret.server";
 
@@ -137,6 +138,11 @@ async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv) {
      (subject.create&&verified[0].profile!==subject.profile))throw Error("Readback mismatch");
 }
 export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>) {
+  if((await routerMaintenance(env.DB,router.id)).paused){
+    // Retain the current intent even when the agent has gone offline.
+    await dbQueueMaintenance(env.DB,router.id,subject.customerId);
+    return "queued";
+  }
   for (const mode of [...rows].sort((a,b)=>a.priority-b.priority)) {
     if (!mode.enabled) continue;
     if (mode.mode_key==="outbound_agent") {
@@ -152,6 +158,11 @@ export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[
   return "failed";
 }
 
+async function dbQueueMaintenance(db:D1Database,routerId:number,customerId:number){
+  await db.prepare(`INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status)
+   SELECT ?,?,'sync','pending' WHERE NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands
+   WHERE router_id=? AND customer_id=? AND status='pending')`).bind(routerId,customerId,routerId,customerId).run();
+}
 export async function queueCascade(db:D1Database,routerId:number,customerId:number) {
   const results=await db.batch([
     db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status)

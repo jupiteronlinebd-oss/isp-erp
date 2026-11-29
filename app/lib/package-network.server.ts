@@ -6,9 +6,9 @@ import {networkFieldNames,protocolNames,type NetworkPolicy,type Protocol,type Ne
 export async function headquarters(db:D1Database,actor:StaffSession){
  return ["admin","super_admin"].includes(actor.role)&&!await db.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
 }
-export function parseNetworkPolicy(input:{mode:unknown;protocols:unknown;fields:unknown}):NetworkPolicy{
+export function parseNetworkPolicy(input:{requireConnected?:unknown;mode:unknown;protocols:unknown;fields:unknown}):NetworkPolicy{
  if(!["selectable","package"].includes(String(input.mode))||!Array.isArray(input.protocols)||!input.protocols.length||!input.protocols.every(k=>Object.hasOwn(protocolNames,k))||!Array.isArray(input.fields)||!input.fields.every(k=>Object.hasOwn(networkFieldNames,k)))throw Error("Select a form mode and at least one valid protocol.");
- return {mode:input.mode as NetworkPolicy["mode"],protocols:[...new Set(input.protocols as Protocol[])],fields:[...new Set(input.fields as NetworkField[])]};
+ return {requireConnected:input.requireConnected===true,mode:input.mode as NetworkPolicy["mode"],protocols:[...new Set(input.protocols as Protocol[])],fields:[...new Set(input.fields as NetworkField[])]};
 }
 export async function networkPolicy(db:D1Database){
  const row=await db.prepare("SELECT value FROM settings WHERE key='customer.package.network'").first<{value:string}>();
@@ -24,7 +24,7 @@ export async function networkInventory(db:D1Database,actor:StaffSession){
  const scope=all?"1":"EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND sc.branch_id IS r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))";
  const args=all?[]:[actor.staffId];
  const [routers,profiles,packages]=await Promise.all([
-  db.prepare(`SELECT r.id,r.name FROM erp_mikrotik_routers r WHERE r.is_active=1 AND ${scope} ORDER BY r.name`).bind(...args).all<{id:number;name:string}>(),
+  db.prepare(`SELECT r.id,r.name,CASE WHEN EXISTS(SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=r.id AND t.is_active=1 AND t.last_seen_at BETWEEN datetime('now','-45 seconds') AND datetime('now')) OR EXISTS(SELECT 1 FROM mikrotik_router_connection_modes m WHERE m.router_id=r.id AND m.enabled=1 AND m.health_status='connected' AND m.last_checked_at BETWEEN datetime('now','-45 seconds') AND datetime('now')) THEN 1 ELSE 0 END online FROM erp_mikrotik_routers r WHERE r.is_active=1 AND ${scope} ORDER BY r.name`).bind(...args).all<{id:number;name:string;online:number}>(),
   db.prepare(`SELECT p.router_id,p.profile_name FROM mikrotik_ppp_profiles p JOIN erp_mikrotik_routers r ON r.id=p.router_id WHERE r.is_active=1 AND ${scope} ORDER BY p.profile_name`).bind(...args).all<{router_id:number;profile_name:string}>(),
   customerPackages(db,actor)
  ]);
