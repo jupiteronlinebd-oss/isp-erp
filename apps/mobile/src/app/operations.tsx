@@ -4,7 +4,7 @@ import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform, Pre
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/auth-context';
 import { apiRequest, canEnrollMfsDevice, readMfsEnrollment, saveMfsEnrollment, clearMfsEnrollment, type MobileIdentity } from '@/lib/api';
-import { mfsNativeAvailable, mfsNativeEnabled, openMfsNotificationAccess, startMfsNative, stopMfsNative, type MfsReceiver } from '@/lib/mfs-native';
+import { mfsNativeAvailable, mfsNativeEnabled, mfsNativeGeneration, openMfsNotificationAccess, startMfsNative, stopMfsNative, type MfsReceiver } from '@/lib/mfs-native';
 import { canOpenStaffModule, findStaffModule, hasStaffPermission, isStaffAdministrator, staffDataPath, type StaffModule } from '@/lib/staff-modules';
 
 type Row = Record<string, unknown>;
@@ -367,21 +367,26 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
   };
   const startCapture=async()=>{
     if(inFlight.current||!available||!captureConsent||!receiverId||!/^[0-9a-f]{64}$/.test(secret)||(!smsCapture&&!notificationPackage.trim()))return;
+    const epoch=mfsNativeGeneration(),seq=generation.current;
+    const isCurrent=()=>seq===generation.current&&epoch===mfsNativeGeneration();
     inFlight.current=true;setBusy(true);
     try{
       const existing=await readMfsEnrollment(identity);
+      if(!isCurrent())return;
       if(!existing)throw Error('Enrollment unavailable');
       const response=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'device_status',device_uuid:existing.deviceUuid,device_token:existing.deviceToken})});
       const data=await response.json();
+      if(!isCurrent())return;
       const receiver=receivers.find(r=>r.id===receiverId);
       const fresh=Array.isArray(data.receivers)&&data.receivers.find((r:MfsReceiver)=>r?.id===receiverId&&r?.provider===receiver?.provider&&JSON.stringify(r?.allowed_senders)===JSON.stringify(receiver?.allowed_senders));
       if(!response.ok||data.success!==true||data.active!==true||data.revoked||data.mode!=='review-only'||!receiver||!fresh)throw Error('Device or receiver approval unavailable');
       const pkg=notificationPackage.trim();
       if(!await startMfsNative({origin:existing.origin,device_uuid:existing.deviceUuid,device_token:existing.deviceToken,
         webhook_secret:secret,receiver_id:receiver.id,provider:receiver.provider,allowed_senders:receiver.allowed_senders,consent:true,sms:smsCapture,
-        ...(pkg?{notification_source:{package:pkg,sender:receiver.allowed_senders[0]}}:{})}))throw Error('Native permission or source check failed');
+        ...(pkg?{notification_source:{package:pkg,sender:receiver.allowed_senders[0]}}:{})},epoch,isCurrent))throw Error('Native permission or source check failed');
+      if(!isCurrent())return;
       setSecret('');setCaptureConsent(false);setEnabled(true);setNotice('Receipt capture ON · review-only (up to 12 hours)');
-    }catch{setNotice('Capture was not enabled. Verify device approval, receiver settings and Android permissions.');}
+    }catch{if(isCurrent())setNotice('Capture not confirmed. Verify approval and Android permissions; if capture cannot be stopped, revoke this device in ERP.');}
     finally{setBusy(false);inFlight.current=false;}
   };
   const stopCapture=async()=>{

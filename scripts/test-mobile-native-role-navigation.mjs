@@ -6,15 +6,56 @@ import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const read = path => readFileSync(path, 'utf8');
-function loadTs(path, imports = {}) {
+function loadTs(path, imports = {}, globals = {}) {
   const js = ts.transpileModule(read(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
   vm.runInNewContext(js, { exports, require: id => {
     if (Object.hasOwn(imports, id)) return imports[id];
     throw new Error(`Unexpected runtime dependency: ${id}`);
-  }, Response, Request, URL, URLSearchParams, console, setTimeout, clearTimeout });
+  }, Response, Request, URL, URLSearchParams, console, setTimeout, clearTimeout, ...globals });
   return exports;
 }
+// Exact native bridge: mock permissions and native storage only, never request
+// actual permission or submit receipt evidence. Late completion cannot reopen
+// capture after a stop or after its enrollment view is invalidated.
+const deferMfs=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+function mfsFenceFixture(){
+  let active=false,starts=0,permission=deferMfs(),dialog=deferMfs(),nativeStarted=deferMfs(),completion=null,failStop=false;
+  const native={
+    available:async()=>true,enabled:async()=>active,
+    start:async()=>{starts++;nativeStarted.resolve();if(completion)await completion.promise;active=true;return true;},
+    stop:async()=>{if(failStop)return false;active=false;return true;},
+  };
+  const x=loadTs('apps/mobile/src/lib/mfs-native.ts',{
+    'expo-modules-core':{requireOptionalNativeModule:()=>native},
+    'react-native':{Platform:{OS:'android'},PermissionsAndroid:{PERMISSIONS:{RECEIVE_SMS:'sms'},RESULTS:{GRANTED:'yes'},request:()=>{dialog.resolve();return permission.promise;}}},
+  },{process:{env:{EXPO_PUBLIC_ENABLE_MFS_SMS_LISTENER:'true'}}});
+  return {x,permission,dialog,nativeStarted,get active(){return active;},get starts(){return starts;},delay(){completion=deferMfs();return completion;},fail(){failStop=true;},recover(){failStop=false;}};
+}
+{
+  let f=mfsFenceFixture(),x=f.x;
+  let p=x.startMfsNative({sms:true},x.mfsNativeGeneration(),()=>true);
+  await f.dialog.promise;await x.stopMfsNative();f.permission.resolve('yes');
+  assert.equal(await p,false);assert.equal(f.starts,0);assert.equal(f.active,false);
+  f=mfsFenceFixture();x=f.x;let current=true;
+  p=x.startMfsNative({sms:true},x.mfsNativeGeneration(),()=>current);
+  await f.dialog.promise;current=false;f.permission.resolve('yes');
+  assert.equal(await p,false);assert.equal(f.starts,0);
+  f=mfsFenceFixture();x=f.x;const finish=f.delay();
+  p=x.startMfsNative({sms:false},x.mfsNativeGeneration(),()=>true);
+  await f.nativeStarted.promise;const stop=x.stopMfsNative();finish.resolve();
+  assert.equal(await p,false);await stop;assert.equal(f.active,false);assert.equal(f.starts,1);
+  f=mfsFenceFixture();x=f.x;const before=x.mfsNativeGeneration();await x.stopMfsNative();
+  assert.equal(await x.startMfsNative({sms:false},before,()=>true),false);assert.equal(f.starts,0);
+  assert.equal(await x.startMfsNative({sms:false},x.mfsNativeGeneration(),()=>true),true);assert.equal(f.active,true);
+  f.fail();await assert.rejects(x.stopMfsNative(),/could not be stopped/);
+  f.recover();await x.stopMfsNative();assert.equal(f.active,false);
+  const enrollment=read('apps/mobile/src/app/operations.tsx').split('const startCapture=async()=>{')[1].split('const stopCapture=async()=>{')[0];
+  assert.ok(enrollment.indexOf('mfsNativeGeneration()')<enrollment.indexOf('await readMfsEnrollment'));
+  assert.ok(enrollment.includes('},epoch,isCurrent)'));
+}
+console.log('Native MFS permission/start/stop generation fence scenarios passed');
+
 const source = read('apps/mobile/src/app/index.tsx');
 assert.match(source, /login\(\{identifier:\s*identifier\.trim\(\),password\}\)/);
 assert.doesNotMatch(source, /setKind\(|setActorKind\(/);
@@ -95,7 +136,7 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
   '@/lib/staff-modules': modules,
   // Support/navigation tests must not invoke Android capture or permission APIs.
-  '@/lib/mfs-native': Object.fromEntries(['mfsNativeAvailable', 'mfsNativeEnabled', 'openMfsNotificationAccess', 'startMfsNative', 'stopMfsNative'].map(name => [name, () => { throw new Error(`Unexpected native MFS call: ${name}`); }])),
+  '@/lib/mfs-native': Object.fromEntries(['mfsNativeAvailable', 'mfsNativeEnabled', 'mfsNativeGeneration', 'openMfsNotificationAccess', 'startMfsNative', 'stopMfsNative'].map(name => [name, () => { throw new Error(`Unexpected native MFS call: ${name}`); }])),
 });
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];
