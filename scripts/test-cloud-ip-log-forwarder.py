@@ -142,6 +142,48 @@ class TestForwarder(unittest.TestCase):
                 builder.return_value.open.return_value=Reply(valid)
                 self.assertEqual(f.drain(db,1,token,pause=lambda _:None),1)
             db.close()
+    def test_same_origin_exact_receipt_is_not_legacy(self):
+        stamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+        row={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1","public_port":2,
+             "protocol":"tcp","mapping_started_at":stamp}
+        batch={"source_id":"same-origin","event_type":"nat_mapping_batch","timestamp":stamp,"records":[row]}
+        class Reply:
+            status=200
+            length=0
+            def __init__(self,body): self.body=json.dumps(body).encode()
+            def __enter__(self): return self
+            def __exit__(self,*_): pass
+            def read(self,size): return self.body[:size]
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"strict.db"
+            origin=f.ORIGIN
+            db=f.open_spool(path,1,"fixture",origin)
+            self.assertTrue(f.enqueue(db,batch,"fixture",origin))
+            eid,digest,payload=db.execute("SELECT event_id,digest,payload FROM spool").fetchone()
+            with patch.object(f.urllib.request,"build_opener") as builder:
+                with self.assertRaises(ValueError): f.drain(db,1,"a"*64)
+                with self.assertRaises(ValueError): f.drain(db,1,"a"*64,source="fixture")
+                builder.assert_not_called()
+                builder.return_value.open.return_value=Reply({"success":True,"duplicate":True,"accepted":0})
+                self.assertEqual(f.drain(db,1,"a"*64,origin=origin,source="fixture"),0)
+                request=builder.return_value.open.call_args.args[0]
+                self.assertEqual(request.get_header("X-jupiter-accounting-receipt"),"sha256-v1")
+                self.assertEqual(request.full_url,origin+"/api/network-accounting-ingest/1")
+                self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("pending",payload))
+                builder.return_value.open.return_value=Reply({"success":True,"duplicate":True,"accepted":0,
+                    "event_id":eid,"router_id":1,"event_type":"nat_mapping_batch","record_count":1,"payload_sha256":digest})
+                self.assertEqual(f.drain(db,1,"a"*64,origin=origin,source="fixture",pause=lambda _:None),1)
+            db.close()
+            with self.assertRaises(ValueError): f.open_spool(path,1,"fixture")
+            legacy=Path(tmp)/"legacy.db"
+            db=f.open_spool(legacy,1,"fixture")
+            self.assertTrue(f.enqueue(db,batch,"fixture"))
+            with patch.object(f.urllib.request,"build_opener") as builder:
+                builder.return_value.open.return_value=Reply({"success":True,"duplicate":True,"accepted":0})
+                self.assertEqual(f.drain(db,1,"a"*64,pause=lambda _:None),1)
+                self.assertIsNone(builder.return_value.open.call_args.args[0].get_header("X-jupiter-accounting-receipt"))
+            db.close()
+            with self.assertRaises(ValueError): f.open_spool(legacy,1,"fixture",origin)
     def test_explicit_https_destination_is_immutable(self):
         origin="https://collector.example.invalid:8443"
         for invalid in ("http://collector.example.invalid","https://user@collector.example.invalid",

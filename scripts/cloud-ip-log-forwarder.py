@@ -118,10 +118,12 @@ def configured_origin(value=None):
 def binding_source(source,origin=None):
     if not isinstance(source,str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",source):
         raise ValueError("Invalid spool source")
+    # Omitted origin is legacy. Any explicit origin requires exact receipts,
+    # even if it resolves to the historical ERP hostname. Old binaries
+    # cannot open a strict spool under the original source namespace.
+    explicit=origin is not None
     origin=configured_origin(origin)
-    # Old binaries cannot open a custom spool under its original namespace:
-    # this marker is outside the old CLI's allowed source alphabet.
-    return source if origin==ORIGIN else "!origin:"+hashlib.sha256((origin+"\0"+source).encode()).hexdigest()
+    return "!origin:"+hashlib.sha256((origin+"\0"+source).encode()).hexdigest() if explicit else source
 
 def require_binding(db,router,source,origin=None):
     if db.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()!=(router,binding_source(source,origin)):
@@ -197,11 +199,12 @@ def finite_ack_float(value):
     return result
 
 def post(router,token,payload,origin=None):
+    exact=origin is not None
     origin=configured_origin(origin)
     headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"}
     # Newly configured destinations must implement the exact receipt
     # contract. Keep existing installations on their legacy protocol.
-    if origin!=ORIGIN: headers["X-Jupiter-Accounting-Receipt"]="sha256-v1"
+    if exact: headers["X-Jupiter-Accounting-Receipt"]="sha256-v1"
     req=urllib.request.Request(origin+"/api/network-accounting-ingest/"+str(router),data=payload.encode(),headers=headers,method="POST")
     status=0
     try:
@@ -226,18 +229,20 @@ def post(router,token,payload,origin=None):
         return status,{}
 
 def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1,before_attempt=None,origin=None,source=None):
-    origin=configured_origin(origin)
+    exact=origin is not None
+    # Do not normalize an omitted origin into a strict explicit origin.
+    if exact: origin=configured_origin(origin)
     if not re.fullmatch(r"[a-fA-F0-9]{64}",token or ""): raise ValueError("Router token required in environment")
     if not 1<=limit<=100 or type(retry_attempts) is not int or not 1<=retry_attempts<=5:
         raise ValueError("Invalid drain or retry limit")
     binding=db.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()
     if source is None:
-        if not binding or binding[0]!=router or origin!=ORIGIN or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",binding[1]):
+        if not binding or binding[0]!=router or exact or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",binding[1]):
             raise ValueError("Explicit destination/source required for this spool")
         source=binding[1]
     require_binding(db,router,source,origin)
-    if origin!=ORIGIN and send is not post:
-        raise ValueError("Custom origin requires the bound HTTPS transport")
+    if exact and send is not post:
+        raise ValueError("Exact receipt mode requires the bound HTTPS transport")
     if before_attempt is not None and not callable(before_attempt):
         raise ValueError("Invalid delivery authorization guard")
     # Keep the existing default (one attempt). Explicitly enabled bounded
@@ -290,7 +295,7 @@ def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1,b
                    reply.get("event_type",envelope["event_type"])==envelope["event_type"]) or
                   (reply.get("duplicate",False) is False and reply["accepted"]==n and
                    reply.get("event_type")==envelope["event_type"])))
-            if ack and origin!=ORIGIN:
+            if ack and exact:
                 ack=(reply.get("event_id")==eid and reply.get("event_type")==envelope["event_type"] and
                      type(reply.get("router_id")) is int and reply["router_id"]==router and
                      type(reply.get("record_count")) is int and reply["record_count"]==n and
@@ -317,7 +322,7 @@ def main():
     os.umask(0o077)
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--spool",required=True);p.add_argument("--router-id",type=int,required=True);p.add_argument("--source",required=True)
-    p.add_argument("--erp-origin",help="Explicit provisioned HTTPS origin; immutable per spool")
+    p.add_argument("--erp-origin",help="Explicit provisioned HTTPS origin; exact receipts, immutable per spool")
     sub=p.add_subparsers(dest="cmd",required=True);sub.add_parser("enqueue");sub.add_parser("status");d=sub.add_parser("drain");d.add_argument("--limit",type=int,default=20);d.add_argument("--enable-send",action="store_true");d.add_argument("--retry-attempts",type=int,choices=range(1,6),default=1)
     a=p.parse_args()
     if a.router_id<1 or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",a.source):p.error("Invalid router or source")
