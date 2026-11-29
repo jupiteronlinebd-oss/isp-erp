@@ -41,6 +41,17 @@ assert.match(a.appearanceTokens(studio,"light")["--font-family-base"],/Inter/);
 assert.notEqual(a.appearanceTokens(studio,"light")["--button-shadow"],"none");
 assert.notEqual(a.appearanceTokens(studio,"light")["--table-row-density"],a.appearanceTokens(defaults,"light")["--table-row-density"]);
 
+const panel = load("app/components/AppearanceStudioPanel.tsx", {"../lib/erp-appearance": a});
+for (const mode of ["light", "dark"]) {
+  const config = {...studio, fontWeight:500, text:mode==="dark" ? "#000000" : "#FFFFFF"};
+  const tokens = a.appearanceTokens(config, mode);
+  assert.equal(tokens["--color-text-main"], mode==="dark" ? "#E2E8F0" : defaults.text);
+  const html = renderToStaticMarkup(React.createElement(panel.AppearanceStudioPanel,{config,mode,onChange(){},t:s=>s}));
+  for (const label of ["Compact (90%)","Standard (100%)","Large (110%)","Saved custom size","Saved custom weight","Normal","Bold","Primary color","Top header","Dashboard quick actions"])
+    assert.ok(html.includes(label), mode + ": " + label);
+  assert.doesNotMatch(html,/type="range"|Extra Large|Left sidebar|Dashboard widget|Floating shortcut/);
+}
+
 const shell=load("app/components/ThemeAppearanceProvider.tsx", {react:React,"../lib/erp-appearance":a});
 function render(cfg,canEdit,placement) {
   return renderToStaticMarkup(React.createElement(shell.UnifiedAppShell,{appearance:cfg,mode:"light",canEdit},React.createElement(shell.AppearanceShortcut,{label:"Appearance",placement})));
@@ -92,3 +103,4 @@ assert.ok(Object.values(restored.studio.button_placements_json).every(pin=>pin==
 assert.equal((await post(left,updated)).status,409);
 assert.equal((await post(right,sample)).status,200);
 console.log("PASS appearance studio: strict tokens; all five OFF placements absent; RBAC, CSRF, tenant DB isolation, revision conflicts, and restore");
+

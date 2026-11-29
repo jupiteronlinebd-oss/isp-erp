@@ -2,13 +2,15 @@ import {useUiLanguage} from "./lib/use-ui-language";
 import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
 import {validateUi} from "./lib/ui-contract";
-import {imageUrl,routeKey,loginIdentity,defaultUi} from "./lib/ui-catalog";
+import {imageUrl,routeKey,loginIdentity,defaultUi,destinations} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
 import { NetworkManagementNav, isNetworkManagementPath, visibleNetworkSections } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
+import { ErpParentBreadcrumbs } from "./components/ErpParentBreadcrumbs";
+import { parentBreadcrumbs, type ParentCrumb } from "./lib/erp-parent-breadcrumbs";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
@@ -49,7 +51,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const runtime = context.cloudflare.env as Env;
   // Published UI customization is presentation-only; its unavailable revision or
   // D1 read failure must not crash every ERP route or change staff authentication.
-  const snapshot=await published(runtime.DB,runtime.CACHE).catch(() => null);
+  let publishedUnavailable = false;
+  const snapshot=await published(runtime.DB,runtime.CACHE).catch(() => { publishedUnavailable = true; return null; });
   // Published revisions and KV JSON can be stale or malformed despite a
   // successful read. The shared menu/theme renderers dereference deeply nested
   // values (preset palettes, typography, navigation children, widget styles).
@@ -61,6 +64,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       validateUi(snapshot.config);
       uiSnapshot = snapshot;
     } catch {
+      publishedUnavailable = true;
       // Presentation-only failure: retain default menu and auth/RBAC checks.
     }
   }
@@ -69,14 +73,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const studio = publicShellPath(pathname) ? (await readAppearance(runtime.DB))?.studio : null;
     // Public presentation shares only design tokens, never staff preferences or navigation grants.
     const portalStudio = studio ? {...studio, button_placements_json: DEFAULT_APPEARANCE_CONFIG.button_placements_json} : null;
-    return { language,ui:null,brand,portalStudio,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+    return { language,ui:null,brand,portalStudio,parentNav:[] as ParentCrumb[],appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
   // Fail closed on session-store/DB outages without falsely declaring logout.
   // An actually missing or revoked session still returns null as before.
   const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
     .catch((error) => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"X-Verify-Reason":sessionVerifyReason(error),"Retry-After":"10"}}); });
-  if (!session) return { language,ui:null,brand,portalStudio:null,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  if (!session) return { language,ui:null,brand,portalStudio:null,parentNav:[] as ParentCrumb[],appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
@@ -98,7 +102,31 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { language,ui:uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  const permissionFor=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
+  const ui=uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,permissionFor).catch(() => null):null;
+  let visibleParents:Map<string,string>|undefined;
+  if (ui?.customNav) {
+    visibleParents=new Map();
+    const visit=(items:NonNullable<typeof ui>["navigation"]["items"]) => {
+      for (const item of items) {
+        const dest=item.routeKey?destinations[item.routeKey]:null;
+        if (item.visible && dest && !/[?#]/.test(dest.path)) visibleParents!.set(dest.path,item.label[language]||item.label.en);
+        if (item.visible) visit(item.children);
+      }
+    };
+    visit(ui.navigation.items);
+  }
+  const canVisitParent=(to:string)=>{
+    const permission=permissionFor?.(to,"GET");
+    if (permission) return hasPermission(session,permission);
+    if (to==="/modules/settings") return isAdmin || hasPermission(session,"settings.appearance.manage");
+    if (to==="/modules/sms") return isAdmin;
+    return isAdmin;
+  };
+  // If published navigation is unavailable, omit extra links rather than
+  // expose a tenant-hidden destination via the fallback breadcrumb.
+  const parentNav=publishedUnavailable || (uiSnapshot&&!ui) ? [] : parentBreadcrumbs(pathname,canVisitParent,visibleParents);
+  return { language,ui,brand,portalStudio:null,parentNav,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
@@ -114,7 +142,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Meta />
         <Links />
         <style>{`
-          @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+          @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap');
           :root{font-family:'Inter','Hind Siliguri',Arial,Tahoma,sans-serif;color:#172033;background:#f5f7fb;font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
           *{box-sizing:border-box}html,body{margin:0;min-height:100%;}body{font-size:15px;line-height:1.45}a{color:inherit;text-decoration:none}button,input{font:inherit}
           :root{--navy:#12344a;--navy2:#1b526e;--blue:#079bd3;--muted:#68758a;--line:#dce6ed;--surface:#fff;--brand-accent:#8d278f;--jupiter-purple:#8d278f;--jupiter-purple-dark:#65216f;--jupiter-cyan:#079bd3;--jupiter-cyan-soft:#e8f8ff}
@@ -193,7 +221,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
-  const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  const { ui,brand,appearance,portalStudio,parentNav, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null,portalStudio:null,parentNav:[] as ParentCrumb[], stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   useCustomerUpdates(Boolean(sessionRole));
   const location = useLocation();
   const [appliedAppearance, setAppliedAppearance] = useState<Appearance | null>(null);
@@ -318,6 +346,7 @@ export default function App() {
     document.addEventListener("keydown",focusSearch);
     return()=>document.removeEventListener("keydown",focusSearch);
   },[hasDirectorySearch,location.pathname]);
+  const parentTrail = parentNav?.length ? <ErpParentBreadcrumbs items={parentNav} language={uiLanguage} t={t}/> : undefined;
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
   if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></UnifiedAppShell>;
   return (
@@ -457,7 +486,6 @@ export default function App() {
           <section className="j-nav-group">
             <NavLink to="/modules/tutorials"><span className="j-nav-icon">▶</span>{t("Tutorials")}</NavLink>
           </section>
-          <AppearanceShortcut placement="pin_left_sidebar" label={appearanceLabel}/>
         </nav>
         <form className="j-mobile-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }}><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
         <div className="j-side-foot">JupiterBD ISP ERP · Control Center</div>
@@ -505,14 +533,14 @@ export default function App() {
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
         <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
-          <NetworkManagementNav role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
+          {!networkWorkspaceActive && parentTrail}
+          <NetworkManagementNav breadcrumbs={parentTrail} role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
           {location.pathname === "/modules/settings" && canEditAppearance && <section id="appearance-display" className="appearance-settings-entry">
             <AppearanceShortcut label={appearanceLabel} description={appearanceHint}/>
           </section>}
           <Outlet context={{ stats, dashboardTitle, roleLabel }} />{ui&&<PageWidgets ui={ui} path={location.pathname} lang={uiLanguage}/>}</UiLanguageContext.Provider></main>
       </section>
       {sessionRole && <ErpAppearance saved={appearance||null} mode={erpTheme} path={location.pathname} canEdit={canEditAppearance} t={t} onAppliedChange={setAppliedAppearance}/>}
-      <AppearanceShortcut placement="pin_floating_drawer" label={appearanceLabel}/>
     </UnifiedAppShell>
   );
 }

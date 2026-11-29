@@ -17,9 +17,23 @@ const logo=compile('app/lib/payment-logo.server.ts');
 const component=compile('app/lib/payment-provider-logo.tsx');
 const policy=compile('app/lib/payment-tenant-policy.server.ts');
 const auth={getStaffSession:async env=>env.testSession,hasPermission:(s,p)=>s.permissions.includes(p)||s.permissions.includes('*'),isSameOrigin:r=>r.headers.get('Origin')===new URL(r.url).origin};
+const paymentAccess=compile('app/lib/payment-settings-access.server.ts',{
+ './auth.server':auth,'./payment-tenant-policy.server':policy
+});
+let rootUi;
+const paymentNav=compile('app/components/PaymentSubNavigation.tsx',{
+ 'react-router':{
+  Link:({to,...rest})=>React.createElement('a',{href:to,...rest}),
+  useRouteLoaderData:()=>rootUi
+ },
+ '../lib/use-ui-language':{useUiLanguage:()=>({language:'en'})},
+ '../lib/ui-catalog':{routeKey:path=>path.slice(1).replaceAll('/','-')},
+ '../styles/payment-subnavigation.css':{}
+});
 const route=compile('app/routes/settings-payments.tsx',{
  '../lib/payment-provider-logo':component,'../lib/payment-logo.server':logo,'../lib/payment-tenant-policy.server':policy,
  '../lib/payment-merchant-vault.server':{},'../lib/use-ui-language':{},'react-router':{},react:React,'../lib/auth.server':auth,
+ '../components/PaymentSubNavigation':paymentNav,'../lib/payment-settings-access.server':paymentAccess,
  '../lib/payment-settlement.constants':{SETTLEMENT_GATEWAYS:['bkash','nagad','rocket','sslcommerz','cash','manual_send_money'],SETTLEMENT_GATEWAY_LABELS:{}}
 });
 function db(){
@@ -72,3 +86,53 @@ assert.equal((await post(a,upload(svg),'logo_upload','https://foreign.invalid'))
 assert.equal((await sources(a)).bkash,aSrc);
 assert.deepEqual(await logo.logoSources(a,[]),{});
 console.log('PASS payment logo tenant isolation, foreign mapping denial, RBAC, central deny, unauthenticated and CSRF rejection');
+
+// Render the same actual rail from each destination's active section, checking
+// deep links, active styling, and strict OFF policy using fabricated access.
+const rail=(active,access={settings:true,mfs:true,settlements:true})=>
+ renderToStaticMarkup(React.createElement(paymentNav.PaymentSubNavigation,{active,access}));
+const destinationByTab={
+ gateways:'/settings/payments',mfs:'/settings/payments?view=mfs',
+ permissions:'/settings/payments?view=permissions',settlements:'/billing/payment-settlements'
+};
+for(const tab of Object.keys(destinationByTab)){
+ const html=rail(tab);
+ for(const path of Object.values(destinationByTab))assert.ok(html.includes('href="'+path+'"'));
+ assert.ok(html.includes('href="'+destinationByTab[tab]+'" aria-current="page"'));
+ assert.doesNotMatch(html,/>Back</);
+}
+assert.equal(paymentNav.paymentSettingsSection('?view=mfs',true),'mfs');
+assert.equal(paymentNav.paymentSettingsSection('?view=mfs',false),'gateways');
+assert.equal(paymentNav.paymentSettingsSection('?view=permissions',false),'permissions');
+assert.equal(paymentNav.paymentSettingsSection('?view=invalid',true),'gateways');
+assert.doesNotMatch(rail('gateways',{settings:true,mfs:false,settlements:false}),/view=mfs|view-payment-settlements|billing\/payment-settlements/);
+assert.doesNotMatch(rail('settlements',{settings:false,mfs:false,settlements:true}),/settings\/payments/);
+rootUi={ui:{customNav:true,navigation:{items:[
+ {routeKey:'settings-payments',visible:false,children:[]},
+ {routeKey:'billing-payment-settlements',visible:true,children:[]}
+]}}};
+assert.doesNotMatch(rail('settlements'),/settings\/payments/);
+rootUi={ui:{customNav:true,navigation:{items:[
+ {routeKey:null,visible:false,children:[{routeKey:'settings-payments',visible:true,children:[]}]}
+]}}};
+assert.equal(rail('gateways'),'');
+rootUi={ui:null,brand:{}};
+assert.equal(rail('gateways'),'');
+
+const standalone={PAYMENT_POLICY_MODE:'owner_standalone',DB:{
+ prepare:()=>({bind:()=>({all:async()=>({results:[]})})})
+}};
+const owner={staffId:1,role:'admin',permissions:['payment.view','payment.configure','payments.settlement.view','payments.settlement.settings']};
+const reviewer={...owner,role:'staff',permissions:['payments.settlement.view']};
+const mixed={...owner,permissions:['payment.view','payments.settlement.view']};
+const scoped={...standalone,DB:{prepare:()=>({bind:()=>({all:async()=>({results:[{branch_id:1,pop_id:null}]})})})}};
+assert.deepEqual(await paymentAccess.paymentNavigationFromSettlements(standalone,owner),{settings:true,mfs:true,settlements:true});
+assert.deepEqual(await paymentAccess.paymentNavigationFromSettlements(standalone,reviewer),{settings:false,mfs:false,settlements:true});
+assert.deepEqual(await paymentAccess.paymentNavigationFromSettlements(standalone,mixed),{settings:true,mfs:false,settlements:true});
+assert.deepEqual(await paymentAccess.paymentNavigationFromSettlements(scoped,owner),{settings:true,mfs:false,settlements:true});
+assert.deepEqual(await paymentAccess.paymentNavigationFromSettlements(denied,{...owner,role:'super_admin'}),{settings:true,mfs:false,settlements:true});
+for(const file of ['settings-payments','payment-settlements']){
+ const source=read('app/routes/'+file+'.tsx');assert.equal(source.match(/<PaymentSubNavigation\b/g)?.length,1);
+ assert.doesNotMatch(source,/Gateway Settlement Settings|setActiveTab/);
+}
+console.log('PASS shared payment navigation: four deep links and current section, root-projected menu visibility, scoped access and no duplicate return controls');

@@ -75,15 +75,15 @@ const glyphs: Record<string,ReactNode> = {
   chart:<><path d="M3 3v18h18M6 15l4-5 4 3 6-8"/></>,
   settings:<><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a17 17 0 0 1 0 16M12 4a17 17 0 0 0 0 16"/></>,
 };
-export function NetworkManagementNav({role,permissions,pathname,hash,search="",lang,t}:{role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;search?:string;lang:string;t:(value:string)=>string}){
+export function NetworkManagementNav({role,permissions,pathname,hash,search="",lang,t,breadcrumbs}:{role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;search?:string;lang:string;t:(value:string)=>string;breadcrumbs?:ReactNode}){
   if(!isNetworkManagementPath(pathname))return null;
   const sections=visibleNetworkSections(role,permissions);
   const active=currentSection(sections,pathname,hash,search);
-  if(!active||!sections.length)return null;
+  if(!active||!sections.length)return breadcrumbs ?? null;
   return <section className="nm-workspace" aria-label={lang==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"} data-section-key="network-management-workspace">
     <header className="nm-workspace-header">
       <div className="nm-workspace-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="8" y="2" width="8" height="6" rx="1.5"/><path d="M12 8v4M4 12h16M4 12v4M20 12v4M12 12v4"/><rect x="1" y="16" width="6" height="6" rx="1.5"/><rect x="9" y="16" width="6" height="6" rx="1.5"/><rect x="17" y="16" width="6" height="6" rx="1.5"/></svg></div>
-      <div className="nm-workspace-copy"><div className="nm-workspace-eyebrow">{lang==="bn"?"ড্যাশবোর্ড / নেটওয়ার্ক":"Dashboard / Network"}</div><strong>{lang==="bn"?"মাইক্রোটিক ও নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</strong><p>{lang==="bn"?"রাউটার, ডিভাইস, ক্লায়েন্ট ও মনিটরিং এক জায়গায়":"Routers, devices, clients and monitoring in one workspace"}</p></div>
+      <div className="nm-workspace-copy"><div className="nm-workspace-eyebrow">{breadcrumbs ?? (lang==="bn"?"ড্যাশবোর্ড / নেটওয়ার্ক":"Dashboard / Network")}</div><strong>{lang==="bn"?"মাইক্রোটিক ও নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</strong><p>{lang==="bn"?"রাউটার, ডিভাইস, ক্লায়েন্ট ও মনিটরিং এক জায়গায়":"Routers, devices, clients and monitoring in one workspace"}</p></div>
       <span className="nm-workspace-section">{lang==="bn"?active.bn:active.label}</span>
     </header>
     <nav className="nm-primary" aria-label={lang==="bn"?"নেটওয়ার্ক বিভাগ":"Network sections"}>{sections.map(section=><Link key={section.id} to={section.links[0].to} className={section.id===active.id?"nm-primary-active":undefined} aria-current={section.id===active.id?"location":undefined}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{glyphs[section.icon]}</svg><span>{lang==="bn"?section.bn:section.label}</span></Link>)}</nav>
