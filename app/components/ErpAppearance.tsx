@@ -137,7 +137,7 @@ export function ErpAppearance({ saved, mode, path, canEdit, onAppliedChange, t }
     else delete colors[key];
     setDraft({ ...draft, [mode]: colors });
   }
-  async function save(next: Appearance) {
+  async function save(next: Appearance, restoreDraftOnFailure?: Appearance) {
     if (saving.current) return;
     saving.current = true;
     setBusy(true);
@@ -154,6 +154,7 @@ export function ErpAppearance({ saved, mode, path, canEdit, onAppliedChange, t }
       setCurrent(data.appearance);
       close();
     } catch (e) {
+      if (restoreDraftOnFailure) setDraft(restoreDraftOnFailure);
       setError(e instanceof Error ? e.message : "Could not save settings.");
     } finally {
       saving.current = false;
@@ -304,7 +305,7 @@ export function ErpAppearance({ saved, mode, path, canEdit, onAppliedChange, t }
               // Reset visual overrides and placements without changing unrelated Help visibility.
               const next = { ...current, light: {}, dark: {}, studio: DEFAULT_APPEARANCE_CONFIG };
               setDraft(next);
-              void save(next);
+              if (draft) void save(next, draft);
             }}>
               {t("Restore Defaults")}
             </button>
@@ -344,3 +345,4 @@ export function AppearanceModeToggle({mode,t}: Pick<Props,"mode"|"t">) {
       </div>
   );
 }
+

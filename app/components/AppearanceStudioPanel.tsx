@@ -1,7 +1,6 @@
 import type { CSSProperties } from "react";
 import {
   appearanceTokens,
-  SHORTCUT_PLACEMENTS,
   type AppearanceStudioConfig,
   type Mode,
   type ShortcutPlacement,
@@ -9,18 +8,14 @@ import {
 
 const displayPresets = [
   [90, "Compact"],
-  [100, "Default"],
+  [100, "Standard"],
   [110, "Large"],
-  [120, "Extra Large"],
 ] as const;
 
-const placementLabels: Record<ShortcutPlacement, string> = {
-  pin_top_header: "Top header",
-  pin_left_sidebar: "Left sidebar",
-  pin_dashboard_top_bar: "Dashboard quick actions",
-  pin_dashboard_widget: "Dashboard widget",
-  pin_floating_drawer: "Floating shortcut",
-};
+const visiblePlacements = [
+  ["pin_top_header", "Top header"],
+  ["pin_dashboard_top_bar", "Dashboard quick actions"],
+] as const satisfies readonly (readonly [ShortcutPlacement, string])[];
 
 type Props = {
   config: AppearanceStudioConfig;
@@ -46,70 +41,39 @@ export function AppearanceStudioPanel({ config, mode, onChange, t }: Props) {
               </button>
             ))}
           </div>
-          <label>{t("Fine-tune display size")} <output>{config.fontScale}%</output>
-            <input type="range" min={85} max={125} step={1} value={config.fontScale}
-              onChange={e => update("fontScale", Number(e.currentTarget.value))}/>
-          </label>
+          {!displayPresets.some(([value]) => value === config.fontScale) && (
+            <p>{t("Saved custom size")}: {config.fontScale}%</p>
+          )}
           <label>{t("Font weight")}
             <select value={config.fontWeight}
               onChange={e => update("fontWeight", Number(e.currentTarget.value) as AppearanceStudioConfig["fontWeight"])}>
-              {[ [400, "Regular"], [500, "Medium"], [600, "Semi-Bold"], [700, "Bold"] ].map(([value, label]) =>
-                <option key={value} value={value}>{t(String(label))} ({value})</option>
+              {config.fontWeight !== 400 && config.fontWeight !== 700 && (
+                <option value={config.fontWeight} disabled>{t("Saved custom weight")} ({config.fontWeight})</option>
               )}
-            </select>
-          </label>
-          <label>{t("Font style")}
-            <select value={config.fontStyle}
-              onChange={e => update("fontStyle", e.currentTarget.value as AppearanceStudioConfig["fontStyle"])}>
-              <option value="modern">{t("Modern SaaS")} (Plus Jakarta Sans + Hind Siliguri)</option>
-              <option value="corporate">{t("Clean Corporate")} (Inter + Noto Sans Bengali)</option>
-              <option value="system">{t("System fonts")}</option>
+              <option value={400}>{t("Normal")}</option>
+              <option value={700}>{t("Bold")}</option>
             </select>
           </label>
         </fieldset>
         <fieldset>
-          <legend>{t("Colors & surface")}</legend>
+          <legend>{t("Brand color")}</legend>
           <div className="appearance-studio-theme">
-            {([["primary", "Primary color"], ["accent", "Accent color"], ["text", "Text color"]] as const)
-              .map(([key, label]) => (
-                <label key={key}>{t(label)}
-                  <input type="color" value={config[key]} onChange={e => update(key, e.currentTarget.value)}/>
-                  <span>{config[key].toUpperCase()}</span>
-                </label>
-              ))}
+            <label>{t("Primary color")}
+              <input type="color" value={config.primary} onChange={e => update("primary", e.currentTarget.value)}/>
+              <span>{config.primary.toUpperCase()}</span>
+            </label>
           </div>
-          <label>{t("Sidebar theme")}
-            <select value={config.sidebarTheme}
-              onChange={e => update("sidebarTheme", e.currentTarget.value as AppearanceStudioConfig["sidebarTheme"])}>
-              <option value="light">{t("Light White")}</option>
-              <option value="dark">{t("Dark Slate")}</option>
-            </select>
-          </label>
-          <label>{t("Button style")}
-            <select value={config.buttonStyle}
-              onChange={e => update("buttonStyle", e.currentTarget.value as AppearanceStudioConfig["buttonStyle"])}>
-              <option value="flat">{t("Modern Flat")}</option>
-              <option value="tactile">{t("3D Tactile")}</option>
-            </select>
-          </label>
-          <label>{t("Table density")}
-            <select value={config.tableDensity}
-              onChange={e => update("tableDensity", e.currentTarget.value as AppearanceStudioConfig["tableDensity"])}>
-              <option value="compact">{t("Compact")}</option>
-              <option value="comfortable">{t("Comfortable")}</option>
-            </select>
-          </label>
         </fieldset>
         <fieldset className="appearance-studio-placements">
           <legend>{t("Shortcut placement")}</legend>
           <p>{t("This studio is always available from Settings. Optional shortcuts appear only where enabled.")}</p>
-          {SHORTCUT_PLACEMENTS.map(key => (
+          {visiblePlacements.map(([key, label]) => (
             <label key={key}>
               <input type="checkbox" checked={config.button_placements_json[key]}
                 onChange={e => update("button_placements_json", {
                   ...config.button_placements_json, [key]: e.currentTarget.checked,
                 })}/>
-              {t(placementLabels[key])}
+              {t(label)}
             </label>
           ))}
         </fieldset>
@@ -136,3 +100,4 @@ export function AppearanceStudioPanel({ config, mode, onChange, t }: Props) {
     </div>
   );
 }
+

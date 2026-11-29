@@ -1,3 +1,24 @@
+/* Self-hosted Studio font subsets: Fontsource variable packages, pinned 5.3.0; matching SIL OFL notices are distributed beside the WOFF2 assets. */
+/* noto-sans-bengali-bengali-wght-normal */
+@font-face {
+  font-family: 'Noto Sans Bengali';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url(/fonts/appearance/noto-sans-bengali-bengali-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0951-0952,U+0964-0965,U+0980-09FE,U+1CD0,U+1CD2,U+1CD5-1CD6,U+1CD8,U+1CE1,U+1CEA,U+1CED,U+1CF2,U+1CF5-1CF7,U+200C-200D,U+20B9,U+25CC,U+A8F1;
+}
+
+/* plus-jakarta-sans-latin-wght-normal */
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url(/fonts/appearance/plus-jakarta-sans-latin-wght-normal.woff2) format('woff2-variations');
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
 /* Scoped overrides: customer and staff shells share tokens, not navigation or access. */
 :root {
   --font-family-base: "Plus Jakarta Sans", "Hind Siliguri", system-ui, sans-serif;
@@ -131,3 +152,14 @@
 @media print {
   [data-appearance-shortcut],.appearance-dialog--studio { display:none!important }
 }
+
+/* Shared, compact parent trail: native links instead of supplementary Back buttons. */
+.erp-parent-crumbs {color:var(--color-text-main); margin-block:0 .7rem;}
+.erp-parent-crumbs ol {list-style:none; margin:0; padding:0; display:flex; gap:.45rem; flex-wrap:wrap; align-items:center;}
+.erp-parent-crumbs li {display:inline-flex; align-items:center; gap:.45rem; min-inline-size:0;}
+.erp-parent-crumbs li + li::before {content:"›"; color:currentColor; opacity:.7;}
+.erp-parent-crumbs a {text-decoration:underline; text-underline-offset:.2em; color:inherit; font:inherit; font-weight:var(--font-weight-heading,600); overflow-wrap:anywhere;}
+.erp-parent-crumbs a:hover {text-decoration-thickness:2px;}
+.erp-parent-crumbs a:focus-visible {outline:2px solid var(--color-primary); outline-offset:.15rem; border-radius:.15rem;}
+.nm-workspace-eyebrow .erp-parent-crumbs {margin-block:0; color:inherit;}
+@media print {.erp-parent-crumbs {display:none!important;}}

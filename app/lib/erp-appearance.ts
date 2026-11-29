@@ -46,29 +46,44 @@ const fontStacks: Record<AppearanceStudioConfig["fontStyle"], string> = {
   corporate: 'Inter, "Noto Sans Bengali", system-ui, sans-serif',
   system: 'system-ui, "Noto Sans Bengali", sans-serif',
 };
+function luminance(color: string) {
+  const channels = (color.slice(1).match(/../g) ?? []).map(channel => {
+    const n = Number.parseInt(channel, 16) / 255;
+    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+  });
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+}
+function readableText(color: string, surfaces: string[], fallback: string) {
+  const foreground = luminance(color);
+  return surfaces.every(surface => {
+    const background = luminance(surface);
+    return (Math.max(foreground, background) + 0.05) /
+      (Math.min(foreground, background) + 0.05) >= 4.5;
+  }) ? color : fallback;
+}
+
 /** Generates CSS only from validated scalars and fixed tokens, never arbitrary CSS text. */
 export function appearanceTokens(config: AppearanceStudioConfig, mode: Mode): Record<string, string> {
   const c = validAppearanceStudio(config) ? config : DEFAULT_APPEARANCE_CONFIG;
   const dark = mode === "dark";
-  const primaryChannels = (c.primary.slice(1).match(/../g) ?? []).map(channel => {
-    const n = Number.parseInt(channel, 16) / 255;
-    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
-  });
-  const primaryLuminance = primaryChannels[0] * 0.2126 + primaryChannels[1] * 0.7152 + primaryChannels[2] * 0.0722;
+  const appBg = dark ? "#0F172A" : "#F8FAFC";
+  const surfaceBg = dark ? "#17243A" : "#FFFFFF";
   const darkSidebar = dark || c.sidebarTheme === "dark";
+  const sidebarBg = darkSidebar ? "#0F172A" : "#FFFFFF";
+  const fallback = dark ? "#E2E8F0" : DEFAULT_APPEARANCE_CONFIG.text;
   return {
     "--font-family-base": fontStacks[c.fontStyle],
     "--font-size-scale": String(c.fontScale / 100),
     "--font-weight-body": String(c.fontWeight),
     "--font-weight-heading": String(Math.max(600, c.fontWeight)),
     "--color-primary": c.primary,
-    "--color-on-primary": primaryLuminance > 0.179 ? "#000000" : "#FFFFFF",
+    "--color-on-primary": luminance(c.primary) > 0.179 ? "#000000" : "#FFFFFF",
     "--color-accent": c.accent,
-    "--color-text-main": dark && c.text.toUpperCase() === DEFAULT_APPEARANCE_CONFIG.text ? "#E2E8F0" : c.text,
-    "--bg-app": dark ? "#0F172A" : "#F8FAFC",
-    "--bg-surface": dark ? "#17243A" : "#FFFFFF",
-    "--bg-sidebar": darkSidebar ? "#0F172A" : "#FFFFFF",
-    "--color-sidebar-text": darkSidebar ? "#E2E8F0" : c.text,
+    "--color-text-main": readableText(c.text, [appBg, surfaceBg], fallback),
+    "--bg-app": appBg,
+    "--bg-surface": surfaceBg,
+    "--bg-sidebar": sidebarBg,
+    "--color-sidebar-text": readableText(c.text, [sidebarBg], darkSidebar ? "#E2E8F0" : DEFAULT_APPEARANCE_CONFIG.text),
     "--radius-card": "0.75rem",
     "--table-row-density": c.tableDensity === "compact" ? "0.375rem" : "0.625rem",
     "--button-shadow": c.buttonStyle === "tactile" ? "0 3px 0 color-mix(in srgb, var(--color-primary) 65%, #000)" : "none",
@@ -197,3 +212,4 @@ export function appearanceTarget(
     : label || keyPart;
   return { key, name: name.trim().slice(0, 80) };
 }
+

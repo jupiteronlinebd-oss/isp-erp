@@ -23,6 +23,7 @@ npx playwright install --only-shell chromium
 
 npm run typecheck
 npm run test:appearance
+npm run test:parent-navigation
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
 node scripts/test-shared-browser-kiosk.mjs
