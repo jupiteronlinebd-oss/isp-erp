@@ -41,7 +41,8 @@ const loaderSource=source.slice(source.indexOf('export async function loader'),s
 vm.runInContext(stripTypeScriptTypes(loaderSource,{mode:'strip'}).replace('export async function','async function')+'\nglobalThis.loader=loader;',context);
 const appearance=await load("app/lib/erp-appearance.ts");await appearance.evaluate();context.appearanceKey=appearance.namespace.appearanceKey;context.validAppearance=appearance.namespace.validAppearance;
 const rootSource=fs.readFileSync('app/root.tsx','utf8');
-const layoutLoader=rootSource.slice(rootSource.indexOf('export async function loader'),rootSource.indexOf('\nexport function Layout'));
+context.DEFAULT_APPEARANCE_CONFIG=appearance.namespace.DEFAULT_APPEARANCE_CONFIG;
+const layoutLoader=rootSource.slice(rootSource.indexOf('const publicShellPath ='),rootSource.indexOf('\nexport function Layout'));
 vm.runInContext(stripTypeScriptTypes(layoutLoader,{mode:'strip'}).replace('export async function loader','async function layoutLoader')+'\nglobalThis.layoutLoader=layoutLoader;',context);
 const apiSource=fs.readFileSync('app/routes/api.dashboard.tsx','utf8');
 vm.runInContext(stripTypeScriptTypes(apiSource.slice(apiSource.indexOf('const privateHeaders')),{mode:'strip'}).replace('export async function loader','async function apiLoader')+'\nglobalThis.apiLoader=apiLoader;',context);
