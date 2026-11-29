@@ -337,6 +337,36 @@ assert.equal(response.headers.get("Set-Cookie"),null);
 failSql="";
 await auth.destroyAdminSession(env,d1request);
 assert.equal(await auth.getStaffSession(env,d1request,false,{throwOnError:true}),null);
+
+ // Verify the canonical unified login enforces the account-level MFA marker;
+ // no password-only session is created and a missing origin is not a downgrade.
+sqlite.exec(fs.readFileSync("migrations/2026-11-29-staff-passkey-recovery.sql","utf8"));
+sqlite.exec("DELETE FROM staff_auth_login_limits; UPDATE hrm_staff_account_controls SET staff_passkey_required=1 WHERE staff_id=2;");
+env.STAFF_WEBAUTHN_ORIGIN="https://erp.example.invalid";
+const fixtureCode="a1".repeat(16),fixtureId="AQ";
+sqlite.prepare("INSERT INTO staff_passkey_credentials(tenant_id,staff_id,credential_id,origin,public_key_x,public_key_y,sign_count,enrollment_id,created_at_ms) VALUES(?,?,?,?,?,?,0,?,?)").run("owner_standalone",2,fixtureId,env.STAFF_WEBAUTHN_ORIGIN,"A".repeat(43),"B".repeat(43),crypto.randomUUID(),Date.now());
+const fixtureHash=await auth.digestHex(JSON.stringify(["staff-passkey-recovery","owner_standalone",2,fixtureCode]));
+sqlite.prepare("INSERT INTO staff_passkey_recovery_codes(tenant_id,staff_id,code_hash,ordinal) VALUES(?,?,?,1)").run("owner_standalone",2,fixtureHash);
+response=await signIn("admin");
+assert.equal(response.status,428);
+assert.equal(response.headers.get("Set-Cookie"),null);
+const secondFactor=await response.json();
+assert.equal(secondFactor.mfaRequired,true);
+assert.equal(secondFactor.credentialId,fixtureId);
+response=await signIn("admin",{mfa:{method:"recovery",code:"f0".repeat(16)}});
+assert.equal(response.status,401);
+response=await signIn("admin",{mfa:{method:"recovery",code:fixtureCode}});
+assert.equal(response.status,200);
+const recoveryToken=(await response.json()).mobileToken;
+assert.equal((await auth.getStaffSession(env,new Request("https://erp.example.invalid/api/mobile/session",{headers:{Authorization:"Bearer "+recoveryToken}}),false,{throwOnError:true})).staffId,2);
+response=await signIn("admin",{mfa:{method:"recovery",code:fixtureCode}});
+assert.equal(response.status,401);
+delete env.STAFF_WEBAUTHN_ORIGIN;
+response=await signIn("admin");
+assert.equal(response.status,503);
+assert.equal(response.headers.get("Set-Cookie"),null);
+console.log("PASS canonical unified staff login requires enrolled factor, accepts one recovery code once and denies missing configuration");
+
 env.CACHE=legacyCache;
 delete env.STAFF_SESSION_D1_MODE;
 delete env.PAYMENT_POLICY_MODE;
