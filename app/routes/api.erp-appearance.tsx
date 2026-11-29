@@ -24,11 +24,28 @@ export async function action({ request, context }: ActionFunctionArgs) {
   if (!hasPermission(actor, "settings.appearance.manage"))
     return reply({ error: "Appearance permission required." }, 403);
   const body = await request.json().catch(() => null);
-  if (!validAppearance(body)) return reply({ error: "Invalid colors." }, 400);
+  if (!validAppearance(body)) return reply({ error: "Invalid appearance settings." }, 400);
+  // A legacy palette-only writer must not discard the existing Studio.
+  let studio = body.studio;
+  if (!studio && body.revision) {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key=?")
+      .bind(appearanceKey).first<{ value: string }>();
+    if (row) {
+      try {
+        const current: unknown = JSON.parse(row.value);
+        if (!validAppearance(current) || current.revision !== body.revision)
+          return reply({ error: "Another administrator saved changes. Reload the page." }, 409);
+        studio = current.studio;
+      } catch {
+        return reply({ error: "Stored appearance settings are invalid." }, 409);
+      }
+    }
+  }
   const next = {
       hiddenHelp:[...new Set(body.hiddenHelp||[])],
       light: body.light,
       dark: body.dark,
+      ...(studio ? { studio } : {}),
       revision: crypto.randomUUID(),
     },
     json = JSON.stringify(next);
