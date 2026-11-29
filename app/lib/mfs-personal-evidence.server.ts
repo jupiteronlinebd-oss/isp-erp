@@ -10,6 +10,8 @@ const positive=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeIntege
 const secret=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
 const json=(status:number,body:object)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer"}});
 const deny=()=>json(403,{success:false,status:"UNAUTHORIZED_DEVICE",error:"Listener not authorized"});
+// Match the existing intake account-control fence. The tenant-scoped device alias is d.
+const enrollmentEligible="EXISTS(SELECT 1 FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=d.logged_in_user_id AND s.is_active=1 AND COALESCE(a.login_enabled,1)=1 AND COALESCE(a.revoked_after_ms,0)<d.enrolled_at_ms AND (s.role='super_admin' OR (s.role='admin' AND d.tenant_id='owner_standalone' AND NOT EXISTS(SELECT 1 FROM staff_branch_scopes x WHERE x.staff_id=s.id))))";
 const providerOk=(p:unknown):p is MfsProvider=>typeof p==="string"&&MFS_PROVIDERS.includes(p as MfsProvider);
 const gateway=(p:MfsProvider)=>p.split("_")[0];
 function storedSenders(raw:string){
@@ -46,7 +48,7 @@ export async function loadMfsManagement(env:MfsEnv,request:Request){
   if(new URL(request.url).searchParams.get("purpose")==="enrollment")return json(200,{success:true,mode:env.MFS_SMS_INGEST_MODE==="review-only"?"review-only":"disabled",providers:MFS_PROVIDERS.filter(p=>permitsGateway(policy,gateway(p)))});
   const [configs,devices,logs]=await Promise.all([
    db.prepare("SELECT id,provider,receiver_number,allowed_senders,environment,auto_renew_enabled,is_enabled,created_at,updated_at FROM mfs_personal_webhook_configs WHERE tenant_id=? ORDER BY id DESC LIMIT 100").bind(tenant).all<Omit<Config,"tenant_id"|"webhook_secret_hash">>(),
-   db.prepare("SELECT id,device_uuid,device_name,logged_in_user_id,assigned_providers,is_active,revoked_at,last_seen_at,created_at FROM mfs_authorized_listener_devices WHERE tenant_id=? ORDER BY id DESC LIMIT 100").bind(tenant).all(),
+   db.prepare("SELECT d.id,d.device_uuid,d.device_name,d.logged_in_user_id,d.assigned_providers,CASE WHEN "+enrollmentEligible+" AND d.revoked_at IS NULL THEN d.is_active ELSE 0 END AS is_active,d.revoked_at,d.last_seen_at,d.created_at,CASE WHEN "+enrollmentEligible+" THEN 1 ELSE 0 END AS account_eligible FROM mfs_authorized_listener_devices d WHERE d.tenant_id=? ORDER BY d.id DESC LIMIT 100").bind(tenant).all(),
    db.prepare("SELECT id,provider,sender_id,parsed_amount,CASE WHEN parsed_sender_mobile IS NULL THEN NULL ELSE '*******'||substr(parsed_sender_mobile,-4) END AS payer_mask,parsed_trx_id,parsed_reference,matched_customer_id,match_method,audit_note,status,created_at FROM mfs_personal_sms_logs WHERE tenant_id=? ORDER BY id DESC LIMIT 100").bind(tenant).all<{provider:string}>()
   ]);
   return json(200,{success:true,mode:env.MFS_SMS_INGEST_MODE==="review-only"?"review-only":"disabled",providers:MFS_PROVIDERS.filter(p=>permitsGateway(policy,gateway(p))),canManageSenders:s.role==="super_admin",configs:(configs.results||[]).filter(c=>providerOk(c.provider)&&permitsGateway(policy,gateway(c.provider))),devices:devices.results,logs:(logs.results||[]).filter(l=>providerOk(l.provider)&&permitsGateway(policy,gateway(l.provider)))});
@@ -103,10 +105,10 @@ export async function manageMfs(env:MfsEnv,request:Request){
   if(action==="device_status"){
    const id=b.device_uuid,token=b.device_token;
    if(typeof id!=="string"||!uuid.test(id)||typeof token!=="string"||!hex64.test(token))return deny();
-   const row=await db.prepare("SELECT device_token_hash,is_active,revoked_at,assigned_providers FROM mfs_authorized_listener_devices WHERE tenant_id=? AND device_uuid=? AND logged_in_user_id=?").bind(tenant,id,s.staffId).first<{device_token_hash:string;is_active:number;revoked_at:string|null;assigned_providers:string}>();
+   const row=await db.prepare("SELECT d.device_token_hash,d.is_active,d.revoked_at,d.assigned_providers,CASE WHEN "+enrollmentEligible+" THEN 1 ELSE 0 END AS account_eligible FROM mfs_authorized_listener_devices d WHERE d.tenant_id=? AND d.device_uuid=? AND d.logged_in_user_id=?").bind(tenant,id,s.staffId).first<{device_token_hash:string;is_active:number;revoked_at:string|null;assigned_providers:string;account_eligible:number}>();
    if(!row||!safeSecretEqual(await digestHex(token),row.device_token_hash))return deny();
    const ps=providersFrom(JSON.parse(row.assigned_providers));
-   const active=row.is_active===1&&row.revoked_at===null&&Boolean(ps?.every(p=>permitsGateway(policy,gateway(p))));
+   const active=row.is_active===1&&row.revoked_at===null&&row.account_eligible===1&&Boolean(ps?.every(p=>permitsGateway(policy,gateway(p))));
    const review=env.MFS_SMS_INGEST_MODE==="review-only";
    const {results:configs}=active&&review
     ?await db.prepare("SELECT id,provider,allowed_senders FROM mfs_personal_webhook_configs WHERE tenant_id=? AND environment='sandbox' AND is_enabled=1 ORDER BY id LIMIT 100").bind(tenant).all<Pick<Config,"id"|"provider"|"allowed_senders">>()
@@ -115,7 +117,7 @@ export async function manageMfs(env:MfsEnv,request:Request){
     const senders=storedSenders(config.allowed_senders);
     return ps?.includes(config.provider)&&senders?.length?[{id:config.id,provider:config.provider,allowed_senders:senders}]:[];
    });
-   return json(200,{success:true,active,revoked:row.revoked_at!==null,mode:review?"review-only":"disabled",receivers});
+   return json(200,{success:true,active,revoked:row.revoked_at!==null||row.account_eligible!==1,mode:review?"review-only":"disabled",receivers});
   }
   if(action==="approve"||action==="revoke"){
    const id=b.device_uuid;if(typeof id!=="string"||!uuid.test(id))return json(400,{success:false,error:"Invalid device"});
@@ -123,8 +125,13 @@ export async function manageMfs(env:MfsEnv,request:Request){
    if(!row||row.revoked_at!==null)return deny();
    const ps=providersFrom(JSON.parse(row.assigned_providers));
    if(action==="approve"&&(!ps||!ps.every(p=>permitsGateway(policy,gateway(p)))))return deny();
-   const sql=action==="approve"?"UPDATE mfs_authorized_listener_devices SET is_active=1 WHERE tenant_id=? AND device_uuid=? AND revoked_at IS NULL":"UPDATE mfs_authorized_listener_devices SET is_active=0,revoked_at=datetime('now') WHERE tenant_id=? AND device_uuid=? AND revoked_at IS NULL";
-   await db.batch([db.prepare(sql).bind(tenant,id),audit(db,s.staffId,"payments.mfs.device_"+action,id,{active:action==="approve"})]);
+   if(action==="approve"){
+    const sql="UPDATE mfs_authorized_listener_devices AS d SET is_active=1 WHERE d.tenant_id=? AND d.device_uuid=? AND d.revoked_at IS NULL AND d.assigned_providers=? AND "+enrollmentEligible;
+    const [updated]=await db.batch([db.prepare(sql).bind(tenant,id,row.assigned_providers),db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'payments.mfs.device_approve','payments','mfs_listener',?,? WHERE changes()=1").bind(s.staffId,id,JSON.stringify({active:true}))]);
+    if(Number(updated.meta.changes)!==1)return deny();
+   }else{
+    await db.batch([db.prepare("UPDATE mfs_authorized_listener_devices SET is_active=0,revoked_at=datetime('now') WHERE tenant_id=? AND device_uuid=? AND revoked_at IS NULL").bind(tenant,id),audit(db,s.staffId,"payments.mfs.device_revoke",id,{active:false})]);
+   }
    return json(200,{success:true,message:action==="approve"?"Approved for evidence intake only.":"Revoked. Re-enrollment required."});
   }
   return json(400,{success:false,error:"Unknown action"});
