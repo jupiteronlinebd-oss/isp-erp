@@ -57,7 +57,7 @@ export function commercialRenewalEnd(start:number,cycle:string):number{
  if(!positive(start)||start>8640000000000000||!["monthly","yearly"].includes(cycle))throw Error("Invalid renewal");
  const d=new Date(start),day=d.getUTCDate();
  d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+(cycle==="yearly"?12:1));
- const last=new Date(d);last.setUTCMonth(last.getUTCMonth()+1,0);
+ const last=new Date(d.getTime());last.setUTCMonth(last.getUTCMonth()+1,0);
  d.setUTCDate(Math.min(day,last.getUTCDate()));
  const end=d.getTime();if(!positive(end)||end<=start||end>8640000000000000)throw Error("Invalid renewal");
  return end;
