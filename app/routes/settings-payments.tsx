@@ -5,7 +5,7 @@ import {readPaymentPolicy,permitsGateway,permitsFeature,paymentPortalTenant,pars
 import {encryptMerchant,decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 import { useUiLanguage } from "../lib/use-ui-language";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
-import {Form,Link,useActionData,useLoaderData} from "react-router";
+import {Form,Link,useActionData,useLoaderData,useSearchParams} from "react-router";
 import {useEffect,useRef,useState} from "react";
 import {getStaffSession,hasPermission,isSameOrigin,verifyPassword,type AuthEnv} from "../lib/auth.server";
 import {SETTLEMENT_GATEWAYS,SETTLEMENT_GATEWAY_LABELS,type SettlementGateway,type SettlementMode} from "../lib/payment-settlement.constants";
@@ -425,8 +425,7 @@ function PersonalMfsPanel(){
 
 export default function PaymentSettings(){
  const {t}=useUiLanguage();
- const [activeTab,setActiveTab]=useState<"gateways"|"permissions"|"mfs">("gateways");
- useEffect(()=>{if(new URLSearchParams(window.location.search).get("tab")==="mfs"&&data.canManageMfs)setActiveTab("mfs");},[]);
+ const [params] = useSearchParams();
  const [category,setCategory]=useState("All");
  const [filterBranch,setFilterBranch]=useState("");
  const [filterPop,setFilterPop]=useState("");
@@ -439,11 +438,14 @@ export default function PaymentSettings(){
  const [portalAccountChoice,setPortalAccountChoice]=useState("");
  const [accountPopup,setAccountPopup]=useState<"test"|"reveal"|null>(null);
  const accountDialogRef=useRef<HTMLDialogElement>(null);
- useEffect(()=>{if(accountPopup&&accountDialogRef.current&&!accountDialogRef.current.open)accountDialogRef.current.showModal();},[accountPopup,activeTab]);
  const [merchantPop,setMerchantPop]=useState("");
  const [draftEnvironment,setDraftEnvironment]=useState("sandbox");
  const [desiredEnabled,setDesiredEnabled]=useState(false);
   const data=useLoaderData<typeof loader>() as {success:boolean;paymentLogos:Record<string,string>;extendedScopes:ExtendedScopeRow[];resellers:ScopeOption[];extendedScopesReady:boolean;effectiveFeatures:Array<{key:string;allowed:boolean}>;roleMappings:Array<{role_key:string;role_name:string;permission_key:string;allowed:number}>;masterLink:string|null;allowedProviders:string[];branches:Array<{id:number;name:string;branch_code:string}>;pops:Array<{id:number;name:string;branch_id:number}>;scopes:Array<{provider:string;branch_id:number;pop_id:number|null;portal:string;enabled:number}>;merchants:Array<{id:number;provider:string;account_name:string;branch_id:number;pop_id:number|null;environment:string;status:string;created_at:string;activation_at_ms:number|null;expiry_at_ms:number|null;last_verification_at?:string|null;last_callback_at?:string|null}>;modes:Array<{gateway:string;settlement_mode:string;updated_at:string}>;canEdit:boolean;canManageMfs?:boolean;credentialStorageReady:boolean;callbackOrigin:string;error?:string;note:string};
+ const tab = params.get("tab");
+ const activeTab = tab === "permissions" || (tab === "mfs" && data.canManageMfs) ? tab : "gateways";
+ useEffect(()=>{if(accountPopup&&accountDialogRef.current&&!accountDialogRef.current.open)accountDialogRef.current.showModal();},[accountPopup,activeTab]);
+ useEffect(() => { setAccountPopup(null); }, [activeTab]);
  const actionData=useActionData<typeof action>() as {success?:boolean;message?:string;error?:string;masked?:Record<string,string>}|undefined;
  if(!data.success)return <p role="alert">{data.error}</p>;
  const defaultBranch=data.branches.length===1?String(data.branches[0].id):"";
@@ -478,7 +480,7 @@ export default function PaymentSettings(){
  const portalPop=portalAccount?(portalAccount.pop_id===null?"":String(portalAccount.pop_id)):scopePop;
  const portalRows=(data.extendedScopes||[]).filter(r=>r.merchant_account_id===portalAccount?.id);
  const portalOptions=data.pops.filter(p=>String(p.branch_id)===portalBranch&&(!portalPop||String(p.id)===portalPop));
- return <main className="pg-page"><SettingsWorkspaceNav visible={{payments:data.canEdit,mfs:Boolean(data.canManageMfs),roles:data.canEdit,settlements:data.canEdit}}/>
+ return <main className="pg-page"><SettingsWorkspaceNav paymentView visible={{payments:true,mfs:Boolean(data.canManageMfs),roles:true,settlements:true}}/>
  <style>{`
  .j-shell .j-content:has(> .pg-page){width:100%;max-width:none;margin:0;padding:0;box-sizing:border-box}
  .pg-page{width:100%;max-width:none;min-width:0;box-sizing:border-box;margin:0;padding:8px 16px;color:#1e293b;--pg-bg:#fff;--pg-border:#dbe4ed;--pg-muted:#64748b;--pg-blue:#0088cc;--pg-purple:#7a2382;--pg-tint:#e6f4fa;font-size:12px}
@@ -541,7 +543,7 @@ export default function PaymentSettings(){
  @media(max-width:600px){.pg-mfs-form{grid-template-columns:minmax(0,1fr)}}
 
 `}</style>
- <header className="pg-toolbar"><div className="pg-toolbar-title"><h1>{t("Payment Gateways")}</h1></div>{activeTab==="gateways"&&<><div className="pg-filters"><label>Branch <select value={filterBranch} onChange={e=>{setFilterBranch(e.target.value);setMerchantBranch(e.target.value||null);setFilterPop("");setMerchantPop("");setSelectedAccount("");setAccountPopup(null);}}><option value="">All branches</option>{data.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label><label>POP <select value={filterPop} onChange={e=>{setFilterPop(e.target.value);setMerchantPop(e.target.value);setSelectedAccount("");setAccountPopup(null);}}><option value="">All POPs</option>{data.pops.filter(p=>!filterBranch||String(p.branch_id)===filterBranch).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div><div className="pg-pills">{["All","Mobile Banking","PayBill","Cards & International","Webhook"].map(c=><button key={c} className="pg-tab" aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}</div></>}<div className="pg-toolbar-actions">{data.canManageMfs&&<button type="button" aria-label="Personal & Merchant SMS Auto-Settlement" aria-pressed={activeTab==="mfs"} onClick={()=>{setAccountPopup(null);setActiveTab(activeTab==="mfs"?"gateways":"mfs")}}>MFS SMS</button>}<button type="button" aria-pressed={activeTab==="permissions"} onClick={()=>{setAccountPopup(null);setActiveTab(activeTab==="permissions"?"gateways":"permissions")}}>{activeTab==="permissions"?"Back":"ISP & Roles"}</button><Link className="pg-primary" to="/billing/payment-settlements">{t("View Payment Settlements")}</Link></div></header>
+ <header className="pg-toolbar"><div className="pg-toolbar-title"><h1>{t("Payment Gateways")}</h1></div>{activeTab==="gateways"&&<><div className="pg-filters"><label>Branch <select value={filterBranch} onChange={e=>{setFilterBranch(e.target.value);setMerchantBranch(e.target.value||null);setFilterPop("");setMerchantPop("");setSelectedAccount("");setAccountPopup(null);}}><option value="">All branches</option>{data.branches.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label><label>POP <select value={filterPop} onChange={e=>{setFilterPop(e.target.value);setMerchantPop(e.target.value);setSelectedAccount("");setAccountPopup(null);}}><option value="">All POPs</option>{data.pops.filter(p=>!filterBranch||String(p.branch_id)===filterBranch).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div><div className="pg-pills">{["All","Mobile Banking","PayBill","Cards & International","Webhook"].map(c=><button key={c} className="pg-tab" aria-pressed={category===c} onClick={()=>setCategory(c)}>{c}</button>)}</div></>}</header>
  <div className="pg-feedback">{actionData?.message&&<p role="status">{actionData.message}</p>}{actionData?.error&&<p role="alert" style={{color:"#b42318"}}>{actionData.error}</p>}{copyNotice&&<p role="status">{copyNotice}</p>}</div>
  {activeTab==="mfs"&&data.canManageMfs?<PersonalMfsPanel/>:activeTab==="permissions"?<div style={{display:"grid",gap:16}}><section className="pg-card" style={{borderTopColor:"#7A2382"}}><h2>ISP / Tenant Gateway &amp; Feature Access</h2><p className="pg-muted">Effective access for this installation. Only the authenticated Central Master Admin can edit ISP grants.</p><div className="pg-meta">{known.map(c=><div key={c.id}><span>{c.name}</span><b>{providers.includes(c.id)?"Allowed":"Blocked"}</b></div>)}{data.effectiveFeatures.map(f=><div key={f.key}><span>{f.key.replaceAll("_"," ")}</span><b>{f.allowed?"Allowed":"Blocked"}</b></div>)}</div>{data.masterLink?<a href={data.masterLink}>Manage ISP permissions in Master Admin</a>:<p className="pg-muted">Master Admin origin has not been configured for this installation.</p>}</section><section className="pg-card" style={{borderTopColor:"#0088cc"}}><h2>Staff Role Payment Permissions</h2><div style={{overflowX:"auto"}}><table style={{width:"100%",fontSize:12,textAlign:"left"}}><thead><tr><th>Role</th><th>Permission</th><th>Mapping</th></tr></thead><tbody>{data.roleMappings.map(r=><tr key={r.role_key+r.permission_key}><td>{r.role_name}</td><td>{r.permission_key}</td><td>{r.allowed?"Allowed":"Blocked"}</td></tr>)}</tbody></table></div><p className="pg-muted">Stored custom-role grants; effective access also depends on Central Policy and existing server checks. Built-in administrator roles remain protected.</p>{data.roleMappings.length>0&&<Link to="/staff-permissions">Manage staff roles</Link>}<h3>Manual collection settings</h3>{SETTLEMENT_GATEWAYS.filter(g=>["cash","manual_send_money"].includes(g)&&providers.includes(g)).map(g=><Form method="post" key={g}><input type="hidden" name="gateway" value={g}/><label>{labels[g]} <select name="settlement_mode" defaultValue={data.modes.find(m=>m.gateway===g)?.settlement_mode||"manual"} disabled={!data.canEdit}><option value="manual">Manual</option><option value="auto">Auto</option></select></label><button disabled={!data.canEdit}>Save Mode</button></Form>)}</section></div>:<>
  {!data.branches.length&&<p role="status" className="pg-muted">No authorized branches · Ask Super Admin for Branch/POP access.</p>}

@@ -87,6 +87,7 @@ sqlite.exec(`
   INSERT INTO role_permissions VALUES(1,1,1),(1,2,1);
   INSERT INTO hrm_attendance_locations VALUES(1,'Fixture office',23.8,90.4,200,1,1);
 `);
+sqlite.exec(fs.readFileSync('migrations/2026-11-29-role-active-status.sql', 'utf8'));
 const password = ' fixture-only correct password ';
 const hash = await auth.hashPassword(password);
 const staffFixtures = [

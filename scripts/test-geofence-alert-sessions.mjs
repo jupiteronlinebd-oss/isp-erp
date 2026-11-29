@@ -70,6 +70,7 @@ async function fixture({mode='alert',role='staff',age=300_000,geoEnforced=true,g
   INSERT INTO staff_branch_scopes VALUES(11,1,10);
   INSERT INTO hrm_attendance_locations VALUES(1,'Assigned office',23.71,90.41,200,1,1),(2,'Other branch',24,91,200,1,2);
  `);
+ sqlite.exec(readFileSync('migrations/2026-11-29-role-active-status.sql', 'utf8'));
  sqlite.prepare('UPDATE staff SET role=? WHERE id=11').run(role);
  if(mode!==null)sqlite.prepare('INSERT INTO staff_geo_login_policies VALUES(11,?)').run(mode);
  if(geoRow)sqlite.prepare('INSERT INTO staff_geo_active_sessions VALUES(?,11,?)').run(digest,now-age);

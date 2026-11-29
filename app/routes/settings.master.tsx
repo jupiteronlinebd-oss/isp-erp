@@ -1,7 +1,7 @@
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { Link, useLoaderData } from "react-router";
-import { SettingsWorkspaceNav } from "../components/SettingsWorkspaceNav";
+import { SettingsWorkspaceNav, useIspRolesLabel } from "../components/SettingsWorkspaceNav";
 
 export async function loader({context,request}:LoaderFunctionArgs) {
   const session=await getStaffSession(context.cloudflare.env as AuthEnv,request);
@@ -29,9 +29,10 @@ export async function loader({context,request}:LoaderFunctionArgs) {
 }
 export default function MasterSettings(){
   const data=useLoaderData<typeof loader>();
+  const rolesLabel = useIspRolesLabel();
   return <main className="master-settings">
     <SettingsWorkspaceNav visible={data.visibility}/>
     <header><p>Settings / Workspace</p><h1>Master Settings</h1><span>Eight focused sections for this tenant installation.</span></header>
-    <section className="master-settings-grid">{data.sections.filter(section=>section.show).map(section=><Link key={section.title} to={section.to} className="master-settings-card"><span>{section.title}</span><p>{section.description}</p><b>Open section →</b></Link>)}</section>
+    <section className="master-settings-grid">{data.sections.filter(section=>section.show).map(section=><Link key={section.title} to={section.to} className="master-settings-card"><span>{section.to === "/staff-permissions" ? rolesLabel : section.title}</span><p>{section.description}</p><b>Open section →</b></Link>)}</section>
   </main>;
 }

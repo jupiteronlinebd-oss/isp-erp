@@ -15,7 +15,6 @@ import "./styles/theme-tokens.css";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
-import { PageHelp } from "./components/PageHelp";
 import { CustomerSearch } from "./components/CustomerSearch";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, NavLink, useLoaderData, useRouteLoaderData, useLocation, useRouteError, isRouteErrorResponse } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
@@ -36,7 +35,6 @@ import "./styles/settings-workspace.css";
 import "./styles/global-layout-margins.css";
 import { useCustomerUpdates } from "./lib/customer-updates";
 
-// Sidebar navigation: Report > BTRC and Tutorials at bottom; UI-only change. Production build revalidation.
 export const meta: MetaFunction = () => [
   { title: "JupiterBD | ISP Management" },
   { name: "description", content: "JupiterBD ISP Management System" },
@@ -327,8 +325,7 @@ export default function App() {
     document.addEventListener("keydown",focusSearch);
     return()=>document.removeEventListener("keydown",focusSearch);
   },[hasDirectorySearch,location.pathname]);
-  const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
-  if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></UnifiedAppShell>;
+  if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined}><Outlet context={{ stats }} /></UnifiedAppShell>;
   return (
     <UnifiedAppShell className="j-shell" appearance={(appliedAppearance ?? appearance)?.studio} mode={erpTheme} canEdit={canEditAppearance} data-list-page={hasDirectorySearch?"true":undefined} data-list-reference={hasReferencePalette?"true":undefined} data-theme={erpTheme} data-customized={ui?"yes":undefined} data-nav-placement={ui?.navigation.placement} data-nav-mode={ui?.navigation.behavior} data-nav-color={ui?.navigation.appearance} style={ui?themeVariables(ui.theme,erpTheme):undefined} data-accent={erpAccent}>
       {ui&&<PublishedRules ui={ui} path={location.pathname}/>}
@@ -464,9 +461,6 @@ export default function App() {
             <div className="j-nav-label">JOS AI CONTROL</div>
             <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>{t("Jos AI Activity & Logs")}</NavLink>
           </section>}
-          <section className="j-nav-group">
-            <NavLink to="/modules/tutorials"><span className="j-nav-icon">▶</span>{t("Tutorials")}</NavLink>
-          </section>
           <AppearanceShortcut placement="pin_left_sidebar" label={appearanceLabel}/>
         </nav>
         <form className="j-mobile-logout" action="/api/logout" method="post" onSubmit={async (event) => { event.preventDefault(); try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" }); } finally { window.location.replace("/login"); } }}><button type="submit">↪ &nbsp; {t("Logout")}</button></form>
@@ -479,7 +473,9 @@ export default function App() {
           {hasDirectorySearch&&<a className="j-list-mobile-brand" data-menu-key="list-dashboard" href="/" aria-label={t("Dashboard")}>{brand?.companyName||"JupiterBD"}</a>}
           {canSearchCustomers && location.pathname!=="/" && !hasDirectorySearch && <CustomerSearch key={location.pathname} t={t}/>}
           <div className="j-top-actions">
-            <AppearanceShortcut placement="pin_top_header" label={appearanceLabel}/>
+            {(location.pathname !== "/" || !(appliedAppearance ?? appearance)?.studio?.button_placements_json.pin_dashboard_top_bar) && (
+              <AppearanceShortcut placement="pin_top_header" label={appearanceLabel}/>
+            )}
             <div className="j-header-preferences" ref={preferencesMenu} data-open={preferencesOpen} onBlur={event=>{
               if(event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setPreferencesOpen(false);
             }}>
@@ -492,7 +488,7 @@ export default function App() {
 
             <div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
-            </a>}</div></div><NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>{!ui?.customNav && networkHome && (sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p))) && <NavLink className="j-top-link" to={networkHome}>▣ {t("Network Monitoring")}</NavLink>}{(ui?.customNav||!networkHome)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p)))&&
+            </a>}</div></div>{location.pathname !== "/" && <NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>}{!ui?.customNav && networkHome && (sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p))) && <NavLink className="j-top-link" to={networkHome}>▣ {t("Network Monitoring")}</NavLink>}{(ui?.customNav||!networkHome)&&(sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.some(p=>["network.mikrotik.view","network.olt.view","network.switch.view","customers.view","customers.list"].includes(p)))&&
           <details className="j-monitor-menu" style={{position:"relative",flexShrink:0}}>
             <summary data-menu-key="monitoring" className="j-top-link" style={{cursor:"pointer",listStyle:"none"}}>▣ {t("Online Client Monitoring")} ▾</summary>
             <div onClick={event=>{if((event.target as HTMLElement).closest("a"))event.currentTarget.closest("details")?.removeAttribute("open");}}
@@ -514,7 +510,7 @@ export default function App() {
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
-        <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
+        <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}>
           <NetworkManagementNav role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
           {location.pathname === "/modules/settings" && canEditAppearance && <section id="appearance-display" className="appearance-settings-entry">
             <AppearanceShortcut label={appearanceLabel} description={appearanceHint}/>
