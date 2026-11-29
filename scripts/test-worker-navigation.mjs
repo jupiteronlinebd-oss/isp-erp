@@ -54,6 +54,13 @@ for (const path of ["/login.data", "/client/register.data", "/forgot-password.da
   assert.match(response.headers.get("content-type"),/text\/x-script/);
   assert.ok((await response.text()).length);
 }
+const expiry=await request("/internet-expired",{headers:{Accept:"text/html"}});
+assert.equal(expiry.status,200);
+const expiryHtml=await expiry.text();
+assert.ok(expiryHtml.includes("Bill Due")&&expiryHtml.includes("/client#billing-payment"));
+assert.equal(expiry.headers.get("Location"),null);
+assert.equal((await request("/internet-expired/other")).status,302);
+assert.notEqual((await request("/internet-expired",{method:"POST"})).status,200);
 const manifest=await request("/__manifest?paths=%2Fcustomers&version=old");
 assert.equal(manifest.status,204);
 assert.equal(manifest.headers.get("X-Remix-Reload-Document"),"true");
