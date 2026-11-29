@@ -1,0 +1,31 @@
+.payment-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .375rem;
+  margin-block: 0 .875rem;
+  padding: .375rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-main) 18%, transparent);
+  border-radius: var(--radius-card, .75rem);
+  background: var(--bg-surface);
+  color: var(--color-text-main);
+  font: inherit;
+}
+.payment-subnav a {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: .5rem .75rem;
+  border-radius: .5rem;
+  border-bottom: 2px solid transparent;
+  color: inherit;
+  text-decoration: none;
+  font-weight: var(--font-weight-heading, 600);
+}
+.payment-subnav a:hover { background: color-mix(in srgb, var(--color-primary) 10%, transparent); }
+.payment-subnav a[aria-current="page"] {
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--bg-surface));
+  border-bottom-color: var(--color-primary);
+}
+.payment-subnav a:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

@@ -1,0 +1,58 @@
+.j-shell .j-main {
+  --erp-main-gutter-inline: clamp(1rem, 2vw, 1.5rem);
+  --erp-main-gutter-block: clamp(.9rem, 1.6vw, 1.25rem);
+}
+.j-shell .j-main > .j-topbar {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 40;
+}
+.j-shell .j-top-search {
+  min-block-size: 2.25rem;
+}
+.j-shell .j-top-search:focus-within {
+  outline: 2px solid var(--erp-accent, #1689d5);
+  outline-offset: 2px;
+}
+.j-shell .erp-parent-crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .65rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.j-shell .j-content > .erp-parent-crumbs {
+  margin-block-end: .7rem;
+}
+.j-shell .erp-parent-crumbs li + li::before {
+  content: "/";
+  margin-inline-end: .55rem;
+}
+.j-shell .erp-parent-crumbs a {
+  display: inline-block;
+  padding-block: .2rem;
+  text-decoration: underline;
+  text-underline-offset: .14em;
+}
+.uc-icon-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  min-inline-size: 0;
+}
+.uc-icon-picker select { min-inline-size: 0; }
+.uc-icon-preview {
+  display: grid;
+  place-items: center;
+  inline-size: 2rem;
+  block-size: 2rem;
+  flex: none;
+  font-size: 1.25rem;
+  border: 1px solid var(--line, #dce6ed);
+  border-radius: .375rem;
+}
+@media print {
+  .j-shell .j-main > .j-topbar { position: static; }
+}

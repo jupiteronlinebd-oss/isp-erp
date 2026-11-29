@@ -3,13 +3,17 @@ import {useUiLanguage} from "./lib/use-ui-language";
 import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
 import {validateUi} from "./lib/ui-contract";
-import {imageUrl,routeKey,loginIdentity,defaultUi} from "./lib/ui-catalog";
+import {imageUrl,routeKey,loginIdentity,defaultUi,destinations} from "./lib/ui-catalog";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
 import { NetworkManagementNav, isNetworkManagementPath, visibleNetworkSections } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
+import "./styles/erp-global-navigation.css";
+import {visiblePublishedRouteKeys} from "./lib/published-route-visibility";
+import { ErpParentBreadcrumbs } from "./components/ErpParentBreadcrumbs";
+import { parentBreadcrumbs, type ParentCrumb } from "./lib/erp-parent-breadcrumbs";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
 import {validAppearance, appearanceKey, DEFAULT_APPEARANCE_CONFIG, type Appearance} from "./lib/erp-appearance";
 import { StaffAccountMenu } from "./components/StaffAccountMenu";
@@ -50,7 +54,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const runtime = context.cloudflare.env as Env;
   // Published UI customization is presentation-only; its unavailable revision or
   // D1 read failure must not crash every ERP route or change staff authentication.
-  const snapshot=await published(runtime.DB,runtime.CACHE).catch(() => null);
+  let publishedUnavailable = false;
+  const snapshot=await published(runtime.DB,runtime.CACHE).catch(() => { publishedUnavailable = true; return null; });
   // Published revisions and KV JSON can be stale or malformed despite a
   // successful read. The shared menu/theme renderers dereference deeply nested
   // values (preset palettes, typography, navigation children, widget styles).
@@ -62,6 +67,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       validateUi(snapshot.config);
       uiSnapshot = snapshot;
     } catch {
+      publishedUnavailable = true;
       // Presentation-only failure: retain default menu and auth/RBAC checks.
     }
   }
@@ -70,14 +76,14 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     const studio = publicShellPath(pathname) ? (await readAppearance(runtime.DB))?.studio : null;
     // Public presentation shares only design tokens, never staff preferences or navigation grants.
     const portalStudio = studio ? {...studio, button_placements_json: DEFAULT_APPEARANCE_CONFIG.button_placements_json} : null;
-    return { language,ui:null,brand,portalStudio,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+    return { language,ui:null,brand,portalStudio,parentNav:[] as ParentCrumb[], extraNavReady:false,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   }
   const env = context.cloudflare.env as Env;
   // Fail closed on session-store/DB outages without falsely declaring logout.
   // An actually missing or revoked session still returns null as before.
   const session = await getStaffSession(env as AuthEnv, request, false, {throwOnError:true})
     .catch((error) => { throw new Response("Session verification temporarily unavailable", {status:503,headers:{"X-Verify-Reason":sessionVerifyReason(error),"Retry-After":"10"}}); });
-  if (!session) return { language,ui:null,brand,portalStudio:null,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  if (!session) return { language,ui:null,brand,portalStudio:null,parentNav:[] as ParentCrumb[], extraNavReady:false,appearance:null as Appearance|null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const isAdmin=session.role==="admin"||session.role==="super_admin";
   const readBilling=isAdmin||hasPermission(session,"billing.view")||hasPermission(session,"payments.view");
   const readSupport=isAdmin||hasPermission(session,"support.view")||hasPermission(session,"tickets.view");
@@ -99,7 +105,32 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   ]);
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
-  return { language,ui:uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  const permissionFor=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
+  const ui=uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,permissionFor).catch(() => null):null;
+  let visibleParents:Map<string,string>|undefined;
+  if (ui?.customNav) {
+    visibleParents=new Map();
+    const visit=(items:NonNullable<typeof ui>["navigation"]["items"]) => {
+      for (const item of items) {
+        const dest=item.routeKey?destinations[item.routeKey]:null;
+        if (item.visible && dest && !/[?#]/.test(dest.path)) visibleParents!.set(dest.path,item.label[language]||item.label.en);
+        if (item.visible) visit(item.children);
+      }
+    };
+    visit(ui.navigation.items);
+  }
+  const canVisitParent=(to:string)=>{
+    const permission=permissionFor?.(to,"GET");
+    if (permission) return hasPermission(session,permission);
+    if (to==="/modules/settings") return isAdmin || hasPermission(session,"settings.appearance.manage");
+    if (to==="/modules/sms") return isAdmin;
+    return isAdmin;
+  };
+  // If published navigation is unavailable, omit extra links rather than
+  // expose a tenant-hidden destination via the fallback breadcrumb.
+  const extraNavReady=!publishedUnavailable && (!uiSnapshot || Boolean(ui));
+  const parentNav=extraNavReady ? parentBreadcrumbs(pathname,canVisitParent,visibleParents) : [];
+  return { language,ui,brand,portalStudio:null,parentNav,extraNavReady,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
@@ -185,8 +216,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           .j-menu-toggle{display:none;width:40px;height:40px;border:1px solid var(--line);border-radius:10px;background:#fff;color:#24324b;font-size:21px;cursor:pointer;align-items:center;justify-content:center;flex-shrink:0}.j-sidebar-backdrop{display:none}\n          .j-top-search-wrap{position:relative;flex:0 1 230px;width:min(230px,20vw);min-width:125px}.j-top-search{display:flex;align-items:center;background:white;border-radius:18px;overflow:hidden;width:100%}.j-search-results{position:absolute;top:calc(100% + 7px);left:0;width:min(360px,88vw);max-height:360px;overflow:auto;background:#fff;color:#24364a;border:1px solid #d8e0e7;border-radius:8px;box-shadow:0 10px 28px #07142c33;z-index:1200}.j-search-state{padding:12px 14px;color:#718096;font-size:13px}.j-search-result{display:block;padding:10px 14px;border-bottom:1px solid #edf0f3}.j-search-result:hover,.j-search-all:hover{background:#f2f6f9}.j-search-result strong{display:block;font-size:13px;color:#1e415c}.j-search-result small{display:block;font-size:11px;color:#718096;margin-top:3px}.j-search-all{display:block;padding:10px 14px;color:#147da7;font-size:12px;font-weight:700}.j-top-search input{min-width:0;flex:1;border:0;outline:0;padding:8px 12px;font-size:13px;color:#24364a}.j-top-search button{border:0;background:white;color:#1e415c;font-size:19px;padding:0 9px;cursor:pointer}.j-top-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto;min-width:0}.j-language-toggle{border:1px solid #ffffff55;background:#ffffff14;color:#fff;border-radius:7px;padding:7px 10px;font-size:11px;font-weight:700;white-space:nowrap;cursor:pointer}.j-language-toggle:hover{background:#ffffff28}.j-invoice-message{font-size:12px;font-weight:700;white-space:nowrap}.j-top-alert,.j-next-bill{background:#ffc400;color:#182531;border-radius:18px;padding:7px 10px;font-size:11px;font-weight:700;white-space:nowrap}.j-top-link{color:#fff;background:#ffffff12;border-radius:5px;padding:8px 9px;font-size:11px;font-weight:700;white-space:nowrap}.j-top-icon{position:relative;width:29px;height:29px;display:grid;place-items:center;border-radius:50%;background:#ffffff14;color:#fff;font-size:14px}.j-top-icon small{position:absolute;right:-3px;top:-4px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:#101820;color:white;font-size:9px;text-align:center;line-height:13px}.j-top-title{font-weight:700;font-size:14px;color:#fff}.j-top-sub{font-size:12px;color:#cfdae2;margin-top:3px}.j-live{display:flex;align-items:center;gap:7px;color:#e4f4ed;font-size:12px;font-weight:700;background:#ffffff12;padding:8px 11px;border-radius:5px}
           .j-live-dot{width:7px;height:7px;border-radius:50%;background:#20b879;box-shadow:0 0 0 3px #20b87922}
           .j-avatar{width:36px;height:36px;border-radius:12px;background:#eaf0ff;color:#275bd4;display:grid;place-items:center;font-weight:800}.j-mobile-logout{display:none}.j-mobile-logout button{width:100%;border:1px solid #d5dee8;background:#fff;color:#173047;border-radius:8px;padding:12px 14px;font-weight:700;text-align:left;cursor:pointer}
-          .j-content{padding:20px 24px;max-width:1600px;margin:0 auto;background:#f3f7fa;min-height:calc(100vh - 62px)}
-          @media(max-width:1100px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;min-height:0;display:flex!important;flex-direction:column!important;overflow:hidden;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35;padding-bottom:env(safe-area-inset-bottom)}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:62px;min-height:62px;flex:0 0 62px}.j-nav{display:block;flex:1 1 auto;height:calc(100dvh - 62px - env(safe-area-inset-bottom));min-height:0;max-height:calc(100dvh - 62px - env(safe-area-inset-bottom));gap:0;padding:10px 12px 28px;overflow-y:scroll;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-width:thin}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-actions{gap:6px}.j-top-search-wrap{width:165px;flex-basis:165px;min-width:0}.j-top-link{display:none}.j-invoice-message,.j-next-bill{display:none}.j-top-alert{font-size:9px;padding:7px}.j-live{display:none}.j-logout{display:flex;flex:0 0 auto}.j-top-actions > .j-logout button{width:32px;height:32px;padding:0!important;min-width:32px;border:1px solid #7bd5dc!important;border-radius:10px!important;background:linear-gradient(135deg,#ffffff,#d9fbf7)!important;color:#123c56!important;font-size:19px!important;display:grid;place-items:center;box-shadow:0 2px 8px #061b2a30}.j-mobile-logout{display:block;flex:0 0 auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #d6dce0;background:#f1f1f1}.j-content{padding:14px 12px}}@media(max-width:620px){.j-language-toggle{font-size:10px;padding:6px 7px}.j-top-search-wrap{width:125px;flex-basis:125px}.j-top-actions{gap:5px}.j-top-alert{display:none}.j-top-icon{width:25px;height:25px}}@media(min-width:1101px){.j-menu-toggle{display:none!important}.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}@media(max-width:1100px){.j-menu-toggle{display:inline-flex!important}.j-sidebar:not(.j-sidebar-open){visibility:hidden;pointer-events:none}.j-sidebar.j-sidebar-open{visibility:visible;pointer-events:auto}}\n          /* Android browsers can expose a desktop-sized CSS viewport on narrow phones. */\n          @media(max-device-width:760px){.j-shell{display:block!important;width:100%;min-width:0;overflow-x:hidden}.j-sidebar{position:fixed!important;left:0;top:0;bottom:0;width:min(82vw,320px)!important;height:100dvh!important;min-height:0!important;transform:translateX(-105%)!important;z-index:1001}.j-sidebar.j-sidebar-open{transform:translateX(0)!important}.j-menu-toggle{display:inline-flex!important}.j-sidebar-backdrop{display:block!important}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-main{width:100%;min-width:0;margin:0}.j-topbar{width:100%;min-width:0;padding-left:10px;padding-right:10px}.j-top-search-wrap{width:min(34vw,165px);flex:0 1 min(34vw,165px)}.j-content{width:100%;max-width:100%;min-width:0;padding:12px 10px;overflow-x:hidden}}
+          .j-content{padding:var(--erp-main-gutter-block,20px) var(--erp-main-gutter-inline,24px);max-width:1600px;margin:0 auto;background:#f3f7fa;min-height:calc(100vh - 62px)}
+          @media(max-width:1100px){.j-shell{display:block}.j-sidebar{position:fixed;z-index:1001;left:0;top:0;bottom:0;width:min(82vw,320px);height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;min-height:0;display:flex!important;flex-direction:column!important;overflow:hidden;transform:translateX(-105%);transition:transform .24s ease;box-shadow:12px 0 35px #07142c35;padding-bottom:env(safe-area-inset-bottom)}.j-sidebar.j-sidebar-open{transform:translateX(0)}.j-brand{height:62px;min-height:62px;flex:0 0 62px}.j-nav{display:block;flex:1 1 auto;height:calc(100dvh - 62px - env(safe-area-inset-bottom));min-height:0;max-height:calc(100dvh - 62px - env(safe-area-inset-bottom));gap:0;padding:10px 12px 28px;overflow-y:scroll;overflow-x:hidden;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;scrollbar-width:thin}.j-nav-group{display:block;margin:0 0 10px}.j-nav-label,.j-side-foot{display:none}.j-nav a{white-space:normal;padding:11px 13px;margin:3px 0}.j-nav summary{padding:11px 13px}.j-sidebar-backdrop{display:block;position:fixed;inset:0;z-index:1000;background:#08132680;opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s ease}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-menu-toggle{display:inline-flex}.j-topbar{height:62px;padding:0 14px;justify-content:flex-start}.j-topbar>div:first-child{min-width:0;flex:1}.j-top-actions{gap:6px}.j-top-search-wrap{width:165px;flex-basis:165px;min-width:0}.j-top-link{display:none}.j-invoice-message,.j-next-bill{display:none}.j-top-alert{font-size:9px;padding:7px}.j-live{display:none}.j-logout{display:flex;flex:0 0 auto}.j-top-actions > .j-logout button{width:32px;height:32px;padding:0!important;min-width:32px;border:1px solid #7bd5dc!important;border-radius:10px!important;background:linear-gradient(135deg,#ffffff,#d9fbf7)!important;color:#123c56!important;font-size:19px!important;display:grid;place-items:center;box-shadow:0 2px 8px #061b2a30}.j-mobile-logout{display:block;flex:0 0 auto;padding:12px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #d6dce0;background:#f1f1f1}.j-content{padding:14px 12px}}@media(max-width:620px){.j-language-toggle{font-size:10px;padding:6px 7px}.j-top-search-wrap{width:125px;flex-basis:125px}.j-top-actions{gap:5px}.j-top-alert{display:none}.j-top-icon{width:25px;height:25px}}@media(min-width:1101px){.j-menu-toggle{display:none!important}.j-sidebar{transform:none!important}.j-sidebar-backdrop{display:none!important}}@media(max-width:1100px){.j-menu-toggle{display:inline-flex!important}.j-sidebar:not(.j-sidebar-open){visibility:hidden;pointer-events:none}.j-sidebar.j-sidebar-open{visibility:visible;pointer-events:auto}}\n          /* Android browsers can expose a desktop-sized CSS viewport on narrow phones. */\n          @media(max-device-width:760px){.j-shell{display:block!important;width:100%;min-width:0;overflow-x:hidden;overflow-x:clip}.j-sidebar{position:fixed!important;left:0;top:0;bottom:0;width:min(82vw,320px)!important;height:100dvh!important;min-height:0!important;transform:translateX(-105%)!important;z-index:1001}.j-sidebar.j-sidebar-open{transform:translateX(0)!important}.j-menu-toggle{display:inline-flex!important}.j-sidebar-backdrop{display:block!important}.j-sidebar-backdrop.j-backdrop-open{opacity:1;visibility:visible}.j-main{width:100%;min-width:0;margin:0}.j-topbar{width:100%;min-width:0;padding-left:10px;padding-right:10px}.j-top-search-wrap{width:min(34vw,165px);flex:0 1 min(34vw,165px)}.j-content{width:100%;max-width:100%;min-width:0;padding:12px 10px;overflow-x:hidden}}
         .j-language-tabs{display:inline-flex;align-items:center;flex-shrink:0;border:1px solid #d6dded;border-radius:999px;overflow:hidden;background:#fff;margin-left:4px}.j-language-tabs button{border:0;background:transparent;color:#475569;padding:8px 10px;min-height:34px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap}.j-language-tabs button.active{background:#6536bd;color:#fff}.j-language-tabs button:focus-visible{outline:2px solid #21b6e8;outline-offset:-2px}@media(max-width:620px){.j-language-tabs button{padding:7px 8px;font-size:10px}}`}</style>
       </head>
       <body><UiLanguageContext.Provider value={language}><FeatureFlagProvider ui={rootData?.ui}>{children}</FeatureFlagProvider></UiLanguageContext.Provider><ScrollRestoration /><Scripts /></body>
@@ -195,13 +226,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
-  const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
+  const { ui,brand,appearance,portalStudio,parentNav,extraNavReady, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = useLoaderData<typeof loader>() ?? { ui:null,brand:null,appearance:null,portalStudio:null,parentNav:[] as ParentCrumb[], extraNavReady:false, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   useCustomerUpdates(Boolean(sessionRole));
   const location = useLocation();
   const [appliedAppearance, setAppliedAppearance] = useState<Appearance | null>(null);
   useEffect(() => { setAppliedAppearance(null); }, [appearance]);
   const canEditAppearance = Boolean(sessionRole && (sessionPermissions.includes("*") || sessionPermissions.includes("settings.appearance.manage")));
-  const networkSections=visibleNetworkSections(sessionRole,sessionPermissions);
+  const visibleNetworkKeys=ui?.customNav ? visiblePublishedRouteKeys(ui.navigation.items) : undefined;
+  const canShowNetworkLink=(to:string)=>extraNavReady && (!visibleNetworkKeys || visibleNetworkKeys.has(routeKey(to)));
+  const networkSections=visibleNetworkSections(sessionRole,sessionPermissions,canShowNetworkLink);
   const networkHome=networkSections[0]?.links[0]?.to;
   const networkWorkspaceActive=isNetworkManagementPath(location.pathname);
   useEffect(()=>{if(!brand)return;
@@ -320,6 +353,7 @@ export default function App() {
     document.addEventListener("keydown",focusSearch);
     return()=>document.removeEventListener("keydown",focusSearch);
   },[hasDirectorySearch,location.pathname]);
+  const parentTrail = parentNav?.length ? <ErpParentBreadcrumbs items={parentNav} language={uiLanguage} t={t}/> : undefined;
   const pageTools = <PageHelp key={location.pathname} path={location.pathname} language={uiLanguage}/>;
   if (publicShellPath(location.pathname)) return <UnifiedAppShell className="erp-public" appearance={portalStudio ?? undefined} mode={erpTheme} data-theme={erpTheme} style={brand?.publicTheme?themeVariables(brand.publicTheme,erpTheme):undefined} data-help-page="">{pageTools}<Outlet context={{ stats }} /></UnifiedAppShell>;
   return (
@@ -507,7 +541,8 @@ export default function App() {
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
         <main className="j-content" data-help-page="">{pageTools}<UiLanguageContext.Provider value={uiLanguage}>
-          <NetworkManagementNav role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
+          {!networkWorkspaceActive && parentTrail}
+          <NetworkManagementNav breadcrumbs={parentTrail} canShowLink={canShowNetworkLink} role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
           {location.pathname === "/modules/settings" && canEditAppearance && <section id="appearance-display" className="appearance-settings-entry">
             <AppearanceShortcut label={appearanceLabel} description={appearanceHint}/>
           </section>}

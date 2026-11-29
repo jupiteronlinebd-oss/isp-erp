@@ -57,6 +57,7 @@ vm.runInNewContext(output, {
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
     if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./components/ErpParentBreadcrumbs','./lib/erp-parent-breadcrumbs','./lib/published-route-visibility'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './components/FeatureFlagProvider') return featureProvider;
     if (specifier === './components/ThemeAppearanceProvider') return appearanceShell;
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
@@ -120,6 +121,8 @@ assert.equal(sectionLinks('staff',['billing.view']).length,0);
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
 assert.ok(!sectionLinks('staff',['billing.view']).includes('/network/online-clients?view=network'));
+assert.ok(!networkNavModule.visibleNetworkSections('admin',['*'],to=>to!=='/network/olt-dashboard').flatMap(s=>s.links).some(link=>link.to==='/network/olt-dashboard'));
+assert.equal(networkNavModule.visibleNetworkSections('admin',['*'],()=>false).length,0);
 const renderNetworkView=search=>renderToStaticMarkup(React.createElement(networkNavModule.NetworkManagementNav,{role:'staff',permissions:['customers.view'],pathname:'/network/online-clients',hash:'',search,lang:'en',t:value=>value}));
 const compactNav=renderNetworkView('?view=network&q=sample');
 assert.match(compactNav,/href="\/network\/online-clients\?view=network"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients\?view=network"/);
@@ -153,6 +156,7 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='./components/PageHelp')return {PageHelp:()=>null};
     if(name==='./components/StaffAccountMenu')return {StaffAccountMenu:()=>null};
     if(name==='./components/ErpAppearance')return {ErpAppearance:()=>null,AppearanceModeToggle:()=>null};
+    if(name==='./components/ErpParentBreadcrumbs')return {ErpParentBreadcrumbs:()=>null};
     if(name==='./components/FeatureFlagProvider')return featureProvider;
     if(name==='./components/ThemeAppearanceProvider')return appearanceShell;
     if(name==='./components/SessionLocationGuard'||name==='./components/StaffErpPageAudit')return {default:()=>null};
@@ -293,6 +297,8 @@ void (async () => {
       };
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
       if (name === './lib/customer-updates') return customerUpdates;
+      if(name==='./lib/erp-parent-breadcrumbs')return {parentBreadcrumbs:()=>[]};
+      if(['./components/ErpParentBreadcrumbs','./lib/published-route-visibility'].includes(name))return {};
       if (name === './components/FeatureFlagProvider') return featureProvider;
       if (name === './components/ThemeAppearanceProvider') return appearanceShell;
       if (name === './lib/erp-appearance') return { appearanceKey: 'erp.appearance', validAppearance: () => false };

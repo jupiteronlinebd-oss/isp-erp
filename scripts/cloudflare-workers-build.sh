@@ -28,6 +28,7 @@ node scripts/test-export-clean-source.mjs
 node --experimental-strip-types scripts/test-mikrotik-v7-frozen-naming.mjs
 node scripts/test-tenant-installation-preflight.mjs
 npm run test:appearance
+node --experimental-vm-modules scripts/test-erp-parent-navigation.mjs
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
 node scripts/test-shared-browser-kiosk.mjs

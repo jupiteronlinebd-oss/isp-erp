@@ -42,6 +42,7 @@ vm.runInContext(stripTypeScriptTypes(loaderSource,{mode:'strip'}).replace('expor
 const appearance=await load("app/lib/erp-appearance.ts");await appearance.evaluate();context.appearanceKey=appearance.namespace.appearanceKey;context.validAppearance=appearance.namespace.validAppearance;
 const rootSource=fs.readFileSync('app/root.tsx','utf8');
 context.DEFAULT_APPEARANCE_CONFIG=appearance.namespace.DEFAULT_APPEARANCE_CONFIG;
+context.parentBreadcrumbs=()=>[];
 const layoutLoader=rootSource.slice(rootSource.indexOf('const publicShellPath ='),rootSource.indexOf('\nexport function Layout'));
 vm.runInContext(stripTypeScriptTypes(layoutLoader,{mode:'strip'}).replace('export async function loader','async function layoutLoader')+'\nglobalThis.layoutLoader=layoutLoader;',context);
 const apiSource=fs.readFileSync('app/routes/api.dashboard.tsx','utf8');

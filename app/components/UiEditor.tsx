@@ -93,6 +93,17 @@ function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:
   return <details className="uc-group" data-setting-key={name}><summary>{title}</summary>{body}</details>;
  }
  const choices=s.enum||(name==="page"||name==="routeKey"||name==="commandKey"||name==="sourceKey"?Object.keys(destinations):name==="renderer"?["shortcut",...widgetKeys]:name==="icon"?Object.keys(iconText):name==="fontFamily"?fonts:name==="activePreset"?config.theme.presets.map(p=>p.key):null);
+ if(name==="icon"&&choices){
+  const current=String(value??"");
+  const glyph=Object.hasOwn(iconText,current)?iconText[current]:iconText.menu;
+  return field(<span className="uc-icon-picker">
+   <span className="uc-icon-preview" aria-hidden="true">{glyph}</span>
+   <select value={current} onChange={e=>{if(choices.map(String).includes(e.target.value)) update(e.target.value);}}>
+    {!choices.map(String).includes(current)&&<option value={current} disabled>{bn?"আইকন বাছুন":"Choose an icon"}</option>}
+    {choices.map(raw=>{const key=String(raw);return <option key={key} value={key}>{iconText[key]||iconText.menu} {readable(key)}</option>;})}
+   </select>
+  </span>);
+ }
  if(choices)return field(<select value={value==null?(name==="loginTitleDisplay"||name==="loginLogoMode"?"company":""):String(value)} onChange={e=>update(e.target.value===""?null:choices.find(v=>String(v)===e.target.value)??e.target.value)}>{(name==="routeKey"||name==="sourceKey")&&<option value="">—</option>}{choices.map(v=><option key={String(v)} value={String(v)}>{(loginFields[name]&&loginOptions[String(v)]?.[bn?1:0])||(bn&&["paletteSource","backgroundStyle","alignment","logoPlacement","buttonStyle","bannerMode"].includes(name)&&designChoices[String(v)])||destinations[String(v)]?.name||String(v)}</option>)}</select>);
  if(s.type==="boolean")return field(<input type="checkbox" checked={value===true} onChange={e=>update(e.target.checked)}/>);
  const numeric=s.type==="integer"||s.type==="number"||Array.isArray(s.type)&&s.type.includes("number");
@@ -100,4 +111,3 @@ function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:
  return field(<input type={color?"color":numeric?"number":"text"} min={s.minimum} max={s.maximum} maxLength={s.maxLength}
  value={String(value??(color?"#ffffff":""))} onChange={e=>update(numeric?(e.target.value===""?null:Number(e.target.value)):e.target.value)}/>);
 }
-
