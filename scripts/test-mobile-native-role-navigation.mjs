@@ -6,13 +6,13 @@ import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const read = path => readFileSync(path, 'utf8');
-function loadTs(path, imports = {}) {
+function loadTs(path, imports = {}, globals = {}) {
   const js = ts.transpileModule(read(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
   vm.runInNewContext(js, { exports, require: id => {
     if (Object.hasOwn(imports, id)) return imports[id];
     throw new Error(`Unexpected runtime dependency: ${id}`);
-  }, Response, Request, URL, URLSearchParams, console, setTimeout, clearTimeout });
+  }, Response, Request, URL, URLSearchParams, console, setTimeout, clearTimeout, ...globals });
   return exports;
 }
 const source = read('apps/mobile/src/app/index.tsx');
@@ -167,3 +167,18 @@ assert.equal((await presentation.readMobileProfile({installation:'b',DB:db})).pr
 assert.match(operationsSource,/!brand.visible\("staff."\+module.key\)/);
 assert.match(clientSource,/filter\(\(\[key\]\)=>brand.visible\('client.'\+key\)\)/);
 console.log('Mobile profile scope, release constraints, safe URLs and menu guards passed');
+{
+ const records=new Map(), requests=[];
+ const secure={getItemAsync:async key=>records.get(key),setItemAsync:async(k,v)=>records.set(k,v),deleteItemAsync:async k=>records.delete(k)};
+ const mobile=origin=>loadTs('apps/mobile/src/lib/api.ts',{'expo-secure-store':secure,'react-native':{Platform:{OS:'android'}}},
+   {Headers,FormData,process:{env:{EXPO_PUBLIC_ERP_ORIGIN:origin}},fetch:async(url,init)=>{requests.push({url,init});return new Response();}});
+ const a=mobile('https://first.example.invalid'),b=mobile('https://second.example.invalid');
+ await a.saveMobileSession('staff','a'.repeat(64));await a.apiRequest('/api/mobile/session');
+ assert.equal(requests[0].init.headers.get('Authorization'),'Bearer '+'a'.repeat(64));
+ await b.apiRequest('/api/mobile/session');
+ assert.equal(requests[1].init.headers.get('Authorization'),null);
+ assert.equal(requests[1].init.redirect,'error');assert.equal(requests[1].init.credentials,'omit');
+ await assert.rejects(mobile('http://insecure.example.invalid').apiRequest('/api/mobile/session'));
+ assert.equal(requests.length,2);
+ console.log('Native session confinement, origin change and HTTPS policy passed');
+}

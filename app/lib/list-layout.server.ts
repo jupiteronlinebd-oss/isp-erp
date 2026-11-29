@@ -50,12 +50,21 @@ const protectedKeys:Record<string,string[]> = {
   "Due":["due","balance"],"Advance":["advance"],"Payment Date":["last_payment"],"Server":["server_name"],"B.Status":["billing_status"],"C.Status":["connection_status"],
   "M.Status / Last Seen":["connection_status","observed_connection_status","last_checked_at","online_since","offline_since","live_traffic"],"R.Days":["expire_date"],
 };
-export async function listForStaff(db:D1Database, actor:StaffSession, list:ListName, rows:Record<string,any>[], saved?:ListLayout) {
+export async function listForStaff(db:D1Database, actor:StaffSession, list:ListName, rows:Record<string,any>[], saved?:ListLayout, env?:import("./auth.server").AuthEnv) {
   const layout=normalizeRosterLayout(list,saved||await readListLayout(db,list));
+  let graceVisible=!env;
+  if(env&&hasPermission(actor,"customers.grace.manage")){
+    try{
+      const {installationTenant}=await import("./installation-identity.server");
+      const {staffGraceVisible}=await import("./staff-grace.server");
+      graceVisible=await staffGraceVisible(db,await installationTenant(env),actor);
+    }catch{graceVisible=false;}
+  }
   const permitted=(key:string)=>!key||hasPermission(actor,key);
   const networkFieldsReadable=layout.items.filter(item=>item.place==="column"&&["Server","M.Status / Last Seen"].includes(columnNames[list][Number(item.id.slice(1))]))
     .every(item=>permitted(item.permission)&&permitted(item.resourcePermission||""));
   const items=layout.items.filter(i=>i.enabled&&permitted(i.resourcePermission||"")&&permitted(i.permission)&&permitted(i.id.startsWith("bulk-")?"customers.update":actionRights[i.id]||"")&&
+    (i.id!=="grace-date" || graceVisible) &&
     (i.id!=="bulk-extend-expiry" || permitted("customers.expiry.extend")) &&
     (i.id!=="receive" || permitted("payments.view")) &&
     (i.id!=="history" || permitted("payments.view")) &&

@@ -1,4 +1,5 @@
 import {isSameOrigin} from "./auth.server";
+import {customerGraceSql} from "./customer-grace";
 import {getClientSession} from "./client-auth.server";
 import {billingHeaders,dueForPortal,type BillingPortalEnv} from "./billing-portal.server";
 import {portalContext,remainingBalance,manualAllowed} from "./expired-portal-view.server";
@@ -59,7 +60,7 @@ export async function expirePortalPromises(env:BillingPortalEnv){
     if(ctrl?.version!==r.connection_version||!unpaid||!await readPppoeBillDueNotice(db,r.customer_id,new Date(),true)){
       await db.prepare("UPDATE expired_portal_requests SET state='closed' WHERE id=? AND tenant_id=? AND state='active'").bind(r.id,tenant).run();continue;
     }
-    const condition="EXISTS(SELECT 1 FROM expired_portal_requests WHERE tenant_id=? AND id=? AND state='active') AND EXISTS(SELECT 1 FROM invoices i WHERE i.id=? AND i.customer_id=? AND "+available+") AND EXISTS(SELECT 1 FROM customers c WHERE c.id=? AND c.archived_at IS NULL AND coalesce(c.is_vip,0)=0 AND substr(c.expire_date,1,10)<date('now','+6 hours') AND NOT EXISTS(SELECT 1 FROM settings WHERE key='billing.customer_grace_until.'||c.id AND value>=date('now','+6 hours'))) AND NOT EXISTS(SELECT 1 FROM customer_mikrotik_service_desired WHERE customer_id=? AND manual_override=1)";
+    const condition="EXISTS(SELECT 1 FROM expired_portal_requests WHERE tenant_id=? AND id=? AND state='active') AND EXISTS(SELECT 1 FROM invoices i WHERE i.id=? AND i.customer_id=? AND "+available+") AND EXISTS(SELECT 1 FROM customers c WHERE c.id=? AND c.archived_at IS NULL AND coalesce(c.is_vip,0)=0 AND substr(c.expire_date,1,10)<date('now','+6 hours') AND coalesce("+customerGraceSql+",'')<date('now','+6 hours')) AND NOT EXISTS(SELECT 1 FROM customer_mikrotik_service_desired WHERE customer_id=? AND manual_override=1)";
     await requestConnection(db,r.customer_id,"off",null,r.connection_version,{condition,bindings:[tenant,r.id,r.invoice_id,r.customer_id,r.customer_id,r.customer_id],afterAccepted:()=>[
       db.prepare("UPDATE expired_portal_requests SET state='expired' WHERE tenant_id=? AND id=? AND changes()=1").bind(tenant,r.id)
     ]});

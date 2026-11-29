@@ -1,12 +1,15 @@
 import {Form,Link,useActionData,useLoaderData,useNavigation,type ActionFunctionArgs,type LoaderFunctionArgs} from "react-router";
 import {digestHex,getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "../lib/auth.server";
 import {STAFF_CUSTOMER_SCOPE_SQL} from "../lib/customer-branch-scope.server";
-import {customerGraceSql,graceKey,validCalendarDate,type CustomerBillingField,type CustomerBillingValues,type CustomerBillingSettingsData} from "../lib/customer-grace";
+import {rawCustomerGraceSql,graceKey,validCalendarDate,type CustomerBillingField,type CustomerBillingValues,type CustomerBillingSettingsData} from "../lib/customer-grace";
+import {installationTenant} from "../lib/installation-identity.server";
+import {staffGracePolicy,graceDeadline,recordGrace} from "../lib/staff-grace.server";
 import {dhakaCalendarDate,addUtcCalendarDays} from "../lib/daily-billing-preflight";
 import {listActionGranted,listFieldsGranted,readListLayout} from "../lib/list-layout.server";
 import {columnNames} from "../lib/list-layout";
 import {mergeTable,readListPolicyGuard,tableSettings} from "../lib/ui-table.server";
 import {CustomerBillingSettings} from "../components/CustomerBillingSettings";
+import {GracePeriodInput} from "../components/GracePeriodInput";
 import {useUiLanguage} from "../lib/use-ui-language";
 
 type Mode="expiry"|"grace"|"settings";
@@ -26,8 +29,9 @@ async function authorized(input:LoaderFunctionArgs|ActionFunctionArgs){
  const mode=input.params.mode,id=Number(input.params.customerId);
  if(!Number.isSafeInteger(id)||id<1||!["expiry","grace","settings"].includes(String(mode)))throw failure("Unknown customer or date setting",404);
  if(!hasPermission(actor,"customers.view")||(mode!=="settings"&&!hasPermission(actor,mode==="expiry"?rights.expiry:rights.graceUntil)))throw failure("Permission required",403,id);
- const scope=admin(actor)?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,args=admin(actor)?[]:[actor.staffId];
- return {db:env.DB,actor,mode:mode as Mode,id,scope,args};
+ const scoped=!admin(actor)||!!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
+ const scope=scoped?" AND "+STAFF_CUSTOMER_SCOPE_SQL:"",args=scoped?[actor.staffId]:[];
+ return {env,db:env.DB,actor,mode:mode as Mode,id,scope,args};
 }
 async function accessFor(db:D1Database,actor:StaffSession){
  const before=await readListPolicyGuard(db);
@@ -72,7 +76,7 @@ async function accessFor(db:D1Database,actor:StaffSession){
  return {readable,editable,identity,requirements,policy};
 }
 async function customerRow(a:Awaited<ReturnType<typeof authorized>>){
- const row=await a.db.prepare(`SELECT c.id,c.name,c.client_code,c.username,c.expire_date,c.is_vip,c.special_note,c.updated_at,${customerGraceSql} AS grace
+ const row=await a.db.prepare(`SELECT c.id,c.name,c.client_code,c.username,c.expire_date,c.is_vip,c.special_note,c.updated_at,${rawCustomerGraceSql} AS grace
   FROM customers c WHERE c.id=? AND c.archived_at IS NULL${a.scope}`).bind(a.id,...a.args).first<Row>();
  if(!row)throw failure("Customer unavailable in your assigned Branch/POP",404,a.id);
  return row;
@@ -86,12 +90,19 @@ function visibleValues(row:Row,access:Awaited<ReturnType<typeof accessFor>>):Cus
  return values;
 }
 async function projection(a:Awaited<ReturnType<typeof authorized>>,row:Row,access:Awaited<ReturnType<typeof accessFor>>):Promise<CustomerBillingSettingsData>{
+ let grace:Awaited<ReturnType<typeof staffGracePolicy>>|null=null;
+ if(access.editable.graceUntil){
+  try{grace=await staffGracePolicy(a.db,await installationTenant(a.env),a.actor,a.id,Date.now());}
+  catch(error){if(a.mode==="grace")throw error;}
+ }
+ if(!grace?.enabled){access.editable.graceUntil=false;access.readable.graceUntil=false;}
+ if(a.mode==="grace"&&!access.editable.graceUntil)throw failure("Grace permission required",403,a.id);
  const values=visibleValues(row,access),today=dhakaCalendarDate(new Date());
  const expiry=values.expiry||"",expiryMin=validCalendarDate(expiry)&&expiry>=today?addUtcCalendarDays(expiry,1):today;
- const version=await digestHex(JSON.stringify({id:row.id,updated_at:row.updated_at,values,editable:access.editable}));
+ const version=await digestHex(JSON.stringify({id:row.id,updated_at:row.updated_at,values,grace:grace?[grace.stamp,grace.cycle,grace.allowance.used]:null,editable:access.editable}));
  return {success:true,customer_id:row.id,customer:{id:row.id,...(access.identity.name?{name:row.name||""}:{}),
   ...(access.identity.client_code?{client_code:row.client_code||""}:{}),...(access.identity.username?{username:row.username||""}:{})},
-  values,editable:access.editable,today,expiryMin,version};
+  values,editable:access.editable,today,expiryMin,version,...(grace?.enabled?{graceAllowance:grace.allowance}:{})};
 }
 function permissionSql(permission:string){
  const key=permission.replaceAll("'","''");
@@ -105,7 +116,7 @@ function actorGuard(actor:StaffSession,authorizationStartedAt:number,permissions
  return {sql:`EXISTS(SELECT 1 FROM staff actor LEFT JOIN hrm_staff_account_controls account ON account.staff_id=actor.id
   WHERE actor.id=? AND actor.is_active=1 AND COALESCE(account.login_enabled,1)=1 AND COALESCE(account.revoked_after_ms,0)<?
   AND (actor.role IN ('admin','super_admin') OR (${permissions.map(permissionSql).join(" AND ")}))
-  AND (actor.role IN ('admin','super_admin') OR ${STAFF_CUSTOMER_SCOPE_SQL}))`,values:[actor.staffId,authorizationStartedAt,actor.staffId]};
+  AND ((actor.role IN ('admin','super_admin') AND NOT EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=actor.id)) OR ${STAFF_CUSTOMER_SCOPE_SQL}))`,values:[actor.staffId,authorizationStartedAt,actor.staffId]};
 }
 export async function loader(input:LoaderFunctionArgs){
  try{
@@ -132,7 +143,8 @@ export async function action(input:ActionFunctionArgs){
    const form=await input.request.formData();
    if(a.mode==="settings")return failure("Use the customer billing settings dialog",400,a.id);
    version=String(form.get("version")||"");previous=String(form.get("previous")??"");
-   changes={[a.mode==="expiry"?"expiry":"graceUntil"]:String(form.get("date")??"")};
+   const unit=String(form.get("graceUnit")||"date");
+   changes={[a.mode==="expiry"?"expiry":"graceUntil"]:a.mode==="grace"&&unit!=="date"?{unit,quantity:Number(form.get("quantity"))}:String(form.get("date")??"")};
   }else return failure("JSON or form data required",415,a.id);
   const requested=Object.keys(changes);
   if(!requested.length||requested.some(key=>!keys.includes(key as CustomerBillingField)))return failure("Choose supported billing settings",400,a.id);
@@ -142,6 +154,11 @@ export async function action(input:ActionFunctionArgs){
   const row=await customerRow(a),current=await projection(a,row,access);
   if(version?(!/^[a-f0-9]{64}$/.test(version)||version!==current.version):previous===null||previous!==String((a.mode==="expiry"?current.values.expiry:current.values.graceUntil)||""))
    return failure("Record changed. Reload the customer before saving again.",409,a.id);
+  if(requested.includes("graceUntil")&&!access.editable.graceUntil)return failure("Grace permission required",403,a.id);
+  const tenant=requested.includes("graceUntil")?await installationTenant(a.env):"";
+  const policy=tenant?await staffGracePolicy(a.db,tenant,a.actor,a.id,authorizationStartedAt):null;
+  if(policy&&(!policy.enabled||!access.editable.graceUntil))return failure("Grace permission required",403,a.id);
+  let grant:ReturnType<typeof graceDeadline>=null;
   const today=current.today,normalized:CustomerBillingValues={};
   for(const key of requested as CustomerBillingField[]){
    const value=changes[key];
@@ -151,10 +168,15 @@ export async function action(input:ActionFunctionArgs){
    }else if(key==="remarks"){
     if(typeof value!=="string"||value.length>2000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value))return failure("Enter remarks of up to 2,000 characters",400,a.id);
     normalized.remarks=value.trim();
+   }else if(key==="graceUntil"){
+    if(value===current.values.graceUntil){normalized.graceUntil=current.values.graceUntil;continue;}
+    grant=graceDeadline(value,authorizationStartedAt,policy!.allowance);
+    if(!grant)return failure("Grace duration or cycle limit exceeded",400,a.id);
+    normalized.graceUntil=grant.stored||null;
    }else{
-    if(typeof value!=="string"&&!(key==="graceUntil"&&value===null))return failure("Choose a valid calendar date",400,a.id);
+    if(typeof value!=="string")return failure("Choose a valid calendar date",400,a.id);
     const date=String(value||"");
-    const old=String(key==="expiry"?current.values.expiry||"":current.values.graceUntil||"");
+    const old=String(current.values.expiry||"");
     if(date!==old&&((date||key==="expiry")&&(!validCalendarDate(date)||date<today||(key==="expiry"&&date<=old))))return failure("Choose a valid date. An extension must be later than the current expiry; past dates are unavailable.",400,a.id);
     normalized[key]=date||null;
    }
@@ -172,14 +194,15 @@ export async function action(input:ActionFunctionArgs){
   const guard=actorGuard(a.actor,authorizationStartedAt,required);
   const update=a.db.prepare(`UPDATE customers AS c SET ${assignments.join(',')}
    WHERE c.id=? AND c.archived_at IS NULL AND c.updated_at IS ? AND c.expire_date IS ? AND c.is_vip IS ? AND c.special_note IS ?
-   AND COALESCE(${customerGraceSql},'')=? AND ${guard.sql} AND ${access.policy.condition}`)
-   .bind(...values,a.id,row.updated_at,row.expire_date,row.is_vip,row.special_note,row.grace||"",...guard.values,...access.policy.values);
+   AND COALESCE(${rawCustomerGraceSql},'')=? AND ${guard.sql} AND ${access.policy.condition}${grant&&policy?" AND "+policy.guard:""}`)
+   .bind(...values,a.id,row.updated_at,row.expire_date,row.is_vip,row.special_note,row.grace||"",...guard.values,...access.policy.values,...(grant&&policy?policy.bindings:[]));
   const statements=[update];
   if(changed.includes("graceUntil"))statements.push(a.db.prepare(`INSERT INTO settings(key,value) SELECT ?,? WHERE changes()=1
    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=datetime('now')`).bind(graceKey(a.id),normalized.graceUntil||""));
   const before=Object.fromEntries(changed.map(key=>[key,current.values[key]??null])),after=Object.fromEntries(changed.map(key=>[key,normalized[key]??null]));
   statements.push(a.db.prepare(`INSERT INTO customer_audit_logs(customer_id,actor_staff_id,action,changes_json)
    SELECT ?,?,'customer-billing-settings',? WHERE changes()=1`).bind(a.id,a.actor.staffId,JSON.stringify({before,after,source:"client_list",invoices_changed:false,payments_changed:false,manual_internet_intent_changed:false})));
+  if(grant&&policy)statements.push(...recordGrace(a.db,tenant,a.id,a.actor.staffId,policy.cycle,authorizationStartedAt,grant));
   const result=await a.db.batch(statements);
   if(Number(result[0].meta?.changes)!==1)return failure("Record, permissions or Branch/POP changed. Reload before saving again.",409,a.id);
   const saved=await customerRow(a);
@@ -187,7 +210,7 @@ export async function action(input:ActionFunctionArgs){
  }catch(error){if(error instanceof Response)return error;throw error;}
 }
 export default function CustomerBillingDate(){
- const data=useLoaderData<typeof loader>() as any,result=useActionData<any>(),navigation=useNavigation(),{t}=useUiLanguage();
+ const data=useLoaderData<typeof loader>() as any,result=useActionData<any>(),navigation=useNavigation(),{t,language}=useUiLanguage();
  if(!data.success)return <main className="subscription-settings"><h1>{t("Customer billing settings")}</h1><p role="alert">{data.error}</p><Link to="/customers">{t("Client List")}</Link></main>;
  const mode=data.mode as Mode,isExpiry=mode==="expiry",previous=(isExpiry?data.values.expiry:data.values.graceUntil)||"";
  return <main className="subscription-settings"><Link to={data.back}>← {t(data.back==="/network/online-clients"?"Client Monitoring":data.back==="/customers"?"Client List":"Billing List")}</Link>
@@ -196,7 +219,8 @@ export default function CustomerBillingDate(){
    <p>{t("Expire Date")} · {data.values.expiry||"—"}　{t("Grace until")} · {data.values.graceUntil||"—"}</p>
    {!isExpiry&&<p>{t("Protect this customer from automatic disconnection and suspension through the selected date. Clear the date to use the company defaults.")}</p>}
    <Form method="post" key={data.version}><input type="hidden" name="version" value={data.version}/><input type="hidden" name="previous" value={previous}/>
-    <label>{t(isExpiry?"New expiry date":"Grace until")}<input type="date" name="date" min={isExpiry?data.expiryMin:data.today} required={isExpiry} defaultValue={isExpiry?"":previous}/></label>
+    {isExpiry?<label>{t("New expiry date")}<input type="date" name="date" min={data.expiryMin} required/></label>:
+     <GracePeriodInput bn={language==="bn"} today={data.today} date={previous} allowance={data.graceAllowance}/>}
     <button type="submit" disabled={navigation.state!=="idle"||!data.editable[isExpiry?"expiry":"graceUntil"]}>{t("Save")}</button></Form>
    {result&&<p role={result.success?"status":"alert"}>{t(result.success?"Saved":result.error||"Save failed")}</p>}
   </>}
