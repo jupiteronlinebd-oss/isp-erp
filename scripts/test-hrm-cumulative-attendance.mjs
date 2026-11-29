@@ -30,5 +30,16 @@ assert.equal((await reconcileAttendanceDay(env,1,day)).locked,true);
 db.exec("INSERT INTO employee_attendance(staff_id,date,status) VALUES(2,'2026-11-29','leave')");
 assert.equal((await reconcileAttendanceDay(env,2,day)).needsReview,true);
 assert.equal(db.prepare("SELECT status FROM employee_attendance WHERE staff_id=2").get().status,"leave");
+// GPS check-out on an already reconciled open day must refresh canonical totals.
+const gps=[p("09:00","check_in"),p("17:15","check_out")];
+const gpsInsert=db.prepare("INSERT INTO hrm_attendance_events(staff_id,occurred_at,punch_type,source,processing_status) VALUES(3,?,?,'Mobile GPS','processed')");
+gpsInsert.run(gps[0].occurred_at,gps[0].punch_type);
+assert.equal((await reconcileAttendanceDay(env,3,day)).checkOut,null);
+assert.equal(db.prepare("SELECT work_hours FROM employee_attendance WHERE staff_id=3").get().work_hours,0);
+gpsInsert.run(gps[1].occurred_at,gps[1].punch_type);
+const closed=await reconcileAttendanceDay(env,3,day);
+assert.equal(closed.reconciled,true);assert.equal(closed.workHours,8.25);
+const row=db.prepare("SELECT check_out,work_hours,overtime_hours FROM employee_attendance WHERE staff_id=3 AND date=?").get(day);
+assert.equal(row.check_out,day+"T17:15:00.000+06:00");assert.equal(row.work_hours,8.25);assert.equal(row.overtime_hours,.25);
 db.close();
 console.log("PASS cumulative attendance: separate closed shifts, off-duty gaps, lunch, duplicate evidence, open shifts, staff isolation and payroll locks");
