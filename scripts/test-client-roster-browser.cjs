@@ -51,7 +51,8 @@ async function metrics(page) {
     });
     return {
       viewport: innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth,
-      searches: [...document.querySelectorAll('input[type="search"],input[name="q"]')].filter(visible).length,
+      directorySearches: [...document.querySelectorAll('.j-content input[type="search"],.j-content input[name="q"]')].filter(visible).length,
+      headerSearches: [...document.querySelectorAll('.j-topbar input[data-global-search]')].filter(visible).length,
       tableCount: document.querySelectorAll('table.client-roster-table').length,
       rowCount: rows.length, controlCount: table.querySelectorAll('button[role="switch"]').length,
       rowHeights: rows.map(row => Math.round(row.getBoundingClientRect().height)),
@@ -62,7 +63,9 @@ async function metrics(page) {
       billingStatusCount: table.querySelectorAll('.billing-status-button').length,
       rowActionIds: rows[0]?[...rows[0].querySelectorAll('[data-roster-action]')].map(element=>element.dataset.rosterAction):[],
       legacyReceiveCount: table.querySelectorAll('.bill-receive-button').length,
-      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.j-list-mobile-brand');const box=header.getBoundingClientRect();return{height:Math.round(box.height),brand:brand?.textContent,brandWidth:brand?.clientWidth,brandScrollWidth:brand?.scrollWidth,brandVisible:brand?visible(brand):false};})(),
+      mobileHeader: (()=>{const header=document.querySelector('.j-topbar'),brand=document.querySelector('.j-list-mobile-brand');const box=header.getBoundingClientRect();
+        const shape=selector=>{const r=header.querySelector(selector).getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
+        return{height:Math.round(box.height),action:shape('.j-top-actions'),toggle:shape('.j-menu-toggle'),search:shape('[data-global-search]'),button:shape('.erp-search-button'),brand:brand?.textContent,brandWidth:brand?.clientWidth,brandScrollWidth:brand?.scrollWidth,brandVisible:brand?visible(brand):false};})(),
       duplicateMobileLists: document.querySelectorAll('.customer-mobile-list,.bl-mobile-list').length,
       theme: document.querySelector('.j-shell')?.dataset.theme,
     };
@@ -769,7 +772,11 @@ async function main() {
         await page.screenshot({ path: path.join(output, label + '.png'), fullPage: true });
         assert.deepEqual(errors, [], 'Actual application render must not throw');
         assert.equal(measured.theme, theme);
-        assert.equal(measured.searches, 1, 'Exactly one visible directory search');
+        assert.equal(measured.directorySearches, 1, 'Exactly one visible directory search');
+        assert.equal(measured.headerSearches, 1, 'The staff header owns one global search');
+        await page.keyboard.press('Control+k');
+        assert.equal(await page.locator('[data-global-search]').evaluate(input=>input===document.activeElement),true);
+        await page.keyboard.press('Tab');
         assert.equal(measured.tableCount, 1, 'One responsive roster');
         assert.equal(measured.rowCount, 5);
         assert.equal(measured.controlCount, 5, 'Exactly one connection control per customer');
@@ -784,7 +791,11 @@ async function main() {
         for(const button of measured.paymentInk)for(const color of button.colors)assert.equal(color,'rgb(255, 255, 255)',`${button.status} keeps readable white default text in both themes`);
         if (width < 500) {
           assert.deepEqual(measured.groupOverflows, [], 'Card fields and controls remain inside mobile viewport');
-          assert.ok(measured.mobileHeader.height<=66,'Phone header stays on one compact row');
+          const {height,action,toggle,search,button}=measured.mobileHeader;
+          assert.ok(height<=122,'Phone header fits a compact account row and search row');
+          assert.ok(Math.abs((action.top+action.bottom)-(toggle.top+toggle.bottom))<=4,'Account controls stay together on the first row');
+          assert.ok(search.top>=action.bottom-1 && search.top>=toggle.bottom-1,'Search has its own row');
+          assert.equal(search.height,40);assert.equal(button.height,40);
           assert.ok(measured.mobileHeader.brandVisible&&measured.mobileHeader.brand==='JupiterBD');
           assert.ok(measured.mobileHeader.brandScrollWidth<=measured.mobileHeader.brandWidth+1,'Company brand is not truncated to Jup…');
         }
@@ -891,7 +902,7 @@ async function main() {
         for(const id of ['kyc','monitor','devices','usage','invoices','billing','status','grace-date','changelog','statuslog'])assert.equal(state.raw.items.find(item=>item.id===id).enabled,true,'The raw payload includes the legacy '+id+' action');
         assert.equal(state.view.revision,7);assert.equal(state.view.billingRosterVersion,1);assert.equal(state.view.rosterOrder,'reference');assert.equal(state.view.rosterActionsVersion,1);
         assert.ok(state.queries.some(sql=>sql.includes('FROM settings WHERE key='))&&state.queries.some(sql=>sql.includes('erp_ui_publication'))&&state.queries.some(sql=>sql.includes('erp_ui_capabilities')),'The fixture uses the real saved-layout/publication/staff projection');
-        assert.equal(measured.rowCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);assert.deepEqual(composition.identityOrder,['c2','c1','c0']);
+        assert.equal(measured.rowCount,13);assert.equal(measured.directorySearches,1);assert.equal(measured.headerSearches,1);assert.equal(measured.legacyReceiveCount,0);assert.deepEqual(composition.identityOrder,['c2','c1','c0']);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Stamped Billing settings do not overflow the page');
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         if(width<500)assert.deepEqual(measured.groupOverflows,[]);
@@ -956,7 +967,7 @@ async function main() {
         assert.equal(projected.columns.find(item=>item.id==='c1').label,'Subscriber ID','Custom saved labels survive the upgrade');
         assert.equal(projected.columns.find(item=>item.id==='c1').text,'#174b85');
         assert.equal(projected.columns.find(item=>item.id==='c1').background,'#e4efff');
-        assert.equal(measured.rowCount,5);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);
+        assert.equal(measured.rowCount,5);assert.equal(measured.directorySearches,1);assert.equal(measured.headerSearches,1);assert.equal(measured.legacyReceiveCount,0);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1,'Saved settings do not overflow the page');
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         if(width<500)assert.deepEqual(measured.groupOverflows,[]);
@@ -1215,7 +1226,7 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         assert.deepEqual(errors,[]);assert.equal(state.language,'bn');assert.equal(state.nav,'collapsible');assert.ok(state.sidebarRight<=1,'The video fixture uses the actual closed desktop sidebar');
         assert.equal(state.revision,7);assert.deepEqual(state.oldActions.sort(),['edit','grace-date','monitor','profile']);
-        assert.equal(measured.rowCount,13);assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.equal(measured.searches,1);assert.equal(measured.legacyReceiveCount,0);
+        assert.equal(measured.rowCount,13);assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.equal(measured.directorySearches,1);assert.equal(measured.headerSearches,1);assert.equal(measured.legacyReceiveCount,0);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1);
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
         assert.ok(Math.max(...measured.rowHeights)<=95,'Bengali saved-layout rows remain compact with stale/missing observations');
