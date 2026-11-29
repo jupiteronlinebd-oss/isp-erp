@@ -53,6 +53,6 @@ export async function saveTenantTaxDraft(env:PaymentPolicyEnv,actor:StaffSession
   env.DB.prepare("UPDATE tenant_localization_settings SET "+fields+",revision=revision+1,change_id=?,updated_by=?,updated_at_ms=? WHERE tenant_id=? AND revision=?").bind(...values,change,actor.staffId,now,tenant,revision),
   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id) SELECT ?,'localization.tax_draft.save','settings','tenant_localization',? WHERE EXISTS(SELECT 1 FROM tenant_localization_settings WHERE tenant_id=? AND change_id=? AND updated_by=?)").bind(actor.staffId,tenant,tenant,change,actor.staffId)
  ]);
- if(result.length!==2||!result.every(r=>r.success&&Number(r.meta?.changes)===1))throw new Response("Profile changed; reload before saving.",409);
+ if(result.length!==2||!result.every(r=>r.success&&Number(r.meta?.changes)===1))throw new Response("Profile changed; reload before saving.",{status:409});
  return {revision:revision+1};
 }
