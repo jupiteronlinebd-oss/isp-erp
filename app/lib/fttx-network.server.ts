@@ -11,12 +11,68 @@ const id=(s:string|null)=>s&&/^\d+$/.test(s)&&Number.isSafeInteger(Number(s))&&N
 const ts=(s:unknown)=>{if(typeof s!=="string"||!s)return undefined;const v=s.replace(" ","T");const n=Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(v)?v:v+"Z");return Number.isFinite(n)?n:undefined;};
 const num=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)?v:undefined;
 const mac=(v:unknown)=>{if(typeof v!=="string")return null;const s=v.replace(/[:-]/g,"").toUpperCase();return /^[0-9A-F]{12}$/.test(s)&&s!=="000000000000"&&!(parseInt(s.slice(0,2),16)&1)?s:null;};
+
+// IEEE MA-L/MA-M/MA-S registered organization aliases. These are name
+// normalizations, NOT invented MAC assignments. The scoped registry remains
+// authoritative; longest registered prefix wins. No external MAC lookup.
+const vendorAliases: readonly [string, RegExp][] = [
+ ["TP-Link", /\btp[\s-]?link\b/i], ["Tenda", /\btenda\b/i],
+ ["Xiaomi", /\bxiaomi\b/i], ["Huawei", /\bhuawei\b/i],
+ ["ZTE", /\bzte\b/i], ["VSOL", /\bv[\s-]?sol(?:ution)?\b/i],
+ ["C-Data", /\bc[\s-]?data\b/i], ["Netis", /\bnetis\b/i],
+ ["Mercusys", /\bmercusys\b/i], ["D-Link", /\bd[\s-]?link\b/i],
+ ["Asus", /\basus(?:tek)?\b/i], ["MikroTik", /\bmikrotik(?:ls)?\b/i],
+ ["Totolink", /\btotolink\b/i], ["Ruijie", /\bruijie\b|\breyee\b/i],
+];
+export function normalizeRegisteredVendor(organization:string|null|undefined):string|null {
+ if(!organization?.trim()||/^IEEE Registration Authority$/i.test(organization.trim()))return null;
+ return vendorAliases.find(([,pattern])=>pattern.test(organization))?.[0]??organization.trim();
+}
+type RouterEvidence={arpMac?:string;dhcpMac?:string;dhcpHostname?:string;model?:string;observedAt?:number;arpObservedAt?:number};
+async function readRouterEvidence(db:D1Database,scope:NetworkScope,customerId:number,callerId:unknown,remoteIp:string|null|undefined,now:number):Promise<RouterEvidence>{
+ const m=mac(callerId);if(!m||!remoteIp)return {};
+ // Canonical authenticated router-agent discovery and customer inventory.
+ // Never match a MAC across routers or use manually entered inventory as live evidence.
+ const args=[customerId,scope.branchId,scope.popId,m,remoteIp];
+ const [arp,dhcp]=await Promise.all([
+ db.prepare(`SELECT a.mac_address,a.last_seen_at FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AND r.is_active=1
+ JOIN network_discovery_candidates a ON a.router_id=r.id
+ WHERE c.id=? AND r.branch_id=? AND r.pop_id=? AND c.archived_at IS NULL
+ AND a.source='arp' AND a.ignored_at IS NULL AND replace(replace(upper(trim(a.mac_address)),':',''),'-','')=? AND a.management_ip=?
+ ORDER BY a.last_seen_at DESC LIMIT 2`).bind(...args).all<{mac_address:string;last_seen_at:string}>(),
+ db.prepare(`SELECT d.mac_address,d.hostname,d.last_seen_at FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+ JOIN erp_mikrotik_routers r ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AND r.is_active=1
+ JOIN customer_network_devices d ON d.customer_id=c.id AND d.router_id=r.id
+ WHERE c.id=? AND r.branch_id=? AND r.pop_id=? AND c.archived_at IS NULL
+ AND d.connection_source='dhcp' AND d.status='online' AND replace(replace(upper(trim(d.mac_address)),':',''),'-','')=? AND d.ip_address=? LIMIT 2`).bind(...args).all<{mac_address:string;hostname:string|null;last_seen_at:string}>()
+ ]);
+ const fresh=(v:number|undefined)=>v!==undefined&&v<=now&&now-v<=300000;
+ const a=arp.results.length===1?arp.results[0]:null,d=dhcp.results.length===1?dhcp.results[0]:null;
+ const at=ts(a?.last_seen_at),dt=ts(d?.last_seen_at);
+ return {arpMac:a&&fresh(at)?a.mac_address:undefined,arpObservedAt:fresh(at)?at:undefined,
+ dhcpMac:d&&fresh(dt)?d.mac_address:undefined,dhcpHostname:d&&fresh(dt)?d.hostname??undefined:undefined,
+ observedAt:fresh(dt)&&fresh(at)?Math.min(dt!,at!):undefined};
+}
+export type SharingEvidence={observedAt:number;subscriberVerified:boolean;natPattern?:boolean;ttlPattern?:boolean;distinctDownstreamMacs?:number};
+export function assessSharingEvidence(evidence:SharingEvidence|undefined,now:number){
+ const signals:("nat"|"ttl"|"traffic")[]=[];
+ if(!evidence||!evidence.subscriberVerified||!Number.isFinite(evidence.observedAt)||evidence.observedAt>now||now-evidence.observedAt>300000)
+ return {state:"unknown" as const,signals,advisory:true as const};
+ if(evidence.natPattern===true)signals.push("nat");
+ if(evidence.ttlPattern===true)signals.push("ttl");
+ if(Number.isSafeInteger(evidence.distinctDownstreamMacs)&&Number(evidence.distinctDownstreamMacs)>1)signals.push("traffic");
+ // A single indicator is not enough; normal household NAT and Wi-Fi can
+ // produce these signals. Never infer policy violations or block a user.
+ return {state:signals.length>=2?"suspected" as const:"inconclusive" as const,signals,advisory:true as const};
+}
+
 export async function resolveRouterIdentity(db:D1Database,scope:NetworkScope,callerId:unknown,evidence?:{arpMac?:string;dhcpMac?:string;dhcpHostname?:string;model?:string;observedAt?:number},now=Date.now()){
  const m=mac(callerId);
  const fresh=typeof evidence?.observedAt==="number"&&evidence.observedAt<=now&&now-evidence.observedAt<=300000;
  const corroborated=!!m&&fresh&&mac(evidence?.arpMac)===m&&mac(evidence?.dhcpMac)===m;
  const vendor=m&&!(parseInt(m.slice(0,2),16)&2)?await db.prepare("SELECT vendor FROM network_router_oui WHERE tenant_id=? AND branch_id=? AND prefix IN (?,?,?) ORDER BY length(prefix) DESC LIMIT 1").bind(scope.tenantId,scope.branchId,m.slice(0,6),m.slice(0,7),m.slice(0,9)).first<{vendor:string}>():null;
- return {router_mac:m?m.match(/../g)!.join(":"):null,router_brand:vendor?.vendor??null,router_model:corroborated?evidence?.model??null:null,dhcp_hostname:corroborated?evidence?.dhcpHostname??null:null,identity_state:m?(corroborated?"corroborated":"caller_id_only"):"unknown",advisory:true};
+ return {router_mac:m?m.match(/../g)!.join(":"):null,router_brand:normalizeRegisteredVendor(vendor?.vendor)??"Unknown",router_model:corroborated?evidence?.model??null:null,dhcp_hostname:corroborated?evidence?.dhcpHostname??null:null,identity_state:m?(corroborated?"corroborated":"caller_id_only"):"unknown",arp_verified:!!m&&mac(evidence?.arpMac)===m,advisory:true};
 }
 async function scopeFor(env:PaymentPolicyEnv,request:Request,staff:StaffSession){
  const tenantId=paymentPortalTenant(env);if(!tenantId)throw json({error:"Installation tenant identity unavailable"},503);
@@ -73,7 +129,7 @@ export async function readFttx(env:PaymentPolicyEnv,request:Request,staff:StaffS
  for(const o of onus.results){const key="onu:"+o.id;const status=o.status==="los"?"offline":o.status==="online"?"online":o.status==="offline"?"offline":"unknown";add({id:key,kind:"onu",status,observedAt:ts(o.last_seen_at),alarm:o.status==="los"?"los":undefined,serial:o.serial_number??undefined,mac:o.learned_mac??undefined,rxDbm:num(o.rx_power_dbm),distanceMeters:num(o.distance_m)});if(o.splitter_id&&o.splitter_port)link("splitter:"+o.splitter_id,key,"field_verified",o.splitter_port);else { pon(o.olt_device_id,o.pon_port_key); /* Passive path not verified: leave parent unknown. */ }}
  const observations=view==="fttx_trace"?await loadClientNetworkObservations(db,customers.results.map(c=>Number(c.id)),{staffId:staff.staffId,allBranches:admin(staff)},false,now,false,true):null;
  let routerIdentity:unknown=null;
- for(const c of customers.results){const o=observations?.observations.get(Number(c.id));add({id:"customer:"+c.id,kind:"client",pppoeUsername:c.username,rxMbps:o?.download_bps==null?undefined:o.download_bps/1e6,txMbps:o?.upload_bps==null?undefined:o.upload_bps/1e6});link("onu:"+c.onu_id,"customer:"+c.id,"customer_identity_verified");if(view==="fttx_trace")routerIdentity=await resolveRouterIdentity(db,scope,o?.ip_state==="live"?o.live_pppoe_mac:null);}
+ for(const c of customers.results){const o=observations?.observations.get(Number(c.id));add({id:"customer:"+c.id,kind:"client",pppoeUsername:c.username,rxMbps:o?.download_bps==null?undefined:o.download_bps/1e6,txMbps:o?.upload_bps==null?undefined:o.upload_bps/1e6});link("onu:"+c.onu_id,"customer:"+c.id,"customer_identity_verified");if(view==="fttx_trace"){const caller=o?.ip_state==="live"?o.live_pppoe_mac:null;const evidence=await readRouterEvidence(db,scope,Number(c.id),caller,o?.live_pppoe_ip,now);routerIdentity={...await resolveRouterIdentity(db,scope,caller,evidence,now),sharing:assessSharingEvidence(undefined,now)};}}
  const graph=mapVerifiedFttx(scope,nodes,links);
  const safeNodes=graph.nodes.map(n=>({...n,status:observationStatus(n,now),...(n.kind==="onu"&&observationStatus(n,now)==="unknown"?{rxDbm:undefined,distanceMeters:undefined}: {})}));
  return json({success:true,graph:{...graph,nodes:safeNodes},faults:diagnoseFttx(scope,nodes,links,now),routerIdentity,inventoryComplete:false});
