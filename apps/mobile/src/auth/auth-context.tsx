@@ -116,6 +116,7 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
             setError(error.message + ' Secure storage could not be cleared.');
           }
         }
+        if (revision !== sessionRevision.current) return;
       } else {
         // Preserve the encrypted token through network/503/permission failures.
         // A later foreground transition will attempt server verification again.
