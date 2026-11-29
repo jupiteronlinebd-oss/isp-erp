@@ -26,7 +26,8 @@ assert.doesNotMatch(openModule, /Linking|ERP_ORIGIN|window|openURL/);
 assert.match(source, /'BTRC Reports':'বিটিআরসি রিপোর্ট'/);
 assert.match(source, /'Open module →':'মডিউল খুলুন →'/);
 assert.match(source, /onPress=\{openPasswordRecovery\}/);
-const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
+const labels=JSON.parse(read('apps/mobile/src/lib/staff-module-labels.json'));
+const modules = loadTs('apps/mobile/src/lib/staff-modules.ts',{'./staff-module-labels.json':{default:labels}});
 const staff = (permissions, role = 'staff') => ({ kind: 'staff', role, permissions, staffId: 10, name: 'Fixture' });
 const customer = { kind: 'client', role: 'client', permissions: ['*'], name: 'Fixture' };
 const admin = staff(['*'], 'admin');
@@ -151,7 +152,7 @@ console.log('Native modules, role navigation, read adapter authorization and cre
 const presentation=loadTs('app/lib/mobile-presentation.server.ts',{
   './installation-identity.server':{installationTenant:async env=>env.installation},
   './ui-settings.server':{published:async()=>({revision:0})},
-  '../../apps/mobile/src/lib/staff-modules':modules,
+  '../../apps/mobile/src/lib/staff-module-labels.json':{default:labels},
   './expired-portal':loadTs('app/lib/expired-portal.ts'),
 });
 const baseline={...presentation.mobileDefaults};
