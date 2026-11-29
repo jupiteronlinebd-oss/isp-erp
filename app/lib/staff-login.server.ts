@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs } from "react-router";
-import { createAdminSession,digestHex,isSameOrigin,sessionCookie,verifyPassword,type AuthEnv } from "./auth.server";
+import { createAdminSession,digestHex,isSameOrigin,sessionCookie,verifyPassword,reserveStaffLoginQuota,retrySessionRead,type AuthEnv } from "./auth.server";
 import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "./hrm-login-geofence";
 const LOGIN_WINDOW_SECONDS=900,MAX_EMAIL_IP_ATTEMPTS=8,MAX_IP_ATTEMPTS=40;
 export async function handleStaffLogin(args:ActionFunctionArgs){return staffLoginAttempt(args);}
@@ -19,20 +19,27 @@ async function staffLoginAttempt({request,context}:ActionFunctionArgs,denyAuthen
  const ip=request.headers.get("CF-Connecting-IP")||"unknown",ua=(request.headers.get("User-Agent")||"").slice(0,512);
  const [emailIpDigest,ipDigest]=await Promise.all([digestHex(ip+"|"+email),digestHex(ip)]);
  const throttleKey="auth:login-attempt:"+emailIpDigest,ipThrottleKey="auth:login-ip:"+ipDigest;
- const [a,b]=await Promise.all([env.CACHE.get(throttleKey),env.CACHE.get(ipThrottleKey)]);
- const attempts=Number(a||0),ipAttempts=Number(b||0);
- if(attempts>=MAX_EMAIL_IP_ATTEMPTS||ipAttempts>=MAX_IP_ATTEMPTS){
+ let d1Quota:boolean|null,attempts=0,ipAttempts=0;
+ try{
+  d1Quota=await reserveStaffLoginQuota(env,emailIpDigest,ipDigest);
+  if(d1Quota===null){
+   const [a,b]=await Promise.all([retrySessionRead(()=>env.CACHE.get(throttleKey)),retrySessionRead(()=>env.CACHE.get(ipThrottleKey))]);
+   attempts=Number(a||0);ipAttempts=Number(b||0);
+   if(!Number.isSafeInteger(attempts)||attempts<0||!Number.isSafeInteger(ipAttempts)||ipAttempts<0)throw Error("Invalid login quota");
+  }
+ }catch{return Response.json({success:false,error:"Login verification temporarily unavailable; retry shortly",retryable:true},{status:503,headers:{"Cache-Control":"no-store","Retry-After":"10"}});}
+ if(d1Quota===false||(d1Quota===null&&(attempts>=MAX_EMAIL_IP_ATTEMPTS||ipAttempts>=MAX_IP_ATTEMPTS))){
   await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy,actor_type,actor_identifier) VALUES(NULL,'login_failed',?,?,?,?,?,'staff',?)").bind(ip,ua,lat,lon,accuracy,email).run();
   return Response.json({success:false,error:"Too many login attempts. Try again in 15 minutes."},{status:429,headers:{"Retry-After":String(LOGIN_WINDOW_SECONDS),"Cache-Control":"no-store"}});
  }
  const staff=denyAuthentication?null:await env.DB.prepare("SELECT s.id,s.name,s.email,s.role,a.password_hash,a.password_salt,a.iterations FROM staff s JOIN staff_auth a ON a.staff_id=s.id LEFT JOIN hrm_staff_account_controls c ON c.staff_id=s.id WHERE lower(COALESCE(c.login_id,s.email))=? AND s.is_active=1 AND COALESCE(c.login_enabled,1)=1 LIMIT 1").bind(email).first<any>();
  const valid=!!staff&&await verifyPassword(password,staff.password_hash,staff.password_salt,staff.iterations);
  if(!valid||!staff){
-  await Promise.all([env.CACHE.put(throttleKey,String(attempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS}),env.CACHE.put(ipThrottleKey,String(ipAttempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS})]);
+  if(d1Quota===null)await Promise.all([env.CACHE.put(throttleKey,String(attempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS}),env.CACHE.put(ipThrottleKey,String(ipAttempts+1),{expirationTtl:LOGIN_WINDOW_SECONDS})]);
   await env.DB.prepare("INSERT INTO staff_login_activity(staff_id,event_type,ip_address,user_agent,latitude,longitude,location_accuracy,actor_type,actor_identifier) VALUES(NULL,'login_failed',?,?,?,?,?,'staff',?)").bind(ip,ua,lat,lon,accuracy,email).run();
   return Response.json({success:false,error:"Login ID/email or password is incorrect"},{status:401,headers:{"Cache-Control":"no-store"}});
  }
- await env.CACHE.delete(throttleKey);
+ if(d1Quota===null)await env.CACHE.delete(throttleKey);
  // Approved attendance sites double as employee ERP login zones. Default is alert only;
  // blocking is per employee, explicitly enabled by an authorized administrator.
  const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(Number(staff.id)).first<{mode:GeoMode}>();
