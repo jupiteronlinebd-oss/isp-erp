@@ -682,6 +682,7 @@ void (async () => {
 // session-store outage. No backup or settings data is read before authorization.
 void (async () => {
   let state='store', reads=0;
+  let recoveryLinked=false, branchScoped=false;
   const session={staffId:7,role:'staff',permissions:[]};
   const route={};
   const js=ts.transpileModule(fs.readFileSync('app/routes/backup-settings.tsx','utf8'),{
@@ -692,6 +693,7 @@ void (async () => {
     require(name){
       if(name==='react'||name==='react/jsx-runtime')return require(name);
       if(name==='react-router'||name==='../lib/use-ui-language')return {};
+      if(name==='../lib/disaster-recovery.server')return {linked:()=>recoveryLinked};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);
@@ -708,6 +710,10 @@ void (async () => {
   const env={DB:{prepare(sql){
     assert.match(sql,/^SELECT /);
     reads++;
+    if(sql.includes('FROM staff_branch_scopes'))return {bind(staffId){
+      assert.equal(staffId,session.staffId);
+      return {first:async()=>branchScoped?{scope:1}:null};
+    }};
     return {first:async()=>({daily_enabled:0}),all:async()=>({results:[]})};
   }}};
   const load=()=>route.loader({request:new Request('https://erp.jupiterbd.net/backup-settings'),context:{cloudflare:{env}}});
@@ -733,10 +739,16 @@ void (async () => {
     session.role=role;session.permissions=permissions;
     const result=await load();
     assert.equal(result.canManage,canManage);
+    assert.equal(result.canRecover,false);
     assert.equal(result.settings.daily_enabled,0);
     assert.equal(result.history.length,0);
   }
   assert.equal(reads,8);
+  recoveryLinked=true;
+  session.role='staff';session.permissions=['backup.view'];
+  assert.equal((await load()).canRecover,true);
+  branchScoped=true;
+  assert.equal((await load()).canRecover,false);
   console.log('PASS Backup & Recovery loader: retryable auth outage, genuine login redirect, permission denial and existing read/manage access.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
