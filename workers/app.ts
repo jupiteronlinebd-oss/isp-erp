@@ -1323,6 +1323,7 @@ function requiredPermission(path: string, method: string): string | null {
     return "billing.view";
   }
   if (path === "/api/payments") return method === "GET" || method === "HEAD" ? "payments.view" : "payments.create";
+  if (["/api/olt-pon-power","/api/olt-pons","/api/olt-port-db"].includes(path)) return method==="GET"||method==="HEAD"?"network.olt.view":"network.olt.manage";
   if (path === "/network" || path.startsWith("/network/") || path.startsWith("/api/network-") ||
       path.startsWith("/api/map-devices") || path.startsWith("/api/map-fiber") ||
       path.startsWith("/api/map-coverage") || path.startsWith("/api/map-customers") ||

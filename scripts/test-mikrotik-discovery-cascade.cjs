@@ -17,7 +17,109 @@ const db={prepare(query){
   return {bind(...values){args=values;return this},all(){return {results:stmt.all(...args)}},first(){return stmt.get(...args)},
     run(){return {meta:{changes:stmt.run(...args).changes}}}};
 },batch(stmts){sql.exec("BEGIN");try{const out=stmts.map(s=>s.run());sql.exec("COMMIT");return out;}catch(e){sql.exec("ROLLBACK");throw e;}}};
+async function testLegacyOltRoutes(){
+  const fixture=new DatabaseSync(':memory:');
+  fixture.exec(`CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name,type,device_type,status,branch_id,pop_id,ip_address);
+    CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
+    CREATE TABLE customers(id INTEGER PRIMARY KEY,name,phone,archived_at,mikrotik_router_id,package_id);
+    CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id);
+    CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active,branch_id,pop_id);
+    CREATE TABLE customer_network_devices(customer_id,router_id,status);
+    CREATE TABLE olt_pon_ports(id INTEGER PRIMARY KEY,device_id,pon_number,pon_name,board_type,total_ont_ports,available_ont_ports,used_ont_ports,tx_power_dbm,rx_power_dbm,status,updated_at);
+    CREATE TABLE pon_port_customers(id INTEGER PRIMARY KEY,pon_port_id,device_id,customer_id,ont_name,ont_serial,ont_status,ont_rx_power_dbm,vlan_id,ip_address);
+    CREATE TABLE pon_power_logs(id INTEGER PRIMARY KEY,pon_port_id,device_id,tx_power_dbm,rx_power_dbm,avg_ont_rx_power,min_ont_rx_power,max_ont_rx_power,online_ont_count,offline_ont_count,total_ont_count,checked_at DEFAULT CURRENT_TIMESTAMP);
+    INSERT INTO network_devices VALUES(8,'A','olt','olt','online',2,3,'synthetic-a'),(9,'B','olt','olt','online',2,4,'synthetic-b'),(10,'Archived','olt','olt','archived',2,3,'synthetic-c'),(11,'Switch','switch','switch','online',2,3,'synthetic-d');
+    INSERT INTO staff_branch_scopes VALUES(5,2,3);
+    INSERT INTO erp_mikrotik_routers VALUES(1,1,2,3),(2,1,2,4);
+    INSERT INTO customers VALUES(11,'Local','111',NULL,1,NULL),(12,'Foreign','222',NULL,2,NULL),(13,'New local','333',NULL,1,NULL);
+    INSERT INTO olt_pon_ports(id,device_id,pon_number,pon_name,tx_power_dbm,rx_power_dbm) VALUES(1,8,1,'PON-1',1,-20),(2,9,1,'PON-1',2,-21),(3,10,1,'PON-1',3,-22),(4,11,1,'PON-1',4,-23);
+    INSERT INTO pon_port_customers VALUES(1,1,8,11,'local','S1','online',-20,NULL,NULL),(2,1,8,12,'foreign','S2','offline',-21,NULL,NULL),(3,1,9,11,'mismatch','S3','online',-22,NULL,NULL),(4,2,9,12,'remote','S4','online',-23,NULL,NULL);
+    INSERT INTO pon_power_logs(pon_port_id,device_id,tx_power_dbm) VALUES(1,8,1),(1,9,99),(2,9,2);`);
+  const db={prepare(query){const stmt=fixture.prepare(query);let args=[];return {bind(...values){args=values;return this},all(){return {results:stmt.all(...args)}},first(){return stmt.get(...args)},run(){return {meta:{changes:stmt.run(...args).changes}}}};},batch(statements){fixture.exec('BEGIN');try{const out=statements.map(s=>s.run());fixture.exec('COMMIT');return out;}catch(e){fixture.exec('ROLLBACK');throw e;}}};
+  const auth=require('../app/lib/auth.server.ts'),original=auth.getStaffSession;
+  const actor=(permissions,role='staff')=>({staffId:5,role,permissions,name:'Synthetic',email:'fixture@example.invalid'});
+  let session=null,sessionError=false;
+  auth.getStaffSession=async()=>{if(sessionError)throw Error('synthetic storage failure');return session;};
+  const oldTsx=require.extensions['.tsx'];
+  require.extensions['.tsx']=require.extensions['.ts'];
+  try{
+    const power=require('../app/routes/api.olt-pon-power.tsx'),pons=require('../app/routes/api.olt-pons.tsx'),mapping=require('../app/routes/api.olt-port-db.tsx');
+    const invoke=async(route,query='',body,origin='https://fixture.example.invalid')=>{
+      const request=new Request('https://fixture.example.invalid/api/test'+query,body===undefined?{}:{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+      let response;try{response=await route[body===undefined?'loader':'action']({request,context:{cloudflare:{env:{DB:db}}}});}catch(e){if(!(e instanceof Response))throw e;response=e;}
+      return {status:response.status,data:await response.json(),cache:response.headers.get('Cache-Control')};
+    };
+    for(const route of [power,pons,mapping]){
+      assert.equal((await invoke(route)).status,401);
+      assert.equal((await invoke(route,'',{})).status,401);
+    }
+    sessionError=true;assert.equal((await invoke(power)).status,503);sessionError=false;
+    session=actor(['network.view']);
+    for(const route of [power,pons,mapping])assert.equal((await invoke(route)).status,403);
+    session=actor(['network.olt.view']);
+    for(const route of [power,pons,mapping]){
+      const listed=await invoke(route);assert.equal(listed.status,200);assert.equal(listed.cache,'private, no-store');assert.equal(listed.data.data.length,1);
+      assert.equal((await invoke(route,'',{})).status,403);
+    }
+    assert.equal((await invoke(power,'?pon_port_id=2')).status,404);
+    assert.equal((await invoke(power,'?pon_port_id=3')).status,404);
+    assert.equal((await invoke(pons,'?device_id=9')).data.data.length,0);
+    assert.equal((await invoke(pons,'?device_id=11')).data.data.length,0);
+    assert.equal((await invoke(power,'?pon_port_id=0')).status,400);
+    assert.equal((await invoke(mapping,'?customer_id=11')).status,403);
+    assert.equal((await invoke(mapping,'?pon_port_id=1')).data.data.customers.length,0);
+    assert.ok((await invoke(power,'?pon_port_id=1')).data.data.ontPowers.every(row=>row.customer_name===null));
+    session=actor(['network.olt.view','customers.view']);
+    const detail=(await invoke(power,'?pon_port_id=1')).data.data;
+    assert.equal(detail.logs.length,1);assert.equal(detail.ontPowers.length,2);
+    assert.equal(detail.ontPowers.find(r=>r.ont_name==='local').customer_name,'Local');
+    assert.equal(detail.ontPowers.find(r=>r.ont_name==='foreign').customer_name,null);
+    assert.deepEqual((await invoke(mapping,'?pon_port_id=1')).data.data.customers.map(r=>r.customer_id),[11]);
+    assert.equal((await invoke(mapping,'?customer_id=12')).data.data,null);
+    assert.equal((await invoke(mapping,'?pon_port_id=2')).status,404);
+    session=actor(['network.olt.manage','customers.view']);
+    const readPower=()=>fixture.prepare('SELECT rx_power_dbm FROM olt_pon_ports WHERE id=1').get().rx_power_dbm;
+    const logs=()=>fixture.prepare('SELECT COUNT(*) n FROM pon_power_logs').get().n;
+    assert.equal((await invoke(power,'',{pon_port_id:1,device_id:8,rx_power_dbm:0},'https://other.example.invalid')).status,403);
+    assert.equal((await invoke(power,'',{pon_port_id:1,device_id:9,rx_power_dbm:0})).status,404);
+    assert.equal((await invoke(power,'',{pon_port_id:2,device_id:9,rx_power_dbm:0})).status,404);
+    assert.equal((await invoke(power,'',{pon_port_id:1,device_id:8,online_ont_count:-1})).status,400);
+    assert.equal(logs(),3);assert.equal(readPower(),-20);
+    assert.equal((await invoke(power,'',{pon_port_id:1,device_id:8,tx_power_dbm:0,rx_power_dbm:0})).status,200);
+    assert.equal(logs(),4);assert.equal(readPower(),0);
+    assert.equal(fixture.prepare('SELECT tx_power_dbm FROM pon_power_logs ORDER BY id DESC LIMIT 1').get().tx_power_dbm,0);
+    assert.equal((await invoke(pons,'',{action:'update_power',pon_port_id:1,device_id:9,rx_power_dbm:-9})).status,404);
+    assert.equal((await invoke(pons,'',{action:'update_power',pon_port_id:2,rx_power_dbm:-9})).status,404);
+    assert.equal((await invoke(pons,'',{action:'update_power',pon_port_id:1,rx_power_dbm:-9})).status,200);assert.equal(readPower(),-9);
+    assert.equal((await invoke(pons,'',{device_id:9,pon_number:2})).status,404);
+    assert.equal((await invoke(pons,'',{device_id:10,pon_number:2})).status,404);
+    assert.equal((await invoke(pons,'',{device_id:11,pon_number:2})).status,404);
+    assert.equal((await invoke(pons,'',{device_id:8,pon_number:2})).status,200);
+    assert.equal((await invoke(mapping,'',{action:'assign',pon_port_id:1,device_id:8,customer_id:12})).status,409);
+    assert.equal((await invoke(mapping,'',{action:'assign',pon_port_id:1,device_id:9,customer_id:13})).status,409);
+    assert.equal((await invoke(mapping,'',{action:'assign',pon_port_id:1,device_id:8,customer_id:11})).status,409);
+    assert.equal((await invoke(mapping,'',{action:'assign',pon_port_id:1,device_id:8,customer_id:13})).status,200);
+    const added=fixture.prepare('SELECT id,ont_status FROM pon_port_customers WHERE customer_id=13').get();assert.equal(added.ont_status,'unknown');
+    assert.equal((await invoke(mapping,'',{action:'assign',pon_port_id:1,device_id:8,customer_id:13})).status,409);
+    for(const id of [2,3,4])assert.equal((await invoke(mapping,'',{action:'unassign',mapping_id:id})).status,404);
+    assert.equal((await invoke(mapping,'',{action:'unassign',mapping_id:added.id})).status,200);
+    assert.equal(fixture.prepare('SELECT COUNT(*) n FROM pon_port_customers').get().n,4);
+    session=actor(['network.olt.manage']);assert.equal((await invoke(mapping,'',{action:'unassign',mapping_id:1})).status,403);
+    session=actor(['network.olt.view','network.olt.manage','customers.view']);fixture.exec('DELETE FROM staff_branch_scopes');
+    assert.equal((await invoke(pons)).data.data.length,0);assert.equal((await invoke(power,'',{pon_port_id:1,device_id:8,rx_power_dbm:-10})).status,404);
+    assert.equal(readPower(),-9);assert.equal(logs(),4);
+    session=actor([],'admin');assert.equal((await invoke(pons)).data.data.length,3);
+    assert.equal((await invoke(power,'?pon_port_id=3')).status,404);
+    assert.equal(fixture.prepare('SELECT rx_power_dbm FROM olt_pon_ports WHERE id=2').get().rx_power_dbm,-21);
+  }finally{
+    auth.getStaffSession=original;
+    if(oldTsx)require.extensions['.tsx']=oldTsx;else delete require.extensions['.tsx'];
+    fixture.close();
+  }
+  console.log('PASS legacy OLT API authorization, exact scoped reads/writes, customer redaction and mapping protection');
+}
 async function main(){
+  await testLegacyOltRoutes();
   sql.exec(`CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id,pop_id,is_active);
     CREATE TABLE network_devices(id INTEGER PRIMARY KEY,branch_id,pop_id,status);
     CREATE TABLE customers(id INTEGER PRIMARY KEY,username,protocol_type,archived_at,mikrotik_router_id,package_id);
