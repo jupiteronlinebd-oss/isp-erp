@@ -4,6 +4,8 @@ export default [
   index("routes/_index.tsx"),
   route("search", "routes/search.tsx"),
   route("settings/network-connectors","routes/settings.network-connectors.tsx"),
+  route("field/tasks","routes/field-tasks.tsx"),
+  route("api/field-tasks","routes/api.field-tasks.ts"),
   route("inventory/pos","routes/inventory-pos.tsx"),
   route("finance/reseller-wallets","routes/reseller-wallets.tsx"),
   route("settings/upstream-failover","routes/settings.upstream-failover.tsx"),

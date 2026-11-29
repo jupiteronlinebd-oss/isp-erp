@@ -7,6 +7,7 @@ export const STAFF_MODULES = [
   { key: 'billing', label: labels.billing, permissions: ['billing.view', 'payments.view'], icon: '৳' },
   { key: 'support', label: labels.support, permissions: ['customers.view'], icon: '◌' },
   { key: 'network', label: labels.network, permissions: ['network.nms.view'], icon: '⌁' },
+  { key: 'field', label: labels.field, permissions: ['field.dispatch.work'], icon: '⌖' },
   { key: 'hrm', label: labels.hrm, permissions: ['hrm.attendance.self'], icon: '◷' },
   { key: 'branches', label: labels.branches, permissions: ['branches.manage'], icon: '⌖', adminOnly: true },
   { key: 'reports', label: labels.reports, permissions: ['customers.view', 'billing.view', 'payments.view', 'audit.view'], icon: '▤' },

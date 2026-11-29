@@ -12,6 +12,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   const admin=session.role==="admin"||session.role==="super_admin"||session.permissions.includes("*");
   const may=(...permissions:string[])=>admin||permissions.some(permission=>hasPermission(session,permission));
   return {
+    canUseField:hasPermission(session,"field.dispatch.manage")||hasPermission(session,"field.dispatch.work"),
     canConfigureWallets:["admin","super_admin"].includes(session.role)&&hasPermission(session,"payments.settlement.settings")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
     canConfigureUpstream:["admin","super_admin"].includes(session.role)&&hasPermission(session,"network.nms.devices.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
     canConfigureMobile:["admin","super_admin"].includes(session.role)&&hasPermission(session,"ui.brand.assets")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
@@ -43,6 +44,7 @@ export default function MasterSettings(){
   return <main className="master-settings">
     <SettingsWorkspaceNav visible={data.visibility}/>
     <header><p>Settings / Workspace</p><h1>Master Settings</h1><span>Eight focused sections for this tenant installation.</span></header>
+    {data.canUseField&&<Link to="/field/tasks">Field dispatch</Link>}
     {data.canConfigureWallets&&<Link to="/finance/reseller-wallets">POP &amp; reseller wallets</Link>}
     {data.canConfigureUpstream&&<Link to="/settings/upstream-failover">Upstream traffic &amp; failover</Link>}
     {data.canConfigureMobile&&<Link to="/settings/mobile-presentation">Mobile app settings</Link>}

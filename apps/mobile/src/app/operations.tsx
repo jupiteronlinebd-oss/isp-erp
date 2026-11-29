@@ -364,7 +364,7 @@ export default function OperationsScreen() {
   const language = params.language === 'bn' ? 'bn' : 'en';
   const t: Translate = label => language === 'bn' ? bn[label] || label : label;
   if (loading) return <SafeAreaView style={styles.center}><ActivityIndicator color="#0864c1"/></SafeAreaView>;
-  if (!module || !brand.visible("staff."+module.key) || !canOpenStaffModule(identity, module) || module.key === 'hrm') {
+  if (!module || !brand.visible("staff."+module.key) || !canOpenStaffModule(identity, module) || module.key === 'field' || module.key === 'hrm') {
     return <SafeAreaView style={styles.center}><Text style={styles.title}>{t('Module unavailable')}</Text><Text style={styles.muted}>{t('Your account cannot open this module.')}</Text><Pressable onPress={() => router.replace('/')} style={styles.button}><Text style={styles.buttonText}>{t('Back')}</Text></Pressable></SafeAreaView>;
   }
   return <StaffRecords key={`${module.key}:${identity?.staffId}`} identity={identity!} module={module} language={language}/>;
