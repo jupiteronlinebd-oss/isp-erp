@@ -1182,8 +1182,11 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
  try{const result=await testRouterApi(host,port,username,password,timeout),secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY,ciphertext=await encryptRouterPassword(password,secret),now=new Date().toISOString();
  const saveInventory=db.prepare("INSERT INTO erp_mikrotik_routers (name,host,port,username,password_ciphertext,protocol_version,timeout_seconds,routeros_version,board_name,last_test_at,last_test_status,last_test_message,updated_at,branch_id,pop_id) VALUES (?,?,?,?,?,'v3',?,?,?,?, 'connected', ?, ?,?,?) ON CONFLICT(host,port) DO UPDATE SET name=excluded.name,username=excluded.username,password_ciphertext=excluded.password_ciphertext,protocol_version='v3',timeout_seconds=excluded.timeout_seconds,routeros_version=excluded.routeros_version,board_name=excluded.board_name,last_test_at=excluded.last_test_at,last_test_status='connected',last_test_message=excluded.last_test_message,updated_at=excluded.updated_at,branch_id=excluded.branch_id,pop_id=excluded.pop_id WHERE ?=1 AND erp_mikrotik_routers.branch_id IS ? AND erp_mikrotik_routers.pop_id IS ?").bind(name,host,port,username,ciphertext,timeout,result.version,result.boardName,now,result.version,now,branchId,popId,existingRouter?1:0,existingRouter?.branch_id??null,existingRouter?.pop_id??null);
  if(existingRouter){const saved=await saveInventory.run();if(!saved.meta.changes)return Response.json({error:"Router ownership changed. Refresh and retry."},{status:409});}
- else await db.batch([saveInventory,db.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?||id,? FROM erp_mikrotik_routers WHERE host=? AND port=?")
+ else {
+  const saved=await db.batch([saveInventory,db.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?||id,? FROM erp_mikrotik_routers WHERE host=? AND port=? AND changes()=1")
    .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionPreset(form.get("collection_on")==="on")),host,port)]);
+  if(!saved[0].meta.changes)return Response.json({error:"Another request registered this router. Refresh and retry."},{status:409});
+ }
 
  return Response.json({success:true,message:"Connected and saved. RouterOS "+result.version+" ("+result.boardName+")."});}catch(error){return Response.json({success:false,error:error instanceof Error?error.message:"Router API connection failed."},{status:400});}
 }

@@ -54,7 +54,7 @@ sql.exec(`INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');
  INSERT INTO tariff_merchant_owners VALUES(1,'main'),(2,'local');`);
 async function pay(invoice,amount,gateway,merchant,tx){
  const order="order-"+tx;
- sql.prepare("INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,invoice_id,customer_id,amount_minor,currency,environment,provider_transaction_id,status,verified_at) VALUES(?,?,?,?,1,?,'BDT','live',?,'verified',CURRENT_TIMESTAMP)").run(order,merchant,gateway,invoice,amount*100,tx);
+ sql.prepare("INSERT INTO payment_checkout_attempts(internal_order_id,merchant_account_id,gateway,invoice_id,customer_id,amount_minor,currency,environment,provider_transaction_id,status,verified_at) VALUES(?,?,?,?,1,?,'BDT','live',?,'verified',CURRENT_TIMESTAMP)").run(order,merchant,gateway,invoice,Math.round(amount*100),tx);
  const input={gateway,invoiceId:invoice,customerId:1,amount,transactionId:tx,verificationSource:"provider-server-verify:fixture",verifiedByServer:true,currency:"BDT",internalOrderId:order};
  const send=()=>processIncomingPayment({DB:db,PAYMENT_POLICY_MODE:"owner_standalone"},input);
  return {send};
@@ -62,8 +62,8 @@ async function pay(invoice,amount,gateway,merchant,tx){
 (async()=>{
  const expiry=()=>sql.prepare("SELECT expire_date FROM customers WHERE id=1").get().expire_date;
  const expected=n=>sql.prepare("SELECT date('now','+6 hours',?) AS day").get("+"+n+" days").day;
- const a=await pay(1,40,"bkash",1,"TX-A1");assert.equal((await a.send()).invoice_status,"partial");assert.equal(expiry(),expected(0));
- const b=await pay(1,60,"bkash",1,"TX-A2");assert.equal((await b.send()).invoice_status,"paid");assert.equal(expiry(),expected(30));await assert.rejects(b.send);
+ const a=await pay(1,19.99,"bkash",1,"TX-A1");assert.equal((await a.send()).invoice_status,"partial");assert.equal(expiry(),expected(0));
+ const b=await pay(1,80.01,"bkash",1,"TX-A2");assert.equal((await b.send()).invoice_status,"paid");assert.equal(expiry(),expected(30));await assert.rejects(b.send);
  const c=await pay(2,100,"nagad",2,"TX-B1");assert.equal((await c.send()).invoice_status,"paid");assert.equal(expiry(),expected(60));assert.equal(sql.prepare("SELECT sum(amount) n FROM finance_ledger_entries").get().n,100);
  assert.equal(sql.prepare("SELECT sum(delta_minor) n FROM reseller_wallet_entries WHERE wallet_id=1").get().n,8000);
  sql.exec("UPDATE erp_mikrotik_routers SET branch_id=NULL,pop_id=7 WHERE id=1");

@@ -35,7 +35,7 @@ export async function getSettlementMode(db:D1Database,gateway:SettlementGateway)
 }
 type PaymentRow={id:number;invoice_id:number;customer_id:number;amount:number;discount_amount:number;payment_method:string;payment_status:string;entry_by:number|null;received_by:number|null;reference:string|null;transaction_id:string|null;payer_phone:string|null;};
 const legalId=(n:unknown)=>typeof n==="number"&&Number.isSafeInteger(n)&&n>0;
-const money=(n:unknown)=>typeof n==="number"&&Number.isFinite(n)&&n>0&&n<=100_000_000&&Math.round(n*100)===n*100;
+const money=(n:unknown)=>typeof n==="number"&&Number.isFinite(n)&&n>0&&n<=100_000_000&&Number(n.toFixed(2))===n;
 const audit=(data:unknown)=>JSON.stringify(data).slice(0,2000);
 
 export async function getPaymentSettlementScope(db:D1Database,customerId:number,actor:StaffSession|null){
