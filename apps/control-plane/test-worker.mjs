@@ -99,5 +99,43 @@ assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_resource_assignments").
 assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_domains WHERE verified_at_ms IS NOT NULL").get().n,0);
 console.log("PASS pending configuration: invalid and stale forms, license types, explicit module grants/limits, per-ISP isolation, atomic rollback, no activation");
 
+
+ // Commercial catalog tests use existing registry and authenticated Master Admin.
+const catalogEnv={...env,PLATFORM_CATALOG_TENANT_ID:"isp-b"};
+const commercial=(path="/saas",options={},e=catalogEnv,c=ctx)=>call(path,options,e,c);
+const commercialSave=(values,e=catalogEnv,c=ctx,requestOrigin=origin)=>commercial("/saas",{method:"POST",headers:{Origin:requestOrigin,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(values)},e,c);
+const draft={intent:"branding",revision:"0",platform_name:"Fixture platform",light_logo:"/assets/light",dark_logo:"",favicon:"",primary_color:"#123456",secondary_color:"#abcdef",primary_domain:"fixture.example.test",wildcard_suffix:"*.fixture.example.test"};
+assert.equal((await commercial("/saas",{},env)).status,503);
+assert.equal((await commercial("/saas",{},catalogEnv,{})).status,403);
+assert.equal((await commercialSave(draft,catalogEnv,ctx,"https://other.example.test")).status,403);
+assert.equal((await commercialSave({...draft,primary_domain:"bad..test"})).status,400);
+assert.equal((await commercialSave({...draft,light_logo:"javascript:alert(1)"})).status,400);
+assert.equal((await commercialSave(draft)).status,303);
+assert.equal((await commercialSave(draft)).status,409);
+assert.equal(sqlite.prepare("SELECT wildcard_suffix FROM platform_branding_settings WHERE tenant_id='isp-b'").get().wildcard_suffix,"fixture.example.test");
+assert.equal(sqlite.prepare("SELECT count(*) n FROM platform_branding_settings WHERE tenant_id='isp-a'").get().n,0);
+const service={intent:"service",revision:"0",service_id:"sample",name_en:"<Sample>",name_bn:"নমুনা",icon:"",description_en:"",description_bn:"",feature:"billing",enabled:"1"};
+assert.equal((await commercialSave({...service,feature:"nonexistent"})).status,400);
+assert.equal((await commercialSave(service)).status,303);
+assert.equal((await commercialSave({...service,revision:"1",name_en:"Changed"})).status,303);
+assert.equal((await commercialSave({...service,revision:"1",name_en:"Stale"})).status,409);
+assert.equal(sqlite.prepare("SELECT name_en FROM saas_services WHERE tenant_id='isp-b' AND service_id='sample'").get().name_en,"Changed");
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_services WHERE tenant_id='isp-a'").get().n,0);
+const plan={intent:"plan",revision:"0",service_id:"sample",plan_id:"tier",name_en:"Tier",name_bn:"স্তর",billing_cycle:"monthly",currency:"BDT",price_minor:"10000",client_limit:"",trial_days:"7",enabled:"1"};
+assert.equal((await commercialSave({...plan,price_minor:"0.1"})).status,400);
+assert.equal((await commercialSave({...plan,service_id:"missing"})).status,409);
+assert.equal((await commercialSave(plan)).status,303);
+assert.equal(sqlite.prepare("SELECT price_minor FROM saas_service_plans WHERE tenant_id='isp-b' AND plan_id='tier'").get().price_minor,10000);
+assert.equal((await commercialSave({...plan,revision:"1",price_minor:"20000"})).status,303);
+const html=await (await commercial("/saas?service=sample")).text();
+assert.ok(html.includes("Plan &amp; pricing manager")&&html.includes("20000"));
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_subscriptions").get().n,0);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_invoices").get().n,0);
+assert.equal(sqlite.prepare("SELECT count(*) n FROM saas_domains WHERE verified_at_ms IS NOT NULL").get().n,0);
+sqlite.exec("CREATE TRIGGER fixture_catalog_failure BEFORE INSERT ON saas_control_audit WHEN NEW.action='saas.service.save_attempt' BEGIN SELECT RAISE(ABORT,'fixture'); END");
+assert.equal((await commercialSave({...service,revision:"2",name_en:"Rollback"})).status,409);
+assert.equal(sqlite.prepare("SELECT name_en FROM saas_services WHERE tenant_id='isp-b' AND service_id='sample'").get().name_en,"Changed");
+console.log("PASS commercial catalog: configured issuer, Access and CSRF, immutable draft revisions, scoped catalog, CAS, pricing, audit rollback and no activation");
+
 sqlite.close();
 console.log("PASS isolated Master Admin: Access audience/email, origin, bounded setup, rollback, duplicate denial, pending-only, registry display");
