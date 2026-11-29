@@ -1013,6 +1013,11 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
 // credentials or claim an ERP telemetry ingestion.
 export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const url=new URL(request.url);
+ // Unimplemented management selectors must fail closed, even when combined
+ // with a valid read-only collection, measurement or candidate credential
+ // request. Never turn a prospective command claim into a read/test grant.
+ if([...url.searchParams.keys()].some(key=>key.startsWith("management_")&&key!=="management_ack"&&key!=="management_authorize"))
+   return noStore({success:false,error:"Unsupported Oracle management operation"},400);
  const managementAck=url.searchParams.has("management_ack"),managementAuthorize=url.searchParams.has("management_authorize");
  // Management selectors must never fall through to collection or read-only
  // credential/test delivery. Existing measurement bearer auth stays separate.

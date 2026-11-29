@@ -910,6 +910,17 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  const registration={generation,token_hash:await auth.digestHex(host)};
  const test={generation,revision:testRevision,binding:JSON.stringify([3,30,1,2]),host:"10.44.0.2",port:2208,transport:"api-ssl",access_mode:"private",expected_routerboard_serial:"TEST-SERIAL",tls_server_name:null,private_route_confirmed:true,ciphertext:await encryptNmsSnmpCredential({username:"fixture-reader",password:"fixture-password"},env.NID_ENCRYPTION_KEY),last_result:"passed",reason:"verified",verified_at:new Date().toISOString()};
  put(regKey,registration);put(testKey,test);
+ // A pending read-only candidate can legitimately return its test credential.
+ // An unsupported management claim must never inherit that route, even with
+ // valid installation authentication or another otherwise valid selector.
+ put(testKey,{...test,last_result:"pending",reason:null});
+ const pendingControl=await machine("unused=1");assert.equal(pendingControl.status,200);assert.equal((await pendingControl.json()).credential.username,"fixture-reader");
+ const settingsBefore=db.prepare("SELECT key,value FROM settings ORDER BY key").all();
+ for(const query of ["management_claim=1","management_claim=0","management_claim=1&collection=1","management_claim=1&measurements=1","management_claim=1&management_authorize=check","management_claim=1&management_ack=1","management_unknown=1"]){
+   const rejected=await machine(query);assert.equal(rejected.status,400);assert.deepEqual(await rejected.json(),{success:false,error:"Unsupported Oracle management operation"});
+ }
+ assert.deepEqual(db.prepare("SELECT key,value FROM settings ORDER BY key").all(),settingsBefore);assert.equal(count(),0);
+ put(testKey,test);
  db.exec("ALTER TABLE network_devices ADD COLUMN name TEXT;UPDATE network_devices SET name='Fixture router' WHERE id=7");
  const opts=await (await admin("oracle_router_collection_options")).json();
  assert.equal(opts.can_authorize,true);assert.equal(opts.test_revision,testRevision);assert.deepEqual(opts.devices,[{id:7,name:"Fixture router"}]);assert.equal(opts.credential,undefined);
@@ -946,6 +957,7 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  assert.equal((await machine("collection=1&revision="+"f".repeat(64))).status,409);
  const sample={revision:c.revision,event_id:"f".repeat(64),source_timestamp:new Date().toISOString(),measured:{cpu_load_percent:15,memory_total_bytes:8192,memory_free_bytes:4096,active_pppoe_sessions:10,rx_bps:2500,tx_bps:1000,sample_seconds:3},ping:{target:"192.0.2.9",sent:3,received:2,packet_loss_percent:33.33,min_rtt_us:100,avg_rtt_us:150,max_rtt_us:200}};
  const send=(body=sample,token=cfg.ingest_token)=>machine("measurements=1",token,body);
+ const misrouted=await machine("management_claim=1&measurements=1",cfg.ingest_token,sample);assert.equal(misrouted.status,400);assert.deepEqual(await misrouted.json(),{success:false,error:"Unsupported Oracle management operation"});assert.equal(count(),0);
  assert.equal((await send(sample,host)).status,401);assert.equal(count(),0);
  assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:"2500"}})).status,422);
  assert.equal((await send({...sample,ping:{...sample.ping,packet_loss_percent:0}})).status,422);
