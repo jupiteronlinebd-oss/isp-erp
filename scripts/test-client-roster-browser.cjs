@@ -9,6 +9,13 @@ const { chromium } = require('playwright');
 const { buildPreview } = require('./client-roster-preview.cjs');
 const repo = path.resolve(__dirname, '..');
 const output = path.join(repo, 'artifacts/client-roster');
+// The approved light preset is the palette contract, not the pre-branding blue fixture.
+const {theme:shippedTheme}=require('../docs/white-label/jupiter-defaults.json');
+const shippedLight=shippedTheme.presets.find(preset=>preset.key===shippedTheme.activePreset).light;
+const paletteRgb=hex=>{
+  assert.match(hex,/^#[0-9a-f]{6}$/i);
+  return 'rgb('+[1,3,5].map(offset=>parseInt(hex.slice(offset,offset+2),16)).join(', ')+')';
+};
 const canonicalGroups=['code-pppoe','ref-contact','ref-package','ref-billing','ref-optical','ref-control','ref-status'];
 const canonicalIdentity='td[data-phone-field="code-pppoe"] .roster-phone-id-stack>[data-list-col="c0"],td[data-phone-field="code-pppoe"] .roster-phone-id-stack>[data-list-col="c1"],td[data-phone-field="ref-contact"] [data-list-col="c2"]';
 const readGroups=table=>table.locator('thead>tr>th[data-phone-field]').evaluateAll(cells=>cells.map(cell=>cell.dataset.phoneField));
@@ -1050,9 +1057,9 @@ async function main() {
         if (width > 1000) assert.ok(Math.max(...measured.rowHeights) <= (width > 1100 ? 120 : 95), 'Readable roster rows remain bounded: '+JSON.stringify(measured.rowHeights));
         const palette=await paletteMetrics(page);
         if(theme==='light'){
-          assert.equal(palette.reference,'true');assert.equal(palette.header,width<=600?'rgb(30, 41, 59)':'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');
+          assert.equal(palette.reference,'true');assert.equal(palette.header,width<=600?'rgb(30, 41, 59)':paletteRgb(shippedLight.header));assert.equal(palette.canvas,paletteRgb(shippedLight.background));
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
-          assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
+          assert.equal(palette.active.color,paletteRgb(shippedLight.buttonText));assert.equal(palette.active.background,paletteRgb(shippedLight.button));
         }
         if(width===1440||width===390){
           await checkRemoteIpLinks(page);
@@ -1515,8 +1522,8 @@ async function main() {
         const palette=await paletteMetrics(page);all.push({name:'customers',width:1440,theme:'light',published,palette,errors});
         await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
         assert.deepEqual(errors,[]);
-        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,'rgb(11, 70, 160)');assert.equal(palette.canvas,'rgb(244, 247, 254)');assert.match(palette.active.background,/18, 102, 237/);}
-        else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action,'#276749');assert.equal(palette.active.background,'rgb(39, 103, 73)');}
+        if(published==='default'){assert.equal(palette.reference,'true');assert.equal(palette.header,paletteRgb(shippedLight.header));assert.equal(palette.canvas,paletteRgb(shippedLight.background));assert.equal(palette.active.background,paletteRgb(shippedLight.button));assert.equal(palette.active.color,paletteRgb(shippedLight.buttonText));}
+        else{assert.equal(palette.reference,null);assert.equal(palette.header,'rgb(40, 66, 57)');assert.equal(palette.canvas,'rgb(237, 245, 239)');assert.equal(palette.action.toLowerCase(),shippedLight.button.toLowerCase(),'A primary-only custom palette preserves the separately configured button color');assert.equal(palette.active.background,'rgb(39, 103, 73)');assert.equal(palette.active.color,paletteRgb(shippedLight.buttonText));}
       }catch(error){failures.push(label+': '+error.message+(errors.length?'\nApplication errors: '+errors.join(' | '):''));all.push({name:'customers',width:1440,theme:'light',published,errors});await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});}
       finally{await page.close();}
     }

@@ -1,3 +1,15 @@
+/* A published list layout must not lose its active navigation colours to
+   the higher-specificity shared sidebar rule. Preserve explicit custom
+   primary colours; a published default uses the same button colour as
+   the unpublished default. Other routes and dark palettes are unchanged. */
+.j-shell[data-list-page][data-customized="yes"][data-theme="light"] > .j-sidebar {
+  --jos-sidebar-selected:var(--erp-primary);
+  --jos-sidebar-selected-text:var(--erp-buttonText);
+}
+.j-shell[data-list-page][data-customized="yes"][data-list-reference="true"][data-theme="light"] > .j-sidebar {
+  --jos-sidebar-selected:var(--erp-button);
+}
+
 /* Retain dark-mode reference styling; light pages use the shared active ISP preset. */
 .j-shell[data-list-page][data-list-reference="true"][data-theme="dark"] {
   --jos-chrome-header: #0b46a0;
