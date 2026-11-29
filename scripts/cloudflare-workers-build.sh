@@ -23,6 +23,7 @@ npx playwright install --only-shell chromium
 
 npm run typecheck
 node scripts/test-international-foundation.mjs
+node scripts/test-export-clean-source.mjs
 npm run test:appearance
 npm run test:hrm-weekly-off
 node scripts/test-hrm-cumulative-attendance.mjs
