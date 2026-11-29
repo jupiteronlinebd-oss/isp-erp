@@ -155,3 +155,20 @@
 .client-diagnostic-footer button:first-child{background:var(--jos-action,#1769c6);color:var(--jos-action-text,#fff);border-color:transparent}
 .ocm-reference-client .client-network-trigger[data-menu-key="client-network-diagnostics"]{font-size:13px;font-weight:700;white-space:normal;line-height:1.4}
 @media(max-width:600px){.j-shell .client-diagnostics-dialog[open]{width:calc(100vw - 16px);max-height:94dvh}.client-diagnostics-dialog .roster-action-body{padding:12px}.client-diagnostics-dialog header strong{font-size:20px}.client-diagnostic-card{padding:10px}.client-diagnostics-dialog .client-network-rates{font-size:14px}.client-diagnostic-footer button{min-height:44px}.client-diagnostics-dialog .client-diagnostic-card dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Private customer photo preview stays on the current roster. Native dialog's
+ * top layer is independent of the scrolling table and sidebar. */
+.roster-photo-trigger{border:0;padding:0;cursor:zoom-in;isolation:isolate}
+.roster-photo-trigger > img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;pointer-events:none}
+.roster-photo-trigger .roster-presence-dot{z-index:1}
+.roster-photo-trigger:focus-visible{outline:2px solid var(--jos-action,#174e90);outline-offset:2px}
+.roster-photo-dialog{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:fit-content;max-width:calc(100vw - 24px);max-height:100dvh;padding:0;border:0;background:transparent;color:#fff;overflow:visible}
+.roster-photo-dialog::backdrop{background:rgba(9,17,31,.76)}
+.roster-photo-dialog>section{display:grid;position:relative;min-width:0}
+.roster-photo-dialog [role="status"]{margin:0;padding:12px;border-radius:8px;background:#17243a}
+.roster-photo-stage{position:relative;width:min(460px,calc(100vw - 36px),max(100px,calc(100dvh - 110px)));aspect-ratio:1;justify-self:center;border-radius:50%;overflow:hidden;background:#0d1827;touch-action:none;outline:none}
+.roster-photo-stage:focus-visible{outline:2px solid #80c8ff;outline-offset:3px}
+.roster-photo-dialog .roster-photo-full{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;transform-origin:center}
+.roster-photo-controls{position:absolute;top:100%;left:50%;transform:translateX(-50%);padding-top:6px;display:flex;justify-content:center;gap:6px}
+.roster-photo-controls button{min-width:44px;min-height:44px;padding:4px 10px;border:1px solid #728198;border-radius:8px;background:#26384e;color:#fff;font:inherit;font-weight:750;cursor:pointer}
+.roster-photo-controls button:disabled{opacity:.52;cursor:default}

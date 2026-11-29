@@ -195,6 +195,7 @@ FONTCONFIG_EOF
   export FONTCONFIG_FILE="$browser_deps/fonts.conf"
   echo "Running mandatory Chromium visual regression with user-space libraries"
   node scripts/test-client-roster-browser.cjs
+  node scripts/test-roster-photo-browser.cjs
 )
 npm run build
 node scripts/test-worker-navigation.mjs
