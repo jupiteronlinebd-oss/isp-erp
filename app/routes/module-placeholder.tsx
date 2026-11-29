@@ -1,4 +1,4 @@
-import { isSmsModuleEnabled, SMS_MODULE_SETTING, renderSmsTemplate, SMS_GATEWAY_PRESETS, type SmsGatewayProvider } from "../lib/sms";
+import { isSmsModuleEnabled, SMS_MODULE_SETTING, renderSmsTemplate, SMS_GATEWAY_PRESETS, smsGatewayCredentialFields, type SmsGatewayProvider } from "../lib/sms";
 import { smsGatewayConfigured, type SmsVaultContext } from "../lib/sms-vault.server";
 import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
 import OracleSetupCard from "../components/OracleSetupCard";
@@ -935,7 +935,7 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
  const [schedule,setSchedule]=useState("");
  const labels:Record<SmsGatewayProvider,string>={ssl_wireless:"SSL Wireless",bulksmsbd:"BulkSMSBD",greenweb:"GreenWeb",elitbuzz:"ElitBuzz",mimsms:"MimSMS",alpha_sms:"Alpha SMS",adn_digital:"ADN Digital",custom_bd_http:"Custom BD HTTP",twilio:"Twilio",vonage:"Vonage",infobip:"Infobip",meta_whatsapp_cloud:"Meta WhatsApp Cloud",whatsapp_qr_api:"WhatsApp QR API",telegram_bot:"Telegram Bot",viber:"Viber",android_sim_gateway:"Android SIM Gateway"};
  const selected=status.find(row=>row.provider===provider),ready=Boolean(liveEnabled&&selected?.configured&&selected.approved&&!["telegram_bot","viber"].includes(provider));
- const credentialFields=SMS_GATEWAY_PRESETS[provider]==="twilio"?["apiKey","accountSid","senderId"]:SMS_GATEWAY_PRESETS[provider]==="vonage"?["apiKey","apiSecret","senderId"]:SMS_GATEWAY_PRESETS[provider]==="meta"?["apiKey"]:SMS_GATEWAY_PRESETS[provider]==="telegram"?["apiKey","chatId"]:SMS_GATEWAY_PRESETS[provider]==="viber"?["apiKey","receiverId","senderId"]:["apiKey","senderId"];
+ const credentialFields=smsGatewayCredentialFields(provider);
  const fieldLabels:Record<string,string>={apiKey:"API Key",apiSecret:"API Secret",senderId:"Sender ID / Masking",accountSid:"Account SID",chatId:"Chat ID",receiverId:"Receiver ID"};
  const chips=["client_name","pppoe_id","bill_amount","due_date","payment_link"];
  const sample:Record<string,string>={customer_name:"Sample client",customer_code:"C001",client_name:"Sample client",pppoe_id:"sample",bill_amount:"500",due_date:"2026-12-01",payment_link:"[payment link]"};

@@ -3,7 +3,7 @@ import { getStaffSession, hasPermission, isSameOrigin, verifyPassword, type Auth
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { listActionGranted, listForStaff, readListLayout } from "../lib/list-layout.server";
 import { mergeTable, tableSettings } from "../lib/ui-table.server";
-import { getSmsConfig, isSmsModuleEnabled, sendSms, renderSmsTemplate, SMS_GATEWAY_PRESETS, type SmsGatewayProvider } from "../lib/sms";
+import { getSmsConfig, isSmsModuleEnabled, sendSms, renderSmsTemplate, SMS_GATEWAY_PRESETS, smsGatewayCredentialFields, type SmsGatewayProvider } from "../lib/sms";
 import { saveSmsGatewayCredentials, revealSmsGatewayCredentials, sendSmsViaVault, smsGatewayConfigured, type SmsVaultContext } from "../lib/sms-vault.server";
 
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
@@ -90,6 +90,9 @@ async function suiteAction(input:ActionFunctionArgs,body:Record<string,unknown>,
       const entries=Object.entries(value);
       if(!entries.length||entries.length>20||entries.some(([key,val])=>!(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key))||typeof val!=="string"||!val.trim()||val.length>2048||/[\r\n\u0000]/.test(val)||["__proto__","constructor","prototype"].includes(key)))
         return json({success:false,error:"Invalid gateway credentials."},400);
+      const requiredFields=smsGatewayCredentialFields(selected.provider);
+      if(entries.length!==requiredFields.length||requiredFields.some(key=>!Object.prototype.hasOwnProperty.call(value,key)))
+        return json({success:false,error:"Provide exactly the selected gateway's credential fields."},400);
       credentialsToSave=Object.fromEntries(entries) as Record<string,string>;
     }
     const password=body.password;

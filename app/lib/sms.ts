@@ -69,6 +69,21 @@ export const SMS_GATEWAY_PRESETS = {
   whatsapp_qr_api:"relay", telegram_bot:"telegram", viber:"viber", android_sim_gateway:"relay"
 } as const;
 export type SmsGatewayProvider=keyof typeof SMS_GATEWAY_PRESETS;
+
+// Shared client-safe field contract. A preset describes input shape, not
+// verified delivery or permission to contact the provider.
+export function smsGatewayCredentialFields(provider:SmsGatewayProvider):readonly string[]{
+  switch(SMS_GATEWAY_PRESETS[provider]){
+    case "twilio":return ["apiKey","accountSid","senderId"];
+    case "vonage":return ["apiKey","apiSecret","senderId"];
+    case "meta":return ["apiKey"];
+    case "telegram":return ["apiKey","chatId"];
+    case "viber":return ["apiKey","receiverId","senderId"];
+    case "infobip":
+    case "relay":return ["apiKey","senderId"];
+    default:throw Error("Unknown SMS gateway");
+  }
+}
 export type SmsTemplateResult={
   message:string;
   characterCount:number;

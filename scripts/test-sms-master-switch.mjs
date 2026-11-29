@@ -118,6 +118,19 @@ actor={staffId:7,role:"manager",permissions:["roles.manage"]};assert.equal((awai
 actor={staffId:7,role:"admin",permissions:[]};assert.equal((await saveRequest()).status,403);
 actor={staffId:7,role:"admin",permissions:["roles.manage"]};
 assert.equal((await saveRequest({credentials:{apiKey:1}})).status,400);
+assert.equal((await saveRequest({credentials:{apiKey:"fixture-secret"}})).status,400);
+assert.equal((await saveRequest({credentials:{...credentialBody.credentials,endpoint:"https://fixture.invalid"}})).status,400);
+assert.equal((await saveRequest({provider:"vonage"})).status,400);
+assert.equal((await saveRequest({provider:"meta_whatsapp_cloud",credentials:{apiKey:" "}})).status,400);
+for(const provider of Object.keys(shared.SMS_GATEWAY_PRESETS)){
+ const fields=Array.from(shared.smsGatewayCredentialFields(provider));
+ assert.ok(fields.includes("apiKey")&&new Set(fields).size===fields.length);
+}
+assert.deepEqual(Array.from(shared.smsGatewayCredentialFields("twilio")),["apiKey","accountSid","senderId"]);
+assert.deepEqual(Array.from(shared.smsGatewayCredentialFields("vonage")),["apiKey","apiSecret","senderId"]);
+assert.deepEqual(Array.from(shared.smsGatewayCredentialFields("meta_whatsapp_cloud")),["apiKey"]);
+assert.deepEqual(Array.from(shared.smsGatewayCredentialFields("telegram_bot")),["apiKey","chatId"]);
+assert.deepEqual(Array.from(shared.smsGatewayCredentialFields("viber")),["apiKey","receiverId","senderId"]);
 assert.equal((await saveRequest({password:""})).status,400);
 passwordOK=false;assert.equal((await saveRequest()).status,403);passwordOK=true;
 admitted=false;assert.equal((await saveRequest()).status,429);admitted=true;
@@ -136,6 +149,7 @@ console.log("PASS: SMS gateway save requires isolated installation, administrato
 const smsUi=read("app/routes/module-placeholder.tsx");
 const saveUi=smsUi.slice(smsUi.indexOf(" const saveGateway=async"),smsUi.indexOf(" const loadLogs=async"));
 assert.match(saveUi,/event\.preventDefault\(\)/);
+assert.match(smsUi,/const credentialFields=smsGatewayCredentialFields\(provider\)/);
 assert.match(saveUi,/form\.reset\(\);setBusy\(true\)/);
 assert.match(saveUi,/fetch\("\/api\/sms-send"/);
 assert.match(saveUi,/action:"save_gateway",provider,password:currentPassword,credentials/);
