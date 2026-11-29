@@ -1,5 +1,6 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,isSameOrigin,type AuthEnv} from "../lib/auth.server";
+import {logControlLoader,logControlAction} from "../lib/tenant-log-control.server";
 
 // Safe registration draft only: never accept or persist collector passwords or tokens.
 const KEY="dnsb_collector_local_draft_v1";
@@ -18,7 +19,9 @@ function validate(value:unknown){
  if(v.tls!==true||typeof v.primary_requested!=="boolean")return null;
  return {name:v.name.trim(),host:v.host.trim(),port:Number(v.port),auth_type:v.auth_type,username:v.username.trim(),tls:true,primary_requested:v.primary_requested};
 }
-export async function loader({context,request}:LoaderFunctionArgs){
+export async function loader(args:LoaderFunctionArgs){
+ if(new URL(args.request.url).searchParams.get("suite")==="logs")return logControlLoader(args);
+ const {context,request}=args;
  const env=context.cloudflare.env as AuthEnv,staff=await getStaffSession(env,request);
  if(!staff)return reply({success:false,error:"Authentication required"},401);
  if(!admin(staff))return reply({success:false,error:"Admin only"},403);
@@ -27,7 +30,9 @@ export async function loader({context,request}:LoaderFunctionArgs){
  try{if(row?.value)config=validate(JSON.parse(row.value))||initial;}catch{}
  return reply({success:true,config,updated_at:row?.updated_at||null,connection_status:"not_configured",verified:false,primary_active:false,mode:"draft_only"});
 }
-export async function action({context,request}:ActionFunctionArgs){
+export async function action(args:ActionFunctionArgs){
+ if(new URL(args.request.url).searchParams.get("suite")==="logs")return logControlAction(args);
+ const {context,request}=args;
  if(request.method!=="POST")return reply({success:false,error:"Method not allowed"},405);
  if(!isSameOrigin(request))return reply({success:false,error:"Cross-origin request denied"},403);
  if(!request.headers.get("content-type")?.includes("application/json"))return reply({success:false,error:"JSON required"},415);
