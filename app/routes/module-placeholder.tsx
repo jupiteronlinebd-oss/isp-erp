@@ -1,4 +1,5 @@
-import { isSmsModuleEnabled, SMS_MODULE_SETTING, renderSmsTemplate, SMS_GATEWAY_PRESETS, smsGatewayConfigured, type SmsGatewayProvider, type SmsVaultContext } from "../lib/sms";
+import { isSmsModuleEnabled, SMS_MODULE_SETTING, renderSmsTemplate, SMS_GATEWAY_PRESETS, type SmsGatewayProvider } from "../lib/sms";
+import { smsGatewayConfigured, type SmsVaultContext } from "../lib/sms-vault.server";
 import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
 import OracleSetupCard from "../components/OracleSetupCard";
 import { NetworkLocationFields, type NetworkLocationOptions } from "../components/NetworkLocationFields";

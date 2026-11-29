@@ -109,7 +109,7 @@ vm.runInNewContext(output, {
   require(specifier) {
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === 'react-router') return { useParams: () => routeParams, useLoaderData: () => routeData };
-    if (specifier === '../lib/sms' || specifier === '~/lib/sms') return smsFixture;
+    if (specifier === '../lib/sms' || specifier === '~/lib/sms' || specifier === '../lib/sms-vault.server') return smsFixture;
     if (specifier === '../lib/use-ui-language') return {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
