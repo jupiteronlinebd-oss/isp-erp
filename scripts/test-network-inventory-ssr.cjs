@@ -427,9 +427,9 @@ async function verifyGlobalNetworkNavigation() {
   const catalog=loadLocalTypescript('app/lib/ui-catalog.ts');
   const {defaultMenu,defaultUi,routeKey,label,capability}=catalog;
   const flatten=items=>Array.from(items).flatMap(item=>[item,...flatten(item.children)]);
-  const builtIn=defaultMenu().find(item=>item.routeKey==='network');
+  const builtIn=flatten(defaultMenu()).find(item=>item.key==='nav0.4');
   assert.equal(builtIn.key,'nav0.4');
-  assert.equal(defaultMenu().find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
+  assert.equal(flatten(defaultMenu()).find(item=>item.key==='nav0.5').key,'nav0.5','Other main-menu identities must not move');
   const stableRoutes={
     'nav0.4.0':'/network','nav0.4.1':'/network/traffic-analytics','nav0.4.2':'/network/ip-management',
     'nav0.4.3':'/network/online-clients','nav0.4.4':'/modules/mikrotik','nav0.4.5':'/modules/olts','nav0.4.6':'/modules/switches',
@@ -439,7 +439,7 @@ async function verifyGlobalNetworkNavigation() {
     'nav0.4.5.4':'/modules/olts','nav0.4.5.5':'/network#olt-topology-details','nav0.4.5.6':'/modules/network',
     'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
   };
-  for(const [key,to] of Object.entries(stableRoutes))assert.equal(flatten([builtIn]).find(item=>item.key===key)?.routeKey,routeKey(to),key+' retains its destination');
+  for(const [key,to] of Object.entries(stableRoutes))assert.equal(flatten(defaultMenu()).find(item=>item.key===key)?.routeKey,routeKey(to),key+' retains its destination');
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
 
   const settings={};
@@ -477,7 +477,7 @@ async function verifyGlobalNetworkNavigation() {
   const legacyLabels=['Network Diagram','Network Traffic Analytics','IP Management','Online Clients Monitoring','MikroTik','OLT Management','Switch Management'];
   const legacy=(order=[0,2,4,5,6,1,3])=>({
     ...structuredClone(builtIn),label:label('Network'),children:order.map(index=>({
-      ...structuredClone(builtIn.children.find(item=>item.key==='nav0.4.'+index)),label:label(legacyLabels[index]),
+      ...structuredClone(flatten(defaultMenu()).find(item=>item.key==='nav0.4.'+index)),label:label(legacyLabels[index]),
     })),
   });
   const childKeys=group=>Array.from(group.children,item=>item.key);

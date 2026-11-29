@@ -62,8 +62,10 @@ sqlite.exec(`
   CREATE TABLE packages(id INTEGER PRIMARY KEY,name TEXT,mikrotik_router_id INTEGER);
   CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
   CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
+  CREATE TABLE IF NOT EXISTS pops(id INTEGER PRIMARY KEY,branch_id);
   CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-hardware-permissions.sql','utf8')}
   CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id INTEGER,router_id INTEGER,status TEXT,ip_address TEXT,updated_at TEXT);
   CREATE TABLE ip_address_allocations(id INTEGER PRIMARY KEY,customer_id INTEGER,status TEXT,ip_address TEXT);
   CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,last_checked_at TEXT,online_since TEXT,offline_since TEXT,last_session_id TEXT);
@@ -686,8 +688,10 @@ const topologyDb=new DatabaseSync(':memory:');
 topologyDb.exec(`
  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
  CREATE TABLE network_devices(id INTEGER PRIMARY KEY,name TEXT,branch_id INTEGER,pop_id INTEGER,device_type TEXT,type TEXT,status TEXT,mac_address TEXT,ip_address TEXT,management_host TEXT);
- CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+ CREATE TABLE IF NOT EXISTS pops(id INTEGER PRIMARY KEY,branch_id);
+  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
   ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-hardware-permissions.sql','utf8')}
  CREATE TABLE network_discovery_candidates(device_id INTEGER,router_id INTEGER,management_ip TEXT,identity TEXT,platform TEXT,mac_address TEXT,local_interface TEXT,last_seen_at TEXT,seen_count INTEGER,source TEXT,evidence TEXT,ignored_at TEXT);
  INSERT INTO erp_mikrotik_routers VALUES(1,'A',1,1,1),(2,'B',2,2,1);
  INSERT INTO staff_branch_scopes VALUES(100,1,1);

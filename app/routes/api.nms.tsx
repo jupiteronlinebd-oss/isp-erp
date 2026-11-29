@@ -24,13 +24,13 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!can(session,"network.nms.view"))return json({success:false,error:"NMS view permission required"},403);
  // A row popover receives only this authorized customer's measurements. Keep
  // this branch before the existing whole-network dashboard reads.
- const access=await hardwareAccess(env.DB,session);
  const query=new URL(request.url);
  if(query.searchParams.get("view")==="fiber_gis")return (await import("../lib/fiber-gis.server")).gisView(env,session);
  if(query.searchParams.get("view")==="customer"){
   if(!can(session,"customers.view"))return json({success:false,error:"Customer view permission required"},403);
   const customerId=int(query.searchParams.get("customer_id"));
   if(!customerId)return json({success:false,error:"Valid customer_id is required"},400);
+  const access=await hardwareAccess(env.DB,session);
   const allBranches=access.head,customerScope=allBranches?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL;
   const customer=await env.DB.prepare("SELECT c.id FROM customers c WHERE c.id=? AND c.archived_at IS NULL"+customerScope)
     .bind(customerId,...(allBranches?[]:[session.staffId])).first<{id:number}>();
@@ -61,6 +61,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   return json({success:true,customer_id:customerId,optical_state:opticalState,optical,
     traffic:{download_bps:observation?.download_bps??null,upload_bps:observation?.upload_bps??null,sampled_at:observation?.rate_sampled_at??null,history:observation?.rate_history||[],state:observation?.ip_state||"unavailable"}});
  }
+ const access=await hardwareAccess(env.DB,session);
  const restricted=!access.head, scope=`(?=1 OR EXISTS(SELECT 1 FROM enterprise_staff_scopes sc LEFT JOIN scope_hardware_permissions hp
  ON hp.scope=CASE WHEN sc.pop_id IS NULL THEN 'branch:'||sc.branch_id ELSE 'pop:'||sc.pop_id END
  WHERE sc.staff_id=? AND sc.branch_id IS d.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=d.pop_id)

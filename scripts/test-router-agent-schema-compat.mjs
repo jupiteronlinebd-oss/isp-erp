@@ -18,6 +18,7 @@ runInNewContext(js, {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if(name.endsWith("router-maintenance.server"))return {routerMaintenance:async()=>({paused:0})};
     if (name.endsWith("ipam-router-binding.server")) return {
       claimAddressBinding:async(_db,id)=>{bindingCalls.push(id);throw Error("D1_ERROR: no such table: ipam_managed_addresses");},
       acknowledgeAddressBinding:async()=>false,

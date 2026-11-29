@@ -76,6 +76,7 @@ vm.runInNewContext(output, {
     if (['./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './components/FeatureFlagProvider') return featureProvider;
     if (specifier === './components/ThemeAppearanceProvider') return appearanceShell;
+    if(specifier==='./lib/enterprise-controls.server')return {centralControls:unexpected};
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
     if (specifier === './lib/customer-updates') return customerUpdates;
     if (specifier === './lib/auth.server') return { getStaffSession: unexpected, hasPermission: unexpected, sessionVerifyReason: unexpected };
@@ -158,6 +159,7 @@ const localSearch = React.createElement('form', {method:'get',action:'/billing/l
 const shell = {};
 vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetch:unexpected,
   require(name) {
+    if(name==='./lib/enterprise-controls.server')return {centralControls:async()=>({})};
     if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
     if (isSmsFixtureImport(name)) return smsFixture;
     if(name==='react'||name==='react/jsx-runtime')return require(name);
@@ -279,7 +281,8 @@ void (async () => {
         },
         hasPermission: () => false,
       };
-      if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
+      if(name==='./lib/enterprise-controls.server')return {centralControls:async()=>({})};
+    if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
       if (name === './lib/customer-updates') return customerUpdates;
       if (name === './components/FeatureFlagProvider') return featureProvider;
@@ -571,6 +574,7 @@ void (async () => {
   vm.runInNewContext(js,{
     exports:exported,Response,URL,
     require(name){
+      if(name==='../lib/staff-network-guard.server')return {checkNetworkGuard:async()=>undefined,canSetGuard:async()=>false,readGuard:async()=>({enabled:false})};
       if(!name.endsWith('/auth.server'))throw Error('Unexpected import: '+name);
       return {
         async getStaffSession(_env,_request,touch,options){
@@ -645,6 +649,7 @@ void (async () => {
         isSameOrigin:r=>r.headers.get('Origin')==='https://erp.jupiterbd.net',
       };
       if(['./ui-navigation','./ui-catalog','./bill-receive-design','./ui-contract'].includes(name))return {};
+      if(name==='../lib/staff-network-guard.server')return {checkNetworkGuard:async()=>undefined,canSetGuard:async()=>false,readGuard:async()=>({enabled:false})};
       throw Error('Unexpected import: '+name);
     },
   });
@@ -707,6 +712,7 @@ void (async () => {
         hasPermission:(s,p)=>s.permissions.includes(p),
       };
       if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
+      if(name==='../lib/staff-network-guard.server')return {checkNetworkGuard:async()=>undefined,canSetGuard:async()=>false,readGuard:async()=>({enabled:false})};
       throw Error('Unexpected import: '+name);
     },
   });
@@ -784,6 +790,7 @@ void (async () => {
         assert.equal(value,db);reads++;return report;
       }};
       if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
+      if(name==='../lib/staff-network-guard.server')return {checkNetworkGuard:async()=>undefined,canSetGuard:async()=>false,readGuard:async()=>({enabled:false})};
       throw Error('Unexpected import: '+name);
     },
   });
@@ -840,6 +847,7 @@ void (async () => {
         hasPermission:(s,p)=>s.permissions.includes(p),
       };
       if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
+      if(name==='../lib/staff-network-guard.server')return {checkNetworkGuard:async()=>undefined,canSetGuard:async()=>false,readGuard:async()=>({enabled:false})};
       throw Error('Unexpected import: '+name);
     },
   });
@@ -908,6 +916,7 @@ void (async () => {
         hasPermission:(s,p)=>s.permissions.includes('*')||s.permissions.includes(p),
       };
       if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
+      if(name==='../lib/staff-network-guard.server')return {checkNetworkGuard:async()=>undefined,canSetGuard:async()=>false,readGuard:async()=>({enabled:false})};
       throw Error('Unexpected import: '+name);
     },
   });
@@ -963,6 +972,7 @@ void (async () => {
           hasPermission:(s,p)=>s.permissions.includes(p),
         };
         if(name.endsWith('/UnifiedSearchBar'))return sharedSearch;
+      if(name==='../lib/staff-network-guard.server')return {checkNetworkGuard:async()=>undefined,canSetGuard:async()=>false,readGuard:async()=>({enabled:false})};
       throw Error('Unexpected import: '+name);
       },
     });
