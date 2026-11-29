@@ -130,8 +130,8 @@ assert.match(restoreFlow, /if \(kind\) \{\s*const verified = await loadIdentity\
   'A known saved staff actor must never be silently switched to a customer actor');
 assert.match(restoreFlow, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoading\(false\);/,
   'Unverified restored sessions must remain inaccessible');
-assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
-  'Server-confirmed revocations must clear stored credentials during restore');
+assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*setRetryOnForeground\(false\);\s*setIdentity\(null\);\s*setError\(error\.message\);\s*try \{\s*await clearMobileSession\(\);\s*\} catch \{[\s\S]*?revision === sessionRevision\.current[\s\S]*?Secure storage could not be cleared\.[\s\S]*?\}\s*if \(revision !== sessionRevision\.current\) return;/,
+  'A confirmed revocation retires identity before attempting secure-storage deletion, reports deletion failure and fences stale restore');
 assert.match(restoreFlow, /revision !== sessionRevision\.current/,
   'A previous restore must not clobber a new login or its saved token');
 assert.match(nativeAuth, /if \(Platform\.OS === 'web' \|\| !retryOnForeground \|\| identity\) return;/,
