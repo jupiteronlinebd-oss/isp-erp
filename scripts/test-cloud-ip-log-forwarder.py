@@ -1,3 +1,4 @@
+import json
 import datetime as dt
 import importlib.util
 import http.client
@@ -176,6 +177,29 @@ class TestForwarder(unittest.TestCase):
             with self.assertRaises(ValueError): f.open_spool(path,1,"fixture","https://other.example.invalid")
             db=f.open_spool(path,1,"fixture",origin)
             self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("pending",payload))
+            eid,digest=db.execute("SELECT event_id,digest FROM spool").fetchone()
+            receipt={"success":True,"duplicate":True,"accepted":0,"event_type":"nat_mapping_batch",
+                     "event_id":eid,"router_id":1,"record_count":1,"payload_sha256":digest}
+            class Reply:
+                status=200
+                length=0
+                def __init__(self,body): self.body=json.dumps(body).encode()
+                def __enter__(self): return self
+                def __exit__(self,*_): pass
+                def read(self,size): return self.body[:size]
+            for invalid in ({"success":True,"duplicate":True,"accepted":0},
+                            {**receipt,"payload_sha256":"0"*64},{**receipt,"event_id":"wrong"},
+                            {**receipt,"router_id":2},{**receipt,"record_count":True},
+                            {**receipt,"event_type":"flow_batch"}):
+                with patch.object(f.urllib.request,"build_opener") as builder:
+                    builder.return_value.open.return_value=Reply(invalid)
+                    self.assertEqual(f.drain(db,1,"a"*64,origin=origin,source="fixture",pause=lambda _:None),0)
+                    self.assertEqual(builder.return_value.open.call_args.args[0].get_header("X-jupiter-accounting-receipt"),"sha256-v1")
+                    self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("pending",payload))
+            with patch.object(f.urllib.request,"build_opener") as builder:
+                builder.return_value.open.return_value=Reply(receipt)
+                self.assertEqual(f.drain(db,1,"a"*64,origin=origin,source="fixture",pause=lambda _:None),1)
+                self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("acked",""))
             db.close()
             legacy=Path(tmp)/"legacy.db"
             db=f.open_spool(legacy,1,"fixture")

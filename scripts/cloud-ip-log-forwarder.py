@@ -197,7 +197,12 @@ def finite_ack_float(value):
     return result
 
 def post(router,token,payload,origin=None):
-    req=urllib.request.Request(configured_origin(origin)+"/api/network-accounting-ingest/"+str(router),data=payload.encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},method="POST")
+    origin=configured_origin(origin)
+    headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"}
+    # Newly configured destinations must implement the exact receipt
+    # contract. Keep existing installations on their legacy protocol.
+    if origin!=ORIGIN: headers["X-Jupiter-Accounting-Receipt"]="sha256-v1"
+    req=urllib.request.Request(origin+"/api/network-accounting-ingest/"+str(router),data=payload.encode(),headers=headers,method="POST")
     status=0
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as response:
@@ -285,6 +290,11 @@ def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1,b
                    reply.get("event_type",envelope["event_type"])==envelope["event_type"]) or
                   (reply.get("duplicate",False) is False and reply["accepted"]==n and
                    reply.get("event_type")==envelope["event_type"])))
+            if ack and origin!=ORIGIN:
+                ack=(reply.get("event_id")==eid and reply.get("event_type")==envelope["event_type"] and
+                     type(reply.get("router_id")) is int and reply["router_id"]==router and
+                     type(reply.get("record_count")) is int and reply["record_count"]==n and
+                     reply.get("payload_sha256")==digest)
             if ack:
                 db.execute("UPDATE spool SET state='acked',payload='',attempts=attempts+1,last_status='ack',acked_at=CURRENT_TIMESTAMP WHERE event_id=?",(eid,))
                 count+=1

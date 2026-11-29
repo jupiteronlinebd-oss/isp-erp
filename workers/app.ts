@@ -955,14 +955,38 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  if(Number(typeEnabled||0)!==1)return Response.json({success:false,error:"This accounting event type is disabled for this router."},{status:403,headers});
  const timeMs=timestamp?Date.parse(timestamp):NaN;
  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch","dns_activity_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
- const priorEvent=await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
+ // Opt-in receipt protocol for the existing DNSB forwarder only. Legacy
+ // router scripts keep their original response and schema compatibility.
+ const receiptVersion=request.headers.get("X-Jupiter-Accounting-Receipt");
+ const exact=receiptVersion==="sha256-v1";
+ if(receiptVersion!==null&&!exact)return Response.json({success:false,error:"Unsupported receipt protocol."},{status:400,headers});
+ if(exact&&(!["flow_batch","nat_mapping_batch"].includes(type)||body?.event_id!==eventId||!/^cloudlog:[a-f0-9]{64}$/.test(eventId)))
+  return Response.json({success:false,error:"Invalid exact log receipt request."},{status:400,headers});
+ const digest=exact?ingestHex(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))):null;
+ type ExactEvent={event_type:string;processing_status:string;record_count:number;payload_sha256:string|null};
+ const readExact=()=>env.DB.prepare("SELECT event_type,processing_status,record_count,payload_sha256 FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<ExactEvent>();
+ const exactReply=(prior:ExactEvent)=>prior.event_type===type&&prior.processing_status==="processed"&&prior.payload_sha256===digest&&digest!==null
+  ?Response.json({success:true,duplicate:true,accepted:0,router_id:routerId,event_id:eventId,event_type:type,record_count:prior.record_count,payload_sha256:digest},{headers})
+  :Response.json({success:false,error:"Exact receipt unavailable or event ID conflict."},{status:409,headers});
+ if(exact){
+  try{const prior=await readExact();if(prior)return exactReply(prior);}
+  catch{return Response.json({success:false,error:"Exact receipt schema unavailable."},{status:503,headers});}
+ }
+ const priorEvent=exact?null:await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
  if(priorEvent){if(priorEvent.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});if(priorEvent.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});if(priorEvent.processing_status==="processing"&&Number(priorEvent.lease_until||0)>=Math.floor(Date.now()/1000))return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});}
  const records=type==="pppoe_session"?(Array.isArray(body?.records)?body.records:[body]):body?.records;
  const maxRecords=type==="pppoe_session"?40:type==="pppoe_usage_sample"?40:50;
  if(!Array.isArray(records)||records.length<1||records.length>maxRecords)return Response.json({success:false,error:"Provide a bounded batch (1 session, up to 40 usage samples, or up to 50 flow/NAT records). "},{status:400,headers});
  const statements:D1PreparedStatement[]=[];
  const usageSessionsInBatch=new Set<string>();
+ const exactFields=type==="flow_batch"
+  ?new Set(["source_ip","source_port","destination_ip","destination_port","protocol","bytes","packets","first_seen_at","last_seen_at","translated_source_ip","translated_source_port","flow_direction"])
+  :new Set(["private_ip","private_port","public_ip","public_port","destination_ip","destination_port","protocol","mapping_started_at","mapping_ended_at"]);
  for(const r of records){
+  // Exact DNSB requests never accept a caller-supplied customer/session
+  // identity; resolve only by the existing router-scoped historical lookup.
+  if(exact&&(!r||typeof r!=="object"||Array.isArray(r)||Object.keys(r).some(k=>!exactFields.has(k))))
+   return Response.json({success:false,error:"Unexpected exact log record fields."},{status:400,headers});
   const username=acctText(r?.pppoe_username),sessionId=acctText(r?.session_id);
   if(type==="pppoe_usage_sample"){const key=routerId+":"+sessionId;if(usageSessionsInBatch.has(key))return Response.json({success:false,error:"Only one usage sample per PPPoE session is allowed in each batch."},{status:400,headers});usageSessionsInBatch.add(key);}
   if((type==="pppoe_session"||type==="pppoe_usage_sample")&&(!username||!sessionId))return Response.json({success:false,error:"PPPoE Username and session ID are required for session accounting."},{status:400,headers});
@@ -1000,6 +1024,23 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
    const ipMatch=customer?null:await acctSessionByRemoteIp(env,routerId,priv,started),linkedCustomer=customer|| (ipMatch?.customer_id?{id:ipMatch.customer_id,client_code:ipMatch.customer_code}:null);
    statements.push(env.DB.prepare("INSERT INTO network_nat_mappings(router_id,customer_id,pppoe_username,customer_code,session_id,private_ip,private_port,public_ip,public_port,destination_ip,destination_port,protocol,mapping_started_at,mapping_ended_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,priv,privPort,pub,pubPort,dst,dstPort,proto,started,ended,eventId));
   }
+ }
+ if(exact){
+  // Atomically store the receipt and all records. A unique-event conflict,
+  // revoked credential or disabled type aborts the whole transaction. Do
+  // not use the legacy reclaimable lease for this opt-in log protocol.
+  const claimExact=env.DB.prepare("INSERT INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count,processing_status,lease_until,payload_sha256) VALUES((SELECT r.id FROM network_ingest_routers r JOIN network_ingest_credentials c ON c.router_id=r.id JOIN btrc_accounting_router_settings s ON s.router_id=r.id WHERE r.id=? AND r.is_active=1 AND c.token_hash=? AND s.accounting_enabled=1 AND CASE WHEN ?='flow_batch' THEN s.flow_enabled ELSE s.nat_enabled END=1),?,?,?,?,'processed',NULL,?)").bind(routerId,credential.token_hash,type,eventId,type,timestamp,records.length,digest);
+  try{
+   await env.DB.batch([claimExact,...statements,
+    env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId),
+    env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId)]);
+  }catch{
+   // A lost response after commit or concurrent identical delivery may
+   // have committed. Only a persisted matching digest can prove that.
+   try{const prior=await readExact();if(prior)return exactReply(prior);}catch{/* fail closed */}
+   return Response.json({success:false,error:"Exact receipt not committed; retry later."},{status:503,headers});
+  }
+  return Response.json({success:true,duplicate:false,accepted:records.length,router_id:routerId,event_id:eventId,event_type:type,record_count:records.length,payload_sha256:digest},{headers});
  }
  await env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,?,?,?)").bind(routerId,eventId,type,timestamp,records.length).run();
  const claim=await env.DB.prepare("UPDATE network_accounting_events SET processing_status='processing',lease_until=unixepoch()+120 WHERE router_id=? AND event_id=? AND event_type=? AND (processing_status='pending' OR (processing_status='processing' AND lease_until<unixepoch())) RETURNING id").bind(routerId,eventId,type).first<{id:number}>();
