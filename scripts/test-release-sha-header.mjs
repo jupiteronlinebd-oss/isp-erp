@@ -20,4 +20,8 @@ assert.ok(workflow.includes("EXPECTED_RELEASE_SHA: ${{ github.sha }}"), "Release
 assert.ok(workflow.includes("https://erp.jupiterbd.net/api/dashboard"), "Release verifier must request the custom domain");
 assert.ok(workflow.includes("x-jupiter-release-sha:"), "Release verifier must check the response header");
 assert.ok(workflow.includes("exit 1"), "Release verifier must fail closed on mismatches");
-console.log("PASS: immutable Worker release header is configured without database or token changes");
+const triggerBlock = workflow.slice(workflow.indexOf("\non:\n"),workflow.indexOf("\npermissions:"));
+assert.match(triggerBlock,/\n  workflow_dispatch:/,"Emergency workflow must remain manually callable");
+assert.doesNotMatch(triggerBlock,/\n  (?:push|pull_request|schedule|workflow_run):/,"No automatic competing deploy trigger");
+assert.match(workflow,/  deploy:\s*\n    if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/,"Deploy job must be explicitly dispatched on main");
+console.log("PASS: immutable Worker release header and manual-only emergency deployment policy");
