@@ -3,7 +3,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { AppState, Platform } from 'react-native';
 import { apiRequest, clearMobileSession, saveMobileSession, storedActorKind, type ActorKind, type MobileIdentity } from '@/lib/api';
 
-type LoginInput = { identifier: string; password: string };
+type LoginInput = { identifier: string; password: string; recoveryCode?: string };
 type AuthValue = { identity: MobileIdentity | null; loading: boolean; error: string; login(input: LoginInput): Promise<void>; logout(): Promise<void> };
 const AuthContext = createContext<AuthValue | null>(null);
 const asJson = async (response: Response) => response.json().catch(() => ({})) as Promise<any>;
@@ -111,12 +111,12 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     });
     return () => { cancelled = true; clearInterval(timer); clearInterval(heartbeatTimer); subscription.remove(); };
   }, [identity?.kind, identity?.staffId]);
-  const login = useCallback(async ({ identifier, password }: LoginInput) => {
+  const login = useCallback(async ({ identifier, password, recoveryCode }: LoginInput) => {
     setError('');
     const location = await locationPayload();
     const response = await apiRequest('/api/mobile/unified-login', {
       method: 'POST',
-      body: JSON.stringify({ identifier: identifier.trim(), password, ...location }),
+      body: JSON.stringify({ identifier: identifier.trim(), password, ...location, ...(recoveryCode?{mfa:{method:"recovery",code:recoveryCode.trim()}}:{}) }),
     });
     const body = await asJson(response);
     if (!response.ok || !body.success) throw new Error(body.error || 'Sign in failed.');
