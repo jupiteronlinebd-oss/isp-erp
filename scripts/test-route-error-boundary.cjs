@@ -177,9 +177,11 @@ const defaultConfig=JSON.parse(fs.readFileSync('docs/white-label/jupiter-default
 shellData={ui:{...defaultConfig,revision:1,customNav:false},brand:null,appearance:null,stats:null,subscription:null,sessionRole:'admin',sessionPermissions:['*'],assignedRoleNames:[],staffPhotoId:null,staffName:'Fixture'};
 shellPath='/customers';
 assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Publishing menu/layout settings must not restore the legacy palette');
-shellData.ui.theme.presets[0].light.primary='#9844CC';
+const shippedPrimary=defaultConfig.theme.presets[0].light.primary;
+const customPrimary=shippedPrimary.toLowerCase()==='#9844cc'?'#A12345':'#9844CC';
+shellData.ui.theme.presets[0].light.primary=customPrimary;
 assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'An explicit custom palette retains priority');
-shellData.ui.theme.presets[0].light.primary='#195d7a';
+shellData.ui.theme.presets[0].light.primary=shippedPrimary.toLowerCase()===shippedPrimary?shippedPrimary.toUpperCase():shippedPrimary.toLowerCase();
 assert.match(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'Colour case alone does not indicate customization');
 shellPath='/support';
 assert.doesNotMatch(renderToStaticMarkup(React.createElement(shell.default)),/data-list-reference="true"/,'The list palette does not affect other pages');
