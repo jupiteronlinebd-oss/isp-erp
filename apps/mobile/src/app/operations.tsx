@@ -1,3 +1,4 @@
+import { FttxNetworkPanel } from '@/components/fttx-network-panel';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -461,6 +462,7 @@ function StaffRecords({ identity, module, language }: { identity: MobileIdentity
     : module.key === 'reports' ? 'Report preview (up to 2,000 records)' : 'Recent records';
   const header = <View style={styles.contentHeader}>
     <Text style={styles.caption}>{t(sourceLabel)}</Text>
+    {module.key === 'network' && <FttxNetworkPanel identity={identity} data={data}/>}
     {canManageSupport && <Pressable accessibilityRole="button" onPress={() => { setSupportNotice(''); setSupportEdit({ kind: 'create' }); }} style={styles.button}><Text style={styles.buttonText}>{t('Create support ticket')}</Text></Pressable>}
     {!!supportNotice && <View style={styles.notice}><Text accessibilityRole="alert" style={styles.cardTitle}>{t(supportNotice)}</Text></View>}
     {tabs.length > 0 && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>{tabs.map(([key, label]) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === key }} key={key} onPress={() => chooseTab(key)} style={[styles.tab, tab === key && styles.tabSelected]}><Text style={[styles.tabText, tab === key && styles.tabTextSelected]}>{t(label)}</Text></Pressable>)}</ScrollView>}
