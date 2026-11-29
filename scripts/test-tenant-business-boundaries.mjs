@@ -85,6 +85,8 @@ async function fixture(tag,amount,port,digit){
   async run(){const result=sqlite.prepare(sql).run(...args);return {success:true,meta:{changes:Number(result.changes)}}}
  }}
  const env={DB:{prepare:statement},CACHE:{async get(k){return cache.get(k)??null},async put(k,v){cache.set(k,v)},async delete(k){cache.delete(k)}}};
+ sqlite.exec(readFileSync(new URL("../migrations/2026-11-29-staff-session-d1-authority.sql",import.meta.url),"utf8"));
+ env.DB.batch=async statements=>{sqlite.exec("BEGIN");try{const results=[];for(const s of statements)results.push(await s.run());sqlite.exec("COMMIT");return results}catch(error){sqlite.exec("ROLLBACK");throw error}};
  const staffToken=await auth.createAdminSession(env,1);
  const clientToken=await clients.createClientSession(env,1);
  return {env,sqlite,cache,staffToken,clientToken,agentToken,key,encrypted,routerPassword,password,name,amount,port,origin:"https://erp."+tag+".example.test"};
@@ -133,6 +135,40 @@ try{
  b.env.CACHE.get=async k=>k==="auth:revoked:"+b.staffToken?"1":realGet(k);
  assert.equal(await auth.getStaffSession(b.env,bearer(b,b.staffToken),false,{throwOnError:true}),null);
  b.env.CACHE.get=realGet;
+
+
+ // D1 session authority is opt-in, tenant-bound, revocable, and independent
+ // of KV availability. Legacy tokens are never promoted on a storage outage.
+ const d1a={...a.env,STAFF_SESSION_D1_MODE:"authoritative",PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:"isp-a",PAYMENT_POLICY_DB:{}};
+ const d1b={...b.env,STAFF_SESSION_D1_MODE:"authoritative",PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:"isp-b",PAYMENT_POLICY_DB:{}};
+ const down=async()=>{throw Error("KV temporary timeout")};
+ d1a.CACHE={get:down,put:down,delete:down};
+ d1b.CACHE={get:down,put:down,delete:down};
+ const aToken=await auth.createAdminSession(d1a,1,true,true),bToken=await auth.createAdminSession(d1b,1);
+ assert.equal((await auth.getStaffSession(d1a,bearer(a,aToken),false,{throwOnError:true}))?.staffId,1);
+ assert.equal((await auth.getStaffSession(d1b,bearer(b,bToken),false,{throwOnError:true}))?.staffId,1);
+ assert.equal(await auth.isStaffGeoEnforced(d1a,bearer(a,aToken)),true);
+ assert.equal(await auth.refreshStaffGeoVerification(d1a,bearer(a,aToken)),true);
+ assert.equal(await auth.getStaffSession(d1a,bearer(a,a.staffToken),false,{throwOnError:true}),null);
+ assert.equal(await auth.getStaffSession(d1a,bearer(a,bToken),false,{throwOnError:true}),null);
+ assert.equal(await auth.getStaffSession(d1b,bearer(b,aToken),false,{throwOnError:true}),null);
+ assert.equal(await auth.getStaffSession({...d1a,PAYMENT_POLICY_TENANT_ID:"isp-b"},bearer(a,aToken),false,{throwOnError:true}),null);
+ await assert.rejects(auth.getStaffSession({...d1a,PAYMENT_POLICY_TENANT_ID:undefined},bearer(a,aToken),false,{throwOnError:true}),/tenant identity/);
+ assert.equal(await auth.getStaffSession(a.env,bearer(a,aToken),false,{throwOnError:true}),null);
+ const aDigest=await auth.digestHex(aToken);
+ const record=a.sqlite.prepare("SELECT created_at_ms FROM staff_auth_session_records WHERE session_digest=?").get(aDigest);
+ a.sqlite.prepare("UPDATE staff_auth_session_records SET created_at_ms=?,last_activity_at_ms=?,expires_at_ms=? WHERE session_digest=?").run(record.created_at_ms-300000,record.created_at_ms-300000,record.created_at_ms+86400000,aDigest);
+ assert.equal((await auth.getStaffSession(d1a,bearer(a,aToken),true,{throwOnError:true}))?.staffId,1);
+ assert.ok(a.sqlite.prepare("SELECT last_activity_at_ms FROM staff_auth_session_records WHERE session_digest=?").get(aDigest).last_activity_at_ms>=record.created_at_ms);
+ await auth.destroyAdminSession(d1a,bearer(a,aToken));
+ assert.equal(await auth.getStaffSession(d1a,bearer(a,aToken),false,{throwOnError:true}),null);
+ assert.equal(await auth.refreshStaffGeoVerification(d1a,bearer(a,aToken)),false);
+ assert.ok(a.sqlite.prepare("SELECT revoked_at_ms FROM staff_auth_session_records WHERE session_digest=?").get(aDigest).revoked_at_ms);
+ const bDigest=await auth.digestHex(bToken);
+ const bRecord=b.sqlite.prepare("SELECT created_at_ms FROM staff_auth_session_records WHERE session_digest=?").get(bDigest);
+ b.sqlite.prepare("UPDATE staff_auth_session_records SET created_at_ms=?,last_activity_at_ms=?,expires_at_ms=? WHERE session_digest=?").run(bRecord.created_at_ms-300000,bRecord.created_at_ms-300000,bRecord.created_at_ms-100000,bDigest);
+ assert.equal(await auth.getStaffSession(d1b,bearer(b,bToken),false,{throwOnError:true}),null);
+ console.log("PASS D1-authoritative staff session: KV outage, isolated tenants, legacy deny, heartbeat, expiry, geo and revocation");
 
  // Reused codes across installations are valid, but ambiguous local codes fail closed.
  a.sqlite.prepare("INSERT INTO customers VALUES(2,'Ambiguous fixture',?,?,?,'active',NULL)").run(code,"other-user","192.168.1.11");
