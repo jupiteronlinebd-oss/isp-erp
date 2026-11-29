@@ -55,7 +55,7 @@ def strict_object(pairs):
 
 def reject_constant(_): raise ValueError("Nonfinite JSON")
 
-def examine(db,source,after,limit,spool=None,namespace=None):
+def examine(db,source,after,limit,spool=None,namespace=None,origin=None):
     # Explicit source selection prevents cross-router source inference. Cursor
     # is returned to the operator, not persisted or advanced automatically.
     if not 1<=limit<=500 or after<0:raise ValueError("Invalid batch window")
@@ -82,7 +82,7 @@ def examine(db,source,after,limit,spool=None,namespace=None):
         result["eligible"]+=1
         if spool is not None:
             verify_receiver_identity(db)
-            if forwarder.enqueue(spool,batch,namespace):result["staged"]+=1
+            if forwarder.enqueue(spool,batch,namespace,origin):result["staged"]+=1
             else:result["duplicate"]+=1
         result["last_rowid"]=rid
     verify_receiver_identity(db)
@@ -94,7 +94,7 @@ def anchor_at(db, source, rowid):
         raise ValueError("Source checkpoint missing; reconcile receiver restore or rotation")
     return hashlib.sha256(json.dumps(row,ensure_ascii=True,separators=(",",":")).encode()).hexdigest()
 
-def checkpointed_stage(db,spool,source,namespace,limit):
+def checkpointed_stage(db,spool,source,namespace,limit,origin=None):
     # This metadata lives only in the separate private forwarder spool.
     # Never change the existing receiver DB, D1, or the saved raw events.
     db_path,identity=verify_receiver_identity(db)
@@ -130,7 +130,7 @@ def checkpointed_stage(db,spool,source,namespace,limit):
         # Bound this staging window to available capacity; never drop records.
         slots=max(0,min(limit,forwarder.MAX_PENDING-(pending or 0),forwarder.MAX_ROWS-total))
         if slots:
-            result=examine(db,source,after,slots,spool,namespace)
+            result=examine(db,source,after,slots,spool,namespace,origin)
         else:
             result={"examined":0,"eligible":0,"unsupported":0,"staged":0,
                     "duplicate":0,"last_rowid":after,"blocked_at":None}
@@ -151,14 +151,13 @@ def checkpointed_stage(db,spool,source,namespace,limit):
     return result
 
 def sync_once(db,spool,source,namespace,router,limit,enable_send=False,token="",
-              drain_limit=20,retry_attempts=3,send=forwarder.post,pause=forwarder.time.sleep):
-    if spool.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()!=(router,namespace):
-        raise ValueError("Spool router/source binding mismatch")
+              drain_limit=20,retry_attempts=3,send=forwarder.post,pause=forwarder.time.sleep,origin=None):
+    forwarder.require_binding(spool,router,namespace,origin)
     if not 1<=limit<=500 or not 1<=drain_limit<=100 or not 1<=retry_attempts<=5:
         raise ValueError("Invalid sync bounds")
     if enable_send and not re.fullmatch(r"[a-fA-F0-9]{64}",token or ""):
         raise ValueError("Router token required in protected environment")
-    result=checkpointed_stage(db,spool,source,namespace,limit)
+    result=checkpointed_stage(db,spool,source,namespace,limit,origin)
     # An unsupported source row blocks delivery until reconciliation. Already
     # staged records remain intact; a capacity-only limit can still drain.
     result["delivery_attempted"]=bool(enable_send and result["blocked_at"] is None)
@@ -168,7 +167,8 @@ def sync_once(db,spool,source,namespace,router,limit,enable_send=False,token="",
         # A replaced receiver must not silently authorize old staged data.
         result["acked_batches"]=forwarder.drain(spool,router,token,drain_limit,
                                                   send=send,pause=pause,retry_attempts=retry_attempts,
-                                                  before_attempt=lambda:verify_receiver_identity(db))
+                                                  before_attempt=lambda:verify_receiver_identity(db),
+                                                  origin=origin,source=namespace)
     # Report post-drain headroom separately from the pre-stage window flag.
     # ACKed rows still consume the durable event-ID/digest ledger limit.
     # Never roll over, purge, or increase either limit automatically.
@@ -206,12 +206,13 @@ def main():
     p.add_argument("--spool")
     p.add_argument("--router-id",type=int)
     p.add_argument("--namespace")
+    p.add_argument("--erp-origin",help="Explicit provisioned HTTPS origin; immutable per spool")
     a=p.parse_args()
     if not 1<=len(a.source)<=200 or not 1<=a.limit<=500 or a.after_rowid<0:p.error("Invalid inspection range")
     staging=a.stage or a.sync_once
     if staging and (not a.spool or not a.router_id or a.router_id<1 or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",a.namespace or "")):
         p.error("Staging requires explicit verified router ID, namespace and private spool")
-    if not staging and any(x is not None for x in (a.spool,a.router_id,a.namespace)):
+    if not staging and any(x is not None for x in (a.spool,a.router_id,a.namespace,a.erp_origin)):
         p.error("Staging options require --stage or --sync-once")
     if a.enable_send and not a.sync_once:
         p.error("--enable-send requires --sync-once")
@@ -225,14 +226,14 @@ def main():
             receiver_path,spool_path=Path(a.db).resolve(),Path(a.spool).resolve()
             if receiver_path==spool_path or (spool_path.exists() and os.path.samefile(receiver_path,spool_path)):
                 raise ValueError("Spool must be a separate file")
-            with closing(forwarder.open_spool(a.spool,a.router_id,a.namespace)) as spool:
+            with closing(forwarder.open_spool(a.spool,a.router_id,a.namespace,a.erp_origin)) as spool:
                 if a.sync_once:
                     result=sync_once(db,spool,a.source,a.namespace,a.router_id,a.limit,
-                                     a.enable_send,token,a.drain_limit,a.retry_attempts)
+                                     a.enable_send,token,a.drain_limit,a.retry_attempts,origin=a.erp_origin)
                 else:
                     if spool.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oracle_sync_checkpoint'").fetchone():
                         raise ValueError("Use checkpointed sync for this bound spool")
-                    result=examine(db,a.source,a.after_rowid,a.limit,spool,a.namespace)
+                    result=examine(db,a.source,a.after_rowid,a.limit,spool,a.namespace,a.erp_origin)
         else:result=examine(db,a.source,a.after_rowid,a.limit)
     print(json.dumps(result,sort_keys=True))
     return 2 if result["blocked_at"] is not None or result.get("capacity_limited",False) or (a.enable_send and result["pending_batches"]>0) else 0

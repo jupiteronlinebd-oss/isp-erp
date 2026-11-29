@@ -141,4 +141,49 @@ class TestForwarder(unittest.TestCase):
                 builder.return_value.open.return_value=Reply(valid)
                 self.assertEqual(f.drain(db,1,token,pause=lambda _:None),1)
             db.close()
+    def test_explicit_https_destination_is_immutable(self):
+        origin="https://collector.example.invalid:8443"
+        for invalid in ("http://collector.example.invalid","https://user@collector.example.invalid",
+                        "https://collector.example.invalid/api","https://collector.example.invalid?",
+                        "https://collector.example.invalid#","https://collector.example.invalid:0",
+                        "https://collector.example.invalid:","https://collector.example.invalid\\evil",
+                        "https://collector.example.invalid%00","https://127.1","https://[::1]extra"):
+            with self.assertRaises(ValueError): f.configured_origin(invalid)
+        self.assertEqual(f.configured_origin("https://COLLECTOR.example.invalid:443/"),"https://collector.example.invalid")
+        self.assertEqual(f.configured_origin("https://[2001:db8::1]:8443"),"https://[2001:db8::1]:8443")
+        stamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+        row={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1","public_port":2,
+             "protocol":"tcp","mapping_started_at":stamp}
+        batch={"source_id":"origin-check","event_type":"nat_mapping_batch","timestamp":stamp,"records":[row]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"custom.db"
+            db=f.open_spool(path,1,"fixture",origin)
+            self.assertTrue(f.enqueue(db,batch,"fixture",origin))
+            payload=db.execute("SELECT payload FROM spool").fetchone()[0]
+            self.assertNotEqual(db.execute("SELECT source FROM binding").fetchone()[0],"fixture")
+            with patch.object(f.urllib.request,"build_opener") as builder:
+                with self.assertRaises(ValueError): f.drain(db,1,"a"*64)
+                with self.assertRaises(ValueError): f.drain(db,1,"a"*64,origin="https://other.example.invalid",source="fixture")
+                with self.assertRaises(ValueError): f.drain(db,1,"a"*64,origin=origin,source="other")
+                builder.assert_not_called()
+                builder.return_value.open.side_effect=urllib.error.HTTPError(origin,302,"redirect",{},io.BytesIO(b""))
+                self.assertEqual(f.drain(db,1,"a"*64,origin=origin,source="fixture"),0)
+                self.assertEqual(builder.return_value.open.call_args.args[0].full_url,
+                                 origin+"/api/network-accounting-ingest/1")
+                self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("pending",payload))
+            db.close()
+            with self.assertRaises(ValueError): f.open_spool(path,1,"fixture")
+            with self.assertRaises(ValueError): f.open_spool(path,1,"fixture","https://other.example.invalid")
+            db=f.open_spool(path,1,"fixture",origin)
+            self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("pending",payload))
+            db.close()
+            legacy=Path(tmp)/"legacy.db"
+            db=f.open_spool(legacy,1,"fixture")
+            self.assertTrue(f.enqueue(db,batch,"fixture"))
+            db.close()
+            with self.assertRaises(ValueError): f.open_spool(legacy,1,"fixture",origin)
+            db=f.open_spool(legacy,1,"fixture")
+            self.assertEqual(db.execute("SELECT source FROM binding").fetchone(),("fixture",))
+            self.assertEqual(db.execute("SELECT state,payload FROM spool").fetchone(),("pending",payload))
+            db.close()
 if __name__=="__main__":unittest.main()
