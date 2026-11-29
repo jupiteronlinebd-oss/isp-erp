@@ -1,3 +1,4 @@
+import {routerSnapshot,snapshotOwner} from "../lib/router-snapshot.server";
 import {routerMaintenance} from "../lib/router-maintenance.server";
 import {installationTenant} from "../lib/installation-identity.server";
 import {hardwareAccess} from "../lib/hardware-permissions.server";
@@ -27,12 +28,22 @@ export async function loader({request,context}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as AuthEnv;
   const router=await authorize(request,env,Number(new URL(request.url).searchParams.get("router_id")),false);
   if(router instanceof Response)return router;
-  return reply({success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
+  const actor=await getStaffSession(env,request);
+  return reply({snapshots:!!actor&&await snapshotOwner(env,actor),success:true,maintenance:await routerMaintenance(env.DB,router.id),modes:exposedModes(await modesFor(env.DB,router.id),router)});
 }
 export async function action({request,context}:ActionFunctionArgs) {
   if(request.method!=="POST")return reply({success:false,error:"POST required"},405);
   if(!isSameOrigin(request))return reply({success:false,error:"Origin rejected"},403);
   const env=context.cloudflare.env as AuthEnv & CascadeEnv;
+  if(request.headers.get("Content-Type")?.startsWith("multipart/form-data")){
+    const id=Number(new URL(request.url).searchParams.get("router_id")),router=await authorize(request,env,id,true);
+    if(router instanceof Response)return router;
+    const actor=await getStaffSession(env,request);
+    if(!actor||!await snapshotOwner(env,actor))return reply({success:false,error:"Snapshot access unavailable"},403);
+    const length=Number(request.headers.get("Content-Length"));
+    if(!Number.isSafeInteger(length)||length<=0||length>8*1024*1024+16384)return reply({success:false,error:"Snapshot size unavailable or exceeds limit"},413);
+    return routerSnapshot(env,actor,id,await request.formData());
+  }
   let body;try{body=await request.json() as any;}catch{return reply({success:false,error:"Invalid JSON"},400);}
   const router=await authorize(request,env,Number(body?.router_id),true);
   if(router instanceof Response)return router;

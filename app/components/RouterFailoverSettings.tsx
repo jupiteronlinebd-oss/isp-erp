@@ -4,12 +4,13 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
   endpoint_url:string|null;health_status:string;latency_ms:number|null;last_checked_at:string|null;
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
 type Maintenance={paused:number;revision:number;outage_delay_minutes:number|null};
-type SettingsResult={maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
+type SettingsResult={snapshots?:boolean;maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
 const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean}){
   const {t}=useUiLanguage();
   const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
+  const [snapshots,setSnapshots]=useState(false);
   const [maintenance,setMaintenance]=useState<Maintenance|null>(null);
   const [busy,setBusy]=useState(false),[message,setMessage]=useState("");
   useEffect(()=>{
@@ -31,7 +32,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
           const checked=await probe.json() as SettingsResult;
           if(probe.ok && checked.success)latest=checked.modes;
         }
-        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);}
+        if(!controller.signal.aborted){setLive(latest);setMaintenance(j.maintenance);setSnapshots(j.snapshots===true);}
       }catch(e){if(!controller.signal.aborted)setMessage(e instanceof Error?e.message:"Connection check failed");}
       finally{loading=false;}
     }
@@ -68,6 +69,14 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
      <form onSubmit={e=>{e.preventDefault();const value=delay??String(maintenance.outage_delay_minutes??"");void updateMaintenance(!!maintenance.paused,value===""?null:Number(value));}}>
       <label>Outage alert delay (minutes) <input type="number" min="1" max="1440" value={delay??maintenance.outage_delay_minutes??""} placeholder="Use alert rule" onChange={e=>setDelay(e.target.value)}/></label> <button disabled={busy||delay===null}>Save delay</button>
      </form></div>}
+    {snapshots&&canManage&&<details><summary>Encrypted router configuration snapshots</summary>
+      <form method="post" encType="multipart/form-data" action={url+"?router_id="+id} target="_blank">
+       <label>Current administrator password <input name="current_password" type="password" autoComplete="current-password" required/></label>
+       <label>Native RouterOS backup <input type="file" name="backup" accept=".backup"/></label>
+       <button name="kind" value="archive">Archive .backup</button>
+       <button name="kind" value="backup">Download latest .backup</button>
+       <button name="kind" value="rsc">Download latest router export (.rsc)</button>
+      </form></details>}
     {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+labels[active.mode_key]:t("No confirmed active path")}</strong>}
     {(draft??live).map(m=>{
       const state=live.find(r=>r.mode_key===m.mode_key)??m;

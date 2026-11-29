@@ -119,3 +119,31 @@ assert.equal((await installationGate(managed,"https://other.example")).status,40
 sqlite.exec("UPDATE saas_installation_guard SET blocked=1");
 assert.equal((await installationGate(managed)).status,403);
 console.log("PASS managed heartbeat signature, replay, domain and suspension");
+
+{
+const {routerSnapshot}=require("../app/lib/router-snapshot.server.ts");
+const {hashPassword}=require("../app/lib/auth.server.ts");
+const archiveDb=new DatabaseSync(":memory:");
+archiveDb.exec("CREATE TABLE staff(id INTEGER PRIMARY KEY,is_active);INSERT INTO staff VALUES(1,1);CREATE TABLE enterprise_staff_scopes(staff_id);CREATE TABLE staff_branch_scopes(staff_id);CREATE TABLE staff_auth(staff_id,password_hash,password_salt,password_iterations);CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id UNIQUE);CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY);INSERT INTO erp_mikrotik_routers VALUES(12);CREATE TABLE system_logs(level,category,message,staff_id,created_at DEFAULT CURRENT_TIMESTAMP);CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);");
+archiveDb.exec(readFileSync("migrations/2026-12-04-router-native-snapshots.sql","utf8"));
+const staffPass="synthetic-admin-pass",hash=await hashPassword(staffPass);
+archiveDb.prepare("INSERT INTO staff_auth VALUES(1,?,?,?)").run(hash.passwordHash,hash.passwordSalt,hash.iterations);
+function archiveStatement(sql,values=[]){
+ const q=archiveDb.prepare(sql);
+ return {bind:(...args)=>archiveStatement(sql,args),first:()=>q.get(...values),run:()=>({meta:q.run(...values)})};
+}
+const blobs=new Map(),archiveEnv={DB:{prepare:archiveStatement,batch:async statements=>{
+ archiveDb.exec("BEGIN");try{const result=statements.map(s=>s.run());archiveDb.exec("COMMIT");return result;}catch(e){archiveDb.exec("ROLLBACK");throw e;}
+}},PAYMENT_POLICY_MODE:"owner_standalone",BACKUP_ENCRYPTION_KEY:"ad".repeat(32),BACKUPS:{put:async(k,v)=>blobs.set(k,new Uint8Array(v)),get:async k=>blobs.has(k)?{arrayBuffer:async()=>blobs.get(k).slice().buffer}:null}};
+const form=new FormData(),fixture=new Uint8Array([12,7,84,95,0,8,17]);
+form.set("current_password",staffPass);form.set("kind","archive");form.set("backup",new File([fixture],"router.backup"));
+const snapshotActor={staffId:1,role:"admin"};
+assert.equal((await routerSnapshot(archiveEnv,snapshotActor,12,form)).status,201);
+assert.notDeepEqual([...blobs.values()][0],fixture);
+form.set("kind","backup");form.delete("backup");
+assert.equal((await routerSnapshot(archiveEnv,snapshotActor,19,form)).status,404);
+assert.deepEqual(new Uint8Array(await (await routerSnapshot(archiveEnv,snapshotActor,12,form)).arrayBuffer()),fixture);
+form.set("current_password","incorrect");
+assert.equal((await routerSnapshot(archiveEnv,snapshotActor,12,form)).status,403);
+console.log("PASS encrypted native snapshot archive, router scope, reauthentication and exact-byte download");
+}
