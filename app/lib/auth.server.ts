@@ -136,7 +136,7 @@ export const destroyStaffSession=destroyAdminSession;
 export async function currentStaffPermissions(db:D1Database,staffId:number,role:string):Promise<string[]>{
  if(role==="admin"||role==="super_admin")return ["*"];
  const [assigned,overrides]=await Promise.all([
-  retrySessionRead(()=>db.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>()),
+  retrySessionRead(()=>db.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id AND r.is_active=1 JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>()),
   retrySessionRead(()=>db.prepare("SELECT p.permission_key,o.allowed FROM hrm_staff_permission_overrides o JOIN permissions p ON p.id=o.permission_id WHERE o.staff_id=?").bind(staffId).all<{permission_key:string;allowed:number}>())
  ]);
  const effective=new Set((assigned.results||[]).map(p=>p.permission_key));

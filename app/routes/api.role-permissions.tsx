@@ -12,7 +12,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   const {results}=await env.DB.prepare(
     "SELECT r.role_key,r.role_name,p.permission_key,p.module,p.action,COALESCE(rp.allowed,0) AS allowed "+
     "FROM roles r CROSS JOIN permissions p LEFT JOIN role_permissions rp ON rp.role_id=r.id AND rp.permission_id=p.id "+
-    "WHERE r.role_key<>'super_admin' ORDER BY r.role_name,p.module,p.action"
+    "WHERE r.role_key<>'super_admin' AND r.is_active=1 ORDER BY r.role_name,p.module,p.action"
   ).all();
   return Response.json({success:true,data:results},{headers:{"Cache-Control":"no-store"}});
 }
@@ -29,7 +29,7 @@ export async function action({context,request}:ActionFunctionArgs) {
   const permissionKey=typeof input.permission_key==="string"?input.permission_key.trim():"";
   if(typeof input.allowed!=="boolean"||!roleKey||!permissionKey) return Response.json({success:false,error:"role_key, permission_key and boolean allowed are required"},{status:400});
   if(roleKey==="super_admin"||roleKey==="admin") return Response.json({success:false,error:"Built-in administrator permissions are protected"},{status:403});
-  const role=await env.DB.prepare("SELECT id FROM roles WHERE role_key=?").bind(roleKey).first<{id:number}>();
+  const role=await env.DB.prepare("SELECT id FROM roles WHERE role_key=? AND is_active=1").bind(roleKey).first<{id:number}>();
   const permission=await env.DB.prepare("SELECT id FROM permissions WHERE permission_key=?").bind(permissionKey).first<{id:number}>();
   if(!role||!permission) return Response.json({success:false,error:"Role or permission not found"},{status:404});
   try{
