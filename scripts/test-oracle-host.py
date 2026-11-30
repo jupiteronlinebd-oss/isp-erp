@@ -735,6 +735,37 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
         self.assertNotIn(b"PRIVATE-PASSWORD", raw)
 
+    def test_durable_measurement_identity_rejects_coerced_ids(self):
+        self.failure = "outage"
+        with self.assertRaises(OSError):
+            self.collect()
+        pending = next((self.state/"router-measurements").iterdir())
+        original = pending.read_bytes()
+        self.failure = None
+        for staged in (False, True):
+            path = pending
+            if staged:
+                path = pending.with_name(pending.name + ".staging")
+                pending.rename(path)
+            for key in ("router_id", "telemetry_router_id", "device_id"):
+                with self.subTest(staged=staged, key=key):
+                    record = json.loads(original)
+                    record["binding"][key] = float(record["binding"][key])
+                    path.write_text(json.dumps(record))
+                    saved = path.read_bytes()
+                    with self.assertRaisesRegex(ValueError, "observation scope changed"):
+                        self.collect()
+                    self.assertEqual(path.read_bytes(), saved)
+                    self.assertEqual(len(self.reads), 1)
+                    self.assertEqual(len(self.sends), 1)
+            path.write_bytes(original)
+            if staged:
+                path.rename(pending)
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(self.sends[0], self.sends[1])
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+
     def test_incomplete_stage_is_preserved_without_repoll(self):
         self.failure = "outage"
         with self.assertRaises(OSError):

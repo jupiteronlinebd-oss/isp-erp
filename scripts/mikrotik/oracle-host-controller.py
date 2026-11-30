@@ -517,6 +517,14 @@ def persist_pending(fd, name, record):
     os.fsync(fd)
 
 
+def exact_measurement_record(record, binding):
+    """Reject malformed or numerically coerced identities in durable samples."""
+    return (type(record) is dict and set(record) == {"binding", "body"}
+            and type(record["binding"]) is dict
+            and set(record["binding"]) == set(binding)
+            and exact_fields(record["binding"], binding, binding))
+
+
 def recover_pending(fd, name, binding, descriptor, probe, clock):
     stage_name = name + ".staging"
     stage = read_pending(fd, stage_name, probe)
@@ -524,7 +532,7 @@ def recover_pending(fd, name, binding, descriptor, probe, clock):
     if stage is None:
         return current
     record, inode = stage
-    if set(record) != {"binding", "body"} or record["binding"] != binding:
+    if not exact_measurement_record(record, binding):
         raise ValueError("staged observation scope changed; retained")
     measurement_ack(binding["router_id"], descriptor, record["body"], clock, allow_stale=True)
     if current is not None:
@@ -559,7 +567,7 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
     if loaded is None:
         return False
     record, inode = loaded
-    if set(record) != {"binding", "body"} or record["binding"] != binding:
+    if not exact_measurement_record(record, binding):
         raise ValueError("pending observation scope changed; retained")
     body = record["body"]
     now = clock() if clock else datetime.now(timezone.utc)
