@@ -22,11 +22,15 @@ export async function settingsTabAccess(env:PaymentPolicyEnv,s:StaffSession) {
   const payments=canViewPaymentSettings(s),roles=s.role==="admin"||s.role==="super_admin";
   let mfs=false;
   if (payments && roles && hasPermission(s,"payment.configure") && hasPermission(s,"payments.settlement.settings")) {
-    const [scope,policy]=await Promise.all([paymentBranchScope(env,s).catch((error:unknown)=>{
-      if(/no such table: staff_branch_scopes/i.test(String(error)))return [];
-      throw error;
-    }),readPaymentPolicy(env)]);
-    mfs=canManageMfs(s,paymentPortalTenant(env),scope===null,policy);
+    // Optional navigation must not take down Settings or Staff Permissions when
+    // scope verification is temporarily unavailable. Deny only this tab; the
+    // payment route still performs its own authoritative permission checks.
+    try {
+      const [scope,policy]=await Promise.all([paymentBranchScope(env,s),readPaymentPolicy(env)]);
+      mfs=canManageMfs(s,paymentPortalTenant(env),scope===null,policy);
+    } catch {
+      mfs=false;
+    }
   }
   return {payments,mfs,roles,settlements:hasPermission(s,"payments.settlement.view")};
 }
