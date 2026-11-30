@@ -19,7 +19,7 @@ type Snapshot={card?:import("../lib/router-card").RouterCardData;neighbors?:impo
   rows:ResultRow[];hasMore:boolean;packages:{id:number;name:string}[]};
 type Props=NetworkLocationOptions & {routers:Router[];registrations:{id:number;name:string;telemetry_online:number;last_seen_at:string|null}[];
   canAdd:boolean;canManage:boolean;onAdd:()=>void;onEdit:(id:number)=>void;onScripts:(id:number)=>void;onRadius:(routerId:number)=>void;onRecord:(id:number)=>void;
-  onRegistration:(id:number)=>void;filter:ReactNode;onRefresh:()=>Promise<void>};
+  canEditTelemetry:boolean;onCollection:(id:number)=>void;onRegistration:(id:number)=>void;filter:ReactNode;onRefresh:()=>Promise<void>};
 const api="/api/mikrotik/workspace";
 async function fetchResult<T>(url:string,init?:RequestInit):Promise<T>{
   const res=await fetch(url,{credentials:"same-origin",cache:"no-store",...init});
@@ -159,7 +159,7 @@ export function MikrotikWorkspace(props:Props){
         {s.policy.routes.some(m=>m.enabled)&&<button disabled={busy} onClick={()=>act(r.id,"test")}>Test connection</button>}
         {s.policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)&&<button onClick={()=>void openInstaller(r.id)}>2-Script Installer</button>}
         {canSync(s)&&<><button onClick={()=>{choose(r.id);navigate("discovery")}}>Auto-discovery</button><button className="mk-w-primary" disabled={busy} onClick={()=>act(r.id,"discover")}>Sync Now</button></>}</>}<button onClick={()=>props.onRecord(r.id)}>Record settings</button></footer>}{props.canManage&&r.can_edit&&!r.is_active&&<footer><button onClick={()=>props.onRecord(r.id)}>Record settings</button></footer>}</article>})}
-    {routerId===null&&props.registrations.map(r=><article key={"telemetry-"+r.id}><header><h3>{r.name}</h3><strong className="mk-w-pill" data-online={!!r.telemetry_online}>{r.telemetry_online?"Online":r.last_seen_at?"Offline":"No heartbeat"}</strong></header><p>Standalone HTTPS registration</p><small>{localTime(r.last_seen_at)}</small>{props.canManage&&<footer><button onClick={()=>props.onRegistration(r.id)}>Edit registration</button></footer>}</article>)}</div></>:
+    {routerId===null&&props.registrations.map(r=><article key={"telemetry-"+r.id} data-registration-type="standalone-https"><header><h3>{r.name}</h3><strong className="mk-w-pill" data-online={!!r.telemetry_online}>{r.telemetry_online?"Online":r.last_seen_at?"Offline":"No heartbeat"}</strong></header><p>Standalone HTTPS registration</p><small>{localTime(r.last_seen_at)}</small>{props.canManage&&props.canEditTelemetry&&<footer><button onClick={()=>props.onRegistration(r.id)}>Edit registration</button><button onClick={()=>props.onCollection(r.id)}>Collection settings</button></footer>}</article>)}</div></>:
     active&&current?<><div className="mk-w-toolbar"><h2>{workspaceTabs[tab]}</h2><span>{props.routers.find(r=>r.id===current)?.name}</span>
       {tab==="discovery"&&active.rights.assign&&<button onClick={()=>move(true)}>Assign Branch / POP</button>}
       {tab==="discovery"&&canSync(active)&&<button disabled={busy} onClick={()=>act(current,"discover")}>Sync inventory</button>}

@@ -501,7 +501,7 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
   const label: React.CSSProperties = { display:"grid",gap:6,fontSize:13,fontWeight:600,color:"#34465a" };
   const button: React.CSSProperties = { border:0,borderRadius:8,padding:"11px 16px",background:"#1e415c",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" };
   return <div className="nm-router-setup" style={{width:"100%",minWidth:0,display:"grid",gap:12}}>
-    <MikrotikWorkspace branches={branches} pops={pops} routers={visibleInventory} registrations={visibleTelemetry} canAdd={canAdd&&canManage&&!routerLoadError} canManage={canManage&&!routerLoadError}
+    <MikrotikWorkspace branches={branches} pops={pops} routers={visibleInventory} registrations={visibleTelemetry} canEditTelemetry={canEditTelemetry} onCollection={id=>setCollectionTarget({kind:"telemetry",id})} canAdd={canAdd&&canManage&&!routerLoadError} canManage={canManage&&!routerLoadError}
       onAdd={()=>openRouterConnection()} onEdit={id=>{const r=savedRouters.find(row=>row.id===id);if(r?.can_edit&&r.is_active===1)openRouterSettings(r)}}
       onScripts={id=>{setScriptRouterId(id);setAgentTokenResult(null);setAgentTokenError("");setAux("scripts")}}
       onRecord={id=>{setScriptRouterId(id);setAux("record")}} onRadius={id=>{setScriptRouterId(id);setAux("radius")}} onRegistration={id=>{setRequestedRegistration({id});setAux("registration")}}
@@ -631,7 +631,8 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
         <small style={{color:"#6b4b70"}}>{t("Hiding clears the one-time installer and token from this screen. If you lose it before the router checks in, stage a fresh key; the current key remains valid meanwhile.")}</small>
       </div>:null}
     </WorkspaceDialog>}
-    {aux==="registration"&&canManage&&!routerLoadError&&<WorkspaceDialog title="HTTPS registration" close={()=>{setAux(null);setRequestedRegistration(null)}}>
+    {collectionTarget?.kind==="telemetry"&&selectedCollectionRouter&&canEditTelemetry&&canManage&&!routerLoadError&&<WorkspaceDialog title="Collection settings" close={()=>setCollectionTarget(null)}><RouterCollectionSettings kind="telemetry" id={selectedCollectionRouter.id} name={selectedCollectionRouter.name} canManage={canManage}/></WorkspaceDialog>}
+    {aux==="registration"&&canEditTelemetry&&canManage&&!routerLoadError&&<WorkspaceDialog title="HTTPS registration" close={()=>{setAux(null);setRequestedRegistration(null)}}>
     <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage} setupVisibleInSettings={Boolean(settingsTelemetryId)} branches={branches} pops={pops} requestedRegistration={requestedRegistration} onRegistrationChanged={reloadRouters}/>
     </WorkspaceDialog>}
     {aux==="radius"&&canManage&&<WorkspaceDialog title="RADIUS Accounting" close={()=>setAux(null)}>

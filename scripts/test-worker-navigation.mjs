@@ -25,7 +25,9 @@ scopes.exec(`
 for (const name of ["2026-12-02-direct-pop-scopes.sql", "2026-12-02-hardware-permissions.sql"]) {
   scopes.exec(readFileSync(new URL("../migrations/"+name, import.meta.url), "utf8"));
 }
+let workspaceEnabled=true;
 const env = {
+  PAYMENT_POLICY_MODE:'owner_standalone',
   CACHE: { get: async key => key === "auth:session:" + token ? JSON.stringify({staffId:1,createdAt:Date.now()}) : null },
   DB: { prepare(sql) {
     if (/\bFROM enterprise_staff_scopes sc\s+LEFT JOIN scope_hardware_permissions p\b/i.test(sql)) {
@@ -42,6 +44,7 @@ const env = {
         throw Error("Unexpected query: " + sql);
       },
       async all() {
+        if (sql.includes("FROM settings WHERE key LIKE")) return {results: workspaceEnabled?[]:[{key:"enterprise.owner_standalone.mikrotik_workspace",value:"off"}]};
         if (sql.includes("staff_role_assignments") || sql.includes("hrm_staff_permission_overrides")) return {results:[]};
         throw Error("Unexpected query: " + sql);
       }
@@ -98,6 +101,9 @@ scopes.exec(`
   INSERT INTO scope_hardware_permissions VALUES ('branch:3','[]'),('pop:7','["mikrotik.view"]');
 `);
 const setupRequest = () => request("/modules/mikrotik/telemetry/setup", {headers:{Authorization:"Bearer "+token,Accept:"text/html"}});
+workspaceEnabled=false;
+assert.equal((await setupRequest()).status,404);
+workspaceEnabled=true;
 const denied = await setupRequest();
 assert.equal(denied.status,403);
 assert.equal((await denied.json()).error,"Hardware permission denied");

@@ -26,6 +26,7 @@ function loadLocalTypescript(filename) {
   vm.runInNewContext(javascript, {
     exports: values, Response, structuredClone,
     require(specifier) {
+      if (specifier.endsWith('.css')) return {};
       if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
       if (specifier === 'react-router') return {Link:require('react-router').Link,NavLink:require('react-router').NavLink,useLoaderData:()=>routeData};
       // Downloads never run during SSR; fail if the real setup card tries one.
@@ -115,6 +116,8 @@ vm.runInNewContext(output, {
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
     if (specifier.startsWith("../lib/hardware-permissions")) return loadLocalTypescript("app/lib/"+specifier.split("/").at(-1)+".ts");
+    if (specifier === '../lib/mikrotik-workspace.server') return {tenantForWorkspace:async()=>"test-installation"};
+    if (specifier === '../components/MikrotikWorkspace') return loadLocalTypescript('app/components/MikrotikWorkspace.tsx');
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
@@ -276,7 +279,8 @@ async function verifyNetworkInventoryLoaderFailures() {
       if (failures.includes(table + '-prepare')) throw Error('Fixture prepare failure');
       return {
         bind(...args) {
-          if (table === 'devices' || table === 'routers') assert.equal(args.length, 2);
+          if (table === 'devices') assert.equal(args.length, 2);
+          if (table === 'routers') assert.deepEqual(args,['test-installation',1,7]);
           return {
             async all() {
               if (failures.includes(table)) throw Error('Fixture read failure');
@@ -310,16 +314,16 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(portInput,/\btype="number"/);
   assert.match(portInput,/\bmin="1"/);
   assert.match(portInput,/\bmax="65535"/);
-  assert.match(portInput,/\bvalue="8729"/);
+  assert.match(portInput,/\bvalue=""/,"New registrations require an operator-supplied port");
   assert.match(settingsDialog,/class="nm-dialog-footer"/);
   assert.match(settingsDialog,/form="nm-direct-router-form"/);
   assert.match(settingsDialog,/Generate Router Script/);
   assert.doesNotMatch(settingsDialog,/OLT detected: [0-9]+|ONU count: [0-9]+/,'No synthetic device counts');
 
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
-  assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
-  const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';
-  assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit<\/button>/);
+  assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('No heartbeat'));
+  const standaloneAction = html => html.match(/<article[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/article>/)?.[1] ?? '';
+  assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit registration<\/button>/);
   assert.match(standaloneAction(initialHtml), /Collection settings/);
   assert.match(initialHtml, /name="collection_on"[^>]*><option value="off" selected="">(?:All off|সব বন্ধ)<\/option><option value="on">(?:All on|সব চালু)<\/option>/);
   routeData = {...routeData,canEditTelemetry:false};
@@ -338,8 +342,8 @@ async function verifyNetworkInventoryLoaderFailures() {
   const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
-  assert.deepEqual(Array.from(network.children,item=>item.label),['Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Online Clients Monitoring']);
-  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[0,2,4,5,6,1,3]);
+  assert.deepEqual(Array.from(network.children,item=>item.label),['Network & Device Management','Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Online Clients Monitoring']);
+  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[7,0,2,4,5,6,1,3]);
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   const router=network.children.find(item=>item.label==='MikroTik');
@@ -393,9 +397,9 @@ async function verifyNetworkInventoryLoaderFailures() {
   routeData = missingRouter;
   useRealLanguage = false; language = 'en';
   const routerHtml = renderToStaticMarkup(React.createElement(exported.default));
-  assert.match(routerHtml, /Router list temporarily unavailable/,
+  assert.match(routerHtml, /Router inventory unavailable/,
     'A failed router read must not report that zero routers are registered');
-  assert.match(routerHtml, /Active Routers \(\?\)/,
+  assert.doesNotMatch(routerHtml, /Active Routers \(0\)|No routers registered|Total PPPoE/,
     'A failed router read must not show a fabricated zero count');
   assert.doesNotMatch(routerHtml, /Add \/ Update Router · Test & Save/,
     'A failed router read must disable router creation');
@@ -547,7 +551,7 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
 }).catch(error => { console.error(error); process.exitCode = 1; });
 
  // The exact-ID API edit is separate from the old metadata / add registration path.
- assert.match(source,/name="op" value="edit-api-ssl"/);
+ assert.match(source,/name="op" value=\{dialogRouter\?"edit-api-ssl":"save-test"\}/);
  assert.match(source,/name="password" type="password" autoComplete="new-password"/);
  assert.match(source,/\/network\/nms\?device_id=/);
  const workerSource=fs.readFileSync('workers/app.ts','utf8');
