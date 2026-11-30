@@ -1,0 +1,156 @@
+import {deviceOverrides} from "./device-visibility.server";
+import {featureEnabled} from "./enterprise-controls.server";
+import {hardwareAccess} from "./hardware-permissions.server";
+import {hardwareAllowed,type HardwareRight} from "./hardware-permissions";
+import {hasPermission,type AuthEnv,type StaffSession} from "./auth.server";
+import {encryptNmsSnmpCredential} from "./nms-snmp-secret.server";
+import {tenantForWorkspace,unavailable,workspacePolicy} from "./mikrotik-workspace.server";
+import {allowed,deviceModes,families,rightsKeys,type Family,type Inventory,type Device,type Mode,type Vendor} from "./device-workspace";
+
+type Env=AuthEnv&{NID_ENCRYPTION_KEY?:string};
+type Place={branch_id:number|null;pop_id:number|null};
+type StoredMode=Omit<Mode,"secret"|"hasSecret">&{cipher?:string};
+type Config={modes:StoredMode[];direction:string;interval:number|null;retries:number|null};
+type InventoryRow=Place&{id:number;name:string;kind:string;brand:string;location:string;firmware_version:string|null;last_seen:string|null;config_json:string|null;role:string|null;vendor_key:string|null;revision:number|null};
+export async function deviceContext(env:Env,actor:StaffSession){
+  if(!await featureEnabled(env,"network_device_workspace"))return unavailable(404,"Device management is off.");
+  const tenant=await tenantForWorkspace(env),access=await hardwareAccess(env.DB,actor);
+  const disabled=await deviceOverrides(env.DB,tenant,actor.role);
+  if(!await featureEnabled(env,"mikrotik_workspace"))disabled.push("family.mikrotik");
+  function grant(f:Family,op:"view"|"add"|"edit",place?:Place){
+    return allowed(disabled,"family."+f)&&hardwareAllowed(access,(f+"."+op) as HardwareRight,place?.branch_id,place?.pop_id)&&
+      (access.head||hasPermission(actor,"network."+f+"."+(op==="view"?"view":"manage")));
+  }
+  const scope={tenant,access,disabled,actor,grant};return scope;
+}
+type Scope=Awaited<ReturnType<typeof deviceContext>>;
+export async function deviceWorkspaceVisible(env:Env,actor:StaffSession){
+  const scope=await deviceContext(env,actor);
+  return Object.keys(families).some(f=>scope.grant(f as Family,"view"));
+}
+function viewMode({cipher,...mode}:StoredMode,edit:boolean):Mode {
+  return {...mode,host:edit?mode.host:"",port:edit?mode.port:"",username:edit?mode.username:"",profile:edit?mode.profile:undefined,hasSecret:edit&&!!cipher};
+}
+async function vendors(db:D1Database):Promise<Vendor[]>{
+  const rows=await db.prepare("SELECT vendor_key,label,family,modes_json FROM network_workspace_vendors ORDER BY rowid").all<{vendor_key:string;label:string;family:Family;modes_json:string}>();
+  return rows.results.map(v=>({key:v.vendor_key,label:v.label,family:v.family,modes:JSON.parse(v.modes_json)}));
+}
+const scopedInventory=`SELECT d.id,d.name,lower(coalesce(d.device_type,d.type)) kind,coalesce(d.vendor,d.brand,'') brand,
+ d.branch_id,d.pop_id,coalesce(p.name,b.name,'') location,d.firmware_version,d.last_seen,m.config_json,m.role,m.vendor_key,m.revision
+ FROM network_devices d JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
+ LEFT JOIN network_workspace_devices m ON m.device_id=d.id LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id
+ WHERE (m.tenant_id IS NULL OR m.tenant_id=i.tenant_id) AND lower(coalesce(d.status,''))<>'archived'
+ AND (lower(coalesce(d.device_type,d.type))<>'router' OR d.mikrotik_router_id IS NULL)`;
+function familyOf(row:InventoryRow,catalog:Vendor[]):Family|undefined{
+  const mapped=catalog.find(v=>v.key===row.vendor_key)?.family;
+  if(mapped)return mapped;
+  if(row.kind==="router")return /mikrotik/i.test(row.brand)?undefined:"switch";
+  if(["olt","switch","collector"].includes(row.kind))return row.kind as Family;
+}
+async function writeScope(env:Env,s:Scope,f:Family,place:Place,edit:boolean){
+  if(!s.grant(f,"view",place)||!s.grant(f,edit?"edit":"add",place))return unavailable(403,"Location outside your permissions.");
+  if(!s.access.head&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id IS ?) AND access_level IN ('write','full') UNION ALL SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=? AND pop_id=? AND ? IS NULL LIMIT 1").bind(s.actor.staffId,place.branch_id,place.pop_id,s.actor.staffId,place.pop_id,place.branch_id).first())return unavailable(403,"Location requires write access.");
+}
+export async function deviceInventory(env:Env,s:Scope):Promise<Inventory>{
+  const db=env.DB,catalog=await vendors(db);
+  if(!s.access.head&&!Object.keys(families).some(f=>s.grant(f as Family,"view")))return unavailable(403,"Device access required.");
+  const [legacy,routers,branches,pops]=await Promise.all([
+    db.prepare(scopedInventory+" ORDER BY d.name").bind(s.tenant).all<InventoryRow>(),
+    s.grant("mikrotik","view")?db.prepare(`SELECT r.id,r.name,r.branch_id,r.pop_id,coalesce(p.name,b.name,'') location,m.role,
+     (SELECT max(t.received_at) FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id WHERE n.mikrotik_router_id=r.id AND n.is_active=1) seen
+     FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_managed_routers m ON m.router_id=r.id
+     WHERE r.is_active=1 AND (m.tenant_id=? OR m.router_id IS NULL) ORDER BY r.name`).bind(s.tenant).all<Place&{id:number;name:string;location:string;role:string|null;seen:string|null}>():{results:[]},
+    db.prepare("SELECT id,name FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string}>(),
+    db.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' ORDER BY name").all<{id:number;name:string;branch_id:number|null}>()
+  ]);
+  const devices:Device[]=[];
+  for(const r of legacy.results){
+    const family=familyOf(r,catalog);if(!family||!s.grant(family,"view",r))continue;
+    const config:Config=r.config_json?JSON.parse(r.config_json):{modes:[],direction:"off",interval:null,retries:null};
+    const vendor=catalog.find(v=>v.key===r.vendor_key);
+    const canEdit=s.grant(family,"edit",r)&&allowed(s.disabled,"action.edit")&&(s.access.head||!!await db.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id IS ?) AND access_level IN ('write','full') UNION ALL SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=? AND pop_id=? AND ? IS NULL").bind(s.actor.staffId,r.branch_id,r.pop_id,s.actor.staffId,r.pop_id,r.branch_id).first());
+    devices.push({id:r.id,name:r.name,family,vendor:vendor?.label||r.brand||r.kind,vendorKey:vendor?.key??null,role:r.role||r.kind,
+      branch_id:r.branch_id,pop_id:r.pop_id,location:r.location,modes:config.modes.filter(m=>allowed(s.disabled,"mode."+m.key)).map(m=>viewMode(m,canEdit)),
+      interval:config.interval,retries:config.retries,direction:config.direction,revision:r.revision??0,seen:r.last_seen,online:null,canEdit,metrics:{"OS version":r.firmware_version}});
+  }
+  const ids=JSON.stringify(devices.map(d=>d.id));
+  const [samples,onus,pons]=await Promise.all([
+    db.prepare(`SELECT device_id,metric_key,coalesce(metric_value,metric_text) value,source_timestamp FROM (SELECT *,row_number() OVER(PARTITION BY device_id,metric_key ORDER BY julianday(source_timestamp) DESC,id DESC) rank FROM nms_metric_samples WHERE entity_kind='device' AND device_id IN(SELECT value FROM json_each(?))) WHERE rank=1`).bind(ids).all<{device_id:number;metric_key:string;value:string|number|null;source_timestamp:string}>(),
+    db.prepare("SELECT olt_device_id id,sum(status='online') online,sum(status='los') los,max(last_seen_at) seen FROM nms_olt_onus WHERE olt_device_id IN(SELECT value FROM json_each(?)) GROUP BY olt_device_id").bind(ids).all<{id:number;online:number;los:number;seen:string}>(),
+    db.prepare("SELECT device_id id,sum(lower(status) IN ('up','active','online')) active FROM olt_pon_ports WHERE device_id IN(SELECT value FROM json_each(?)) GROUP BY device_id").bind(ids).all<{id:number;active:number}>()
+  ]);
+  for(const d of devices){
+    for(const m of samples.results.filter(r=>r.device_id===d.id)){d.metrics[m.metric_key]=m.value;if(!d.seen||Date.parse(m.source_timestamp)>Date.parse(d.seen))d.seen=m.source_timestamp}
+    const onu=onus.results.find(r=>d.family==="olt"&&r.id===d.id),pon=pons.results.find(r=>d.family==="olt"&&r.id===d.id);
+    if(onu){d.metrics["ONUs online"]=onu.online;d.metrics["ONUs LOS"]=onu.los;if(!d.seen||Date.parse(onu.seen)>Date.parse(d.seen))d.seen=onu.seen}
+    if(pon)d.metrics["Active PON ports"]=pon.active;
+  }
+  for(const r of routers.results){
+    if(!s.grant("mikrotik","view",r))continue;
+    const {policy}=await workspacePolicy(db,s.tenant,r.id);
+    const metrics:Device["metrics"]={};
+    const t=await db.prepare(`SELECT t.routeros_version,t.cpu_load,t.uptime,t.free_memory,t.total_memory FROM network_router_telemetry t JOIN network_ingest_routers n ON n.id=t.router_id WHERE n.is_active=1 AND n.mikrotik_router_id=? ORDER BY t.received_at DESC LIMIT 1`).bind(r.id).first<{routeros_version:string;cpu_load:number;uptime:string;free_memory:number;total_memory:number}>();
+    if(t){if(policy.metrics.includes("version"))metrics["RouterOS"]=t.routeros_version;if(policy.metrics.includes("cpu"))metrics["CPU %"]=t.cpu_load;if(policy.metrics.includes("uptime"))metrics.Uptime=t.uptime;if(policy.metrics.includes("ram")&&t.free_memory!=null&&t.total_memory!=null)metrics["RAM used / total (bytes)"]=(t.total_memory-t.free_memory)+" / "+t.total_memory}
+    if(policy.metrics.includes("active")&&hasPermission(s.actor,"customers.view")){
+      const counts=await db.prepare(`SELECT count(o.name) total,sum(o.disabled) disabled FROM mikrotik_sync_snapshots s LEFT JOIN mikrotik_sync_objects o ON o.tenant_id=s.tenant_id AND o.router_id=s.router_id AND o.generation=s.generation AND o.kind='pppoe' WHERE s.tenant_id=? AND s.router_id=? GROUP BY s.generation`).bind(s.tenant,r.id).first<{total:number;disabled:number|null}>();
+      const active=await db.prepare("SELECT active_pppoe FROM mikrotik_sync_observations WHERE tenant_id=? AND router_id=?").bind(s.tenant,r.id).first<number>("active_pppoe");
+      metrics["Total PPPoE"]=counts?.total??null;metrics["Active PPPoE"]=active;metrics["Disabled PPPoE"]=counts?counts.disabled??0:null;
+    }
+    devices.push({id:r.id,name:r.name,family:"mikrotik",vendor:"MikroTik RouterOS",vendorKey:"mikrotik",role:r.role??"Router",branch_id:r.branch_id,pop_id:r.pop_id,location:r.location,
+      modes:policy.routes.filter(m=>allowed(s.disabled,"mode."+m.key)).map(m=>({...m,username:"",host:"",port:"",verify:true})),interval:policy.interval,retries:policy.retries,direction:policy.pull?(policy.push?"both":"pull"):policy.push?"push":"off",revision:0,seen:r.seen,online:null,canEdit:s.grant("mikrotik","edit",r)&&allowed(s.disabled,"action.edit"),metrics});
+  }
+  for(const d of devices){const when=d.seen?Date.parse(d.seen.includes("T")?d.seen:d.seen.replace(" ","T")+"Z"):NaN;d.online=d.interval&&Number.isFinite(when)?Date.now()-when<=d.interval*1000:null}
+  const canAdd=(Object.keys(families) as Family[]).filter(f=>s.grant(f,"view")&&s.grant(f,"add")&&allowed(s.disabled,"action.add"));
+  return {devices:devices.sort((a,b)=>a.name.localeCompare(b.name)),vendors:catalog.filter(v=>s.grant(v.family,"view")).map(v=>({...v,modes:v.modes.filter(m=>allowed(s.disabled,"mode."+m))})),disabled:s.disabled,canAdmin:s.access.head,canClients:hasPermission(s.actor,"customers.view"),canUpdateClients:hasPermission(s.actor,"customers.update"),canAdd,roles:["Core","Gateway","Branch","POP","OLT"],
+    branches:branches.results.filter(b=>s.access.head||s.access.grants.some(g=>g.branch_id===b.id)),
+    pops:pops.results.filter(p=>s.access.head||s.access.grants.some(g=>g.branch_id===p.branch_id&&(g.pop_id===null||g.pop_id===p.id)))};
+}
+export type DeviceInput={id?:number;name:string;vendorKey:string;role:string;branch_id:number|null;pop_id:number|null;revision:number;direction:string;interval:number;retries:number;modes:Mode[];requestId:string};
+export async function saveDevice(env:Env,s:Scope,v:DeviceInput){
+  const db=env.DB,catalog=await vendors(db),vendor=catalog.find(a=>a.key===v.vendorKey);
+  if(!vendor||vendor.family==="mikrotik"||!s.grant(vendor.family,"view")||!allowed(s.disabled,v.id?"action.edit":"action.add"))return unavailable(403,"Device configuration unavailable.");
+  if(v.id!==undefined&&(!Number.isSafeInteger(v.id)||v.id<1))return unavailable(400,"Invalid device ID.");
+  if(!v||typeof v.name!=="string"||!v.name.trim()||v.name.length>128||!["Core","Branch","POP","Gateway","OLT"].includes(v.role)||!["both","push","pull","off"].includes(v.direction)||
+    !Number.isSafeInteger(v.interval)||v.interval<1||!Number.isSafeInteger(v.retries)||v.retries<0||!Number.isSafeInteger(v.revision)||v.revision<0||
+    typeof v.requestId!=="string"||!/^[a-f0-9-]{36}$/i.test(v.requestId)||[v.branch_id,v.pop_id].some(n=>n!==null&&(!Number.isSafeInteger(n)||n<1)))return unavailable(400,"Invalid device settings.");
+  await writeScope(env,s,vendor.family,v,!!v.id);
+  if(v.branch_id!==null&&!await db.prepare("SELECT 1 FROM branches WHERE id=? AND status='active'").bind(v.branch_id).first()||
+    v.pop_id!==null&&!await db.prepare("SELECT 1 FROM pops WHERE id=? AND branch_id IS ? AND status='active'").bind(v.pop_id,v.branch_id).first())return unavailable(400,"Invalid Branch / POP assignment.");
+  const existing=v.id?await db.prepare(scopedInventory+" AND d.id=?").bind(s.tenant,v.id).first<InventoryRow>():null;
+  if(v.role==="Branch"&&v.branch_id===null||v.role==="POP"&&v.pop_id===null)return unavailable(400,"Choose the assigned location.");
+  if(existing&&(existing.branch_id!==v.branch_id||existing.pop_id!==v.pop_id))return unavailable(409,"Transfer linked devices through the location assignment workflow.");
+  if(v.id){if(!existing||familyOf(existing,catalog)!==vendor.family)return unavailable(403,"Device unavailable.");await writeScope(env,s,vendor.family,existing,true)}
+  if((existing?.revision??0)!==v.revision)return unavailable(409,"Device changed. Reload and try again.");
+  const old:StoredMode[]=existing?.config_json?JSON.parse(existing.config_json).modes:[];
+  if(!Array.isArray(v.modes)||!v.modes.length||v.modes.some(m=>!m||typeof m!=="object")||new Set(v.modes.map(x=>x.key)).size!==v.modes.length)return unavailable(400,"Choose unique connection modes.");
+  const modes:StoredMode[]=[];
+  for(const m of v.modes){
+    if(!vendor.modes.includes(m.key)||!allowed(s.disabled,"mode."+m.key)||!Object.hasOwn(deviceModes,m.key)||m.enabled!==true)return unavailable(400,"Unsupported connection mode.");
+    const host=String(m.host??"").trim(),port=String(m.port??""),username=String(m.username??"").trim(),profile=String(m.profile??""),secret=m.secret??"";
+    if(m.key!=="heartbeat"&&(!host||host.length>253||/[\s/?#@\\]/.test(host)||!/^\d{1,5}$/.test(port)||Number(port)<1||Number(port)>65535))return unavailable(400,"Enter a valid host and port.");
+    if(typeof secret!=="string"||secret.length>8192||username.length>128||profile.length>256)return unavailable(400,"Invalid credential.");
+    const prev=old.find(x=>x.key===m.key&&x.host===host&&x.port===port&&x.username===username&&x.profile===profile);
+    const cipher=secret?await encryptNmsSnmpCredential(secret,env.NID_ENCRYPTION_KEY):prev?.cipher;
+    if(!cipher&&!["heartbeat","tunnel"].includes(m.key))return unavailable(400,"Credentials required for "+deviceModes[m.key]+".");
+    if(["olt_web","restconf"].includes(m.key)&&m.verify!==true)return unavailable(400,"TLS verification required.");
+    modes.push({key:m.key,enabled:true,host,port,username,profile,verify:!!m.verify,cipher});
+  }
+  const hidden=old.filter(m=>!allowed(s.disabled,"mode."+m.key));
+  const config=JSON.stringify({modes:[...modes,...hidden],interval:v.interval,retries:v.retries,direction:v.direction});
+  const op=v.requestId,loc=[v.branch_id,v.pop_id],name=v.name.trim(),statements:D1PreparedStatement[]=[];
+  if(v.id){
+    statements.push(v.revision?db.prepare("UPDATE network_workspace_devices SET config_json=?,vendor_key=?,role=?,revision=revision+1,last_operation=? WHERE tenant_id=? AND device_id=? AND revision=?").bind(config,vendor.key,v.role,op,s.tenant,v.id,v.revision):
+      db.prepare("INSERT OR IGNORE INTO network_workspace_devices SELECT ?,id,?,?,?,1,? FROM network_devices WHERE id=?").bind(s.tenant,vendor.key,v.role,config,op,v.id));
+    statements.push(db.prepare("UPDATE network_devices SET name=?,branch_id=?,pop_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND changes()=1").bind(name,...loc,v.id));
+  }else{
+    statements.push(db.prepare("INSERT INTO network_devices(name,type,device_type,vendor,branch_id,pop_id,status,created_by) SELECT ?,?,?,?,?,?,'unknown',? WHERE NOT EXISTS(SELECT 1 FROM network_devices WHERE lower(name)=lower(?) AND branch_id IS ? AND pop_id IS ? AND lower(coalesce(status,''))<>'archived')").bind(name,vendor.family,vendor.family,vendor.label,...loc,s.actor.staffId,name,...loc));
+    statements.push(db.prepare("INSERT INTO network_workspace_devices SELECT ?,last_insert_rowid(),?,?,?,1,? WHERE changes()=1").bind(s.tenant,vendor.key,v.role,config,op));
+  }
+  const [claim]=await db.batch(statements);if(!claim.meta.changes)return unavailable(409,"Duplicate name or stale revision.");
+  return await db.prepare("SELECT device_id id,revision FROM network_workspace_devices WHERE tenant_id=? AND last_operation=?").bind(s.tenant,op).first();
+}
+export async function saveVisibility(db:D1Database,s:Scope,disabled:unknown){
+  if(!s.access.head)return unavailable(403,"Administrator required.");
+  if(!Array.isArray(disabled)||disabled.some(k=>!rightsKeys.includes(k)))return unavailable(400,"Invalid visibility settings.");
+  await db.prepare("INSERT INTO network_workspace_visibility VALUES(?,'*',?,1) ON CONFLICT(tenant_id,role) DO UPDATE SET disabled_json=excluded.disabled_json,revision=revision+1").bind(s.tenant,JSON.stringify([...new Set(disabled)])).run();
+}

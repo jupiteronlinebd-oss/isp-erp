@@ -347,3 +347,24 @@ export async function verifyOracleSnmpConfig(sync,openSession,isVarbindError,tok
  const ack=await ackOracleSnmpConfig(sync.device.device_id,sync.revision,"passed",token,ackOptions);
  return sync.allowCollect&&ack.approved;
 }
+
+// Connect a scheduled, enrolled read-only collector to device workspace tasks.
+export async function collectWithQueue(endpoint,device,collect,token=process.env.NETWORK_DEVICE_AGENT_TOKEN,send=fetch){
+  if(!token)return collect();
+  const url=new URL("/api/network/devices/collector",endpoint);
+  if(url.protocol!=="https:"||url.username||url.password)throw Error("Device queue requires a trusted HTTPS origin.");
+  const call=async body=>{
+    const response=await send(url,{method:"POST",redirect:"error",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({device_id:device.device_id,...body})});
+    if(!response.ok)throw Error("Device queue HTTP "+response.status);
+    return response.json();
+  };
+  const mode=device.snmp_version==="v3"?"snmp3":device.snmp_version==="v2c"?"snmp2":null;
+  if(!mode)return collect();
+  let task=null;
+  try{({task}=await call({op:"poll",modes:[mode]}))}catch{console.warn("Device queue unavailable for device",device.device_id)}
+  if(!task)return collect();
+  if(task.device_id!==device.device_id||task.transport!==mode||!["probe","sync"].includes(task.operation)||!Number.isSafeInteger(task.id)||typeof task.lease!=="string")throw Error("Invalid device task.");
+  let delivered=false;
+  try{delivered=await collect()===true;return delivered}
+  finally{try{await call({op:"ack",job_id:task.id,lease:task.lease,status:delivered?"completed":"failed"})}catch{console.warn("Device task acknowledgement unavailable for device",device.device_id)}}
+}

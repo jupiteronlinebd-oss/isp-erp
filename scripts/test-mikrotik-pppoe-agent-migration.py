@@ -109,9 +109,10 @@ print("PASS: MikroTik Server Add HTTPS router UI, existing API, safe duplicate h
 
 # Safe-router archive UI: never delete any router, customer package mapping or telemetry credential.
 page=(ROOT / "app" / "routes" / "module-placeholder.tsx").read_text(encoding="utf-8")
-assert 'Remove (Archive)' in page
+workspace=(ROOT / 'app/components/MikrotikWorkspace.tsx').read_text(encoding='utf-8')
+assert 'Archive router' in page and 'Restore router' in page
 assert 'changeRouterArchive' in page
-assert 'value={router.is_active?"archive":"restore"}' in page
+assert 'value={r.is_active?"archive":"restore"}' in page
 assert 'value="delete"' not in page
 assert 'Remove (Archive)' in panel and 'Restore' in panel
 assert 'changeHttpsArchive' in panel
@@ -149,11 +150,11 @@ assert "rt.last_seen_at AS router_agent_last_seen_at" in handler
 assert "rt.agent_version AS router_agent_version" in handler
 assert "rt.last_seen_at>=datetime('now','-120 seconds')" in handler
 assert "LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id" in handler
-assert '"PPPoE Agent","Last API Test"' in page
-assert 'Authenticated /api/mikrotik/agent/poll' in page
-assert 'Do not generate or rotate a separate webhook key for the working Router Agent.' in page
+assert 'r.router_agent_version' in workspace and 'r.router_agent_last_seen_at' in workspace
+assert 'r.router_agent_online' in workspace
+assert 'onScripts={id=>{setScriptRouterId(id);setAgentTokenResult(null)' in page
 assert "telemetry_last_seen_at" in handler
-assert "ir.mikrotik_router_id=r.id AND ir.is_active=1" in handler
+assert "n.mikrotik_router_id=r.id AND n.is_active=1" in handler
 assert "datetime('now','-120 seconds')" in handler
 assert 'if(op==="edit-metadata")' in handler
 assert 'if(op==="hide-list"||op==="show-list")' in handler
@@ -163,14 +164,14 @@ assert "mikrotik.router.hidden_from_list" in handler
 assert 'UPDATE erp_mikrotik_routers SET is_active=?' in handler  # Used for actual archive only.
 assert "Connected Router is protected" in handler
 assert "DELETE FROM erp_mikrotik_routers" not in handler
-assert 'Hidden (Still Active)' in page
-assert 'Archived Routers (' in page and 'Active Routers (' in page
-assert 'Live HTTPS Status' in page and 'Last API Test' in page
-assert 'Last test passed' in page and 'Historical API test — not live status' in page
-assert 'Last HTTPS:' in page and 'Heartbeat-based' in page
+assert 'value="hidden"' in page and 'r.ui_hidden?' in page
+assert 'value="active"' in page and 'value="archived"' in page
+assert 'r.telemetry_online' in workspace and 's.health.find' in workspace
+assert 'h.status==="verified"' in workspace and 'Date.parse(h.checked_at' in workspace
+assert 'r.telemetry_last_seen_at' in workspace and 'r.telemetry_online' in workspace
 assert 'onSubmit={saveMetadata}' in page
-assert 'Hide from API-SSL List' in page and 'Show Again' in page
-assert 'useEffect' in page and '30000' in page
+assert 'Hide from inventory' in page and 'Show in inventory' in page
+assert 'setTimeout(update,settings.policy.interval*1000)' in workspace
 assert 'CASE WHEN COALESCE(c.last_seen_at,r.last_seen_at)' in registrations
 assert 'telemetry_online' in panel and 'Last HTTPS:' in panel
 assert 'onSubmit={renameHttpsRouter}' in panel and 'Archived (' in panel
@@ -191,9 +192,9 @@ print("PASS: Router live HTTPS freshness, archived/hidden/edit tabs, reversible 
 assert "api_ssl_configured" in handler
 assert "lower(r.host) NOT LIKE '%.invalid'" in handler
 assert "r.port BETWEEN 1 AND 65535" in handler
-assert "API-SSL not configured" in page
-assert "HTTPS-only inventory record" in page
-assert "Previous test metadata is not evidence of API-SSL connectivity." in page
+assert 'router.api_ssl_configured!==0&&router.port>0' in page
+assert '!router.host.toLowerCase().endsWith(".invalid")' in page
+assert 'probe.status+' in workspace and 'localTime(probe.checked_at)' in workspace
 sql="SELECT CASE WHEN ? BETWEEN 1 AND 65535 AND length(trim(?))>0 AND lower(?) NOT LIKE '%.invalid' THEN 1 ELSE 0 END"
 assert db.execute(sql,(0,"router-agent-123.invalid","router-agent-123.invalid")).fetchone()[0]==0
 assert db.execute(sql,(8729,"router-agent-123.invalid","router-agent-123.invalid")).fetchone()[0]==0

@@ -43,6 +43,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
     { to: "/network", label: "Network", icon: "⌘", children: [
+      { to: "/network/devices", catalogIndex:7, label: "Network & Device Management" },
       { to: "/network", catalogIndex:0, label: "Network Diagram" },
       { to: "/network/ip-management", catalogIndex:2, label: "IP Management" },
       { to: "/modules/mikrotik", catalogIndex:4, label: "MikroTik", children: mikrotikMenuItems },
