@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 
 registerHooks({resolve(id, context, next) {
   return id === "cloudflare:sockets"
@@ -12,9 +14,24 @@ const { default: worker } = await import("../build/server/index.js");
 const origin = "https://erp.test";
 const token = randomBytes(32).toString("hex");
 let role = "staff";
+const scopes = new DatabaseSync(":memory:");
+scopes.exec(`
+  CREATE TABLE staff(id INTEGER PRIMARY KEY);
+  CREATE TABLE pops(id INTEGER PRIMARY KEY, branch_id INTEGER);
+  CREATE TABLE staff_branch_scopes(staff_id INTEGER, branch_id INTEGER, pop_id INTEGER);
+  INSERT INTO staff VALUES (1);
+  INSERT INTO pops VALUES (7,NULL);
+`);
+for (const name of ["2026-12-02-direct-pop-scopes.sql", "2026-12-02-hardware-permissions.sql"]) {
+  scopes.exec(readFileSync(new URL("../migrations/"+name, import.meta.url), "utf8"));
+}
 const env = {
   CACHE: { get: async key => key === "auth:session:" + token ? JSON.stringify({staffId:1,createdAt:Date.now()}) : null },
   DB: { prepare(sql) {
+    if (/\bFROM enterprise_staff_scopes sc\s+LEFT JOIN scope_hardware_permissions p\b/i.test(sql)) {
+      const statement = scopes.prepare(sql);
+      return {bind: (...args) => ({all: async () => ({results: statement.all(...args)})})};
+    }
     return {
       bind(){return this;},
       async first() {
@@ -75,6 +92,18 @@ console.log("PASS Worker navigation: public login data, staff/client redirects, 
 
 
 role="admin";
+// A branch-scoped admin cannot use a POP's grant until explicitly assigned there.
+scopes.exec(`
+  INSERT INTO staff_branch_scopes VALUES (1,3,NULL);
+  INSERT INTO scope_hardware_permissions VALUES ('branch:3','[]'),('pop:7','["mikrotik.view"]');
+`);
+const setupRequest = () => request("/modules/mikrotik/telemetry/setup", {headers:{Authorization:"Bearer "+token,Accept:"text/html"}});
+const denied = await setupRequest();
+assert.equal(denied.status,403);
+assert.equal((await denied.json()).error,"Hardware permission denied");
+scopes.exec("INSERT INTO staff_direct_pop_scopes(staff_id,pop_id) VALUES(1,7)");
+assert.equal((await setupRequest()).status,200);
+scopes.exec("DELETE FROM staff_branch_scopes; DELETE FROM staff_direct_pop_scopes");
 // Exercise the compiled routes: React Router wraps route exports with its own props.
 for(const [path,section] of [
   ["/network","olt-topology-details"],
@@ -95,7 +124,10 @@ console.log("PASS compiled Worker renders distinct diagram, telemetry setup and 
 // through the same session, agent, and permission checks as integrated ERP.
 let installation="fixture-monitor";
 const isolated={...env,ISP_PRODUCT_MODE:"monitoring",ERP_INSTALL_ORIGIN:origin,PAYMENT_POLICY_MODE:"central_managed",
-  PAYMENT_POLICY_TENANT_ID:"fixture-monitor",PAYMENT_POLICY_DB:{},DB:{prepare(sql){
+  PAYMENT_POLICY_TENANT_ID:"fixture-monitor",PAYMENT_POLICY_DB:{prepare(sql){
+    assert.match(sql,/^SELECT blocked,public_key,last_signed_ms FROM saas_installation_guard WHERE tenant_id=\?$/);
+    return {bind(tenant){assert.equal(tenant,"fixture-monitor");return {first:async()=>null};}};
+  }},DB:{prepare(sql){
     if(sql.includes("FROM tenant_installation_state"))return {all:async()=>({results:[{tenant_id:installation}]})};
     return env.DB.prepare(sql);
   }}};
