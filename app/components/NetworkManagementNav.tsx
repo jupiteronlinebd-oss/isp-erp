@@ -80,6 +80,21 @@ export function NetworkManagementNav({allowed,role,permissions,pathname,hash,sea
   const sections=visibleNetworkSections(role,permissions,allowed);
   const active=currentSection(sections,pathname,hash,search);
   if(!active||!sections.length)return null;
+  const manager="/modules/mikrotik";
+  const packetLoss="/network/packet-loss";
+  if(active.id==="servers"||pathname===packetLoss||pathname===packetLoss+"/targets"){
+    const tools=sections.flatMap(section=>section.links.filter(link=>
+      link.to!==pathname&&(section.id==="servers"||link.to===packetLoss||
+        (pathname===packetLoss&&link.to===packetLoss+"/targets"))
+    ));
+    if(!tools.length)return null;
+    const title=lang==="bn"?"মনিটরিং টুলস":"Monitoring tools";
+    return <nav className="nm-router-tools" aria-label={title}>
+      <details key={pathname}><summary>{title}</summary>
+        <div className="nm-secondary">{tools.map(link=><Link key={link.to} to={link.to}>{link.to===manager?"MikroTik":t(link.label)}</Link>)}</div>
+      </details>
+    </nav>;
+  }
   return <section className="nm-workspace" aria-label={lang==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"} data-section-key="network-management-workspace">
     <header className="nm-workspace-header">
       <div className="nm-workspace-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="8" y="2" width="8" height="6" rx="1.5"/><path d="M12 8v4M4 12h16M4 12v4M20 12v4M12 12v4"/><rect x="1" y="16" width="6" height="6" rx="1.5"/><rect x="9" y="16" width="6" height="6" rx="1.5"/><rect x="17" y="16" width="6" height="6" rx="1.5"/></svg></div>

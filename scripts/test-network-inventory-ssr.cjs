@@ -347,7 +347,10 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   const router=network.children.find(item=>item.label==='MikroTik');
-  assert.deepEqual(Array.from(router.children,item=>item.to),['/modules/mikrotik','/modules/mikrotik/telemetry/live','/network/packet-loss']);
+  assert.equal(router.to,'/modules/mikrotik');
+  assert.equal(router.children,undefined,'Network > MikroTik opens the workspace directly');
+  const {workspaceTabs}=loadLocalTypescript('app/lib/mikrotik-workspace.ts');
+  assert.deepEqual(Object.values(workspaceTabs),['Routers & Setup','Pending Task Queue','Discovery & Mapping','ERP Clients','Unmapped Clients']);
   assert.equal(mikrotikDestinations.length,4);
   assert.ok(!JSON.stringify(network).includes('/modules/mikrotik/telemetry/setup'));
   const shell=fs.readFileSync('app/root.tsx','utf8');
@@ -442,7 +445,7 @@ async function verifyGlobalNetworkNavigation() {
   const stableRoutes={
     'nav0.4.0':'/network','nav0.4.1':'/network/traffic-analytics','nav0.4.2':'/network/ip-management',
     'nav0.4.3':'/network/online-clients','nav0.4.4':'/modules/mikrotik','nav0.4.5':'/modules/olts','nav0.4.6':'/modules/switches',
-    'nav0.4.4.0':'/modules/mikrotik','nav0.4.4.1':'/modules/mikrotik/telemetry/live','nav0.4.4.2':'/network/packet-loss',
+    'nav0.11.20':'/settings/billing-grace','nav0.14':'/modules/olts','nav0.15':'/modules/sms',
     'nav0.4.1.0':'/network/traffic-graphs','nav0.4.5.0':'/network/nms','nav0.4.5.1':'/network/olt-dashboard',
     'nav0.4.5.2':'/network/olt-snmp-monitoring','nav0.4.5.3':'/network/olt-router-discovery',
     'nav0.4.5.4':'/modules/olts','nav0.4.5.5':'/network#olt-topology-details','nav0.4.5.6':'/modules/network',
@@ -493,6 +496,25 @@ async function verifyGlobalNetworkNavigation() {
   const graphKey='nav0.4.1.0';
   const hasRoute=(items,route)=>flatten(items).some(item=>item.routeKey===routeKey(route));
   const item=(key,to,visible=true)=>({key,routeKey:routeKey(to),visible,label:label('Saved shortcut'),icon:'link',children:[]});
+  const manager='/modules/mikrotik';
+  const oldLinks=[manager,manager+'/telemetry/live','/network/packet-loss'];
+  const savedParents=structuredClone(defaultMenu());
+  const savedRouter=flatten(savedParents).find(n=>n.key==='nav0.4.4');
+  savedRouter.children=[...oldLinks.map((path,i)=>item(savedRouter.key+'.'+i,path)),item('my-tools','/my-profile')];
+  const settingsGroup=savedParents.find(n=>n.key==='nav0.11');
+  settingsGroup.children.push(item('nav0.11.19',manager));
+  savedParents.unshift(item('nav0.13',manager));
+  assert.equal(allNodes.filter(n=>n.routeKey===routeKey(manager)).length,1);
+  const projected=flatten(await project(configFor(savedParents)));
+  assert.deepEqual(projected.filter(n=>n.routeKey===routeKey(manager)).map(n=>n.key),['nav0.4.4']);
+  assert.deepEqual(childKeys(projected.find(n=>n.key==='nav0.4.4')),['my-tools']);
+  for(const path of oldLinks.slice(1)){
+    assert.ok(!hasRoute(projected,path));
+    assert.equal(catalog.destinations[routeKey(path)].path,path);
+  }
+  savedRouter.visible=false;
+  assert.ok(!hasRoute(await project(configFor(savedParents)),manager),'A hidden canonical entry must stay hidden');
+  assert.ok(hasRoute(await project(configFor([item('nav0.13',manager)])),manager),'A legacy-only layout keeps its existing entry');
   for(const order of [[0,2,4,5,6,1,3],[0,1,2,3,4,5,6]]){
     const original=legacy(order),[shown]=await project(configFor([original]));
     assert.equal(shown.label.en,'Network');

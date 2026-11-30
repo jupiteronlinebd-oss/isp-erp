@@ -320,3 +320,7 @@
 @media (max-width:980px),(hover:none) and (pointer:coarse) and (orientation:portrait){
   .j-shell .j-content .nm-router-setup button{min-height:44px}
 }
+
+.nm-router-tools{margin-block-end:.5rem}
+.nm-router-tools summary{width:fit-content;cursor:pointer;color:var(--j-text,inherit);font:inherit;font-weight:600;padding:.4rem .65rem;border:1px solid currentColor;border-radius:.45rem}
+.nm-router-tools details[open] .nm-secondary{display:flex;gap:.5rem;flex-wrap:wrap;margin-block-start:.4rem}
