@@ -36,6 +36,6 @@ export default function FieldTasks(){
  <CustomerMacScanner targetName="barcode" mode="onu"/><button name="op" value="scan_onu" formNoValidate>Verify ONU for this visit</button></fieldset>}
  {task.onu_id&&<button name="op" value="clear_onu" formNoValidate disabled={busy}>Clear pending ONU selection</button>}
  {d.otpAvailable?<fieldset disabled={busy}><legend>Customer confirmation</legend><button name="op" value="send" formNoValidate>Send completion code</button>
- <label>Customer code from SMS <input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="off" required/></label><button name="op" value="complete">Confirm completion{task.onu_id?" and link ONU":""}</button></fieldset>:<p>Customer OTP is unavailable. An administrator must configure the OTP secret and SMS module before visits can be completed.</p>}
+ <label>Customer completion code (4 digits) <input name="code" inputMode="numeric" pattern="[0-9]{4}([0-9]{2})?" maxLength={6} autoComplete="off" required/></label><button name="op" value="complete">Confirm completion{task.onu_id?" and link ONU":""}</button></fieldset>:<p>Customer OTP is unavailable. An administrator must configure the OTP secret and SMS module before visits can be completed.</p>}
  </Form>}</article>)}</main>
 }

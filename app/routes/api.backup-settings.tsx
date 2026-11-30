@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
-import {networkBackupBoard,networkBackupAction,networkBackupDownload,readBackupJson} from "../lib/network-config-backup.server";
+import {networkBackupBoard,networkBackupAction,networkBackupDownload,networkBackupDiff,readBackupJson} from "../lib/network-config-backup.server";
 
 function allowed(session: Awaited<ReturnType<typeof getStaffSession>>, permission: string) {
   return Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session, permission)));
@@ -12,6 +12,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   if (!session) return Response.json({ success:false,error:"Authentication required" }, { status:401 });
   if (!allowed(session,"backup.view")) return Response.json({ success:false,error:"Backup permission required" }, { status:403 });
   const query=new URL(request.url).searchParams;
+  if(query.get("view")==="network-diff")return networkBackupDiff(env,session,query.get("family"),query.get("before"),query.get("after"));
   if(query.get("view")==="network-download")return networkBackupDownload(env,session,query.get("id"));
   if(query.get("view")==="network")return Response.json(await networkBackupBoard(env,session),{headers:{"Cache-Control":"private, no-store"}});
   const settings = await env.DB.prepare(`

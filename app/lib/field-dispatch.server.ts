@@ -139,7 +139,10 @@ export async function fieldChange(env:FieldEnv,request:Request,v:Record<string,u
  const proof=fieldOnuProof(binding);
  const hash=(nonce:string,code:string)=>customerOtpHmacHex(secret,JSON.stringify(["field-task",tenant,id,task.customer_id,user.staffId,phone,nonce,code,proof]));
  if(op==="send"){
-  const nonce=crypto.randomUUID(),code=String((crypto.getRandomValues(new Uint32Array(1))[0]%900000)+100000);
+  const nonce = "v2:" + crypto.randomUUID();
+  const random = new Uint16Array(1);
+  do { crypto.getRandomValues(random); } while (random[0] >= 60000);
+  const code = String(random[0] % 10000).padStart(4, "0");
   const reserve=await db.prepare(`UPDATE field_dispatch_tasks SET otp_nonce=?,otp_hash=NULL,otp_until=NULL,otp_attempts=0,last_send=?,send_count=CASE WHEN send_day=date('now') THEN send_count+1 ELSE 1 END,send_day=date('now')
    WHERE id=? AND tenant_id=? AND assigned_to=? AND completed_at IS NULL AND last_send<=? AND (send_day IS NULL OR send_day<>date('now') OR send_count<5)`)
    .bind(nonce,now,id,tenant,user.staffId,now-60000).run();
@@ -150,7 +153,9 @@ export async function fieldChange(env:FieldEnv,request:Request,v:Record<string,u
    .bind(await hash(nonce,code),now+300000,id,tenant,nonce).run();
   return {message:"Code sent to the registered customer"};
  }
- const value=String(v.code||"");if(!/^\d{6}$/.test(value)||!task.otp_nonce)fail("Invalid or expired code",409);
+ const value = typeof v.code === "string" ? v.code : "";
+ if (!task.otp_nonce || !(task.otp_nonce.startsWith("v2:") ? /^\d{4}$/ : /^\d{6}$/).test(value))
+   fail("Invalid or expired code",409);
  const signature=await hash(task.otp_nonce,value);
  const [updated]=await db.batch([
   db.prepare(`UPDATE field_dispatch_tasks AS f SET otp_attempts=otp_attempts+1,

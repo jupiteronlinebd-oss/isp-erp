@@ -123,7 +123,7 @@ export function validAppearance(input: unknown): input is Appearance {
   });
 }
 const selectors: Record<keyof typeof groups, string> = {
-  menu: ".j-sidebar,.j-topbar,.j-sidebar :is(summary,a,button),.j-topbar :is(summary,a,button),.profile-detail nav button",
+  menu: ".j-sidebar,.j-topbar,.j-sidebar :is(summary,a,button),.j-topbar :is(summary,a,button),.profile-detail nav button,.settings-workspace-tabs a,.master-settings-card,.nm-primary a,.nm-secondary a",
   dropdown:
     ".j-account-dropdown,.j-account-dropdown :is(a,button,strong,small),.j-header-preferences[data-open=true] .j-preferences-panel,.j-header-preferences[data-open=true] .j-preferences-panel :is(a,button,strong),.j-search-panel,.j-topbar details[open]>div:not(.j-account-identity) :is(a,button)",
   fields:

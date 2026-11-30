@@ -54,7 +54,7 @@ globalThis.__fieldTestDeps={
  './enterprise-controls.server':{featureEnabled:async()=>feature},
  './customer-onboarding-otp.server':{getCustomerOtpSecret:()=>'test-secret',normalizeBangladeshMobile:v=>v,
  customerOtpHmacHex:async(k,v)=>createHmac('sha256',k).update(v).digest('hex')},
- './sms':{isSmsModuleEnabled:async()=>true,sendSms:async(_,number,message)=>{sms=message.match(/code: (\d{6})/)[1];return {success:true}}}
+ './sms':{isSmsModuleEnabled:async()=>true,sendSms:async(_,number,message)=>{sms=message.match(/code: (\d{4})\./)[1];return {success:true}}}
 };
 const urls=new Map();
 const dataUrl=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
@@ -99,8 +99,8 @@ db.exec("UPDATE nms_olt_onus SET last_seen_at=datetime('now','-16 minutes') WHER
 await reject({op:'scan_onu',task:branchTask,barcode:'ALCL12345678'},409);db.exec("UPDATE nms_olt_onus SET last_seen_at=datetime('now') WHERE id=10");
 await action({op:'scan_onu',task:branchTask,barcode:'ALCL12345678'});
 assert.equal(db.prepare('SELECT count(*) n FROM nms_onu_pppoe_mappings').get().n,0,'scan only stages evidence');
-await action({op:'send',task:branchTask});const oldCode=sms;
-await reject({op:'send',task:branchTask},429);await reject({op:'complete',task:branchTask,code:'000000'},409);
+await action({op:'send',task:branchTask});const oldCode=sms;assert.match(oldCode,/^\d{4}$/);
+await reject({op:'send',task:branchTask},429);await reject({op:'complete',task:branchTask,code:sms==='0000'?'1111':'0000'},409);
 assert.equal(db.prepare('SELECT otp_attempts n FROM field_dispatch_tasks WHERE id=?').get(branchTask).n,1);
 await action({op:'scan_onu',task:branchTask,barcode:'MAC:AA:BB:CC:DD:EE:10'});
 await reject({op:'complete',task:branchTask,code:oldCode},409);

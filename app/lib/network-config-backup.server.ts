@@ -1,10 +1,11 @@
+import {configLineDiff} from "./config-line-diff";
 import {currentStaffPermissions,digestHex,hasPermission,safeSecretEqual,type AuthEnv,type StaffSession} from "./auth.server";
 import {featureEnabled} from "./enterprise-controls.server";
 import {deviceContext} from "./device-workspace.server";
 import {vendors} from "./network-vendors.server";
 import {type Family} from "./device-workspace";
 import {unavailable} from "./mikrotik-workspace.server";
-import {writeVerifiedBackupChunk,readVerifiedBackupCiphertext,type BackupObjectReceipt} from "../../workers/lib/backup-crypto";
+import {writeVerifiedBackupChunk,readVerifiedBackupCiphertext,decryptVerifiedBackupChunk,type BackupObjectReceipt} from "../../workers/lib/backup-crypto";
 
 export type NetworkBackupEnv=AuthEnv & {BACKUPS?:R2Bucket;BACKUP_ENCRYPTION_KEY?:string};
 type Scope=Awaited<ReturnType<typeof deviceContext>>;
@@ -81,6 +82,19 @@ async function stillAuthorized(env:NetworkBackupEnv,q:Capture){
  const s=await deviceContext(env,actor);if(s.tenant!==q.tenant_id)return unavailable(403,"Capture tenant mismatch.");
  await device(env,s,q.device_id,true);
 }
+type RouterVersion = { id:string; device_id:number; name:string; completed_ms:number; receipt_json:string; branch_id:number|null; pop_id:number|null };
+
+async function routerVersions(env:NetworkBackupEnv, s:Scope, id:string|null=null) {
+ if (!s.access.head || !s.grant("mikrotik","view") || s.disabled.includes("action.export") ||
+     !hasPermission(s.actor,"network.mikrotik.manage") || !hasPermission(s.actor,"backup.network.download")) return [];
+ if (!await env.DB.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mikrotik_v7_export_requests'").first()) return [];
+ const rows = await env.DB.prepare(`SELECT q.request_id id,q.router_id device_id,r.name,q.completed_at_ms completed_ms,q.receipt_json,r.branch_id,r.pop_id
+   FROM mikrotik_v7_export_requests q JOIN erp_mikrotik_routers r ON r.id=q.router_id AND r.is_active=1
+   WHERE q.tenant_id=? AND q.status='stored' AND (? IS NULL OR q.request_id=?)
+   ORDER BY q.completed_at_ms DESC,q.request_id LIMIT 200`).bind(s.tenant,id,id).all<RouterVersion>();
+ return rows.results.filter(row => s.grant("mikrotik","view",row));
+}
+
 export async function networkBackupBoard(env:NetworkBackupEnv,actor:StaffSession){
  permission(actor,"backup.view");
  if(!await featureEnabled(env,"network_config_backup"))return {available:false as const,message:"Network configuration backups are off."};
@@ -97,7 +111,8 @@ export async function networkBackupBoard(env:NetworkBackupEnv,actor:StaffSession
  const budget=s.access.head?await env.DB.prepare(`SELECT coalesce((SELECT budget_bytes FROM network_config_backup_limits WHERE tenant_id=?),0) budget_bytes,
  coalesce(sum(reserved_bytes),0) reserved_bytes FROM network_config_backup_requests WHERE tenant_id=?`).bind(s.tenant,s.tenant).first<{budget_bytes:number;reserved_bytes:number}>():null;
  const catalog=(await vendors(env.DB,s.tenant)).filter(v=>["olt","switch"].includes(v.family)&&s.grant(v.family,"view"));
- return {available:true as const,enabled:true,storageReady:!!env.BACKUPS&&/^[a-f0-9]{64}$/i.test(env.BACKUP_ENCRYPTION_KEY||""),canProfiles,budget,
+ const routerHistory = (await routerVersions(env,s)).map(({id,device_id,name,completed_ms}) => ({id,device_id,name,completed_ms}));
+ return {routerHistory,available:true as const,enabled:true,storageReady:!!env.BACKUPS&&/^[a-f0-9]{64}$/i.test(env.BACKUP_ENCRYPTION_KEY||""),canProfiles,budget,
   vendors:catalog,profiles:profiles.filter(p=>catalog.some(v=>v.key===p.vendor_key)),
   devices:devices.map(d=>({...d,canCapture:canCapture&&!!d.may_write&&s.grant(d.family,"edit",d)})),
   history:history.filter(q=>devices.some(d=>d.id===q.device_id)).map(q=>({...q,canUpload:canCapture&&q.source_kind==="manual"&&q.requested_by===actor.staffId&&q.status==="pending"&&q.expires_ms>Date.now(),
@@ -241,4 +256,42 @@ export async function networkBackupDownload(env:NetworkBackupEnv,actor:StaffSess
  return new Response(JSON.stringify({format:"jupiterbd-network-config-v1",id:q.id,tenant_id:s.tenant,device_id:d.id,vendor_key:q.vendor_key,completed_ms:q.completed_ms,
   file_format:(JSON.parse(q.profile_json) as Profile).file_format,receipt,encrypted_base64:base64(bytes)}),{headers:{...headers,
   "Content-Type":"application/json","Content-Disposition":`attachment; filename="network-config-${q.id}.json"`,"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}});
+}
+
+export async function networkBackupDiff(env:NetworkBackupEnv, actor:StaffSession, family:unknown, before:unknown, after:unknown) {
+ permission(actor,"backup.view"); permission(actor,"backup.network.download");
+ await enabled(env);
+ if ((family!=="inventory" && family!=="mikrotik") || !uuid(before) || !uuid(after) || before===after)
+   return unavailable(400,"Choose two different completed versions.");
+ const s=await deviceContext(env,actor);
+ async function version(id:string) {
+   if (family==="mikrotik") {
+     const [q]=await routerVersions(env,s,id);
+     if (!q) return unavailable(404,"Router configuration version unavailable.");
+     return {device:q.device_id,vendor:"mikrotik",receipt:JSON.parse(q.receipt_json) as BackupObjectReceipt,
+       path:`backups/${id}/routers/${s.tenant}/${q.device_id}/export.rsc.enc`};
+   }
+   const q=await capture(env,s.tenant,id);
+   await device(env,s,q.device_id);
+   if(q.status!=="completed" || !q.receipt_json) return unavailable(409,"Configuration version is incomplete.");
+   return {device:q.device_id,vendor:q.vendor_key,receipt:JSON.parse(q.receipt_json) as BackupObjectReceipt,
+     path:`backups/${id}/network/${s.tenant}/${q.device_id}/${q.vendor_key}.config.enc`};
+ }
+ const [a,b]=await Promise.all([version(before),version(after)]);
+ if(a.device!==b.device||a.vendor!==b.vendor) return unavailable(400,"Choose versions from the same device and vendor.");
+ const store=storage(env);
+ async function read(id:string,v:typeof a) {
+   if(v.receipt.key!==v.path || v.receipt.plaintextBytes<1 || v.receipt.plaintextBytes>4194304)
+     return unavailable(409,"Configuration receipt does not match the selected version.");
+   let bytes:Uint8Array|undefined;
+   try {
+     bytes=await decryptVerifiedBackupChunk(store.bucket,store.key,id,v.receipt);
+     return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+   } catch { return unavailable(409,"Stored configuration could not be verified."); }
+   finally {bytes?.fill(0);}
+ }
+ const result=configLineDiff(await read(before,a),await read(after,b));
+ await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'network.backup.compared','backup','network_config',?,?)")
+   .bind(actor.staffId,after,JSON.stringify({tenant:s.tenant,device:a.device,family,before,after})).run();
+ return ok(result);
 }

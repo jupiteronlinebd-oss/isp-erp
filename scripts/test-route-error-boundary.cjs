@@ -252,6 +252,7 @@ void (async () => {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'react-router') return {};
       if (name === './lib/language-preference') return { requestLanguage: () => 'bn' };
+      if (name === './lib/ui-catalog') return {defaultMenu:()=>[],destinations:{}};
       if (name === './lib/sidebar-menu') return {menuNodes:items=>items.flatMap(n=>[n,...n.children])};
       if (name === './lib/ui-settings.server') return {
         sidebarPublication: readPublication,

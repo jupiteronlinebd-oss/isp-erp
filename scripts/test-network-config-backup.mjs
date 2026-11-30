@@ -183,6 +183,18 @@ age(100);const goodJob=await request(100,2),goodLease=(await reply(post({op:'bac
 await reply(post({op:'backup_upload',device_id:100,request_id:goodJob,lease:goodLease.lease,content_base64:encoded}));
 const storedPuts=puts;await reply(post({op:'backup_upload',device_id:100,request_id:goodJob,lease:goodLease.lease,content_base64:encoded}));assert.equal(puts,storedPuts);
 assert.equal(db.prepare('SELECT status FROM network_config_backup_requests WHERE id=?').get(goodJob).status,'completed');
+const compare=(staff,family,before,after)=>service.networkBackupDiff(env,actor(staff),family,before,after);
+assert.equal((await reply(compare(2,"inventory",id,goodJob))).identical,true);
+await fail(compare(3,"inventory",id,goodJob),403);
+await fail(compare(5,"inventory",id,goodJob),403);
+feature=false;await fail(compare(2,"inventory",id,goodJob),403);feature=true;
+corrupt=true;await fail(compare(2,"inventory",id,goodJob),409);corrupt=false;
+tenant="other";await fail(compare(2,"inventory",id,goodJob),404);tenant="t";
+const lineDiff=load(resolve("app/lib/config-line-diff.ts")).configLineDiff;
+const changes=lineDiff("start\nold\nanchor\nlast\n","start\nsecret value\nanchor\nnew last\n");
+assert.equal(changes.total,2);assert.doesNotMatch(JSON.stringify(changes),/secret value|old|anchor/);
+assert.equal(lineDiff("a\na\n","a\nb\na\n").ranges[0].added,1);
+assert.equal(lineDiff("a\n".repeat(32001),"a\n").detailLimited,true);
 age(100);const failedJob=await request(100,2),failedLease=(await reply(post({op:'backup_poll',device_id:100,adapters:['readonly_text_v1']}))).task;
 await reply(post({op:'backup_fail',device_id:100,request_id:failedJob,lease:failedLease.lease}));assert.equal(db.prepare('SELECT reserved_bytes FROM network_config_backup_requests WHERE id=?').get(failedJob).reserved_bytes,0);
 assert.equal((await post({op:'backup_upload',device_id:100,request_id:failedJob,lease:failedLease.lease,content_base64:encoded})).status,409);
@@ -195,6 +207,20 @@ await reply(act(1,{intent:'network-budget',budget_bytes:usage+1052}));age(200);c
 await fail(act(2,{intent:'network-request',request_id:randomUUID(),device_id:100}),409,'reservations fence concurrent device captures');
 await reply(act(3,{intent:'network-cancel',request_id:budgetJob}));
 
+db.exec("ALTER TABLE erp_mikrotik_routers ADD COLUMN name TEXT; ALTER TABLE erp_mikrotik_routers ADD COLUMN is_active INTEGER; ALTER TABLE erp_mikrotik_routers ADD COLUMN branch_id INTEGER; ALTER TABLE erp_mikrotik_routers ADD COLUMN pop_id INTEGER; CREATE TABLE mikrotik_v7_export_requests(request_id,router_id,tenant_id,status,receipt_json,completed_at_ms); INSERT OR REPLACE INTO erp_mikrotik_routers(id,name,is_active) VALUES(900,'fixture router',1)");
+const {writeVerifiedBackupChunk}=load(resolve("workers/lib/backup-crypto.ts"));
+async function routerVersion(content){
+ const version=randomUUID(),path="backups/"+version+"/routers/t/900/export.rsc.enc";
+ const receipt=await writeVerifiedBackupChunk(BACKUPS,env.BACKUP_ENCRYPTION_KEY,version,path,new TextEncoder().encode(content));
+ db.prepare("INSERT INTO mikrotik_v7_export_requests VALUES(?,900,'t','stored',?,?)").run(version,JSON.stringify(receipt),Date.now());
+ return version;
+}
+const routerA=await routerVersion("/interface\nold value"),routerB=await routerVersion("/interface\nnew value");
+const compared=await reply(compare(1,"mikrotik",routerA,routerB));
+assert.equal(compared.identical,false);assert.equal(compared.ranges[0].before,2);
+assert.equal((await service.networkBackupBoard(env,actor(1))).routerHistory.length,2);
+await fail(compare(2,"mikrotik",routerA,routerB),404);
+assert.ok(db.prepare("SELECT count(*) n FROM erp_audit_logs WHERE action='network.backup.compared'").get().n>=2);
 // Source-level Worker integration contract: only this exact POST is exempt
 // from staff login; all credential failures above exercise the actual handler.
 const worker=readFileSync('workers/app.ts','utf8'),line=worker.split('\n').find(l=>l.includes('if(path==="/api/network/devices/collector"'));

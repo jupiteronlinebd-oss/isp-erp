@@ -14,7 +14,8 @@ async function scope(env:SupportEnv,request:Request) {
   const tenant=await supportTenant(env);
   const config=await assistantConfig(env.DB,tenant);
   if(!config.app_enabled&&!config.portal_enabled)return supportError(404,"Unavailable");
-  return {actor,tenant,admin,filter:admin?"1=1":STAFF_CUSTOMER_SCOPE_SQL,args:admin?[]:[actor.staffId]};
+  const unrestricted = admin && !await env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
+  return {actor,tenant,admin,filter:unrestricted?"1=1":STAFF_CUSTOMER_SCOPE_SQL,args:unrestricted?[]:[actor.staffId]};
 }
 export async function loader({context,request}:LoaderFunctionArgs){
   const env=context.cloudflare.env as SupportEnv, {tenant,filter,args,admin}=await scope(env,request);
@@ -26,8 +27,11 @@ export async function loader({context,request}:LoaderFunctionArgs){
       JOIN support_assistant_requests req ON req.ticket_id=t.id AND req.tenant_id=? WHERE c.archived_at IS NULL AND ${filter} AND t.status IN ('open','pending','in_progress')
       ORDER BY t.id DESC LIMIT 100`).bind(tenant,...args).all<{id:number;subject:string;ticket_number:string;status:string;assigned_to:number|null;name:string}>()
   ]);
-  const messages=id>0?await env.DB.prepare(`SELECT m.sender,m.request_id,m.original_message,m.flagged,m.created_at FROM support_assistant_messages m JOIN customers c ON c.id=m.customer_id WHERE m.tenant_id=? AND c.id=? AND c.archived_at IS NULL AND ${filter} ORDER BY m.rowid DESC LIMIT 50`)
-    .bind(tenant,id,...args).all<{sender:string;request_id:string;original_message:string;flagged:number;created_at:string}>():{results:[]};
+  const messages=id>0?await env.DB.prepare(`SELECT m.sender,m.request_id,m.original_message,m.flagged,m.created_at,r.id AS revision,r.body AS edited_message FROM support_assistant_messages m
+    LEFT JOIN support_assistant_revisions r ON m.sender='customer' AND r.id=(SELECT max(rev.id) FROM support_assistant_revisions rev
+      WHERE rev.tenant_id=m.tenant_id AND rev.customer_id=m.customer_id AND rev.request_id=m.request_id)
+    JOIN customers c ON c.id=m.customer_id WHERE m.tenant_id=? AND c.id=? AND c.archived_at IS NULL AND ${filter} ORDER BY m.rowid DESC LIMIT 50`)
+    .bind(tenant,id,...args).all<{sender:string;request_id:string;original_message:string;flagged:number;created_at:string;revision:number|null;edited_message:string|null}>():{results:[]};
   return {id,admin,chats:chats.results,tickets:tickets.results,messages:messages.results.reverse()};
 }
 export async function action({context,request}:ActionFunctionArgs){
@@ -71,6 +75,7 @@ export default function SupportNoc(){
  return <main className="support-workspace"><nav>{d.admin&&<Link to="/support">Support tickets</Link>} <Link aria-current="page" to="/support/noc">Smart NOC &amp; Live Chat</Link>{d.admin&&<Link to="/settings/network-connectors">Network &amp; Connectors</Link>}</nav>
  <h1>Smart NOC &amp; Live Chat</h1><h2>{bn?"টেকনিশিয়ানের টিকিট":"Technician queue"}</h2>{d.tickets.map(t=><article key={t.id}><b>{t.ticket_number} · {t.subject}</b><p>{t.name} · {t.status}</p>{actions(t.id,[["claim","Take / Claim"],["close","Close"]])}</article>)}
  <h2>{bn?"চ্যাট":"Conversations"}</h2><div className="support-pills">{d.chats.map(c=><Link key={c.id} to={"?customer="+c.id}>{c.name}</Link>)}</div>
- {d.messages.length>0&&<section>{actions(d.id,[["takeover","Take Over Chat"],["release","Return to assistant"]])}<ol className="support-chat">{d.messages.map(m=><li key={m.request_id+m.sender}><b>{m.sender} {m.flagged?"· Flagged/Abusive":""}</b><p>{m.original_message}</p><small>{m.created_at}</small></li>)}</ol><Form method="post"><input type="hidden" name="id" value={d.id}/><label>{bn?"উত্তর":"Reply"}<textarea name="message" required maxLength={1600}/></label><button name="op" value="reply">{bn?"পাঠান":"Send reply"}</button></Form></section>}
+ {d.messages.length>0&&<section>{actions(d.id,[["takeover","Take Over Chat"],["release","Return to assistant"]])}<ol className="support-chat">{d.messages.map(m=><li key={m.request_id+m.sender}><b>{m.sender} {m.flagged?"· Flagged/Abusive":""}</b><p>{m.revision ? m.edited_message ?? (bn?"বার্তা সরানো হয়েছে":"Message removed") : m.original_message}</p>
+      {m.revision && <details><summary>{bn?"সম্পাদিত (মূল দেখুন)":"Edited (View Original)"}</summary><p>{m.original_message}</p></details>}<small>{m.created_at}</small></li>)}</ol><Form method="post"><input type="hidden" name="id" value={d.id}/><label>{bn?"উত্তর":"Reply"}<textarea name="message" required maxLength={1600}/></label><button name="op" value="reply">{bn?"পাঠান":"Send reply"}</button></Form></section>}
  </main>;
 }

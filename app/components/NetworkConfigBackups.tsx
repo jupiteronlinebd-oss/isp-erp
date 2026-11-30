@@ -1,3 +1,4 @@
+import type {configLineDiff} from "../lib/config-line-diff";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {useRevalidator} from "react-router";
 import type {networkBackupBoard} from "../lib/network-config-backup.server";
@@ -9,6 +10,44 @@ const mib=1024*1024;
 export default function NetworkConfigBackups({data}:{data:Board}){
  if(!data.available)return null;
  return <BackupControls data={data}/>;
+}
+function CompareVersions({data}:{data:Ready}) {
+ const versions = [
+   ...data.history.filter(v=>v.canDownload).map(v=>({id:v.id,device:v.device_id,family:"inventory",vendor:v.vendor_key,stamp:v.completed_ms!,
+     name:data.devices.find(d=>d.id===v.device_id)?.name || v.vendor_key})),
+   ...data.routerHistory.map(v=>({id:v.id,device:v.device_id,family:"mikrotik",vendor:"mikrotik",stamp:v.completed_ms,name:v.name}))
+ ];
+ const [before,setBefore]=useState(""), [after,setAfter]=useState("");
+ const [comparison,setComparison]=useState<ReturnType<typeof configLineDiff>|null>(null), [error,setError]=useState("");
+ const [busy,setBusy]=useState(false);
+ const first=versions.find(v=>v.id===before);
+ const sameDevice=(a:typeof versions[number],b:typeof versions[number])=>a.id!==b.id&&a.device===b.device&&a.family===b.family&&a.vendor===b.vendor;
+ const choices=versions.filter(a=>versions.some(b=>sameDevice(a,b)));
+ const next=first?versions.filter(v=>sameDevice(first,v)):[];
+ if(!choices.length)return null;
+ const label=(v:typeof versions[number])=>v.name+" · "+new Date(v.stamp).toLocaleString()+" · "+v.id.slice(0,8);
+ async function compare(event:FormEvent) {
+   event.preventDefault();
+   if(!first||!next.some(v=>v.id===after)||busy)return;
+   setBusy(true);setComparison(null);setError("");
+   try {
+     const query=new URLSearchParams({view:"network-diff",family:first.family,before,after});
+     const response=await fetch("/api/backup-settings?"+query,{cache:"no-store"});
+     if(!response.ok)throw Error();
+     setComparison(await response.json());
+   } catch {setError("Cannot compare these versions. Check access and stored receipts.");}
+   finally {setBusy(false);}
+ }
+ return <form onSubmit={compare}><fieldset disabled={busy}><legend>Compare configuration versions</legend>
+   <label>Earlier version<select value={before} onChange={e=>{setBefore(e.target.value);setAfter("");setComparison(null);setError("");}}><option value="">Select version</option>{choices.map(v=><option key={v.family+v.id} value={v.id}>{label(v)}</option>)}</select></label>
+   <label>Compare with<select value={after} onChange={e=>{setAfter(e.target.value);setComparison(null);setError("");}}><option value="">Select version</option>{next.map(v=><option key={v.id} value={v.id}>{label(v)}</option>)}</select></label>
+   <button disabled={!next.some(v=>v.id===after)} data-menu-key="backup.network.compare">Compare</button></fieldset>
+   {error&&<p role="alert">{error}</p>}
+   {comparison&&first&&next.some(v=>v.id===after)&&<div role="status">
+     {comparison.identical?"Configuration contents are identical.":comparison.total===null?"Configuration changed. This export exceeds the detailed line limit.":
+       <><p>{comparison.total} changed line groups{comparison.detailLimited?" (first 100 shown)":""}</p><ol>{comparison.ranges.map(r=><li key={r.before+":"+r.after}>Earlier line {r.before}: {r.removed} removed · Later line {r.after}: {r.added} added</li>)}</ol></>}
+   </div>}
+ </form>;
 }
 function BackupControls({data}:{data:Ready}){
  const r=useRevalidator(),inFlight=useRef(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
@@ -65,6 +104,7 @@ function BackupControls({data}:{data:Ready}){
    <button data-menu-key="backup.network.request" disabled={!data.enabled||!data.storageReady||!chosen?.canCapture||!chosenProfile?.enabled}>Reserve and request capture</button>
    <small>One active request per device, at least five minutes between requests. Upload within 15 minutes; collector leases last at most two minutes.</small>
   </fieldset></form>
+  <CompareVersions data={data}/>
   <div className="network-backup-history"><h3>Capture history</h3><p>Download bundles contain ciphertext. Use the repository's disaster recovery command with your separately secured backup key to authenticate and decrypt into a new local file. This page never returns the key or restores a device.</p>
    <table><thead><tr><th>Device / request</th><th>Status</th><th>Reserved storage</th><th>Actions</th></tr></thead><tbody>{data.history.map(q=><tr key={q.id}><td>{data.devices.find(d=>d.id===q.device_id)?.name}<small>{new Date(q.requested_ms).toLocaleString()}</small><small>{q.id}</small></td>
     <td>{q.status}<small>{q.source_kind}{q.error_code?" · "+q.error_code:""}</small></td><td>{(q.reserved_bytes/1024).toFixed(1)} KiB</td><td>

@@ -148,3 +148,40 @@ const mobile=load('app/routes/settings.mobile-presentation.tsx',{'react-router':
 await assert.rejects(mobile.loader({context:{cloudflare:{env:businessEnv}},request}),e=>e.status===403,'Enterprise-scoped admin cannot edit installation branding');
 sqlite.exec('DELETE FROM enterprise_staff_scopes');assert.ok(await mobile.loader({context:{cloudflare:{env:businessEnv}},request}));
 console.log('PASS: mobile branding rejects scoped administrators');
+
+// Staff and customer entry points resolve the same tenant release as the Worker download.
+const {androidDownloadLink,serveAndroidDownload}=load('app/lib/android-download.server.ts',{
+ './installation-identity.server':{installationTenant:async env=>env.PAYMENT_POLICY_TENANT_ID||'owner_standalone'},
+ './expired-portal':{httpsUrl:load('app/lib/expired-portal.ts').httpsUrl}
+});
+const appRequest=new Request('https://example.test/mobile-app/android.apk');
+const apkState={DB:wrap(sqlite),PAYMENT_POLICY_MODE:'central_managed',PAYMENT_POLICY_TENANT_ID:'tenant-a'};
+assert.equal(await androidDownloadLink(apkState,appRequest),null);
+sqlite.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)").run("mobile.presentation.tenant-a",JSON.stringify({android:"https://release.example.test/a.apk"}));
+assert.equal(await androidDownloadLink(apkState,appRequest),"https://release.example.test/a.apk");
+assert.equal((await serveAndroidDownload(apkState,appRequest)).headers.get("Location"),"https://release.example.test/a.apk");
+assert.equal((await serveAndroidDownload({...apkState,PAYMENT_POLICY_TENANT_ID:"tenant-b"},appRequest)).status,404);
+const legacy={DB:wrap(sqlite),MOBILE_APP_DOWNLOADS:{head:async()=>({size:3,httpEtag:'"abc"'}),get:async()=>({size:3,httpEtag:'"abc"',body:'apk'})}};
+assert.equal(await androidDownloadLink(legacy,appRequest),"/mobile-app/android.apk");
+assert.equal(await (await serveAndroidDownload(legacy,appRequest)).text(),"apk");
+assert.equal(await (await serveAndroidDownload(legacy,new Request(appRequest,{method:"HEAD"}))).text(),"");
+assert.equal(await androidDownloadLink({...legacy,MOBILE_APP_DOWNLOADS:{head:async()=>null}},appRequest),null);
+console.log("PASS tenant Android release, missing artifact visibility, legacy APK GET and HEAD");
+
+// Old installations can render the base settings cards before optional scope migrations.
+const masterSettings=load("app/routes/settings.master.tsx",{
+ "react":{},"react/jsx-runtime":{},"react-router":{},
+ "../lib/payment-settings-access.server":{settingsTabAccess:async()=>({payments:false,mfs:false,roles:false,settlements:false})},
+ "../lib/invoice-presentation":{invoiceBrandPermission:"settings.invoice_brand.manage"},
+ "../lib/export-guard.server":{},"../lib/enterprise-controls.server":{featureEnabled:async()=>false,canManageFeatures:async()=>false},
+ "../lib/auth.server":{...auth,getStaffSession:async()=>({staffId:2,role:"manager",permissions:["settings.view","finance.journal.manage","ui.publish"]})},
+ "../lib/use-ui-language":{},"../components/UnifiedSearchBar":{},"../components/SettingsWorkspaceNav":{}
+});
+const oldDb=new DatabaseSync(":memory:");
+try {
+ const result=await masterSettings.loader({request,context:{cloudflare:{env:{DB:wrap(oldDb)}}}});
+ assert.equal(result.sections.length,8);assert.equal(result.canPostJournal,false);
+ assert.equal(result.sections.find(x=>x.to==="/settings/customizer").show,false);
+ assert.equal(result.sections.find(x=>x.to==="/modules/settings").show,true);
+} finally {oldDb.close();}
+console.log("PASS Master Settings legacy schema and destination permissions");

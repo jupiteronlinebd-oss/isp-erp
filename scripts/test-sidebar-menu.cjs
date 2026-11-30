@@ -119,6 +119,11 @@ const settingsPage = renderToStaticMarkup(
 );
 assert.match(settingsPage, /<details[^>]* open=""[^>]*><summary[^>]*>[^<]*(?:<span[^>]*>[^<]*<\/span>)Settings<\/summary>/);
 assert.doesNotMatch(settingsPage, /<summary[^>]*>(?:(?!<\/summary>)[\s\S])*?<a\b/);
+for (const [path,groupName] of [["/staff-permissions","Settings"],["/modules/reports","Report"]]) {
+  const markup=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[path]},React.createElement(PublishedMenu,{items:defaults,lang:"en"})));
+  assert.ok(markup.includes(groupName+"</summary>"));
+  assert.match(markup,new RegExp('<details[^>]* open=""[^>]*><summary[^>]*><span[^>]*>[^<]*</span>'+groupName+'</summary>'));
+}
 const config = defaultUi();
 config.navigation.items = duplicates;
 const organizer = renderToStaticMarkup(

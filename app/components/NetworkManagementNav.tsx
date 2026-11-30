@@ -75,7 +75,7 @@ const glyphs: Record<string,ReactNode> = {
   chart:<><path d="M3 3v18h18M6 15l4-5 4 3 6-8"/></>,
   settings:<><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a17 17 0 0 1 0 16M12 4a17 17 0 0 0 0 16"/></>,
 };
-export function NetworkManagementNav({allowed,role,permissions,pathname,hash,search="",lang,t}:{allowed?:(path:string)=>boolean;role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;search?:string;lang:string;t:(value:string)=>string}){
+export function NetworkManagementNav({menuToken,allowed,role,permissions,pathname,hash,search="",lang,t}:{menuToken?:(path:string)=>{key:string;icon:string}|undefined;allowed?:(path:string)=>boolean;role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;search?:string;lang:string;t:(value:string)=>string}){
   if(!isNetworkManagementPath(pathname))return null;
   const sections=visibleNetworkSections(role,permissions,allowed);
   const active=currentSection(sections,pathname,hash,search);
@@ -86,7 +86,7 @@ export function NetworkManagementNav({allowed,role,permissions,pathname,hash,sea
       <div className="nm-workspace-copy"><div className="nm-workspace-eyebrow">{lang==="bn"?"ড্যাশবোর্ড / নেটওয়ার্ক":"Dashboard / Network"}</div><strong>{lang==="bn"?"মাইক্রোটিক ও নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</strong><p>{lang==="bn"?"রাউটার, ডিভাইস, ক্লায়েন্ট ও মনিটরিং এক জায়গায়":"Routers, devices, clients and monitoring in one workspace"}</p></div>
       <span className="nm-workspace-section">{lang==="bn"?active.bn:active.label}</span>
     </header>
-    <nav className="nm-primary" aria-label={lang==="bn"?"নেটওয়ার্ক বিভাগ":"Network sections"}>{sections.map(section=><Link key={section.id} to={section.links[0].to} className={section.id===active.id?"nm-primary-active":undefined} aria-current={section.id===active.id?"location":undefined}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{glyphs[section.icon]}</svg><span>{lang==="bn"?section.bn:section.label}</span></Link>)}</nav>
-    {active.links.length>1&&<nav className="nm-secondary" aria-label={lang==="bn"?"বিভাগের টুলস":"Section tools"}>{active.links.map(link=><Link key={link.to} to={link.to} aria-current={matches(link.to,pathname,hash,search)?"page":undefined}>{t(link.label)}</Link>)}</nav>}
+    <nav className="nm-primary" aria-label={lang==="bn"?"নেটওয়ার্ক বিভাগ":"Network sections"}>{sections.map(section=><Link key={section.id} to={section.links[0].to} data-menu-key={menuToken?.(section.links[0].to)?.key} className={section.id===active.id?"nm-primary-active":undefined} aria-current={section.id===active.id?"location":undefined}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{glyphs[section.icon]}</svg><span>{lang==="bn"?section.bn:section.label}</span></Link>)}</nav>
+    {active.links.length>1&&<nav className="nm-secondary" aria-label={lang==="bn"?"বিভাগের টুলস":"Section tools"}>{active.links.map(link=><Link key={link.to} to={link.to} data-menu-key={menuToken?.(link.to)?.key} aria-current={matches(link.to,pathname,hash,search)?"page":undefined}><span aria-hidden="true">{menuToken?.(link.to)?.icon}</span> {t(link.label)}</Link>)}</nav>}
   </section>;
 }

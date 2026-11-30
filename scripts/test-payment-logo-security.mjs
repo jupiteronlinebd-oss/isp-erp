@@ -14,10 +14,10 @@ const compile=(p,imports={})=>{
  return exports;
 };
 // Render the shared tab with successive root-loader values to cover tenant changes and fallback.
-let tenantBrand;
+let tenantBrand, hiddenMenuPaths=[];
 const {SettingsWorkspaceNav} = compile('app/components/SettingsWorkspaceNav.tsx', {
   'react-router': {
-    useRouteLoaderData: () => ({brand: tenantBrand}),
+    useRouteLoaderData: () => ({brand: tenantBrand,hiddenMenuPaths}),
     useLocation: () => ({pathname: '/settings/payments', search: '?tab=permissions'}),
     Link: ({to, children, ...props}) => React.createElement('a', {...props, href: to}, children),
   },
@@ -33,6 +33,9 @@ for (const name of ['Fixture North', 'Fixture South', '  ']) {
   assert.match(html, /href="\/settings\/payments\?tab=permissions"/);
   assert.doesNotMatch(html, /MFS SMS/);
 }
+hiddenMenuPaths=["/staff-permissions"];
+assert.doesNotMatch(renderRolesTab(),/href=/);
+hiddenMenuPaths=[];
 const logo=compile('app/lib/payment-logo.server.ts');
 const component=compile('app/lib/payment-provider-logo.tsx');
 const policy=compile('app/lib/payment-tenant-policy.server.ts');
@@ -40,6 +43,7 @@ const auth={getStaffSession:async env=>env.testSession,hasPermission:(s,p)=>s.pe
 const route=compile('app/routes/settings-payments.tsx',{
  '../components/UnifiedSearchBar':compile('app/components/UnifiedSearchBar.tsx',{react:React,'../lib/use-ui-language':{useUiLanguage:()=>({t:value=>value})}}),
  '../components/SettingsWorkspaceNav':{},
+ '../lib/payment-settings-access.server':compile('app/lib/payment-settings-access.server.ts',{'./auth.server':auth,'./payment-tenant-policy.server':policy}),
  '../lib/payment-provider-logo':component,'../lib/payment-logo.server':logo,'../lib/payment-tenant-policy.server':policy,
  '../lib/payment-merchant-vault.server':{},'../lib/use-ui-language':{},'react-router':{},react:React,'../lib/auth.server':auth,
  '../lib/payment-settlement.constants':{SETTLEMENT_GATEWAYS:['bkash','nagad','rocket','sslcommerz','cash','manual_send_money'],SETTLEMENT_GATEWAY_LABELS:{}}

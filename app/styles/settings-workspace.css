@@ -3,3 +3,15 @@
   color: var(--erp-primary, currentColor);
   border-bottom-color: currentColor;
 }
+
+.j-nav .j-nav-parent > summary::after {
+  content: "";
+  margin-inline-start: auto;
+  width: .4rem;
+  height: .4rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.j-nav .j-nav-parent[open] > summary::after { transform: rotate(225deg); }
+.j-nav .j-nav-parent > summary:has(> span:last-child:not(.j-nav-icon))::after { display: none; }

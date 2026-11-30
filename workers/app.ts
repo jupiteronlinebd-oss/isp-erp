@@ -1478,18 +1478,8 @@ export default {
       return securityHeaders(response);
     }
     if (path === "/mobile-app/android.apk") {
-      if (request.method !== "GET" && request.method !== "HEAD") return securityHeaders(new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } }));
-      const object = await env.MOBILE_APP_DOWNLOADS.get("android/jupiterbd-erp-mobile-1.0.0.apk");
-      if (!object) return securityHeaders(new Response("Android app package is not available", { status: 404, headers: { "Cache-Control": "no-store" } }));
-      const headers = new Headers({
-        "Content-Type": "application/vnd.android.package-archive",
-        "Content-Disposition": 'attachment; filename="JupiterBD-ERP-Android.apk"',
-        "Cache-Control": "public, max-age=300",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Length": String(object.size),
-        "ETag": object.httpEtag,
-      });
-      return securityHeaders(new Response(request.method === "HEAD" ? null : object.body, { headers }));
+      const {serveAndroidDownload}=await import("../app/lib/android-download.server");
+      return securityHeaders(await serveAndroidDownload(env,request));
     }
     if(page==="/client/login"&&(request.method==="GET"||request.method==="HEAD")){
       return signInRedirect(request,"/login",page!==path);
