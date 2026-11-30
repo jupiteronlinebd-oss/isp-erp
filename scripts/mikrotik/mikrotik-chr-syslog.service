@@ -1,0 +1,19 @@
+[Unit]
+Description=Loopback syslog receiver for the ARM64 CHR lab
+PartOf=mikrotik-chr.service
+
+[Service]
+User=mikrotik-chr
+Group=mikrotik-chr
+ExecStart=/usr/bin/python3 /usr/local/lib/mikrotik-chr/chr-lab-network.py syslog
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=50
+
+[Install]
+WantedBy=multi-user.target

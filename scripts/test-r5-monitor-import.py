@@ -3,6 +3,7 @@ import functools
 import hashlib
 import http.server
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -68,12 +69,17 @@ threading.Thread(target=tls_server.serve_forever, daemon=True).start()
 # Both loopback forwards are fixture-only. No port is forwarded into the guest.
 nic = f"user,id=fixture,restrict=on,guestfwd=tcp:10.0.2.100:80-cmd:/usr/bin/nc 127.0.0.1 {server.server_port}"
 nic += f",guestfwd=tcp:10.0.2.100:443-cmd:/usr/bin/nc 127.0.0.1 {tls_server.server_port}"
-guest = pexpect.spawn("qemu-system-x86_64", [
+command_line = ["qemu-system-x86_64",
     "-accel", "tcg", "-m", "512", "-cpu", "max",
     "-drive", f"file={workspace / 'chr.img'},format=raw,if=ide,snapshot=on",
     "-netdev", nic, "-device", "e1000,netdev=fixture",
     "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
-], echo=False, encoding="utf-8", codec_errors="replace", timeout=90)
+]
+if os.environ.get("CHR_QA_ARM64") == "1":
+    import runpy
+    launcher = runpy.run_path(str(Path(__file__).parent / "mikrotik/chr-arm64.py"))
+    command_line = launcher["qa_args"](workspace, nic)
+guest = pexpect.spawn(command_line[0], command_line[1:], echo=False, encoding="utf-8", codec_errors="replace", timeout=180 if os.environ.get("CHR_QA_ARM64") == "1" else 90)
 prompt = r"\[admin@[^\]\r\n]+\]\s*>"
 errors = re.compile(r"(?im)^(?:script error:|syntax error|failure:|expected end of command|bad command name|input does not match|error:|.*\berror\(s\) in import file)")
 ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")

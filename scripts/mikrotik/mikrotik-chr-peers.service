@@ -1,0 +1,20 @@
+[Unit]
+Description=Two synthetic subscribers on the isolated CHR ether2 hub
+After=mikrotik-chr.service
+PartOf=mikrotik-chr.service
+Requires=mikrotik-chr.service
+
+[Service]
+User=mikrotik-chr
+Group=mikrotik-chr
+ExecStart=/usr/bin/python3 /usr/local/lib/mikrotik-chr/chr-lab-network.py subscribers
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
