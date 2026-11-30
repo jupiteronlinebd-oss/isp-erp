@@ -146,6 +146,12 @@ export async function saveMobileSession(kind: ActorKind, token: unknown) {
   if (typeof token !== 'string' || !/^[0-9a-f]{64}$/i.test(token)) throw new Error('ERP did not establish a secure mobile session.');
   apiTarget('/api/mobile/session');
   ++enrollmentGeneration;
-  await secureStoreOperation(() => SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token, origin: ERP_ORIGIN } satisfies StoredSession)));
+  await secureStoreOperation(async () => {
+    // A replacement login (including a same-staff login after process restart)
+    // must not inherit a listener credential from the prior local session.
+    // Session restoration does not call this function and preserves enrollment.
+    if (Platform.OS === 'android') await SecureStore.deleteItemAsync(MFS_ENROLLMENT_KEY);
+    await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ kind, token, origin: ERP_ORIGIN } satisfies StoredSession));
+  });
 }
 export async function storedActorKind(): Promise<ActorKind | null> { return (await readSession())?.kind || null; }

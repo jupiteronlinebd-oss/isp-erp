@@ -170,3 +170,21 @@ await deviceApi.saveMobileSession('client',B);
 await assert.rejects(deviceApi.saveMfsEnrollment(admin,uuid,A,deviceApi.beginMfsEnrollment(admin)),/Enrollment session changed/);
 assert.equal(savedMfs,null);
 console.log('PASS MFS enrollment/revoke generation isolation across logout, replacement staff and client login (mock storage)');
+
+// A successful fresh login does not always call clearMobileSession first.
+// A same-staff login or staff-to-client replacement must not inherit a device key.
+await deviceApi.saveMobileSession('staff',A);
+await deviceApi.saveMfsEnrollment(admin,uuid,A,deviceApi.beginMfsEnrollment(admin));
+assert.equal((await deviceApi.readMfsEnrollment(admin)).deviceToken,A);
+assert.equal(await deviceApi.storedActorKind(),'staff');
+assert.equal(JSON.parse(savedMfs).deviceToken,A,'Restoring/reading an existing session must preserve its enrollment');
+const preReplacement=deviceApi.beginMfsEnrollment(admin);
+await deviceApi.saveMobileSession('staff',B);
+assert.equal(savedMfs,null,'Fresh same-staff login must retire prior listener credential');
+assert.equal(await deviceApi.readMfsEnrollment(admin),null);
+await assert.rejects(deviceApi.saveMfsEnrollment(admin,uuid,A,preReplacement),/Enrollment session changed/);
+await deviceApi.saveMfsEnrollment(admin,uuid,B,deviceApi.beginMfsEnrollment(admin));
+await deviceApi.saveMobileSession('client',A);
+assert.equal(savedMfs,null,'Direct staff-to-client login must retire listener credential');
+assert.equal(await deviceApi.storedActorKind(),'client');
+console.log('PASS direct native replacement logins retire prior listener credential while session reads preserve it (mock storage)');
