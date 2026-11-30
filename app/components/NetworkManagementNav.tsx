@@ -50,7 +50,7 @@ export function NetworkManagementNav({allowed,role,permissions,pathname,hash,lan
   const sections=visibleNetworkSections(role,permissions,allowed);
   const links=sections.flatMap(section=>section.links);
   const current=links.find(link=>link.to===pathname+hash)??links.find(link=>link.to===pathname);
-  const item=(link:Destination)=><Link key={link.to} to={link.to} aria-current={link===current?"page":undefined}>{t(link.label)}</Link>;
+  const item=(link:Destination)=><Link key={link.to} to={link.to} className={link===current?"active":undefined} aria-current={link===current?"page":undefined}>{t(link.label)}</Link>;
   if(!sections.length)return null;
   return <details className="j-nav-parent" open={isNetworkManagementPath(pathname)}><summary data-menu-key="Network">{t("Network")}</summary>
     <div className="j-subnav">{sections.map(s=>s.links.length===1?item(s.links[0]):<details className="j-nav-parent" key={s.id} open={!!current&&s.links.includes(current)}>
