@@ -30,6 +30,7 @@ ROOT_UID = 0
 STATE_ROOT = Path("/var/lib/jupiterbd-oracle-host")
 PRIVATE_STATE_ROOT = Path("/var/lib/private/jupiterbd-oracle-host")
 MEASUREMENT_LIMIT = 8192
+MAX_UNCONFIRMED_MEASUREMENTS = 1000
 
 
 # systemd v255 LoadCredential may keep root ownership and grant the service
@@ -171,9 +172,14 @@ def local_for_grant(config, grant, probe):
 # The existing host service owns this private state root and already holds its
 # single-instance lock. No alternate collector, service, credential store or
 # customer/session state is created. A single pending observation per router
-# is retained until the ERP returns its exact commit receipt.
+# is retained until the ERP returns its exact commit receipt, or an exact
+# negative receipt allows preserving it as an explicitly unconfirmed archive.
 class MeasurementRejected(ValueError):
     pass
+
+
+class MeasurementNotRetained(OSError):
+    """ERP verified the scope, but no exact receipt is retained."""
 
 
 def wire_bytes(value):
@@ -292,10 +298,21 @@ def measurement_receipt(endpoint, inv, token, expected, probe, connect=http.clie
         conn.request("GET", url.path + "?" + urlencode(query),
                      headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
         response = conn.getresponse()
-        # Absence of a retained receipt is not evidence that the sample was
-        # never committed. Keep it pending and retry only this read-only GET;
-        # a later restore may recover the exact receipt. Never replay POST.
-        if response.status in (404, 405, 408, 429) or 500 <= response.status <= 599:
+        if response.status == 404:
+            # Only the authenticated receiver's exact negative receipt permits
+            # archival. A legacy/proxy 404 is not authoritative.
+            negative = {"success": False, "receipt_state": "not_retained", "error": "Exact receipt not retained",
+                        **{k: expected[k] for k in ("router_id", "device_id", "revision", "event_id",
+                                                    "source_timestamp", "payload_hash")}}
+            raw = response.read(MEASUREMENT_LIMIT + 1)
+            try:
+                reply = probe.strict_json(raw) if len(raw) <= MEASUREMENT_LIMIT else None
+            except (ValueError, UnicodeError):
+                reply = None
+            if isinstance(reply, dict) and set(reply) == set(negative) and exact_fields(reply, negative, negative):
+                raise MeasurementNotRetained("exact receipt not retained; observation remains unconfirmed")
+            raise OSError("exact receipt lookup temporarily unavailable")
+        if response.status in (405, 408, 429) or 500 <= response.status <= 599:
             raise OSError("exact receipt lookup temporarily unavailable")
         if response.status != 200:
             raise MeasurementRejected("exact receipt not verified; pending observation retained")
@@ -558,6 +575,29 @@ def recover_pending(fd, name, binding, descriptor, probe, clock):
     return read_pending(fd, name, probe)
 
 
+def archive_unconfirmed(fd, name, inode, event_id):
+    """Preserve exact bytes before clearing the pending slot; never replay this archive."""
+    archive = name + ".unconfirmed." + event_id
+    current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if (current.st_dev, current.st_ino) != inode:
+        raise ValueError("pending observation changed during archival")
+    try:
+        saved = os.stat(archive, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        if sum(".unconfirmed." in entry for entry in os.listdir(fd)) >= MAX_UNCONFIRMED_MEASUREMENTS:
+            raise ValueError("unconfirmed measurement archive limit; pending observation retained")
+        os.link(name, archive, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        saved = os.stat(archive, dir_fd=fd, follow_symlinks=False)
+    if (saved.st_dev, saved.st_ino) != inode:
+        raise ValueError("different unconfirmed observation; pending retained")
+    os.fsync(fd)
+    current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if (current.st_dev, current.st_ino) != inode:
+        raise ValueError("pending observation changed during archival")
+    os.unlink(name, dir_fd=fd)
+    os.fsync(fd)
+
+
 def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, receipt_send=measurement_receipt):
     # A marker, including an interrupted marker publication, stops all replay.
     for marker in (name + ".blocked", name + ".blocked.staging"):
@@ -586,6 +626,14 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
         if (not isinstance(ack, dict) or set(ack) != set(expected)
                 or any(type(ack.get(k)) is not type(v) or ack[k] != v for k, v in expected.items())):
             raise MeasurementRejected("measurement receipt mismatch")
+    except MeasurementNotRetained:
+        if age <= 9 * 60:
+            raise
+        # No proof that the old observation committed. Preserve it locally
+        # without rewriting its timestamp or replaying it. A later fresh
+        # grant may collect a new event, but this is not a successful ACK.
+        archive_unconfirmed(fd, name, inode, body["event_id"])
+        return "archived"
     except MeasurementRejected:
         persist_pending(fd, name + ".blocked", {"terminal": True})
         raise
@@ -594,7 +642,7 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
         raise ValueError("pending observation changed during delivery")
     os.unlink(name, dir_fd=fd)
     os.fsync(fd)
-    return True
+    return "acknowledged"
 
 
 # Durable host-side management attempt journal. The ERP must supply a
@@ -1112,8 +1160,9 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
         # A competing invocation must defer without repolling or changing the spool.
         # Closing the existing directory fd releases the lock even on failure.
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send):
-            return "replayed"
+        recovered = deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send)
+        if recovered:
+            return "archived" if recovered == "archived" else "replayed"
         result = run(r, ip, ca, descriptor["ping_enabled"], measure=True, credential=credential)
         if not exact_fields(result, {"api_authenticated": True,
                                      "api_ssl_authenticated": r["transport"] == "api-ssl",
@@ -1129,9 +1178,10 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
             body["ping"] = result.get("ping")
         measurement_ack(inv, descriptor, body, clock)
         persist_pending(fd, name, {"binding": binding, "body": body})
-        if not deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send):
+        delivered = deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send)
+        if not delivered:
             raise ValueError("pending observation missing")
-        return "collected"
+        return "archived" if delivered == "archived" else "collected"
 
 
 def cycle(config, token, version, probe, manifest=host_request, request=None, run=None,
@@ -1155,7 +1205,8 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
     if recovery["management_receipts_pending"] or recovery["management_receipts_deferred"]:
         summary.update(recovery)
     if collection_enabled:
-        summary.update(measurements_committed=0, measurements_replayed=0, measurements_unavailable=0)
+        summary.update(measurements_committed=0, measurements_replayed=0,
+                       measurements_unconfirmed_archived=0, measurements_unavailable=0)
     for _ in range(21):
         query = {"host_manifest": 1, "cursor": cursor, "controller_version": version}
         if collection_enabled:
@@ -1229,7 +1280,9 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
                     try:
                         outcome = collect_router(config, token, item, probe, measurement_fetch, run,
                                                  measurement_send, state_root, clock)
-                        summary["measurements_replayed" if outcome == "replayed" else "measurements_committed"] += 1
+                        counter = {"replayed": "measurements_replayed", "archived": "measurements_unconfirmed_archived",
+                                   "collected": "measurements_committed"}[outcome]
+                        summary[counter] += 1
                     except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
                         summary["measurements_unavailable"] += 1
                 continue

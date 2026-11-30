@@ -780,6 +780,56 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(len(self.sends), 1)
         self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
 
+    def test_authoritative_missing_receipt_archives_exact_pending_without_reposting(self):
+        self.failure = "lost_ack"
+        with self.assertRaises(OSError):
+            self.collect()
+        pending = next((self.state/"router-measurements").iterdir())
+        saved = pending.read_bytes()
+        original = self.committed_receipt
+        negative = {k: v for k, v in original.items() if k != "accepted_metrics"}
+        negative.update(success=False, receipt_state="not_retained", error="Exact receipt not retained")
+        self.now += self.controller.datetime.resolution * 660000000
+        self.failure = None
+        captured = []
+        reply = {**negative, "device_id": 8}
+        class Connection:
+            def request(self, method, path, **kwargs):
+                captured.append((method, path, kwargs))
+
+            def getresponse(self):
+                return SimpleNamespace(status=404, read=lambda _: json.dumps(reply).encode())
+
+            def close(self):
+                pass
+
+        def lookup(endpoint, inv, token, expected, probe):
+            return self.controller.measurement_receipt(
+                endpoint, inv, token, expected, probe, connect=lambda *a, **k: Connection())
+
+        self.receipt = lookup
+        with self.assertRaises(OSError):
+            self.collect()
+        self.assertEqual(pending.read_bytes(), saved)
+        self.assertEqual(len(self.sends), 1)
+        reply = negative
+        archive = pending.with_name(pending.name + ".unconfirmed." + original["event_id"])
+        # Simulate a crash after linking, before unlinking the original.
+        os.link(pending, archive)
+        self.controller = load("oracle-host-controller")
+        self.assertEqual(self.collect(), "archived")
+        self.assertFalse(pending.exists())
+        self.assertEqual(archive.read_bytes(), saved)
+        self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o600)
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(len(self.sends), 1)
+        self.assertTrue(all(method == "GET" and "body" not in kwargs for method, _, kwargs in captured))
+        self.assertEqual(self.collect(), "collected")
+        self.assertEqual(len(self.reads), 2)
+        self.assertEqual(len(self.sends), 2)
+        self.assertNotEqual(self.sends[0], self.sends[1])
+        self.assertEqual(archive.read_bytes(), saved)
+
     def test_long_outage_uses_exact_receipt_not_expired_post(self):
         self.failure = "lost_ack"
         with self.assertRaises(OSError):

@@ -982,7 +982,8 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  db.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,agent_id) VALUES(7,'device','oracle-router:3','foreign_extra',1,'foreign',?,9)").run(sample.source_timestamp);
  assert.equal((await lookup()).status,409);
  db.prepare("DELETE FROM nms_metric_samples WHERE metric_key='foreign_extra'").run();
- assert.equal((await lookup({source_timestamp:new Date(Date.now()-12*60000).toISOString()})).status,404);
+ const absentStamp=new Date(Date.now()-12*60000).toISOString(),absent=await lookup({source_timestamp:absentStamp});assert.equal(absent.status,404);
+ assert.deepEqual(await absent.json(),{success:false,receipt_state:"not_retained",error:"Exact receipt not retained",router_id:receipt.router_id,device_id:receipt.device_id,revision:receipt.revision,event_id:receipt.event_id,source_timestamp:absentStamp,payload_hash:receipt.payload_hash});assert.equal(count(),13);
  assert.equal((await machine(exactQuery(),cfg.ingest_token,sample)).status,405);
  beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await lookup()).status,409);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
  assert.equal(count(),13);

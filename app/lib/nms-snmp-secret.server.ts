@@ -897,7 +897,7 @@ async function readOracleRouterExactReceipt(env:OracleSyncEnv,url:URL,row:Router
  if(authorized===0)return noStore({success:false,error:"Measurement authorization changed"},409);
  if(authorized!==1)throw Error("Missing receipt authorization result");
  const rows=(result[1]?.results||[]) as {metric_key:string;metric_value:number|null;metric_text:string;agent_id:number|null}[];
- if(!rows.length)return noStore({success:false,error:"Exact receipt not retained"},404);
+ if(!rows.length)return noStore({success:false,receipt_state:"not_retained",error:"Exact receipt not retained",router_id:row.id,device_id:c.device_id,revision:c.revision,event_id:event,source_timestamp:stamp,payload_hash:hash},404);
  const keys=oracleRouterMetricKeys(c),meta="oracle:v1:"+c.revision+":"+event+":"+hash;
  const values=new Map(rows.map(v=>[v.metric_key,v.metric_value]));
  if(rows.length!==keys.length||values.size!==keys.length||rows.some(v=>v.agent_id!==null||v.metric_text!==meta||!keys.includes(v.metric_key))||keys.some(k=>!values.has(k)))return noStore({success:false,error:"Conflicting retained receipt"},409);
