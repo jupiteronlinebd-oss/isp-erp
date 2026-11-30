@@ -1,4 +1,6 @@
 {
+ "network_device_workspace":"Network & Device Management",
+ "mikrotik_workspace":"MikroTik management and sync workspace",
  "churn_optical":"Churn and weak optical signal prediction",
  "receipt_bot":"WhatsApp and Telegram receipt bot",
  "referral_cashback":"Referral cashback",

@@ -24,7 +24,7 @@ export async function enterpriseFeatures(env:PaymentPolicyEnv){
  const central=await centralControls(env);
  return (Object.entries(labels) as [FeatureId,string][]).map(([id,label])=>{
   const mode=central["feature."+id]||"allow",choice=local.get("enterprise."+tenant+"."+id);
-  return {id,label,locked:mode==="locked",enabled:!!tenant&&mode!=="locked"&&(choice?choice==="on":mode==="default_on")};
+  return {id,label,locked:mode==="locked",enabled:!!tenant&&mode!=="locked"&&(choice?choice==="on":(mode==="default_on"||(["network_device_workspace","mikrotik_workspace"].includes(id)&&mode==="allow")))};
  });
 }
 export async function canManageFeatures(env:PaymentPolicyEnv,actor:StaffSession){

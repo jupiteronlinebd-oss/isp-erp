@@ -1,6 +1,7 @@
 export const hardwareRights={
  "mikrotik.view":"MikroTik · View","mikrotik.add":"MikroTik · Add","mikrotik.edit":"MikroTik · Edit","mikrotik.profiles":"MikroTik · Manage profiles / pools",
  "olt.view":"OLT · View","olt.add":"OLT · Add","olt.edit":"OLT · Edit","olt.authorize":"ONU · Authorize","olt.reboot":"ONU · Reboot","olt.optical":"ONU · Optical check",
+ "collector.view":"Collector - View","collector.add":"Collector - Add","collector.edit":"Collector - Edit",
  "switch.view":"Switch · View","switch.add":"Switch · Add","switch.edit":"Switch · Edit"
 } as const;
 export type HardwareRight=keyof typeof hardwareRights;

@@ -1,0 +1,72 @@
+// Integration regression against workerd's local D1 binding, with no remote bindings.
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path"),os=require("node:os");
+const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"mikrotik-d1-"));
+process.env.WRANGLER_REGISTRY_PATH=path.join(tmp,"registry");
+process.env.WRANGLER_LOG_PATH=path.join(tmp,"logs");process.env.WRANGLER_SEND_METRICS="false";
+const ts=require("typescript");
+require.extensions[".ts"]=(mod,file)=>mod._compile(ts.transpileModule(fs.readFileSync(file,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText,file);
+const {routerRecord}=require("../app/lib/mikrotik-router-records.server.ts");
+const {emptyRouter,blankEndpoint}=require("../app/lib/mikrotik-router-form.ts");
+const {getPlatformProxy}=require("wrangler");
+const origin="https://erp.example.test",admin={role:"admin",staffId:1,permissions:["*"]};
+const base=async(db,sql)=>{for(const q of sql.split(";").filter(s=>s.trim()))await db.prepare(q).run()};
+async function migration(db,name){
+ const script=fs.readFileSync("migrations/"+name,"utf8").replace(/^\s*--[^\n]*/gm,"");
+ for(const q of script.split(/\n(?=CREATE (?:TABLE|VIEW|TRIGGER|INDEX|UNIQUE INDEX))/i).filter(s=>s.trim()))await db.prepare(q.trim()).run();
+}
+(async()=>{
+ const file=path.join(tmp,"wrangler.json");fs.writeFileSync(file,JSON.stringify({name:"mikrotik-record-tests",compatibility_date:"2026-08-01",d1_databases:[{binding:"DB",database_name:"fixture",database_id:crypto.randomUUID()}]}));
+ const proxy=await getPlatformProxy({configPath:file,persist:false,remoteBindings:false});try{
+ const db=proxy.env.DB,env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"bc".repeat(32)};
+ await base(db,`CREATE TABLE staff(id INTEGER PRIMARY KEY);INSERT INTO staff VALUES(1),(2);
+ CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);CREATE TABLE branches(id INTEGER PRIMARY KEY,status TEXT);CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,status TEXT);
+ CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT UNIQUE);
+ CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id,access_level);CREATE TABLE staff_direct_pop_scopes(staff_id,pop_id);
+ CREATE VIEW enterprise_staff_scopes AS SELECT staff_id,branch_id,pop_id FROM staff_branch_scopes UNION ALL SELECT staff_id,NULL,pop_id FROM staff_direct_pop_scopes;
+ CREATE TABLE scope_hardware_permissions(scope TEXT,grants_json TEXT);CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);
+ CREATE TABLE mikrotik_router_agent_tokens(router_id INTEGER PRIMARY KEY REFERENCES erp_mikrotik_routers(id),token_hash TEXT UNIQUE,is_active INTEGER,created_at TEXT,last_seen_at TEXT);
+ CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY,router_id,customer_id,operation,requested_at,claimed_at,completed_at,attempt_count,last_error,status);
+ CREATE TABLE customers(id INTEGER PRIMARY KEY,username,archived_at,branch_id,pop_id,mikrotik_router_id,package_id,protocol_type);
+ CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id);CREATE TABLE client_import_results(tenant_id,job_id,customer_id,username,decision);
+ CREATE TABLE client_import_jobs(tenant_id,job_id,router_id,staff_id);INSERT INTO branches VALUES(1,'active'),(2,'active');INSERT INTO pops VALUES(5,1,'active');
+ INSERT INTO staff_branch_scopes VALUES(2,2,NULL,'read')`);
+ for(const file of ["0024_mikrotik_routers.sql","0028_network_ingest_routers.sql"])await migration(db,file);
+ await base(db,`ALTER TABLE erp_mikrotik_routers ADD COLUMN branch_id INTEGER;ALTER TABLE erp_mikrotik_routers ADD COLUMN pop_id INTEGER;
+ ALTER TABLE erp_mikrotik_routers ADD COLUMN connection_mode TEXT NOT NULL DEFAULT 'api_ssl';
+ ALTER TABLE network_ingest_routers ADD COLUMN mikrotik_router_id INTEGER REFERENCES erp_mikrotik_routers(id);
+ CREATE TABLE network_ingest_credentials(router_id INTEGER PRIMARY KEY,token_hash TEXT NOT NULL,created_by INTEGER,last_seen_at TEXT);
+ INSERT INTO erp_mikrotik_routers(name,host,port,username,password_ciphertext) VALUES('Existing fixture','old.invalid',0,'','');
+ INSERT INTO mikrotik_router_agent_tokens VALUES(1,'fixture-existing-hash',1,'previous',NULL)`);
+ await migration(db,"0157_mikrotik_connection_mode_health.sql");await migration(db,"2026-12-05-mikrotik-sync-workspace.sql");
+ await db.prepare("CREATE TABLE network_workspace_visibility(tenant_id TEXT,role TEXT,disabled_json TEXT,revision INTEGER,PRIMARY KEY(tenant_id,role))").run();
+ const call=(method,id,data,actor=admin,installer=false)=>routerRecord(new Request(origin+"/api/mikrotik/routers"+(id?"/"+id:"")+(installer?"/installer":""),{method,headers:{Origin:origin,"Content-Type":"application/json"},body:method==="GET"?undefined:JSON.stringify(data??{})}),env,actor,id,installer);
+ const payload={...emptyRouter(),requestId:crypto.randomUUID(),name:"Branch fixture",role:"POP",branch_id:1,pop_id:5,timeout:20};
+ payload.policy.routes.forEach(r=>r.enabled=r.key==="outbound_agent");payload.policy.interval=27;payload.policy.retries=2;
+ const parsed=async(p,status)=>{const r=await p,b=await r.json();assert.equal(r.status,status,JSON.stringify(b));return b};
+ const {id}=await parsed(call("POST",null,payload),201);assert(id>1);
+ const pair=await parsed(call("POST",id,null,admin,true),200);assert.notEqual(pair.agent,pair.monitor);
+ assert.match(pair.agent,/^josmt_[0-9a-f]{64}$/);assert.match(pair.monitor,/^[0-9a-f]{64}$/);
+ const first=await parsed(call("GET",id),200);assert.equal(first.name,payload.name);assert.equal(first.pop_id,5);assert.equal(first.revision,1);
+ const unchanged=await db.prepare("SELECT token_hash FROM mikrotik_router_agent_tokens WHERE router_id=1").first("token_hash");assert.equal(unchanged,"fixture-existing-hash");
+ await parsed(call("POST",null,payload),409);await parsed(call("GET",id,null,{...admin,role:"staff",staffId:2}),403);
+ await parsed(call("PATCH",id,{...first,tenant_id:"other",requestId:crypto.randomUUID()}),400);
+ const full={...first,name:"Renamed fixture",requestId:crypto.randomUUID()};
+ full.policy.routes.forEach(r=>r.enabled=true);full.policy.routes.reverse();
+ for(const m of full.policy.routes.filter(r=>r.key!=="outbound_agent"))full.endpoints[m.key]={...blankEndpoint(),host:m.key+".example.test".replace("_","-"),port:"8473",username:"fixture",password:"fixture-password",community:"fixture-community"};
+ for(const e of Object.values(full.endpoints))e.host=e.host.replaceAll("_","-");
+ await parsed(call("PATCH",id,full),200);const after=await parsed(call("GET",id),200);assert.equal(after.name,"Renamed fixture");assert.deepEqual(after.policy.routes,full.policy.routes);
+ assert(Object.values(after.endpoints).every(e=>e.hasSecret&&!e.password&&!e.community));
+ const disk=await db.prepare("SELECT endpoints_json FROM mikrotik_managed_routers WHERE router_id=?").bind(id).first("endpoints_json");assert(!disk.includes("fixture-password")&&!disk.includes("fixture-community"));
+ assert.deepEqual(await parsed(call("POST",id,null,admin,true),200),pair);
+ await parsed(call("PATCH",id,full),409);
+ const moved={...after,endpoints:structuredClone(after.endpoints),requestId:crypto.randomUUID()};moved.endpoints.api_ssl.host="different.example.test";await parsed(call("PATCH",id,moved),400);
+ const wrongLoc={...after,branch_id:2,requestId:crypto.randomUUID()};await parsed(call("PATCH",id,wrongLoc),400);
+ await db.prepare("CREATE TRIGGER reject_enrollment BEFORE INSERT ON network_ingest_credentials BEGIN SELECT RAISE(ABORT,'fixture simulated write failure'); END").run();
+ await parsed(call("POST",null,{...payload,name:"Rolled back",requestId:crypto.randomUUID()}),503);
+ assert.equal(await db.prepare("SELECT count(*) n FROM erp_mikrotik_routers WHERE name='Rolled back'").first("n"),0);
+ await require("./network-device-d1-cases.cjs")(db,env,admin,base);
+ await db.prepare("UPDATE reseller_wallet_installation SET tenant_id='other'").run();await parsed(call("GET",id),403);
+ console.log("PASS real local D1: agent-only CREATE, all six modes PATCH/read, duplicate/revision/tenant/location guards, encrypted credentials, separate installer tokens, legacy preservation and atomic rollback.");
+ }finally{await proxy.dispose()}
+})().catch(err=>{console.error(err);process.exitCode=1});

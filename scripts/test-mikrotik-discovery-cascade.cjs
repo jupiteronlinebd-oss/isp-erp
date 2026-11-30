@@ -50,12 +50,12 @@ async function main(){
     hasPermission:(_,key)=>key===permission,isSameOrigin:()=>true}};
   require.extensions[".tsx"]=require.extensions[".ts"];
   const {action:importPower}=require("../app/routes/api.universal-olt.tsx");
-  sql.exec("ALTER TABLE network_devices ADD COLUMN device_type TEXT DEFAULT 'olt'; ALTER TABLE nms_olt_onus ADD COLUMN rx_power_dbm REAL; CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id); INSERT INTO staff_branch_scopes VALUES(5,2,3);");
+  sql.exec("ALTER TABLE network_devices ADD COLUMN type TEXT; ALTER TABLE network_devices ADD COLUMN device_type TEXT DEFAULT 'olt'; ALTER TABLE nms_olt_onus ADD COLUMN rx_power_dbm REAL; CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id); INSERT INTO staff_branch_scopes VALUES(5,2,3); CREATE VIEW enterprise_staff_scopes AS SELECT * FROM staff_branch_scopes; CREATE TABLE scope_hardware_permissions(scope PRIMARY KEY,grants_json);");
   const save=(id,raw)=>importPower({request:new Request("https://erp.example/api/universal-olt?action=parse_olt_power",{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({apply:true,olt_device_id:id,raw_output:raw})}),context:{cloudflare:{env:{DB:db}}}});
   const reading="0200.0000.0010 RX -30 dBm";
   assert.equal((await (await save(8,reading)).json()).updated,1);
-  assert.equal((await save(9,reading)).status,404);
+  assert.equal((await save(9,reading)).status,403);
   assert.equal((await (await save(8,reading+"\\n0200.0000.0010 RX -19 dBm")).json()).updated,0);
   assert.equal(sql.prepare("SELECT rx_power_dbm FROM nms_olt_onus WHERE id=1").get().rx_power_dbm,-30);
   permission="network.olt.view";

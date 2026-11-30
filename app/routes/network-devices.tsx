@@ -1,0 +1,84 @@
+import {RouterCardReadings} from "../components/RouterCardReadings";
+import {AddVendorProfile} from "../components/AddVendorProfile";
+import {useEffect,useState} from "react";
+import {useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-router";
+import {getStaffSession,type AuthEnv} from "../lib/auth.server";
+import {deviceContext,deviceInventory} from "../lib/device-workspace.server";
+import {allowed,deviceModes,families,rightsKeys,tabs,type Device,type Family,type Inventory,type Tab} from "../lib/device-workspace";
+import {NeighborTable} from "../components/NeighborTable";
+import type {NeighborPage} from "../lib/mikrotik-neighbors";
+import {WorkspaceDialog} from "../components/MikrotikWorkspace";
+import {DeviceForm} from "../components/DeviceForm";
+import {routerJson} from "../components/MikrotikRouterForm";
+import "../components/mikrotik-workspace.css";
+
+export async function loader({request,context}:LoaderFunctionArgs){
+  const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
+  if(!actor)throw new Response("Sign in required.",{status:401});
+  return await deviceInventory(env,await deviceContext(env,actor));
+}
+type Row={id?:number;name:string;kind?:string;status?:string;package_name?:string;details?:string;disabled?:number};
+type Records={rows:Row[];hasMore:boolean;neighbors?:NeighborPage;rights?:{create:boolean;edit:boolean;profiles:boolean;update:boolean};policy?:{push:boolean;pull:boolean};packages?:{id:number;name:string}[]};
+const identity=(d:Device)=>d.family+"-"+d.id;
+const send=<T,>(url:string,body:unknown)=>routerJson<T>(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+export default function Devices(){
+ const data=useLoaderData<typeof loader>() as Inventory,revalidate=useRevalidator();
+ const [filter,setFilter]=useState<Family|"all">("all"),[selected,select]=useState(""),[tab,openTab]=useState<Tab>("setup");
+ const [form,edit]=useState<Device|"new"|null>(null),[settings,configure]=useState<string[]|null>(null),[notice,report]=useState(""),[busy,pending]=useState(false);
+ const [vendorOpen,openVendor]=useState(false);
+ const [batch,refresh]=useState(0),[result,records]=useState<Records|null>(null),[page,setPage]=useState(0),[link,setLink]=useState<Row|null>(null),[client,setClient]=useState("");
+ const [checked,check]=useState<Row[]>([]);
+ const permitted=(key:string)=>allowed(data.disabled,key);
+ const shown=data.devices.filter(d=>filter==="all"||filter===d.family);
+ const current=shown.find(d=>identity(d)===selected)??shown[0];
+ const visibleTabs=(Object.keys(tabs) as Tab[]).filter(k=>permitted("tab."+k)&&(!["clients","unmapped"].includes(k)||data.canClients));
+ const view=visibleTabs.includes(tab)?tab:visibleTabs[0];
+ useEffect(()=>{check([]);setPage(0);setLink(null)},[current?.id,current?.family,view]);
+ useEffect(()=>{
+   records(null);if(!current||!view||view==="setup")return;
+   const ctrl=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+   const url=current.family==="mikrotik"?"/api/mikrotik/workspace?router_id="+current.id+"&tab="+view:"/api/network/devices?id="+current.id+"&family="+current.family+"&tab="+view;
+   const load=async()=>{try{const next=await routerJson<Records>(url+"&page="+page,{signal:ctrl.signal});if(!ctrl.signal.aborted)records(next)}catch(e){if(!ctrl.signal.aborted)report(e instanceof Error?e.message:"Data unavailable.")}
+     finally{if(!ctrl.signal.aborted&&current.interval)timer=setTimeout(load,current.interval*1000)}};
+   void load();return()=>{ctrl.abort();clearTimeout(timer)};
+ },[current?.id,current?.family,current?.interval,view,page,batch]);
+ async function run(work:()=>Promise<string>){if(busy)return;pending(true);report("");try{report(await work());refresh(n=>n+1);await revalidate.revalidate()}catch(e){report(e instanceof Error?e.message:"Operation failed.")}finally{pending(false)}}
+ async function operation(d:Device,op:string,fields:Record<string,unknown>={}){
+   const mk=d.family==="mikrotik";return (await send<{message:string}>(mk?"/api/mikrotik/workspace":"/api/network/devices",mk?{router_id:d.id,op:({sync:"discover",probe:"test"} as Record<string,string>)[op]??op,...fields}:{id:d.id,family:d.family,requestId:crypto.randomUUID(),op,...fields})).message;
+ }
+ function choose(d:Device,k:Tab){select(identity(d));openTab(k);setPage(0);report("")}
+ const showAction=(key:string,d:Device)=>d.canEdit&&permitted("action."+key);
+ const selectedRows=(r:Row)=>checked.some(x=>x.name===r.name&&x.kind===r.kind&&x.id===r.id);
+ const setDone=()=>{edit(null);report("Device saved.");void revalidate.revalidate();refresh(n=>n+1)};
+ return <section className="mk-workspace"><header className="mk-w-head"><h1>Network &amp; Device Management</h1><div>
+ {data.canAdmin&&view==="setup"&&permitted("action.vendor_profiles")&&data.vendors.some(v=>["switch","olt"].includes(v.family))&&<button onClick={()=>openVendor(true)}>+ Add Vendor Profile</button>} {data.canAdmin&&<button onClick={()=>configure([...data.disabled])}>Visibility settings</button>} {view==="setup"&&data.canAdd.length>0&&<button className="mk-w-primary" onClick={()=>edit("new")}>+ Add Device</button>}
+ {view==="setup"&&permitted("action.sync")&&shown.some(d=>showAction("sync",d))&&<button disabled={busy} onClick={()=>void run(async()=>{const messages=[];for(const d of shown.filter(d=>showAction("sync",d)&&["pull","both"].includes(d.direction))){try{messages.push(d.name+" · "+await operation(d,"sync"))}catch(e){messages.push(d.name+" · "+(e instanceof Error?e.message:"Failed"))}}return messages.join(" / ")})}>Sync All Now</button>}</div></header>
+ <div className="mk-w-split"><aside aria-label="Device filter"><h2>Devices</h2>{(["all",...Object.keys(families)] as ("all"|Family)[]).filter(k=>k==="all"||data.vendors.some(v=>v.family===k)).map(k=><button key={k} aria-pressed={filter===k} onClick={()=>{setFilter(k);select("");report("")}}>{k==="all"?"All devices":families[k]}</button>)}
+ {view!=="setup"&&shown.map(d=><button key={identity(d)} aria-current={current===d?"page":undefined} onClick={()=>select(identity(d))}>{d.name}</button>)}</aside>
+ <main><nav aria-label="Device workspace">{visibleTabs.map(k=><button key={k} aria-current={view===k?"page":undefined} onClick={()=>{openTab(k);report("")}}>{tabs[k]}</button>)}</nav>
+ {notice&&<p role="status">{notice}</p>}
+ {vendorOpen&&<WorkspaceDialog title="Add Vendor Profile" close={()=>openVendor(false)}><AddVendorProfile vendors={data.vendors} close={()=>openVendor(false)} saved={name=>{openVendor(false);report(name+" added to the device vendor list.");void revalidate.revalidate()}}/></WorkspaceDialog>}
+ {view==="setup"?<div className="mk-w-grid">{!shown.length&&<p>No devices in this scope.</p>}{shown.map(d=><article key={identity(d)}>
+ <header><div><h3>{d.name}</h3><small>{[d.vendor,d.role,d.location].filter(Boolean).join(" · ")}</small></div><strong className="device-pill" data-status={d.online===true?"Active":d.online===false?"Offline":"Standby"}>{d.online===null?"Unverified":d.online?"Online":"Offline"}</strong></header>
+ {d.card?<RouterCardReadings data={d.card} modes={d.modes.filter(m=>m.enabled).map(m=>({key:m.key,label:deviceModes[m.key]}))} interval={d.interval}/>:<><div className="mk-w-modes">{d.modes.filter(x=>x.enabled).map((m,i)=><span key={m.key} className="mk-w-pill">{i+1}. {deviceModes[m.key]}</span>)}</div>
+ <dl>{Object.entries(d.metrics).map(([k,val])=><div key={k}><dt>{k}</dt><dd>{val??"—"}</dd></div>)}<div><dt>Last observation</dt><dd>{d.seen??"—"}</dd></div><div><dt>Polling interval</dt><dd>{d.interval?d.interval+" s":"—"}</dd></div></dl></>}
+ <footer>{showAction("probe",d)&&<button disabled={busy} onClick={()=>void run(()=>operation(d,"probe"))}>Test Connection</button>}
+ {d.family==="mikrotik"&&showAction("installer",d)&&d.modes.some(m=>m.enabled&&m.key==="outbound_agent")&&<a href={"/modules/mikrotik?router_id="+d.id+"&installer=1"}>2-Script Installer</a>}
+ {visibleTabs.includes("discovery")&&<button onClick={()=>choose(d,"discovery")}>Auto-Discovery</button>}{showAction("edit",d)&&<button onClick={()=>edit(d)}>Edit</button>}{showAction("sync",d)&&<button className="mk-w-primary" disabled={busy} onClick={()=>void run(()=>operation(d,"sync"))}>Sync Now</button>}</footer></article>)}</div>:
+ current&&view?<><div className="mk-w-toolbar"><h2>{tabs[view]} · {current.name}</h2>
+ {view==="discovery"&&showAction("sync",current)&&<button disabled={busy} onClick={()=>void run(()=>operation(current,"sync"))}>Sync inventory</button>}
+ {current.family==="mikrotik"&&view==="clients"&&showAction("export",current)&&result?.rights?.update&&result.policy?.push&&<button disabled={!checked.length||busy} onClick={()=>void run(()=>operation(current,"export",{ids:checked.map(r=>r.id)}))}>Export selected</button>}
+ {current.family==="mikrotik"&&view==="unmapped"&&showAction("import",current)&&result?.rights?.create&&result.policy?.pull&&<button disabled={!checked.length||busy} onClick={()=>void run(async()=>{const messages=[];for(const kind of new Set(checked.map(r=>r.kind)))messages.push(await operation(current,"import",{names:checked.filter(r=>r.kind===kind).map(r=>r.name),kind,job_id:crypto.randomUUID()}));return messages.join(" / ")})}>Add selected to ERP</button>}</div>
+ {result?.neighbors&&view==="discovery"&&<NeighborTable data={result.neighbors}/>}
+ {result?<><div className="mk-w-table"><table><thead><tr><th>Name</th><th>Type / status</th><th>Actions</th></tr></thead><tbody>{result.rows.map(r=><tr key={r.id??r.kind+":"+r.name}><td>
+ {current.family==="mikrotik"&&["clients","unmapped"].includes(view)&&<input type="checkbox" aria-label={"Select "+r.name} checked={selectedRows(r)} onChange={e=>check(e.target.checked?[...checked,r]:checked.filter(x=>x!==checked.find(y=>y.id===r.id&&y.kind===r.kind&&y.name===r.name)))}/>} {r.name}</td><td>{[r.kind,r.status,r.details,r.package_name].filter(Boolean).join(" · ")}</td><td>
+ {view==="queue"&&["failed","pending"].includes(r.status??"")&&showAction(r.status==="failed"?"retry":"cancel",current)&&<button disabled={busy} onClick={()=>void run(()=>operation(current,r.status==="failed"?"retry":"cancel",current.family==="mikrotik"?{id:r.id}:{subject:r.id}))}>{r.status==="failed"?"Retry":"Cancel"}</button>}
+ {view==="discovery"&&current.family==="mikrotik"&&showAction("map",current)&&result.rights?.profiles&&["profile","pool","queue"].includes(r.kind??"")&&<select aria-label={"Map "+r.name} value={result.packages?.find(p=>p.name===r.package_name)?.id??""} onChange={e=>void run(()=>operation(current,"map",{name:r.name,kind:r.kind,package_id:Number(e.target.value)}))}><option value="">Choose package</option>{result.packages?.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>}
+ {view==="unmapped"&&current.family==="olt"&&showAction("map",current)&&data.canUpdateClients&&<button onClick={()=>{setLink(r);setClient("")}}>Link ERP client</button>}
+ {view==="unmapped"&&current.family==="mikrotik"&&result.rights?.update&&result.policy?.push&&[r.disabled?"enable":"disable","remove"].filter(k=>showAction(k,current)).map(k=><button key={k} disabled={busy} onClick={()=>{if(k!=="remove"||window.confirm("Remove "+r.name+" from "+current.name+"?"))void run(()=>operation(current,k,{kind:r.kind,names:[r.name]}))}}>{k}</button>)}</td></tr>)}</tbody></table>{!result.rows.length&&<p>No records on this page.</p>}</div>
+ {(page>0||result.hasMore||result.neighbors?.hasMore)&&<footer><button disabled={!page} onClick={()=>setPage(page-1)}>Previous</button><span>Page {page+1}</span><button disabled={!result.hasMore&&!result.neighbors?.hasMore} onClick={()=>setPage(page+1)}>Next</button></footer>}</>:!notice&&<p>Loading device records…</p>}</>:<p>No device available for this view.</p>}</main></div>
+ {form!==null&&<WorkspaceDialog title={form==="new"?"Add Device":"Edit Device"} close={()=>edit(null)}><DeviceForm data={data} device={form==="new"?null:form} close={()=>edit(null)} saved={setDone}/></WorkspaceDialog>}
+ {link&&current&&<WorkspaceDialog title={"Link "+link.name+" to ERP"} close={()=>setLink(null)}><form onSubmit={e=>{e.preventDefault();void run(async()=>{const msg=await operation(current,"map",{subject:link.id,username:client});setLink(null);return msg})}}><label>Client PPPoE username<input value={client} onChange={e=>setClient(e.target.value)} required/></label><button disabled={busy}>Save mapping</button></form></WorkspaceDialog>}
+ {settings&&<WorkspaceDialog title="Workspace visibility" close={()=>configure(null)}><fieldset><legend>Visible for this installation</legend>{rightsKeys.map(k=><label key={k}><input type="checkbox" checked={!settings.includes(k)} onChange={e=>configure(e.target.checked?settings.filter(x=>x!==k):[...settings,k])}/>{k}</label>)}</fieldset><button disabled={busy} onClick={()=>void run(async()=>{const r=await send<{message:string}>("/api/network/devices",{op:"visibility",disabled:settings});configure(null);return r.message})}>Save visibility</button></WorkspaceDialog>}
+ </section>;
+}

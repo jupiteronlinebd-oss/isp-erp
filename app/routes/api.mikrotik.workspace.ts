@@ -1,0 +1,275 @@
+import {readRouterCard} from "../lib/router-card.server";
+import {deviceOverrides,effectiveRouterPolicy} from "../lib/device-visibility.server";
+import {monitorPath,snmpProfile,saveSnmpProfile} from "../lib/mikrotik-monitor.server";
+import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
+import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
+import {hardwareAllowed} from "../lib/hardware-permissions";
+import {importAccess,processChunk} from "../lib/client-import.server";
+import {readNeighbors,currentObjects,discoverRouter,requireTab,routerAccess,saveWorkspacePolicy,unavailable,workspacePolicy,workspaceRows} from "../lib/mikrotik-workspace.server";
+import {orderedPaths,validPolicy,workspaceTabs,type WorkspaceTab} from "../lib/mikrotik-workspace";
+import {modesFor,routerFor,withRest,type CascadeEnv} from "../lib/mikrotik-cascade.server";
+import {withNativeApi} from "../lib/mikrotik-native.server";
+import type {Rest} from "../lib/mikrotik-cascade.server";
+import {routerMaintenance} from "../lib/router-maintenance.server";
+import {routerCollection} from "../lib/mikrotik-collection.server";
+
+const headers={"Cache-Control":"private, no-store"};
+const response=(value:unknown)=>Response.json(value,{headers});
+function fault(e:unknown){
+  if(e instanceof Response)return e;
+  console.error("MikroTik workspace operation failed",e instanceof Error?e.name:"storage");
+  return Response.json({error:"Router workspace unavailable. Check the database migration and transport health."},{status:503,headers});
+}
+function tabKey(key:unknown):WorkspaceTab {
+  if(typeof key!=="string"||!Object.hasOwn(workspaceTabs,key))return unavailable(400,"Invalid workspace tab.");
+  return key as WorkspaceTab;
+}
+export async function loader({request,context}:LoaderFunctionArgs){
+ try{
+  const env=context.cloudflare.env as AuthEnv, url=new URL(request.url),id=Number(url.searchParams.get("router_id"));
+  const staff=await getStaffSession(env,request);if(!staff)return unavailable(401,"Sign in required.");
+  const {tenant,router,access,mayWrite}=await routerAccess(env,staff,id);
+  const off=await deviceOverrides(env.DB,tenant,staff.role);
+  if(off.includes("family.mikrotik"))return unavailable(404,"Unavailable.");
+  const {policy:stored,revision,legacy}=await workspacePolicy(env.DB,tenant,id);
+  const policy=effectiveRouterPolicy(stored,off);
+  const tab=tabKey(url.searchParams.get("tab")||"routers");
+  requireTab(policy,tab);
+  const profiles=hardwareAllowed(access,"mikrotik.profiles",router.branch_id,router.pop_id);
+  if(tab==="discovery"&&!profiles)return unavailable(403,"Profile access required.");
+  if(["clients","unmapped","queue"].includes(tab)&&!hasPermission(staff,"customers.view"))return unavailable(403,"Client access required.");
+  const rights={assign:access.head&&profiles,accounting:access.head||hasPermission(staff,"btrc.accounting.manage"),edit:mayWrite&&hardwareAllowed(access,"mikrotik.edit",router.branch_id,router.pop_id)&&(access.head||hasPermission(staff,"network.mikrotik.manage")),
+    profiles,clients:hasPermission(staff,"customers.view"),create:hasPermission(staff,"customers.create"),update:hasPermission(staff,"customers.update")};
+  const collection=await routerCollection(env.DB,"inventory",id);
+  if((tab==="discovery"||tab==="unmapped")&&!collection.discovery)return unavailable(403,"Discovery is off.");
+  const db=env.DB;
+  const telemetry=collection.monitoring?await db.prepare(`SELECT t.routeros_version,t.uptime,t.cpu_load,t.free_memory,t.total_memory,t.received_at
+   FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id
+   WHERE n.mikrotik_router_id=? AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1`).bind(id).first():null;
+  const observation=collection.monitoring&&policy.metrics.includes("active")?await db.prepare("SELECT active_pppoe FROM mikrotik_sync_observations WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<number>("active_pppoe"):null;
+  const health=(await db.prepare("SELECT mode,checked_at,status,identity,version,latency_ms,detail,public_ip,tunnel_ip FROM mikrotik_sync_health WHERE tenant_id=? AND router_id=?").bind(tenant,id).all<{mode:string;version?:string;public_ip?:string;tunnel_ip?:string}>()).results.filter(h=>policy.routes.some(m=>m.enabled&&m.key===h.mode)).map(h=>({...h,version:policy.metrics.includes("version")?h.version:null,public_ip:policy.metrics.includes("publicIp")?h.public_ip:null,tunnel_ip:policy.metrics.includes("tunnelIp")?h.tunnel_ip:null}));
+  const collector=policy.routes.some(m=>m.enabled&&m.key==="api")?await import("../lib/nms-snmp-secret.server").then(m=>m.mikrotikCollectorReceipt(db,id)):null;
+  const packages=tab==="discovery"&&profiles?(await db.prepare("SELECT id,name FROM packages WHERE mikrotik_router_id=? AND is_active=1 ORDER BY name").bind(id).all()).results:[];
+  const monitorRaw=collection.monitoring?await db.prepare("SELECT measurement FROM mikrotik_sync_monitor WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<string>("measurement"):null;
+  const sample=monitorRaw?JSON.parse(monitorRaw):null;
+  const monitor=sample&&policy.routes.some(r=>r.enabled&&r.key===sample.mode)?{
+    mode:sample.mode,checkedAt:sample.checkedAt,version:policy.metrics.includes("version")?sample.version:null,uptime:policy.metrics.includes("uptime")?sample.uptime:null,
+    cpu:policy.metrics.includes("cpu")?sample.cpu:null,free:policy.metrics.includes("ram")?sample.free:null,total:policy.metrics.includes("ram")?sample.total:null
+  }:null;
+  const snmp=access.head&&mayWrite&&policy.routes.some(m=>m.enabled&&m.key==="snmp")?await snmpProfile(db,tenant,id):null;
+  const page=Number(url.searchParams.get("page")??0);
+  const records=await workspaceRows(db,tenant,id,tab,access.head,page,rights.clients);
+  const neighbors=tab==="discovery"&&policy.neighbors!==false?await readNeighbors(db,tenant,id,page,policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)):null;
+  const card=tab==="routers"?await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients):null;
+  return response({card,neighbors,policy,revision,health,snmp,monitor,collector:collector?.transport==="api"?collector:null,activeCount:observation,legacy:legacy.filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled)),rights,collection,
+   telemetry:telemetry?Object.fromEntries(Object.entries(telemetry).filter(([key])=>({
+     routeros_version:policy.metrics.includes("version"),uptime:policy.metrics.includes("uptime"),cpu_load:policy.metrics.includes("cpu"),
+     total_memory:policy.metrics.includes("ram"),free_memory:policy.metrics.includes("ram"),received_at:policy.metrics.includes("poll")
+   } as Record<string,boolean>)[key])):null,rows:records.slice(0,250),hasMore:records.length>250,packages});
+ }catch(e){return fault(e)}
+}
+export async function action({request,context}:ActionFunctionArgs){
+ try{
+  if(request.method!=="POST"||!isSameOrigin(request))return unavailable(403,"Same-origin POST required.");
+  const env=context.cloudflare.env as AuthEnv & CascadeEnv,db=env.DB;
+  const staff=await getStaffSession(env,request);if(!staff)return unavailable(401,"Sign in required.");
+  const input=await request.json().catch(()=>null);if(!input||typeof input!=="object"||Array.isArray(input))return unavailable(400,"Invalid request.");
+  const data=input as Record<string,unknown>;
+  const id=Number(data.router_id);
+  const {tenant,router,access}=await routerAccess(env,staff,id,true);
+  const off=await deviceOverrides(db,tenant,staff.role);
+  const {policy:stored}=await workspacePolicy(db,tenant,id);
+  const policy=effectiveRouterPolicy(stored,off);
+  const mode=String(data.op);
+  const actionName:Record<string,string>={save:"edit","snmp-settings":"edit",test:"probe",discover:"sync",assign:"map"};
+  if(off.includes("family.mikrotik")||off.includes("action."+(actionName[mode]??mode)))return unavailable(403,"Action disabled.");
+  if(data.tenant_id!==undefined)return unavailable(400,"Tenant identity is set by the installation.");
+  const profiles=hardwareAllowed(access,"mikrotik.profiles",router.branch_id,router.pop_id);
+  if(mode==="save"){
+    if(!validPolicy(data.policy))return unavailable(400,"Invalid policy.");
+    await saveWorkspacePolicy(db,tenant,id,staff.staffId,Number(data.revision),data.policy);
+    return response({message:"Router policy saved."});
+  }
+  if(mode==="snmp-settings"){
+    if(!access.head||!policy.routes.some(r=>r.key==="snmp"&&r.enabled))return unavailable(403,"SNMP settings unavailable.");
+    await saveSnmpProfile(env,tenant,id,staff.staffId,data);
+    return response({message:"Read-only SNMP exporter settings saved."});
+  }
+  const paused=(await routerMaintenance(db,id)).paused;
+  if(paused)return unavailable(409,"Router is in maintenance mode.");
+  if(mode==="test"){
+    const row=await routerFor(db,id);if(!row)return unavailable(409,"Router unavailable.");
+    const modes=(await modesFor(db,id)).filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled));
+    const results:string[]=[];
+    for(const key of orderedPaths(policy,["api","snmp","api_ssl","direct_rest","tunnel_rest","outbound_agent"])){
+      if(key==="api"||key==="snmp"){
+        if(!((await routerCollection(db,"inventory",id)).monitoring))continue;
+        const start=Date.now();
+        try{
+          const measure=await monitorPath(env,tenant,id,policy,key);
+          await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms)
+            VALUES(?,?,?,?,'verified',?,?,?) ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='verified',identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=NULL`)
+            .bind(tenant,id,key,measure.checkedAt,measure.identity??null,measure.version??null,key==="snmp"?Date.now()-start:null).run();
+          results.push(key+" verified "+(measure.identity??"by collector")+" "+measure.checkedAt);
+        }catch{
+          await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status) VALUES(?,?,?,datetime('now'),'unverified')
+            ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status='unverified',identity=NULL,version=NULL,latency_ms=NULL`).bind(tenant,id,key).run();
+          results.push(key==="api"?"API: no fresh private collector receipt":"SNMP: verify exporter, credentials, target and sysName.");
+        }
+        continue;
+      }
+      if(key==="outbound_agent"){const {legacy}=await workspacePolicy(db,tenant,id);results.push("Agent · "+legacy.find(m=>m.mode_key===key)?.health_status);continue}
+      const route=modes.find(m=>m.enabled&&m.mode_key===key);
+      if(key!=="api_ssl"&&!route){results.push(key+" · Configure endpoint");continue}
+      const check=async(call:Rest)=>{
+        const info=await call("/system/resource?.proplist=version"),ids=await call("/system/identity?.proplist=name");
+        const version=(Array.isArray(info)?info[0]:info)?.version,identity=(Array.isArray(ids)?ids[0]:ids)?.name;
+        if(typeof version!=="string"||typeof identity!=="string")throw Error("Invalid identity response.");
+        let publicIp:string|null=null,tunnelIp:string|null=null;
+        if(policy.metrics.includes("publicIp")){try{const cloud=await call("/ip/cloud?.proplist=public-address");const ip=(Array.isArray(cloud)?cloud[0]:cloud)?.["public-address"];if(typeof ip==="string"&&/^[0-9a-f:.]+$/i.test(ip))publicIp=ip}catch{/* RouterOS Cloud may be unavailable. */}}
+        if(policy.metrics.includes("tunnelIp")&&policy.tunnelInterface){try{
+          const addresses=await call("/ip/address?.proplist=address,interface&interface="+encodeURIComponent(policy.tunnelInterface));
+          const item=Array.isArray(addresses)?addresses.find(a=>a.interface===policy.tunnelInterface):null;
+          if(typeof item?.address==="string"&&/^[0-9a-f:./]+$/i.test(item.address))tunnelIp=item.address;
+        }catch{/* The configured interface may have no address. */}}
+        return {identity,version,publicIp,tunnelIp};
+      };
+      const start=Date.now();let latency:number|null=null,identity:string|null=null,version:string|null=null,reason:string|null=null,publicIp:string|null=null,tunnelIp:string|null=null;
+      try{const info=key==="api_ssl"?await withNativeApi(env,id,check):await withRest(env,row,route!,check);identity=info.identity;version=info.version;publicIp=info.publicIp;tunnelIp=info.tunnelIp;latency=Date.now()-start}
+      catch(e){const m=e instanceof Error?e.message:"";reason=/^(API-SSL timed out|No verified API-SSL endpoint configured|REST endpoint unreachable|REST timed out after 3 seconds|REST credentials required for this endpoint|Router REST HTTP [0-9]{3})[.]?$/.test(m)?m:"Router did not confirm identity and version."}
+      await db.prepare(`INSERT INTO mikrotik_sync_health(tenant_id,router_id,mode,checked_at,status,identity,version,latency_ms,detail,public_ip,tunnel_ip) VALUES(?,?,?,datetime('now'),?,?,?,?,?,?,?)
+        ON CONFLICT(tenant_id,router_id,mode) DO UPDATE SET checked_at=excluded.checked_at,status=excluded.status,identity=excluded.identity,version=excluded.version,latency_ms=excluded.latency_ms,detail=excluded.detail,public_ip=excluded.public_ip,tunnel_ip=excluded.tunnel_ip`)
+        .bind(tenant,id,key,reason?"failed":"verified",identity,version,latency,reason,publicIp,tunnelIp).run();
+      results.push(key+" · "+(reason??(identity+" · "+version+" · "+latency+" ms")));
+    }
+    return response({message:results.join(" / ")||"No synchronous probe is configured for the selected modes."});
+  }
+  if(mode==="discover"){
+    if(!profiles)return unavailable(403,"Profile access required.");
+    const out=await discoverRouter(env,tenant,id,policy);
+    return response({message:out.count+" inventory records refreshed via "+out.transport+"."});
+  }
+  const writeTab=["map","assign"].includes(mode)?"discovery":mode==="export"?"clients":["cancel","retry"].includes(mode)?"queue":"unmapped";
+  requireTab(policy,writeTab);
+  if(writeTab==="discovery"||writeTab==="unmapped"){
+    if(!(await routerCollection(db,"inventory",id)).discovery)return unavailable(403,"Discovery is off.");
+  }
+  if(mode==="assign"){
+    requireTab(policy,"discovery");
+    if(!access.head||!profiles)return unavailable(403,"Main ISP assignment permission required.");
+    const branch=data.branch_id===null?null:Number(data.branch_id),pop=data.pop_id===null?null:Number(data.pop_id);
+    if([branch,pop].some(n=>n!==null&&(!Number.isSafeInteger(n)||n<1)))return unavailable(400,"Invalid Branch or POP.");
+    const [change]=await db.batch([db.prepare(`UPDATE erp_mikrotik_routers AS r SET branch_id=?,pop_id=?,updated_at=datetime('now')
+      WHERE id=? AND branch_id IS ? AND pop_id IS ? AND EXISTS(SELECT 1 FROM reseller_wallet_installation WHERE tenant_id=?)
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM branches b WHERE b.id=? AND b.status='active'))
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM pops p WHERE p.id=? AND p.branch_id IS ? AND p.status='active'))
+      AND NOT EXISTS(SELECT 1 FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.archived_at IS NULL AND
+        COALESCE(c.mikrotik_router_id,p.mikrotik_router_id)=r.id AND (c.branch_id IS NOT ? OR (? IS NOT NULL AND c.pop_id IS NOT ?)))
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands q WHERE q.router_id=r.id AND q.status IN ('pending','claimed'))`)
+      .bind(branch,pop,id,data.previous_branch,data.previous_pop,tenant,branch,branch,pop,pop,branch,branch,pop,pop),
+      db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json) SELECT ?,'router.location','network','router',?,?,? WHERE changes()=1")
+      .bind(staff.staffId,String(id),JSON.stringify({branch:router.branch_id,pop:router.pop_id}),JSON.stringify({branch,pop}))]);
+    if(!change.meta.changes)return unavailable(409,"Check the selected location, assigned clients and pending tasks before moving this router.");
+    return response({message:"Router location updated."});
+  }
+  if(mode==="map"){
+    if(!profiles)return unavailable(403,"Profile access required.");
+    const mapping=db.prepare(`INSERT INTO mikrotik_sync_mappings(tenant_id,router_id,kind,name,package_id)
+     SELECT o.tenant_id,o.router_id,o.kind,o.name,p.id FROM ${currentObjects} JOIN packages p ON p.id=? AND p.mikrotik_router_id=o.router_id AND p.is_active=1
+     WHERE o.tenant_id=? AND o.router_id=? AND o.name=? AND o.kind=? AND o.kind IN ('pool','profile','queue')
+     ON CONFLICT(tenant_id,router_id,kind,name) DO UPDATE SET package_id=excluded.package_id`).bind(data.package_id,tenant,id,data.name,data.kind);
+    const writes=[mapping,db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'router.package-map','network','router',?,? WHERE changes()=1")
+      .bind(staff.staffId,String(id),JSON.stringify({kind:data.kind,name:data.name,package_id:data.package_id}))];
+    if(data.kind==="profile"||data.kind==="pool"){
+      const field=data.kind==="profile"?"mikrotik_profile_name":"ip_pool";
+      writes.push(db.prepare("UPDATE packages SET "+field+"=? WHERE id=? AND mikrotik_router_id=? AND changes()=1").bind(data.name,data.package_id,id));
+    }
+    const [result]=await db.batch(writes);
+    if(!result.meta.changes)return unavailable(409,"Mapping changed or package unavailable.");
+    return response({message:"Package mapping saved."});
+  }
+  if(!hasPermission(staff,"customers.view"))return unavailable(403,"Client access required.");
+  const scope="(?=1 OR (c.branch_id IS r.branch_id AND (r.pop_id IS NULL OR c.pop_id IS r.pop_id)))";
+  const member=`SELECT c.id FROM customers c LEFT JOIN packages p ON p.id=c.package_id JOIN erp_mikrotik_routers r
+    ON r.id=COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) JOIN reseller_wallet_installation i ON i.tenant_id=?
+    WHERE r.is_active=1 AND r.id=? AND c.archived_at IS NULL AND ${scope}`;
+  if(mode==="cancel"||mode==="retry"){
+    if(!hasPermission(staff,"customers.update"))return unavailable(403,"Client update permission required.");
+    const retry=mode==="retry";
+    const [write]=await db.batch([
+      db.prepare(`UPDATE mikrotik_agent_commands SET status=?,last_error=?,completed_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now') END,claimed_at=NULL
+       WHERE router_id=? AND id=? AND status=? AND customer_id IN (${member}) AND NOT EXISTS
+       (SELECT 1 FROM mikrotik_sync_cancellations x WHERE x.tenant_id=? AND x.router_id=? AND x.command_id=mikrotik_agent_commands.id)
+       AND NOT EXISTS (SELECT 1 FROM mikrotik_agent_commands newer WHERE newer.router_id=mikrotik_agent_commands.router_id
+         AND newer.customer_id=mikrotik_agent_commands.customer_id AND newer.id>mikrotik_agent_commands.id AND ?=1)`)
+       .bind(retry?"pending":"failed",retry?null:"Cancelled by operator",Number(retry),id,data.id,retry?"failed":"pending",tenant,id,Number(access.head),tenant,id,Number(retry)),
+      ...(retry?[]:[db.prepare("INSERT INTO mikrotik_sync_cancellations SELECT ?,?,? WHERE changes()=1").bind(tenant,id,data.id)]),
+      db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id) SELECT ?,?,'network','mikrotik_agent_commands',? WHERE changes()=1").bind(staff.staffId,"router.queue."+mode,String(data.id))
+    ]);
+    if(!write.meta.changes)return unavailable(409,"This task is no longer eligible.");
+    return response({message:retry?"Task queued for retry.":"Pending task cancelled."});
+  }
+  if(mode==="export"){
+    requireTab(policy,"queue");
+    if(!policy.push||!policy.routes.some(r=>r.key==="outbound_agent"&&r.enabled)||!hasPermission(staff,"customers.update"))return unavailable(403,"Agent export is off or unavailable.");
+    if(!Array.isArray(data.ids)||!data.ids.length||data.ids.length>250||!data.ids.every((n:unknown)=>Number.isSafeInteger(n)))return unavailable(400,"Select up to 250 clients.");
+    const ids=Array.from(new Set<number>(data.ids.map(Number)));
+    const result=await db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,status)
+      SELECT ?,c.id,'sync','pending' FROM customers c WHERE c.id IN (${member}) AND c.id IN (SELECT value FROM json_each(?))
+      AND lower(c.protocol_type)='pppoe' AND trim(c.username)<>'' AND EXISTS
+      (SELECT 1 FROM mikrotik_router_agent_tokens t WHERE t.router_id=? AND t.is_active=1)
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands q WHERE q.customer_id=c.id AND q.router_id=? AND q.status IN ('pending','claimed'))`).bind(id,tenant,id,Number(access.head),JSON.stringify(ids),id,id).run();
+    return response({message:result.meta.changes+" eligible client tasks queued."});
+  }
+  if(!["import","enable","disable","remove"].includes(mode))return unavailable(400,"Unknown router operation.");
+  const names=data.names;
+  if(!Array.isArray(names)||!names.length||names.length>250||names.some((n:unknown)=>typeof n!=="string"||!n.length||n.length>255)||
+    !["pppoe","hotspot"].includes(String(data.kind)))return unavailable(400,"Select discovered clients of one service.");
+  const found=(await db.prepare(`SELECT o.name,o.kind,o.profile,(SELECT p.name FROM mikrotik_sync_mappings m JOIN packages p ON p.id=m.package_id
+     WHERE m.tenant_id=o.tenant_id AND m.router_id=o.router_id AND m.kind='profile' AND m.name=o.profile AND p.is_active=1 AND p.mikrotik_router_id=o.router_id) AS package_name
+     FROM ${currentObjects} WHERE o.tenant_id=? AND o.router_id=? AND o.kind=?
+    AND o.name IN (SELECT value FROM json_each(?)) AND NOT EXISTS(SELECT 1 FROM customers c WHERE lower(trim(c.username))=lower(trim(o.name)) AND c.archived_at IS NULL)`)
+    .bind(tenant,id,data.kind,JSON.stringify(names)).all<{name:string;kind:string;profile:string|null;package_name:string|null}>()).results;
+  if(found.length!==names.length)return unavailable(409,"Discovery changed or a client is already linked.");
+  if(mode==="import"){
+    if(!policy.pull)return unavailable(409,"Router-to-ERP sync is off.");
+    const a=await importAccess(env,request);
+    if(!a.wizard||!hasPermission(staff,"customers.create"))return unavailable(403,"Client import access required.");
+    if(typeof data.job_id!=="string"||!/^[a-f0-9-]{36}$/i.test(data.job_id))return unavailable(400,"Invalid import identifier.");
+    await db.prepare("INSERT OR IGNORE INTO mikrotik_sync_imports(tenant_id,job_id,router_id,staff_id,kind) VALUES(?,?,?,?,?)").bind(tenant,data.job_id,id,staff.staffId,data.kind).run();
+    const owner=await db.prepare("SELECT 1 FROM mikrotik_sync_imports WHERE tenant_id=? AND job_id=? AND router_id=? AND staff_id=? AND kind=?").bind(tenant,data.job_id,id,staff.staffId,data.kind).first();
+    if(!owner)return unavailable(409,"Import identifier already used.");
+    const outcome=await processChunk(a,{operation:"commit",format:"rsc",job_id:data.job_id,router_id:id,offset:0,total:found.length,rows:found.map(o=>({username:o.name,name:o.name,profile:o.profile??"",package:o.package_name??""}))});
+    return response({outcome,message:outcome.ready+" eligible, "+outcome.review+" for review, "+(outcome.total-outcome.ready-outcome.review)+" skipped."});
+  }
+  if(!policy.push||!hasPermission(staff,"customers.update")||names.length!==1)return unavailable(403,"Single-client router access required.");
+  const target=await routerFor(db,id);if(!target)return unavailable(409,"Router unavailable.");
+  const routes=await modesFor(db,id),name=found[0].name,resource=data.kind==="pppoe"?"/ppp/secret":"/ip/hotspot/user";
+  for(const key of orderedPaths(policy,["api_ssl","direct_rest","tunnel_rest"])){
+    const route=routes.find(r=>r.mode_key===key&&r.enabled);if(!route&&key!=="api_ssl")continue;
+    let mutationStarted=false;
+    try{
+      const change=async(call:Rest)=>{
+        const read=()=>call(resource+"?.proplist=.id,name,disabled"+(data.kind==="pppoe"?",service":"")+"&name="+encodeURIComponent(name));
+        const rows=await read(),one=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+        if(!one||one.name!==name||!/^\*[0-9a-f]+$/i.test(one[".id"])||(data.kind==="pppoe"&&!["pppoe","any"].includes(one.service)))return unavailable(409,"Router record changed.");
+        const targetPath=resource+"/"+encodeURIComponent(one[".id"]);
+        mutationStarted=true;
+        if(mode==="remove")await call(targetPath,"DELETE");else await call(targetPath,"PATCH",{disabled:mode==="disable"?"true":"false"});
+        const after=await read();if(!Array.isArray(after)||(mode==="remove"?after.length!==0:after.length!==1||after[0].name!==name||String(after[0].disabled)!==String(mode==="disable")))return unavailable(409,"Readback did not confirm the change. Refresh discovery.");
+      };
+      if(key==="api_ssl")await withNativeApi(env,id,change);else await withRest(env,target,route!,change);
+    }catch(error){
+      if(error instanceof Response)throw error;
+      if(mutationStarted)return unavailable(409,"Router outcome unknown. Refresh discovery before retrying.");
+      continue;
+    }
+    await db.batch([db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,'network','router',?,?)")
+      .bind(staff.staffId,"router.unmapped."+mode,String(id),JSON.stringify({name,kind:data.kind})),
+      db.prepare("UPDATE mikrotik_sync_objects SET disabled=?,generation=CASE WHEN ?=1 THEN '' ELSE generation END WHERE tenant_id=? AND router_id=? AND kind=? AND name=?")
+        .bind(Number(mode==="disable"),Number(mode==="remove"),tenant,id,data.kind,name)]);
+    return response({message:"Router confirmed the change."});
+  }
+  return unavailable(409,"No enabled write transport could verify this router record.");
+ }catch(e){return fault(e)}
+}

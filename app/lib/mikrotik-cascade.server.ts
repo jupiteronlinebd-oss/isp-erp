@@ -1,3 +1,4 @@
+import {orderedPaths,type SyncPolicy} from "./mikrotik-workspace";
 import {routerMaintenance} from "./router-maintenance.server";
 import { decryptRouterPassword, routerHostIsPublic } from "./mikrotik-credentials.server";
 import { decryptPppoeSecret } from "./pppoe-secret.server";
@@ -55,7 +56,7 @@ export function exposedModes(rows:RouteMode[], router:Router) {
       is_active_route:Number(Boolean(enabled && row?.is_active_route && status==="connected"))};
   });
 }
-type Rest = (path:string,method?:string,body?:Record<string,string>)=>Promise<any>;
+export type Rest = (path:string,method?:string,body?:Record<string,string>)=>Promise<any>;
 export async function withRest<T>(env:CascadeEnv,router:Router,mode:RouteMode,work:(call:Rest)=>Promise<T>) {
   const endpoint=endpointUrl(mode.endpoint_url);
   if (!endpoint) throw Error("Invalid REST endpoint");
@@ -137,23 +138,37 @@ async function applyPppoe(call:Rest,subject:Subject,env:CascadeEnv) {
      !["pppoe","any"].includes(verified[0].service)||String(verified[0].disabled)!==disabled||
      (subject.create&&verified[0].profile!==subject.profile))throw Error("Readback mismatch");
 }
-export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>) {
+export async function dispatchPppoe(env:CascadeEnv,router:Router,rows:RouteMode[],subject:Subject,queue:()=>Promise<boolean>,policy?:SyncPolicy) {
+  if(policy&&!policy.push)return "failed";
   if((await routerMaintenance(env.DB,router.id)).paused){
     // Retain the current intent even when the agent has gone offline.
     await dbQueueMaintenance(env.DB,router.id,subject.customerId);
     return "queued";
   }
-  for (const mode of [...rows].sort((a,b)=>a.priority-b.priority)) {
-    if (!mode.enabled) continue;
-    if (mode.mode_key==="outbound_agent") {
-      if(agentOnline(router.agent_last_seen) && await queue()) return "queued";
+  const paths=policy?orderedPaths(policy,["direct_rest","tunnel_rest","outbound_agent","api_ssl"]):
+    [...rows].filter(m=>m.enabled).sort((a,b)=>a.priority-b.priority).map(m=>m.mode_key);
+  for(const path of paths){
+    const mode=rows.find(m=>m.mode_key===path);
+    if(path==="outbound_agent"){
+      if(agentOnline(router.agent_last_seen)&&await queue())return "queued";
       continue;
     }
-    const start=Date.now();let error:string|null=null;
-    try {await withRest(env,router,mode,call=>applyPppoe(call,subject,env));}
-    catch(e){if(e instanceof AccountConflict)return "failed";error=failure(e);}
-    await recordHealth(env.DB,router.id,mode,error,error?null:Date.now()-start,!error);
+    if(path!=="api_ssl"&&!mode?.enabled)continue;
+    const start=Date.now();let error:string|null=null,wrote=false;
+    const apply=(call:Rest)=>applyPppoe((path,method,body)=>{
+      if(method&&method!=="GET")wrote=true;
+      return call(path,method,body);
+    },subject,env);
+    try{
+      if(path==="api_ssl"){
+        const {withNativeApi}=await import("./mikrotik-native.server");
+        await withNativeApi(env,router.id,apply);
+      }else await withRest(env,router,mode!,apply);
+    }catch(e){if(e instanceof AccountConflict)return "failed";error=failure(e);}
+    if(mode)await recordHealth(env.DB,router.id,mode,error,error?null:Date.now()-start,!error);
     if(!error)return "applied";
+    // After a possible write, a different path cannot establish whether it is safe to replay.
+    if(wrote)return "failed";
   }
   return "failed";
 }

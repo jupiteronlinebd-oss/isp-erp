@@ -5,9 +5,9 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
 type Maintenance={paused:number;revision:number;outage_delay_minutes:number|null};
 type SettingsResult={maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
-const labels={direct_rest:"Mode 1 · Direct REST",tunnel_rest:"Mode 2 · Tunnel REST",outbound_agent:"Mode 3 · Outbound agent"};
+const labels={direct_rest:"HTTPS / REST",tunnel_rest:"VPN / Tunnel",outbound_agent:"2-Script Agent"};
 const url="/api/mikrotik/connection-modes";
-export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean}){
+export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false,endpointsOnly=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean;endpointsOnly?:boolean}){
   const {t}=useUiLanguage();
   const [live,setLive]=useState<Mode[]>([]),[draft,setDraft]=useState<Mode[]|null>(null);
   const [maintenance,setMaintenance]=useState<Maintenance|null>(null);
@@ -69,17 +69,17 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
       <label>Outage alert delay (minutes) <input type="number" min="1" max="1440" value={delay??maintenance.outage_delay_minutes??""} placeholder="Use alert rule" onChange={e=>setDelay(e.target.value)}/></label> <button disabled={busy||delay===null}>Save delay</button>
      </form></div>}
     {live.length>0&&<strong>{active?"⚡ "+t("Active path")+" · "+labels[active.mode_key]:t("No confirmed active path")}</strong>}
-    {(draft??live).map(m=>{
+    {(draft??live).filter(m=>!endpointsOnly||m.mode_key!=="outbound_agent").map(m=>{
       const state=live.find(r=>r.mode_key===m.mode_key)??m;
       const badge=!state.enabled?t("Disabled"):state.health_status==="connected"?"🟢 "+t("Connected"):state.health_status==="stale"?t("Last check expired"):state.health_status==="not_tested"?t("Not tested"):state.health_status==="unreachable"?"⚠️ "+t("Unreachable"):"🔴 "+t("Disconnected");
       return <fieldset data-mode={m.mode_key} key={m.mode_key} disabled={!canManage||busy} style={{display:"grid",gap:6}}>
         <legend>{labels[m.mode_key]}</legend><strong>{badge}</strong>
-        <label className="nm-mode-switch"><input name={m.mode_key+"-enabled"} type="checkbox" role="switch" checked={!!m.enabled} onChange={e=>edit(m.mode_key,{enabled:Number(e.target.checked)})}/> {t("Enabled")}</label>
+        {!endpointsOnly&&<><label className="nm-mode-switch"><input name={m.mode_key+"-enabled"} type="checkbox" role="switch" checked={!!m.enabled} onChange={e=>edit(m.mode_key,{enabled:Number(e.target.checked)})}/> {t("Enabled")}</label>
         <label>{t("Priority")} <select name={m.mode_key+"-priority"} value={m.priority} onChange={e=>{
           const n=Number(e.target.value);setDraft((draft??live).map(row=>row===m?{...row,priority:n}:row.priority===n?{...row,priority:m.priority}:row));
-        }}>{[1,2,3].map(n=><option key={n}>{n}</option>)}</select></label>
+        }}>{[1,2,3].map(n=><option key={n}>{n}</option>)}</select></label></>}
         {m.mode_key!=="outbound_agent"&&<>
-          <label>{t("HTTPS REST endpoint")} <input type="url" value={m.endpoint_url??""} placeholder="https://router.example/rest" onChange={e=>edit(m.mode_key,{endpoint_url:e.target.value})}/></label>
+          <label>{t("HTTPS REST endpoint")} <input type="url" value={m.endpoint_url??""} placeholder={t("Configured HTTPS REST endpoint")} onChange={e=>edit(m.mode_key,{endpoint_url:e.target.value})}/></label>
           {canManage&&<details><summary>{t("Set endpoint credentials")}</summary>
             <label>{t("Username")} <input autoComplete="off" value={m.username??""} onChange={e=>edit(m.mode_key,{username:e.target.value})}/></label>
             <label>{t("Password")} <input type="password" autoComplete="new-password" value={m.password??""} onChange={e=>edit(m.mode_key,{password:e.target.value})}/></label>
@@ -92,7 +92,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
         {!!state.last_error&&<small>{state.last_error}</small>}
       </fieldset>;
     })}
-    {canManage&&<div><button type="button" disabled={busy||!draft} onClick={()=>void send("save")}>{t("Save priorities")}</button>{" "}
+    {canManage&&<div><button type="button" disabled={busy||!draft} onClick={()=>void send("save")}>{t(endpointsOnly?"Save endpoints":"Save priorities")}</button>{" "}
       <button type="button" disabled={busy||!!draft||!live.length} onClick={()=>void send("test_all")}>{t("Test All Connections")}</button></div>}
     {message&&<span role="status">{message}</span>}
   </section>;

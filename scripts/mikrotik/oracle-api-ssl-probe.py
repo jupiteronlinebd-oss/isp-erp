@@ -651,7 +651,7 @@ def sync_self_test():
     endpoint="https://erp.example.net:8443/api/nms/agent-config"
     local={"enabled":True,"erp_inventory_router_id":7,"telemetry_router_id":8,"expected_routerboard_serial":"TEST-SERIAL",
            "allowed_transport":"api-ssl","allow_public_dst_nat":True,"private_networks":["10.1.0.0/24"],
-           "allow_pppoe_changes":False,"ca_certificate_path":"/fixture/ca.pem","tls_server_name":"router.example.net"}
+           "allow_pppoe_changes":False,"ca_certificate_path":str(Path("fixture/ca.pem").resolve()),"tls_server_name":"router.example.net"}
     config={"enabled":True,"mode":"read-only","oracle_sync":"test","endpoint":endpoint,"routers":[local]}
     assert enrollment(config)[0] == [local]
     for value in (None, "", " \t "):
@@ -685,7 +685,7 @@ def sync_self_test():
         calls.append(body)
         return grant if body is None else {**grant,**body}
     def run(r, ip, ca, ping, *, credential, test_only):
-        assert ip==grant["host"] and r["port"]==grant["port"] and ca=="/fixture/ca.pem"
+        assert ip==grant["host"] and r["port"]==grant["port"] and ca==str(Path("fixture/ca.pem").resolve())
         assert not ping and test_only and credential==("fixture-user","fixture-password")
         return {"resource_verified":True,"identity_verified":True}
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
@@ -749,7 +749,7 @@ def sync_probe_self_test():
     login=sentence(("/login","=name=fixture-user","=password=fixture-password"))
     for transport in ("api","api-ssl"):
         host="10.1.0.2" if transport=="api" else "8.8.8.8"
-        ca=None if transport=="api" else "/fixture/ca.pem"
+        ca=None if transport=="api" else str(Path("fixture/ca.pem").resolve())
         router={"erp_inventory_router_id":7,"telemetry_router_id":8,"transport":transport,"port":2208,
                 "access_mode":"private" if transport=="api" else "dst_nat",
                 "private_route_confirmed":True,"source_restriction_confirmed":True}
@@ -773,7 +773,7 @@ def sync_probe_self_test():
                 assert server_hostname=="router.example.net"
                 return tcp
         def tls(cafile):
-            assert cafile=="/fixture/ca.pem"
+            assert cafile==str(Path("fixture/ca.pem").resolve())
             return FakeTLS()
         def run(item, **kwargs):
             return probe(item,host,ca,False,dial=dial,tls_context=tls,
@@ -988,7 +988,7 @@ def self_test():
              "password_env": "JUPITER_TEST_PASSWORD", "read_pppoe_active": False,
              "read_interface_traffic": False}
     plain = {**local, "port": 8728, "private_route_confirmed": True}
-    tls = {**local, "port": 2208, "ca_certificate_path": "/fixture/ca.pem"}
+    tls = {**local, "port": 2208, "ca_certificate_path": str(Path("fixture/ca.pem").resolve())}
     public = {**tls, "management_host": "8.8.8.8", "access_mode": "dst_nat",
               "source_restriction_confirmed": True, "tls_server_name": "router.example.com"}
     def config(transport, item):
@@ -1047,7 +1047,7 @@ def self_test():
                 events.append(("tls", server_hostname))
                 return tcp
         def fake_tls(cafile):
-            assert transport == "api-ssl" and cafile == "/fixture/ca.pem"
+            assert transport == "api-ssl" and cafile == tls["ca_certificate_path"]
             return FakeContext()
         with patch.dict(os.environ, {"JUPITER_TEST_USER": "fixture-user",
                                      "JUPITER_TEST_PASSWORD": "fixture-password"}):
