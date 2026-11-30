@@ -3,6 +3,7 @@ import {headquarters,networkPolicy,parseNetworkPolicy} from "./package-network.s
 
 export async function packageAdministration(db:D1Database,actor:StaffSession){
  if(!await headquarters(db,actor))return null;
+ try{
  const [branches,pops,rates,merchants,policy]=await Promise.all([
   db.prepare("SELECT id,name FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string}>(),
   db.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' ORDER BY name").all<{id:number;name:string;branch_id:number|null}>(),
@@ -10,7 +11,11 @@ export async function packageAdministration(db:D1Database,actor:StaffSession){
   db.prepare("SELECT m.id,m.provider,m.branch_id,m.pop_id,o.owner,(SELECT group_concat(pop_id) FROM tariff_direct_pop_merchants g WHERE g.merchant_id=m.id) direct_pops FROM payment_merchant_accounts m LEFT JOIN tariff_merchant_owners o ON o.merchant_id=m.id WHERE m.provider IN ('BKASH_PAYBILL','NAGAD_PAYBILL') ORDER BY m.provider,m.id").all<{id:number;provider:string;branch_id:number|null;pop_id:number|null;owner:string|null;direct_pops:string|null}>(),
   networkPolicy(db)
  ]);
- return {policy,branches:branches.results,pops:pops.results,rates:rates.results,merchants:merchants.results};
+ return {tariffsReady:true,policy,branches:branches.results,pops:pops.results,rates:rates.results,merchants:merchants.results};
+ }catch(error){
+  if(!/no such table: (?:package_tariff_rates|tariff_direct_pop_merchants|tariff_merchant_owners)\b/i.test(String(error)))throw error;
+  return {tariffsReady:false,policy:await networkPolicy(db),branches:[],pops:[],rates:[],merchants:[]};
+ }
 }
 function currency(value:FormDataEntryValue|null){
  const raw=String(value??"").trim();

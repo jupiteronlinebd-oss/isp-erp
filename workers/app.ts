@@ -1,5 +1,5 @@
 import {installationGate} from "../app/lib/installation-guard.server";
-import {hardwareAccess} from "../app/lib/hardware-permissions.server";
+import {hardwareAccess,ensureScopeSchema} from "../app/lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardware-permissions";
 import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
@@ -1216,8 +1216,31 @@ async function handleNetworkDevices(request:Request,env:Env,session:StaffSession
  else await db.prepare("INSERT INTO network_devices(type,device_type,name,brand,vendor,model,ip_address,management_host,management_port,pon_port_count,branch_id,pop_id,serial_number,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(type,type,name,vendor||null,vendor||null,model||null,host||null,host||null,port,ponPortCount,branchId,popId,serial||null,notes||null).run();
  return Response.json({success:true,message:"Device inventory saved. Live polling requires a vendor-specific connector."});
 }
+// Keep a missing migration local to the affected route and never replay a write.
+function schemaGuard<Args extends unknown[],Result>(handler:(...args:Args)=>Result,route:string){
+ return async (...args:Args)=>{
+  try{return await handler(...args);}
+  catch(error){
+   const missing=String(error).match(/no such (table|column): ([a-z0-9_.]+)/i);
+   if(!missing)throw error;
+   console.error("route_schema_unavailable",{route,kind:missing[1],object:missing[2]});
+   throw new Response("This module requires a database update.",{status:503,headers:{"Cache-Control":"no-store"}});
+  }
+ };
+}
+async function loadRoutes(){
+ const build=await import("virtual:react-router/server-build") as import("react-router").ServerBuild;
+ const routes={...build.routes};
+ for(const [id,route] of Object.entries(routes)){
+  if(!route)continue;
+  const mod=route.module;
+  routes[id]={...route,module:{...mod,...(mod.loader?{loader:schemaGuard(mod.loader,id)}:{}),...(mod.action?{action:schemaGuard(mod.action,id)}:{})}};
+ }
+ return {...build,routes};
+}
+let routeBuild:ReturnType<typeof loadRoutes>|undefined;
 const requestHandler = createRequestHandler(
-  () => import("virtual:react-router/server-build"),
+  () => routeBuild??=loadRoutes().catch(error=>{routeBuild=undefined;throw error;}),
   import.meta.env.MODE,
 );
 
@@ -1436,6 +1459,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    try{
     const gate=await installationGate(env,url.origin);
     if(gate)return securityHeaders(gate);
     const page = documentPath(path);
@@ -1563,11 +1587,6 @@ export default {
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-      const hardwareRights=hardwareRouteRights(page);
-      if(hardwareRights.length){
-        const access=await hardwareAccess(env.DB,session);
-        if(!hardwareRights.some(right=>hardwareAllowed(access,right)))return securityHeaders(Response.json({error:"Hardware permission denied"},{status:403}));
-      }
       const permission = requiredPermission(page, request.method);
       if (permission && !hasPermission(session, permission)) {
         return securityHeaders(Response.json({ success: false, error: "You do not have permission to perform this action", required_permission: permission }, { status: 403 }));
@@ -1584,6 +1603,18 @@ export default {
       const staffNoc = page === "/support/noc" && ["GET","HEAD","POST"].includes(request.method);
       if (!permission && page !== "/field/tasks" && path !== "/api/field-tasks" && !staffNoc && !staffSearchRead && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
+      }
+      if(!sessionLocationRequest){
+        try{await ensureScopeSchema(env.DB);}
+        catch(error){
+          console.error("scope_schema_unavailable",{reason:sessionVerifyReason(error),ray:request.headers.get("CF-Ray")});
+          return securityHeaders(new Response("Branch/POP access settings temporarily unavailable",{status:503,headers:{"Cache-Control":"no-store","Retry-After":"10"}}));
+        }
+      }
+      const hardwareRights=hardwareRouteRights(page);
+      if(hardwareRights.length){
+        const access=await hardwareAccess(env.DB,session);
+        if(!hardwareRights.some(right=>hardwareAllowed(access,right)))return securityHeaders(Response.json({error:"Hardware permission denied"},{status:403}));
       }
     }
 
@@ -1621,6 +1652,13 @@ export default {
       }
     }
     return secured;
+    }catch(error){
+      if(error instanceof Response)return securityHeaders(error);
+      const missing=String(error).match(/no such (table|column): ([a-z0-9_.]+)/i);
+      if(!missing)throw error;
+      console.error("worker_schema_unavailable",{kind:missing[1],object:missing[2],ray:request.headers.get("CF-Ray")});
+      return securityHeaders(Response.json({success:false,error:"This module requires a database update."},{status:503,headers:{"Cache-Control":"no-store"}}));
+    }
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

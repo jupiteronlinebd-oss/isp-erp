@@ -143,13 +143,24 @@ export async function destroyAdminSession(env:AuthEnv,request:Request):Promise<v
  await Promise.all([env.CACHE.put("auth:revoked:"+token,"1",{expirationTtl:Math.max(SESSION_TTL_SECONDS,REMEMBER_SESSION_TTL_SECONDS)}),env.CACHE.delete("auth:session:"+token),env.DB.prepare("DELETE FROM staff_geo_active_sessions WHERE session_digest=?").bind(await digestHex(token)).run()]);
 }
 export const destroyStaffSession=destroyAdminSession;
+// Legacy role assignments predate lifecycle status. The migration defaults existing roles to active.
+export async function readActiveRoles<T>(query:(predicate:string)=>Promise<T>, qualified=true):Promise<T>{
+ const column=qualified?"r.is_active":"is_active";
+ try{return await query(column+"=1");}
+ catch(error){
+  const missing=String(error).match(/no such column: ([\w.]+)/i)?.[1];
+  if(missing!==column)throw error;
+  // Recheck absence within the fallback statement so a concurrent migration cannot enable a disabled role.
+  return query("NOT EXISTS(SELECT 1 FROM pragma_table_info('roles') WHERE name='is_active')");
+ }
+}
 /** Current database permissions shared by interactive sessions and scheduled work.
  * Scheduled work must separately recheck active/login status and Branch/POP scope.
  */
 export async function currentStaffPermissions(db:D1Database,staffId:number,role:string):Promise<string[]>{
  if(role==="admin"||role==="super_admin")return ["*"];
  const [assigned,overrides]=await Promise.all([
-  retrySessionRead(()=>db.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id AND r.is_active=1 JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>()),
+  retrySessionRead(()=>readActiveRoles(predicate=>db.prepare(`SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id AND ${predicate} JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1`).bind(staffId).all<{permission_key:string}>())),
   retrySessionRead(()=>db.prepare("SELECT p.permission_key,o.allowed FROM hrm_staff_permission_overrides o JOIN permissions p ON p.id=o.permission_id WHERE o.staff_id=?").bind(staffId).all<{permission_key:string;allowed:number}>())
  ]);
  const effective=new Set((assigned.results||[]).map(p=>p.permission_key));

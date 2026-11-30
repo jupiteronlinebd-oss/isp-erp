@@ -16,7 +16,7 @@ async function access(env:AuthEnv,request:Request,write=true){
 type Wallet={id:number;scope:string;enabled:number;mode:string;rate_bps:number;credit_limit_minor:number;credit_expires_ms:number|null;balance:number;revision:number};
 type Account={id:number;account_name:string};
 type Entry={reversible:number|null;balance_after:number;actor_id:number|null;reason:string|null;scope:string;ref:string;kind:string;delta_minor:number;gross_minor:number;tenant_minor:number;noted_at:string};
-export async function loader({context,request}:LoaderFunctionArgs){
+async function loadWallets({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,{tenant,actor,manage}=await access(env,request,false);
  const fence=manage?"":` AND w.enabled=1 AND EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND
    ((sc.pop_id IS NULL AND w.scope='branch:'||sc.branch_id) OR EXISTS(SELECT 1 FROM pops p WHERE w.scope='pop:'||p.id
@@ -42,7 +42,7 @@ function amount(v:FormDataEntryValue|null){
  if(!/^\d{1,9}(?:\.\d{1,2})?$/.test(value))throw new Response("Invalid amount",{status:400});
  const [units,fraction=""]=value.split(".");return Number(units)*100+Number(fraction.padEnd(2,"0"));
 }
-export async function action({context,request}:ActionFunctionArgs){
+async function updateWallet({context,request}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,{tenant,actor}=await access(env,request);
  if(!isSameOrigin(request)||request.method!=="POST")throw new Response("Invalid request",{status:403});
  const f=await request.formData(),scope=String(f.get("scope")||""),intent=String(f.get("intent")||"save");
@@ -130,8 +130,24 @@ function Clawback({wallet,accounts}:{wallet:Wallet;accounts:Account[]}){
   <button disabled={!valid||!accounts.length}>Return balance · টাকা ফেরত নিন</button>
  </Form></details>;
 }
+function missingWalletSchema(error:unknown){
+ return /no such (?:table: (?:main\.)?(?:reseller_wallet\w*|wallet_\w+)|column: (?:w\.)?credit_expires_ms)\b/i.test(String(error));
+}
+export async function loader(args:LoaderFunctionArgs){
+ try{return {ready:true as const,...await loadWallets(args)};}
+ catch(error){if(!missingWalletSchema(error))throw error;return {ready:false as const};}
+}
+export async function action(args:ActionFunctionArgs){
+ try{return await updateWallet(args);}
+ catch(error){
+  if(!missingWalletSchema(error))throw error;
+  throw new Response("Wallet schema unavailable",{status:503,headers:{"Cache-Control":"no-store"}});
+ }
+}
 export default function Wallets(){
- const {wallets,entries,choices,accounts,manage,returns}=useLoaderData<typeof loader>(),result=useActionData<typeof action>();
+ const data=useLoaderData<typeof loader>(),result=useActionData<typeof action>();
+ if(!data.ready)return <main className="support-workspace"><h1>Branch, POP &amp; reseller wallets</h1><p role="status">Wallet setup is pending. Balances and transactions are unavailable until the wallet migrations are applied.</p></main>;
+ const {wallets,entries,choices,accounts,manage,returns}=data;
  return <main className="support-workspace"><h1>Branch, POP &amp; reseller wallets</h1>{result&&<p role="status">{result.message}</p>}
  {returns&&<WalletReturns data={returns} scopes={wallets.filter(w=>w.enabled&&/^(branch|pop):/.test(w.scope)).map(w=>w.scope)}/>}
  {manage&&<details><summary>Add wallet</summary><Terms choices={choices.filter(c=>!wallets.some(w=>w.scope===c.scope))}/></details>}

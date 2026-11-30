@@ -11,7 +11,12 @@ const {checkNetworkGuard,readGuard}=require("../app/lib/staff-network-guard.serv
 const {routerMaintenance}=require("../app/lib/router-maintenance.server.ts");
 const config=defaultUi();
 config.navigation.items=defaultMenu();
-assert.equal(config.navigation.items.length,11);
+const menu=config.navigation.items;
+for(const name of ["Clients","Billing","Settings","Branch & POPs","Payment Gateways","MikroTik","OLT & Fiber","SMS & Messaging"])
+ assert.ok(menu.some(item=>item.label.en===name),name);
+const settings=menu.find(item=>item.label.en==="Settings").children;
+assert.ok(settings.some(item=>item.label.en==="Payment Gateways"&&item.routeKey==="settings-payments"));
+assert.ok(menu.find(item=>item.label.en==="Support & Ticketing").children.every(item=>item.routeKey!=="finance-reseller-wallets"));
 validateUi(config);
 const sqlite=new DatabaseSync(":memory:");
 sqlite.exec("CREATE TABLE staff(id INTEGER PRIMARY KEY);INSERT INTO staff VALUES(1);CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json);");
@@ -36,7 +41,7 @@ assert.equal((await routerMaintenance(env.DB,12)).paused,0);
 sqlite.exec("INSERT INTO router_maintenance_policies(router_id,tenant_id,paused) VALUES(12,'owner_standalone',1)");
 assert.equal((await routerMaintenance(env.DB,4,true)).paused,1);
 assert.equal((await routerMaintenance(env.DB,4)).paused,0);
-console.log("PASS eleven navigation groups and published schema, staff network guard and exemptions, router maintenance identity");
+console.log("PASS canonical sidebar and settings and published schema, staff network guard and exemptions, router maintenance identity");
 
 const {locateFiberEvent}=require("../app/lib/fiber-gis.ts");
 assert.deepEqual(locateFiberEvent([[0,0],[0,1]],250,1000),[0,.25]);
@@ -119,3 +124,22 @@ assert.equal((await installationGate(managed,"https://other.example")).status,40
 sqlite.exec("UPDATE saas_installation_guard SET blocked=1");
 assert.equal((await installationGate(managed)).status,403);
 console.log("PASS managed heartbeat signature, replay, domain and suspension");
+
+const {ensureScopeSchema,hardwareAccess}=require("../app/lib/hardware-permissions.server.ts");
+const scopeDb=new DatabaseSync(":memory:");
+scopeDb.exec("CREATE TABLE staff(id INTEGER PRIMARY KEY);CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER);CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);INSERT INTO staff_branch_scopes VALUES(1,2,NULL)");
+function scopeStatement(sql,values=[]){
+ return {sql,bind:(...args)=>scopeStatement(sql,args),all:async()=>({results:scopeDb.prepare(sql).all(...values)})};
+}
+const binding={prepare:scopeStatement,batch:async statements=>{
+ scopeDb.exec("BEGIN");
+ try{for(const {sql} of statements)scopeDb.exec(sql);scopeDb.exec("COMMIT");}
+ catch(error){scopeDb.exec("ROLLBACK");throw error;}
+}};
+await ensureScopeSchema(binding);
+await ensureScopeSchema({...binding});
+assert.equal((await hardwareAccess(binding,{staffId:1,role:"admin"})).head,false);
+scopeDb.exec("DROP TABLE scope_hardware_permissions");
+await assert.rejects(()=>ensureScopeSchema({...binding}),/Incomplete/);
+scopeDb.close();
+console.log("PASS legacy scope schema initialization, repeat initialization and partial ACL refusal");

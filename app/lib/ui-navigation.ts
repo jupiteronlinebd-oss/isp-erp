@@ -64,7 +64,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       ] },
       { to: "/network/online-clients", catalogIndex:3, label: "Online Clients Monitoring" }
     ] },
-    { to: "/branches", label: "Branch Management", icon: "▥", children: [
+    { to: "/branches", label: "Branch & POPs", icon: "▥", children: [
       {to:"/pop/list",label:"Branch"},
       {to:"/pop/package",label:"Branch Package"},
       {to:"/pop/tariff-config",label:"Branch Tariff Config"},
@@ -73,7 +73,8 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/pop/funding",label:"Branch Funding"},
       {to:"/pop/payments",label:"Client PGW Payments"},
       {to:"/pop/settlement",label:"PGW Transaction Settlement"},
-      {to:"/pop/notice",label:"Branch Notice"}
+      {to:"/pop/notice",label:"Branch Notice"},
+      {to:"/finance/reseller-wallets",label:"Prepaid/Postpaid Minus Balance"}
     ] },
     { to: "/support", label: "Support & Ticketing", icon: "✉", children: [
       { to: "/modules/tasks", label: "Task Management" }
@@ -120,9 +121,20 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/portal-notices",label:"Customer Portal Notices"},
       {to:"/staff-permissions",label:"Staff & Permissions"},
       {to:"/security-activity",label:"Security Activity"},
-      {to:"/security-geofence",label:"Employee Geo Security"}
+      {to:"/security-geofence",label:"Employee Geo Security"},
+      {to:"/settings/payments",label:"Payment Gateways"},
+      {to:"/settings/customizer",label:"Menu Organizer"},
+      {to:"/security-geofence",label:"VPN Guard"},
+      {to:"/settings",label:"Anti-Copy & Export Controls"},
+      {to:"/configuration/package",label:"2-Mode Package Form"},
+      {to:"/modules/mikrotik",label:"Router Offline Queue & Dead Router Recovery"},
+      {to:"/settings/billing-grace",label:"Permission-Wise Grace Limit"}
     ] },
 
+    {to:"/settings/payments",label:"Payment Gateways"},
+    {to:"/modules/mikrotik",label:"MikroTik"},
+    {to:"/modules/olts",label:"OLT & Fiber"},
+    {to:"/modules/sms",label:"SMS & Messaging"},
   ]},
 ];
 

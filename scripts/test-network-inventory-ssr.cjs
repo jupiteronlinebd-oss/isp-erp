@@ -430,7 +430,7 @@ async function verifyGlobalNetworkNavigation() {
   const allNodes=flatten(defaultMenu());
   const node=key=>allNodes.find(item=>item.key===key);
   const network=node('nav0.4');
-  assert.ok(network && node('group.network') && node('group.fiber'));
+  assert.ok(network && allNodes.some(item=>item.label.en==='OLT & Fiber') && allNodes.some(item=>item.label.en==='MikroTik'));
   // Reconstruct the historical saved group, including its OLT and switch shortcuts.
   const builtIn={...network,children:Array.from({length:7},(_,i)=>node('nav0.4.'+i))};
   assert.equal(builtIn.key,'nav0.4');

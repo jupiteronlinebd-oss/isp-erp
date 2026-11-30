@@ -25,6 +25,17 @@ const categories: Record<string,{title:string;description:string}> = {
   upazila:{title:"Upazila",description:"Upazila reference list"},
 };
 
+async function loadPackages(db:D1Database){
+ const read=(fields:string)=>db.prepare(`SELECT p.id AS operational_id,p.name,p.speed_mbps,p.bandwidth_allocation_mb,p.price,p.duration_days,p.description,p.client_type_id,p.display_on_profile,${fields},p.mikrotik_router_id,p.mikrotik_profile_name,CASE WHEN p.is_active=1 THEN 'active' ELSE 'inactive' END AS status,ct.name AS client_type_name FROM packages p LEFT JOIN config_options ct ON ct.id=p.client_type_id AND ct.category='client-type' ORDER BY p.name`).all();
+ const fields=["network_protocol","pppoe_server","ip_pool"];
+ try{return await read(fields.map(name=>"p."+name).join(","));}
+ catch(error){
+  if(!/no such column: p\.(network_protocol|pppoe_server|ip_pool)\b/i.test(String(error)))throw error;
+  const info=await db.prepare("PRAGMA table_info(packages)").all<{name:string}>();
+  const columns=new Set(info.results.map(row=>row.name));
+  return read(fields.map(name=>columns.has(name)?"p."+name:"NULL AS "+name).join(","));
+ }
+}
 export async function loader({context,params,request}:LoaderFunctionArgs){
  const type=String(params.type||"");
  const category=categories[type];
@@ -38,7 +49,7 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  let vasServices:any[]=[];
  if(type==="package"){
    const [r,types,services,links]=await Promise.all([
-     db.prepare("SELECT p.id AS operational_id,p.name,p.speed_mbps,p.bandwidth_allocation_mb,p.price,p.duration_days,p.description,p.client_type_id,p.display_on_profile,p.network_protocol,p.pppoe_server,p.ip_pool,p.mikrotik_router_id,p.mikrotik_profile_name,CASE WHEN p.is_active=1 THEN 'active' ELSE 'inactive' END AS status,ct.name AS client_type_name FROM packages p LEFT JOIN config_options ct ON ct.id=p.client_type_id AND ct.category='client-type' ORDER BY p.name").all(),
+     loadPackages(db),
      db.prepare("SELECT id,name FROM config_options WHERE category='client-type' AND status='active' ORDER BY name").all(),
      db.prepare("SELECT id,name,price,billing_cycle,is_active FROM vas_services ORDER BY is_active DESC,name").all(),
      db.prepare("SELECT pvs.package_id,pvs.vas_service_id,pvs.assignment_mode,v.name AS vas_service_name FROM package_vas_services pvs JOIN vas_services v ON v.id=pvs.vas_service_id").all()

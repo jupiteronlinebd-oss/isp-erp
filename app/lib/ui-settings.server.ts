@@ -48,7 +48,21 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    const p=permissionFor?.(path,"GET");
    return p?hasPermission(staff,p):path==="/my-profile"||path==="/customers/requests"&&hasPermission(staff,"customers.view");
  };
- const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)&&controls["menu."+n.key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+n.key]!=="default_off")).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
+ // Keep previously published group locks effective for destinations restored to the default sidebar.
+ const rootGroups=["dashboard","clients","billing","hr","network","branch","support","network","inventory","billing","reports","reports","billing","network","fiber","sms"];
+ const oldSections:Record<string,string>={
+  "modules-olts":"fiber","modules-switches":"fiber","modules-sms":"sms","settings-billing-grace":"clients",
+  "settings-payments":"billing","settings-invoice-brand":"billing","security-geofence":"hr","finance-reseller-wallets":"branch",
+  "finance-journal":"billing","field-tasks":"support","inventory-pos":"inventory","settings-upstream-failover":"network","settings-attendance-shifts":"hr"
+ };
+ function legacyGroupAllowed(n:UiNavItem){
+  if(config.navigation.items.length)return true;
+  const index=/^nav0\.(\d+)/.exec(n.key)?.[1];
+  const group=oldSections[n.routeKey||""]||(index?rootGroups[Number(index)]:"reports");
+  const key="group."+group;
+  return allowed("menu",key)&&!["locked","default_off"].includes(controls["menu."+key]);
+ }
+ const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>legacyGroupAllowed(n)&&n.visible&&allowed("menu",n.key)&&controls["menu."+n.key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+n.key]!=="default_off")).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
  // Older published layouts stored the MikroTik manager as a leaf. Keep published labels,
  // explicit hidden links and capability checks when exposing its former workspace tabs.
  const configuredPaths=new Set<string>();

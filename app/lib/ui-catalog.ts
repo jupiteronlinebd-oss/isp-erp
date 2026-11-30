@@ -20,7 +20,7 @@ for(const [path,name] of [["/settings/list-layout/clients","Client list settings
 // Route keys remain stable when administrators rename or move a menu.
 const contextualLinks = [
   ["/customers/bulk-import", "Bulk import and migration", "clients"],
-  ["/finance/reseller-wallets", "Wallet and credit ledger", "branch"],
+  ["/finance/reseller-wallets", "Wallet Clawback & Refund", "branch"],
   ["/finance/journal", "Accounting journal", "billing"],
   ["/settings/upstream-failover", "Upstream failover settings", "network"],
   ["/field/tasks", "Field dispatch", "support"],
@@ -41,38 +41,17 @@ export function defaultMenu(){
     const key=prefix+"."+(item.catalogIndex??i);
     return {key,label:label(item.label),icon:"menu",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
   });
-  const groups = [
-    ["dashboard","Dashboard","ড্যাশবোর্ড"], ["clients","Subscribers & Clients","গ্রাহক"],
-    ["network","Network & MikroTik","নেটওয়ার্ক ও মিক্রোটিক"], ["fiber","OLT, Fiber & GIS Map","ওএলটি, ফাইবার ও ম্যাপ"],
-    ["branch","Branch & POPs","শাখা ও পপ"], ["billing","Billing & Finance","বিলিং ও হিসাব"],
-    ["sms","SMS & Messaging Suite","এসএমএস ও মেসেজিং"], ["support","Support & Field Ops","সাপোর্ট ও মাঠপর্যায়ের কাজ"],
-    ["inventory","Inventory & External POS","স্টক ও পিওএস"], ["hr","HR, Kiosk & Attendance","কর্মী ও হাজিরা"],
-    ["reports","Reports, BTRC & Master Control","রিপোর্ট, বিটিআরসি ও নিয়ন্ত্রণ"]
-  ];
-  const explicit:Record<string,string>={
-    "/":"dashboard","/customers":"clients","/billing/list":"billing","/modules/hr-payroll":"hr",
-    "/network":"network","/branches":"branch","/support":"support","/modules/bandwidth-buy":"network",
-    "/modules/inventory":"inventory","/modules/accounting":"billing","/modules/sms":"sms",
-    "/modules/olts":"fiber","/modules/switches":"fiber","/settings/billing-grace":"clients",
-    "/settings/payments":"billing","/settings/invoice-brand":"billing","/security-geofence":"hr"
+  const roots=navGroups.flatMap((group,i)=>visit(group.items,"nav"+i));
+  const parents:Record<string,string>={
+    clients:"/customers",branch:"/branches",billing:"/billing/list",network:"/network",
+    support:"/support",inventory:"/modules/inventory",hr:"/modules/hr-payroll",reports:"/modules/reports"
   };
-  const items = new Map(groups.map(([id])=>[id,[] as UiNavItem[]]));
-  for(const node of navGroups.flatMap((g,i)=>visit(g.items,"nav"+i))){
-    const path=destinations[node.routeKey!].path;
-    const group=explicit[path]||"reports";
-    const children=node.children.filter(child=>{
-      const target=explicit[destinations[child.routeKey!].path];
-      if(!target||target===group)return true;
-      items.get(target)!.push(child);
-      return false;
-    });
-    items.get(group)!.push({...node,children});
-  }
   for(const [path,name,group] of contextualLinks){
+    const parent=roots.find(item=>item.routeKey===routeKey(parents[group]));
     const key=routeKey(path);
-    items.get(group)!.push({key:"link."+key,label:label(name),icon:"link",routeKey:key,visible:true,children:[]});
+    parent?.children.push({key:"link."+key,label:label(name),icon:"link",routeKey:key,visible:true,children:[]});
   }
-  return groups.map(([id,en,bn])=>({key:"group."+id,label:label(en,bn),icon:"menu",routeKey:null,visible:true,children:items.get(id)!}));
+  return roots;
 }
 export const widgetKeys="attendance clients today month due status expiry weak tickets expenses sms history latency zones approval requests hrm stock switches modules collections support".split(" ");
 export const iconText:Record<string,string>={menu:"◦",people:"♙",chart:"▥",money:"৳",network:"⌘",support:"✉",settings:"⚙",home:"⌂",link:"↗"};

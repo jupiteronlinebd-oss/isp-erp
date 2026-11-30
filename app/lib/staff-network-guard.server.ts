@@ -39,6 +39,12 @@ export async function saveGuard(env:AuthEnv,actor:StaffSession,raw:GuardPolicy){
  const countries=clean(typeof raw.countries==="string"?raw.countries.toUpperCase():raw.countries,v=>/^[A-Z]{2}$/.test(v));
  const asns=clean(raw.proxy_asns,v=>/^[1-9]\d{0,9}$/.test(v)&&Number(v)<=4294967295);
  const ips=clean(raw.allowed_ips,validIp),users=clean(raw.allowed_staff,v=>/^[1-9]\d{0,14}$/.test(v));
+ await env.DB.prepare(`CREATE TABLE IF NOT EXISTS staff_network_guard (
+ tenant_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),
+ mode TEXT NOT NULL CHECK(mode IN('flag','block')), countries TEXT NOT NULL,
+ proxy_asns TEXT NOT NULL, allowed_ips TEXT NOT NULL, allowed_staff TEXT NOT NULL,
+ revision INTEGER NOT NULL CHECK(revision>0), updated_by INTEGER NOT NULL REFERENCES staff(id)
+)`).run();
  const args=[Number(raw.enabled),raw.mode,countries,asns,ips,users,actor.staffId];
  const write=raw.revision===0?env.DB.prepare("INSERT INTO staff_network_guard(enabled,mode,countries,proxy_asns,allowed_ips,allowed_staff,updated_by,tenant_id,revision) VALUES(?,?,?,?,?,?,?,?,1) ON CONFLICT DO NOTHING").bind(...args,tenant):
   env.DB.prepare("UPDATE staff_network_guard SET enabled=?,mode=?,countries=?,proxy_asns=?,allowed_ips=?,allowed_staff=?,updated_by=?,revision=revision+1 WHERE tenant_id=? AND revision=?").bind(...args,tenant,raw.revision);

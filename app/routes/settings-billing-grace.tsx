@@ -1,14 +1,28 @@
 import {Form,useActionData,useLoaderData,type LoaderFunctionArgs,type ActionFunctionArgs} from "react-router";
-import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
+import {getStaffSession,hasPermission,isSameOrigin,readActiveRoles,type AuthEnv} from "../lib/auth.server";
 import {defaultGraceRules} from "../lib/customer-grace";
 import {installationTenant} from "../lib/installation-identity.server";
 import {useState} from "react";
 import {useUiLanguage} from "../lib/use-ui-language";
 
+const graceSchemaReady=new WeakSet<D1Database>();
+async function ensureGraceLimits(db:D1Database){
+ if(graceSchemaReady.has(db))return;
+ await db.prepare(`CREATE TABLE IF NOT EXISTS staff_grace_limits (
+  tenant_id TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  can_grant_grace_period INTEGER NOT NULL CHECK (can_grant_grace_period IN (0,1)),
+  max_days INTEGER CHECK (max_days >= 0),
+  max_per_cycle INTEGER CHECK (max_per_cycle >= 0),
+  revision INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (tenant_id, subject)
+)`).run();
+ graceSchemaReady.add(db);
+}
 async function manager({context,request}:LoaderFunctionArgs|ActionFunctionArgs){
   const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
   if(!actor||!hasPermission(actor,"settings.billing_grace.manage"))throw new Response("Grace settings permission required",{status:403});
-  const owner=["admin","super_admin"].includes(actor.role)&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
+  const owner=["admin","super_admin"].includes(actor.role)&&!await env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
   return {db:env.DB,env,actor,owner};
 }
 export async function loader(input:LoaderFunctionArgs){
@@ -17,9 +31,10 @@ export async function loader(input:LoaderFunctionArgs){
   let subjects:{key:string;name:string}[]=[],limits:Limit[]=[];
   if(owner){
     const tenant=await installationTenant(env);
+    await ensureGraceLimits(db);
     const [people,rows]=await Promise.all([
-      db.prepare(`SELECT 'staff:'||id key,name FROM staff WHERE is_active=1 UNION ALL
-        SELECT 'role:'||id,role_key FROM roles WHERE is_active=1 ORDER BY name`).all<{key:string;name:string}>(),
+      readActiveRoles(predicate=>db.prepare(`SELECT 'staff:'||id key,name FROM staff WHERE is_active=1 UNION ALL
+        SELECT 'role:'||id,role_key FROM roles WHERE ${predicate} ORDER BY name`).all<{key:string;name:string}>(),false),
       db.prepare("SELECT * FROM staff_grace_limits WHERE tenant_id=?").bind(tenant).all<Limit>()]);
     subjects=people.results;limits=rows.results;
   }
@@ -30,12 +45,13 @@ export async function action(input:ActionFunctionArgs){
   const {db,actor,env,owner}=await manager(input), form=await input.request.formData(), rule=String(form.get("rule")||""), value=String(form.get("days")??""), previous=String(form.get("previous")??"");
   if(form.get("intent")==="limits"){
     if(!owner)throw new Response("Installation owner required",{status:403});
+    await ensureGraceLimits(db);
     const tenant=await installationTenant(env),subject=String(form.get("subject")||"");
     const [kind,id]=subject.split(":");
     const sources={staff:"SELECT id FROM staff WHERE id=? AND is_active=1",
       role:"SELECT id FROM roles WHERE id=? AND is_active=1"};
     if(!Object.hasOwn(sources,kind)||!id||subject!==kind+":"+id||
-       !await db.prepare(sources[kind as keyof typeof sources]).bind(id).first())throw new Response("Unknown staff or role",{status:400});
+       !(kind==="role"?await readActiveRoles(p=>db.prepare("SELECT id FROM roles WHERE id=? AND "+p).bind(id).first(),false):await db.prepare(sources.staff).bind(id).first()))throw new Response("Unknown staff or role",{status:400});
     const limit=(key:string)=>{const raw=String(form.get(key)??"").trim();if(!raw)return null;
       if(!/^\d{1,5}$/.test(raw))throw new Response("Invalid limit",{status:400});return Number(raw);};
     const days=limit("maxDays"),count=limit("maxCount"),allowed=form.get("can_grant_grace_period")==="on"?1:0;
