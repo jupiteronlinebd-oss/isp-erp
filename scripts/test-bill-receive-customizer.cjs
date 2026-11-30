@@ -20,7 +20,7 @@ const catalog={destinations:{},fonts:[defaults.theme.typography.fontFamily],widg
 const staff1={staffId:1,role:'admin',permissions:['*']};
 const staff2={staffId:2,role:'staff',permissions:['ui.customize']};
 const actors={'1':staff1,'2':staff2,'3':{staffId:3,role:'staff',permissions:[]}};
-const auth={getStaffSession:(_env,req)=>actors[req.headers.get('x-test-actor')]||null,
+const auth={getStaffSession:async(_env,req)=>actors[req.headers.get('x-test-actor')]||null,
   hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key),
   isSameOrigin:req=>req.headers.get('origin')===new URL(req.url).origin};
 const db=new DatabaseSync(':memory:');

@@ -114,6 +114,9 @@ python3 scripts/test-oracle-mikrotik-api-config.py
 python3 scripts/test-oracle-host.py
 node scripts/test-oracle-host-installer.mjs
 node scripts/test-oracle-setup-ui.cjs
+node scripts/test-bill-receive-customizer.cjs
+node scripts/test-mikrotik-router-records.cjs
+node scripts/test-mikrotik-workspace.cjs
 node scripts/test-olt-switch-management.cjs
 python3 scripts/test-olt-switch-collector.py
 python3 scripts/test-olt-collector-contract.py
