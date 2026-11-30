@@ -265,7 +265,8 @@ export default function App() {
       inFlight=true;
       try{
         const response=await fetch(client?"/api/client/session-heartbeat":"/api/session-heartbeat",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:"{}"});
-        if(response.status===401&&(await response.json()).should_logout===true&&!disposed)window.location.assign(client?"/client/login":"/login?reason=expired");
+        const payload:unknown=response.status===401?await response.json():null;
+        if(payload!==null&&typeof payload==="object"&&"should_logout" in payload&&payload.should_logout===true&&!disposed)window.location.assign(client?"/client/login":"/login?reason=expired");
       }catch{/* Retry a transient failure on the next foreground heartbeat. */}finally{inFlight=false;}
     };
     const timer=window.setInterval(heartbeat,60_000);

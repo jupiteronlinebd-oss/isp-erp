@@ -215,3 +215,37 @@ for(const language of ['en','bn']){
  assert.match(m.rendered.props.children,language==='bn'?/লোকেশন/:/Location verification/);m.cleanup();
 }
 console.log('PASS actual location guard: permission prompt/denied/rejected/stalled-preflight/synchronous-throw handling, stalled GPS watchdog, stale foreground callback rejection, bounded retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');
+
+{
+
+ // Exercise the root heartbeat itself rather than trusting a response type cast.
+ const rootSource=fs.readFileSync('app/root.tsx','utf8');
+ const heartbeatStart=rootSource.indexOf('  // No inactivity logout;');
+ const heartbeatEnd=rootSource.indexOf('  useEffect(()=>{',heartbeatStart);
+ assert.ok(heartbeatStart>=0&&heartbeatEnd>heartbeatStart);
+ const heartbeatSource=rootSource.slice(heartbeatStart,heartbeatEnd);
+ const heartbeatJS=ts.transpileModule(heartbeatSource,{compilerOptions:{target:ts.ScriptTarget.ES2022},reportDiagnostics:true});
+ assert.equal(heartbeatJS.diagnostics?.length||0,0);
+ for(const [status,body,expected] of [
+   [401,{should_logout:true},true],[401,{should_logout:false},false],
+   [401,{should_logout:'true'},false],[401,null,false],[401,[],false],
+   [401,'invalid',false],[401,{},false],[403,{should_logout:true},false],
+   [503,{should_logout:true},false],[200,{should_logout:true},false],
+ ]){
+   for(const pathname of ['/','/client']){
+     let tick,cleanup;
+     const redirects=[];
+     vm.runInNewContext(heartbeatJS.outputText,{
+       useEffect:fn=>{cleanup=fn();},location:{pathname},sessionRole:'admin',
+       document:{visibilityState:'visible',addEventListener(){},removeEventListener(){}},
+       window:{location:{assign:url=>redirects.push(url)},setInterval:fn=>{tick=fn;return 1;},clearInterval(){}},
+       fetch:async()=>({status,json:async()=>body})
+     });
+     await tick();await flush();
+     assert.deepEqual(redirects,expected?[pathname==='/client'?'/client/login':'/login?reason=expired']:[]);
+     cleanup();
+   }
+ }
+ console.log('PASS root heartbeat: 20 staff/customer response cases; explicit 401 revocation only.');
+
+}
