@@ -45,6 +45,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   }
 
   if (channel === "sms") {
+    // The legacy invoice queue, settings and contact tables are installation-scoped.
+    // Match the existing SMS API/vault boundary until tenant-scoped dispatch exists.
+    if (env.PAYMENT_POLICY_MODE !== "owner_standalone" || env.PAYMENT_POLICY_TENANT_ID || env.PAYMENT_POLICY_DB) {
+      return Response.json({ success: false, error: "Isolated installation required." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+    }
     if (!await isSmsModuleEnabled(env.DB)) return Response.json({ success: false, skipped: true, error: "SMS module is disabled." }, { status: 403 });
     const config = await getSmsConfig(env.DB);
     if (!config?.apiUrl) return Response.json({ success: false, error: "SMS gateway is not configured." }, { status: 503 });
