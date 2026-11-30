@@ -854,7 +854,11 @@ def candidate_for_local(local, grant):
     if mode == "dst_nat":
         if local["allow_public_dst_nat"] is not True:
             raise ValueError("local public-path permission missing")
+        if grant.get("source_restriction_confirmed") is not True:
+            raise ValueError("explicit source restriction required")
     elif mode == "private":
+        if grant.get("private_route_confirmed") is not True:
+            raise ValueError("explicit protected private route required")
         if not any(ip in ipaddress.ip_network(n) for n in local["private_networks"]):
             raise ValueError("outside locally verified private CIDRs")
     else:
@@ -865,7 +869,9 @@ def candidate_for_local(local, grant):
                          or grant.get("source_restriction_confirmed") is not True):
         raise ValueError("missing public plain API authorization")
     r = {**local, "expected_routerboard_serial": serial, "transport": grant["transport"], "management_host": str(ip), "port": grant["port"], "access_mode": mode,
-         "private_route_confirmed": mode == "private", "source_restriction_confirmed": mode == "dst_nat", "alternate_management_hosts": []}
+         "private_route_confirmed": mode == "private" and grant.get("private_route_confirmed") is True,
+         "source_restriction_confirmed": mode == "dst_nat" and grant.get("source_restriction_confirmed") is True,
+         "alternate_management_hosts": []}
     if public_plain:
         r["public_plain_api_confirmed"] = True
     connection_plan(r, str(ip), test_only=True)
@@ -953,7 +959,7 @@ def sync_self_test():
     token="a"*64
     grant={"success":True,"router_id":7,"telemetry_router_id":8,"revision":"b"*64,"result":"pending",
            "collection_active":False,"erp_ingest_verified":False,"host":"8.8.8.8","port":2208,"access_mode":"dst_nat",
-           "transport":"api-ssl","expected_routerboard_serial":"TEST-SERIAL","credential":{"username":"fixture-user","password":"fixture-password"}}
+           "transport":"api-ssl","source_restriction_confirmed":True,"expected_routerboard_serial":"TEST-SERIAL","credential":{"username":"fixture-user","password":"fixture-password"}}
     calls=[]
     def request(url, inv, key, body=None):
         assert (url,inv,key)==(endpoint,7,token)
@@ -1006,7 +1012,8 @@ def sync_self_test():
     for wrong in ({**local,"allow_public_dst_nat":False},{**local,"allowed_transport":"api"},
                   {**local,"expected_routerboard_serial":"OTHER"},{**local,"expected_routerboard_serial":None}):
         assert sync_test_once(endpoint,wrong,token,request,forbidden)["reason"]=="local_policy_rejected"
-    grant.update(host="10.2.0.1",access_mode="private")
+    grant.pop("source_restriction_confirmed")
+    grant.update(host="10.2.0.1",access_mode="private",private_route_confirmed=True)
     assert sync_test_once(endpoint,local,token,request,forbidden)["reason"]=="local_policy_rejected"
     grant.update(host="10.1.0.2")
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"

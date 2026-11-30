@@ -253,7 +253,8 @@ class ControllerTests(unittest.TestCase):
         self.probe = load("oracle-api-ssl-probe")
         self.grant = {"success": True, "router_id": 5, "telemetry_router_id": 9,
                       "revision": "a" * 64, "result": "pending", "host": "10.2.3.4", "port": 8728,
-                      "transport": "api", "access_mode": "private", "expected_routerboard_serial": None,
+                      "transport": "api", "access_mode": "private", "private_route_confirmed": True,
+                      "expected_routerboard_serial": None,
                       "tls_server_name": None, "credential": {"username": "reader", "password": "PRIVATE-PASSWORD"},
                       "collection_active": False, "erp_ingest_verified": False}
         self.item = {k: v for k, v in self.grant.items() if k != "credential"}
@@ -488,17 +489,44 @@ class ControllerTests(unittest.TestCase):
     def test_explicit_path_attestation_race_skips_without_dial_or_ack(self):
         for field in ("private_route_confirmed", "source_restriction_confirmed"):
             with self.subTest(field=field):
-                self.item[field] = True
+                previous = dict(self.item)
+                self.item[field] = False if field in self.grant else True
                 self.calls.clear()
                 self.assertEqual(self.cycle()["unavailable"], 1)
                 self.assertEqual(self.calls, [None])
                 self.assertEqual(self.dials, [])
-                del self.item[field]
+                self.item = previous
 
     def test_provided_pin_still_requires_identity(self):
         self.grant["expected_routerboard_serial"] = self.item["expected_routerboard_serial"] = "EXPECTED-PIN"
         self.assertEqual(self.cycle()["failed"], 1)
         self.assertEqual(self.calls[-1]["reason"], "api_identity_or_resource_failed")
+
+    def test_pending_grant_requires_explicit_path_attestation_before_socket(self):
+        original = dict(self.grant)
+        for mode, field, host in (("private", "private_route_confirmed", "10.2.3.4"),
+                                  ("dst_nat", "source_restriction_confirmed", "8.8.8.8")):
+            for transport in ("api", "api-ssl"):
+                for value in (None, False, 0, 1, "true", [], {}, True):
+                    with self.subTest(mode=mode, transport=transport, value=value):
+                        self.grant = {**original, "access_mode": mode, "host": host,
+                                      "transport": transport}
+                        self.grant.pop("private_route_confirmed", None)
+                        if mode == "dst_nat" and transport == "api":
+                            self.grant["public_plain_api_confirmed"] = True
+                        if value is not None:
+                            self.grant[field] = value
+                        self.item = {k: v for k, v in self.grant.items() if k != "credential"}
+                        self.calls.clear()
+                        self.dials.clear()
+                        result = self.cycle({**policy(), "allow_public_plain_api": True})
+                        if value is True:
+                            self.assertEqual(result["passed"], 1)
+                            self.assertEqual(len(self.dials), 1)
+                            self.assertIs(self.dials[0][0][field], True)
+                        else:
+                            self.assertEqual(result["failed"] + result["unavailable"], 1)
+                            self.assertEqual(self.dials, [])
 
     def test_private_policy_remains_authoritative(self):
         self.grant["host"] = self.item["host"] = "192.168.1.1"
@@ -507,8 +535,9 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.dials, [])
 
     def test_tls_server_name_from_exact_grant_and_system_ca(self):
+        self.grant.pop("private_route_confirmed")
         self.grant.update(transport="api-ssl", access_mode="dst_nat", host="8.8.8.8", port=28729,
-                          tls_server_name="router.example.net")
+                          source_restriction_confirmed=True, tls_server_name="router.example.net")
         self.item = {k: v for k, v in self.grant.items() if k != "credential"}
         self.assertEqual(self.cycle()["passed"], 1)
         self.assertEqual(self.dials[-1][0]["tls_server_name"], "router.example.net")

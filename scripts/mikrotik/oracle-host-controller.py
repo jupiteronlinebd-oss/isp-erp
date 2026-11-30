@@ -1262,7 +1262,8 @@ def self_test():
               "ca_certificate_path": "/etc/ssl/certs/ca-certificates.crt"}
     policy(config, probe)
     grant = {"success": True, "router_id": 7, "telemetry_router_id": 8,
-             "transport": "api", "access_mode": "private", "host": "10.2.3.4", "port": 8728,
+             "transport": "api", "access_mode": "private", "private_route_confirmed": True,
+             "host": "10.2.3.4", "port": 8728,
              "expected_routerboard_serial": None, "tls_server_name": None,
              "revision": "a" * 64, "result": "pending", "collection_active": False,
              "erp_ingest_verified": False, "credential": {"username": "read", "password": "test"}}
@@ -1286,7 +1287,9 @@ def self_test():
     grant["host"] = "192.168.10.1"
     result = cycle(config, "c" * 64, "b" * 64, probe, manifest, request, run)
     assert result["failed"] == 1 and acks[-1]["reason"] == "local_policy_rejected" and len(probes) == 1
-    grant.update(transport="api-ssl", access_mode="dst_nat", host="8.8.8.8", tls_server_name="router.example.net")
+    grant.pop("private_route_confirmed")
+    grant.update(transport="api-ssl", access_mode="dst_nat", host="8.8.8.8",
+                 source_restriction_confirmed=True, tls_server_name="router.example.net")
     local = local_for_grant(config, grant, probe)
     assert local["tls_server_name"] == "router.example.net"
     try:
