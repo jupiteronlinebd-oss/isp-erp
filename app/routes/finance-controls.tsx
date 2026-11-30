@@ -18,7 +18,7 @@ export default function FinanceControls(){
    fetch("/api/record-deletion-requests",{credentials:"same-origin",cache:"no-store"}),
    fetch("/api/record-deletion-approvals",{credentials:"same-origin",cache:"no-store"})
   ]);
-  const js=await Promise.all(calls.map(r=>r.json()));
+  const js=await Promise.all(calls.map(r=>r.json() as Promise<{data?:any[];branches?:any[];pops?:any[]}>));
   setCanManage(calls[0].ok&&calls[0].status!==403);setCanLedger(calls[1].ok&&calls[1].status!==403);
   setCanRequest(calls[2].ok&&calls[2].status!==403);setCanApprove(calls[3].ok&&calls[3].status!==403);
   if(calls[0].ok){setAccounts(js[0].data||[]);setBranches(js[0].branches||[]);setPops(js[0].pops||[]);}if(calls[1].ok)setLedger(js[1].data||[]);
@@ -26,7 +26,7 @@ export default function FinanceControls(){
   if(calls.some((r,i)=>!r.ok&&r.status!==403))setError("Some finance data could not be loaded.");
  }
  useEffect(()=>{void load()},[]);
- async function post(url:string,data:any){setBusy(true);setError("");setNotice("");try{const r=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Action failed");setNotice(j.message||"Saved");await load()}catch(e){setError(e instanceof Error?e.message:"Action failed")}finally{setBusy(false)}}
+ async function post(url:string,data:any){setBusy(true);setError("");setNotice("");try{const r=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});const j=await r.json() as any;if(!r.ok||!j.success)throw new Error(j.error||"Action failed");setNotice(j.message||"Saved");await load()}catch(e){setError(e instanceof Error?e.message:"Action failed")}finally{setBusy(false)}}
  const panel:React.CSSProperties={background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:16,marginBottom:16};
  const field:React.CSSProperties={width:"100%",padding:10,border:"1px solid #cbd5e1",borderRadius:8,marginTop:5};
  const button:React.CSSProperties={padding:"9px 13px",border:0,borderRadius:7,background:"#941b81",color:"#fff",fontWeight:700,cursor:"pointer"};
