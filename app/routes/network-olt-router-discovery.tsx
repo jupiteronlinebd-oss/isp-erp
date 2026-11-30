@@ -239,7 +239,7 @@ export default function OltRouterDiscovery(){
      for(const [k,v] of Object.entries(values))data.set(k,v);
      const endpoint="/api/network/discovery";
      const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",body:data});
-     const result=await response.json();
+     const result=await response.json() as {success:boolean;error?:string;message?:string};
      if(!response.ok||!result.success)throw new Error(result.error||"Operation rejected");
      setSelected(null);setEditDevice(null);setNotice(result.message||"Updated");
      revalidator.revalidate();
