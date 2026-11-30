@@ -651,6 +651,9 @@ async function main() {
         await add.click();
         await form.getByLabel('Router name',{exact:true}).waitFor();
         await form.getByRole('checkbox',{name:'API-SSL',exact:true}).check();
+        const ping=form.getByRole('checkbox',{name:'Ping & packet loss',exact:true});
+        await ping.check();
+        assert.equal(await form.getByRole('checkbox',{name:'Auto discovery',exact:true}).isChecked(),false);
         const newPort=form.getByLabel('API-SSL port',{exact:true});
         assert.equal(await newPort.inputValue(),'');
         assert.equal(await newPort.getAttribute('min'),'1');
