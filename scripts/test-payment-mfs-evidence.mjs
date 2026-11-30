@@ -23,6 +23,15 @@ const env={DB:d1,PAYMENT_CREDENTIAL_ENCRYPTION_KEY:secret,MFS_SMS_INGEST_MODE:"r
 const event=(n)=>String(n).padStart(8,"0")+"-1111-4111-8111-111111111111";
 const data={sender:"bKash",trxId:"FIXTURE123",amountMinor:50000,customerReference:"CLIENT-TEST",payerPhone:"8801700001234"};
 let count=0;const eq=(a,b)=>{assert.deepEqual(a,b);count++;};
+// Test the existing MFS/unmatched inbox response boundary without React or real payments.
+const matchingSource=readFileSync(new URL("../app/routes/payment-matching.tsx",import.meta.url),"utf8");
+const matchingStart=matchingSource.indexOf("function parseMatchingResponse("),matchingEnd=matchingSource.indexOf("export default function PaymentMatching",matchingStart);
+assert.ok(matchingStart>=0&&matchingEnd>matchingStart);
+const {parseMatchingResponse}=await import(url(ts.transpileModule(matchingSource.slice(matchingStart,matchingEnd)+"\nexport {parseMatchingResponse};",{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText));
+for(const [value,mode] of [[{"success":true,"data":[]},"list"],[{"success":true,"data":[{"id":1,"amount":12,"reason":null}]},"list"],[{"success":true,"data":[{"receiver_id":2,"event_id":"fixture","amount_minor":100}]},"list"],[{"success":false,"error":"Denied"},"list"],[{"success":true,"message":"Saved"},"mutation"],[{"success":true,"request_number":"FIXTURE-1"},"request"]])eq(parseMatchingResponse(value,mode).success,value.success);
+for(const [value,mode] of [[null,"list"],[[],"list"],[{"success":"true","data":[]},"list"],[{"success":true},"list"],[{"success":true,"data":{}},"list"],[{"success":true,"data":[null]},"list"],[{"success":true,"data":[[]]},"list"],[{"success":true,"data":[{"reason":{}}]},"list"],[{"success":true,"request_number":" "},"request"],[{"success":true,"request_number":123},"request"],[{"success":1},"mutation"]]){assert.throws(()=>parseMatchingResponse(value,mode));count++;}
+assert.throws(()=>parseMatchingResponse({success:true,data:[{amount:Infinity}]},"list"));count++;
+
 async function signed({body=data,n=1,stamp=String(now),signTenant=tenantId,signRef=ref,device=ref,signature,rawBody,contentType="application/json",version=null,signEnvironment="sandbox",signProvider=scope.provider,signBranch=scope.branchId,signPop=scope.popId,unscopedV2=false}={}){
  const raw=new TextEncoder().encode(rawBody??JSON.stringify(body)),eventId=event(n);
  // Independent Node digest, canonical signing tuple and HMAC implementation.
