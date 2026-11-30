@@ -123,11 +123,17 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const devicesVisible=await import("./lib/device-workspace.server").then(m=>m.deviceWorkspaceVisible(env,session)).catch(()=>false);
   const mikrotikVisible=await import("./lib/enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace"));
   const hardware=await import("./lib/hardware-permissions.server").then(m=>m.hardwareAccess(env.DB,session)).then(a=>(Object.keys(hardwareRights) as HardwareRight[]).filter(r=>(mikrotikVisible||!r.startsWith("mikrotik."))&&hardwareAllowed(a,r))).catch(()=>[] as HardwareRight[]);
+  const enterpriseFlags=await import("./lib/enterprise-controls.server").then(m=>m.enterpriseFeatures(env)).catch(()=>[]);
+  const enterpriseRoutes=[
+    ...(enterpriseFlags.some(f=>f.id==="night_boost"&&f.enabled)&&["customers.view","customers.update","network.mikrotik.manage"].every(p=>hasPermission(session,p))?["/customers/turbo-boost"]:[]),
+    ...(enterpriseFlags.some(f=>f.id==="churn_optical"&&f.enabled)&&hasPermission(session,"customers.retention.manage")?["/customer-retention"]:[])
+  ];
+  const hiddenEnterpriseRoutes=new Set(["/customers/turbo-boost","/customer-retention"].filter(p=>!enterpriseRoutes.includes(p)));
   const routePermission=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
   const menuSource=uiSnapshot||(snapshot?.revision===0?snapshot:null);
   const centralMenu=await centralControls(env).catch(()=>null);
-  const projection=menuSource&&centralMenu?await staffProjection(env.DB,session,menuSource,routePermission,centralMenu).catch(()=>null):null;
-  return { contextualMenu:centralMenu===null||(!projection&&Object.keys(centralMenu).some(k=>k.startsWith("menu.")))?[]:routePermission?projection?.navigation.items:null,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
+  const projection=menuSource&&centralMenu?await staffProjection(env.DB,session,menuSource,routePermission,centralMenu,hiddenEnterpriseRoutes).catch(()=>null):null;
+  return { enterpriseRoutes,contextualMenu:centralMenu===null||(!projection&&Object.keys(centralMenu).some(k=>k.startsWith("menu.")))?[]:routePermission?projection?.navigation.items:null,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
     showMenuManager:!!projection&&hasPermission(session,"ui.customize")&&menuNodes(projection.navigation.items).some(n=>n.routeKey===routeKey("/settings/customizer")),hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
@@ -226,7 +232,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 export default function App() {
   const rootData=useLoaderData<typeof loader>();
   const smsEnabled=Boolean(rootData && "smsModuleEnabled" in rootData && rootData.smsModuleEnabled===true);
-  const hardwareVisible=(path:string)=>{if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
+  const hardwareVisible=(path:string)=>{if(["/customers/turbo-boost","/customer-retention"].includes(path))return !!(rootData&&"enterpriseRoutes" in rootData&&rootData.enterpriseRoutes?.includes(path));if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
   const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.filter(item=>{const path=item.routeKey&&destinations[item.routeKey]?.path;return !path||((smsEnabled||path!=="/modules/sms")&&hardwareVisible(path));}).map(item=>({...item,children:visibleMenu(item.children)}));
   const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = rootData ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const monitoring=Boolean(rootData&&"monitoring" in rootData&&rootData.monitoring);

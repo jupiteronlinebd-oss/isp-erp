@@ -707,6 +707,8 @@ void (async () => {
       if(name==='react'||name==='react/jsx-runtime')return require(name);
       if(name==='react-router'||name==='../lib/use-ui-language')return {};
       if(name==='../lib/disaster-recovery.server')return {linked:()=>recoveryLinked};
+      if(name==='../lib/network-config-backup.server')return {networkBackupBoard:async()=>({available:false,message:'Feature off'})};
+      if(name==='../components/NetworkConfigBackups')return {default:()=>null};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);
@@ -723,7 +725,7 @@ void (async () => {
   const env={DB:{prepare(sql){
     assert.match(sql,/^SELECT /);
     reads++;
-    if(sql.includes('FROM staff_branch_scopes'))return {bind(staffId){
+    if(sql.includes('FROM enterprise_staff_scopes'))return {bind(staffId){
       assert.equal(staffId,session.staffId);
       return {first:async()=>branchScoped?{scope:1}:null};
     }};

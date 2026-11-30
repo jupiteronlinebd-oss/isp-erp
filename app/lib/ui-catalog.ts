@@ -21,6 +21,8 @@ for(const [path,name] of [["/settings/list-layout/clients","Client list settings
 // Route keys remain stable when administrators rename or move a menu.
 const contextualLinks = [
   ["/customers/bulk-import", "Bulk import and migration", "clients"],
+  ["/customers/turbo-boost", "Turbo Boost", "clients"],
+  ["/customer-retention", "Customer Retention & Win-Back", "clients"],
   ["/finance/reseller-wallets", "Wallet Clawback & Refund", "branch"],
   ["/finance/journal", "Accounting journal", "billing"],
   ["/settings/upstream-failover", "Upstream failover settings", "network"],

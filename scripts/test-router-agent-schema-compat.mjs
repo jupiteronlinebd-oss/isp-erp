@@ -18,6 +18,7 @@ runInNewContext(js, {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("turbo-boost.server")) return {turboDeliveryProfile:async(_env,_customer,_router,_command,profile)=>profile,acknowledgeTurboBoost:async()=>{}};
     if (name.endsWith("/mikrotik-workspace")) return localModule("mikrotik-workspace");
     if (name.endsWith("/payment-tenant-policy.server")) return localModule("payment-tenant-policy.server");
     if (name.endsWith("ipam-router-binding.server")) return {

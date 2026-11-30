@@ -69,6 +69,8 @@ export default [
   route("api/website-connection-requests", "routes/api.website-connection-requests.tsx"),
   route("customers/change-requests", "routes/customer-change-requests.tsx"),
   route("customers/scheduler", "routes/customer-scheduler.tsx"),
+  route("customers/turbo-boost", "routes/customer-turbo-boost.tsx"),
+  route("customer-retention", "routes/customer-retention.tsx"),
   route("customers/:customerId/edit", "routes/customers.$customerId.edit.tsx"),
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),

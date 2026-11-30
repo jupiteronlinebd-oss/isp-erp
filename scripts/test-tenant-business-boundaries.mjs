@@ -31,6 +31,7 @@ const payment=loadTs("app/lib/payment-settlement.server.ts",{
 const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts");
 const deny=()=>{throw Error("Unexpected device write or transport")};
 const agents=loadTs("workers/lib/mikrotik-agent.ts",{
+ "../../app/lib/turbo-boost.server":{turboDeliveryProfile:deny,acknowledgeTurboBoost:deny},
  "../../app/lib/mikrotik-workspace":loadTs("app/lib/mikrotik-workspace.ts"),
  "../../app/lib/payment-tenant-policy.server":policy,
  "../../app/lib/ipam-router-binding.server":{claimAddressBinding:deny,acknowledgeAddressBinding:deny},

@@ -74,12 +74,15 @@ jobs:
         run: node scripts/test-native-staff-passkey.mjs
       - name: Public billing mask and expired PPPoE portal
         run: node scripts/test-expired-portal.cjs
-      - name: Double-entry accounting, VAT and POP wallet fixtures
+      - name: Double-entry accounting, immutable corrections, VAT and POP wallet fixtures
         run: |
           python scripts/test-accounting-journal.py
+          node scripts/test-accounting-corrections.mjs
           python scripts/test-reseller-wallets.py
-      - name: SaaS settlement and subscription isolation
-        run: node scripts/test-saas-paybill.mjs
+      - name: SaaS settlement, trials, demo access and retention isolation
+        run: |
+          node scripts/test-saas-paybill.mjs
+          node scripts/test-phase2-business.mjs
       - name: POP authorization and scope
         run: |
           node scripts/test-pop-authorization.mjs
@@ -140,6 +143,7 @@ jobs:
           node scripts/test-backup-isolated.mjs
           node scripts/test-backup-d1-verify.mjs
           node scripts/test-backup-d1-export.mjs
+          node scripts/test-network-config-backup.mjs
       - name: Mobile unified login
         run: python scripts/test-mobile-unified-login.py
       - name: Session location policy and Worker boundary
@@ -154,6 +158,8 @@ jobs:
         run: node scripts/test-mobile-native-role-navigation.mjs
       - name: PPPoE control bridge
         run: python scripts/test-pppoe-control-bridge.py
+      - name: Temporary Turbo Boost authorization, queue delivery and restoration
+        run: node scripts/test-turbo-boost.mjs
       - name: MikroTik service-state migration
         run: python scripts/test-mikrotik-service-state-schema.py
       - name: Router Agent schema

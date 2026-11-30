@@ -25,6 +25,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("turbo-boost.server")) return {turboDeliveryProfile:()=>assert.fail("Accounting attempted to select a boost"),acknowledgeTurboBoost:()=>assert.fail("Accounting attempted to acknowledge a boost")};
     if (name.endsWith("/mikrotik-workspace")) return workspace;
     if (name.endsWith("/payment-tenant-policy.server")) return tenantPolicy;
     if (name.endsWith("ipam-router-binding.server")) return {

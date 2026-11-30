@@ -58,6 +58,7 @@ const componentJs=compiled.outputText
  .replaceAll('"../lib/use-ui-language"',JSON.stringify(dataUrl('export const useUiLanguage=()=>({language:"en",t:s=>s});')))
  .replaceAll('"./CustomerFieldIssues"',JSON.stringify(dataUrl('export const CustomerFieldMessage=()=>null;')))
  .replaceAll('"../lib/kyc-ocr.client"',JSON.stringify(parserUrl))
+ .replaceAll('"../lib/kyc-autofill"',JSON.stringify(dataUrl(ts.transpileModule(readFileSync('app/lib/kyc-autofill.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText)))
  .replaceAll('"tesseract.js"',JSON.stringify(ocrUrl));
 
 class Field {
@@ -168,7 +169,11 @@ try{
 
  await component.scan([{text:"Passport\nName: SECOND PERSON",confidence:95}]);
  assert.equal(component.number(),"","Replacing a document without an OCR number must clear the previous number");
- assert.equal(component.profile.get("name").value,"JOHN DOE","A replacement scan must not overwrite existing profile values");
+ assert.equal(component.profile.get("name").value,"SECOND PERSON","A replacement scan must replace earlier unreviewed autofill");
+ assert.equal(component.profile.get("date_of_birth").value,"","A replacement without DOB must clear the previous unreviewed DOB");
+ component.profile.get("name").value="STAFF REVIEWED NAME";
+ await component.scan([{text:"Passport\nName: THIRD PERSON",confidence:95}]);
+ assert.equal(component.profile.get("name").value,"STAFF REVIEWED NAME","Staff edits survive replacement scans");
 
  component.named("kyc_document_number").props.onChange({target:{value:"MANUAL-OLD"}});
  component.render();

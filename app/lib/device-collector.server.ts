@@ -2,6 +2,7 @@ import {digestHex,safeSecretEqual,type AuthEnv} from "./auth.server";
 import {featureEnabled} from "./enterprise-controls.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
 import {modeOrder,type Mode} from "./device-workspace";
+import {readBackupJson,collectorNetworkBackup} from "./network-config-backup.server";
 
 export async function collectorTasks(request:Request,env:AuthEnv){
   const headers={"Cache-Control":"no-store"};
@@ -9,7 +10,7 @@ export async function collectorTasks(request:Request,env:AuthEnv){
     if(request.method!=="POST"||!await featureEnabled(env,"network_device_workspace"))return unavailable(404,"Unavailable.");
     const token=(request.headers.get("Authorization")??"").replace(/^Bearer /,"");
     if(!/^[0-9a-f]{64}$/i.test(token))return unavailable(401,"Agent token required.");
-    const body=await request.json<{device_id:number;tenant_id?:unknown;op:string;job_id:number;lease:string;status:string;modes:string[]}>().catch(()=>null);if(!body||!Number.isSafeInteger(body.device_id)||body.tenant_id!==undefined)return unavailable(400,"Invalid device.");
+    const body=await readBackupJson(request) as {device_id:number;tenant_id?:unknown;op:string;job_id:number;lease:string;status:string;modes:string[]}&Record<string,unknown>;if(!body||!Number.isSafeInteger(body.device_id)||body.tenant_id!==undefined)return unavailable(400,"Invalid device.");
     const db=env.DB,hash=await digestHex(token),tenant=await tenantForWorkspace(env);
     const agent=await db.prepare(`SELECT a.id,a.token_hash,d.config_json,v.family FROM nms_agent_registrations a JOIN nms_agent_device_map m ON m.agent_id=a.id
      JOIN network_workspace_devices d ON d.device_id=m.device_id AND d.tenant_id=? JOIN network_workspace_vendors v ON v.vendor_key=d.vendor_key
@@ -20,6 +21,10 @@ export async function collectorTasks(request:Request,env:AuthEnv){
     const setting=await db.prepare("SELECT disabled_json FROM network_workspace_visibility WHERE tenant_id=? AND role='*'").bind(tenant).first<string>("disabled_json");
     const disabled:string[]=setting?JSON.parse(setting):[];
     if(disabled.includes("family."+agent.family)||disabled.includes("tab.setup")||!["both","pull"].includes(config.direction))return unavailable(403,"Device collection disabled.");
+    if(typeof body.op==="string"&&body.op.startsWith("backup_")){
+      if(disabled.includes("action.export"))return unavailable(403,"Device exports disabled.");
+      return await collectorNetworkBackup(env,{tenant,deviceId:body.device_id,agentId:agent.id,tokenHash:hash},body);
+    }
     const now=Math.floor(Date.now()/1000),id=body.device_id;
     if(body.op==="ack"){
       if(!Number.isSafeInteger(body.job_id)||typeof body.lease!=="string"||!["completed","failed"].includes(body.status))return unavailable(400,"Invalid acknowledgement.");

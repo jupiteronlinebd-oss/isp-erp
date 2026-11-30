@@ -1,3 +1,4 @@
+import {turboDeliveryProfile,acknowledgeTurboBoost} from "../../app/lib/turbo-boost.server";
 import {validPolicy,type SyncPolicy} from "../../app/lib/mikrotik-workspace";
 import {paymentPortalTenant,type PaymentPolicyEnv} from "../../app/lib/payment-tenant-policy.server";
 import {routerMaintenance} from "../../app/lib/router-maintenance.server";
@@ -413,7 +414,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
       (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))`)
       .bind(queued.id, identity.routerId).run();
     if (Number(claim.meta?.changes || 0) !== 1) continue;
-    const customer = await env.DB.prepare(`SELECT c.id,c.username,c.pppoe_secret_ciphertext,c.status,c.billing_status,c.is_vip,c.expire_date,${customerGraceSql} AS grace_until,c.mikrotik_profile,c.protocol_type,
+    const customer = await env.DB.prepare(`SELECT c.id,c.username,c.package_id,c.pppoe_secret_ciphertext,c.status,c.billing_status,c.is_vip,c.expire_date,${customerGraceSql} AS grace_until,c.mikrotik_profile,c.protocol_type,
       COALESCE(c.mikrotik_router_id,p.mikrotik_router_id) AS mikrotik_router_id,p.mikrotik_router_id AS package_router_id,p.mikrotik_profile_name,d.desired_enabled,d.manual_override,d.last_error AS desired_reason,
       ctrl.desired_state AS control_desired_state,ctrl.version AS control_version,ctrl.requested_pppoe_username AS control_username,ctrl.requested_by_staff_id AS control_actor
       FROM customers c LEFT JOIN packages p ON p.id=c.package_id
@@ -475,6 +476,12 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
     const username = String(customer.username || "").trim();
     const packageProfile = Number(customer.package_router_id) === Number(customer.mikrotik_router_id) ? customer.mikrotik_profile_name : "";
     let profile = String(customer.mikrotik_profile || packageProfile || "").trim();
+    const temporaryProfile = await turboDeliveryProfile(env as PaymentPolicyEnv,customer,identity.routerId,Number(queued.id),profile);
+    if(temporaryProfile===null){
+      await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='pending',claimed_at=NULL,last_error='Turbo Boost changed before delivery; retry current state' WHERE id=? AND status='claimed'").bind(queued.id).run();
+      continue;
+    }
+    profile = temporaryProfile;
     if (!username) {
       await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='PPPoE username is missing.' WHERE id=?").bind(queued.id).run();
       continue;
@@ -891,7 +898,7 @@ export async function handleMikrotikAgentAck(request: Request, env: { DB:D1Datab
   const workspace=await agentWorkspacePolicy(env,identity.routerId);
   const statements: any[] = [];
   const controlAcks: {customerId:number;version:number;observed:"on"|"off"}[] = [];
-  const acknowledgedClients: {customerId:number;profile:string|null;username:string;claimedAt:string|null;profileSynced:boolean}[] = [];
+  const acknowledgedClients: {commandId:number;customerId:number;profile:string|null;username:string;claimedAt:string|null;profileSynced:boolean;enabled:boolean}[] = [];
   let accepted = 0, failed = 0;
   for (const result of results) {
     const id = Number(result?.id);
@@ -907,7 +914,7 @@ export async function handleMikrotikAgentAck(request: Request, env: { DB:D1Datab
       const enabled = resultEnabled ? 1 : 0, status = resultOnline ? "online" : "offline";
       const username = String(result.username || "").trim().slice(0, 128), profile = String(result.profile || "").trim().slice(0, 128) || null;
       const profileSynced = result?.profile_synced === false || String(result?.profile_synced).toLowerCase() === "false" ? 0 : 1;
-      acknowledgedClients.push({customerId:Number(command.customer_id),profile,username,claimedAt:command.claimed_at || null,profileSynced:profileSynced === 1});
+      acknowledgedClients.push({commandId:id,customerId:Number(command.customer_id),profile,username,claimedAt:command.claimed_at || null,profileSynced:profileSynced === 1,enabled:resultEnabled});
       const profileWarning = String(result?.profile_warning || "").trim().slice(0, 240) || null;
       statements.push(env.DB.prepare("UPDATE mikrotik_agent_commands SET status='completed',completed_at=datetime('now'),last_error=? WHERE id=? AND status='claimed'").bind(profileWarning, id));
       statements.push(env.DB.prepare(`INSERT INTO customer_mikrotik_service_state(customer_id,router_id,pppoe_username,service_enabled,updated_by_staff_id,updated_at)
@@ -996,10 +1003,16 @@ export async function handleMikrotikAgentAck(request: Request, env: { DB:D1Datab
   // RouterOS applies the old command. Requeue after the old ACK is recorded.
   // Reconciliation is idempotent and the helper deduplicates pending commands.
   for (const applied of acknowledgedClients) {
-    const current = await env.DB.prepare(`SELECT c.username,c.updated_at,
+    await acknowledgeTurboBoost(env as PaymentPolicyEnv,identity.routerId,applied);
+    const current = await env.DB.prepare(`SELECT c.id,c.username,c.updated_at,c.package_id,c.status,c.billing_status,c.mikrotik_profile,
+      COALESCE(NULLIF(c.mikrotik_router_id,0),p.mikrotik_router_id) AS router_id,
+      p.mikrotik_profile_name AS package_profile,ctrl.version AS control_version,ctrl.desired_state,
+      ctrl.requested_pppoe_username AS control_username,
       COALESCE(NULLIF(trim(c.mikrotik_profile),''),p.mikrotik_profile_name) AS intended_profile
-      FROM customers c LEFT JOIN packages p ON p.id=c.package_id WHERE c.id=? AND c.archived_at IS NULL`)
-      .bind(applied.customerId).first<{username:string;updated_at:string|null;intended_profile:string|null}>();
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id
+      LEFT JOIN customer_connection_control ctrl ON ctrl.customer_id=c.id
+      WHERE c.id=? AND c.archived_at IS NULL`).bind(applied.customerId).first<any>();
+    if(current)current.intended_profile=await turboDeliveryProfile(env as PaymentPolicyEnv,current,identity.routerId,null,String(current.intended_profile||'').trim());
     const control = controlAcks.find(item=>item.customerId===applied.customerId);
     const controlState = control
       ? await env.DB.prepare("SELECT version,desired_state FROM customer_connection_control WHERE customer_id=?")

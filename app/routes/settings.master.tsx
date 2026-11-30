@@ -1,5 +1,5 @@
 import {exportPolicy,setExportPolicy} from "../lib/export-guard.server";
-import {enterpriseFeatures,canManageFeatures,saveFeature} from "../lib/enterprise-controls.server";
+import {enterpriseFeatures,featureEnabled,canManageFeatures,saveFeature} from "../lib/enterprise-controls.server";
 import {isSameOrigin} from "../lib/auth.server";
 import {Form,type ActionFunctionArgs} from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -27,13 +27,15 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   return {
     exportSettings,exportAlerts,
     enterprise:await canManageFeatures(context.cloudflare.env,session)?(await enterpriseFeatures(context.cloudflare.env)).filter(f=>!f.locked):[],
-    canPostJournal:hasPermission(session,"finance.journal.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
-    canSetShifts:["admin","super_admin"].includes(session.role)&&hasPermission(session,"hrm.devices.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
+    canUseTurbo:["customers.view","customers.update","network.mikrotik.manage"].every(p=>hasPermission(session,p))&&await featureEnabled(context.cloudflare.env,"night_boost"),
+    canUseRetention:hasPermission(session,"customers.retention.manage")&&await featureEnabled(context.cloudflare.env,"churn_optical"),
+    canPostJournal:hasPermission(session,"finance.journal.manage")&&!await context.cloudflare.env.DB.prepare("SELECT staff_id FROM staff_branch_scopes WHERE staff_id=? UNION ALL SELECT staff_id FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId,session.staffId).first(),
+    canSetShifts:["admin","super_admin"].includes(session.role)&&hasPermission(session,"hrm.devices.manage")&&!await context.cloudflare.env.DB.prepare("SELECT staff_id FROM staff_branch_scopes WHERE staff_id=? UNION ALL SELECT staff_id FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId,session.staffId).first(),
     canUseField:hasPermission(session,"field.dispatch.manage")||hasPermission(session,"field.dispatch.work"),
     canConfigureWallets:(["admin","super_admin"].includes(session.role)&&hasPermission(session,"payments.settlement.settings"))||
-      (hasPermission(session,"payments.branch_ledger.view")&&!!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first()),
-    canConfigureUpstream:["admin","super_admin"].includes(session.role)&&hasPermission(session,"network.nms.devices.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
-    canConfigureMobile:["admin","super_admin"].includes(session.role)&&hasPermission(session,"ui.brand.assets")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
+      (hasPermission(session,"payments.branch_ledger.view")&&!!await context.cloudflare.env.DB.prepare("SELECT staff_id FROM staff_branch_scopes WHERE staff_id=? UNION ALL SELECT staff_id FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId,session.staffId).first()),
+    canConfigureUpstream:["admin","super_admin"].includes(session.role)&&hasPermission(session,"network.nms.devices.manage")&&!await context.cloudflare.env.DB.prepare("SELECT staff_id FROM staff_branch_scopes WHERE staff_id=? UNION ALL SELECT staff_id FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId,session.staffId).first(),
+    canConfigureMobile:["admin","super_admin"].includes(session.role)&&hasPermission(session,"ui.brand.assets")&&!await context.cloudflare.env.DB.prepare("SELECT staff_id FROM staff_branch_scopes WHERE staff_id=? UNION ALL SELECT staff_id FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId,session.staffId).first(),
     canConfigureConnectors:session.role==="admin"||session.role==="super_admin",
     visibility:{
       payments:may("payment.view","payment.configure","payments.settlement.settings"),
@@ -72,6 +74,8 @@ export default function MasterSettings(){
     {data.canPostJournal&&<Link to="/finance/journal">Accounting &amp; VAT journal</Link>}
     {data.canSetShifts&&<Link to="/settings/attendance-shifts">Attendance modes</Link>}
     {data.canUseField&&<Link to="/field/tasks">Field dispatch</Link>}
+    {data.canUseTurbo&&<Link to="/customers/turbo-boost" data-menu-key="customers-turbo-boost">Turbo Boost</Link>}
+    {data.canUseRetention&&<Link to="/customer-retention" data-menu-key="customer-retention">Customer Retention &amp; Win-Back</Link>}
     {data.canConfigureWallets&&<Link to="/finance/reseller-wallets">POP &amp; reseller wallets</Link>}
     {data.canConfigureUpstream&&<Link to="/settings/upstream-failover">Upstream traffic &amp; failover</Link>}
     {data.canConfigureMobile&&<Link to="/settings/mobile-presentation">Mobile app settings</Link>}
