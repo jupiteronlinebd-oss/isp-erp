@@ -28,7 +28,7 @@ function loadLocalTypescript(filename) {
     require(specifier) {
       if (specifier.endsWith('.css')) return {};
       if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
-      if (specifier === 'react-router') return {Link:require('react-router').Link,NavLink:require('react-router').NavLink,useLoaderData:()=>routeData};
+      if (specifier === 'react-router') return {...require('react-router'),useLoaderData:()=>routeData};
       // Downloads never run during SSR; fail if the real setup card tries one.
       if (specifier === '../lib/oracle-host-installer') return {default:unexpected};
       if (!specifier.startsWith('.')) throw new Error('Unexpected language import: ' + specifier);

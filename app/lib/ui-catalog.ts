@@ -32,6 +32,7 @@ const contextualLinks = [
   ["/settings/disaster-recovery", "Disaster recovery", "reports"],
   ["/btrc/settings", "BTRC settings", "reports"],
   ["/network/accounting", "BTRC accounting", "reports"],
+  ["/reports/btrc-dis", "BTRC Monthly DIS Report", "reports"],
   ["/reports/btrc-client-detail", "BTRC detailed client report", "reports"],
   ["/reports/btrc-upstream", "BTRC monthly upstream report", "reports"],
   ["/reports/btrc-ip-log", "Cloud IP log report", "reports"],

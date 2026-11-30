@@ -5,7 +5,7 @@ const { DatabaseSync } = require("node:sqlite");
 const ts = require("typescript"),
   React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
-const { MemoryRouter } = require("react-router");
+const { MemoryRouter, matchRoutes } = require("react-router");
 
 const modules = new Map();
 function load(file) {
@@ -80,6 +80,11 @@ function unique(items) {
 }
 const defaults = defaultMenu();
 unique(defaults);
+const registeredRoutes = app("routes.ts").default.filter((entry) => entry.path !== "*");
+for (const { path: href } of Object.values(destinations)) {
+  assert.ok(matchRoutes(registeredRoutes, href), "Unregistered menu destination: " + href);
+}
+console.log("Registered sidebar and customizer destinations:", Object.keys(destinations).length);
 const normalized = canonicalMenu(duplicates);
 unique(normalized);
 assert.deepEqual(
@@ -107,6 +112,13 @@ const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
 assert.equal(hrefs.filter((h) => h === destinations[route].path).length, 1);
 assert.equal((html.match(/>Settings</g) || []).length, 1);
+assert.equal(hrefs.filter((href) => href === "/reports/btrc-dis").length, 1);
+const settingsPage = renderToStaticMarkup(
+  React.createElement(MemoryRouter, { initialEntries: ["/settings/payments"] },
+    React.createElement(PublishedMenu, { items: defaults, lang: "en" })),
+);
+assert.match(settingsPage, /<details[^>]* open=""[^>]*><summary[^>]*>[^<]*(?:<span[^>]*>[^<]*<\/span>)Settings<\/summary>/);
+assert.doesNotMatch(settingsPage, /<summary[^>]*>(?:(?!<\/summary>)[\s\S])*?<a\b/);
 const config = defaultUi();
 config.navigation.items = duplicates;
 const organizer = renderToStaticMarkup(

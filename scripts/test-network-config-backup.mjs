@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {mkdtemp,writeFile,readFile,stat,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,stat,rm,truncate} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {resolve,dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {decryptNetworkConfigBundle,unsealNetworkConfigBundle} from '../tools/disaster-recovery/archive.mjs';
+import {decryptNetworkConfigBundle,unsealNetworkConfigBundle,seal,unseal} from '../tools/disaster-recovery/archive.mjs';
 
 // Real production SQL and authenticated object encryption; no live services.
 const db=new DatabaseSync(':memory:');
@@ -121,8 +122,27 @@ const modified=structuredClone(bundle);modified.encrypted_base64=Buffer.from('wr
 feature=false;assert.equal((await service.networkBackupBoard(env,actor(2))).available,false);await fail(service.networkBackupDownload(env,actor(2),id),403);feature=true;
 const tmp=await mkdtemp(join(tmpdir(),'network-backup-test-'));
 try{const source=join(tmp,'bundle.json'),target=join(tmp,'configuration.txt');await writeFile(source,JSON.stringify(bundle));
- await unsealNetworkConfigBundle(source,target,Buffer.from(env.BACKUP_ENCRYPTION_KEY,'hex'));assert.equal((await stat(target)).mode&0o777,0o600);
+ await unsealNetworkConfigBundle(source,target,Buffer.from(env.BACKUP_ENCRYPTION_KEY,'hex'));
+ if(process.platform==='win32'){
+  const script = [
+   "$ErrorActionPreference='Stop'",
+   '$acl=[System.IO.File]::GetAccessControl($env:ERP_TEST_OUTPUT)',
+   '$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+   '$rules=@($acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))',
+   "if(!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid -or $rules[0].AccessControlType -ne 'Allow'){exit 1}",
+  ].join('\n');
+  execFileSync(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-Command',script],{env:{...process.env,ERP_TEST_OUTPUT:target},windowsHide:true});
+ }else assert.equal((await stat(target)).mode&0o777,0o600);
  await assert.rejects(unsealNetworkConfigBundle(source,target,Buffer.from(env.BACKUP_ENCRYPTION_KEY,'hex')),e=>e.code==='EEXIST');assert.equal(await readFile(target,'utf8'),Buffer.from(encoded,'base64').toString());
+ const encrypted=join(tmp,'archive.bin'),restored=join(tmp,'restored.txt'),key=Buffer.from(env.BACKUP_ENCRYPTION_KEY,'hex');
+ await seal(target,encrypted,key,['fixture']);
+ const complete=await readFile(encrypted);
+ await truncate(encrypted,complete.length-1);
+ await assert.rejects(unseal(encrypted,restored,key,['fixture']),/Truncated archive/);
+ await assert.rejects(stat(restored),e=>e.code==='ENOENT');
+ await writeFile(encrypted,complete);
+ await unseal(encrypted,restored,key,['fixture']);
+ assert.deepEqual(await readFile(restored),await readFile(target));
 }finally{await rm(tmp,{recursive:true,force:true})}
 const popId=await request(200,3);assert.equal((await service.networkBackupBoard(env,actor(4))).history.every(q=>q.device_id===200),true);
 await reply(act(3,{intent:'network-cancel',request_id:popId}));await fail(act(3,{intent:'network-upload',request_id:popId,content_base64:encoded}),409);

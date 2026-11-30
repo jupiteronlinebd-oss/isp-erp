@@ -11,7 +11,7 @@ match = re.search(r"export const STAFF_CUSTOMER_SCOPE_SQL = \x60(EXISTS\(.*?\))\
 assert match, "expected a parameterized staff/customer scope predicate"
 predicate = match.group(1)
 assert "scoped_staff.staff_id=?" in predicate
-assert "scoped_staff.branch_id=scoped_router.branch_id" in predicate
+assert "enterprise_staff_scopes scoped_staff" in predicate
 assert "scoped_staff.pop_id IS NULL OR scoped_staff.pop_id=scoped_router.pop_id" in predicate
 assert "scoped_router.is_active=1" in predicate
 assert "scoped_c.archived_at IS NULL" in predicate
@@ -54,6 +54,14 @@ assert visible(8) == [1,7,8,12], visible(8)
 assert visible(9) == [2], visible(9)
 assert visible(10) == [], visible(10)
 assert visible(0) == [], visible(0)
+db.executescript("""
+INSERT INTO staff_direct_pop_scopes(staff_id,pop_id) VALUES(11,300);
+INSERT INTO erp_mikrotik_routers VALUES(50,NULL,300,1),(51,NULL,301,1),(52,2,300,1);
+INSERT INTO customers VALUES(13,NULL,50,NULL),(14,NULL,51,NULL),(15,NULL,52,NULL);
+""")
+assert visible(11) == [13], visible(11)
+assert visible(7) == [1,3,7,8,12], visible(7)
+db.execute("DELETE FROM customers WHERE id IN (13,14,15)")
 print("PASS: collection row/aggregate scope wiring and isolated Branch/POP, unmapped and archive predicates")
 
 # Dashboard expiry KPI must use the SAME verified customer/Branch/POP mapping as
