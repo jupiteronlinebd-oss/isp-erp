@@ -22,7 +22,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/client-portal-manage", label: "Portal Manage" }
     ] },
     { to: "/billing/list", label: "Billing", icon: "৳", children: [
-      { to: "/billing/list", label: "Billing" },
+      { to: "/billing/list", label: "Billing List" },
       { to: "/billing/collections", label: "Daily Bill Collection" },
       { to: "/billing/payment-settlements", label: "Payment Settlements" },
     ] },
@@ -51,7 +51,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
         { to: "/network/nms", label: "Enterprise NMS & FTTH" },
         { to: "/network/olt-dashboard", label: "OLT Dashboard" },
         { to: "/network/olt-snmp-monitoring", label: "OLT Optical Monitoring" },
-        { to: "/network/olt-router-discovery", label: "OLT Router Auto Discovery" },
+        { to: "/network/olt-router-discovery", label: "OLT Router Auto Discovery", children:[{to:"/network/router-topology",label:"Router Topology"}] },
         { to: "/modules/olts", label: "OLT Settings & Devices" },
         { to: "/network#olt-topology-details", label: "PON / Splitter / ONU Topology" },
         { to: "/modules/network", label: "Shared OLT / Switch Device Tools" },
@@ -64,7 +64,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/network/traffic-analytics", catalogIndex:1, label: "Network Traffic Analytics", children: [
         { to: "/network/traffic-graphs", label: "Traffic Graph" },
       ] },
-      { to: "/network/online-clients", catalogIndex:3, label: "Online Clients Monitoring" }
+      { to: "/network/online-clients", catalogIndex:3, label: "Clients & ONU" }
     ] },
     { to: "/branches", label: "Branch & POPs", icon: "▥", children: [
       {to:"/branches",label:"Branch"},
@@ -124,6 +124,8 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/staff-permissions",label:"Staff & Permissions"},
       {to:"/security-activity",label:"Security Activity"},
       {to:"/security-geofence",label:"Employee Geo Security"},
+      {to:"/settings/list-layout/clients",label:"Client List Settings",catalogIndex:30},
+      {to:"/settings/list-layout/billing",label:"Billing List Settings",catalogIndex:31},
 
     ] },
 

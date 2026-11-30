@@ -13,6 +13,7 @@ let principal=null,routeData,effects=[],refreshes=0,resolveRefresh;
 const navigation={state:'idle'};
 const revalidator={state:'idle',revalidate:()=>{refreshes++;return new Promise(resolve=>{resolveRefresh=resolve;});}};
 let interval,cleared=0;
+let currentLocation={hash:'',search:''};
 const listeners=new Map();
 const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:(event,fn)=>{assert.equal(listeners.get(event),fn);listeners.delete(event);}};
 const window={setInterval(fn,ms){assert.equal(ms,30_000);interval=fn;return 7;},clearInterval(id){assert.equal(id,7);cleared++;}};
@@ -32,6 +33,8 @@ function load(file){
         Form:({children,...props})=>React.createElement('form',props,children),
         Link:({children,to,...props})=>React.createElement('a',{...props,href:to},children),
         redirect:location=>new Response(null,{status:302,headers:{Location:location}}),
+        useLocation:()=>currentLocation,
+        Navigate:({to})=>React.createElement('a',{'data-redirect':to}),
         useLoaderData:()=>routeData,useRevalidator:()=>revalidator,useNavigation:()=>navigation,
       };
       if(specifier.endsWith('/auth.server'))return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key)};
@@ -677,6 +680,22 @@ assert.equal(switchRow.port,null);
 assert.equal(switchRow.portConflict,true,'Multiple current router-side ports require review');
 switchRow=buildRouterTopology(switchWithHistory,10,now+961000).find(r=>r.device.id===11);
 assert.equal(switchRow.port,null,'Historical neighbor is never a current port mapping');
+{
+ const saved=routeData;
+ const view=(file)=>renderToStaticMarkup(React.createElement(UiLanguageContext.Provider,{value:'en'},React.createElement(load(file).default)));
+ routeData={routers:[],registered:[],deviceLinks:[],assigned:[],observations:[],inferred:[],canViewNms:false};
+ const dedicated=view('app/routes/network-router-topology.tsx');
+ assert.match(dedicated,/<h1>Router Network Topology<\/h1>/);
+ assert.doesNotMatch(dedicated,/Registered Devices|OLT Router Relationships/);
+ routeData={...routeData,olts:[],topologyObservations:[],candidates:[],newCandidates:[]};
+ const inventory=view('app/routes/network-olt-router-discovery.tsx');
+ assert.match(inventory,/Registered Devices/);
+ assert.doesNotMatch(inventory,/Router Network Topology/);
+ currentLocation={hash:'#router-topology',search:'?site=1'};
+ assert.match(view('app/routes/network-olt-router-discovery.tsx'),/data-redirect="\/network\/router-topology\?site=1"/);
+ currentLocation={hash:'',search:''};
+ routeData=saved;
+}
 // Execute the route's exact matched-neighbor read on an independent database.
 const discoverySource=fs.readFileSync('app/routes/network-olt-router-discovery.tsx','utf8');
 const queryStart=discoverySource.indexOf('SELECT c.device_id,c.router_id,r.name AS router_name,c.management_ip,');

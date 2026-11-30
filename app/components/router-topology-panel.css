@@ -2,7 +2,7 @@
 .j-shell[data-theme="dark"] .rtp{--rtp-paper:#132336;--rtp-bg:#0d1928;--rtp-ink:#e5edf5;--rtp-muted:#a4b8ca;--rtp-border:#2c4259;--rtp-blue:#51c1e7;--rtp-recent:#50c59a;--rtp-stale:#e7b756;--rtp-assigned:#9cb0c8}
 .rtp *{box-sizing:border-box}
 .rtp-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:13px 14px;border-bottom:1px solid var(--rtp-border)}
-.rtp-header h2{margin:0 0 4px;font-size:18px;line-height:1.35;color:var(--rtp-ink)}
+.rtp-header h1{margin:0 0 4px;font-size:18px;line-height:1.35;color:var(--rtp-ink)}
 .rtp-header p{margin:0;color:var(--rtp-muted);font-size:11px;line-height:1.5}
 .rtp-router-select{display:grid;gap:4px;font-size:11px;color:var(--rtp-muted);min-width:min(220px,100%)}
 .rtp select,.rtp input:not([type="checkbox"]){width:100%;min-width:0;padding:8px 9px;background:var(--rtp-paper);color:var(--rtp-ink);border:1px solid var(--rtp-border);border-radius:5px;font:inherit}
@@ -56,7 +56,7 @@
 .rtp td{background:var(--rtp-paper)}
 .rtp :is(button,a,input,select):focus-visible{outline:2px solid var(--rtp-blue);outline-offset:2px}
 @media(max-width:1100px){.rtp-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.rtp-map{grid-column:1/-1;grid-row:2}.rtp-filter{grid-row:1}.rtp-filter label:not(.rtp-checkbox){margin-bottom:7px}}
-@media(max-width:600px){.rtp-grid{padding:6px;gap:6px}.rtp-filter{padding:8px}.rtp-header{padding:10px}.rtp-router-select{width:100%}.rtp-header h2{font-size:16px}.rtp-canvas{padding:12px 10px}.rtp-filter small{font-size:9px}}
+@media(max-width:600px){.rtp-grid{padding:6px;gap:6px}.rtp-filter{padding:8px}.rtp-header{padding:10px}.rtp-router-select{width:100%}.rtp-header h1{font-size:16px}.rtp-canvas{padding:12px 10px}.rtp-filter small{font-size:9px}}
 
 /* Neutral common logical rails, not measured port-to-port physical links. */
 .rtp-side:has(.rtp-node){position:relative}.rtp-left:has(.rtp-node):after,.rtp-right:has(.rtp-node):before{content:"";position:absolute;top:48px;bottom:20px;border-left:1px dashed var(--rtp-assigned);pointer-events:none}.rtp-left:has(.rtp-node):after{right:-10px}.rtp-right:has(.rtp-node):before{left:-10px}.rtp-core{position:relative}.rtp-canvas:has(.rtp-left .rtp-node) .rtp-core:before,.rtp-canvas:has(.rtp-right .rtp-node) .rtp-core:after{content:"";position:absolute;top:50%;width:10px;border-top:1px dashed var(--rtp-assigned)}.rtp-core:before{right:100%}.rtp-core:after{left:100%}

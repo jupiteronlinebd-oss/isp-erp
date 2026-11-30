@@ -1,8 +1,9 @@
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-const databaseId = "12bd8dda-c561-44aa-ba1b-8786ff61e6ae";
+const databaseId = process.env.CLOUDFLARE_D1_DATABASE_ID;
 const token = process.env.CLOUDFLARE_API_TOKEN;
 if (!accountId || !token) throw new Error("Missing Cloudflare D1 credentials");
 
+if (!databaseId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(databaseId)) throw new Error("Set CLOUDFLARE_D1_DATABASE_ID to the target installation database UUID.");
 const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`;
 async function query(sql) {
   const response = await fetch(endpoint, {

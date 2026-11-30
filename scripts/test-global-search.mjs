@@ -33,6 +33,7 @@ function database(prefix) {
   add.run(2,prefix+" Match private","Code2","Match private user","Match private phone",null,2);
   return {prepare(sql){return {bind(...values){return {async all(){return {results:sqlite.prepare(sql).all(...values)}}}}}}};
 }
+let hardwareRights=null;
 const paths=["/customers","/billing","/network/online-clients","/support","/network/olt-dashboard","/modules/mikrotik","/settings/payments"];
 const menu=paths.map(path=>({routeKey:path,children:[],label:{en:"Match setting",bn:"সেটিংস"}}));
 let visible=menu, fields=[], staff={role:"staff",staffId:7,permissions:["customers.view","billing.view","network.mikrotik.view","network.olt.view"]};
@@ -43,7 +44,9 @@ const route=fixture("app/routes/api.global-search.ts",{
   "../lib/list-layout.server":{readListLayout:async()=>({items:fields}),listActionGranted:()=>true},
   "../lib/online-client-monitoring.server":monitoring,
   "../lib/ui-catalog":{destinations:Object.fromEntries(paths.map(p=>[p,{path:p}])),defaultMenu:()=>menu},
-  "../lib/ui-settings.server":{published:async()=>({config:{navigation:{items:menu}}}),staffProjection:async()=>({navigation:{items:visible}})},
+  "../lib/enterprise-controls.server":{centralControls:async()=>({}),featureEnabled:async()=>true},
+  "../lib/hardware-permissions.server":{hardwareAccess:async()=>({head:false,grants:[{branch_id:1,pop_id:1,grants_json:hardwareRights}]})},
+  "../lib/ui-settings.server":{sidebarPublication:async()=>({config:{navigation:{items:menu}}}),staffProjection:async()=>({navigation:{items:visible}})},
   "../lib/ui-table.server":{tableSettings:async()=>({}),mergeTable:async(_db,_list,layout)=>layout}
 });
 const a=database("Tenant A"), b=database("Tenant B");
@@ -60,5 +63,7 @@ fields=[{id:"c1",enabled:false}];groups=(await (await call(a)).json()).groups;as
 visible=menu.filter(n=>n.routeKey!=="/billing");groups=(await (await call(a)).json()).groups;assert.equal(find("Invoices").length,0);
 assert.deepEqual((await (await call(a,"%_")).json()).groups,[]);
 staff={role:"admin",permissions:["*"],staffId:7};groups=(await (await call(a)).json()).groups;assert.equal(find("Tickets").length,1);
+hardwareRights=JSON.stringify(["olt.view"]);groups=(await (await call(a)).json()).groups;
+assert.equal(find("Routers").length,0);assert.equal(find("OLT").length,1);
 staff=null;assert.equal((await call(a)).status,401);
 console.log("PASS global search: shared SQL on isolated D1 fixtures, distinct POPs, hidden fields and menus, role gates, literal wildcard search and unauthenticated access.");

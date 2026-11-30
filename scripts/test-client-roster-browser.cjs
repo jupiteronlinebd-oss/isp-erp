@@ -597,7 +597,7 @@ async function main() {
   const all = [], failures = [];
   let browser;
   try {
-    browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    browser = await chromium.launch({ executablePath: process.env.BROWSER_BIN || undefined, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
     for(const width of [1536,390,980])for(const theme of ['light','dark']){
@@ -651,6 +651,9 @@ async function main() {
         await add.click();
         await form.getByLabel('Router name',{exact:true}).waitFor();
         await form.getByRole('checkbox',{name:'API-SSL',exact:true}).check();
+        const ping=form.getByRole('checkbox',{name:'Ping & packet loss',exact:true});
+        await ping.check();
+        assert.equal(await form.getByRole('checkbox',{name:'Auto discovery',exact:true}).isChecked(),false);
         const newPort=form.getByLabel('API-SSL port',{exact:true});
         assert.equal(await newPort.inputValue(),'');
         assert.equal(await newPort.getAttribute('min'),'1');
@@ -738,6 +741,7 @@ async function main() {
         console.error('FAIL '+failures.at(-1));
       }finally{await page.close();}
     }
+    await require('./test-settings-sidebar-resize.cjs')(browser,origin);
     await verifyClientFormParity(browser);
     for (const name of ['customers', 'billing', 'monitoring']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: width > 1000 ? 960 : 844 }, deviceScaleFactor: 1 });

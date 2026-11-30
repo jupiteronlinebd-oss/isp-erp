@@ -4,8 +4,11 @@ import { STAFF_CUSTOMER_SCOPE_SQL } from "../lib/customer-branch-scope.server";
 import { columnNames } from "../lib/list-layout";
 import { listActionGranted, readListLayout } from "../lib/list-layout.server";
 import { findVerifiedSessionCustomers, parseSessionSearch } from "../lib/online-client-monitoring.server";
-import { defaultMenu, destinations } from "../lib/ui-catalog";
-import { published, staffProjection } from "../lib/ui-settings.server";
+import { destinations } from "../lib/ui-catalog";
+import { sidebarPublication, staffProjection } from "../lib/ui-settings.server";
+import { hardwareAccess } from "../lib/hardware-permissions.server";
+import type { HardwareAccess, HardwareRight } from "../lib/hardware-permissions";
+import { centralControls, featureEnabled } from "../lib/enterprise-controls.server";
 import { mergeTable, tableSettings } from "../lib/ui-table.server";
 import type { UiNavItem } from "../lib/ui-types";
 
@@ -23,10 +26,8 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 
   const db = env.DB;
   const checkRoute = (context as { routePermission?: (path: string, method: string) => string | null }).routePermission;
-  const snapshot = await published(db, env.CACHE);
-  const customMenu = snapshot.config.navigation.items.length > 0;
-  if (!customMenu) snapshot.config = { ...snapshot.config, navigation: { ...snapshot.config.navigation, items: defaultMenu() } };
-  const ui = await staffProjection(db, staff, snapshot, checkRoute);
+  const [snapshot, controls] = await Promise.all([sidebarPublication(env),centralControls(env)]);
+  const ui = await staffProjection(db, staff, snapshot, checkRoute, controls);
   const menu = new Map<string, UiNavItem>();
   function visit(nodes: UiNavItem[]) {
     for (const node of nodes) {
@@ -39,7 +40,6 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   const may = (permission: string) => hasPermission(staff, permission);
   const admin = staff.role === "admin" || staff.role === "super_admin";
   const customerScope = admin ? "" : " AND " + STAFF_CUSTOMER_SCOPE_SQL;
-  const branchScope = admin ? "" : " AND EXISTS (SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=d.branch_id AND (s.pop_id IS NULL OR s.pop_id=d.pop_id))";
   const scopeBindings = admin ? [] : [staff.staffId];
   const pattern = "%" + term.replace(/[!%_]/g, char => "!" + char) + "%";
   const pending: Promise<SearchGroup>[] = [];
@@ -75,7 +75,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
     }
   }
 
-  if (may("billing.view") && (menu.has("/billing") || !customMenu && menu.has("/billing/list"))) {
+  if (may("billing.view") && (menu.has("/billing") || menu.has("/billing/list"))) {
     query("Invoices", "SELECT i.id,i.invoice_number AS label FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.archived_at IS NULL AND c.archived_at IS NULL AND i.invoice_number LIKE ? ESCAPE '!'"+customerScope,
       [pattern, ...scopeBindings], row => "/billing?q="+encodeURIComponent(row.label));
   }
@@ -83,13 +83,24 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
     query("Tickets", "SELECT id,ticket_number AS label FROM tickets WHERE ticket_number LIKE ? ESCAPE '!' OR subject LIKE ? ESCAPE '!'",
       [pattern,pattern], row => "/support?ticket="+row.id+"#ticket-"+row.id);
   }
-  if (menu.has("/network/olt-dashboard") && (admin || may("network.olt.view"))) {
-    query("OLT", "SELECT d.id,d.name AS label FROM network_devices d WHERE lower(coalesce(d.device_type,d.type))='olt' AND d.name LIKE ? ESCAPE '!'"+branchScope,
-      [pattern,...scopeBindings], row => "/network/olt-dashboard#olt-"+row.id);
-  }
-  if (menu.has("/modules/mikrotik") && may("network.mikrotik.view")) {
-    query("Routers", "SELECT d.id,d.name AS label FROM erp_mikrotik_routers d WHERE d.is_active=1 AND d.name LIKE ? ESCAPE '!'"+branchScope,
-      [pattern,...scopeBindings], row => "/modules/mikrotik#router-"+row.id);
+  const searchOlts=menu.has("/network/olt-dashboard")&&may("network.olt.view");
+  const searchRouters=menu.has("/modules/mikrotik")&&may("network.mikrotik.view");
+  if(searchOlts||searchRouters){
+    // A failed grant read suppresses hardware results only.
+    const hardware=await hardwareAccess(db,staff).catch(():HardwareAccess=>({head:false,grants:[]}));
+    function deviceScope(right:HardwareRight){
+      if(hardware.head)return {sql:"",bindings:[] as string[]};
+      const grants=hardware.grants.filter(g=>g.grants_json===null||JSON.parse(g.grants_json).includes(right));
+      if(!grants.length)return null;
+      const locations=grants.map(({branch_id,pop_id})=>({branch_id,pop_id}));
+      return {sql:" AND EXISTS (SELECT 1 FROM json_each(?) g WHERE d.branch_id IS json_extract(g.value,'$.branch_id') AND (json_extract(g.value,'$.pop_id') IS NULL OR d.pop_id=json_extract(g.value,'$.pop_id')))",bindings:[JSON.stringify(locations)]};
+    }
+    const oltScope=searchOlts&&deviceScope("olt.view");
+    if(oltScope)query("OLT","SELECT d.id,d.name AS label FROM network_devices d WHERE lower(coalesce(d.device_type,d.type))='olt' AND d.name LIKE ? ESCAPE '!'"+oltScope.sql,
+      [pattern,...oltScope.bindings],row=>"/network/olt-dashboard#olt-"+row.id);
+    const routerScope=searchRouters&&deviceScope("mikrotik.view");
+    if(routerScope&&await featureEnabled(env,"mikrotik_workspace").catch(()=>false))query("Routers","SELECT d.id,d.name AS label FROM erp_mikrotik_routers d WHERE d.is_active=1 AND d.name LIKE ? ESCAPE '!'"+routerScope.sql,
+      [pattern,...routerScope.bindings],row=>"/modules/mikrotik#router-"+row.id);
   }
   const settings: Match[] = [];
   for (const [href,node] of menu) {

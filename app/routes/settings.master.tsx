@@ -8,7 +8,7 @@ import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { Link, useLoaderData } from "react-router";
-import { SettingsWorkspaceNav, useIspRolesLabel } from "../components/SettingsWorkspaceNav";
+import { useIspRolesLabel } from "../components/SettingsWorkspaceNav";
 
 export async function action({context,request}:ActionFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
@@ -21,6 +21,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   if(!session) throw new Response("Staff login required",{status:401});
   const admin=session.role==="admin"||session.role==="super_admin"||session.permissions.includes("*");
   const may=(...permissions:string[])=>admin||permissions.some(permission=>hasPermission(session,permission));
+  const canOpenPaymentSettings=may("payment.view")&&may("payments.settlement.view");
   const head=await canManageFeatures(context.cloudflare.env,session);
   const exportSettings=head?await exportPolicy(context.cloudflare.env):null;
   const exportAlerts=exportSettings?.tenant?(await (context.cloudflare.env as AuthEnv).DB.prepare("SELECT actor_staff_id,created_at FROM erp_audit_logs WHERE action='export.owner_alert' AND entity_id=? ORDER BY id DESC LIMIT 10").bind(exportSettings.tenant).all<{actor_staff_id:number;created_at:string}>()).results:[];
@@ -35,21 +36,16 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     canConfigureUpstream:["admin","super_admin"].includes(session.role)&&hasPermission(session,"network.nms.devices.manage")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
     canConfigureMobile:["admin","super_admin"].includes(session.role)&&hasPermission(session,"ui.brand.assets")&&!await context.cloudflare.env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(session.staffId).first(),
     canConfigureConnectors:session.role==="admin"||session.role==="super_admin",
-    visibility:{
-      payments:may("payment.view","payment.configure","payments.settlement.settings"),
-      mfs:may("sms.manage","payment.configure"),
-      roles:admin||may("staff.roles.manage","roles.manage","permissions.manage"),
-      settlements:may("payments.settlement.view","payments.settlement.settings"),
-    },
+    canManageListLayout:may("settings.list_layout.manage"),
     sections:[
-      {title:"General & Tenant Setup",description:"Core installation settings and ISP identity.",to:"/modules/settings",show:admin||may("settings.manage","settings.view")},
-      {title:"Payment Gateways",description:"Gateway credentials, provider access and settlement controls.",to:"/settings/payments",show:may("payment.view","payment.configure")},
-      {title:"MFS SMS",description:"Incoming provider messages and manual review.",to:"/settings/payments?tab=mfs",show:may("sms.manage","payment.configure")},
-      {title:"My ISP & Roles",description:"Staff, roles and granular module permissions.",to:"/staff-permissions",show:admin||may("staff.roles.manage","roles.manage","permissions.manage")},
-      {title:"Payment Settlements",description:"Review pending, automatic and rejected settlements.",to:"/billing/payment-settlements",show:may("payments.settlement.view","payments.settlement.settings")},
-      {title:"Appearance & Display",description:"Brand, navigation visibility, icons, dashboard cards and theme.",to:"/settings/customizer",show:may("ui.customize","ui.publish")},
-      {title:"Billing & Documents",description:"Invoice branding and billing grace-period settings.",to:"/settings/invoice-brand",show:may("billing.view","billing.manage","settings.billing.manage")},
-      {title:"Storage & Compliance",description:"Backup, storage governance and BTRC collection settings.",to:"/storage-governance",show:admin||may("storage.view","storage.manage","btrc.log.view","btrc.log.manage")},
+      {title:"General & Tenant Setup",description:"Core installation settings and ISP identity.",to:"/modules/settings",show:admin},
+      {title:"Payment Gateways",description:"Gateway credentials, provider access and settlement controls.",to:"/settings/payments",show:canOpenPaymentSettings},
+      {title:"MFS SMS",description:"Incoming provider messages and manual review.",to:"/settings/payments?tab=mfs",show:canOpenPaymentSettings&&admin&&may("payment.configure")&&may("payments.settlement.settings")},
+      {title:"My ISP & Roles",description:"Staff, roles and granular module permissions.",to:"/staff-permissions",show:admin},
+      {title:"Payment Settlements",description:"Review pending, automatic and rejected settlements.",to:"/billing/payment-settlements",show:may("payments.settlement.view")},
+      {title:"Appearance & Display",description:"Brand, navigation visibility, icons, dashboard cards and theme.",to:"/settings/customizer",show:may("ui.customize")},
+      {title:"Billing & Documents",description:"Invoice branding and billing grace-period settings.",to:"/settings/invoice-brand",show:may("settings.invoice_brand.manage")},
+      {title:"Storage & Compliance",description:"Backup, storage governance and BTRC collection settings.",to:"/storage-governance",show:may("backup.view")},
     ]
   };
 }
@@ -60,7 +56,6 @@ export default function MasterSettings(){
   const [query,setQuery] = useState("");
   const sections = data.sections.filter(section => section.show && [section.to === "/staff-permissions" ? rolesLabel : section.title,section.description].some(text => text.toLowerCase().includes(query.trim().toLowerCase())));
   return <main className="master-settings">
-    <SettingsWorkspaceNav visible={data.visibility}/>
     <header><p>Settings / Workspace</p><h1>Master Settings</h1><span>Eight focused sections for this tenant installation.</span></header>
     {data.exportSettings&&<details><summary>Report export controls</summary><Form method="post"><input type="hidden" name="intent" value="export-policy"/>
     <label>Mass export lock <select name="mode" defaultValue={data.exportSettings.locked?"on":"off"}><option value="off">OFF</option><option value="on">ON</option></select></label>
@@ -76,6 +71,10 @@ export default function MasterSettings(){
     {data.canConfigureUpstream&&<Link to="/settings/upstream-failover">Upstream traffic &amp; failover</Link>}
     {data.canConfigureMobile&&<Link to="/settings/mobile-presentation">Mobile app settings</Link>}
     {data.canConfigureConnectors&&<nav className="settings-workspace-tabs"><Link to="/settings/network-connectors">Network &amp; Connectors</Link></nav>}
+    {data.canManageListLayout&&<nav aria-label={t("List settings")} className="settings-workspace-tabs">
+      <Link to="/settings/list-layout/clients">{t("Client List Settings")}</Link>
+      <Link to="/settings/list-layout/billing">{t("Billing List Settings")}</Link>
+    </nav>}
     <UnifiedSearchBar value={query} onQuery={setQuery} placeholder={t("Search settings")}/>
     <section className="master-settings-grid">{sections.map(section=><Link key={section.title} to={section.to} className="master-settings-card"><span>{section.to === "/staff-permissions" ? rolesLabel : section.title}</span><p>{section.description}</p><b>Open section →</b></Link>)}</section>
     {!sections.length && <p role="status">{t("No matching sections")}</p>}

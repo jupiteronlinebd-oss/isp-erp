@@ -129,3 +129,14 @@ assert zones(0) == [], zones(0)
 admin_zones = {row[1]: (row[2], row[3]) for row in db.execute(admin_zone_sql)}
 assert admin_zones == {"North": (600,150), "South": (300,75), "Unassigned": (200,50)}, admin_zones
 print("PASS: billed and collected zone totals respect Branch/POP scope and archive status")
+
+db.executescript("""
+INSERT INTO erp_mikrotik_routers VALUES(50,NULL,301,1),(60,NULL,302,1),(70,NULL,NULL,1);
+INSERT INTO customers(id,package_id,mikrotik_router_id,archived_at) VALUES(13,NULL,50,NULL),(14,NULL,60,NULL),(15,NULL,70,NULL);
+INSERT INTO staff_direct_pop_scopes(staff_id,pop_id) VALUES(11,301);
+INSERT INTO staff_branch_scopes VALUES(12,NULL,NULL);
+""")
+assert visible(11) == [13], visible(11)
+assert visible(12) == [], visible(12)
+assert visible(7) == [1,3,7,8,12], visible(7)
+print("PASS: direct POP isolation for clients with a branchless router")

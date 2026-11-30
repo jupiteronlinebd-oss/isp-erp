@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 import shutil
 from datetime import datetime, timezone, timedelta
@@ -22,13 +23,13 @@ if free < 2 * 1024**3:
     raise SystemExit("ERROR: Less than 2 GB free disk")
 
 try:
-    with sqlite3.connect(source) as src:
-        with sqlite3.connect(destination) as dst:
+    with closing(sqlite3.connect(source)) as src:
+        with closing(sqlite3.connect(destination)) as dst:
             src.backup(dst)
 
     destination.chmod(0o600)
 
-    with sqlite3.connect(destination) as db:
+    with closing(sqlite3.connect(destination)) as db:
         result = db.execute("PRAGMA integrity_check").fetchone()[0]
 
     if result != "ok":

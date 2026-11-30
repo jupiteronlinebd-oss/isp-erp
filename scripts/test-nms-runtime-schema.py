@@ -159,8 +159,8 @@ print("NMS connection editor preserves encrypted credentials and does not claim 
 # The machine route is distinct from old router-agent token handling.
 secret_source=(ROOT/"app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf-8")
 agent_config=(ROOT/"app/routes/api.nms.agent-config.tsx").read_text(encoding="utf-8")
-assert 'manageOracleSync:admin(session)' in nms_api
-assert 'if(!admin(session))return json({success:false,error:"Administrator permission required for Oracle grants"}' in nms_api
+assert 'manageOracleSync:canManageCollector(env,session)' in nms_api
+assert 'if(!canManageCollector(env,session))return json({success:false,error:"Collector Super Admin permission required."}' in nms_api
 assert 'if(operation?.startsWith("oracle_sync_")){' in nms_api
 assert 'if(operation?.startsWith("oracle_router_")){' in nms_api
 assert '!admin(session)||!hasPermission(session,"network.mikrotik.manage")' in nms_api
@@ -484,6 +484,7 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const routeMod={exports:{}};let routeSession=null,sameOrigin=true;
  const routeAuth={...auth,getStaffSession:async()=>routeSession,hasPermission:(s,p)=>(s.permissions||[]).includes(p),isSameOrigin:()=>sameOrigin};
  new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/routes/api.nms.tsx","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{
+  if(n==="../lib/collector-profiles.server")return {canManageCollector:(_env,staff)=>staff.role==="super_admin"};
   if(n==="../lib/auth.server")return routeAuth;if(n==="../lib/nms-snmp-secret.server")return mod.exports;
   assert.ok(["../lib/customer-branch-scope.server","../lib/online-client-monitoring.server","../lib/verified-customer-onu.server","../lib/hardware-permissions","../lib/hardware-permissions.server"].includes(n));return {};
  },routeMod,routeMod.exports);
@@ -494,6 +495,8 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  routeSession={staffId:1,role:"admin",permissions:[]};sameOrigin=false;assert.equal((await routeCall(bootstrapBody)).status,403);
  sameOrigin=true;assert.equal((await routeCall({operation:"oracle_router_stage",router_id:3,...withoutSerial})).status,403);
  assert.equal(kv.get(registrationKey),guardedRegistry);
+ assert.equal((await routeCall(bootstrapBody)).status,403);
+ routeSession={staffId:1,role:"super_admin",permissions:[]};
  assert.equal((await routeCall(bootstrapBody)).status,200);assert.equal(kv.get(registrationKey),guardedRegistry);
  assert.equal((await oracleSyncAdmin(env,1,{operation:"oracle_sync_replace_key",confirm_replace:true})).status,200);
  assert.equal((await hostRequest("host_manifest=1")).status,401);

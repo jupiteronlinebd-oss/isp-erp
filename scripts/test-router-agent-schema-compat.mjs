@@ -38,7 +38,12 @@ runInNewContext(js, {
 function localModule(name){
  const source=readFileSync(new URL("../app/lib/"+name+".ts",import.meta.url),"utf8");
  const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
- const exports={};runInNewContext(js,{exports});return exports;
+ const exports={};
+ runInNewContext(js,{exports,require(specifier){
+   assert.equal(specifier,"./mikrotik-collection");
+   return localModule("mikrotik-collection");
+ }});
+ return exports;
 }
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");

@@ -111,6 +111,8 @@ jobs:
         run: node --experimental-vm-modules scripts/test-record-archive-scope.mjs
       - name: NMS streamed ingest body limit
         run: node scripts/test-nms-ingest-body.mjs
+      - name: Legacy ERP schema and customer device history
+        run: python scripts/test-legacy-erp-schema.py
       - name: NMS runtime schema migration
         run: python scripts/test-nms-runtime-schema.py
       - name: ONU PPPoE MAC mapping regression

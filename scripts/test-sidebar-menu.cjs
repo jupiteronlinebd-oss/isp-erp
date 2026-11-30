@@ -105,8 +105,21 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
+assert.match(html,/<a\b[^>]*href="\/customers"[^>]*>Client List<\/a>/);
+assert.match(html,/<a\b[^>]*href="\/billing\/list"[^>]*>Billing List<\/a>/);
+for(const target of ["/settings/list-layout/clients","/settings/list-layout/billing"]){
+  assert.equal(hrefs.filter(h=>h===target).length,1);
+}
 assert.equal(hrefs.filter((h) => h === destinations[route].path).length, 1);
 assert.equal((html.match(/>Settings</g) || []).length, 1);
+const settingsAtGeneral = renderToStaticMarkup(
+  React.createElement(MemoryRouter, { initialEntries: ["/settings"] },
+    React.createElement(PublishedMenu, { items: defaults, lang: "en" }))
+);
+assert.ok(!/<summary\b[^>]*>(?:(?!<\/summary>)[\s\S])*?<a\b/.test(settingsAtGeneral), "The disclosure label and arrow must have one click target");
+assert.match(settingsAtGeneral, /<details[^>]*open=""[^>]*><summary[^>]*>(?:(?!<\/summary>)[\s\S])*?>Settings</);
+assert.equal((settingsAtGeneral.match(/href="\/settings"/g) || []).length, 1);
+assert.equal((settingsAtGeneral.match(/href="\/modules\/settings"/g) || []).length, 1);
 const config = defaultUi();
 config.navigation.items = duplicates;
 const organizer = renderToStaticMarkup(

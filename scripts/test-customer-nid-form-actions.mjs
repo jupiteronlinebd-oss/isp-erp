@@ -59,7 +59,7 @@ async function load(filename,{real=false}={}) {
     const start = source.indexOf(isNew?'export async function loader(':'const editable =');
     const end = source.indexOf(isNew?'const inputStyle:':'const field:',start);
     assert.ok(start>=0&&end>start,'Customer server section must remain discoverable');
-    const imports = source.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
+    const imports = source.split(/\r?\n/).filter(line=>/^import .* from "\.\.\/lib\/(?!use-ui-language)/.test(line)||line==='import {action as addCustomerAction} from "./customers.new";');
     source = imports.join('\n')+'\nimport {redirect} from "react-router";\n'+source.slice(start,end);
   }
   const module = new vm.SourceTextModule(stripTypeScriptTypes(source,{mode:'strip'}),{context,identifier:absolute});

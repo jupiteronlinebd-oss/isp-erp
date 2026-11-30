@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from contextlib import closing
 import sqlite3
 import tempfile
 import threading
@@ -54,7 +55,7 @@ class ReceiverTests(unittest.TestCase):
             connection.close()
 
     def rows(self):
-        with sqlite3.connect(receiver.DB) as db:
+        with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()
 
     def test_commit_and_identical_retry_are_durable_and_idempotent(self):
