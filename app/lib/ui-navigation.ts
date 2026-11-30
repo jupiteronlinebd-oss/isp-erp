@@ -65,9 +65,9 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/network/online-clients", catalogIndex:3, label: "Online Clients Monitoring" }
     ] },
     { to: "/branches", label: "Branch & POPs", icon: "▥", children: [
-      {to:"/pop/list",label:"Branch"},
+      {to:"/branches",label:"Branch"},
       {to:"/pop/package",label:"Branch Package"},
-      {to:"/pop/tariff-config",label:"Branch Tariff Config"},
+      {to:"/pop/tariff-config",label:"Package Tariff Matrix"},
       {to:"/pop/add",label:"Add Branch"},
       {to:"/pop/list",label:"Branch List"},
       {to:"/pop/funding",label:"Branch Funding"},

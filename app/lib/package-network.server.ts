@@ -12,8 +12,7 @@ export function parseNetworkPolicy(input:{requireConnected?:unknown;mode:unknown
 }
 export async function networkPolicy(db:D1Database){
  const row=await db.prepare("SELECT value FROM settings WHERE key='customer.package.network'").first<{value:string}>();
- if(!row)return null;
- const policy=parseNetworkPolicy(JSON.parse(row.value));
+ const policy=parseNetworkPolicy(row?JSON.parse(row.value):{mode:"selectable",protocols:Object.keys(protocolNames),fields:Object.keys(networkFieldNames)});
  const layout=await readEntryLayout(db);
  const hidden=new Set(layout.fields.filter(f=>f.hidden).map(f=>f.id));
  policy.fields=policy.fields.filter(f=>!hidden.has(f==="mikrotik_router_id"?"package_server":f));

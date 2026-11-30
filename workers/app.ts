@@ -15,7 +15,7 @@ import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
 import { runCustomerSchedules } from "../app/lib/customer-scheduler.server";
-import { getStaffSession, beginStaffVerification, sessionVerifyReason, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
+import { getStaffSession, beginStaffVerification, shareStaffVerification, sessionVerifyReason, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
 import {getClientSession,readClientSessionToken} from "../app/lib/client-auth.server";
 import {SessionReadUnavailable,readSessionToken} from "../app/lib/auth.server";
@@ -1249,7 +1249,13 @@ async function loadRoutes(){
  for(const [id,route] of Object.entries(routes)){
   if(!route)continue;
   const mod=route.module;
-  routes[id]={...route,module:{...mod,...(mod.loader?{loader:schemaGuard(mod.loader,id)}:{}),...(mod.action?{action:schemaGuard(mod.action,id)}:{})}};
+  const loader=mod.loader;
+  routes[id]={...route,module:{...mod,...(loader?{loader:schemaGuard((...args:Parameters<typeof loader>)=>{
+   const {request,context}=args[0];
+   const original=(context as {verificationRequest?:Request}).verificationRequest;
+   if(original)shareStaffVerification(original,request);
+   return loader(...args);
+  },id)}:{}),...(mod.action?{action:schemaGuard(mod.action,id)}:{})}};
  }
  return {...build,routes};
 }
@@ -1653,7 +1659,7 @@ export default {
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
-    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission,commercialPaybillOnly}));
+    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {verificationRequest:request,routePermission:requiredPermission,commercialPaybillOnly}));
     const secured=securityHeaders(response);
     if((env as AuthEnv).SESSION_GRACE_HMAC_KEY&&!request.headers.has("Authorization")&&request.method==="POST"){
       const cookies=secured.headers.getSetCookie();

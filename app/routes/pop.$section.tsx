@@ -1,3 +1,5 @@
+import {PackageAdministration} from "../components/PackageAdministration";
+import {packageAdministration,savePackageAdministration} from "../lib/package-tariff.server";
 import {useState} from "react";
 import {popModes,readPopMode,type PopMode} from "../lib/pop-mode";
 import {PublishedFields} from "../components/PublishedFields";
@@ -20,7 +22,7 @@ async function requirePopManager(env:AuthEnv,request:Request){
  return session;
 }
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { Form, Link, useLoaderData } from "react-router";
+import { Form, Link, useActionData, useLoaderData } from "react-router";
 
 const sections:Record<string,{title:string;description:string}> = {
  package:{title:"Branch Package",description:"View the ISP service packages available for POP operations."},
@@ -42,7 +44,21 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  if(!sections[section]) throw new Response("Not found",{status:404});
  const actor=await requirePopFinance(context.cloudflare.env as AuthEnv,request,section);
  const db=(context.cloudflare.env as Env).DB;
- const unrestricted=(["admin","super_admin"].includes(actor.role)&&!await db.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first());
+ const legacy=new URL(request.url).searchParams.get("view")==="register";
+ if(!legacy){
+  if(section==="package"&&["admin","super_admin"].includes(actor.role))throw Response.redirect(new URL("/configuration/package",request.url),302);
+  if(section==="add"||section==="list")throw Response.redirect(new URL(section==="add"?"/branches?create=branch":"/branches?tab=pops",request.url),302);
+  if(section==="funding"&&(["admin","super_admin"].includes(actor.role)||actor.permissions.includes("payments.branch_ledger.view")))throw Response.redirect(new URL("/finance/reseller-wallets",request.url),302);
+  if(section==="tariff-config"){
+   const tariffs=await packageAdministration(db,actor);
+   if(tariffs){
+    const plans=await db.prepare("SELECT id AS operational_id,name,price FROM packages ORDER BY name").all<{operational_id:number;name:string;price:number}>();
+    return {tariffs,plans:plans.results};
+   }
+  }
+ }
+
+ const unrestricted=(["admin","super_admin"].includes(actor.role)&&!await db.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first());
  const scope=" EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=p.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=p.id))";
  const read=async(sql:string)=>{
   if(unrestricted)return db.prepare(sql).all();
@@ -65,7 +81,7 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  if(section==="payments") rows=(await read("SELECT x.*,p.name AS pop_name,c.name AS customer_name FROM client_pgw_payments x JOIN pops p ON p.id=x.pop_id LEFT JOIN customers c ON c.id=x.customer_id ORDER BY x.payment_date DESC,x.id DESC LIMIT 200")).results as any[];
  if(section==="settlement") rows=(await read("SELECT s.*,p.name AS pop_name FROM pgw_settlements s JOIN pops p ON p.id=s.pop_id ORDER BY s.settlement_date DESC,s.id DESC LIMIT 200")).results as any[];
  if(section==="notice") rows=(await read("SELECT n.*,p.name AS pop_name FROM pop_notices n JOIN pops p ON p.id=n.pop_id ORDER BY n.created_at DESC LIMIT 200")).results as any[];
- return {extensionSections:section==="funding"?await formSections(db,"expense"):[],section,meta:sections[section],pops:pops.results,packages:packages.results,zones:zones.results,subzones:subzones.results,boxes:boxes.results,rows};
+ return {tariffs:null,plans:[],extensionSections:section==="funding"?await formSections(db,"expense"):[],section,meta:sections[section],pops:pops.results,packages:packages.results,zones:zones.results,subzones:subzones.results,boxes:boxes.results,rows};
 }
 
 export async function action({context,params,request}:ActionFunctionArgs){
@@ -74,10 +90,14 @@ export async function action({context,params,request}:ActionFunctionArgs){
  const actor=await requirePopFinance(context.cloudflare.env as AuthEnv,request,section);
  if(!isSameOrigin(request))return Response.json({error:"Invalid request origin"},{status:403});
  const db=(context.cloudflare.env as Env).DB;
- const unrestricted=(["admin","super_admin"].includes(actor.role)&&!await db.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first());
+ const unrestricted=(["admin","super_admin"].includes(actor.role)&&!await db.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first());
  const audit=async(action:string,entityType:string,entityId:string,details:unknown)=>db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,action,"pop",entityType,entityId,JSON.stringify(details)).run();
  const f=await request.formData();const intent=String(f.get("intent")||"create");
  const num=(k:string)=>Number(f.get(k)||0);const str=(k:string,max=500)=>String(f.get(k)||"").trim().slice(0,max);
+ if(section==="tariff-config"&&["tariff-save","tariff-default-all","tariff-reset","tariff-merchant"].includes(intent)){
+  try{await savePackageAdministration(db,actor,f);return {message:"Tariff settings saved."};}
+  catch(error){if(error instanceof Response)throw error;return {error:error instanceof Error?error.message:"Unable to save tariff."};}
+ }
  const rawPopId=f.get("pop_id");
  const popId=num("pop_id");
  if(section!=="add"&&section!=="list"&&(rawPopId===null||!/^\d+$/.test(String(rawPopId).trim())||!Number.isSafeInteger(popId)||popId<=0))return Response.json({error:"Select a valid positive whole-number POP ID."},{status:400});
@@ -171,9 +191,15 @@ export async function action({context,params,request}:ActionFunctionArgs){
 function PopSelect({pops,t}:{pops:any[];t:(value:string)=>string}){return <select name="pop_id" required style={input} defaultValue=""><option value="">{t("Select POP")}</option>{pops.map(p=><option key={p.id} value={p.id}>{p.pop_code} — {p.name}</option>)}</select>}
 function Table({headers,rows,t}:{headers:string[];rows:any[];t?:(value:string)=>string}){return <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:650}}><thead><tr>{headers.map(h=><th key={h} style={th}>{t?.(h)||h}</th>)}</tr></thead><tbody>{rows.length?rows.map((r,i)=><tr key={r.id||i}>{Object.entries(r).filter(([k])=>k!=="id").map(([k,v]:any,j)=><td key={j} style={td}>{v??"—"}</td>)}</tr>):<tr><td colSpan={headers.length} style={{...td,textAlign:"center",padding:25}}>{t?.("No records yet.")||"No records yet."}</td></tr>}</tbody></table></div>}
 export default function PopPage(){
-  const { t } = useUiLanguage();
+ const data=useLoaderData<typeof loader>();
+ const result=useActionData() as {error?:string;message?:string}|undefined;
+ if(data.tariffs)return <main className="support-workspace"><PackageAdministration data={data.tariffs} packages={data.plans} tariffOnly/>{result&&<p role={result.error?"alert":"status"}>{result.error??result.message}</p>}<Link to="?view=register">Previous tariff register</Link></main>;
+ return <PopRegister data={data}/>;
+}
+function PopRegister({data}:{data:Extract<Awaited<ReturnType<typeof loader>>,{tariffs:null}>}){
+ const {t}=useUiLanguage();
  const [expense,setExpense]=useState(false);
- const {extensionSections,section,meta,pops,packages,zones,subzones,boxes,rows}=useLoaderData<typeof loader>();
+ const {extensionSections,section,meta,pops,packages,zones,subzones,boxes,rows}=data;
  const fields=(labels:string[])=>labels.map(x=><label key={x} style={{display:"grid",gap:5,fontSize:12,color:"#475569",textTransform:"capitalize"}}>{x.replaceAll("_"," ")}<input name={x} style={input}/></label>);
  return <div style={{maxWidth:1200}}>
  <div style={{marginBottom:18}}><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / POP</div><h1 style={{fontSize:25,margin:"7px 0"}}>{meta.title}</h1><p style={{color:"#64748b"}}>{meta.description}</p></div>

@@ -1,3 +1,4 @@
+import {ensurePackageSchema} from "./package-schema.server";
 import {retailPriceJoins,retailPriceSql} from "./customer-package-price.server";
 import type {PackageBinding} from "./package-network";
 import type { StaffSession } from "./auth.server";
@@ -12,9 +13,10 @@ export async function customerConnectors(db:D1Database,actor:StaffSession) {
   return rows.results.map(row=>row.name);
 }
 export async function customerPackages(db:D1Database,actor:StaffSession) {
+  await ensurePackageSchema(db);
   const admin=["admin","super_admin"].includes(actor.role)&&!await db.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first();
   const scope=admin?"1=1":`EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND sc.branch_id IS r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))`;
-  return db.prepare(`SELECT p.id,p.name,p.speed_mbps,${retailPriceSql} AS price,p.mikrotik_router_id AS router_id,p.network_protocol,p.pppoe_server,p.ip_pool,p.mikrotik_profile_name AS profile_name,r.name AS server_name FROM packages p
+  return db.prepare(`SELECT p.id,p.name,p.speed_mbps,${retailPriceSql} AS price,p.mikrotik_router_id AS router_id,p.client_form_mode,p.network_protocol,p.pppoe_server,p.ip_pool,p.mikrotik_profile_name AS profile_name,r.name AS server_name FROM packages p
     LEFT JOIN erp_mikrotik_routers r ON r.id=p.mikrotik_router_id AND r.is_active=1 ${retailPriceJoins} WHERE p.is_active=1 AND ${scope} ORDER BY p.price,p.name`)
     .bind(...(admin?[]:[actor.staffId])).all<PackageBinding & {name:string;speed_mbps:number;price:number}>();
 }

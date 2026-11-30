@@ -3,17 +3,25 @@ export const networkFieldNames={protocol_type:"Protocol",mikrotik_router_id:"Mik
 export type Protocol=keyof typeof protocolNames;
 export type NetworkField=keyof typeof networkFieldNames;
 export type NetworkPolicy={requireConnected?:boolean;mode:"selectable"|"package";protocols:Protocol[];fields:NetworkField[]};
-export type PackageBinding={id:number;router_id:number|null;server_name:string|null;profile_name:string|null;network_protocol:Protocol|null;pppoe_server:string|null;ip_pool:string|null};
+export type PackageBinding={client_form_mode?:"package"|"selectable"|null;id:number;router_id:number|null;server_name:string|null;profile_name:string|null;network_protocol:Protocol|null;pppoe_server:string|null;ip_pool:string|null};
 export type NetworkInventory={routers:{id:number;name:string;online?:number}[];profiles:{router_id:number;profile_name:string}[];packages:PackageBinding[]};
 export type AppliedNetwork={protocol_type:Protocol;mikrotik_router_id:number|null;server_name:string|null;mikrotik_profile:string|null;pppoe_server:string|null;ip_pool:string|null};
-export function networkFormInput(form:FormData){return Object.fromEntries(Object.keys(networkFieldNames).map(key=>[key,form.get("net_"+key)]));}
+export function networkFormInput(form:FormData){return Object.fromEntries(["client_form_mode",...Object.keys(networkFieldNames)].map(key=>[key,form.get("net_"+key)]));}
 export const replacedNetworkFields=["protocol_type","package_server","mikrotik_profile"];
 export function visibleNetworkField(policy:NetworkPolicy,field:NetworkField){return policy.mode==="selectable"&&policy.fields.includes(field);}
+export function clientFormMode(policy:NetworkPolicy,pkg:PackageBinding|undefined,choice:unknown):NetworkPolicy["mode"]{
+ if(policy.mode==="package"||pkg?.client_form_mode==="package"||choice==="package")return "package";
+ return "selectable";
+}
+export function defaultPackageProtocol(policy:NetworkPolicy,pkg?:PackageBinding){
+ return pkg?.network_protocol??(policy.protocols.length===1?policy.protocols[0]:pkg?.profile_name&&policy.protocols.includes("pppoe")?"pppoe":null);
+}
 export function resolvePackageNetwork(policy:NetworkPolicy,inventory:NetworkInventory,packageId:number,submitted:Record<string,unknown>):AppliedNetwork {
  const pkg=inventory.packages.find(row=>row.id===packageId);
  if(!pkg)throw Error("Select a package within your assignment.");
+ policy={...policy,mode:clientFormMode(policy,pkg,submitted.client_form_mode)};
  const picked=(field:NetworkField,fallback:string|null)=>visibleNetworkField(policy,field)&&submitted[field]!=null&&String(submitted[field]).trim()!==""?String(submitted[field]).trim():fallback;
- const protocol=picked("protocol_type",pkg.network_protocol??(policy.protocols.length===1?policy.protocols[0]:null)) as Protocol|null;
+ const protocol=picked("protocol_type",defaultPackageProtocol(policy,pkg)) as Protocol|null;
  if(!protocol||!policy.protocols.includes(protocol))throw Error("Select an enabled protocol or correct the package default.");
  const raw=picked("mikrotik_router_id",pkg.router_id==null?null:String(pkg.router_id));
  if(raw==="billing-only"){

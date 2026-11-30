@@ -1,3 +1,4 @@
+import {ensurePackageSchema} from "../lib/package-schema.server";
 import {PackageAdministration} from "../components/PackageAdministration";
 import {networkInventory,headquarters,networkPolicy} from "../lib/package-network.server";
 import {hasPermission} from "../lib/auth.server";
@@ -41,7 +42,8 @@ function packageSaveFailure(error:unknown){
  return Response.json({error:"Package save failed. No success was confirmed. Contact the administrator to check package_save_failed logs."},{status:500});
 }
 async function loadPackages(db:D1Database){
- const read=(fields:string)=>db.prepare(`SELECT p.id AS operational_id,p.name,p.speed_mbps,p.bandwidth_allocation_mb,p.price,p.duration_days,p.description,p.client_type_id,p.display_on_profile,${fields},p.mikrotik_router_id,p.mikrotik_profile_name,CASE WHEN p.is_active=1 THEN 'active' ELSE 'inactive' END AS status,ct.name AS client_type_name FROM packages p LEFT JOIN config_options ct ON ct.id=p.client_type_id AND ct.category='client-type' ORDER BY p.name`).all();
+ await ensurePackageSchema(db);
+ const read=(fields:string)=>db.prepare(`SELECT p.id AS operational_id,p.client_form_mode,p.name,p.speed_mbps,p.bandwidth_allocation_mb,p.price,p.duration_days,p.description,p.client_type_id,p.display_on_profile,${fields},p.mikrotik_router_id,p.mikrotik_profile_name,CASE WHEN p.is_active=1 THEN 'active' ELSE 'inactive' END AS status,ct.name AS client_type_name FROM packages p LEFT JOIN config_options ct ON ct.id=p.client_type_id AND ct.category='client-type' ORDER BY p.name`).all();
  const fields=["network_protocol","pppoe_server","ip_pool"];
  try{return await read(fields.map(name=>"p."+name).join(","));}
  catch(error){
@@ -154,15 +156,19 @@ export async function action({context,params,request}:ActionFunctionArgs){
      await db.batch([db.prepare("DELETE FROM package_vas_services WHERE package_id=?").bind(id),db.prepare("DELETE FROM packages WHERE id=?").bind(id)]);
      return Response.redirect(new URL("/configuration/package",request.url).toString(),303);
     }
+    await ensurePackageSchema(db);
     const [schema,policy]=await Promise.all([db.prepare("PRAGMA table_info(packages)").all<{name:string}>(),networkPolicy(db)]);
     const columns=new Set(schema.results.map(row=>row.name));
     const baseColumns=["name","speed_mbps","bandwidth_allocation_mb","price","duration_days","description","is_active","mikrotik_router_id","mikrotik_profile_name","client_type_id","display_on_profile"];
     const missing=baseColumns.filter(column=>!columns.has(column));
     if(missing.length)return Response.json({error:"Package database setup is incomplete: "+missing.join(", ")+". Contact the administrator."},{status:503});
     const optionalSelect=packageNetworkColumns.map(column=>columns.has(column)?column:"NULL AS "+column).join(",");
-    const previous=intent==="update"?await db.prepare("SELECT id,mikrotik_router_id,mikrotik_profile_name,client_type_id,"+optionalSelect+" FROM packages WHERE id=?").bind(id).first<{id:number;mikrotik_router_id:number|null;mikrotik_profile_name:string|null;client_type_id:number|null;network_protocol:string|null;pppoe_server:string|null;ip_pool:string|null}>():null;
+    const previous=intent==="update"?await db.prepare("SELECT id,client_form_mode,mikrotik_router_id,mikrotik_profile_name,client_type_id,"+optionalSelect+" FROM packages WHERE id=?").bind(id).first<{id:number;client_form_mode:"package"|"selectable"|null;mikrotik_router_id:number|null;mikrotik_profile_name:string|null;client_type_id:number|null;network_protocol:string|null;pppoe_server:string|null;ip_pool:string|null}>():null;
     if(intent==="update"&&!previous)return Response.json({error:"This package no longer exists. Refresh the package list."},{status:404});
-    const readBinding=(name:string,field:NetworkField,stored:string|null|undefined)=>packageFieldVisible(policy,field)&&form.has(name)?String(form.get(name)??"").trim()||null:stored??null;
+    const formMode=form.has("client_form_mode")?String(form.get("client_form_mode")||"")||null:previous?.client_form_mode??null;
+    if(formMode&&!["package","selectable"].includes(formMode))return Response.json({error:"Invalid client form mode."},{status:400});
+    const effectivePolicy=policy&&formMode==="package"?{...policy,mode:"package" as const}:policy;
+    const readBinding=(name:string,field:NetworkField,stored:string|null|undefined)=>packageFieldVisible(effectivePolicy,field)&&form.has(name)?String(form.get(name)??"").trim()||null:stored??null;
     const protocol=readBinding("network_protocol","protocol_type",previous?.network_protocol);
     const routerId=Number(readBinding("mikrotik_router_id","mikrotik_router_id",previous?.mikrotik_router_id==null?null:String(previous.mikrotik_router_id))||0);
     const routerChanged=routerId!==(previous?.mikrotik_router_id??0);
@@ -189,7 +195,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
      if((protocol&&!Object.hasOwn(protocolNames,protocol))||(protocol&&protocolChanged&&policy&&!policy.protocols.some(p=>p===protocol)))return Response.json({error:"Select an enabled network protocol."},{status:400});
      if(!Number.isSafeInteger(routerId)||routerId<0||((pppoeServer||pool||profileName)&&!routerId)||(pppoeServer&&protocol!=="pppoe")||[pppoeServer,pool].some(v=>v&&(v.length>100||/[\x00-\x1f]/.test(v))))return Response.json({error:"Check the router, protocol, PPPoE server and IP pool."},{status:400});
      if(routerId&&!await db.prepare("SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first())return Response.json({error:"Select an active MikroTik router."},{status:400});
-     if(routerId&&!profileName&&(!protocol||protocol==="pppoe")&&policy?.mode!=="selectable")return Response.json({error:"Choose a synced PPPoE profile, or leave both the router and profile empty."},{status:400});
+     if(routerId&&!profileName&&(!protocol||protocol==="pppoe")&&effectivePolicy?.mode!=="selectable")return Response.json({error:"Choose a synced PPPoE profile, or leave both the router and profile empty."},{status:400});
      if(routerId&&profileName&&!await db.prepare("SELECT 1 FROM mikrotik_ppp_profiles p JOIN erp_mikrotik_routers r ON r.id=p.router_id AND r.is_active=1 WHERE p.router_id=? AND p.profile_name=?").bind(routerId,profileName).first())return Response.json({error:"This profile is not in the latest successful sync. Sync again before saving."},{status:400});
     }
     if(clientTypeId!==null&&clientTypeId!==(previous?.client_type_id??null)&&(!Number.isSafeInteger(clientTypeId)||clientTypeId<1||!await db.prepare("SELECT 1 FROM config_options WHERE id=? AND category='client-type' AND status='active'").bind(clientTypeId).first()))return Response.json({error:"Select a valid active Client Type."},{status:400});
@@ -198,6 +204,7 @@ export async function action({context,params,request}:ActionFunctionArgs){
     for(const vasId of vasIds){if(!Number.isSafeInteger(vasId)||vasId<1||!await db.prepare("SELECT 1 FROM vas_services WHERE id=? AND (is_active=1 OR (?='update' AND EXISTS (SELECT 1 FROM package_vas_services WHERE package_id=? AND vas_service_id=vas_services.id)))").bind(vasId,intent,id).first())return Response.json({error:"One selected VAS service is unavailable. Refresh the page and try again."},{status:400});}
     let extra;try{extra=await captureFields(db,"package",readFieldInput(form));}catch(e){return Response.json({error:(e as Error).message},{status:400});}
     const values:(string|number|null)[]=[name,speed,bandwidthAllocation,price,duration,description||null,status==="active"?1:0,routerId||null,profileName||null,clientTypeId,displayOnProfile];
+    baseColumns.push("client_form_mode");values.push(formMode);
     const networkValues=[protocol,pppoeServer,pool];
     for(const [index,column] of packageNetworkColumns.entries()){
      if(columns.has(column)){baseColumns.push(column);values.push(networkValues[index]);}
@@ -212,13 +219,12 @@ export async function action({context,params,request}:ActionFunctionArgs){
      return Response.json({ok:true,packageId:id,message:"Package changes saved successfully."});
     }
     const insert=db.prepare("INSERT INTO packages("+baseColumns.join(",")+") VALUES("+baseColumns.map(()=>"?").join(",")+")").bind(...values);
-    const [created]=await db.batch([insert,...fieldWrites(db,"package",actor.staffId,extra)]);
+    const statements=[insert,...fieldWrites(db,"package",actor.staffId,extra)];
+    // The INSERT above allocates the largest package ID inside this atomic batch.
+    if(vasIds.length)statements.push(db.prepare("INSERT INTO package_vas_services(package_id,vas_service_id,assignment_mode) SELECT (SELECT MAX(id) FROM packages),value,? FROM json_each(?)").bind(assignmentMode,JSON.stringify(vasIds)));
+    const [created]=await db.batch(statements);
     const packageId=Number(created.meta?.last_row_id);
     if(!Number.isSafeInteger(packageId)||packageId<1)return Response.json({error:"Package creation could not be confirmed. Refresh the package list before retrying."},{status:500});
-    if(vasIds.length){
-     try{await db.batch(vasIds.map(vasId=>db.prepare("INSERT INTO package_vas_services(package_id,vas_service_id,assignment_mode) VALUES(?,?,?)").bind(packageId,vasId,assignmentMode)));}
-     catch(error){console.error("package_create_vas_failed",{packageId,reason:String(error).slice(0,350)});return Response.json({error:"The package was created, but its VAS links could not be saved. Open the created package to finish linking services."},{status:409});}
-    }
     return Response.json({ok:true,packageId,message:"Package saved successfully."});
    }catch(error){return packageSaveFailure(error);}
  }
@@ -405,7 +411,7 @@ function PackageMikrotikProfileFields({routers,profiles,defaultRouterId="",defau
  </div>;
 }
 
-type PackageRecord={network_protocol:string|null;pppoe_server:string|null;ip_pool:string|null;operational_id:number;name:string;speed_mbps:number;bandwidth_allocation_mb:number|null;price:number;duration_days:number;description:string|null;client_type_id:number|null;client_type_name:string|null;display_on_profile:number;mikrotik_router_id:number|null;mikrotik_profile_name:string|null;status:string;vas_services:any[]};
+type PackageRecord={client_form_mode:"package"|"selectable"|null;network_protocol:string|null;pppoe_server:string|null;ip_pool:string|null;operational_id:number;name:string;speed_mbps:number;bandwidth_allocation_mb:number|null;price:number;duration_days:number;description:string|null;client_type_id:number|null;client_type_name:string|null;display_on_profile:number;mikrotik_router_id:number|null;mikrotik_profile_name:string|null;status:string;vas_services:any[]};
 type ConfigChoice={id:number;name:string};
 type VasChoice={id:number;name:string;price:number;billing_cycle:string;is_active:number};
 
@@ -419,7 +425,8 @@ function PackageForm({item,routers,profiles,clientTypes,vasServices,onSaved}:{it
  const [protocol,setProtocol]=useState(item?.network_protocol??"");
  const busy=fetcher.state!=="idle";
  const pppoeApplicable=!protocol||protocol==="pppoe";
- const visible=(field:NetworkField)=>packageFieldVisible(packagePolicy,field);
+ const [formMode,setFormMode]=useState(item?.client_form_mode??"");
+ const visible=(field:NetworkField)=>formMode==="package"||packageFieldVisible(packagePolicy,field);
  useEffect(()=>{
   if(fetcher.state==="idle"&&submitted.current&&fetcher.data){
    submitted.current=false;
@@ -430,6 +437,9 @@ function PackageForm({item,routers,profiles,clientTypes,vasServices,onSaved}:{it
  const currentModes=(item?.vas_services||[]).map((x:any)=>x.assignment_mode);
  const defaultMode=currentModes.length&&currentModes.every((x:string)=>x==="automatic")?"automatic":"manual";
  return <fetcher.Form method="post" onSubmit={()=>{submitted.current=true;setClientError(null);}} onInvalid={event=>setClientError((event.target as HTMLInputElement).validationMessage||"Check the highlighted package field.")} onChange={()=>setClientError(null)} aria-busy={busy} style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:8,alignItems:"end"}}>
+  <label style={compactLabel}>Client network mode<select name="client_form_mode" value={formMode} onChange={e=>setFormMode(e.target.value)} style={input}>
+   <option value="">Use global policy</option><option value="selectable">Option 1 · Form Selectable</option><option value="package">Option 2 · Package Auto-Bind</option>
+  </select></label>
   <input type="hidden" name="intent" value={item?"update":"create"}/>{item&&<input type="hidden" name="id" value={item.operational_id}/>}
   <label style={compactLabel}>{t("Client Type")}<select name="client_type_id" defaultValue={item?.client_type_id?String(item.client_type_id):""} style={input}><option value="">{t("All client types")}</option>{item?.client_type_id&&!clientTypes.some(x=>x.id===item.client_type_id)&&<option value={item.client_type_id}>{item.client_type_name||t("Saved client type")} ({t("inactive")})</option>}{clientTypes.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
   <label style={compactLabel}>{t("Package Name")} *<input name="name" required maxLength={120} defaultValue={item?.name||""} placeholder={t("Package name")} style={input}/></label>
@@ -464,7 +474,7 @@ function PackageConfiguration({items,routers,profiles,clientTypes,vasServices}:{
  const [toast,setToast]=useState<string|null>(null);
  useEffect(()=>{if(!toast)return;const timer=setTimeout(()=>setToast(null),6000);return()=>clearTimeout(timer);},[toast]);
  return <main style={{maxWidth:1100,display:"grid",gap:14}}>
-  {toast&&<div role="status" style={{position:"fixed",top:72,right:18,zIndex:1100,maxWidth:"calc(100vw - 36px)",display:"flex",alignItems:"center",gap:10,background:"#ecfdf5",color:"#166534",border:"1px solid #86efac",padding:12,borderRadius:9,boxShadow:"0 4px 16px #0002"}}>{t(toast)}<button type="button" onClick={()=>setToast(null)} aria-label={t("Dismiss")} style={modalClose}>×</button></div>}
+  {toast&&<div role="status" data-package-saved style={{position:"fixed",top:72,right:18,zIndex:1100,maxWidth:"calc(100vw - 36px)",display:"flex",alignItems:"center",gap:10,background:"#ecfdf5",color:"#166534",border:"1px solid #86efac",padding:12,borderRadius:9,boxShadow:"0 4px 16px #0002"}}>{t(toast)}<button type="button" onClick={()=>setToast(null)} aria-label={t("Dismiss")} style={modalClose}>×</button></div>}
   {administration&&<PackageAdministration data={administration} packages={items}/>}
   <header><div style={{fontSize:11,color:"#718096"}}>{t("JupiterBD ERP / Settings / Configuration")}</div><h1 style={{fontSize:20,margin:"5px 0"}}>{t("Package")}</h1><p style={{fontSize:12,color:"#64748b",margin:0}}>{t("Packages connect client type, speed, BTRC bandwidth, MikroTik profile and optional services.")}</p></header>
   {actionData?.error&&<div role="alert" style={{padding:10,borderRadius:8,background:"#fff1f0",color:"#a33b35",fontSize:12}}>{actionData.error}</div>}

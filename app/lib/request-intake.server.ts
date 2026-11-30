@@ -1,4 +1,5 @@
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "./auth.server";
+import {readWebsiteRequests} from "./website-request-schema.server";
 import {validCalendarDate} from "./customer-grace";
 import {redirect,type LoaderFunctionArgs,type ActionFunctionArgs} from "react-router";
 
@@ -27,7 +28,7 @@ export async function requestList({context,request}:LoaderFunctionArgs) {
     db.prepare("SELECT id,name,price FROM packages WHERE is_active=1 ORDER BY name").all<any>(),
     db.prepare("SELECT id,name,category,parent_id FROM config_options WHERE category IN ('zone','sub-zone','connection-type','client-type') AND status='active' ORDER BY name").all<any>(),
     db.prepare("SELECT id,name,is_active FROM staff WHERE is_active=1 OR id IN (SELECT created_by FROM customer_requests UNION SELECT assigned_to FROM customer_requests) ORDER BY name").all<any>(),
-    db.prepare("SELECT request_number,applicant_name,phone,address,package_name,ip_address,latitude,longitude,status,created_at FROM website_connection_requests ORDER BY created_at DESC LIMIT 200").all<any>()]);
+    readWebsiteRequests(db,()=>db.prepare("SELECT request_number,applicant_name,phone,address,package_name,ip_address,latitude,longitude,status,created_at FROM website_connection_requests ORDER BY created_at DESC LIMIT 200").all<any>())]);
   return {requests:requests.results,packages:packages.results,zones:zones.results,people:people.results,webRequests:web.results,filters,canAdd,canAssign,total,page,pages,size,offset:(page-1)*limit};
 }
 

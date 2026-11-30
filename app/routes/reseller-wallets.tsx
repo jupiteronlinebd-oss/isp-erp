@@ -15,7 +15,7 @@ async function access(env:AuthEnv,request:Request,write=true){
 }
 type Wallet={id:number;scope:string;enabled:number;mode:string;rate_bps:number;credit_limit_minor:number;credit_expires_ms:number|null;balance:number;revision:number};
 type Account={id:number;account_name:string};
-type Entry={reversible:number|null;balance_after:number;actor_id:number|null;reason:string|null;scope:string;ref:string;kind:string;delta_minor:number;gross_minor:number;tenant_minor:number;noted_at:string};
+type Entry={reversible:number|null;balance_after:number;actor_id:number|null;actor_name:string|null;reason:string|null;scope:string;ref:string;kind:string;delta_minor:number;gross_minor:number;tenant_minor:number;noted_at:string};
 async function loadWallets({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,{tenant,actor,manage}=await access(env,request,false);
  const fence=manage?"":` AND w.enabled=1 AND EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND
@@ -28,7 +28,7 @@ async function loadWallets({context,request}:LoaderFunctionArgs){
    env.DB.prepare(`SELECT w.scope,e.ref,CASE WHEN e.ref GLOB 'clawback:*' THEN 'BALANCE_CLAWBACK' WHEN e.ref GLOB 'clawback-reversal:*' THEN 'BALANCE_CLAWBACK_REVERSAL' ELSE e.kind END AS kind,
      e.delta_minor,e.gross_minor,e.tenant_minor,e.noted_at,e.actor_id,CASE WHEN e.ref GLOB 'clawback-reversal:*' THEN r.reason ELSE c.reason END reason, CASE WHEN e.ref GLOB 'clawback:*' AND r.clawback_id IS NULL THEN c.id END reversible,
      SUM(e.delta_minor) OVER (PARTITION BY e.wallet_id ORDER BY e.id ROWS UNBOUNDED PRECEDING) AS balance_after
-     FROM reseller_wallet_entries e JOIN reseller_wallets w ON w.id=e.wallet_id
+     ,staff.name AS actor_name FROM reseller_wallet_entries e JOIN reseller_wallets w ON w.id=e.wallet_id LEFT JOIN staff ON staff.id=e.actor_id
      LEFT JOIN reseller_wallet_clawbacks c ON c.wallet_id=e.wallet_id AND c.tenant_id=w.tenant_id AND e.ref IN ('clawback:'||c.id,'clawback-reversal:'||c.id)
      LEFT JOIN reseller_wallet_clawback_reversals r ON r.clawback_id=c.id AND r.tenant_id=c.tenant_id
      WHERE w.tenant_id=? AND w.enabled=1${fence} ORDER BY e.id DESC LIMIT 100`).bind(...args).all<Entry>()]);
@@ -115,10 +115,18 @@ function Terms({w,choices}:{w?:Wallet;choices:{scope:string;name:string}[]}){
  <small>After expiry, new debits can use the positive balance. মেয়াদ শেষে জমা টাকা খরচ করা যাবে, নতুন ঋণ নেওয়া যাবে না।</small></>}
  <label><input type="checkbox" name="enabled" defaultChecked={!!w?.enabled}/> Enable wallet and commission</label><button>Save terms</button></Form>;
 }
+function WalletClawbacks({wallets,accounts,choices}:{wallets:Wallet[];accounts:Account[];choices:{scope:string;name:string}[]}){
+ const enabled=wallets.filter(wallet=>wallet.enabled);
+ const [owner,setOwner]=useState("");
+ const selected=enabled.find(wallet=>wallet.scope===owner)??enabled[0];
+ return <section className="expired-editor"><h2>Deduct / Clawback Balance · অব্যবহৃত টাকা ফেরত</h2>
+  {selected?<><label>Branch / POP wallet <select value={selected.scope} onChange={e=>setOwner(e.target.value)}>{enabled.map(w=><option key={w.id} value={w.scope}>{choices.find(c=>c.scope===w.scope)?.name??w.scope}</option>)}</select></label>
+   <Clawback key={selected.id} wallet={selected} accounts={accounts}/></>:<p>Enable a wallet below to return its unused funds to the main ISP. / অব্যবহৃত টাকা মূল ISP-তে ফেরত দিতে নিচে একটি ওয়ালেট চালু করুন।</p>}</section>;
+}
 function Clawback({wallet,accounts}:{wallet:Wallet;accounts:Account[]}){
  const [requested,setRequested]=useState("");
  const value=Number(requested),valid=Number.isFinite(value)&&value>0&&value<=wallet.balance/100;
- return <details><summary>Deduct / Clawback Balance · অব্যবহৃত টাকা ফেরত</summary>
+ return <section><h3>Previous → New Balance · আগের ও নতুন ব্যালেন্স</h3>
  <Form method="post" className="expired-grid">
   <input type="hidden" name="intent" value="clawback"/><input type="hidden" name="scope" value={wallet.scope}/>
   <label>Amount · টাকা<input name="amount" type="number" min=".01" max={money(Math.max(0,wallet.balance))} step=".01" value={requested} onChange={e=>setRequested(e.target.value)} required/></label>
@@ -128,7 +136,7 @@ function Clawback({wallet,accounts}:{wallet:Wallet;accounts:Account[]}){
   <output aria-live="polite">{valid?`Wallet ৳${money(wallet.balance)} − ৳${value.toFixed(2)} = ৳${money(wallet.balance-Math.round(value*100))}. Main ISP +৳${value.toFixed(2)}.`:"Enter an amount within the unused balance."}</output>
   <small>মূল ISP হিসাবে এই পরিমাণ যোগ হবে এবং ওয়ালেট থেকে একই টাকা কমবে। The credit limit is excluded from available cash.</small>
   <button disabled={!valid||!accounts.length}>Return balance · টাকা ফেরত নিন</button>
- </Form></details>;
+ </Form></section>;
 }
 function missingWalletSchema(error:unknown){
  return /no such (?:table: (?:main\.)?(?:reseller_wallet\w*|wallet_\w+)|column: (?:w\.)?credit_expires_ms)\b/i.test(String(error));
@@ -148,12 +156,13 @@ export default function Wallets(){
  const data=useLoaderData<typeof loader>(),result=useActionData<typeof action>();
  if(!data.ready)return <main className="support-workspace"><h1>Branch, POP &amp; reseller wallets</h1><p role="status">Wallet setup is pending. Balances and transactions are unavailable until the wallet migrations are applied.</p></main>;
  const {wallets,entries,choices,accounts,manage,returns}=data;
- return <main className="support-workspace"><h1>Branch, POP &amp; reseller wallets</h1>{result&&<p role="status">{result.message}</p>}
+ return <main className="support-workspace"><h1>Branch Funding &amp; Wallet</h1><a href="/pop/funding?view=register">Funding register / আগের তহবিলের হিসাব</a>{result&&<p role="status">{result.message}</p>}
+ {manage&&<WalletClawbacks wallets={wallets} accounts={accounts} choices={choices}/>}
  {returns&&<WalletReturns data={returns} scopes={wallets.filter(w=>w.enabled&&/^(branch|pop):/.test(w.scope)).map(w=>w.scope)}/>}
- {manage&&<details><summary>Add wallet</summary><Terms choices={choices.filter(c=>!wallets.some(w=>w.scope===c.scope))}/></details>}
- {wallets.map(w=><section className="expired-editor" key={w.id}><h2>{choices.find(c=>c.scope===w.scope)?.name||w.scope}</h2>{manage&&<details><summary>Wallet terms</summary><Terms w={w} choices={choices} key={w.revision}/></details>}
+ {manage&&<details open><summary>Add wallet · ওয়ালেট তৈরি</summary><Terms choices={choices.filter(c=>!wallets.some(w=>w.scope===c.scope))}/></details>}
+ {wallets.map(w=><section className="expired-editor" key={w.id}><h2>{choices.find(c=>c.scope===w.scope)?.name||w.scope}</h2>{manage&&<details open><summary>Prepaid / Postpaid · ওয়ালেটের ঋণসীমা</summary><Terms w={w} choices={choices} key={w.revision}/></details>}
  {!!w.enabled&&<><p>Balance · BDT {money(w.balance)}</p>{manage&&<Form method="post" className="expired-grid"><input type="hidden" name="scope" value={w.scope}/><input type="hidden" name="intent" value="entry"/><label>Transaction<select name="kind"><option value="funding">Funding</option><option value="charge">Charge</option></select></label><label>Amount (BDT)<input name="amount" type="number" min=".01" step=".01" required/></label><label>Unique reference<input name="ref" required/></label><button>Record entry</button></Form>}
- {manage&&<Clawback wallet={w} accounts={accounts}/>}<table><caption>Recent entries (BDT)</caption><thead><tr>{["Date","Reference","Movement","Previous balance / আগের ব্যালান্স","Credit or debit / জমা বা খরচ","New balance / নতুন ব্যালান্স","Gross collected","ISP share","Created by / এন্ট্রিকারী","Reason / কারণ"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{entries.filter(e=>e.scope===w.scope).map(e=><tr key={e.ref}><td>{e.noted_at}</td><td>{e.ref}</td><td>{e.kind}</td><td>{money(e.balance_after-e.delta_minor)}</td><td>{money(e.delta_minor)}</td><td>{money(e.balance_after)}</td><td>{money(e.gross_minor)}</td><td>{money(e.tenant_minor)}</td><td>{e.actor_id??"System / সিস্টেম"}</td><td>{e.reason??"—"}{manage&&e.reversible&&<details><summary>Reverse clawback / টাকা ফেরত দিন</summary>
+ <table><caption>Recent entries (BDT)</caption><thead><tr>{["Date","Reference","Movement","Previous balance / আগের ব্যালান্স","Credit or debit / জমা বা খরচ","New balance / নতুন ব্যালান্স","Gross collected","ISP share","Created by / এন্ট্রিকারী","Reason / কারণ"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{entries.filter(e=>e.scope===w.scope).map(e=><tr key={e.ref}><td>{e.noted_at}</td><td>{e.ref}</td><td>{e.kind}</td><td>{money(e.balance_after-e.delta_minor)}</td><td>{money(e.delta_minor)}</td><td>{money(e.balance_after)}</td><td>{money(e.gross_minor)}</td><td>{money(e.tenant_minor)}</td><td>{e.actor_name??e.actor_id??"System / সিস্টেম"}</td><td>{e.reason??"—"}{manage&&e.reversible&&<details><summary>Reverse clawback / টাকা ফেরত দিন</summary>
  <Form method="post"><input type="hidden" name="intent" value="reverse-clawback"/><input type="hidden" name="scope" value={w.scope}/>
  <input type="hidden" name="clawback_id" value={e.reversible}/><label>Reason / কারণ<input name="reason" required maxLength={500}/></label>
  <p>Return {money(-e.delta_minor)} from the ISP account to this wallet. / মূল হিসাব থেকে এই টাকা ওয়ালেটে ফেরত যাবে।</p><button>Post reversal / ফেরত দিন</button></Form></details>}</td></tr>)}</tbody></table></>}</section>)}</main>;

@@ -40,6 +40,13 @@ export async function action({context,request}:ActionFunctionArgs){
  const headOffice=(["super_admin","admin"].includes(actor.role) && !await env.DB.prepare("SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(actor.staffId).first());
  const canManageBranch=async(id:number)=>headOffice || Boolean(id&&await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND pop_id IS NULL LIMIT 1").bind(actor.staffId,id).first());
  if(!headOffice&&(!(intent==="pop-create"||intent==="branch-status")||!await canManageBranch(n("branch_id"))))return Response.json({error:"Branch management outside your assignment"},{status:403});
+ const rights=[...new Set(f.getAll("rights").map(String))];
+ if(!rights.every(r=>Object.hasOwn(hardwareRights,r))||(!headOffice&&f.has("hardware_matrix")))return Response.json({error:"Invalid hardware permissions."},{status:403});
+ const matrix=(scope:"pop"|"branch",key:string|number,create:boolean)=>{
+  if(!create&&!f.has("hardware_matrix"))return [];
+  const table=scope==="pop"?"pops":"branches",column=create?(scope==="pop"?"pop_code":"branch_code"):"id";
+  return [env.DB.prepare("INSERT INTO scope_hardware_permissions(scope,grants_json) SELECT ?||id,? FROM "+table+" WHERE "+column+"=? AND changes()=1 ON CONFLICT(scope) DO UPDATE SET grants_json=excluded.grants_json").bind(scope+":",JSON.stringify(rights),key)];
+ };
  const audit=(action:string,type:string,id:string,after:unknown)=>env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)").bind(actor.staffId,action,"branches",type,id,JSON.stringify(after));
  try{
   if(intent==="hardware-permissions"){
@@ -52,7 +59,7 @@ export async function action({context,request}:ActionFunctionArgs){
    // Branch creation and its audit record must commit atomically.
    await env.DB.batch([
     env.DB.prepare("INSERT INTO branches(branch_code,name,address,contact_person,phone,status,created_by) VALUES(?,?,?,?,?,?,?)").bind(code,name,address||null,contact||null,phone||null,status,actor.staffId),
-    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'branch.create','branches','branch',CAST(last_insert_rowid() AS TEXT),?)").bind(actor.staffId,JSON.stringify({branch_code:code,name,status}))
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'branch.create','branches','branch',CAST(last_insert_rowid() AS TEXT),?)").bind(actor.staffId,JSON.stringify({branch_code:code,name,status,rights})),...matrix("branch",code,true)
    ]);
   }else if(intent==="pop-create"){
    const mode=readPopMode(f.get("pop_mode"));if(!mode)return Response.json({error:"Invalid POP mode"},{status:400});
@@ -63,7 +70,7 @@ export async function action({context,request}:ActionFunctionArgs){
    // from the same SQLite connection using last_insert_rowid().
    await env.DB.batch([
     env.DB.prepare("INSERT INTO pops(pop_code,name,address,status,branch_id,pop_mode) VALUES(?,?,?,?,?,?)").bind(code,name,address||null,status,branch,mode),
-    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'pop.create','branches','pop',CAST(last_insert_rowid() AS TEXT),?)").bind(actor.staffId,JSON.stringify({pop_code:code,name,status,branch_id:branch,pop_mode:mode}))
+    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,'pop.create','branches','pop',CAST(last_insert_rowid() AS TEXT),?)").bind(actor.staffId,JSON.stringify({pop_code:code,name,status,branch_id:branch,pop_mode:mode,rights})),...matrix("pop",code,true)
    ]);
   }else if(intent==="branch-status"){
    const id=n("branch_id"),status=s("status",20);
@@ -73,7 +80,7 @@ export async function action({context,request}:ActionFunctionArgs){
     return Response.json({error:"Branch not found."},{status:404});
    const results=await env.DB.batch([
     env.DB.prepare("UPDATE branches SET status=?,updated_at=datetime('now') WHERE id=?").bind(status,id),
-    audit("branch.status.update","branch",String(id),{status})
+    audit("branch.status.update","branch",String(id),{status,rights:f.has("hardware_matrix")?rights:undefined}),...matrix("branch",id,false)
    ]);
    if(!results[0]?.meta?.changes)return Response.json({error:"Branch status was not changed."},{status:409});
   }else if(intent==="pop-assign"){
@@ -84,7 +91,7 @@ export async function action({context,request}:ActionFunctionArgs){
    const result=await env.DB.batch([env.DB.prepare(`UPDATE pops SET branch_id=?,pop_mode=COALESCE(?,pop_mode),updated_at=datetime('now')
      WHERE id=? AND branch_id IS ? AND (branch_id IS ? OR NOT EXISTS(SELECT 1 FROM staff_branch_scopes WHERE pop_id=pops.id))`)
      .bind(branch,f.has("pop_mode")?mode:null,pop,p.branch_id,branch),env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'pop.branch.assign','branches','pop',?,? WHERE changes()=1")
-       .bind(actor.staffId,String(pop),JSON.stringify({branch_id:branch,previous_branch_id:p.branch_id,pop_mode:f.get("pop_mode")}))]);
+       .bind(actor.staffId,String(pop),JSON.stringify({branch_id:branch,previous_branch_id:p.branch_id,pop_mode:f.get("pop_mode"),rights:f.has("hardware_matrix")?rights:undefined})),...matrix("pop",pop,false)]);
    if(!result[0].meta.changes)return Response.json({error:"Assignment changed or staff still have access through the previous branch."},{status:409});
   }else if(intent==="staff-scope"){
    const staff=n("staff_id"),branch=n("branch_id"),pop=n("pop_id")||null;

@@ -6,7 +6,7 @@ export function WalletReturns({data,scopes}:{data:Awaited<ReturnType<typeof retu
  const [scope,setScope]=useState("direct");
  const terms=data.service.find(r=>r.scope===scope);
  const current=data.policies.find(p=>p.scope===scope);
- return <details><summary>Unused balance returns / অব্যবহৃত টাকার ফেরত</summary>
+ return <section><h2>Unused Client Balance Return Policy / অব্যবহৃত টাকার ফেরত</h2>
  <label>Account / হিসাব <select value={scope} onChange={e=>setScope(e.target.value)}>{["direct",...scopes].map(s=><option key={s}>{s}</option>)}</select></label>
  <Form method="post" key={scope+":"+current?.revision}><input type="hidden" name="scope" value={scope}/><input type="hidden" name="revision" value={current?.revision||0}/>
  <label>Return policy / ফেরত নীতি <select name="policy" defaultValue={current?.policy||"approval"}>
@@ -27,7 +27,7 @@ export function WalletReturns({data,scopes}:{data:Awaited<ReturnType<typeof retu
  <p>The postpaid limit still applies when a permission is on. / অনুমতি চালু থাকলেও ঋণসীমা প্রযোজ্য।</p><button name="intent" value="service-terms">Save service terms</button></fieldset></Form>
  <ReturnRequest key={scope+":"+current?.revision} scope={scope} policy={current?.policy||"approval"} days={current?.grace_days||0} bps={current?.wallet_bps||0}/>
  <table><caption>Returns and approvals / ফেরত ও অনুমোদন</caption><thead><tr>{["Invoice","Scope","Wallet","Customer advance","Approval"].map(c=><th key={c}>{c}</th>)}</tr></thead>
- <tbody>{data.rows.map(r=><tr key={r.id}><td>{r.invoice_id}</td><td>{r.scope}</td><td>{(r.wallet_minor/100).toFixed(2)}</td><td>{(r.customer_minor/100).toFixed(2)}</td><td>{r.approved_by??<Form method="post"><input type="hidden" name="id" value={r.id}/><button name="intent" value="approve-return">Approve / অনুমোদন</button></Form>}</td></tr>)}</tbody></table></details>;
+ <tbody>{data.rows.map(r=><tr key={r.id}><td>{r.invoice_id}</td><td>{r.scope}</td><td>{(r.wallet_minor/100).toFixed(2)}</td><td>{(r.customer_minor/100).toFixed(2)}</td><td>{r.approved_by??<Form method="post"><input type="hidden" name="id" value={r.id}/><button name="intent" value="approve-return">Approve / অনুমোদন</button></Form>}</td></tr>)}</tbody></table></section>;
 }
 function ReturnRequest({scope,policy,days,bps}:{scope:string;policy:string;days:number;bps:number}){
  const [amount,setAmount]=useState(""),[dates,setDates]=useState({start:"",end:"",stop:""});

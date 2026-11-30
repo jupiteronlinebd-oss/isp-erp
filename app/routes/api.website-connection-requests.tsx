@@ -1,4 +1,5 @@
 import type { ActionFunctionArgs } from "react-router";
+import {readWebsiteRequests} from "../lib/website-request-schema.server";
 const ORIGIN = "https://jupiterbd.net";
 const cors = { "Access-Control-Allow-Origin": ORIGIN, "Vary": "Origin", "Cache-Control": "no-store" };
 const reply = (body: unknown, status=200) => Response.json(body,{status,headers:cors});
@@ -24,7 +25,7 @@ export async function action({request,context}:ActionFunctionArgs) {
  const verdict=await verification.json() as {success?:boolean,hostname?:string};
  if(!verdict.success||verdict.hostname!=="jupiterbd.net")return reply({success:false,error:"Verification failed"},403);
  const db=env.DB;
- const recent=await db.prepare("SELECT COUNT(*) AS n FROM website_connection_requests WHERE ip_address=? AND created_at >= datetime('now','-1 hour')").bind(ip).first<{n:number}>();
+ const recent=await readWebsiteRequests(db,()=>db.prepare("SELECT COUNT(*) AS n FROM website_connection_requests WHERE ip_address=? AND created_at >= datetime('now','-1 hour')").bind(ip).first<{n:number}>());
  if((recent?.n||0)>=5)return reply({success:false,error:"Too many requests. Please try later."},429);
  const lat=typeof b.latitude==="number"&&b.latitude>=-90&&b.latitude<=90?b.latitude:null;
  const lng=typeof b.longitude==="number"&&b.longitude>=-180&&b.longitude<=180?b.longitude:null;

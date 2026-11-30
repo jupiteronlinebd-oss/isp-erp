@@ -1,4 +1,5 @@
-import {HardwarePermissionForm} from "./HardwarePermissionForm";
+import {hardwareRights} from "../lib/hardware-permissions";
+import {HardwareMatrix,HardwarePermissionForm} from "./HardwarePermissionForm";
 import {popModes,type PopMode} from "../lib/pop-mode";
 import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -110,6 +111,7 @@ function Field({
 }
 function BranchEditor({
   editor,
+  grants,
   branches,
   pops,
   staff,
@@ -117,6 +119,7 @@ function BranchEditor({
   onClose,
 }: {
   editor: Editor;
+  grants: string[];
   branches: Row[];
   pops: Row[];
   staff: Row[];
@@ -301,6 +304,7 @@ function BranchEditor({
               </Field>
             )}
           </div>
+          {headOffice&&["branch","branch-status","pop-assign","pop-create"].includes(intent)&&<HardwareMatrix grants={grants}/>}
         </fieldset>
         {submitted.current && data?.error && (
           <p role="alert">{t(data.error)}</p>
@@ -326,10 +330,11 @@ export function BranchWorkspace(data: WorkspaceData) {
     data.staff,
     data.scopes,
   ].map((list) => list as unknown as Row[]);
-  const [tab, setTab] = useState<"branches" | "pops" | "scopes">("branches"),
+  const queryParams=new URLSearchParams(useLocation().search);
+  const [tab, setTab] = useState<"branches" | "pops" | "scopes">(queryParams.get("tab")==="pops"?"pops":"branches"),
     [query, setQuery] = useState(""),
     [branchFilter, setFilter] = useState(""),
-    [editor, setEditor] = useState<Editor | null>(null);
+    [editor, setEditor] = useState<Editor | null>(headOffice&&queryParams.get("create")==="branch"?{intent:"branch"}:null);
   const writable = (b: Row) => headOffice || writableBranches.includes(b.id);
   const fmt = (n: number) =>
     n.toLocaleString(language === "bn" ? "bn-BD" : "en-BD");
@@ -428,7 +433,7 @@ export function BranchWorkspace(data: WorkspaceData) {
             {t("Organization")} <span>/</span>{" "}
             {t(headOffice ? "Head office" : "My area")}
           </p>
-          <h1>{t("Branch & POP Management")}</h1>
+          <h1>{t("Main ISP → Branch → POP")}</h1>
         </div>
         <div className="bp-actions">
           {headOffice && (
@@ -680,6 +685,7 @@ export function BranchWorkspace(data: WorkspaceData) {
       {editor && (
         <BranchEditor
           editor={editor}
+          grants={editor.record?JSON.parse(data.policies.find(p=>p.scope===(editor.intent==="pop-assign"?"pop:":"branch:")+editor.record?.id)?.grants_json??JSON.stringify(Object.keys(hardwareRights))):[]}
           branches={branches.filter(writable)}
           pops={pops}
           staff={staff}
