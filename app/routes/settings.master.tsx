@@ -43,6 +43,8 @@ export async function loader({context,request}:LoaderFunctionArgs) {
     },
     sections:[
       {title:"General & Tenant Setup",description:"Core installation settings and ISP identity.",to:"/modules/settings",show:admin||may("settings.manage","settings.view")},
+      {title:"Client List Settings",description:"Choose columns and actions for the client list.",to:"/settings/list-layout/clients",show:may("settings.list_layout.manage")},
+      {title:"Billing List Settings",description:"Choose columns and actions for the billing list.",to:"/settings/list-layout/billing",show:may("settings.list_layout.manage")},
       {title:"Payment Gateways",description:"Gateway credentials, provider access and settlement controls.",to:"/settings/payments",show:may("payment.view","payment.configure")},
       {title:"MFS SMS",description:"Incoming provider messages and manual review.",to:"/settings/payments?tab=mfs",show:may("sms.manage","payment.configure")},
       {title:"My ISP & Roles",description:"Staff, roles and granular module permissions.",to:"/staff-permissions",show:admin||may("staff.roles.manage","roles.manage","permissions.manage")},

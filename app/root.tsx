@@ -128,7 +128,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const centralMenu=await centralControls(env).catch(()=>null);
   const projection=menuSource&&centralMenu?await staffProjection(env.DB,session,menuSource,routePermission,centralMenu).catch(()=>null):null;
   const collectorManager = session.role==="super_admin" && await import("./lib/collector-profiles.server").then(m=>m.canManageCollector(env as AuthEnv,session));
-  return { collectorManager, showCollectorShortcut:collectorManager && !menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/network/collector")), contextualMenu:centralMenu===null||(!projection&&Object.keys(centralMenu).some(k=>k.startsWith("menu.")))?[]:routePermission?projection?.navigation.items:null,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
+  return { collectorManager, showCollectorShortcut:collectorManager && !menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/network/collector")||n.routeKey===routeKey("/network/collector/ubuntu")), contextualMenu:centralMenu===null||(!projection&&Object.keys(centralMenu).some(k=>k.startsWith("menu.")))?[]:routePermission?projection?.navigation.items:null,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
     showMenuManager:!!projection&&hasPermission(session,"ui.customize")&&menuNodes(projection.navigation.items).some(n=>n.routeKey===routeKey("/settings/customizer")),hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
@@ -228,7 +228,7 @@ export default function App() {
   const rootData=useLoaderData<typeof loader>();
   const smsEnabled=Boolean(rootData && "smsModuleEnabled" in rootData && rootData.smsModuleEnabled===true);
   const hardwareVisible=(path:string)=>{if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
-  const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.filter(item=>{const path=item.routeKey&&destinations[item.routeKey]?.path;return !path||((path!=="/network/collector"||Boolean(rootData&&"collectorManager" in rootData&&rootData.collectorManager))&&(smsEnabled||path!=="/modules/sms")&&hardwareVisible(path));}).map(item=>({...item,children:visibleMenu(item.children)}));
+  const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.filter(item=>{const path=item.routeKey&&destinations[item.routeKey]?.path;return !path||(((path!=="/network/collector"&&path!=="/network/collector/ubuntu")||Boolean(rootData&&"collectorManager" in rootData&&rootData.collectorManager))&&(smsEnabled||path!=="/modules/sms")&&hardwareVisible(path));}).map(item=>({...item,children:visibleMenu(item.children)}));
   const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = rootData ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const monitoring=Boolean(rootData&&"monitoring" in rootData&&rootData.monitoring);
   useCustomerUpdates(Boolean(sessionRole)&&!monitoring);
@@ -434,6 +434,7 @@ export default function App() {
                   <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
                       if(child.to==="/modules/sms"&&!smsEnabled)return false;
+                      if(child.to.startsWith("/settings/list-layout/"))return sessionPermissions.includes("*")||sessionPermissions.includes("settings.list_layout.manage");
                       if(child.to==="/settings/customizer")return sessionPermissions.includes("*")||sessionPermissions.includes("ui.customize");
                       if(child.to==="/settings/invoice-brand")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.invoice_brand.manage");
                       if(child.to==="/settings/billing-grace")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.billing_grace.manage");
@@ -496,7 +497,13 @@ export default function App() {
               ))}
             </section>
           ))}
-          {rootData && "showCollectorShortcut" in rootData && rootData.showCollectorShortcut && <NavLink end to="/network/collector" data-menu-key="collector">{t("Collector")}</NavLink>}
+          {rootData && "showCollectorShortcut" in rootData && rootData.showCollectorShortcut && <details className="j-nav-parent" open={location.pathname==="/network/collector"||location.pathname==="/network/collector/ubuntu"}>
+            <summary data-menu-key="collector">{t("Collector")}</summary>
+            <div className="j-subnav">
+              <NavLink end to="/network/collector/ubuntu" data-menu-key="ubuntu-collector">{t("Ubuntu Collector")}</NavLink>
+              <NavLink end to="/network/collector" data-menu-key="collector-profiles">{t("Vendor MIB & device profiles")}</NavLink>
+            </div>
+          </details>}
           {rootData && "showBackupShortcut" in rootData && rootData.showBackupShortcut && (sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("backup.view")) && <section className="j-nav-group">
             <div className="j-nav-label">SYSTEM</div>
             <NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>

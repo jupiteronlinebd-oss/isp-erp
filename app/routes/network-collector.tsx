@@ -1,11 +1,10 @@
 import {useState,type FormEvent} from "react";
-import {useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-router";
+import {Link,useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-router";
 import {catalogRows,requireCollector,type CatalogEnv} from "../lib/collector-profiles.server";
 import {collectorDrivers,snmpDriver,type CollectorPreset,type Driver,type PresetRow} from "../lib/collector-profiles";
 import {transports,type Transport} from "../lib/mikrotik-workspace";
 import {validProfile,type Profile} from "../lib/olt-switch";
 import {MappingFields,readMappings} from "../components/OltSwitchForm";
-import OracleSetupCard from "../components/OracleSetupCard";
 import {useUiLanguage} from "../lib/use-ui-language";
 import "./network-olt-switch.css";
 
@@ -56,7 +55,7 @@ export default function Collector() {
     }catch(e){report(e instanceof Error?e.message:"Could not save the profile.");}finally{setSaving(false);}
   }
   return <main data-section-key="collector" className="os-page"><h1>Collector</h1>
-    <section data-section-key="ubuntu-collector"><h2>Ubuntu Collector</h2><OracleSetupCard/></section>
+    <Link to="/network/collector/ubuntu">Ubuntu Collector</Link>
     <section data-section-key="collector-profiles"><h2>Vendor MIB &amp; device profiles</h2><p>{shared?"Published profiles are available to connected ISPs.":"Profiles are available on this installation."}</p>
     {!templatesAvailable&&<p role="status">Vendor templates are unavailable on this installation. You can still enter numeric OID mappings.</p>}
     {driver==="attendance"&&!adaptersAvailable&&<p role="status">Attendance adapters are unavailable on this installation.</p>}

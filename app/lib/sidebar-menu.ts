@@ -1,6 +1,10 @@
 import type { UiNavItem } from "./ui-types";
 
-const canonicalRoute=(route:string)=>route==="modules-network"?"network-olt-router-discovery":route;
+function canonicalRoute(route:string){
+  if(route==="modules-network")return "network-olt-router-discovery";
+  if(route==="network-olt-router-discovery-router-topology")return "network-router-topology";
+  return route;
+}
 
 export type MenuAliases = Record<string, string[]>;
 

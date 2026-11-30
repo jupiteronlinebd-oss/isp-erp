@@ -148,7 +148,7 @@ assert.equal((standardNav.match(/aria-current="page"/g)||[]).length,1);
 
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
-assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/olt-router-discovery#router-topology'));
+assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/router-topology'));
 assert.ok(sectionLinks('admin',['*']).includes('/modules/mikrotik'));
 assert.ok(networkNavModule.isNetworkManagementPath('/network/switch/42'));
 assert.ok(!networkNavModule.isNetworkManagementPath('/billing/list'));
@@ -201,6 +201,14 @@ for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['sta
     assert.ok(html.includes(renderToStaticMarkup(localSearch)),'The page-owned local search stays intact');
     assert.doesNotMatch(html,/page-global-launch|page-global-dialog/);
   }
+}
+shellPath='/network/collector/ubuntu';
+for(const [role,allowed] of [['super_admin',true],['admin',false]]){
+  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorManager:allowed,showCollectorShortcut:allowed};
+  const html=renderToStaticMarkup(React.createElement(shell.default));
+  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,allowed?1:0);
+  assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,allowed?1:0);
+  if(allowed)assert.match(html,/<details[^>]+open=""[^>]*><summary data-menu-key="collector">Collector<\/summary>/);
 }
 assert.equal(apiCalls,0);
 console.log('PASS actual App/CustomerSearch: one shared GET search on every staff page; public shell excluded; local page search preserved.');

@@ -17,7 +17,7 @@ const destinations: Section[] = [
     {to:"/modules/switches",label:"Switch Inventory",permissions:["network.switch.view","network.switch.manage"]},
   ]},
   { id:"topology",label:"Network Topology",bn:"নেটওয়ার্ক টপোলজি",icon:"dashboard",links:[
-    {to:"/network/olt-router-discovery#router-topology",label:"Router Topology",permissions:["network.olt.view","network.switch.view"]},
+    {to:"/network/router-topology",label:"Router Topology",permissions:["network.olt.view","network.switch.view"]},
     {to:"/network",label:"Network Diagram",permissions:["network.view"]},
     {to:"/network#olt-topology-details",label:"PON / Splitter / ONU Topology",permissions:["network.olt.view"]},
     {to:"/network/nms",label:"Enterprise NMS & FTTH",permissions:["network.nms.view"]}
