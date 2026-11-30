@@ -872,11 +872,13 @@ class MeasurementControllerTests(unittest.TestCase):
         def manifest(endpoint, token, query, probe):
             self.assertEqual(query.get("collections"), 1 if self.config["allow_router_collection"] else None)
             return {"success": True, "version": "a"*64, "generation": "c"*64,
-                    "routers": [self.item], "next_cursor": None}
+                    "routers": [self.item], "next_cursor": None,
+                    "collection_active": False, "erp_ingest_verified": False}
         def receipt(endpoint, inv, token, body=None):
             self.assertIsNone(body)
-            return {"router_id": inv, "telemetry_router_id": 9, "revision": self.item["revision"],
-                    "result": "passed", "collection_active": False, "erp_ingest_verified": False}
+            return {"success": True, "router_id": inv, "telemetry_router_id": 9,
+                    "revision": self.item["revision"], "result": "passed",
+                    "collection_active": False, "erp_ingest_verified": False}
         def cycle():
             return self.controller.cycle(self.config, "d"*64, "a"*64, self.probe,
                          manifest=manifest, request=receipt, run=self.read, measurement_fetch=self.fetch,
