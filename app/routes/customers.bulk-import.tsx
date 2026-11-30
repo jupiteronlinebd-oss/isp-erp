@@ -1,112 +1,614 @@
-import {useLoaderData,type LoaderFunctionArgs} from "react-router";
-import {getStaffSession,hasPermission} from "../lib/auth.server";
-import {featureEnabled} from "../lib/enterprise-controls.server";
-import {routerExportRows} from "../lib/router-export-import";
-export async function loader({context,request}:LoaderFunctionArgs){
- const env=context.cloudflare.env,staff=await getStaffSession(env,request);
- return {wizard:!!staff&&hasPermission(staff,"customers.create")&&await featureEnabled(env,"migration_wizard")};
-}
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
+import { hasPermission } from "../lib/auth.server";
+import {
+  importAccess,
+  importFailure,
+  importRouters,
+} from "../lib/client-import.server";
+import {
+  chunkSize,
+  importFields,
+  mappedRow,
+  normalizeRow,
+  suggestMapping,
+  type Field,
+  type ImportRow,
+  type Table,
+} from "../lib/client-import";
+import "./customers.bulk-import.css";
 
-type PreviewRow = { row:number; client_code:string; username:string; name:string; billing_day:string|null; issues:string[] };
-type Preview = { mode:string; total:number; ready:number; review:number; rows:PreviewRow[]; notice:string };
-const aliases: Record<string,string> = {
- "C.Code":"client_code","Customer Code":"client_code","ID/IP":"username",
- "Name":"name","Client Name":"name","Mobile":"phone","Phone":"phone",
- "Ex.Date":"billing_day","Billing Date":"billing_day"
-};
-function parseCsv(text:string):Record<string,string>[] {
- const records:string[][]=[];let record:string[]=[],field="",quoted=false;
- for(let i=0;i<text.length;i++){const ch=text[i];
-  if(ch==='"'){if(quoted&&text[i+1]==='"'){field+='"';i++;}else if(quoted){quoted=false;}else if(field===""){quoted=true;}else throw Error("CSV contains a quote inside an unquoted field");}
-  else if(ch===","&&!quoted){record.push(field);field="";}
-  else if((ch==="\n"||ch==="\r")&&!quoted){if(ch==="\r"&&text[i+1]==="\n")i++;record.push(field);field="";if(record.some(Boolean))records.push(record);record=[];}
-  else field+=ch;
- }
- if(quoted)throw Error("CSV has an unclosed quoted value");
- record.push(field);if(record.some(Boolean))records.push(record);
- if(records.length<2)throw Error("CSV must contain a header and at least one customer");
- const headers=records[0].map(x=>x.replace(/^\uFEFF/,"").trim());
- const normalizedHeaders=headers.map(x=>aliases[x]||x);
- if(headers.some(x=>!x))throw Error("CSV contains an empty column header");
- if(new Set(normalizedHeaders.map(x=>x.toLowerCase())).size!==normalizedHeaders.length)throw Error("CSV contains duplicate column headers");
- for(const required of ["client_code","name","phone"]){
-  if(!normalizedHeaders.includes(required))throw Error("CSV missing required column: "+required);
- }
- if(records.slice(1).some(values=>values.length!==headers.length))throw Error("CSV rows have inconsistent column counts");
- return records.slice(1).map(values=>Object.fromEntries(headers.map((header,i)=>[aliases[header]||header,values[i]?.trim()||""])));
-}
-export default function CustomerBulkImport() {
- const {wizard}=useLoaderData<typeof loader>();
- const [result,setResult]=useState("");
- const [rows,setRows]=useState<Record<string,string>[]>([]);
- const [preview,setPreview]=useState<Preview|null>(null);
- const [error,setError]=useState("");
- const [loading,setLoading]=useState(false);
- async function upload(file?:File){
-  setError("");setPreview(null);setRows([]);
-  if(!file)return;
-  if(!/\.csv$/i.test(file.name)&&!(wizard&&/\.(xlsx|rsc)$/i.test(file.name))){setError("Please export Excel as UTF-8 CSV first. XLSX upload is not enabled yet.");return;}
-  if(file.size>2_000_000){setError("File must be smaller than 2 MB.");return;}
-  try {let data:Record<string,string>[];
-   if(wizard&&/\.xlsx$/i.test(file.name)){
-    const {Workbook}=await import("exceljs"),book=new Workbook();
-    await book.xlsx.load(await file.arrayBuffer());const sheet=book.worksheets[0];
-    if(!sheet||sheet.rowCount>501||sheet.columnCount>60)throw Error("Use a worksheet with up to 500 accounts and 60 columns.");
-    const lines:string[]=[];
-    sheet.eachRow(row=>{const cells:string[]=[];for(let col=1;col<=sheet.columnCount;col++){const cell=row.getCell(col);if(cell.formula)throw Error("Use values only in the import sheet.");cells.push('"'+cell.text.replaceAll('"','""')+'"');}lines.push(cells.join(","));});
-    data=parseCsv(lines.join("\r\n"));
-   }else if(wizard&&/\.rsc$/i.test(file.name))data=routerExportRows(await file.text());
-   else data=parseCsv(await file.text());if(data.length>500)throw Error("Maximum 500 rows per preview");setRows(data);}
-  catch(e){setError(e instanceof Error?e.message:"Invalid CSV");}
- }
- async function runPreview(){
-  setLoading(true);setError("");setPreview(null);
+export async function loader({ context, request }: LoaderFunctionArgs) {
   try {
-   const res=await fetch("/api/customers-bulk-preview",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify({rows})});
-   const data=await res.json() as Preview & {error?:string};
-   if(!res.ok)throw Error(data.error||"Preview failed");
-   setPreview(data);
-  }catch(e){setError(e instanceof Error?e.message:"Preview failed");}
-  finally{setLoading(false);}
- }
- async function importReady(){
-  if(!wizard||!preview||loading)return;
-  setLoading(true);let count=0;setResult("");
-  try{
-   for(const entry of preview.rows.filter(row=>!row.issues.length)){
-    const row=rows[entry.row-1],input=Object.fromEntries(["client_code","name","username","phone","billing_day","package_id","address","email","connection_date","expire_date"].filter(k=>row[k]).map(k=>[k,row[k]]));
-    const r=await fetch("/api/customers",{method:"POST",headers:{"Content-Type":"application/json","X-ERP-Migration":"1"},body:JSON.stringify(input)});
-    if(!r.ok){const failed=await r.json() as {message?:string};throw Error("Row "+entry.row+": "+(failed.message||"Creation failed"));}count++;
-   }
-  }catch(e){setError(e instanceof Error?e.message:"Import interrupted");}
-  finally{setResult(count+" customers created. Preview again before retrying.");setPreview(null);setLoading(false);}
- }
- return <main style={{maxWidth:1100,margin:"auto",padding:24,color:"#1e293b"}}>
-  <Link to="/customers">← Client List</Link>
-  <p><a href={"data:text/csv;charset=utf-8," + encodeURIComponent("client_code,username,name,phone,billing_day\r\n")} download="jupiterbd-customer-import-template.csv" style={{color:"#1d4ed8",fontWeight:700}}>Download CSV template (headers only)</a></p>
-  <h1>Client Bulk Import — Preview</h1>
-  <p>Upload a UTF-8 CSV exported from Excel. This stage checks customer codes, PPPoE IDs and billing days. It does not create clients, invoices or payments.</p>
-  <section style={{background:"#fff",padding:20,border:"1px solid #dbe3ec",borderRadius:12}}>
-   <label htmlFor="customer-csv" style={{fontWeight:700,display:"block",marginBottom:12}}>Choose CSV file (up to 500 rows)</label>
-   <input id="customer-csv" type="file" accept={wizard?".csv,.xlsx,.rsc":".csv,text/csv"} onChange={e=>void upload(e.target.files?.[0])}/>
-   <p>{rows.length} rows loaded locally.</p>
-   <button type="button" disabled={!rows.length||loading} onClick={()=>void runPreview()} style={{padding:"11px 20px",border:0,borderRadius:8,background:"#21465e",color:"white",fontWeight:700,cursor:"pointer"}}>{loading?"Checking…":"Check duplicates and preview"}</button>
-   {wizard&&rows.length>0&&<details><summary>Review and complete migration rows</summary>{rows.map((row,i)=><fieldset key={i}><legend>{i+1} · {row.username}</legend>
-    {["client_code","name","phone","package_id"].map(k=><label key={k}>{k}<input value={row[k]||""} disabled={loading} onChange={e=>{setPreview(null);setRows(current=>current.map((v,j)=>j===i?{...v,[k]:e.target.value}:v));}}/></label>)}</fieldset>)}</details>}
-   {result&&<p role="status">{result}</p>}
-   {error&&<p role="alert" style={{color:"#b91c1c"}}>{error}</p>}
-  </section>
-  {preview&&<section style={{marginTop:20,background:"#fff",padding:20,border:"1px solid #dbe3ec",borderRadius:12}}>
-   <h2>Validation result</h2>
-   <p>Total: <b>{preview.total}</b> · Ready for further review: <b>{preview.ready}</b> · Needs attention: <b>{preview.review}</b></p>
-   {wizard&&preview.ready>0&&<button disabled={loading} onClick={()=>void importReady()}>Import {preview.ready} reviewed accounts</button>}
-   <p style={{fontWeight:700}}>Preview only — no import has been performed.</p>
-   <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",minWidth:680}}>
-    <thead><tr>{["Row","Customer Code","PPPoE Username","Name","Billing Day","Issues"].map(x=><th key={x} style={{padding:10,textAlign:"left",borderBottom:"2px solid #ddd"}}>{x}</th>)}</tr></thead>
-    <tbody>{preview.rows.map(r=><tr key={r.row}><td style={{padding:8}}>{r.row}</td><td>{r.client_code}</td><td>{r.username}</td><td>{r.name}</td><td>{r.billing_day||"—"}</td><td style={{color:r.issues.length?"#b91c1c":"#15803d"}}>{r.issues.join("; ")||"No basic issues"}</td></tr>)}</tbody>
-   </table></div>
-  </section>}
- </main>;
+    const access = await importAccess(context.cloudflare.env, request);
+    return {
+      settings: access.settings,
+      admin: access.head,
+      wizard: access.wizard,
+      canCommit: hasPermission(access.staff, "customers.create"),
+      routers: await importRouters(access),
+    };
+  } catch (error) {
+    throw importFailure(error);
+  }
+}
+
+type Decision = "create" | "update" | "skip" | "review";
+type Entry = {
+  line: number;
+  value: ImportRow;
+  decision: Decision;
+  issues: string[];
+};
+type Receipt = { rows: { decision: Decision; issues: string[] }[] };
+async function send<T>(payload: Record<string, unknown>): Promise<T> {
+  const response = await fetch("/api/customers-bulk-preview", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) {
+    const detail =
+      data && typeof data === "object" && "error" in data ? data.error : null;
+    throw Error(
+      typeof detail === "string"
+        ? detail
+        : "Could not reach the import service. Try again.",
+    );
+  }
+  return data as T;
+}
+const message = (error: unknown) =>
+  error instanceof Error ? error.message : "Import interrupted. Try again.";
+const labels = {
+  create: "Create",
+  update: "Update",
+  skip: "Skip",
+  review: "Needs review",
+};
+const fields = Object.keys(importFields) as Field[];
+
+export default function CustomerBulkImport() {
+  const initial = useLoaderData<typeof loader>();
+  const [settings, setSettings] = useState(initial.settings);
+  const [wizard, setWizard] = useState(initial.wizard);
+  const [draftPdf, setDraftPdf] = useState(!!settings.pdf_enabled);
+  const [draftLimit, setDraftLimit] = useState(
+    String(settings.max_bulk_import_rows),
+  );
+  const [draftMode, setDraftMode] = useState(settings.duplicate_mode);
+  const [router, setRouter] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [table, setTable] = useState<Table | null>(null);
+  const [mapping, setMapping] = useState<(Field | "")[]>([]);
+  const [editRow, setEditRow] = useState(0);
+  const [preview, setPreview] = useState<Entry[]>([]);
+  const [job, setJob] = useState("");
+  const [completed, setCompleted] = useState(0);
+  const [counts, setCounts] = useState({
+    create: 0,
+    update: 0,
+    skip: 0,
+    review: 0,
+  });
+  const [started, setStarted] = useState(false);
+  const [done, setDone] = useState(false);
+  const [page, setPage] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [fileKey, setFileKey] = useState(0);
+  const formats = [
+    "csv",
+    "xls",
+    "xlsx",
+    ...(settings.pdf_enabled ? ["pdf"] : []),
+    ...(wizard ? ["rsc"] : []),
+  ];
+  const format = fileName.split(".").pop()?.toLowerCase();
+  const valid = preview.filter(
+    (entry) => entry.decision === "create" || entry.decision === "update",
+  );
+  const locked = busy || (started && !done);
+  function clearReview() {
+    setPreview([]);
+    setPage(0);
+    setCompleted(0);
+    setJob("");
+    setStarted(false);
+    setDone(false);
+    setCounts({ create: 0, update: 0, skip: 0, review: 0 });
+    setStatus("");
+    setError("");
+  }
+  function resetFile() {
+    setEditRow(0);
+    clearReview();
+    setFileName("");
+    setTable(null);
+    setMapping([]);
+    setFileKey((x) => x + 1);
+  }
+  async function selectFile(file?: File) {
+    setEditRow(0);
+    clearReview();
+    setTable(null);
+    setMapping([]);
+    setFileName(file?.name || "");
+    if (!file) return;
+    setBusy(true);
+    try {
+      const { readImportFile } =
+        await import("../lib/client-import-files.client");
+      const data = await readImportFile(
+        file,
+        settings.max_bulk_import_rows,
+        !!settings.pdf_enabled,
+        wizard,
+      );
+      setTable(data);
+      setMapping(suggestMapping(data.headers));
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function saveSettings() {
+    setBusy(true);
+    setError("");
+    try {
+      const options = {
+        pdf_enabled: draftPdf,
+        max_bulk_import_rows: Number(draftLimit),
+        duplicate_mode: draftMode,
+      };
+      await send({
+        operation: "settings",
+        revision: settings.revision,
+        ...options,
+      });
+      setSettings({
+        ...options,
+        pdf_enabled: Number(draftPdf),
+        revision: settings.revision + 1,
+      });
+      resetFile();
+      setStatus("Import settings saved.");
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function changeWizard() {
+    setBusy(true);
+    setError("");
+    try {
+      await send({ operation: "wizard", enabled: !wizard });
+      setWizard(!wizard);
+      resetFile();
+      setStatus("Import wizard setting saved.");
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function editCell(field: Field, value: string) {
+    if (!table || !table.rows[editRow]) return;
+    const index = mapping.indexOf(field);
+    const col = index < 0 ? table.headers.length : index;
+    if (index < 0) setMapping([...mapping, field]);
+    const rows = [...table.rows];
+    rows[editRow] = [...rows[editRow]];
+    rows[editRow][col] = value;
+    setTable({
+      headers:
+        index < 0 ? [...table.headers, importFields[field][0]] : table.headers,
+      rows,
+    });
+    clearReview();
+  }
+  async function checkRows() {
+    if (!table) return;
+    clearReview();
+    setBusy(true);
+    try {
+      const seen = new Set<string>();
+      const names = new Set<string>();
+      const entries = table.rows.map((cells, i): Entry => {
+        const { row, issues } = normalizeRow(mappedRow(cells, mapping));
+        const keys = [row.client_code, row.username]
+          .filter((k): k is string => !!k)
+          .map((k) => k.toLowerCase());
+        if (issues.length)
+          return { line: i + 2, value: row, decision: "review", issues };
+        const name = row.name?.toLowerCase();
+        if (!keys.length && name && names.has(name)) {
+          return {
+            line: i + 2,
+            value: row,
+            decision: settings.duplicate_mode === "skip" ? "skip" : "review",
+            issues: [
+              "Repeated client name. Supply a customer code or PPPoE ID to distinguish clients.",
+            ],
+          };
+        }
+        if (name) names.add(name);
+        if (keys.some((k) => seen.has(k)))
+          return {
+            line: i + 2,
+            value: row,
+            decision: "skip",
+            issues: ["Duplicate identifier in file"],
+          };
+        keys.forEach((k) => seen.add(k));
+        return { line: i + 2, value: row, decision: "create", issues: [] };
+      });
+      const candidates = entries.filter((e) => e.decision === "create");
+      const id = crypto.randomUUID();
+      for (let offset = 0; offset < candidates.length; offset += chunkSize) {
+        const batch = candidates.slice(offset, offset + chunkSize);
+        const res = await send<Receipt>({
+          operation: "preview",
+          job_id: id,
+          router_id: router || null,
+          format,
+          total: candidates.length,
+          offset,
+          revision: settings.revision,
+          rows: batch.map((e) => e.value),
+        });
+        if (res.rows.length !== batch.length)
+          throw Error("Incomplete preview response.");
+        batch.forEach((entry, i) => Object.assign(entry, res.rows[i]));
+        setStatus(
+          "Checked " +
+            (offset + batch.length) +
+            " of " +
+            candidates.length +
+            " eligible rows.",
+        );
+      }
+      setJob(id);
+      setPreview(entries);
+      setStatus("Preview complete.");
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function commit() {
+    if (busy || !valid.length || done) return;
+    setBusy(true);
+    setStarted(true);
+    setError("");
+    let offset = completed;
+    const totals = { ...counts };
+    try {
+      while (offset < valid.length) {
+        const batch = valid.slice(offset, offset + chunkSize);
+        const result = await send<Receipt>({
+          operation: "commit",
+          job_id: job,
+          router_id: router || null,
+          format,
+          revision: settings.revision,
+          total: valid.length,
+          offset,
+          rows: batch.map((e) => e.value),
+        });
+        if (result.rows.length !== batch.length)
+          throw Error("Incomplete import receipt. Resume to retrieve it.");
+        for (const row of result.rows) totals[row.decision]++;
+        offset += batch.length;
+        setCounts({ ...totals });
+        setCompleted(offset);
+      }
+      setDone(true);
+      setStatus("Import complete.");
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="bulk-client">
+      <Link to="/customers">Client list</Link>
+      <h1>Client bulk import</h1>
+      {initial.admin && (
+        <details className="bulk-box">
+          <summary>Import settings</summary>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveSettings();
+            }}
+          >
+            <fieldset disabled={locked}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={draftPdf}
+                  onChange={(e) => setDraftPdf(e.target.checked)}
+                />{" "}
+                Enable text-based PDF import
+              </label>
+              <label>
+                Maximum rows per file{" "}
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  max="100000"
+                  value={draftLimit}
+                  onChange={(e) => setDraftLimit(e.target.value)}
+                />
+              </label>
+              <label>
+                Duplicate mode{" "}
+                <select
+                  value={draftMode}
+                  onChange={(e) =>
+                    setDraftMode(e.target.value as typeof draftMode)
+                  }
+                >
+                  <option value="skip">Skip Duplicates</option>
+                  <option value="update">Update Existing</option>
+                </select>
+              </label>
+              <button type="submit">Save import settings</button>
+            </fieldset>
+          </form>
+          <label>
+            <input
+              type="checkbox"
+              disabled={locked}
+              checked={wizard}
+              onChange={() => void changeWizard()}
+            />{" "}
+            Enable migration wizard and client writes
+          </label>
+        </details>
+      )}
+      <section className="bulk-box">
+        <h2>Source file</h2>
+        <p>
+          Choose {formats.map((s) => s.toUpperCase()).join(", ")}. Limit{" "}
+          {settings.max_bulk_import_rows.toLocaleString()} rows.{" "}
+          <a
+            download="client-import-template.csv"
+            href={
+              "data:text/csv;charset=utf-8," +
+              encodeURIComponent(
+                "PPPoE ID,Client Name,Customer Code,Mobile,Package,Expiry Date\r\n",
+              )
+            }
+          >
+            Download CSV template
+          </a>
+        </p>
+        <input
+          key={fileKey}
+          aria-label="Source file"
+          type="file"
+          disabled={locked}
+          accept={formats.map((s) => "." + s).join(",")}
+          onChange={(e) => void selectFile(e.target.files?.[0])}
+        />
+        <label>
+          Destination{" "}
+          <select
+            disabled={locked}
+            value={router}
+            onChange={(e) => {
+              setRouter(e.target.value);
+              clearReview();
+            }}
+          >
+            <option value="">
+              {initial.admin ? "Main ISP" : "Select a service router"}
+            </option>
+            {initial.routers.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+                {r.branch_id != null ? " · Branch " + r.branch_id : ""}
+                {r.pop_id != null ? " · POP " + r.pop_id : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      </section>
+      {table && (
+        <section className="bulk-box">
+          <h2>Column mapping</h2>
+          <p>
+            {fileName} · {table.rows.length.toLocaleString()} rows. Map a PPPoE
+            ID or client name. Zone, speed and outstanding balance are retained
+            as source details.
+          </p>
+          <div className="bulk-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>File column</th>
+                  <th>First value</th>
+                  <th>Client field</th>
+                </tr>
+              </thead>
+              <tbody>
+                {table.headers.map((h, i) => (
+                  <tr key={i}>
+                    <th>{h || "Column " + (i + 1)}</th>
+                    <td>{table.rows[0]?.[i]}</td>
+                    <td>
+                      <select
+                        aria-label={"Map " + (h || "column " + (i + 1))}
+                        value={mapping[i]}
+                        disabled={locked}
+                        onChange={(e) => {
+                          const value = e.target.value as Field | "";
+                          setMapping((current) =>
+                            current.map((v, j) => (j === i ? value : v)),
+                          );
+                          clearReview();
+                        }}
+                      >
+                        <option value="">Ignore column</option>
+                        {fields.map((f) => (
+                          <option
+                            key={f}
+                            value={f}
+                            disabled={mapping.includes(f) && mapping[i] !== f}
+                          >
+                            {importFields[f][0]}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button
+            disabled={
+              locked ||
+              (!mapping.includes("username") && !mapping.includes("name")) ||
+              (!router && !initial.admin) ||
+              done
+            }
+            onClick={() => void checkRows()}
+          >
+            Check duplicates and preview
+          </button>
+          {wizard && (
+            <details>
+              <summary>Edit a source row</summary>
+              <fieldset disabled={locked || done}>
+                <label>
+                  Source row{" "}
+                  <input
+                    type="number"
+                    min={2}
+                    max={table.rows.length + 1}
+                    value={editRow + 2}
+                    onChange={(e) =>
+                      setEditRow(
+                        Math.max(
+                          0,
+                          Math.min(
+                            table.rows.length - 1,
+                            Number(e.target.value) - 2,
+                          ),
+                        ),
+                      )
+                    }
+                  />
+                </label>
+                {(
+                  [
+                    "username",
+                    "client_code",
+                    "name",
+                    "phone",
+                    "package_id",
+                  ] as const
+                ).map((field) => (
+                  <label key={field}>
+                    {importFields[field][0]}
+                    <input
+                      value={
+                        table.rows[editRow]?.[mapping.indexOf(field)] || ""
+                      }
+                      onChange={(e) => editCell(field, e.target.value)}
+                    />
+                  </label>
+                ))}
+              </fieldset>
+            </details>
+          )}
+        </section>
+      )}
+      {!!preview.length && (
+        <section className="bulk-box">
+          <h2>Import preview</h2>
+          <p>
+            {valid.length} ready ·{" "}
+            {preview.filter((e) => e.decision === "skip").length} skipped ·{" "}
+            {preview.filter((e) => e.decision === "review").length} need review
+          </p>
+          <div className="bulk-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Source row</th>
+                  <th>PPPoE ID</th>
+                  <th>Client name</th>
+                  <th>Customer code</th>
+                  <th>Decision</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.slice(page * 50, (page + 1) * 50).map((e) => (
+                  <tr key={e.line}>
+                    <td>{e.line}</td>
+                    <td>{e.value.username}</td>
+                    <td>{e.value.name}</td>
+                    <td>{e.value.client_code}</td>
+                    <td>
+                      {labels[e.decision]} {e.issues.join(" ")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {preview.length > 50 && (
+            <nav aria-label="Preview pages">
+              <button disabled={!page} onClick={() => setPage(page - 1)}>
+                Previous
+              </button>{" "}
+              Page {page + 1} of {Math.ceil(preview.length / 50)}{" "}
+              <button
+                disabled={(page + 1) * 50 >= preview.length}
+                onClick={() => setPage(page + 1)}
+              >
+                Next
+              </button>
+            </nav>
+          )}
+          {wizard && initial.canCommit && (
+            <button
+              disabled={busy || done || !valid.length}
+              onClick={() => void commit()}
+            >
+              {started && !done ? "Resume import" : "Import ready rows"}
+            </button>
+          )}
+          {started && (
+            <p>
+              {completed} of {valid.length} processed · {counts.create} created
+              · {counts.update} updated · {counts.skip} skipped ·{" "}
+              {counts.review} need review
+            </p>
+          )}
+          {started && !busy && (
+            <button onClick={resetFile}>
+              {done ? "Choose another file" : "End this import"}
+            </button>
+          )}
+        </section>
+      )}
+      <p role="status" aria-live="polite">
+        {status}
+      </p>
+      {error && <p role="alert">{error}</p>}
+    </main>
+  );
 }

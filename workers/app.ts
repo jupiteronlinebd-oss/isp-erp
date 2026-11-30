@@ -1389,6 +1389,7 @@ function requiredPermission(path: string, method: string): string | null {
   // methods retain the default administrator-only Worker boundary.
   if (path === "/api/tickets" && (method === "GET" || method === "HEAD")) return "customers.view";
   if (path.startsWith("/api/customer-documents/")) return "customers.view";
+  if (staffPage === "/customers/bulk-import" || staffPage === "/api/customers-bulk-preview") return "customers.create";
   if (path.startsWith("/customers") || path === "/api/customers") {
     if (method === "DELETE") return "customers.delete";
     if (method !== "GET" && method !== "HEAD") {

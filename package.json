@@ -17,6 +17,7 @@
     "typegen": "wrangler types",
     "typecheck": "npm run typegen && react-router typegen && tsc --noEmit",
     "test:appearance": "node --experimental-vm-modules scripts/test-erp-appearance-studio.mjs",
+    "test:client-bulk-import": "node scripts/test-client-bulk-import.mjs && node scripts/test-client-import-browser.mjs",
     "test:hrm-weekly-off": "node scripts/test-hrm-weekly-off.mjs && python3 scripts/test-hrm-weekly-off-migration.py && node scripts/test-hrm-absence.mjs && npm run test:hrm-device-status && node scripts/test-hrm-punch-state.mjs && npm run test:hrm-private-staff && python3 scripts/test-hrm-staff-security-migrations.py",
     "test:hrm-device-status": "node scripts/test-hrm-device-status.mjs && python3 scripts/test-hrm-device-migration.py",
     "test:hrm-private-staff": "node scripts/test-hrm-private-staff.mjs && python3 scripts/test-hrm-employee-migrations.py",
@@ -35,11 +36,13 @@
     "exceljs": "^4.4.0",
     "isbot": "^5.1.17",
     "leaflet": "1.9.4",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router": "^7.2.0",
     "tesseract.js": "6.0.1",
-    "tesseract.js-core": "6.1.2"
+    "tesseract.js-core": "6.1.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.0.0",
