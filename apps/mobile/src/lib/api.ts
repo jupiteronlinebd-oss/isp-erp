@@ -6,7 +6,7 @@ import { Platform } from 'react-native';
 // SSR and insecure browser origins cannot initiate authenticated API traffic.
 export const ERP_ORIGIN = Platform.OS === 'web'
   ? (typeof window !== 'undefined' && window.location.protocol === 'https:' ? window.location.origin : '')
-  : (process.env.EXPO_PUBLIC_ERP_ORIGIN || 'https://erp.jupiterbd.net').replace(/\/$/, '');
+  : (process.env.EXPO_PUBLIC_ERP_ORIGIN || '').replace(/\/$/, '');
 const SESSION_KEY = 'jupiter-mobile-session-v1';
 export type ActorKind = 'staff' | 'client';
 export type MobileIdentity = { kind: ActorKind; name: string; role: string; permissions: string[]; customerCode?: string; staffId?: number };

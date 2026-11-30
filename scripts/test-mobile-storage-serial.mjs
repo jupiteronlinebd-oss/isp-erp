@@ -60,6 +60,17 @@ for (const path of ['https://evil.example.test/api/mobile/session', '//evil.exam
 for (const origin of ['http://erp.example.test', 'https://operator:password@erp.example.test', 'https://erp.example.test/tenant', 'https://erp.example.test?redirect=other', 'https://erp.example.test#fragment', 'https://erp.example.test:65536', 'https://erp.example.test:0', 'https://erp.example.test\\@evil.example.test', 'https://erp.example.test\n']) {
   await assert.rejects(load(origin).apiRequest('/api/mobile/session'), /ERP API requires a configured HTTPS origin/);
 }
+// An unconfigured native install must never silently send login or recovery
+// credentials to another ISP. Missing origin is an enrollment state, not trust.
+const beforeUnconfiguredSaved = saved;
+for (const origin of [undefined, '', ' ', '/']) {
+  const unconfigured = load(origin);
+  await assert.rejects(unconfigured.apiRequest('/api/mobile/unified-login', { method: 'POST', body: JSON.stringify({ identifier: 'fixture', password: 'fixture-only' }) }), /ERP API requires a configured HTTPS origin/);
+  await assert.rejects(unconfigured.storedActorKind(), /ERP API requires a configured HTTPS origin/);
+  await assert.rejects(unconfigured.saveMobileSession('staff', B), /ERP API requires a configured HTTPS origin/);
+}
+assert.equal(saved, beforeUnconfiguredSaved, 'Unconfigured install may not overwrite stored credentials');
+console.log('PASS unconfigured native origin rejects login, session read and save before storage or network');
 assert.equal(reads, beforeReads, 'Reject destination before reading SecureStore');
 assert.equal(requests.length, beforeRequests, 'Reject destination before network');
 await api.apiRequest('/api/customers?q=%2F%2Fexample.test%23name&page=1', { redirect:'follow' });
