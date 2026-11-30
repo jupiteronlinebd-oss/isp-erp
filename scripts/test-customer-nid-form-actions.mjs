@@ -75,7 +75,7 @@ async function load(filename,{real=false}={}) {
 }
 async function route(name){const module=await load('app/routes/'+name);if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
 
-const textColumns = 'name phone email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
+const textColumns = 'name zone sub_zone phone email address client_code username status billing_status connection_date expire_date billing_start_month occupation special_note registration_form_no gender date_of_birth father_name mother_name mobile_number district upazila present_address permanent_address road_number house_number facebook_url linkedin_url twitter_url server_name protocol_type mikrotik_profile connection_type cable_requirement_m fiber_code core_number core_color device_type device_serial vendor purchase_date client_profile client_type reference_by connected_by assigned_to affiliate_id nid_number nid_number_ciphertext pppoe_secret_ciphertext customer_photo_key nid_photo_key registration_form_photo_key archived_at created_at updated_at';
 const originalFront='customers/1/11111111-1111-4111-8111-111111111111-nid';
 const originalBack='customers/1/22222222-2222-4222-8222-222222222222-nid-back';
 const profile = {
@@ -136,6 +136,66 @@ const currentBack = (state,id=1) => state.sqlite.prepare("SELECT object_key FROM
 const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
+
+// Optional Bangla identity text is added without changing previously saved clients.
+{
+  const state=fixture();
+  state.sqlite.exec(fs.readFileSync("migrations/0190_customer_bangla_name.sql","utf8"));
+  const stored=(id=1)=>state.sqlite.prepare("SELECT name_bn FROM customer_entry_values WHERE id=?").get(id)?.name_bn??null;
+  assert.equal(stored(),null);
+  principal=actor(100,["*"],"admin");
+  const layout=(await create.loader(args(state,undefined,1,"GET"))).layout;
+  const bangla="পরীক্ষার বাংলা নাম";
+  const newClient=newForm({name_bn:" "+bangla+" "});
+  assertSaved(await call(create.action,args(state,newClient)),"Client Add saves Bangla name");
+  assert.equal(lastCreateInput.name_bn,bangla.normalize("NFC"),"Add forwards the normalized saved name to the writer");
+  const real=await load("app/lib/db.ts",{real:true});
+  if(real.status!=="evaluated")await real.evaluate();
+  await real.namespace.createCustomer(state.env.DB,{name:"Database fixture",phone:"01700000099",client_code:"FIXTURE-BANGLA",name_bn:lastCreateInput.name_bn});
+  const saved=state.sqlite.prepare("SELECT e.name_bn FROM customers c JOIN customer_entry_values e ON e.id=c.id WHERE c.client_code='FIXTURE-BANGLA'").get();
+  assert.equal(saved.name_bn,bangla.normalize("NFC"));
+  const revision=String(layout.revision);
+  state.sqlite.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(1,'{}')").run();
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,name_bn:bangla}))),"Existing client saves Bangla name");
+  assert.equal(stored(),bangla.normalize("NFC"));
+  const loaded=await edit.loader(args(state,undefined,1,"GET"));
+  assert.equal(loaded.customer.name_bn,bangla.normalize("NFC"),"Edit loader shows the saved name");
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision}))),"Unsubmitted Bangla name stays unchanged");
+  assert.equal(stored(),bangla.normalize("NFC"));
+  assertFailure(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,name_bn:"ক".repeat(191)}))),"Overlong Bangla name");
+  assert.equal(stored(),bangla.normalize("NFC"));
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,name_bn:""}))),"Optional Bangla name can be cleared explicitly");
+  assert.equal(stored(),null);
+  assert.equal(row(state).name,"Fixture customer");
+  principal=actor();state.sqlite.close();
+}
+
+// Zone/sub-zone save and reopen must not depend on a Box, and mismatches do not write.
+{
+  const state=fixture();
+  principal=actor(100,["*"],"admin");
+  state.sqlite.exec("INSERT INTO config_options(id,name,category,status,parent_id) VALUES(91,'Fixture sub','sub-zone','active',90),(92,'Other zone','zone','active',NULL),(93,'Other sub','sub-zone','active',92)");
+  const layout=(await create.loader(args(state,undefined,1,"GET"))).layout;
+  const revision=String(layout.revision);
+  assertSaved(await call(create.action,args(state,newForm({sub_zone:"91"}))),"Add validates Zone/Sub Zone without a Box");
+  assert.equal(lastCreateInput.zone,"Fixture zone");
+  assert.equal(lastCreateInput.sub_zone,"Fixture sub");
+  const real=await load("app/lib/db.ts",{real:true});if(real.status!=="evaluated")await real.evaluate();
+  const created=await real.namespace.createCustomer(state.env.DB,{name:"Location fixture",phone:"01700000123",client_code:"FIXTURE-ZONE",zone:lastCreateInput.zone,sub_zone:lastCreateInput.sub_zone});
+  const reopened=await edit.loader(args(state,undefined,created.meta.last_row_id,"GET"));
+  assert.equal(reopened.selectedZoneId,90);assert.equal(reopened.selectedSubZoneId,91);
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,zone:"92",sub_zone:"93",box_id:""}))),"Edit Zone/Sub Zone");
+  assert.equal(row(state).zone,"Other zone");assert.equal(row(state).sub_zone,"Other sub");
+  assertFailure(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision,zone:"90",sub_zone:"93",box_id:""}))),"Wrong Zone/Sub Zone hierarchy");
+  assert.equal(row(state).zone,"Other zone");
+  assertSaved(await call(edit.action,args(state,form({intent:"entry-parity",entry_revision:revision}))),"Unrelated Edit");
+  assert.equal(row(state).sub_zone,"Other sub");
+  state.sqlite.prepare("UPDATE customers SET zone=NULL,sub_zone=NULL WHERE id=1").run();
+  state.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(1,'customer_created',?)").run(JSON.stringify({zone_id:90,sub_zone_id:91}));
+  const legacy=await edit.loader(args(state,undefined,1,"GET"));
+  assert.equal(legacy.selectedZoneId,90);assert.equal(legacy.selectedSubZoneId,91);
+  principal=actor();state.sqlite.close();
+}
 
 // #826: exercise the same configured entry layout on a real existing-record update.
 // Missing hidden values, a forged hidden input, documents, balance and identity must survive.
@@ -590,3 +650,48 @@ principal=actor();
 }
 
 console.log('PASS: customer form actions save independent NID sides, retain prior versions, validate before writes, enforce edit scope and preserve committed images on failure');
+
+{
+  const state=fixture();
+  state.sqlite.exec(fs.readFileSync("migrations/2026-11-27_customer_contact_cards.sql","utf8"));
+  const bytes=Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA","base64");
+  const privateCard=()=>new File([bytes],"fixture.webp",{type:"image/webp"});
+  const payload=()=>form({contact_card_image:privateCard(),contact_card_type:"visiting",contact_card_company:"Fixture Company"});
+  principal=actor(100,["customers.view","customers.update"]);
+  assertFailure(await call(edit.action,args(state,payload())),"Contact card cannot be written without private-document scope");
+  assert.equal(state.puts.length,0);
+  principal=actor();
+  assertSaved(await call(edit.action,args(state,payload())),"Card-only Edit attaches the private card");
+  const saved=state.sqlite.prepare("SELECT customer_id, card_type, object_key FROM customer_contact_cards").get();
+  assert.equal(saved.customer_id,1);
+  assert.equal(saved.card_type,"visiting");
+  assert.ok(state.objects.has(saved.object_key));
+  assert.equal(row(state).nid_photo_key,originalFront);
+  assert.equal(state.puts[0].options.httpMetadata.cacheControl,"private, no-store");
+}
+
+{
+  const state=fixture();
+  state.sqlite.exec(fs.readFileSync("migrations/2026-11-27_customer_contact_cards.sql","utf8"));
+  state.sqlite.exec(`
+    CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+    INSERT INTO settings VALUES('timezone','Asia/Dhaka');
+    CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,wallet_mode TEXT);
+    INSERT INTO pops VALUES(100,1,'prepaid');
+    UPDATE packages SET mikrotik_router_id=10 WHERE id=2;
+    CREATE TABLE pop_tariffs(id INTEGER PRIMARY KEY,pop_id INTEGER,package_id INTEGER,status TEXT,admin_buy_minor INTEGER,
+      pop_rate_minor INTEGER,customer_mrp_minor INTEGER,effective_from TEXT,effective_to TEXT);
+    INSERT INTO pop_tariffs VALUES(1,100,1,'active',40000,50000,100000,NULL,NULL),(2,100,2,'active',60000,75000,130000,NULL,NULL);
+    CREATE TABLE pop_tariff_adjustments(pop_id INTEGER,customer_id INTEGER,from_tariff_id INTEGER,to_tariff_id INTEGER,
+      effective_date TEXT,remaining_days INTEGER,period_days INTEGER,admin_delta_minor INTEGER,company_delta_minor INTEGER,
+      customer_delta_minor INTEGER,commission_delta_minor INTEGER,created_by INTEGER);
+  `);
+  const bytes=Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA","base64");
+  principal=actor();
+  assertSaved(await call(edit.action,args(state,form({package_id:"2",contact_card_image:new File([bytes],"fixture.webp",{type:"image/webp"}),contact_card_type:"company"}))),"POP package change and private card coexist");
+  assert.deepEqual({...state.sqlite.prepare("SELECT package_id,monthly_bill FROM customers WHERE id=1").get()},{package_id:2,monthly_bill:1300});
+  assert.deepEqual({...state.sqlite.prepare("SELECT pop_id,from_tariff_id,to_tariff_id FROM pop_tariff_adjustments WHERE customer_id=1").get()},{pop_id:100,from_tariff_id:1,to_tariff_id:2});
+  assert.equal(state.sqlite.prepare("SELECT COUNT(*) n FROM customer_contact_cards WHERE customer_id=1").get().n,1);
+  assert.equal(row(state).nid_photo_key,originalFront);
+  console.log("PASS contact-card Edit continues to enforce scope and preserves atomic POP tariff integration");
+}

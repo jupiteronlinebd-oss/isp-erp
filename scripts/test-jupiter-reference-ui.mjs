@@ -61,7 +61,10 @@ assert.ok(edit.includes('name="entry_revision" value={layout.revision}'), "Edit 
 assert.ok(edit.includes('(hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")'), "Omitted profile fields must retain existing values");
 assert.ok(edit.includes('parity&&!visible("is_vip")?Number(current.is_vip||0)'), "Hidden VIP field must retain its saved state");
 assert.ok(edit.includes('json_patch(COALESCE(customer_entry_values.custom_form_data'), "Custom fields must merge without replacing hidden data");
-assert.ok(edit.includes('onSubmit={e=>{if(kycBusy)e.preventDefault();}}'), "Edit must prevent saving while KYC processing is running");
+for(const [formLabel,src] of [["Add",add],["Edit",edit]]){
+  assert.ok(src.includes('onSubmit={e=>{if(kycBusy||cardBusy)e.preventDefault();}}'), formLabel+" must prevent submitting while identity or contact-card processing is running");
+  assert.ok(src.includes('type="submit" disabled={kycBusy||cardBusy}'), formLabel+" Save must stay disabled during either scan");
+}
 assert.ok(!edit.includes('data-edit-tab-panel="personal"'), "Edit must not use a different tabbed form");
 
 // Screenshot composition, with real DB metrics rather than screenshot sample numbers.
@@ -114,3 +117,93 @@ assert.equal(publishedDensity("/reports", "compact", "comfortable"), "", "An unr
 console.log("PASS: actual published density rules preserve compact/comfortable cell padding without padding grouped field or visibility wrappers");
 
 
+
+const jupiterConfig=JSON.parse(read("docs/white-label/jupiter-defaults.json"));
+const jupiterLight=publishedExports.themeVariables(jupiterConfig.theme,"light");
+assert.equal(jupiterConfig.branding.tagline.en,"YOUR DIGITAL DREAM");
+for(const [key,value] of Object.entries({primary:"#0088CC",secondary:"#7A2382",background:"#E8EEF5",card:"#FFFFFF",header:"#FFFFFF",headerIcon:"#7A2382",text:"#1E293B",border:"#E2E8F0"})){
+  assert.equal(jupiterLight["--erp-"+key],value,key);
+}
+const other=JSON.parse(JSON.stringify(jupiterConfig.theme));
+other.presets[0].light={...other.presets[0].light,primary:"#175D78",secondary:"#FDFDFD",background:"#F7F8F9",header:"#ECEFF1",text:"#192335"};
+const beforeOther=JSON.stringify(other);
+const vars=publishedExports.themeVariables(other,"light");
+assert.equal(vars["--erp-primary"],"#175D78");
+assert.equal(vars["--erp-secondary"],"#FDFDFD");
+assert.equal(vars["--erp-background"],"#F7F8F9");
+assert.equal(vars["--erp-header"],"#ECEFF1");
+assert.equal(vars["--erp-headerIcon"],"#192335","Low-contrast custom icon must use readable ink");
+assert.equal(JSON.stringify(other),beforeOther,"Rendering must not mutate tenant preferences");
+assert.equal(publishedExports.themeVariables(jupiterConfig.theme,"dark")["--erp-background"],jupiterConfig.theme.presets[0].dark.background);
+assert.ok(read("app/styles/jupiter-brand.css").includes("border-bottom:2px solid var(--erp-primary)!important"));
+assert.ok(!read("app/styles/client-list-shell.css").includes("--erp-primary: #1266ed!important"));
+console.log("PASS: Jupiter light preset, independent ISP palette and shared chrome");
+
+assert.ok(!/\.j-shell:has\(\.jbd-dashboard\)\s+\.j-sidebar\s*\{[^}]*display\s*:\s*none/.test(dashboard),
+  "Dashboard must never hide the root sidebar while its mobile backdrop is visible");
+assert.ok(shell.includes('id="erp-main-navigation"')&&shell.includes('onClick={toggleSidebar}')&&shell.includes('sidebarOpen, toggleSidebar,'),
+  "Top-bar trigger and dashboard must share the root menu state");
+assert.ok(dashboard.includes('aria-controls="erp-main-navigation" aria-expanded={!!shell.sidebarOpen} onClick={shell.toggleSidebar}'),
+  "The dashboard More button must open the same drawer and report its open state");
+
+const sharedImages=read("app/components/CustomerImagePreview.tsx");
+const rosterImages=read("app/components/ListColumns.tsx");
+const profileImages=read("app/routes/customers.$customerId.tsx");
+const documentCss=read("app/styles/client-roster.css");
+assert.ok(sharedImages.includes("function CustomerImagePreview")&&sharedImages.includes("dialog.current.showModal()")&&rosterImages.includes('<CustomerImagePreview key={id}'),
+  "Roster and document previews must share the existing native image viewer");
+assert.ok(profileImages.includes('contact-card?card=${card.card_id}`} label=')&&profileImages.includes('label={t("View protected scan")} documentImage'),
+  "Saved contact cards and NID scans must use protected in-page image controls");
+assert.ok(!nidFields.includes('href={savedUrl}')&&!edit.includes('target="_blank" rel="noreferrer">{t("View current customer photo")}'),
+  "Client Edit document previews must not navigate away");
+assert.ok(documentCss.includes(".customer-document-dialog .roster-photo-stage")&&documentCss.includes("touch-action:pan-x pan-y"),
+  "Document previews must remain rectangular and pannable");
+
+
+// Execute the actual JSX controls and the shell's toggle function with synthetic role/state.
+function drawerControl(source,file,predicate) {
+  const ast=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+  assert.equal(ast.parseDiagnostics.length,0,`${file} must parse`);
+  const matches=[];
+  function visit(node) {
+    if(predicate(node,ast)) matches.push(ts.isJsxExpression(node)?node.expression.getText(ast):node.getText(ast));
+    ts.forEachChild(node,visit);
+  }
+  visit(ast);
+  assert.equal(matches.length,1,`${file} must have one matching drawer control`);
+  return ts.transpileModule(`(${matches[0]})`,{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText;
+}
+const isDrawerButton=(name)=>(node,ast)=>(ts.isJsxElement(node)||ts.isJsxSelfClosingElement(node))
+  && (ts.isJsxElement(node)?node.openingElement:node).attributes.properties.some(p=>ts.isJsxAttribute(p)&&p.name.getText(ast)==="className"&&p.getText(ast).includes(name));
+const topDrawer=drawerControl(shell,"root.tsx",isDrawerButton("j-menu-toggle"));
+const backdropDrawer=drawerControl(shell,"root.tsx",isDrawerButton("j-sidebar-backdrop"));
+const toggleSource=shell.match(/const toggleSidebar\s*=\s*([^;]+);/);
+assert.ok(toggleSource,"Shared drawer toggle must be present");
+const moreDrawer=drawerControl(dashboard,"_index.tsx",(node,ast)=>ts.isJsxExpression(node)&&
+  node.getText(ast).includes('tr("More")')&&ts.isJsxElement(node.parent)&&
+  node.parent.openingElement.tagName.getText(ast)==="nav"&&node.getText(ast).includes("toggleSidebar"));
+const React={createElement:(tag,props,...children)=>({tag,props,children})};
+const evaluate=(source,scope)=>vm.runInNewContext(source,{React,...scope});
+let drawerOpen=false;
+const setSidebarOpen=(value)=>{drawerOpen=typeof value==="function"?value(drawerOpen):value;};
+const toggleSidebar=evaluate(toggleSource[1],{setSidebarOpen});
+const top=()=>evaluate(topDrawer,{sidebarOpen:drawerOpen,toggleSidebar});
+const backdrop=()=>evaluate(backdropDrawer,{sidebarOpen:drawerOpen,setSidebarOpen});
+const more=(allowed=true,withShell=true)=>evaluate(moreDrawer,{
+  shell:withShell?{sidebarOpen:drawerOpen,toggleSidebar}:null,
+  canViewModule:module=>module==="settings"&&allowed,tr:value=>value,Link:"link"
+});
+assert.equal(top().props["aria-expanded"],false);
+assert.equal(more().props["aria-controls"],top().props["aria-controls"]);
+top().props.onClick();
+assert.equal(more().props["aria-expanded"],true);
+assert.match(backdrop().props.className,/j-backdrop-open/);
+backdrop().props.onClick();
+assert.equal(top().props["aria-expanded"],false);
+more().props.onClick();
+assert.equal(top().props["aria-expanded"],true);
+top().props.onClick();
+assert.equal(drawerOpen,false);
+assert.equal(more(false),false,"More must preserve the existing Settings permission gate");
+assert.equal(more(true,false).props.to,"/modules/settings","No-shell fallback must preserve Settings route");
+console.log("PASS: both dashboard entry points control one drawer; backdrop closes and More preserves permissions");

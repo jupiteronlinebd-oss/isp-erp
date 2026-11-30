@@ -1,8 +1,11 @@
+import { noPopLabels, readPopDisplayLabels } from "../lib/pop-display-labels.server";
 import {useState} from "react";
+import {PopBandwidthPoolControl} from "../components/PopBandwidthPoolControl";
 import {PublishedFields} from "../components/PublishedFields";
 import {captureFields,fieldInput,fieldWrites,formSections} from "../lib/ui-fields.server";
 import { useUiLanguage } from "../lib/use-ui-language";
-import { getStaffSession, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import {popId as parsePopId,popMinor,validPopDate,resolvePopAllocation} from "../lib/pop-finance.server";
+import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { canAccessPopSection } from "../lib/pop-authorization.server.mjs";
 
 const FINANCIAL_SECTIONS=new Set(["funding","payments","settlement"]);
@@ -17,7 +20,7 @@ async function requirePopManager(env:AuthEnv,request:Request){
  return session;
 }
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { Form, Link, useLoaderData } from "react-router";
+import { Form, Link, useActionData, useLoaderData } from "react-router";
 
 const sections:Record<string,{title:string;description:string}> = {
  package:{title:"Branch Package",description:"View the ISP service packages available for POP operations."},
@@ -51,7 +54,7 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  };
  const [pops,packages,zones,subzones,boxes]=await Promise.all([
   read("SELECT p.*,z.name AS zone_name,sz.name AS sub_zone_name,b.name AS box_name FROM pops p LEFT JOIN config_options z ON z.id=p.zone_id LEFT JOIN config_options sz ON sz.id=p.sub_zone_id LEFT JOIN config_options b ON b.id=p.box_id ORDER BY p.name"),
-  section==="package"?db.prepare("SELECT id,name,speed_mbps,price,duration_days,is_active FROM packages ORDER BY name").all():Promise.resolve({results:[]}),
+  ["package","tariff-config"].includes(section)?db.prepare("SELECT id,name,speed_mbps,price,duration_days,is_active FROM packages ORDER BY name").all():Promise.resolve({results:[]}),
   db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
   db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
   db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='box' AND status='active' ORDER BY name").all()
@@ -62,7 +65,14 @@ export async function loader({context,params,request}:LoaderFunctionArgs){
  if(section==="payments") rows=(await read("SELECT x.*,p.name AS pop_name,c.name AS customer_name FROM client_pgw_payments x JOIN pops p ON p.id=x.pop_id LEFT JOIN customers c ON c.id=x.customer_id ORDER BY x.payment_date DESC,x.id DESC LIMIT 200")).results as any[];
  if(section==="settlement") rows=(await read("SELECT s.*,p.name AS pop_name FROM pgw_settlements s JOIN pops p ON p.id=s.pop_id ORDER BY s.settlement_date DESC,s.id DESC LIMIT 200")).results as any[];
  if(section==="notice") rows=(await read("SELECT n.*,p.name AS pop_name FROM pop_notices n JOIN pops p ON p.id=n.pop_id ORDER BY n.created_at DESC LIMIT 200")).results as any[];
- return {extensionSections:section==="funding"?await formSections(db,"expense"):[],section,meta:sections[section],pops:pops.results,packages:packages.results,zones:zones.results,subzones:subzones.results,boxes:boxes.results,rows};
+ const [customLabels,wallet,allocations]=await Promise.all([
+  readPopDisplayLabels(db).catch(()=>noPopLabels),
+  ["list","funding"].includes(section)?read("SELECT w.* FROM pop_wallet_balances w JOIN pops p ON p.id=w.pop_id ORDER BY p.name").catch(()=>null):null,
+  section==="settlement"?read("SELECT a.*, p.name AS pop_name FROM pop_payment_allocations a JOIN pops p ON p.id=a.pop_id AND p.branch_id=a.branch_id ORDER BY a.created_at DESC LIMIT 200").catch(()=>null):null,
+ ]);
+ const popLabels={pop:customLabels.pop||"POP",master:customLabels.master||"Master POP",sub:customLabels.sub||"Sub-POP"};
+ const editWallet=unrestricted&&hasPermission(actor,"payments.settlement.settings");
+ return {popLabels,editWallet,wallet:wallet?.results||[],allocations:allocations?.results||[],walletReady:wallet!==null,extensionSections:section==="funding"?await formSections(db,"expense"):[],section,meta:sections[section],pops:pops.results,packages:packages.results,zones:zones.results,subzones:subzones.results,boxes:boxes.results,rows};
 }
 
 export async function action({context,params,request}:ActionFunctionArgs){
@@ -107,6 +117,23 @@ export async function action({context,params,request}:ActionFunctionArgs){
    if(!allowed)return Response.json({error:"POP outside assigned branch scope"},{status:403});
   }
  }
+ if(section==="list"&&intent==="wallet_policy"){
+  if(!["admin","super_admin"].includes(actor.role)||!hasPermission(actor,"payments.settlement.settings"))return Response.json({error:"POP financial settings permission required."},{status:403});
+  const id=parsePopId(f.get("id")),rawParent=str("parent_pop_id",32),parent=rawParent?parsePopId(rawParent):null;
+  const mode=str("wallet_mode",20),credit=popMinor(f.get("credit_limit")),reserve=popMinor(f.get("reserve_floor"));
+  if(!id||(rawParent&&!parent)||!["unmanaged","prepaid","postpaid"].includes(mode)||credit===null||reserve===null||((mode!=="postpaid")&&credit!==0))
+    return Response.json({error:"Invalid hierarchy, credit limit, reserve or wallet mode."},{status:400});
+  try{
+   const [r]=await db.batch([
+    db.prepare(`UPDATE pops SET parent_pop_id=?,wallet_mode=?,credit_limit_minor=?,reserve_floor_minor=?,updated_at=datetime('now')
+                  WHERE id=? AND branch_id IS NOT NULL`).bind(parent,mode,credit,reserve,id),
+    db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+                 SELECT ?,'pop.wallet.policy','pop','pop',?,? WHERE changes()=1`).bind(actor.staffId,String(id),JSON.stringify({parent,mode,credit,reserve}))
+   ]);
+   if(!r.meta?.changes)return Response.json({error:"Assign this POP to a branch first."},{status:409});
+  }catch{return Response.json({error:"Invalid Master POP or hierarchy conflict. Parent must be an active Master POP in this branch."},{status:409});}
+  return Response.redirect(new URL("/pop/list",request.url),303);
+ }
  if(section==="add"||section==="list"){
   const name=str("name",120),code=str("pop_code",40).toUpperCase(),status=str("status",20),zone=num("zone_id")||null,sub=num("sub_zone_id")||null,box=num("box_id")||null;
   if(intent==="status"){const rawId=f.get("id");const id=num("id");if(rawId===null||!/^[0-9]+$/.test(String(rawId).trim())||!Number.isSafeInteger(id)||id<=0||!["active","inactive","maintenance"].includes(status))return Response.json({error:"Invalid POP status"},{status:400});const isAdmin=actor.role==="admin"||actor.role==="super_admin";const result=await db.prepare(isAdmin?"UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=?":"UPDATE pops SET status=?,updated_at=datetime('now') WHERE id=? AND EXISTS (SELECT 1 FROM staff_branch_scopes sc WHERE sc.staff_id=? AND sc.branch_id=pops.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=pops.id))").bind(...(isAdmin?[status,id]:[status,id,actor.staffId])).run();if(!result.meta?.changes)return Response.json({error:"POP not found"},{status:404});await audit("pop.status","pop",String(id),{status});return Response.redirect(new URL("/pop/list",request.url),303);}
@@ -120,6 +147,57 @@ export async function action({context,params,request}:ActionFunctionArgs){
   else if(sub){const r=await db.prepare("SELECT id FROM config_options WHERE id=? AND category='sub-zone' AND parent_id=?").bind(sub,zone).first();if(!r)return Response.json({error:"Selected Sub Zone does not belong to this Zone."},{status:400});}
   try{const result=await db.prepare("INSERT INTO pops(pop_code,name,address,zone_id,sub_zone_id,box_id,contact_person,phone,status,notes) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(code,name,str("address",300)||null,zone,sub,box,str("contact_person",120)||null,str("phone",30)||null,["active","inactive","maintenance"].includes(status)?status:"active",str("notes",1000)||null).run();await audit("pop.create","pop",String(result.meta?.last_row_id||""),{code,name,zone,sub,box});}catch{return Response.json({error:"Could not save POP. POP code must be unique."},{status:409});}
   return Response.redirect(new URL("/pop/list",request.url),303);
+ }
+ if(section==="tariff-config"&&intent==="package_tariff"){
+  if(!["admin","super_admin"].includes(actor.role)||!hasPermission(actor,"payments.settlement.settings"))return Response.json({error:"POP financial settings permission required."},{status:403});
+  const packageId=parsePopId(f.get("package_id")),name=str("name",120),from=str("effective_from",10),to=str("effective_to",10);
+  const buy=popMinor(f.get("admin_buy")),rate=popMinor(f.get("pop_rate")),mrp=popMinor(f.get("customer_mrp"));
+  if(!packageId||!name||!validPopDate(from)||(to&&(!validPopDate(to)||to<from))||buy===null||rate===null||mrp===null||rate<buy||mrp<rate||mrp===0)
+    return Response.json({error:"Enter valid dates and rates with Admin Buy ≤ POP Rate ≤ Customer MRP."},{status:400});
+  const [result]=await db.batch([
+   db.prepare(`INSERT INTO pop_tariffs(pop_id,name,monthly_charge,effective_from,effective_to,status,notes,package_id,admin_buy_minor,pop_rate_minor,customer_mrp_minor)
+   SELECT p.id,?,?,?,?, 'active',?,?,?,?,? FROM pops p
+   WHERE p.id=? AND p.branch_id IS NOT NULL AND EXISTS(SELECT 1 FROM packages WHERE id=? AND is_active=1)
+   AND NOT EXISTS(SELECT 1 FROM pop_tariffs t WHERE t.pop_id=p.id AND t.package_id=? AND t.status='active'
+      AND COALESCE(t.effective_from,'0000-01-01')<=COALESCE(?,'9999-12-31') AND COALESCE(t.effective_to,'9999-12-31')>=?)`)
+   .bind(name,rate/100,from,to||null,str("notes",500)||null,packageId,buy,rate,mrp,popId,packageId,packageId,to||null,from),
+   db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+    SELECT ?,'pop.tariff.package','pop','pop',?,? WHERE changes()=1`).bind(actor.staffId,String(popId),JSON.stringify({packageId,from,to,buy,rate,mrp}))
+  ]);
+  if(!result.meta?.changes)return Response.json({error:"Overlapping tariff, inactive package, or missing Branch/POP."},{status:409});
+  return Response.redirect(new URL("/pop/tariff-config",request.url),303);
+ }
+ if(section==="tariff-config"&&intent==="close_package_tariff"){
+  if(!["admin","super_admin"].includes(actor.role)||!hasPermission(actor,"payments.settlement.settings"))return Response.json({error:"POP financial settings permission required."},{status:403});
+  const id=parsePopId(f.get("tariff_id")),date=str("effective_to",10);
+  if(!id||!validPopDate(date))return Response.json({error:"Select a valid effective end date."},{status:400});
+  const [r]=await db.batch([
+   db.prepare(`UPDATE pop_tariffs SET effective_to=? WHERE id=? AND pop_id=? AND package_id IS NOT NULL AND effective_from<=?
+    AND (effective_to IS NULL OR effective_to>?) AND ?>=date('now')`).bind(date,id,popId,date,date,date),
+   db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+     SELECT ?,'pop.tariff.close','pop','tariff',?,? WHERE changes()=1`).bind(actor.staffId,String(id),JSON.stringify({popId,date}))
+  ]);
+  if(!r.meta?.changes)return Response.json({error:"Only future-effective closure of an active package tariff is allowed."},{status:409});
+  return Response.redirect(new URL("/pop/tariff-config",request.url),303);
+ }
+ if(section==="funding"&&intent==="wallet_funding"){
+  if(!["admin","super_admin"].includes(actor.role)||!hasPermission(actor,"payments.settlement.settings"))return Response.json({error:"POP financial settings permission required."},{status:403});
+  const value=popMinor(f.get("amount")),date=str("entry_date",10),ref=str("reference",100),description=str("description",300);
+  if(!value||!validPopDate(date)||!ref||!description)return Response.json({error:"Enter positive funding amount, confirmed reference, date and description."},{status:400});
+  try{
+   await db.batch([db.prepare("INSERT INTO pop_funding(pop_id,entry_type,amount,reference,description,entry_date,wallet_approved) VALUES(?,'funding',?,?,?,?,1)").bind(popId,value/100,ref,description,date),
+    db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+    VALUES(?,'pop.wallet.funding','pop','pop',?,?)`).bind(actor.staffId,String(popId),JSON.stringify({ref,value,date}))
+   ]);
+  }catch{return Response.json({error:"Duplicate reference or funding not available."},{status:409});}
+  return Response.redirect(new URL("/pop/funding",request.url),303);
+ }
+ if(section==="settlement"&&(intent==="approve_allocation"||intent==="release_allocation")){
+  if(!["admin","super_admin"].includes(actor.role)||!hasPermission(actor,"payments.settlement.settings"))return Response.json({error:"POP financial settings permission required."},{status:403});
+  const id=parsePopId(f.get("allocation_id"));
+  if(!id||!await resolvePopAllocation(db,popId,id,actor.staffId,intent==="approve_allocation"?"approve":"release"))
+    return Response.json({error:"No matching eligible posted settlement or hold to release."},{status:409});
+  return Response.redirect(new URL("/pop/settlement",request.url),303);
  }
  if(section==="tariff-config"){
   const name=str("name",120),charge=Number(f.get("monthly_charge")),from=str("effective_from",10),to=str("effective_to",10);
@@ -168,13 +246,47 @@ function Table({headers,rows,t}:{headers:string[];rows:any[];t?:(value:string)=>
 export default function PopPage(){
   const { t } = useUiLanguage();
  const [expense,setExpense]=useState(false);
- const {extensionSections,section,meta,pops,packages,zones,subzones,boxes,rows}=useLoaderData<typeof loader>();
+ const [pool,setPool]=useState<number|null>(null);
+ const {extensionSections,section,meta,pops,packages,zones,subzones,boxes,rows,allocations,editWallet,wallet,walletReady,popLabels}=useLoaderData<typeof loader>();
+ const actionData=useActionData<typeof action>() as {error?:string}|undefined;
+ const amount=(value:unknown)=>value==null?"—":(Number(value)/100).toFixed(2);
  const fields=(labels:string[])=>labels.map(x=><label key={x} style={{display:"grid",gap:5,fontSize:12,color:"#475569",textTransform:"capitalize"}}>{x.replaceAll("_"," ")}<input name={x} style={input}/></label>);
  return <div style={{maxWidth:1200}}>
- <div style={{marginBottom:18}}><div style={{fontSize:12,color:"#718096"}}>JupiterBD ERP / POP</div><h1 style={{fontSize:25,margin:"7px 0"}}>{meta.title}</h1><p style={{color:"#64748b"}}>{meta.description}</p></div>
- <nav style={{display:"flex",gap:7,flexWrap:"wrap",marginBottom:18}}>{Object.entries(sections).map(([key,v])=><Link key={key} to={"/pop/"+key} style={{padding:"8px 11px",borderRadius:8,background:section===key?"#941b81":"#e8eef8",color:section===key?"white":"#334155",fontSize:12,fontWeight:700}}>{v.title}</Link>)}</nav>
+ <div style={{marginBottom:18}}><div style={{fontSize:12,color:"#718096"}}>ERP / {popLabels.pop}</div><h1 style={{fontSize:25,margin:"7px 0"}}>{meta.title.replace(/Branch|POP/g,popLabels.pop)}</h1><p style={{color:"#64748b"}}>{meta.description}</p></div>
+ <nav style={{display:"flex",gap:7,flexWrap:"wrap",marginBottom:18}}>{Object.entries(sections).map(([key,v])=><Link key={key} to={"/pop/"+key} style={{padding:"8px 11px",borderRadius:8,background:section===key?"#941b81":"#e8eef8",color:section===key?"white":"#334155",fontSize:12,fontWeight:700}}>{v.title.replace(/Branch|POP/g,popLabels.pop)}</Link>)}</nav>
  <section style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:12,padding:18,marginBottom:18}}>
  {section==="add"&&<Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:10}}>{fields(["pop_code","name","address","contact_person","phone"])}<label style={{display:"grid",gap:5}}>{t("Zone")}<select name="zone_id" style={input}><option value="">{t("Select Zone")}</option>{zones.map((z:any)=><option value={z.id} key={z.id}>{z.name}</option>)}</select></label><label style={{display:"grid",gap:5}}>{t("Sub Zone")}<select name="sub_zone_id" style={input}><option value="">{t("Select Sub Zone")}</option>{subzones.map((z:any)=><option value={z.id} key={z.id}>{z.name}</option>)}</select></label><label style={{display:"grid",gap:5}}>{t("Box")}<select name="box_id" style={input}><option value="">{t("Select Box")}</option>{boxes.map((z:any)=><option value={z.id} key={z.id}>{z.name}</option>)}</select></label><label style={{display:"grid",gap:5}}>{t("Status")}<select name="status" style={input}><option>active</option><option>inactive</option><option>maintenance</option></select></label><label style={{display:"grid",gap:5}}>{t("Notes")}<input name="notes" style={input}/></label><button style={btn}>{t("Save POP")}</button></Form>}
+ {section==="list"&&pops.map((p:any)=><details key={"pool-"+p.id} name="pool-pop" onToggle={e=>{if(e.currentTarget.open)setPool(p.id);else setPool(value=>value===p.id?null:value);}}><summary>{p.name} · Shared Bandwidth Pool</summary>{pool===p.id&&<PopBandwidthPoolControl popId={p.id}/>}</details>)}
+ {section==="list"&&walletReady&&editWallet&&<details><summary>{popLabels.pop} hierarchy and wallet policy</summary>
+  {pops.filter((p:any)=>p.branch_id!==null).map((p:any)=><Form key={p.id} method="post" style={{display:"flex",gap:8,flexWrap:"wrap",margin:"10px 0"}}>
+   <input type="hidden" name="intent" value="wallet_policy"/><input type="hidden" name="id" value={p.id}/>
+   <strong>{p.name} · {p.parent_pop_id?popLabels.sub:popLabels.master}</strong>
+   <label>{popLabels.master} <select name="parent_pop_id" defaultValue={p.parent_pop_id??""}><option value="">No parent</option>{pops.filter((q:any)=>q.id!==p.id&&q.branch_id===p.branch_id&&!q.parent_pop_id&&q.status==="active").map((q:any)=><option key={q.id} value={q.id}>{q.name}</option>)}</select></label>
+   <label>Wallet mode <select name="wallet_mode" defaultValue={p.wallet_mode}><option value="unmanaged">Unmanaged</option><option value="prepaid">Prepaid</option><option value="postpaid">Postpaid</option></select></label>
+   <label>Credit limit <input type="number" min="0" step=".01" name="credit_limit" required defaultValue={amount(p.credit_limit_minor)}/></label>
+   <label>Reserve floor <input type="number" min="0" step=".01" name="reserve_floor" required defaultValue={amount(p.reserve_floor_minor)}/></label>
+   <button>Save policy</button>
+  </Form>)}
+ </details>}
+ {section==="tariff-config"&&editWallet&&<details open><summary>{popLabels.pop} Package Tariff Matrix</summary>
+  <Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:10}}>
+   <input type="hidden" name="intent" value="package_tariff"/><PopSelect pops={pops} t={t}/>
+   <label>Package <select name="package_id" required><option value="">Select package</option>{packages.filter((p:any)=>p.is_active).map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+   {fields(["name","admin_buy","pop_rate","customer_mrp","notes"])}
+   <label>Effective from <input type="date" name="effective_from" required/></label><label>Effective to <input type="date" name="effective_to"/></label><button style={btn}>Save package tariff</button>
+  </Form>
+  <Table headers={[popLabels.pop,"Package","Admin Buy Rate",popLabels.pop+" Rate","Customer MRP","From","To","Actions"]} rows={rows.filter(r=>r.package_id).map(r=>({id:r.id,POP:r.pop_name,Package:packages.find((p:any)=>p.id===r.package_id)?.name||r.package_id,Buy:amount(r.admin_buy_minor),Cost:amount(r.pop_rate_minor),MRP:amount(r.customer_mrp_minor),From:r.effective_from,To:r.effective_to,Edit:<Form method="post"><input type="hidden" name="intent" value="close_package_tariff"/><input type="hidden" name="pop_id" value={r.pop_id}/><input type="hidden" name="tariff_id" value={r.id}/><input type="date" required name="effective_to" aria-label="New effective end"/><button>Close tariff</button></Form>}))}/>
+ </details>}
+ {section==="funding"&&walletReady&&<details open><summary>{popLabels.pop} Wallet and Reserved Balance</summary>
+  <Table headers={[popLabels.pop,"Mode","Available (incl. approved credit)","Held"]} rows={wallet.map((w:any)=>({id:w.pop_id,POP:(pops as any[]).find(p=>p.id===w.pop_id)?.name,Mode:w.wallet_mode,Available:amount(w.available_minor),Held:amount(w.held_minor)}))}/>
+  {editWallet&&<Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:10}}><input type="hidden" name="intent" value="wallet_funding"/><PopSelect pops={pops} t={t}/>{fields(["amount","reference","description"])}<label>Confirmed date <input type="date" name="entry_date" required/></label><button style={btn}>Record confirmed wallet funding</button></Form>}
+ </details>}
+ {section==="settlement"&&<details open><summary>{popLabels.pop} verified allocation ledger</summary>
+  {editWallet&&<Link to="/settings/payments#pop-settlement-rules">Settlement Rules</Link>}
+  <Table headers={[popLabels.pop,"Gross","Admin Cost","Company Due","Commission","Hold","Mode","Status","Actions"]}
+  rows={allocations.map((a:any)=>({id:a.payment_settlement_id,POP:a.pop_name,Gross:amount(a.gross_minor),Cost:amount(a.admin_buy_minor),Due:amount(a.company_minor),Commission:amount(a.commission_minor),Hold:amount(a.released_at?0:a.hold_minor),Mode:a.mode,Status:a.status,Actions:editWallet&&(a.status==="pending"?a.mode==="manual":a.hold_minor>0&&!a.released_at)?<Form method="post"><input type="hidden" name="intent" value={a.status==="pending"?"approve_allocation":"release_allocation"}/><input type="hidden" name="pop_id" value={a.pop_id}/><input type="hidden" name="allocation_id" value={a.payment_settlement_id}/><button>{a.status==="pending"?"Approve internal allocation":"Release reserve"}</button></Form>:null}))}/>
+ </details>}
+ {actionData?.error&&<p role="alert">{actionData.error}</p>}
  {section==="tariff-config"&&<><Form method="post" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:10}}><PopSelect pops={pops} t={t}/>{fields(["name","monthly_charge","effective_from","effective_to","notes"])}<label>{t("Status")}<select name="status" style={input}><option>active</option><option>inactive</option></select></label><button style={btn}>{t("Add Tariff")}</button></Form><div style={{marginTop:18}}><Table headers={["POP","Tariff","Monthly charge","From","To","Status","Notes"]} rows={rows.map((r:any)=>({id:r.id,POP:r.pop_name,Tariff:r.name,Charge:"৳"+r.monthly_charge,From:r.effective_from,To:r.effective_to,Status:r.status,Notes:r.notes}))} t={t}/></div></>}
  {section==="package"&&<Table headers={["Package","Speed","Price","Duration","Status"]} rows={packages.map((p:any)=>({id:p.id,Package:p.name,Speed:p.speed_mbps+" Mbps",Price:"৳"+p.price,Duration:p.duration_days+" days",Status:p.is_active?"Active":"Inactive"}))} t={t}/>}
  {section==="list"&&<><Table headers={["Code","POP","Zone","Sub Zone","Box","Address","Phone","Status"]} rows={pops.map((p:any)=>({id:p.id,Code:p.pop_code,POP:p.name,Zone:p.zone_name,SubZone:p.sub_zone_name,Box:p.box_name,Address:p.address,Phone:p.phone,Status:p.status}))} t={t}/><div style={{marginTop:12}}>{pops.map((p:any)=><Form key={p.id} method="post" style={{display:"inline-flex",gap:6,margin:"4px 6px 4px 0"}}><input type="hidden" name="intent" value="status"/><input type="hidden" name="id" value={p.id}/><select name="status" defaultValue={p.status} style={{...input,width:150}}><option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="maintenance">{t("Maintenance")}</option></select><button style={{...btn,padding:"8px 10px"}}>Update {p.pop_code}</button></Form>)}</div></>}

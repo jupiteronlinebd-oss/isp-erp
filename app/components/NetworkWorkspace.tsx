@@ -1,3 +1,4 @@
+import { HotspotRouterSettings } from "./HotspotSettings";
 import { useUiLanguage } from "../lib/use-ui-language";
 import { buildMikrotikTelemetrySource } from "../lib/mikrotik-telemetry-source";
 import { useEffect, useState } from "react";
@@ -109,7 +110,7 @@ const [data, setData] = useState<Payload | null>(null);
     const refresh = async () => {
       try {
         const r = await fetch("/api/network-ingest/status", { headers: { Accept: "application/json" }, cache: "no-store" });
-        const j = await r.json();
+        const j = await r.json() as Record<string, any>;
         if (!r.ok || !j.success) throw new Error(j.error || t("Telemetry setup load failed"));
         if (active) { setIngestData(j); setIngestError(""); }
       } catch (e) {
@@ -126,12 +127,12 @@ const [data, setData] = useState<Payload | null>(null);
     setIngestBusy(true); setExistingSenderToken(""); setIngestToken(""); setIngestMessage("");
     try {
       const r = await fetch("/api/network-ingest/credentials", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ router_id: Number(ingestRouter), device_ids: ingestDevices }) });
-      const j = await r.json();
+      const j = await r.json() as Record<string, any>;
       if (!r.ok || !j.success) throw new Error(j.error || t("Could not generate the token."));
       setIngestToken(j.token);
       setIngestMessage(t("Token generated. Copy it now and store it in the router's secure script; it will not be shown again."));
       const refresh = await fetch("/api/network-ingest/status", { cache: "no-store" });
-      const data = await refresh.json(); if (data.success) setIngestData(data);
+      const data = await refresh.json() as Record<string, any>; if (data.success) setIngestData(data);
     } catch (e) { setIngestMessage(e instanceof Error ? e.message : t("Could not generate the token.")); }
     finally { setIngestBusy(false); }
   };
@@ -171,7 +172,7 @@ const [data, setData] = useState<Payload | null>(null);
       setInterfaceLoading(true);
       try{
         const r=await fetch("/api/mikrotik/interfaces?router_id="+encodeURIComponent(interfaceRouter),{headers:{Accept:"application/json"},cache:"no-store"});
-        const j=await r.json();
+        const j=await r.json() as Record<string, any>;
         if(!r.ok||!j.success)throw new Error(j.error||"Interface polling failed");
         if(active){setInterfaceData(j);setInterfaceError("");}
       }catch(e){if(active)setInterfaceError(e instanceof Error?e.message:t("Router interface data unavailable"));}
@@ -187,7 +188,7 @@ const [data, setData] = useState<Payload | null>(null);
     let active = true;
     fetch("/api/network-topology", { headers: { Accept: "application/json" }, cache: "no-store" })
       .then(async (r) => {
-        const j = await r.json();
+        const j = await r.json() as Record<string, any>;
         if (!r.ok || !j.success) throw new Error(j.message || t("Topology load failed"));
         if (active) setData(j.data);
       })
@@ -305,6 +306,7 @@ const [data, setData] = useState<Payload | null>(null);
       </div>
     )}
     {isMikroTikView&&ingestError&&<p role="alert">{ingestError}</p>}
+    {view==="setup"&&<HotspotRouterSettings/>}
     {view==="setup"&&<section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>{t("CGNAT/Private IP support: The router sends heartbeat and device status to Cloudflare over HTTPS. No inbound UDP or public router port is required.")}</p>

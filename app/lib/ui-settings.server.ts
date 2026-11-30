@@ -7,22 +7,44 @@ import type {UiConfig,UiNavItem} from "./ui-types";
 
 export type UiEnv=AuthEnv & {BRAND_ASSETS:R2Bucket;BACKUPS:R2Bucket};
 type Snapshot={revision:number;config:UiConfig};
-export async function published(db:D1Database,cache?:KVNamespace):Promise<Snapshot>{
+type PublishedCache=Pick<KVNamespace,"get"|"put">;
+// The existing installation identity is provisioned independently of browser
+// requests. Missing or invalid identity disables shared caching, not ERP reads.
+export function uiRevisionCacheKey(tenantId:unknown,revision:number):string|null {
+ if(typeof tenantId!=="string"||!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(tenantId)||!Number.isSafeInteger(revision)||revision<1)return null;
+ return "ui:v1:tenant:"+tenantId+":menu:r:"+revision;
+}
+export async function published(db:D1Database,cache?:PublishedCache):Promise<Snapshot>{
  let top:{revision_id:number|null}|null;
  try{top=await db.prepare("SELECT revision_id FROM erp_ui_publication WHERE singleton=1").first<{revision_id:number|null}>();}
  catch(e){if(!String(e).includes("no such table"))throw e;return {revision:0,config:defaultUi()};}
  const revision=top?.revision_id||0;
  if(!revision)return {revision:0,config:defaultUi()};
- const key="ui:v1:jupiterbd:r:"+revision;
+ let key:string|null=null,tenantId:string|undefined;
  if(cache){
-   const cached=await cache.get<Snapshot>(key,"json").catch(()=>null);
-   if(cached?.revision===revision&&cached.config)return cached;
+  try{
+   const identity=await db.prepare("SELECT tenant_id FROM nms_connection_tenant WHERE singleton=1").first<{tenant_id:string}>();
+   tenantId=identity?.tenant_id;
+   key=uiRevisionCacheKey(tenantId,revision);
+  }catch{/* Legacy or unavailable installation identity: never use shared cache. */}
+ }
+ if(cache&&key){
+  try{
+   const cached=await cache.get<{schemaVersion:number;tenantId:string;revision:number;config:UiConfig}>(key,"json");
+   if(cached?.schemaVersion===1&&cached.tenantId===tenantId&&cached.revision===revision){
+    validateUi(cached.config);
+    return {revision,config:cached.config};
+   }
+  }catch{/* Unavailable or malformed cache: read the authoritative revision. */}
  }
  const row=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(revision).first<{config_json:string}>();
  if(!row)throw new Error("Published revision is missing");
  const config=JSON.parse(row.config_json) as UiConfig;
- if(cache){const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(row.config_json));
-   await cache.put(key,JSON.stringify({schemaVersion:1,revision,config,sha256:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")}),{expirationTtl:86400}).catch(()=>{});}
+ // The publication pointer is always read from D1; publishing/restore/reset
+ // selects a new immutable key immediately. Old entries expire naturally.
+ if(cache&&key){
+  try{await cache.put(key,JSON.stringify({schemaVersion:1,tenantId,revision,config}),{expirationTtl:86400});}catch{}
+ }
  return {revision,config};
 }
 export async function requireUi(env:UiEnv,request:Request,permission:string){
@@ -91,17 +113,50 @@ export async function editPage(env:UiEnv,staff:StaffSession){
  return {config:draft?JSON.parse(draft.config_json) as UiConfig:state.config,base:draft?draft.base_revision:state.revision||null,version:draft?.version||0,
  revision:state.revision,history:history.results,permissions:staff.permissions,role:staff.role};
 }
+// Reuse immutable publication history; a layout reset never changes branding,
+// forms, permissions, invoices, credentials or data-bearing menu identities.
+export function replaceMenuAndCards(current:UiConfig,desired:UiConfig):UiConfig {
+ const items=structuredClone(desired.navigation.items.length?desired.navigation.items:
+   current.navigation.items.length?defaultMenu():[]);
+ const seen=new Set<string>();
+ const collect=(nodes:UiNavItem[])=>{for(const n of nodes){seen.add(n.key);collect(n.children);}};
+ collect(items);
+ // The existing SQL guards require linked and business menu IDs to survive.
+ // Keep all absent identities hidden instead of removing or remapping them.
+ const retain=(nodes:UiNavItem[])=>{for(const n of nodes){
+   if(!seen.has(n.key)){items.push({...structuredClone(n),visible:false,children:[]});seen.add(n.key);}
+   retain(n.children);
+ }};
+ retain(current.navigation.items);
+ return {...current,navigation:{...desired.navigation,items},widgets:structuredClone(desired.widgets)};
+}
 export async function persist(env:UiEnv,request:Request){
  const staff=await requireUi(env,request,"ui.customize");
  const type=request.headers.get("content-type")||"";if(!type.startsWith("application/json"))throw new Response("JSON required",{status:415});
  if(Number(request.headers.get("content-length")||0)>830000)throw new Response("Settings too large",{status:413});
  const raw=await request.text();if(raw.length>830000)throw new Response("Settings too large",{status:413});
  const body=JSON.parse(raw); const {op,base,version}=body;
- if(!["draft","publish","import","reset","restore"].includes(op)||!(base===null||Number.isSafeInteger(base))||!Number.isSafeInteger(version)||version<0)throw Error("Invalid settings request");
+ if(!["draft","publish","import","reset","restore","layout-reset","layout-undo"].includes(op)||!(base===null||Number.isSafeInteger(base))||!Number.isSafeInteger(version)||version<0)throw Error("Invalid settings request");
  const db=env.DB;
- if(op!=="draft"&&!hasPermission(staff,"ui.publish")||op==="reset"&&!hasPermission(staff,"ui.reset")||op==="import"&&!hasPermission(staff,"ui.settings.import"))throw new Response("Permission required",{status:403});
+ if(op!=="draft"&&!hasPermission(staff,"ui.publish")||(op==="reset"||op==="layout-reset")&&!hasPermission(staff,"ui.reset")||op==="import"&&!hasPermission(staff,"ui.settings.import"))throw new Response("Permission required",{status:403});
+ const storedOperation=op==="layout-reset"?"reset":op==="layout-undo"?"restore":op;
  let config:UiConfig;
- if(op==="restore"){const old=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(Number(body.restore)).first<{config_json:string}>();if(!old)throw Error("Revision not found");config=JSON.parse(old.config_json);}
+ if(op==="layout-reset"||op==="layout-undo"){
+  // Use the immutable requested base, not whichever revision happens to be
+  // current now. The existing DB trigger rejects stale concurrent publications.
+  if(base===null||base<1)throw Error("No published layout to recover");
+  const snapshot=await db.prepare("SELECT parent_id,config_json FROM erp_ui_revisions WHERE id=?").bind(base).first<{parent_id:number|null;config_json:string}>();
+  if(!snapshot)throw Error("Layout revision not found");
+  const current=JSON.parse(snapshot.config_json) as UiConfig;
+  let desired=defaultUi();
+  if(op==="layout-undo"&&snapshot?.parent_id!=null){
+   const previous=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(snapshot.parent_id).first<{config_json:string}>();
+   if(!previous)throw Error("Previous layout revision not found");
+   desired=JSON.parse(previous.config_json) as UiConfig;
+  }
+  config=replaceMenuAndCards(current,desired);
+ }
+ else if(op==="restore"){const old=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(Number(body.restore)).first<{config_json:string}>();if(!old)throw Error("Revision not found");config=JSON.parse(old.config_json);}
  else if(op==="reset"){
   const current=(await published(db)).config;config=defaultUi();
   const linked=await db.prepare("SELECT DISTINCT entity,field_key FROM erp_ui_field_values UNION SELECT entity,field_key FROM erp_ui_record_links WHERE kind='option'").all<{entity:string;field_key:string}>();
@@ -124,11 +179,11 @@ export async function persist(env:UiEnv,request:Request){
  return {version:version+1,revision:base};}
  const id=String(body.requestId||"");if(!/^[a-f0-9-]{36}$/i.test(id))throw Error("Invalid publication ID");
  const replay=await db.prepare("SELECT id,parent_id,operation,actor_id,config_json FROM erp_ui_revisions WHERE request_id=?").bind(id).first<any>();
- if(replay){if(replay.actor_id!==staff.staffId||replay.parent_id!==base||replay.operation!==op||replay.config_json!==json)throw new Response("Request ID conflict",{status:409});return {revision:replay.id,version:0};}
+ if(replay){if(replay.actor_id!==staff.staffId||replay.parent_id!==base||replay.operation!==storedOperation||replay.config_json!==json)throw new Response("Request ID conflict",{status:409});return {revision:replay.id,version:0};}
  const statements:D1PreparedStatement[]=[];
  for(const form of config.forms)for(const section of form.sections)for(const f of section.fields)if(f.source==="custom"){
  statements.push(db.prepare("INSERT INTO erp_ui_field_keys(entity,field_key,value_type) VALUES(?,?,?) ON CONFLICT(entity,field_key) DO UPDATE SET value_type=excluded.value_type WHERE value_type<>excluded.value_type").bind(form.entity,f.key,f.type));}
- statements.push(db.prepare("INSERT INTO erp_ui_revisions(parent_id,request_id,operation,actor_id,config_json) VALUES(?,?,?,?,?) RETURNING id").bind(base,id,op,staff.staffId,json));
+ statements.push(db.prepare("INSERT INTO erp_ui_revisions(parent_id,request_id,operation,actor_id,config_json) VALUES(?,?,?,?,?) RETURNING id").bind(base,id,storedOperation,staff.staffId,json));
  const at=statements.length-1;
  if(config.branding.loginLogoAsset)statements.push(db.prepare("INSERT OR IGNORE INTO erp_ui_asset_refs(revision_id,asset_id) SELECT id,? FROM erp_ui_revisions WHERE request_id=?").bind(config.branding.loginLogoAsset,id));
  statements.push(db.prepare("DELETE FROM erp_ui_drafts WHERE actor_id=? AND version=?").bind(staff.staffId,version));

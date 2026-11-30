@@ -70,6 +70,54 @@ async function main(){
   const rev=await save('1','publish',cfg);
   assert.ok(rev.revision>0);
   const state=await service.published(DB);
+  // Shared cache with two independently provisioned tenant databases whose
+  // immutable UI revisions happen to have the same numeric ID.
+  const shared=new Map(), reads=[], writes=[];
+  const cache={get:async(key,format)=>{reads.push(key);assert.equal(format,"json");return shared.has(key)?JSON.parse(shared.get(key)):null;},
+    put:async(key,value,options)=>{writes.push(key);assert.equal(options.expirationTtl,86400);shared.set(key,value);}};
+  const tenantFixture=(tenantId,title)=>{
+    let revision=1,configReads=0;
+    const db={
+      prepare(query){
+        return {
+          first:async()=>{
+            if(query.includes("erp_ui_publication"))return {revision_id:revision};
+            if(query.includes("nms_connection_tenant"))return tenantId==null?null:{tenant_id:tenantId};
+            throw Error("unexpected query");
+          },
+          bind(id){
+            assert.equal(id,revision);
+            return {first:async()=>{
+              configReads++;
+              return {config_json:JSON.stringify({...cfg,branding:{...cfg.branding,companyName:title+" "+id}})};
+            }};
+          }
+        };
+      }
+    };
+    return {db,advance(){revision++;},reads:()=>configReads};
+  };
+  const a=tenantFixture("fixture-isp-a","ISP A"),b=tenantFixture("fixture-isp-b","ISP B"),unbound=tenantFixture(null,"Unbound");
+  shared.set("ui:v1:jupiterbd:r:1",JSON.stringify({revision:1,config:cfg}));
+  assert.equal((await service.published(a.db,cache)).config.branding.companyName,"ISP A 1");
+  assert.equal((await service.published(b.db,cache)).config.branding.companyName,"ISP B 1");
+  assert.equal((await service.published(a.db,cache)).config.branding.companyName,"ISP A 1");
+  assert.equal(a.reads(),1);assert.equal(b.reads(),1);
+  assert.notEqual(writes[0],writes[1]);
+  assert.equal(writes[0],"ui:v1:tenant:fixture-isp-a:menu:r:1");
+  assert.ok(!reads.includes("ui:v1:jupiterbd:r:1"));
+  shared.set(writes[0],shared.get(writes[1]));
+  assert.equal((await service.published(a.db,cache)).config.branding.companyName,"ISP A 1");
+  assert.equal(a.reads(),2);
+  const before=reads.length+writes.length;
+  assert.equal((await service.published(unbound.db,cache)).config.branding.companyName,"Unbound 1");
+  assert.equal(reads.length+writes.length,before);
+  for(const invalid of [null,undefined,"","a:b","../a","a\n","A"]){assert.equal(service.uiRevisionCacheKey(invalid,1),null);}
+  a.advance();
+  assert.equal((await service.published(a.db,cache)).config.branding.companyName,"ISP A 2");
+  assert.equal((await service.published(b.db,cache)).config.branding.companyName,"ISP B 1");
+  assert.equal((await service.published(a.db,{get:async()=>{throw Error("offline")},put:async()=>{throw Error("offline")}})).config.branding.companyName,"ISP A 2");
+  console.log("PASS: published cache tenant/revision isolation, wrong-tenant envelope rejection, legacy/unbound bypass and cache outage fallback");
   const projection=await service.staffProjection(DB,staff2,state);
   assert.deepEqual(projection.billReceiveDesign,design);
   assert.equal((await service.staffProjection(DB,staff2,{...state,config:{...state.config,billReceiveDesign:{palette:{light:{}}}}})).billReceiveDesign,undefined);
@@ -88,6 +136,34 @@ async function main(){
   assert.ok(!html.includes('<form')&&!html.includes('<input'));
   const restored=await save('1','restore',cfg,rev.revision,0,'https://erp.example',rev.revision);
   assert.ok(restored.revision>rev.revision);
+  // Layout-only recovery reuses the real immutable revision/audit triggers.
+  const navItem={key:"fixture-linked-menu",label:{en:"Fixture menu",bn:"পরীক্ষা"},icon:"menu",routeKey:null,visible:true,children:[]};
+  const custom={...cfg,branding:{...cfg.branding,companyName:"Fixture custom branding"},navigation:{...cfg.navigation,behavior:"mini",items:[navItem]}};
+  const publishedLayout=await save("1","publish",custom,restored.revision);
+  db.exec("INSERT INTO customers(id) VALUES(91)");
+  db.prepare("INSERT INTO erp_ui_record_links(kind,resource_key,customer_id) VALUES('menu',?,91)").run(navItem.key);
+  await assert.rejects(save("2","layout-reset",custom,publishedLayout.revision),e=>e.status===403);
+  const resetLayout=await save("1","layout-reset",defaults,publishedLayout.revision);
+  const resetState=await service.published(DB);
+  assert.equal(resetState.revision,resetLayout.revision);
+  assert.equal(resetState.config.navigation.behavior,defaults.navigation.behavior);
+  assert.equal(resetState.config.navigation.items.find(n=>n.key===navItem.key).visible,false);
+  assert.deepEqual(resetState.config.branding,custom.branding);
+  assert.deepEqual(resetState.config.forms,custom.forms);
+  assert.deepEqual(resetState.config.billReceiveDesign,custom.billReceiveDesign);
+  assert.deepEqual(resetState.config.documents,custom.documents);
+  await assert.rejects(save("1","layout-reset",defaults,publishedLayout.revision),/stale UI revision/);
+  const undoLayout=await save("1","layout-undo",defaults,resetLayout.revision);
+  const undoState=await service.published(DB);
+  assert.equal(undoState.revision,undoLayout.revision);
+  assert.deepEqual(undoState.config.navigation,custom.navigation);
+  assert.deepEqual(undoState.config.branding,custom.branding);
+  assert.deepEqual(undoState.config.documents,custom.documents);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM customers WHERE id=91").get().n,1);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM erp_ui_record_links WHERE customer_id=91").get().n,1);
+  assert.equal(db.prepare("SELECT operation FROM erp_ui_revisions WHERE id=?").get(resetLayout.revision).operation,"reset");
+  assert.equal(db.prepare("SELECT operation FROM erp_ui_revisions WHERE id=?").get(undoLayout.revision).operation,"restore");
+  console.log("PASS: audited layout-only reset/undo preserves branding, forms, documents and linked business records");
   console.log('PASS: real generated schema and migration, private drafts, same-origin authorization, audited publish/restore and stale rejection, localized fallback, dark contrast, noninteractive SSR preview.');
   if(process.env.BILL_RECEIVE_PREVIEW_OUT){
     const light=require('react-dom/server').renderToStaticMarkup(React.createElement(preview,{config:design,bn:false,night:false}));

@@ -1,3 +1,4 @@
+import { insertContactCardAfterCustomerWrite, type PreparedContactCard } from "./customer-documents.server";
 import { activationInvoiceStatements } from "./activation-invoice-writer.server";
 import type { firstBill } from "./activation-invoice-plan";
 import {ipType,ipv4,type IpObservation} from "./ipam";
@@ -67,24 +68,23 @@ export async function getCustomersPaginated(
   conditions.push(scope.sql);
   searchParams.push(...scope.args);
   if (term) {
-    const pattern = `%${term}%`;
     conditions.push(`(
-      c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.client_code LIKE ? OR
-      c.username LIKE ? OR c.mobile_number LIKE ? OR c.address LIKE ? OR
-      c.present_address LIKE ? OR c.permanent_address LIKE ? OR c.district LIKE ? OR
-      c.upazila LIKE ? OR c.fiber_code LIKE ? OR c.device_serial LIKE ? OR
-      c.registration_form_no LIKE ? OR c.nid_number LIKE ? OR c.server_name LIKE ? OR
-      c.protocol_type LIKE ? OR c.connection_type LIKE ? OR c.client_type LIKE ? OR
-      c.client_profile LIKE ? OR c.mikrotik_profile LIKE ? OR c.reference_by LIKE ? OR c.assigned_to LIKE ? OR
-      EXISTS (SELECT 1 FROM packages sp WHERE sp.id = c.package_id AND sp.name LIKE ?) OR
+      instr(lower(COALESCE(CAST(c.name AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.phone AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.email AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.client_code AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.username AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.mobile_number AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.address AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.present_address AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.permanent_address AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.district AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.upazila AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.fiber_code AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.device_serial AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.registration_form_no AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.nid_number AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.server_name AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.protocol_type AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.connection_type AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.client_type AS TEXT),'')), lower(?)) > 0 OR
+      instr(lower(COALESCE(CAST(c.client_profile AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.mikrotik_profile AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.reference_by AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(c.assigned_to AS TEXT),'')), lower(?)) > 0 OR
+      EXISTS (SELECT 1 FROM packages sp WHERE sp.id = c.package_id AND instr(lower(COALESCE(CAST(sp.name AS TEXT),'')), lower(?)) > 0) OR
       EXISTS (
         SELECT 1 FROM config_options sb
         LEFT JOIN config_options ssz ON ssz.id = sb.parent_id
         LEFT JOIN config_options sz ON sz.id = ssz.parent_id
-        WHERE sb.id = c.box_id AND (sb.name LIKE ? OR ssz.name LIKE ? OR sz.name LIKE ?)
+        WHERE sb.id = c.box_id AND (instr(lower(COALESCE(CAST(sb.name AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(ssz.name AS TEXT),'')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(sz.name AS TEXT),'')), lower(?)) > 0)
       )
     )`);
-    searchParams.push(...Array(27).fill(pattern));
+    searchParams.push(...Array(27).fill(term));
   }
   if (safeStatus) { conditions.push("lower(trim(COALESCE(c.status,''))) = ?"); searchParams.push(safeStatus); }
 
@@ -179,7 +179,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], openingBill?:{plan:ReturnType<typeof firstBill>;dueDay:number;monthlyBill:number}) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], openingBill?:{plan:ReturnType<typeof firstBill>;dueDay:number;monthlyBill:number},contactCard?:PreparedContactCard) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -273,7 +273,14 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     if (pppoeUsername && existingUsername === pppoeUsername.trim().toLowerCase()) throw new CustomerFieldError("username","PPPoE Username already exists.");
     throw new CustomerFieldError(existingUsername===clientCode.trim().toLowerCase()?"client_code":"username","Customer Code and PPPoE Username must not match another customer's identifier.");
   }
-  if(customValues && Object.keys(customValues).length) {
+  const zone=value("zone",120),subZone=value("sub_zone",120);
+  if(zone){columns.push("zone");values.push(zone);}
+  if(subZone){columns.push("sub_zone");values.push(subZone);}
+  const banglaName=value("name_bn",190);
+  if(banglaName){
+    if(await entryValueTable(db)!=="customer_entry_values")throw new CustomerFieldError("name_bn","বাংলা নামের স্টোরেজ প্রস্তুত নয়।");
+    extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data,name_bn) SELECT last_insert_rowid(),?,? WHERE changes()=1").bind(JSON.stringify(customValues||{}),banglaName),...extensions];
+  }else if(customValues && Object.keys(customValues).length) {
     if(await entryValueTable(db)==="customers"){columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
     else extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT last_insert_rowid(),? WHERE changes()=1").bind(JSON.stringify(customValues)),...extensions];
   }
@@ -290,7 +297,14 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     : `SELECT ${placeholders} FROM customer_entry_layout WHERE id=1 AND revision=?`;
   const insert = db.prepare(`INSERT INTO customers (${columns.join(", ")}) ${fromValues}`);
   const statement=insert.bind(...(layoutRevision === undefined ? values : [...values, layoutRevision]));
-  const result=extensions.length?(await db.batch([statement,...extensions]))[0]:await statement.run();
+  const result=await (async()=>{
+    try{return extensions.length||contactCard?(await db.batch([statement,...(contactCard?[insertContactCardAfterCustomerWrite(db,contactCard,null)]:[]),...extensions]))[0]:await statement.run();}
+    catch(error){
+      if(error instanceof Error&&error.message.includes("POP wallet has insufficient"))
+        throw new CustomerFieldError("package_id","POP wallet has insufficient balance, or this package has no effective POP tariff.");
+      throw error;
+    }
+  })();
   if (layoutRevision !== undefined && !result.meta.changes) {
     throw new CustomerFieldError("", "The form settings changed. Review the updated fields and save again.");
   }

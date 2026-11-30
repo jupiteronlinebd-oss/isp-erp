@@ -253,7 +253,8 @@ class ControllerTests(unittest.TestCase):
         self.probe = load("oracle-api-ssl-probe")
         self.grant = {"success": True, "router_id": 5, "telemetry_router_id": 9,
                       "revision": "a" * 64, "result": "pending", "host": "10.2.3.4", "port": 8728,
-                      "transport": "api", "access_mode": "private", "expected_routerboard_serial": None,
+                      "transport": "api", "access_mode": "private", "private_route_confirmed": True,
+                      "expected_routerboard_serial": None,
                       "tls_server_name": None, "credential": {"username": "reader", "password": "PRIVATE-PASSWORD"},
                       "collection_active": False, "erp_ingest_verified": False}
         self.item = {k: v for k, v in self.grant.items() if k != "credential"}
@@ -289,6 +290,18 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.dials[-1][0]["port"], 28728)
         self.assertEqual(self.dials[-1][0]["erp_inventory_router_id"], 6)
 
+    def test_typed_grant_binding_rejects_coercion_and_failed_terminal_receipt(self):
+        original = dict(self.grant)
+        for changes in ({"router_id": 5.0}, {"telemetry_router_id": 9.0},
+                        {"port": 8728.0}, {"success": False, "result": "passed"},
+                        {"router_id": 5.0, "result": "passed"}):
+            with self.subTest(changes=changes):
+                self.grant = {**original, **changes}
+                self.calls.clear()
+                self.assertEqual(self.cycle()["unavailable"], 1)
+                self.assertEqual(self.calls, [None])
+                self.assertEqual(self.dials, [])
+
     def test_manifest_revision_race_skips_without_socket_or_ack(self):
         self.grant.update(revision="f" * 64, host="10.9.8.7")
         result = self.cycle()
@@ -303,11 +316,119 @@ class ControllerTests(unittest.TestCase):
             pages.append(query["cursor"])
             page = original(endpoint, token, query, probe)
             if query["cursor"] == 0:
-                page.update(routers=[], next_cursor=50)
+                page.update(routers=[], next_cursor=4)
             return page
         self.manifest = manifest
         self.assertEqual(self.cycle()["passed"], 1)
-        self.assertEqual(pages, [0, 50])
+        self.assertEqual(pages, [0, 4])
+
+    def test_invalid_manifest_identity_rejects_before_grant_or_device_io(self):
+        original = self.manifest
+        page = original(None, None, {"controller_version": "b" * 64}, self.probe)
+        missing = dict(page)
+        del missing["generation"]
+        invalid = [(missing, "invalid manifest generation"), ([], "invalid host manifest page"),
+                   ({**page, "version": None}, "invalid approved bundle version")]
+        invalid.extend(({**page, "generation": value}, "invalid manifest generation")
+                       for value in (None, "fixture", "C" * 64, {}, "a" * 63))
+        for payload, error in invalid:
+            with self.subTest(error=error, payload_type=type(payload).__name__):
+                self.manifest = lambda *args: payload
+                with self.assertRaisesRegex(ValueError, error):
+                    self.cycle()
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.dials, [])
+
+    def test_manifest_identity_change_rejects_next_page_before_grant(self):
+        original = self.manifest
+        for field in ("generation", "version"):
+            with self.subTest(field=field):
+                pages = []
+                def manifest(endpoint, token, query, probe):
+                    page = original(endpoint, token, query, probe)
+                    pages.append(query["cursor"])
+                    if query["cursor"] == 0:
+                        page.update(routers=[], next_cursor=50)
+                    else:
+                        page[field] = "f" * 64
+                    return page
+                self.manifest = manifest
+                with self.assertRaisesRegex(ValueError, "manifest changed during pagination"):
+                    self.cycle()
+                self.assertEqual(pages, [0, 50])
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.dials, [])
+
+    def test_nonempty_first_page_is_not_processed_before_complete_snapshot(self):
+        original = self.manifest
+        for failure in ("generation", "version", "duplicate", "cursor", "malformed", "valid"):
+            with self.subTest(failure=failure):
+                self.calls.clear()
+                self.dials.clear()
+                pages = []
+                def manifest(endpoint, token, query, probe):
+                    self.assertEqual(self.calls, [])
+                    self.assertEqual(self.dials, [])
+                    page = original(endpoint, token, query, probe)
+                    pages.append(query["cursor"])
+                    if query["cursor"] == 0:
+                        page["next_cursor"] = 50
+                    elif failure in ("generation", "version"):
+                        page[failure] = "f" * 64
+                    elif failure == "cursor":
+                        page.update(routers=[], next_cursor=50)
+                    elif failure == "malformed":
+                        page["routers"] = None
+                    elif failure == "valid":
+                        page["routers"] = []
+                    return page
+                self.manifest = manifest
+                if failure == "valid":
+                    self.assertEqual(self.cycle()["passed"], 1)
+                    self.assertEqual(len(self.dials), 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        self.cycle()
+                    self.assertEqual(self.calls, [])
+                    self.assertEqual(self.dials, [])
+                self.assertEqual(pages, [0, 50])
+
+    def test_manifest_keyset_boundaries_reject_before_new_device_io(self):
+        original = self.manifest
+        for failure in ("prior_id", "equal_id", "cursor_behind", "cursor_overflow",
+                        "invalid_revision", "uppercase_revision", "unsorted", "duplicate_telemetry"):
+            with self.subTest(failure=failure):
+                self.calls.clear()
+                self.dials.clear()
+                def manifest(endpoint, token, query, probe):
+                    page = original(endpoint, token, query, probe)
+                    if query["cursor"] == 0:
+                        page["next_cursor"] = 50
+                        if failure == "cursor_behind":
+                            page["next_cursor"] = 4
+                        elif failure == "cursor_overflow":
+                            page["next_cursor"] = 9007199254740992
+                        elif failure == "unsorted":
+                            page["routers"] = [self.item, {**self.item, "router_id": 4, "telemetry_router_id": 10}]
+                    else:
+                        item = {**self.item, "router_id": 55, "telemetry_router_id": 10}
+                        if failure == "prior_id":
+                            item["router_id"] = 49
+                        elif failure == "equal_id":
+                            item["router_id"] = 50
+                        elif failure == "invalid_revision":
+                            item["revision"] = None
+                        elif failure == "uppercase_revision":
+                            item["revision"] = "A" * 64
+                        elif failure == "duplicate_telemetry":
+                            item["telemetry_router_id"] = self.item["telemetry_router_id"]
+                        page["routers"] = [item]
+                    return page
+                self.manifest = manifest
+                with self.assertRaises(ValueError):
+                    self.cycle()
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.dials, [])
 
     def test_terminal_exact_receipt_without_endpoint_is_counted_without_dial_or_ack(self):
         self.grant = {k: self.grant[k] for k in ("success", "router_id", "telemetry_router_id", "revision", "collection_active", "erp_ingest_verified")}
@@ -368,17 +489,44 @@ class ControllerTests(unittest.TestCase):
     def test_explicit_path_attestation_race_skips_without_dial_or_ack(self):
         for field in ("private_route_confirmed", "source_restriction_confirmed"):
             with self.subTest(field=field):
-                self.item[field] = True
+                previous = dict(self.item)
+                self.item[field] = False if field in self.grant else True
                 self.calls.clear()
                 self.assertEqual(self.cycle()["unavailable"], 1)
                 self.assertEqual(self.calls, [None])
                 self.assertEqual(self.dials, [])
-                del self.item[field]
+                self.item = previous
 
     def test_provided_pin_still_requires_identity(self):
         self.grant["expected_routerboard_serial"] = self.item["expected_routerboard_serial"] = "EXPECTED-PIN"
         self.assertEqual(self.cycle()["failed"], 1)
         self.assertEqual(self.calls[-1]["reason"], "api_identity_or_resource_failed")
+
+    def test_pending_grant_requires_explicit_path_attestation_before_socket(self):
+        original = dict(self.grant)
+        for mode, field, host in (("private", "private_route_confirmed", "10.2.3.4"),
+                                  ("dst_nat", "source_restriction_confirmed", "8.8.8.8")):
+            for transport in ("api", "api-ssl"):
+                for value in (None, False, 0, 1, "true", [], {}, True):
+                    with self.subTest(mode=mode, transport=transport, value=value):
+                        self.grant = {**original, "access_mode": mode, "host": host,
+                                      "transport": transport}
+                        self.grant.pop("private_route_confirmed", None)
+                        if mode == "dst_nat" and transport == "api":
+                            self.grant["public_plain_api_confirmed"] = True
+                        if value is not None:
+                            self.grant[field] = value
+                        self.item = {k: v for k, v in self.grant.items() if k != "credential"}
+                        self.calls.clear()
+                        self.dials.clear()
+                        result = self.cycle({**policy(), "allow_public_plain_api": True})
+                        if value is True:
+                            self.assertEqual(result["passed"], 1)
+                            self.assertEqual(len(self.dials), 1)
+                            self.assertIs(self.dials[0][0][field], True)
+                        else:
+                            self.assertEqual(result["failed"] + result["unavailable"], 1)
+                            self.assertEqual(self.dials, [])
 
     def test_private_policy_remains_authoritative(self):
         self.grant["host"] = self.item["host"] = "192.168.1.1"
@@ -387,8 +535,9 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.dials, [])
 
     def test_tls_server_name_from_exact_grant_and_system_ca(self):
+        self.grant.pop("private_route_confirmed")
         self.grant.update(transport="api-ssl", access_mode="dst_nat", host="8.8.8.8", port=28729,
-                          tls_server_name="router.example.net")
+                          source_restriction_confirmed=True, tls_server_name="router.example.net")
         self.item = {k: v for k, v in self.grant.items() if k != "credential"}
         self.assertEqual(self.cycle()["passed"], 1)
         self.assertEqual(self.dials[-1][0]["tls_server_name"], "router.example.net")
@@ -496,6 +645,24 @@ class MeasurementControllerTests(unittest.TestCase):
                                               self.fetch, self.read, self.send, self.state, lambda: self.now,
                                               receipt_send=self.receipt)
 
+    def test_collection_grant_and_observation_require_exact_scalar_types(self):
+        original = dict(self.grant)
+        for changes in ({"device_id": 7.0}, {"ping_enabled": 1},
+                        {"router_id": 5.0}, {"private_route_confirmed": 1}, {"port": 2208.0}):
+            with self.subTest(changes=changes):
+                self.grant = {**original, **changes}
+                with self.assertRaisesRegex(ValueError, "collection grant superseded"):
+                    self.collect()
+                self.assertEqual(self.reads, [])
+                self.assertEqual(self.sends, [])
+        self.grant = original
+        read = self.read
+        self.read = lambda *args, **kwargs: {**read(*args, **kwargs), "inventory_router_id": 5.0}
+        with self.assertRaisesRegex(ValueError, "unverified measurement source"):
+            self.collect()
+        self.assertEqual(self.sends, [])
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+
     def test_exact_ack_and_restart_retry_without_new_poll(self):
         self.failure = "outage"
         with self.assertRaises(OSError):
@@ -514,6 +681,33 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(len(self.reads), 1)
         self.assertEqual(self.sends[0], self.sends[1])
         self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+        self.assertEqual(self.collect(), "collected")
+        self.assertEqual(len(self.reads), 2)
+
+    def test_concurrent_measurement_cycle_defers_without_replay_or_poll(self):
+        self.failure = "outage"
+        with self.assertRaises(OSError):
+            self.collect()
+        pending = next((self.state/"router-measurements").iterdir())
+        saved = pending.read_bytes()
+        self.failure = None
+        with self.controller.measurement_directory(self.state) as fd:
+            self.controller.fcntl.flock(fd, self.controller.fcntl.LOCK_EX | self.controller.fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.collect()
+            self.assertEqual(pending.read_bytes(), saved)
+            self.assertEqual(len(self.reads), 1)
+            self.assertEqual(len(self.sends), 1)
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(self.sends[0], self.sends[1])
+        self.assertEqual(len(self.reads), 1)
+        with self.controller.measurement_directory(self.state) as fd:
+            self.controller.fcntl.flock(fd, self.controller.fcntl.LOCK_EX | self.controller.fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.collect()
+            self.assertEqual(len(self.reads), 1)
+            self.assertEqual(len(self.sends), 2)
+            self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
         self.assertEqual(self.collect(), "collected")
         self.assertEqual(len(self.reads), 2)
 
@@ -539,6 +733,102 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(query["receipt_only"], ["1"])
         self.assertEqual(query["router_id"], ["5"])
         self.assertEqual(query["payload_hash"], [expected["payload_hash"]])
+
+    def test_missing_stale_receipt_is_read_only_retry_until_restored(self):
+        self.failure = "lost_ack"
+        with self.assertRaises(OSError):
+            self.collect()
+        pending = next((self.state/"router-measurements").iterdir())
+        saved = pending.read_bytes()
+        self.now += self.controller.datetime.resolution * 660000000
+        self.failure = None
+        captured = []
+        status = 404
+        committed = self.committed_receipt
+
+        class Connection:
+            def request(self, method, path, **kwargs):
+                captured.append((method, path, kwargs))
+
+            def getresponse(self):
+                return SimpleNamespace(status=status,
+                                       read=lambda _: json.dumps(committed).encode())
+
+            def close(self):
+                pass
+
+        def lookup(endpoint, inv, token, expected, probe):
+            return self.controller.measurement_receipt(
+                endpoint, inv, token, expected, probe, connect=lambda *a, **k: Connection())
+
+        self.receipt = lookup
+        for _ in range(2):
+            with self.assertRaises(OSError):
+                self.collect()
+            self.assertEqual(pending.read_bytes(), saved)
+            self.assertEqual(list((self.state/"router-measurements").iterdir()), [pending])
+            self.assertEqual(len(self.reads), 1)
+            self.assertEqual(len(self.sends), 1)
+        status = 200
+        self.controller = load("oracle-host-controller")
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(len(captured), 3)
+        self.assertTrue(all(method == "GET" and "body" not in kwargs
+                            for method, _, kwargs in captured))
+        self.assertTrue(all(path == captured[0][1] for _, path, _ in captured))
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+
+    def test_authoritative_missing_receipt_archives_exact_pending_without_reposting(self):
+        self.failure = "lost_ack"
+        with self.assertRaises(OSError):
+            self.collect()
+        pending = next((self.state/"router-measurements").iterdir())
+        saved = pending.read_bytes()
+        original = self.committed_receipt
+        negative = {k: v for k, v in original.items() if k != "accepted_metrics"}
+        negative.update(success=False, receipt_state="not_retained", error="Exact receipt not retained")
+        self.now += self.controller.datetime.resolution * 660000000
+        self.failure = None
+        captured = []
+        reply = {**negative, "device_id": 8}
+        class Connection:
+            def request(self, method, path, **kwargs):
+                captured.append((method, path, kwargs))
+
+            def getresponse(self):
+                return SimpleNamespace(status=404, read=lambda _: json.dumps(reply).encode())
+
+            def close(self):
+                pass
+
+        def lookup(endpoint, inv, token, expected, probe):
+            return self.controller.measurement_receipt(
+                endpoint, inv, token, expected, probe, connect=lambda *a, **k: Connection())
+
+        self.receipt = lookup
+        with self.assertRaises(OSError):
+            self.collect()
+        self.assertEqual(pending.read_bytes(), saved)
+        self.assertEqual(len(self.sends), 1)
+        reply = negative
+        archive = pending.with_name(pending.name + ".unconfirmed." + original["event_id"])
+        # Simulate a crash after linking, before unlinking the original.
+        os.link(pending, archive)
+        self.controller = load("oracle-host-controller")
+        self.assertEqual(self.collect(), "archived")
+        self.assertFalse(pending.exists())
+        self.assertEqual(archive.read_bytes(), saved)
+        self.assertEqual(stat.S_IMODE(archive.stat().st_mode), 0o600)
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(len(self.sends), 1)
+        self.assertTrue(all(method == "GET" and "body" not in kwargs for method, _, kwargs in captured))
+        self.assertEqual(self.collect(), "collected")
+        self.assertEqual(len(self.reads), 2)
+        self.assertEqual(len(self.sends), 2)
+        self.assertNotEqual(self.sends[0], self.sends[1])
+        self.assertEqual(archive.read_bytes(), saved)
 
     def test_long_outage_uses_exact_receipt_not_expired_post(self):
         self.failure = "lost_ack"
@@ -569,6 +859,37 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(self.sends[0], self.sends[1])
         self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
         self.assertNotIn(b"PRIVATE-PASSWORD", raw)
+
+    def test_durable_measurement_identity_rejects_coerced_ids(self):
+        self.failure = "outage"
+        with self.assertRaises(OSError):
+            self.collect()
+        pending = next((self.state/"router-measurements").iterdir())
+        original = pending.read_bytes()
+        self.failure = None
+        for staged in (False, True):
+            path = pending
+            if staged:
+                path = pending.with_name(pending.name + ".staging")
+                pending.rename(path)
+            for key in ("router_id", "telemetry_router_id", "device_id"):
+                with self.subTest(staged=staged, key=key):
+                    record = json.loads(original)
+                    record["binding"][key] = float(record["binding"][key])
+                    path.write_text(json.dumps(record))
+                    saved = path.read_bytes()
+                    with self.assertRaisesRegex(ValueError, "observation scope changed"):
+                        self.collect()
+                    self.assertEqual(path.read_bytes(), saved)
+                    self.assertEqual(len(self.reads), 1)
+                    self.assertEqual(len(self.sends), 1)
+            path.write_bytes(original)
+            if staged:
+                path.rename(pending)
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(self.sends[0], self.sends[1])
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
 
     def test_incomplete_stage_is_preserved_without_repoll(self):
         self.failure = "outage"
@@ -676,11 +997,13 @@ class MeasurementControllerTests(unittest.TestCase):
         def manifest(endpoint, token, query, probe):
             self.assertEqual(query.get("collections"), 1 if self.config["allow_router_collection"] else None)
             return {"success": True, "version": "a"*64, "generation": "c"*64,
-                    "routers": [self.item], "next_cursor": None}
+                    "routers": [self.item], "next_cursor": None,
+                    "collection_active": False, "erp_ingest_verified": False}
         def receipt(endpoint, inv, token, body=None):
             self.assertIsNone(body)
-            return {"router_id": inv, "telemetry_router_id": 9, "revision": self.item["revision"],
-                    "result": "passed", "collection_active": False, "erp_ingest_verified": False}
+            return {"success": True, "router_id": inv, "telemetry_router_id": 9,
+                    "revision": self.item["revision"], "result": "passed",
+                    "collection_active": False, "erp_ingest_verified": False}
         def cycle():
             return self.controller.cycle(self.config, "d"*64, "a"*64, self.probe,
                          manifest=manifest, request=receipt, run=self.read, measurement_fetch=self.fetch,

@@ -26,6 +26,25 @@ async function locationPayload() {
   const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
   return { latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy };
 }
+function verifiedIdentity(kind: ActorKind, body: any): MobileIdentity {
+  // A successful status is not enough: reject malformed identity documents
+  // before their fields can reach role checks or native navigation.
+  const invalid = () => new Error('ERP returned an invalid account identity.');
+  if (kind === 'staff') {
+    const user = body?.user;
+    if (!user || typeof user.name !== 'string' || typeof user.role !== 'string' || !user.role.trim() ||
+        !Number.isSafeInteger(user.staffId) || user.staffId <= 0 ||
+        !Array.isArray(body.permissions) || !body.permissions.every((permission: unknown) => typeof permission === 'string' && permission.trim().length > 0)) {
+      throw invalid();
+    }
+    return { kind, name: user.name, role: user.role, staffId: user.staffId, permissions: [...body.permissions] };
+  }
+  const customer = body?.customer;
+  if (!customer || typeof customer.name !== 'string' || typeof customer.customerCode !== 'string' || !customer.customerCode.trim()) {
+    throw invalid();
+  }
+  return { kind, name: customer.name, role: 'client', customerCode: customer.customerCode, permissions: ['client.portal.self'] };
+}
 async function loadIdentity(kind: ActorKind): Promise<MobileIdentity> {
   const response = await apiRequest(kind === 'staff' ? '/api/mobile/session' : '/api/client/me');
   const body = await asJson(response);
@@ -36,8 +55,7 @@ async function loadIdentity(kind: ActorKind): Promise<MobileIdentity> {
       response.status,
     );
   }
-  if (kind === 'staff') return { kind, name: body.user.name, role: body.user.role, staffId: body.user.staffId, permissions: body.permissions || [] };
-  return { kind, name: body.customer.name, role: 'client', customerCode: body.customer.customerCode, permissions: ['client.portal.self'] };
+  return verifiedIdentity(kind, body);
 }
 export function AuthProvider({ children }: React.PropsWithChildren) {
   const [identity, setIdentity] = useState<MobileIdentity | null>(null);
@@ -48,7 +66,11 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
   const [retryOnForeground, setRetryOnForeground] = useState(false);
   // Invalidate older restore requests when the user starts a new login/logout.
   const sessionRevision = useRef(0);
+  // Foreground recovery is passive: a GPS permission prompt may emit an
+  // AppState active event during an explicit login. It must not supersede it.
+  const manualTransition = useRef<number | null>(null);
   const restore = useCallback(async () => {
+    if (manualTransition.current !== null) return;
     const revision = ++sessionRevision.current;
     try {
       const kind = await storedActorKind();
@@ -84,10 +106,17 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     } catch (error) {
       if (revision !== sessionRevision.current) return;
       if (error instanceof SessionVerificationError && error.revoked) {
-        await clearMobileSession();
-        if (revision !== sessionRevision.current) return;
         setRetryOnForeground(false);
+        setIdentity(null);
         setError(error.message);
+        try {
+          await clearMobileSession();
+        } catch {
+          if (revision === sessionRevision.current) {
+            setError(error.message + ' Secure storage could not be cleared.');
+          }
+        }
+        if (revision !== sessionRevision.current) return;
       } else {
         // Preserve the encrypted token through network/503/permission failures.
         // A later foreground transition will attempt server verification again.
@@ -119,15 +148,26 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     // An old location/heartbeat response must never revoke a newer login.
     // Both a fresh login and explicit logout advance this generation.
     const activeSessionRevision = sessionRevision.current;
-    const isCurrentSession = () => !cancelled && activeSessionRevision === sessionRevision.current;
+    let endingSession = false;
+    const isCurrentSession = () => !cancelled && !endingSession && activeSessionRevision === sessionRevision.current;
     let checkpointInFlight = false;
     const endSession = async (message: string) => {
       if (!isCurrentSession()) return;
-      await clearMobileSession();
-      if (!isCurrentSession()) return;
+      // Server-confirmed revocation must retire the actor even if local
+      // secure storage is unavailable. Fence duplicate in-flight revocations.
+      endingSession = true;
       setRetryOnForeground(false);
       setError(message);
       setIdentity(null);
+      try {
+        await clearMobileSession();
+      } catch {
+        // The identity effect may already have cleaned up after sign-out;
+        // only a newer auth transition should suppress this storage warning.
+        if (activeSessionRevision === sessionRevision.current) {
+          setError(message + ' Secure storage could not be cleared.');
+        }
+      }
     };
     const rejectExpiredSession = async (response: Response) => {
       if (!isCurrentSession() || (response.status !== 401 && response.status !== 403)) return false;
@@ -202,14 +242,17 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     // Invalidate any older sign-in, restore or logout before asynchronous GPS
     // and server work. The last initiated auth transition wins.
     const revision = ++sessionRevision.current;
+    manualTransition.current = revision;
     setError('');
     try {
-      const location = await locationPayload();
-      if (revision !== sessionRevision.current) return;
+      // Explicit account selection retires the previous local actor before
+      // GPS can fail or background/foreground the app. A cancelled GPS fix
+      // must not cause a retained older actor to restore on the next launch.
       setRetryOnForeground(false);
       setIdentity(null);
-      // Retire any previous actor before submitting new credentials.
       await clearMobileSession();
+      if (revision !== sessionRevision.current) return;
+      const location = await locationPayload();
       if (revision !== sessionRevision.current) return;
       const response = await apiRequest('/api/mobile/unified-login', {
         method: 'POST',
@@ -246,10 +289,16 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       if (revision !== sessionRevision.current) return;
       setError(error instanceof Error ? error.message : 'Sign in failed.');
       throw error;
+    } finally {
+      if (manualTransition.current === revision) {
+        manualTransition.current = null;
+        setLoading(false);
+      }
     }
   }, []);
   const logout = useCallback(async () => {
     const revision = ++sessionRevision.current;
+    manualTransition.current = revision;
     setRetryOnForeground(false);
     const kind = identity?.kind;
     // Start old-token revocation before queueing the local SecureStore clear.
@@ -258,10 +307,24 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
     const revoke = kind
       ? apiRequest(kind === 'staff' ? '/api/logout' : '/api/client/logout', { method: 'POST' }).catch(() => null)
       : null;
+    // Retire the visible actor even when Android SecureStore cannot delete
+    // the token. Never leave the old dashboard active with its checks disabled.
+    setIdentity(null);
     // Local logout must not wait for an unreliable network. A newer login's
     // clear/save are queued *after* this deletion, never erased by it.
-    await clearMobileSession();
-    if (revision === sessionRevision.current) setIdentity(null);
+    try {
+      await clearMobileSession();
+    } catch {
+      if (revision === sessionRevision.current) {
+        setError('Signed out locally. Secure storage could not be cleared; do not assume the saved session was removed. Sign in again when storage is available.');
+      }
+    } finally {
+      // Local logout must complete even when the remote revocation is delayed.
+      if (manualTransition.current === revision) {
+        manualTransition.current = null;
+        setLoading(false);
+      }
+    }
     if (revoke) await revoke;
   }, [identity]);
   const value = useMemo(() => ({ identity, loading, error, login, logout }), [identity, loading, error, login, logout]);

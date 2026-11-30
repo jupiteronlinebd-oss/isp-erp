@@ -227,6 +227,58 @@ assert "last_error LIKE 'No MikroTik PPPoE profile is mapped to this client%'" n
 assert 'if (profileWarning && !["1.4", "1.5"].includes(version))' not in router_agent
 print("PASS: RouterOS agent 1.17 profile-warning fallback is enabled without affecting earlier agents")
 
+# Exercise the actual recovery UPDATE with the production-style partial unique
+# index. This is synthetic SQLite only; never reopen live failed commands here.
+recovery_marker = "UPDATE mikrotik_agent_commands\n      SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL"
+recovery_sql = recovery_marker + router_agent.split(recovery_marker, 1)[1].split("`)", 1)[0]
+recovery_fence = router_agent.split("const ORACLE_LEGACY_QUEUE_FENCE = `", 1)[1].split("`;", 1)[0]
+assert recovery_sql.count("${legacyFence}") == 1
+profile_error = "Selected PPPoE profile is not in the latest profile sync: synthetic"
+missing_error = "NO MIKROTIK PPPOE PROFILE IS MAPPED TO THIS CLIENT: synthetic"
+recovery_samples = [
+    (1, 7, 1, 'failed', profile_error), (2, 7, 1, 'failed', missing_error),
+    (3, 7, 2, 'failed', profile_error), (4, 7, 2, 'pending', None),
+    (5, 7, 3, 'failed', profile_error), (6, 7, 3, 'claimed', None),
+    (7, 7, 4, 'failed', profile_error), (8, 7, 4, 'completed', None),
+    (9, 7, 5, 'failed', profile_error), (10, 7, 5, 'failed', 'unrelated'),
+    (11, 8, 1, 'failed', profile_error), (12, 7, 6, 'failed', 'unrelated'),
+    (13, 7, 7, 'failed', profile_error), (14, 7, 8, 'failed', missing_error),
+    (15, 7, 9, 'failed', profile_error), (16, 7, 10, 'failed', profile_error),
+    (17, 7, 11, 'failed', 'prefix: ' + profile_error),
+]
+
+def recovery_fixture():
+    db = sqlite3.connect(':memory:')
+    db.executescript("""
+      CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY,router_id INTEGER,customer_id INTEGER,status TEXT,claimed_at TEXT,completed_at TEXT,last_error TEXT);
+      CREATE UNIQUE INDEX pending_command ON mikrotik_agent_commands(router_id,customer_id) WHERE status IN ('pending','claimed');
+    """)
+    db.executemany("INSERT INTO mikrotik_agent_commands VALUES(?,?,?,?,'old_claim','old_complete',?)", recovery_samples)
+    return db
+
+for has_journal in (False, True):
+    with recovery_fixture() as recovery:
+        if has_journal:
+            recovery.executescript("""
+              CREATE TABLE mikrotik_oracle_command_attempts(command_id INTEGER,customer_id INTEGER,outcome TEXT);
+              INSERT INTO mikrotik_oracle_command_attempts VALUES(13,7,'verified');
+              INSERT INTO mikrotik_oracle_command_attempts VALUES(100,8,NULL);
+              INSERT INTO mikrotik_oracle_command_attempts VALUES(101,9,'write_outcome_unconfirmed');
+              INSERT INTO mikrotik_oracle_command_attempts VALUES(102,10,'verified');
+            """)
+        exact_sql = recovery_sql.replace('${legacyFence}', recovery_fence if has_journal else '')
+        before = dict((row[0], row[1:]) for row in recovery.execute('SELECT * FROM mikrotik_agent_commands'))
+        expected = {2, 16} if has_journal else {2, 13, 14, 15, 16}
+        assert recovery.execute(exact_sql, (7,)).rowcount == len(expected)
+        after = dict((row[0], row[1:]) for row in recovery.execute('SELECT * FROM mikrotik_agent_commands'))
+        assert before.keys() == after.keys()
+        for command_id, prior in before.items():
+            assert after[command_id] == (prior[:2] + ('pending', None, None, None) if command_id in expected else prior), command_id
+        assert recovery.execute(exact_sql, (7,)).rowcount == 0
+        assert dict((row[0], row[1:]) for row in recovery.execute('SELECT * FROM mikrotik_agent_commands')) == after
+print('PASS: legacy recovery partial unique index, latest-only, router scope, Oracle ownership and idempotence')
+
+
 print("PASS: legacy API-SSL placeholder and PPPoE Agent status independently diagnosed without secret rotation")
 
 

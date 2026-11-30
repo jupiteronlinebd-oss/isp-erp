@@ -854,7 +854,11 @@ def candidate_for_local(local, grant):
     if mode == "dst_nat":
         if local["allow_public_dst_nat"] is not True:
             raise ValueError("local public-path permission missing")
+        if grant.get("source_restriction_confirmed") is not True:
+            raise ValueError("explicit source restriction required")
     elif mode == "private":
+        if grant.get("private_route_confirmed") is not True:
+            raise ValueError("explicit protected private route required")
         if not any(ip in ipaddress.ip_network(n) for n in local["private_networks"]):
             raise ValueError("outside locally verified private CIDRs")
     else:
@@ -865,7 +869,9 @@ def candidate_for_local(local, grant):
                          or grant.get("source_restriction_confirmed") is not True):
         raise ValueError("missing public plain API authorization")
     r = {**local, "expected_routerboard_serial": serial, "transport": grant["transport"], "management_host": str(ip), "port": grant["port"], "access_mode": mode,
-         "private_route_confirmed": mode == "private", "source_restriction_confirmed": mode == "dst_nat", "alternate_management_hosts": []}
+         "private_route_confirmed": mode == "private" and grant.get("private_route_confirmed") is True,
+         "source_restriction_confirmed": mode == "dst_nat" and grant.get("source_restriction_confirmed") is True,
+         "alternate_management_hosts": []}
     if public_plain:
         r["public_plain_api_confirmed"] = True
     connection_plan(r, str(ip), test_only=True)
@@ -874,12 +880,22 @@ def candidate_for_local(local, grant):
         raise ValueError("invalid read-only credential")
     return r, str(ip), local.get("ca_certificate_path") if r["transport"] == "api-ssl" else None, (c["username"],c["password"])
 
+def oracle_test_mapping_matches(value, inv, tid):
+    # Match the native HTTPS receipt contract even for injected transports.
+    # Python numeric equality must not coerce JSON floats or booleans to IDs.
+    return (type(value) is dict and value.get("success") is True
+            and all(type(n) is int and 1 <= n <= 9007199254740991 for n in (inv, tid))
+            and type(value.get("router_id")) is int and value["router_id"] == inv
+            and type(value.get("telemetry_router_id")) is int and value["telemetry_router_id"] == tid)
+
+
 def sync_test_once(endpoint, local, token, request=sync_request, run=probe):
     inv = local["erp_inventory_router_id"]
     grant = request(endpoint, inv, token)
+    if not oracle_test_mapping_matches(grant, inv, local["telemetry_router_id"]):
+        raise ValueError("invalid Oracle candidate receipt")
     revision = grant.get("revision")
-    if (grant.get("router_id") != inv or grant.get("telemetry_router_id") != local["telemetry_router_id"]
-            or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
+    if (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
             or grant.get("result") not in ("pending","passed","failed")
             or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False):
         raise ValueError("invalid Oracle candidate receipt")
@@ -906,7 +922,7 @@ def sync_test_once(endpoint, local, token, request=sync_request, run=probe):
             reason = "api_identity_or_resource_failed"
     outcome = "passed" if reason == "verified" else "failed"
     ack = request(endpoint, inv, token, {"revision":revision,"result":outcome,"reason":reason})
-    if (ack.get("router_id") != inv or ack.get("telemetry_router_id") != local["telemetry_router_id"]
+    if (not oracle_test_mapping_matches(ack, inv, local["telemetry_router_id"])
             or ack.get("revision") != revision or ack.get("result") != outcome or ack.get("reason") != reason
             or ack.get("collection_active") is not False or ack.get("erp_ingest_verified") is not False):
         raise ValueError("Oracle test ACK mismatch")
@@ -943,7 +959,7 @@ def sync_self_test():
     token="a"*64
     grant={"success":True,"router_id":7,"telemetry_router_id":8,"revision":"b"*64,"result":"pending",
            "collection_active":False,"erp_ingest_verified":False,"host":"8.8.8.8","port":2208,"access_mode":"dst_nat",
-           "transport":"api-ssl","expected_routerboard_serial":"TEST-SERIAL","credential":{"username":"fixture-user","password":"fixture-password"}}
+           "transport":"api-ssl","source_restriction_confirmed":True,"expected_routerboard_serial":"TEST-SERIAL","credential":{"username":"fixture-user","password":"fixture-password"}}
     calls=[]
     def request(url, inv, key, body=None):
         assert (url,inv,key)==(endpoint,7,token)
@@ -955,6 +971,30 @@ def sync_self_test():
         return {"resource_verified":True,"identity_verified":True}
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"
     assert calls[-1]=={"revision":"b"*64,"result":"passed","reason":"verified"}
+    # A transport may return the right numeric value with the wrong JSON type,
+    # or a failed response carrying an otherwise matching terminal result.
+    for changed in ({"router_id":7.0}, {"telemetry_router_id":8.0}, {"router_id":True},
+                    {"telemetry_router_id":True}, {"success":False}, {"success":1},
+                    {"router_id":"7"}, {"telemetry_router_id":None}):
+        def bad_grant(url, inv, key, body=None):
+            assert body is None, "invalid grant must not be ACKed"
+            return {**grant, **changed}
+        def no_dial(*args, **kwargs):
+            raise AssertionError("invalid grant must not dial")
+        try:
+            sync_test_once(endpoint,local,token,bad_grant,no_dial)
+        except ValueError as exc:
+            assert str(exc)=="invalid Oracle candidate receipt"
+        else:
+            raise AssertionError("invalid grant mapping accepted")
+        def bad_ack(url, inv, key, body=None):
+            return grant if body is None else {**grant, **body, **changed}
+        try:
+            sync_test_once(endpoint,local,token,bad_ack,run)
+        except ValueError as exc:
+            assert str(exc)=="Oracle test ACK mismatch"
+        else:
+            raise AssertionError("invalid test ACK mapping accepted")
     def resource_only(*args, **kwargs):
         return {"resource_verified":True,"identity_verified":False}
     assert sync_test_once(endpoint,local,token,request,resource_only)["reason"]=="api_identity_or_resource_failed"
@@ -972,7 +1012,8 @@ def sync_self_test():
     for wrong in ({**local,"allow_public_dst_nat":False},{**local,"allowed_transport":"api"},
                   {**local,"expected_routerboard_serial":"OTHER"},{**local,"expected_routerboard_serial":None}):
         assert sync_test_once(endpoint,wrong,token,request,forbidden)["reason"]=="local_policy_rejected"
-    grant.update(host="10.2.0.1",access_mode="private")
+    grant.pop("source_restriction_confirmed")
+    grant.update(host="10.2.0.1",access_mode="private",private_route_confirmed=True)
     assert sync_test_once(endpoint,local,token,request,forbidden)["reason"]=="local_policy_rejected"
     grant.update(host="10.1.0.2")
     assert sync_test_once(endpoint,local,token,request,run)["result"]=="passed"

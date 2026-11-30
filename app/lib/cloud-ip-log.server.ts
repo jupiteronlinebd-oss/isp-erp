@@ -1,6 +1,7 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, type AuthEnv } from "./auth.server";
 import { parseLogFilters, logQuery, type LogRow } from "./cloud-ip-log-query";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
 export const noStore = {"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"};
 export async function logContext({request,context}:LoaderFunctionArgs, exporting=false){
   const env=context.cloudflare.env as AuthEnv;
@@ -13,6 +14,16 @@ export async function logContext({request,context}:LoaderFunctionArgs, exporting
   if(exporting&&!canExport)throw new Response("Forbidden",{status:403,headers:noStore});
   let filters;
   try{filters=parseLogFilters(new URL(request.url).searchParams);}catch{throw new Response("Invalid report filters. Maximum range: 24 hours (Asia/Dhaka).",{status:400,headers:noStore});}
+  if(filters.customer_id){
+    // Scope both the customer record and the historical router. The latter
+    // remains enforced by logQuery. Never search decrypted NID across records.
+    if(!admin&&!hasPermission(session,"customers.view"))throw new Response("Customer view permission required",{status:403,headers:noStore});
+    let customer;
+    try{
+      customer=await env.DB.prepare("SELECT c.id FROM customers c WHERE c.id=? AND c.archived_at IS NULL"+(admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL)).bind(Number(filters.customer_id),...(admin?[]:[session.staffId])).first();
+    }catch{throw new Response("Customer verification temporarily unavailable",{status:503,headers:noStore});}
+    if(!customer)throw new Response("Customer outside authorized scope or unavailable",{status:403,headers:noStore});
+  }
   return {env,session,admin,canExport,filters};
 }
 export async function readLogRows(ctx:Awaited<ReturnType<typeof logContext>>,limit:number,offset:number){

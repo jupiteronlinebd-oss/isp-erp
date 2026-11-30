@@ -4,7 +4,7 @@ export const LOG_HEADERS = ["DateTime","Router IP","User","Protocol","MAC","Src 
 export const PAGE_SIZE = 50;
 export const EXPORT_LIMIT = 1000;
 const fields = ["user","router_ip","mac","source_ip","source_port","destination_ip","destination_port","nat_ip","nat_port","protocol"] as const;
-export type LogFilters = {source:"flows"|"nat";from:string;to:string;router_id:string;page:number;start:string;end:string} & Record<typeof fields[number],string>;
+export type LogFilters = {source:"flows"|"nat";from:string;to:string;router_id:string;customer_id?:string;page:number;start:string;end:string} & Record<typeof fields[number],string>;
 const invalid = () => {throw new Error("Invalid filter: choose a valid Bangladesh time range (maximum 24 hours) and valid filter values.");};
 function dhaka(value:string) {
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(value))return invalid();
@@ -15,7 +15,8 @@ function dhaka(value:string) {
 }
 export function parseLogFilters(params:URLSearchParams):LogFilters {
   const source=params.get("source")||"flows",from=params.get("from")||"",to=params.get("to")||"";
-  const router_id=params.get("router_id")||"",page=Number(params.get("page")||1);
+  const router_id=params.get("router_id")||"",customer_id=params.get("customer_id")||"",page=Number(params.get("page")||1);
+  if(customer_id&&(!/^[1-9]\d*$/.test(customer_id)||!Number.isSafeInteger(Number(customer_id))))return invalid();
   if((source!=="flows"&&source!=="nat")||!Number.isSafeInteger(page)||page<1||page>200|| (router_id&&(!/^[1-9]\d*$/.test(router_id)||!Number.isSafeInteger(Number(router_id)))))return invalid();
   const start=from?dhaka(from):"",end=to?dhaka(to):"";
   if(Boolean(start)!==Boolean(end)||(start&&(end<start||Date.parse(end)-Date.parse(start)>86400000)))return invalid();
@@ -26,7 +27,7 @@ export function parseLogFilters(params:URLSearchParams):LogFilters {
   }
   if(values.mac&&!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(values.mac))return invalid();
   if(values.protocol&&!["tcp","udp","icmp","icmpv6","gre","esp","other"].includes(values.protocol))return invalid();
-  return {source,from,to,router_id,page,start,end,...values};
+  return {source,from,to,router_id,customer_id,page,start,end,...values};
 }
 export function logQuery(f:LogFilters,admin:boolean,staffId:number,limit:number,offset:number) {
   if(!f.start||!f.end)throw new Error("A bounded time range is required.");
@@ -43,6 +44,13 @@ export function logQuery(f:LogFilters,admin:boolean,staffId:number,limit:number,
   const values:(string|number)[]=[f.start,f.end];
   if(!admin){sql+=" AND EXISTS(SELECT 1 FROM network_ingest_routers nr JOIN erp_mikrotik_routers mr ON mr.id=nr.mikrotik_router_id JOIN staff_branch_scopes sc ON sc.branch_id=mr.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=mr.pop_id) WHERE nr.id=x.router_id AND sc.staff_id=?)";values.push(staffId);}
   if(f.router_id){sql+=" AND x.router_id=?";values.push(Number(f.router_id));}
+  // A current customer or a username by itself cannot identify a historical
+  // flow. Require the original association and a corroborating session
+  // with the same router, username, address and observed time interval.
+  if(f.customer_id){
+    sql+=" AND x.customer_id=? AND s.customer_id=x.customer_id";
+    values.push(Number(f.customer_id));
+  }
   const expressions={user:"x.pppoe_username",router_ip:"s.nas_ip",mac:"upper(s.caller_id)",source_ip:src,source_port:sp,destination_ip:"x.destination_ip",destination_port:"x.destination_port",nat_ip:nat,nat_port:np,protocol:"lower(x.protocol)"};
   for(const k of fields)if(f[k]){sql+=" AND "+expressions[k]+"=?";values.push(k.endsWith("_port")?Number(f[k]):k==="mac"?f[k].toUpperCase():f[k]);}
   sql+=" ORDER BY "+ts+" DESC,x.id DESC LIMIT ? OFFSET ?";

@@ -1,3 +1,4 @@
+import {missingPayrollSchema} from "../lib/hrm-configurable-payroll";
 import type {LoaderFunctionArgs} from "react-router";
 import {useLoaderData} from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -9,9 +10,11 @@ export async function loader({request,context,params}:LoaderFunctionArgs){
  if(!s)throw new Response("Authentication required",{status:401});
  const id=Number(params.payrollId);
  if(!Number.isSafeInteger(id)||id<1)throw new Response("Invalid payslip ID",{status:404});
- const row=await env.DB.prepare(`SELECT p.id,p.staff_id,st.name AS staff_name,st.department,st.email,p.month,p.basic_salary,p.overtime_pay,p.deductions,p.bonus,p.net_salary,p.present_days,p.absent_days,p.overtime_hours,p.status,p.generated_at,p.approved_at,p.paid_date,
+ const read=(breakdown:boolean)=>env.DB.prepare(`SELECT p.id,p.staff_id,st.name AS staff_name,st.department,st.email,p.month,p.basic_salary,p.overtime_pay,p.deductions,p.bonus,p.net_salary,p.present_days,p.absent_days,p.overtime_hours,p.status,p.generated_at,p.approved_at,p.paid_date,
+ ${breakdown?"c.absent_deduction,c.late_deduction,c.advance_deduction,":""}
  d.payment_method,d.payment_reference,d.payment_date,d.recorded_at
- FROM payroll p JOIN staff st ON st.id=p.staff_id LEFT JOIN hrm_payroll_disbursements d ON d.payroll_id=p.id WHERE p.id=?`).bind(id).first<any>();
+ FROM payroll p JOIN staff st ON st.id=p.staff_id ${breakdown?"LEFT JOIN hrm_payroll_calculations c ON c.payroll_id=p.id":""} LEFT JOIN hrm_payroll_disbursements d ON d.payroll_id=p.id WHERE p.id=?`).bind(id).first<any>();
+ const row=await read(true).catch(error=>{if(!missingPayrollSchema(error,"hrm_payroll_calculations"))throw error;return read(false);});
  if(!row)throw new Response("Payslip not found",{status:404});
  const own=row.staff_id===s.staffId;
  const selfAllowed=own&&(admin(s)||hasPermission(s,"hrm.payroll.payslip.self"));
@@ -41,7 +44,11 @@ export default function PayrollPayslip(){
    <tr><td style={t}>{translate("Basic Monthly Salary")}</td><td style={{...t,textAlign:"right"}}>{money(p.basic_salary)}</td></tr>
    <tr><td style={t}>{translate("Overtime Pay")} ({Number(p.overtime_hours||0).toFixed(2)} {translate("hours")})</td><td style={{...t,textAlign:"right"}}>{money(p.overtime_pay)}</td></tr>
    <tr><td style={t}>{translate("Bonus")}</td><td style={{...t,textAlign:"right"}}>{money(p.bonus)}</td></tr>
-   <tr><td style={t}>{translate("Deductions")}</td><td style={{...t,textAlign:"right"}}>-{money(p.deductions)}</td></tr>
+   {p.absent_deduction==null?<tr><td style={t}>{translate("Deductions")}</td><td style={{...t,textAlign:"right"}}>-{money(p.deductions)}</td></tr>:<>
+     <tr><td style={t}>{translate("Absence / unpaid leave deductions")}</td><td style={{...t,textAlign:"right"}}>-{money(p.absent_deduction)}</td></tr>
+     <tr><td style={t}>{translate("Late deductions")}</td><td style={{...t,textAlign:"right"}}>-{money(p.late_deduction)}</td></tr>
+     <tr><td style={t}>{translate("Paid advance offset")}</td><td style={{...t,textAlign:"right"}}>-{money(p.advance_deduction)}</td></tr>
+   </>}
    <tr style={{fontWeight:800,background:"#f3f8fb"}}><td style={t}>{translate("Net Salary")}</td><td style={{...t,textAlign:"right",fontSize:17}}>{money(p.net_salary)}</td></tr>
   </tbody></table>
   <p style={{fontSize:12,color:"#64748b"}}>{translate("Recorded attendance")}: {p.present_days} {translate("present days")} · {p.absent_days} {translate("absent days")}. {translate("Mobile and biometric punches from the same date count as one salary day.")}</p>

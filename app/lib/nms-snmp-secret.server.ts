@@ -1,7 +1,7 @@
 import {digestHex,safeSecretEqual,type AuthEnv} from "./auth.server";
 import {getOracleHostBundle} from "./oracle-host-bundle.server";
 const encoder=new TextEncoder();
-function decodeKey(secret?:string):Uint8Array{
+function decodeKey(secret?:string):Uint8Array<ArrayBuffer>{
  if(!secret||!/^[0-9a-f]{64}$/i.test(secret))throw new Error("NID_ENCRYPTION_KEY must be configured before storing SNMP credentials.");
  return Uint8Array.from({length:32},(_,i)=>parseInt(secret.slice(i*2,i*2+2),16));
 }
@@ -423,6 +423,10 @@ const oracleCurrentActorSQL=`EXISTS(SELECT 1 FROM staff actor LEFT JOIN hrm_staf
 async function oracleManagementSnapshotHash(regRaw:string,testRaw:string,managementRaw:string,approvalRaw:string){
  return digestHex(JSON.stringify(["oracle-management-v1",regRaw,testRaw,managementRaw,approvalRaw]));
 }
+// The canonical main maintenance policy must be present in the integrated schema.
+// Missing schema or a foreign/invalid policy fails closed for new Oracle writes.
+// Apply within every reservation/issue/check/consume statement, never to ACK recovery.
+const oracleMaintenanceClearSQL=`NOT EXISTS(SELECT 1 FROM router_maintenance_policies mp WHERE mp.router_id=r.id AND (mp.paused IS NOT 0 OR NOT EXISTS(SELECT 1 FROM reseller_wallet_installation mi WHERE mi.singleton=1 AND mi.tenant_id=mp.tenant_id)))`;
 const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
  (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,grant_snapshot_hash)
  SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?,?
@@ -444,6 +448,7 @@ const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND ${routerSnapshotSQL}
+ AND ${oracleMaintenanceClearSQL}
  AND ${oracleCurrentActorSQL}`;
 export async function reserveOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,customerId:number,actor:number,version:number,desired:"on"|"off",dispatchLockToken:string){
  // The eventual caller MUST first enforce current tenant/device/actor RBAC
@@ -657,6 +662,7 @@ const oracleManagementCurrentIntentSQL=`a.generation=? AND a.revision=? AND a.te
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND ${oracleMaintenanceClearSQL}
  AND ${oracleCurrentActorSQL}`;
 const oracleManagementAuthorizationGuard=`attempt=? AND token_hash=? AND binding_json=?
  AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a
@@ -887,11 +893,14 @@ async function readOracleRouterExactReceipt(env:OracleSyncEnv,url:URL,row:Router
   env.DB.prepare("SELECT "+guard+" AS authorized").bind(...args),
   env.DB.prepare("SELECT metric_key,metric_value,metric_text,agent_id FROM nms_metric_samples WHERE device_id=? AND entity_kind='device' AND entity_key=? AND source_timestamp=? AND "+guard+" ORDER BY metric_key LIMIT 14").bind(c.device_id,"oracle-router:"+row.id,stamp,...args)
  ]);
+ // A failed or incomplete D1 batch is not proof of receipt absence. Only
+ // successful SELECTs with actual result arrays may authorize archival.
+ if(result.length!==2||result.some(r=>r?.success!==true||!Array.isArray(r.results))||result[0].results.length!==1)throw Error("Incomplete exact receipt query");
  const authorized=(result[0]?.results?.[0] as {authorized?:number}|undefined)?.authorized;
  if(authorized===0)return noStore({success:false,error:"Measurement authorization changed"},409);
  if(authorized!==1)throw Error("Missing receipt authorization result");
- const rows=(result[1]?.results||[]) as {metric_key:string;metric_value:number|null;metric_text:string;agent_id:number|null}[];
- if(!rows.length)return noStore({success:false,error:"Exact receipt not retained"},404);
+ const rows=result[1].results as {metric_key:string;metric_value:number|null;metric_text:string;agent_id:number|null}[];
+ if(!rows.length)return noStore({success:false,receipt_state:"not_retained",error:"Exact receipt not retained",router_id:row.id,device_id:c.device_id,revision:c.revision,event_id:event,source_timestamp:stamp,payload_hash:hash},404);
  const keys=oracleRouterMetricKeys(c),meta="oracle:v1:"+c.revision+":"+event+":"+hash;
  const values=new Map(rows.map(v=>[v.metric_key,v.metric_value]));
  if(rows.length!==keys.length||values.size!==keys.length||rows.some(v=>v.agent_id!==null||v.metric_text!==meta||!keys.includes(v.metric_key))||keys.some(k=>!values.has(k)))return noStore({success:false,error:"Conflicting retained receipt"},409);
@@ -1013,6 +1022,11 @@ export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:an
 // credentials or claim an ERP telemetry ingestion.
 export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const url=new URL(request.url);
+ // Unimplemented management selectors must fail closed, even when combined
+ // with a valid read-only collection, measurement or candidate credential
+ // request. Never turn a prospective command claim into a read/test grant.
+ if([...url.searchParams.keys()].some(key=>key.startsWith("management_")&&key!=="management_ack"&&key!=="management_authorize"))
+   return noStore({success:false,error:"Unsupported Oracle management operation"},400);
  const managementAck=url.searchParams.has("management_ack"),managementAuthorize=url.searchParams.has("management_authorize");
  // Management selectors must never fall through to collection or read-only
  // credential/test delivery. Existing measurement bearer auth stays separate.

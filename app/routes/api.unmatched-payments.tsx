@@ -1,9 +1,25 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
+import {readGatewayTenant} from "../../workers/lib/gateway-credential-vault";
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv;const s=await getStaffSession(env,request);
  if(!s||!hasPermission(s,"payments.unmatched.view"))return Response.json({success:false,error:"Unmatched payment view permission required"},{status:403});
- const u=new URL(request.url);const status=u.searchParams.get("status")==="assigned_pending"?"assigned_pending":"unmatched";
+ const u=new URL(request.url);
+ if(u.searchParams.get("status")==="mfs_evidence"){
+  if(!["admin","super_admin"].includes(s.role))return Response.json({success:false,error:"MFS evidence review requires an administrator"},{status:403,headers:{"Cache-Control":"no-store"}});
+  const tenantId=await readGatewayTenant(env.DB);
+  if(!tenantId)return Response.json({success:false,error:"Registered installation required"},{status:503,headers:{"Cache-Control":"no-store"}});
+  try{
+   // Evidence is restricted to the authenticated installation and assigned Branch/POP.
+   // Only super_admin has installation-wide access; a POP-only grant cannot read branch-wide evidence.
+   // Scope comes from the immutable receipt snapshot, never the current receiver location.
+   // Older rows without a recorded scope are visible only to super_admin.
+   // Recheck current active administrator status in the same read, not just the session snapshot.
+   const {results}=await env.DB.prepare("SELECT e.receiver_id,e.event_id,e.environment,e.provider,e.transaction_id,e.amount_minor,e.customer_reference,e.payer_suffix,e.received_at_ms FROM payment_mfs_sms_evidence e WHERE e.tenant_id=? AND EXISTS(SELECT 1 FROM nms_connection_tenant t WHERE t.singleton=1 AND t.tenant_id=e.tenant_id) AND EXISTS(SELECT 1 FROM staff st WHERE st.is_active=1 AND COALESCE((SELECT c.login_enabled FROM hrm_staff_account_controls c WHERE c.staff_id=st.id),1)=1 AND st.role IN ('admin','super_admin') AND ((?=1 AND st.role='super_admin') OR EXISTS(SELECT 1 FROM payment_merchant_accounts a JOIN staff_branch_scopes sc ON sc.staff_id=st.id AND sc.branch_id=e.branch_scope_id AND (sc.pop_id IS NULL OR sc.pop_id=e.pop_scope_id) WHERE a.id=e.receiver_id AND a.environment=e.environment AND a.provider=e.provider)) AND st.id=?) ORDER BY e.received_at_ms DESC,e.receiver_id,e.event_id LIMIT 100").bind(tenantId,s.role==="super_admin"?1:0,s.staffId).all();
+   return Response.json({success:true,data:results},{headers:{"Cache-Control":"private, no-store"}});
+  }catch{return Response.json({success:false,error:"MFS evidence inbox unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
+ }
+ const status=u.searchParams.get("status")==="assigned_pending"?"assigned_pending":"unmatched";
  const {results}=await env.DB.prepare("SELECT u.*,st.name AS created_by_name FROM unmatched_payments u LEFT JOIN staff st ON st.id=u.created_by WHERE u.status=? ORDER BY u.created_at DESC LIMIT 100").bind(status).all();
  return Response.json({success:true,data:results},{headers:{"Cache-Control":"no-store"}});
 }

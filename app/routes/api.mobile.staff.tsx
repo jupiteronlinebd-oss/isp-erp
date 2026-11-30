@@ -29,9 +29,22 @@ export async function loader(args: LoaderFunctionArgs) {
     if (module === 'branches') {
       if (!hasPermission(session, 'branches.manage')) return json({ success: false, error: 'Branch management permission required' }, 403);
       const data = await loadBranches(args);
+      const pops=select(data.pops,['id','pop_code','name','status','branch_id','branch_name']);
+      const allowed=new Set(pops.map(p=>Number(p.id)).filter(id=>Number.isSafeInteger(id)&&id>0));
+      const parents=new Map<number,number>();
+      const list=[...allowed];
+      try {
+       for(let i=0;i<list.length;i+=75){
+        const part=list.slice(i,i+75);
+        const {results}=await env.DB.prepare("SELECT id,parent_pop_id FROM pops WHERE parent_pop_id IS NOT NULL AND id IN ("+part.map(()=>"?").join(",")+")").bind(...part).all<{id:number;parent_pop_id:number}>();
+        for(const row of results??[])parents.set(row.id,row.parent_pop_id);
+       }
+      } catch(error){if(!/no such column.*parent_pop_id/i.test(String(error)))throw error;parents.clear();}
+      const isParent=new Set([...parents.values()]);
       return json({ success: true,
         branches: select(data.branches, ['id', 'branch_code', 'name', 'status', 'address', 'contact_person', 'phone', 'pop_count']),
-        pops: select(data.pops, ['id', 'pop_code', 'name', 'status', 'branch_id', 'branch_name']),
+        pops:pops.map(row=>({ ...row,pop_kind:parents.has(Number(row.id))?"sub":isParent.has(Number(row.id))?"master":"pop",
+          parent_pop_name:allowed.has(parents.get(Number(row.id))??0)?pops.find(parent=>Number(parent.id)===parents.get(Number(row.id)))?.name??null:null })),
       });
     }
     if (module === 'btrc') {

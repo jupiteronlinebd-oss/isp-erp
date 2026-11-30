@@ -37,7 +37,7 @@ export default function PaymentApprovalsPage(){
    const url=kind==="payment"?"/api/payments/approvals":"/api/payment-transfers/approvals";
    const payload=kind==="payment"?{payment_id:id,decision}:{request_id:id,decision};
    const r=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
-   const j=await r.json();
+   const j=await r.json() as ApiResult<unknown>;
    if(!r.ok||!j.success) throw new Error(j.error||"Decision could not be saved");
    setNotice(j.message||"Decision saved");await load();
   }catch(e){setError(e instanceof Error?e.message:"Decision failed");}
@@ -68,9 +68,9 @@ export default function PaymentApprovalsPage(){
   {transferAccess&&<section style={panel}>
    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}><h2 style={{fontSize:17,margin:0}}>{t("Pending account transfers")}</h2><strong>{transfers.length}</strong></div>
    {loading?<p style={{color:"#64748b"}}>Loading…</p>:transfers.length===0?<p style={{color:"#64748b"}}>{t("No pending transfer requests.")}</p>:
-    <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:760}}><thead><tr>{["Request","From → To","Reason / Reference","Requested","Amount","Decision"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{transfers.map(t=><tr key={t.id}>
-     <td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.request_number}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.from_account} → {t.to_account}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{t.reason}<div style={{color:"#64748b"}}>{t.reference||"—"}</div></td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{String(t.created_at||"").slice(0,16)}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9",fontWeight:700}}>{money(t.amount)}</td>
-     <td style={{padding:10,borderBottom:"1px solid #f1f5f9",whiteSpace:"nowrap"}}><button disabled={!!busy} onClick={()=>void decide("transfer",t.id,"approve")} style={btn("#15803d")}>{busy==="transfer:"+t.id?"…":"Approve"}</button> <button disabled={!!busy} onClick={()=>void decide("transfer",t.id,"reject")} style={btn("#b91c1c")}>{t("Reject")}</button></td>
+    <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:760}}><thead><tr>{["Request","From → To","Reason / Reference","Requested","Amount","Decision"].map(x=><th key={x} style={{textAlign:"left",padding:10,background:"#f8fafc",borderBottom:"1px solid #e2e8f0"}}>{x}</th>)}</tr></thead><tbody>{transfers.map(transfer=><tr key={transfer.id}>
+     <td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{transfer.request_number}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{transfer.from_account} → {transfer.to_account}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{transfer.reason}<div style={{color:"#64748b"}}>{transfer.reference||"—"}</div></td><td style={{padding:10,borderBottom:"1px solid #f1f5f9"}}>{String(transfer.created_at||"").slice(0,16)}</td><td style={{padding:10,borderBottom:"1px solid #f1f5f9",fontWeight:700}}>{money(transfer.amount)}</td>
+     <td style={{padding:10,borderBottom:"1px solid #f1f5f9",whiteSpace:"nowrap"}}><button disabled={!!busy} onClick={()=>void decide("transfer",transfer.id,"approve")} style={btn("#15803d")}>{busy==="transfer:"+transfer.id?"…":"Approve"}</button> <button disabled={!!busy} onClick={()=>void decide("transfer",transfer.id,"reject")} style={btn("#b91c1c")}>{t("Reject")}</button></td>
     </tr>)}</tbody></table></div>}
   </section>}
   {!paymentAccess&&!transferAccess&&<p style={{color:"#64748b"}}>{t("Your account does not have approval permissions.")}</p>}

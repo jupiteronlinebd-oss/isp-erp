@@ -11,7 +11,7 @@ type HourSlot={hour:number;samples:number;loss_events:number;average_loss:number
 type MetadataCoverage={records:number;source_ips:number;gateway_ips:number;destination_ips:number;wan_interfaces:number};
 export default function PacketLossReport(){
  const [showAdd,setShowAdd]=useState(false),[editingSiteId,setEditingSiteId]=useState<number|null>(null),[siteName,setSiteName]=useState(""),[siteAddress,setSiteAddress]=useState(""),[savedSites,setSavedSites]=useState<SavedSite[]>([]),[siteMessage,setSiteMessage]=useState(""),[siteSaveError,setSiteSaveError]=useState(false),[saving,setSaving]=useState(false);
- const loadSites=async()=>{try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;}catch(error){setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;}};
+ const loadSites=async()=>{try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json() as {success:boolean;error?:string;targets:SavedSite[]};if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;}catch(error){setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;}};
  useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>clearInterval(timer)},[]);
 
  const beginSiteEdit=(site:SavedSite)=>{setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
@@ -26,7 +26,7 @@ export default function PacketLossReport(){
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify({id:editingSiteId,name:siteName.trim(),address:siteAddress.trim()})
    });
-   const data=await response.json();
+   const data=await response.json() as {success:boolean;error?:string;target:SavedSite};
    if(!response.ok||!data.success)throw new Error(data.error||"Unable to save site");
    const saved:SavedSite=data.target;
    setSavedSites(prev=>[saved,...prev.filter(site=>site.id!==saved.id)]);
@@ -48,7 +48,7 @@ export default function PacketLossReport(){
   const refresh=async()=>{
    try{
     const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});
-    const data=await response.json();
+    const data=await response.json() as {success:boolean;error?:string;pingSamples?:unknown[]};
     if(!response.ok||!data.success)throw new Error(data.error||"Router ping evidence unavailable");
     if(active){setLiveSamples(Array.isArray(data.pingSamples)?data.pingSamples:[]);setLiveError("");setLiveLoaded(true);}
    }catch(e){if(active){setLiveError(e instanceof Error?e.message:"Unable to verify router samples");setLiveLoaded(true);}}
@@ -58,7 +58,7 @@ export default function PacketLossReport(){
   return()=>{active=false;clearInterval(timer);};
  },[]);
  const [rows,setRows]=useState<RecordRow[]>([]),[summary,setSummary]=useState<Summary[]>([]),[hourly,setHourly]=useState<HourSlot[]>([]),[hourlyPeriod,setHourlyPeriod]=useState("last_7_days"),[metadata,setMetadata]=useState<MetadataCoverage>({records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0}),[total,setTotal]=useState(0),[offset,setOffset]=useState(0),[target,setTarget]=useState(""),[from,setFrom]=useState(""),[to,setTo]=useState(""),[error,setError]=useState(""),[loading,setLoading]=useState(true);
-useEffect(()=>{let active=true;async function load(){try{const params=new URLSearchParams({limit:"100",offset:String(offset)});if(target)params.set("target",target);if(from)params.set("from",from);if(to)params.set("to",to);const response=await fetch("/api/network-ingest/packet-loss?"+params,{headers:{Accept:"application/json"},cache:"no-store"});const data=await response.json();if(!response.ok||!data.success)throw new Error(data.error||"Unable to load packet loss history");if(active){setRows(data.rows||[]);setSummary(data.summary||[]);setHourly(data.hourly||[]);setHourlyPeriod(data.hourlyPeriod||"last_7_days");setMetadata(data.metadata||{records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0});setTotal(data.total||0);setError("");}}catch(e:any){if(active)setError(e.message||"Unable to load history");}finally{if(active)setLoading(false);}}load();const timer=setInterval(load,30000);return()=>{active=false;clearInterval(timer)};},[offset,target,from,to]);
+useEffect(()=>{let active=true;async function load(){try{const params=new URLSearchParams({limit:"100",offset:String(offset)});if(target)params.set("target",target);if(from)params.set("from",from);if(to)params.set("to",to);const response=await fetch("/api/network-ingest/packet-loss?"+params,{headers:{Accept:"application/json"},cache:"no-store"});const data=await response.json() as {success:boolean;error?:string;rows?:RecordRow[];summary?:Summary[];hourly?:HourSlot[];hourlyPeriod?:string;metadata?:MetadataCoverage;total?:number};if(!response.ok||!data.success)throw new Error(data.error||"Unable to load packet loss history");if(active){setRows(data.rows||[]);setSummary(data.summary||[]);setHourly(data.hourly||[]);setHourlyPeriod(data.hourlyPeriod||"last_7_days");setMetadata(data.metadata||{records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0});setTotal(data.total||0);setError("");}}catch(e:any){if(active)setError(e.message||"Unable to load history");}finally{if(active)setLoading(false);}}load();const timer=setInterval(load,30000);return()=>{active=false;clearInterval(timer)};},[offset,target,from,to]);
  const toReceiptMs=(input:unknown)=>{
   const raw=String(input||"").trim().replace(" ","T");
   if(!raw)return NaN;

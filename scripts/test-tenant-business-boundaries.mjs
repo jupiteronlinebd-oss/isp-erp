@@ -24,7 +24,8 @@ const clients=loadTs("app/lib/client-auth.server.ts",{"./auth.server":auth});
 const payment=loadTs("app/lib/payment-settlement.server.ts",{
  "./auth.server":auth,
  "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No settlement/router actions in this test")}},
- "./payment-settlement.constants":loadTs("app/lib/payment-settlement.constants.ts")
+ "./payment-settlement.constants":loadTs("app/lib/payment-settlement.constants.ts"),
+ "./pop-finance.server":{recordPostedPopPayment:()=>{throw Error("No POP allocation in this read-only tenant test");}}
 });
 const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts");
 const deny=()=>{throw Error("Unexpected device write or transport")};

@@ -8,6 +8,8 @@ import { apiRequest, ERP_ORIGIN } from '@/lib/api';
 import { STAFF_MODULES as sections, canOpenStaffModule, hasStaffPermission, isStaffAdministrator, type StaffModuleKey } from '@/lib/staff-modules';
 import { dashboardNumber, emptyDashboard, invoiceStatusCounts, loadStaffDashboard } from '@/lib/staff-dashboard';
 import { useMobileLanguage } from '@/lib/mobile-language';
+import { useMobileMenu } from '@/components/mobile-menu-provider';
+import { branchPopTitle, menuLabel, visibleNativeMenu } from '@/lib/mobile-menu';
 import { AppIcon, type AppIconName } from '@/components/app-icon';
 import { BrandLogo } from '@/components/brand';
 import { MobileShell } from '@/components/mobile-shell';
@@ -25,13 +27,14 @@ const bn: Record<string,string> = {
   'Open module →':'মডিউল খুলুন →','Search clients by name, code or phone':'নাম, কোড বা ফোন দিয়ে গ্রাহক খুঁজুন','Search':'খুঁজুন','Account overview':'অ্যাকাউন্টের সারসংক্ষেপ','Total clients':'মোট গ্রাহক','Active clients':'সক্রিয় গ্রাহক','Invoices':'ইনভয়েস','Unpaid invoices':'অপরিশোধিত ইনভয়েস',
   'Today’s completed collections':'আজকের সম্পন্ন আদায়','Dhaka date · completed payments only':'ঢাকার তারিখ অনুযায়ী · শুধু সম্পন্ন পেমেন্ট','transactions':'লেনদেন','View collections':'আদায়ের তালিকা','Invoice status':'ইনভয়েসের অবস্থা','Loaded invoices (up to 500)':'লোড হওয়া ইনভয়েস (সর্বোচ্চ ৫০০টি)',
   'Paid':'পরিশোধিত','Unpaid':'অপরিশোধিত','Partial':'আংশিক','Overdue':'মেয়াদোত্তীর্ণ','Cancelled':'বাতিল','Unknown':'অজানা','No invoice records available.':'কোনো ইনভয়েস রেকর্ড পাওয়া যায়নি।',
-  'Recent support queue':'সাম্প্রতিক সাপোর্ট তালিকা','Latest 100 accessible tickets':'অনুমতিপ্রাপ্ত সর্বশেষ ১০০টি টিকিট','Open / pending':'খোলা / অপেক্ষমান','Resolved / closed':'সমাধান / বন্ধ','No support tickets available.':'কোনো সাপোর্ট টিকিট নেই।','View all':'সব দেখুন',
+  'Recent support queue':'সাম্প্রতিক সাপোর্ট তালিকা','Up to 100 accessible tickets · priority first':'অনুমতিপ্রাপ্ত সর্বোচ্চ ১০০টি টিকিট · অগ্রাধিকার অনুযায়ী','Open / pending':'খোলা / অপেক্ষমান','Resolved / closed':'সমাধান / বন্ধ','No support tickets available.':'কোনো সাপোর্ট টিকিট নেই।','View all':'সব দেখুন',
   'Some information could not be loaded. Pull down or tap refresh to retry.':'কিছু তথ্য আনা যায়নি। নিচে টানুন অথবা রিফ্রেশ করে আবার চেষ্টা করুন।','Refresh':'রিফ্রেশ','Checked':'যাচাই','Your permitted ERP modules are below.':'আপনার অনুমতিপ্রাপ্ত ERP মডিউলগুলো নিচে রয়েছে।','No modules assigned. Contact your ERP administrator.':'কোনো মডিউলের অনুমতি নেই। ERP প্রশাসকের সঙ্গে যোগাযোগ করুন।',
 };
 
 export default function HomeScreen() {
   const { identity, loading, login, error: authError } = useAuth();
   const { language, setLanguage } = useMobileLanguage();
+  const {config: menuConfig, refresh:refreshMenu}=useMobileMenu();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -55,10 +58,11 @@ export default function HomeScreen() {
     const requestId = ++requestSequence.current;
     setRefreshing(true);
     const result = await loadStaffDashboard(identity, path => apiRequest(path));
+    void refreshMenu();
     if (requestId !== requestSequence.current) return;
     setDashboardResult({owner:identity,snapshot:result});
     setRefreshing(false);
-  },[identity]);
+  },[identity,refreshMenu]);
   const invalidateRequests = useCallback(() => { requestSequence.current++; },[]);
   useEffect(() => {
     const timer = setTimeout(() => { void refresh(); },0);
@@ -86,14 +90,26 @@ export default function HomeScreen() {
 
   if(identity?.kind === 'staff') {
     const can=(permission:string)=>isStaffAdministrator(identity)||hasStaffPermission(identity,permission);
-    const modules=sections.filter(item=>canOpenStaffModule(identity,item));
+    const menuItems=visibleNativeMenu(identity,menuConfig);
     const stats=dashboard.counts;
     const chart=invoiceStatusCounts(dashboard.invoices);
     const tickets=dashboard.tickets;
     const openTickets=tickets?.filter(item=>['open','pending','in_progress'].includes(String(item.status))).length;
     const doneTickets=tickets?.filter(item=>['resolved','closed'].includes(String(item.status))).length;
-    const shortcuts: {id:string;label:string;icon:AppIconName;action():void}[] = modules.map(item=>({id:item.key,label:item.key==='hrm'?'Attendance':item.key==='billing'?'Billing':item.key==='support'?'Support':item.key==='network'?'Network':item.label,icon:item.key,action:()=>openModule(item.key)}));
-    if(can('payments.view'))shortcuts.splice(Math.min(2,shortcuts.length),0,{id:'collection',label:'Collection',icon:'collection',action:()=>router.push({pathname:'/operations',params:{module:'billing',tab:'payments',language}})});
+    const shortcuts: {id:string;label:string;icon:AppIconName;action():void}[] = [];
+    for(const item of menuItems){
+      if(item.key==='collection'){
+        if(can('payments.view'))shortcuts.push({id:'collection',label:menuConfig?.customNav ? menuLabel(item,language,t('Collection')) : t('Collection'),icon:'collection',
+          action:()=>router.push({pathname:'/operations',params:{module:'billing',tab:'payments',language}})});
+        continue;
+      }
+      const module=sections.find(section=>section.key===item.key);
+      if(!module || !canOpenStaffModule(identity,module))continue;
+      const fallback=module.key==='hrm'?'Attendance':module.key==='billing'?'Billing':module.key==='support'?'Support':module.key==='network'?'Network':module.label;
+      const fallbackLabel=module.key==='branches'?branchPopTitle(menuConfig,t):t(fallback);
+      shortcuts.push({id:module.key,label:menuConfig?.customNav ? menuLabel(item,language,fallbackLabel) : fallbackLabel,icon:module.key,
+        action:()=>openModule(module.key)});
+    }
     const cards = [
       {show:can('customers.view'),label:'Total clients',value:stats?.customers,icon:'customers' as const,key:'customers' as const},
       {show:can('customers.view'),label:'Active clients',value:stats?.activeCustomers,icon:'network' as const,key:'customers' as const},
@@ -104,13 +120,13 @@ export default function HomeScreen() {
       <View style={styles.welcomeCard}><View style={styles.avatar}><Text style={styles.avatarText}>{identity.name.trim().slice(0,1).toUpperCase()}</Text></View><View style={styles.welcomeInfo}><Text style={styles.eyebrow}>{t('Welcome back')}</Text><Text style={styles.personName} numberOfLines={2}>{identity.name}</Text><Text style={styles.role}>{identity.role} · {t('Verified account')}</Text></View><Pressable accessibilityRole="button" accessibilityLabel={language==='bn'?'অ্যাকাউন্ট':'Account'} onPress={()=>router.push('/account')} style={styles.accountButton}><AppIcon name="person" size={30}/></Pressable></View>
       {can('customers.view') && <View style={styles.searchBox}><AppIcon name="search" size={22}/><TextInput value={search} onChangeText={setSearch} placeholder={t('Search clients by name, code or phone')} placeholderTextColor="#8793a1" accessibilityLabel={t('Search clients by name, code or phone')} returnKeyType="search" maxLength={100} style={styles.searchInput} onSubmitEditing={()=>router.push({pathname:'/operations',params:{module:'customers',q:search.trim(),language}})}/><Pressable accessibilityRole="button" accessibilityLabel={t('Search')} onPress={()=>router.push({pathname:'/operations',params:{module:'customers',q:search.trim(),language}})} style={styles.searchAction}><AppIcon name="arrow" color="#fff" size={22}/></Pressable></View>}
       <View style={styles.sectionHeading}><Text style={styles.sectionTitle}>{t('Quick actions')}</Text><Pressable onPress={()=>void refresh()} accessibilityRole="button" accessibilityLabel={t('Refresh')} style={styles.refreshButton}>{refreshing?<ActivityIndicator size="small" color="#496f9d"/>:<AppIcon name="refresh" size={21}/>}</Pressable></View>
-      <View style={styles.shortcuts}>{shortcuts.map(item=><Pressable key={item.id} onPress={item.action} accessibilityRole="button" accessibilityLabel={t(item.label)} accessibilityHint={t('Open module →')} style={styles.shortcut}><View style={styles.shortcutIcon}><AppIcon name={item.icon} size={26}/></View><Text numberOfLines={2} style={styles.shortcutLabel}>{t(item.label)}</Text></Pressable>)}</View>
+      <View style={styles.shortcuts}>{shortcuts.map(item=><Pressable key={item.id} onPress={item.action} accessibilityRole="button" accessibilityLabel={item.label} accessibilityHint={t('Open module →')} style={styles.shortcut}><View style={styles.shortcutIcon}><AppIcon name={item.icon} size={26}/></View><Text numberOfLines={2} style={styles.shortcutLabel}>{item.label}</Text></Pressable>)}</View>
       {!shortcuts.length && <Text style={styles.empty}>{t('No modules assigned. Contact your ERP administrator.')}</Text>}
       {!!dashboard.errors.length && <Text accessibilityRole="alert" style={styles.errorBanner}>{t('Some information could not be loaded. Pull down or tap refresh to retry.')}</Text>}
       {cards.length>0 && can('dashboard.view') && <><Text style={styles.sectionTitle}>{t('Account overview')}</Text><View style={styles.metricGrid}>{cards.map(card=><Pressable key={card.label} onPress={()=>openModule(card.key)} accessibilityRole="button" style={styles.metric}><AppIcon name={card.icon} size={21}/><Text style={styles.metricValue}>{number(card.value)}</Text><Text style={styles.metricLabel}>{t(card.label)}</Text></Pressable>)}</View></>}
       {can('payments.view') && <Pressable onPress={()=>router.push({pathname:'/operations',params:{module:'billing',tab:'payments',language}})} accessibilityRole="button" style={styles.collectionCard}><View style={styles.collectionTop}><View style={styles.collectionIcon}><AppIcon name="collection" color="#fff" size={28}/></View><View style={{flex:1}}><Text style={styles.collectionLabel}>{t('Today’s completed collections')}</Text><Text style={styles.collectionAmount}>{number(dashboard.collections?.collected,true)}</Text></View><AppIcon name="arrow" color="#fff"/></View><View style={styles.collectionFooter}><Text style={styles.collectionMeta}>{number(dashboard.collections?.transactions)} {t('transactions')}</Text><Text style={styles.collectionMeta}>{t('View collections')} →</Text></View><Text style={styles.collectionHint}>{t('Dhaka date · completed payments only')}</Text></Pressable>}
       {can('billing.view') && <View style={styles.panel}><View style={styles.panelHeading}><View><Text style={styles.panelTitle}>{t('Invoice status')}</Text><Text style={styles.caption}>{t('Loaded invoices (up to 500)')}</Text></View><Pressable accessibilityRole="button" onPress={()=>openModule('billing')} style={styles.textButton}><Text style={styles.linkText}>{t('View all')}</Text></Pressable></View>{chart && dashboard.invoices?.length ? Object.entries(chart).filter(([,count])=>count>0).map(([status,count])=>{const label=status[0].toUpperCase()+status.slice(1);const total=dashboard.invoices!.length;return <View key={status} style={styles.chartRow} accessibilityLabel={`${t(label)} ${count} / ${total}`}><Text style={styles.chartLabel}>{t(label)}</Text><View style={styles.chartTrack}><View style={[styles.chartFill,{width:`${count/total*100}%`,backgroundColor:status==='paid'?'#41958c':status==='overdue'?'#cf7354':status==='partial'?'#8a69b0':'#6a92bb'}]}/></View><Text style={styles.chartNumber}>{number(count)}</Text></View>}) : <Text style={styles.empty}>{chart?t('No invoice records available.'):'—'}</Text>}</View>}
-      {can('customers.view') && <View style={styles.panel}><View style={styles.panelHeading}><View style={{flex:1}}><Text style={styles.panelTitle}>{t('Recent support queue')}</Text><Text style={styles.caption}>{t('Latest 100 accessible tickets')}</Text></View><Pressable accessibilityRole="button" onPress={()=>openModule('support')} style={styles.textButton}><Text style={styles.linkText}>{t('View all')}</Text></Pressable></View><View style={styles.ticketSummary}><View style={styles.ticketMetric}><Text style={styles.ticketCount}>{number(openTickets)}</Text><Text style={styles.caption}>{t('Open / pending')}</Text></View><View style={styles.ticketMetric}><Text style={[styles.ticketCount,{color:'#398578'}]}>{number(doneTickets)}</Text><Text style={styles.caption}>{t('Resolved / closed')}</Text></View></View>{tickets?.slice(0,3).map((ticket,index)=><Pressable key={String(ticket.id??index)} onPress={()=>openModule('support')} accessibilityRole="button" style={styles.ticketRow}><AppIcon name="support" size={20}/><View style={{flex:1}}><Text style={styles.ticketSubject} numberOfLines={1}>{String(ticket.subject||'—')}</Text><Text style={styles.caption}>{String(ticket.customer_name||'—')}</Text></View><Text style={styles.ticketStatus}>{String(ticket.status||'—').replaceAll('_',' ')}</Text></Pressable>)}{tickets?.length===0 && <Text style={styles.empty}>{t('No support tickets available.')}</Text>}</View>}
+      {can('customers.view') && <View style={styles.panel}><View style={styles.panelHeading}><View style={{flex:1}}><Text style={styles.panelTitle}>{t('Recent support queue')}</Text><Text style={styles.caption}>{t('Up to 100 accessible tickets · priority first')}</Text></View><Pressable accessibilityRole="button" onPress={()=>openModule('support')} style={styles.textButton}><Text style={styles.linkText}>{t('View all')}</Text></Pressable></View><View style={styles.ticketSummary}><View style={styles.ticketMetric}><Text style={styles.ticketCount}>{number(openTickets)}</Text><Text style={styles.caption}>{t('Open / pending')}</Text></View><View style={styles.ticketMetric}><Text style={[styles.ticketCount,{color:'#398578'}]}>{number(doneTickets)}</Text><Text style={styles.caption}>{t('Resolved / closed')}</Text></View></View>{tickets?.slice(0,3).map((ticket,index)=><Pressable key={String(ticket.id??index)} onPress={()=>openModule('support')} accessibilityRole="button" style={styles.ticketRow}><AppIcon name="support" size={20}/><View style={{flex:1}}><Text style={styles.ticketSubject} numberOfLines={1}>{String(ticket.subject||'—')}</Text><Text style={styles.caption}>{String(ticket.customer_name||'—')}</Text></View><Text style={styles.ticketStatus}>{String(ticket.status||'—').replaceAll('_',' ')}</Text></Pressable>)}{tickets?.length===0 && <Text style={styles.empty}>{t('No support tickets available.')}</Text>}</View>}
       <View style={styles.footer}><BrandLogo style={styles.footerLogo}/><Text style={styles.checked}>{dashboard.refreshedAt ? `${t('Checked')} ${new Date(dashboard.refreshedAt).toLocaleTimeString(language==='bn'?'bn-BD':'en-BD',{hour:'2-digit',minute:'2-digit'})}` : t('Your permitted ERP modules are below.')}</Text></View><InstallPwaButton/>
     </ScrollView></MobileShell>;
   }

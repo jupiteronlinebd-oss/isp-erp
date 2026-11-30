@@ -8,13 +8,13 @@ import './test-mobile-storage-serial.mjs';
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const read = path => readFileSync(path, 'utf8');
-function loadTs(path, imports = {}) {
+function loadTs(path, imports = {}, globals = {}) {
   const js = ts.transpileModule(read(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
   vm.runInNewContext(js, { exports, require: id => {
     if (Object.hasOwn(imports, id)) return imports[id];
     throw new Error(`Unexpected runtime dependency: ${id}`);
-  }, Response, Request, Headers, URL, URLSearchParams, console, setTimeout, clearTimeout });
+  }, Response, Request, Headers, URL, URLSearchParams, console, setTimeout, clearTimeout, AbortController, ...globals });
   return exports;
 }
 const source = read('apps/mobile/src/app/index.tsx');
@@ -52,6 +52,33 @@ for(const isWeb of [false,true]){
 }
 assert.equal(await recovery.requestStaffRecovery('user@example.com',{origin:recoveryOrigin,isWeb:false,send:async()=>{throw new Error('network');}}),'instructions');
 assert.equal(recoveryCalls.length,2);
+
+ // Simulated clocks and hung fetch: no real delay or network activity.
+{
+  let timeout, cleared = 0, delay, sent = 0, requestSignal;
+  const bounded = loadTs('apps/mobile/src/lib/staff-recovery.ts', {}, {
+    setTimeout: (cb, ms) => { timeout = cb; delay = ms; return 123; },
+    clearTimeout: id => { assert.equal(id, 123); cleared++; },
+  });
+  const hung = (_url, init) => { sent++; requestSignal = init.signal; return new Promise(() => {}); };
+  const first = bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,send:hung});
+  assert.equal(delay, 15000);
+  assert.equal(sent, 1);
+  timeout();
+  assert.equal(await first, 'instructions');
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(cleared, 1);
+  const outside = new AbortController();
+  const second = bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,signal:outside.signal,send:hung});
+  outside.abort();
+  assert.equal(await second, 'instructions');
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(cleared, 2);
+  assert.equal(await bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:false,signal:outside.signal,send:hung}), 'instructions');
+  assert.equal(sent, 2);
+  assert.equal(await bounded.requestStaffRecovery('user@example.com', {origin:recoveryOrigin,isWeb:true,send:async()=>Response.json({success:true})}), 'instructions');
+  assert.equal(cleared, 3);
+}
 const modules = loadTs('apps/mobile/src/lib/staff-modules.ts');
 const sessionPolicy = loadTs('apps/mobile/src/auth/staff-session-policy.ts');
 for (const [status, body, expected] of [
@@ -103,8 +130,8 @@ assert.match(restoreFlow, /if \(kind\) \{\s*const verified = await loadIdentity\
   'A known saved staff actor must never be silently switched to a customer actor');
 assert.match(restoreFlow, /setIdentity\(null\);[\s\S]*?finally \{[\s\S]*?setLoading\(false\);/,
   'Unverified restored sessions must remain inaccessible');
-assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*await clearMobileSession\(\);/,
-  'Server-confirmed revocations must clear stored credentials during restore');
+assert.match(restoreFlow, /if \(error instanceof SessionVerificationError && error\.revoked\) \{\s*setRetryOnForeground\(false\);\s*setIdentity\(null\);\s*setError\(error\.message\);\s*try \{\s*await clearMobileSession\(\);\s*\} catch \{[\s\S]*?revision === sessionRevision\.current[\s\S]*?Secure storage could not be cleared\.[\s\S]*?\}\s*if \(revision !== sessionRevision\.current\) return;/,
+  'A confirmed revocation retires identity before attempting secure-storage deletion, reports deletion failure and fences stale restore');
 assert.match(restoreFlow, /revision !== sessionRevision\.current/,
   'A previous restore must not clobber a new login or its saved token');
 assert.match(nativeAuth, /if \(Platform\.OS === 'web' \|\| !retryOnForeground \|\| identity\) return;/,
@@ -178,7 +205,78 @@ const operations = loadTs('apps/mobile/src/app/operations.tsx', {
   '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
   '@/lib/staff-modules': modules,
   '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': {},
+  '@/components/mobile-menu-provider': {}, '@/lib/mobile-menu':loadTs('apps/mobile/src/lib/mobile-menu.ts',{'./staff-modules':modules}),
 });
+// Core staff lists must distinguish a real empty result from a corrupt response.
+for (const endpoint of ['/api/customers?q=fixture', '/api/invoices', '/api/tickets', '/api/payments?page=2']) {
+  const key = endpoint.startsWith('/api/payments') ? 'payments' : 'data';
+  const valid = rows => ({ success: true, [key]: rows });
+  assert.equal(operations.validateStaffListPayload(endpoint, valid([])), true);
+  assert.equal(operations.validateStaffListPayload(endpoint, valid([{ id: 1 }, { id: 2, status: 'unknown' }])), true);
+  assert.equal(operations.validateStaffListPayload(endpoint, { success: true }), false);
+  for (const malformed of [null, {}, [null], ['row'], [{}], [{ id: 0 }], [{ id: '1' }], [{ id: 1.5 }], [{ id: 1 }, null]]) {
+    assert.equal(operations.validateStaffListPayload(endpoint, valid(malformed)), false);
+  }
+  assert.equal(operations.validateStaffListPayload(endpoint, { success: false, [key]: [] }), false);
+  assert.equal(operations.validateStaffListPayload(endpoint, { [key]: [] }), key === 'payments');
+}
+assert.equal(operations.validateStaffListPayload('/api/payments', { success: null, payments: [] }), false);
+assert.equal(operations.validateStaffListPayload('/api/mobile/staff?module=btrc', { months: [] }), true);
+const operationValidationSource = read('apps/mobile/src/app/operations.tsx');
+assert.match(operationValidationSource, /if \(!validateStaffListPayload\(path, result\)\) throw new Error/);
+assert.match(operationValidationSource, /if \(!validateStaffListPayload\('\/api\/customers', data\)\) throw new Error/);
+// Exercise the real transpiled route wrapper with a simulated React hook slot.
+// No component effects, network requests or private records are executed.
+{
+  let actor = { ...admin, staffId: 7 };
+  let loading = false;
+  let params = { module: 'billing' };
+  let slot;
+  const element = (type, props, key) => ({ type, props, key });
+  const route = loadTs('apps/mobile/src/app/operations.tsx', {
+    'react/jsx-runtime': { jsx: element, jsxs: element },
+    'expo-router': { useLocalSearchParams: () => params, router: {} },
+    react: { useState: initial => { if (slot === undefined) slot = initial; return [slot, next => { slot = next; }]; } },
+    'react-native': { StyleSheet: { create: value => value }, ActivityIndicator: 'spinner', Text: 'text', Pressable: 'button' },
+    'react-native-safe-area-context': { SafeAreaView: 'safe' },
+    '@/auth/auth-context': { useAuth: () => ({ identity: actor, loading }) },
+    '@/lib/api': { apiRequest: () => { throw new Error('Unexpected live request'); } },
+    '@/lib/staff-modules': modules,
+    '@/components/mobile-shell': {}, '@/components/app-icon': {}, '@/lib/mobile-language': { useMobileLanguage: () => ({ language: 'en' }) },
+    '@/components/mobile-menu-provider': {}, '@/lib/mobile-menu': loadTs('apps/mobile/src/lib/mobile-menu.ts', { './staff-modules': modules }),
+  }).default;
+  const first = route();
+  assert.equal(typeof first.type, 'function');
+  assert.equal(first.props.identity, actor);
+  assert.equal(route().key, first.key, 'Same verified identity preserves the mounted list');
+  actor = { ...actor }; // Fresh same-ID identity, including another installation.
+  assert.equal(route(), null, 'Identity transition renders no private list');
+  const second = route();
+  assert.notEqual(second.key, first.key);
+  assert.equal(second.props.identity, actor);
+  assert.equal(route().key, second.key);
+  actor = { ...staff(['payments.view']), staffId: 7 };
+  assert.equal(route(), null);
+  const limited = route();
+  assert.equal(typeof limited.type, 'function');
+  assert.notEqual(limited.key, second.key, 'Permission change retires the old selected tab/editor');
+  params = { module: 'billing', tab: 'payments' };
+  assert.notEqual(route().key, limited.key, 'Explicit route tab changes still remount');
+  actor = null;
+  assert.equal(route(), null);
+  assert.equal(route().type, 'safe');
+  actor = { ...admin, staffId: 7 };
+  assert.equal(route(), null);
+  const signedIn = route();
+  assert.notEqual(signedIn.key, first.key, 'Returning same-ID login never restores the old list');
+  assert.notEqual(signedIn.key, second.key);
+  loading = true;
+  assert.equal(route().type, 'safe');
+  loading = false;
+  actor = { ...staff([]), staffId: 7 };
+  assert.equal(route(), null);
+  assert.equal(route().type, 'safe', 'Unpermitted actor cannot mount a private list');
+}
 const createInput = { kind: 'create', customerId: 7, subject: ' Test issue ', description: ' Test details ', priority: 'high' };
 const writes = [];
 const submitSupport = operations.createSupportSubmitter(async (path, init) => {
@@ -219,7 +317,9 @@ assert.match(operationsSource, /canManageSupport \? ticket =>/);
 const clientSource = read('apps/mobile/src/app/client.tsx');
 assert.match(clientSource, /const requestSequence=useRef\(0\)/);
 assert.match(clientSource, /const requestId=\+\+requestSequence\.current/);
-for (const setter of ['setData', 'setError', 'setLoading']) {
+// Successful refresh now updates both data and observation time in one guarded block.
+assert.match(clientSource, /if\(requestId===requestSequence\.current\)\{setData\(body as Dashboard\);setNow\(Date\.now\(\)\);\}/);
+for (const setter of ['setError', 'setLoading']) {
   assert.match(clientSource, new RegExp('if\\(requestId===requestSequence\\.current\\)' + setter + '\\('));
 }
 assert.match(clientSource, /clearTimeout\(timer\);requestSequence\.current\+\+/);
@@ -231,11 +331,12 @@ console.log('Native customer refresh ordering, unmount cancellation and ticket d
 
 // Render the route wrapper with controlled identities. The inner component
 // must not mount (and thus cannot read customer data) for unauthorized actors.
-// React's keyed reconciliation remounts all inner state when the code changes.
-let routeIdentity = null;
+// React's keyed reconciliation remounts all inner state when the verified
+// identity changes, even when two tenant-local customer codes are identical.
+let routeIdentity = null, routeState, routeRerender = false;
 const customerElement = (type, props, key) => ({ type, props, key });
 const customerRoute = loadTs('apps/mobile/src/app/client.tsx', {
-  'react': {},
+  'react': {useState(initial){if(routeState===undefined)routeState=initial;return [routeState,next=>{routeState=next;routeRerender=true;}];}},
   'react/jsx-runtime': { jsx: customerElement, jsxs: customerElement },
   'react-native': { SafeAreaView: 'SafeAreaView', View: 'View', Text: 'Text', Pressable: 'Pressable', StyleSheet: { create: styles => styles } },
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
@@ -246,27 +347,86 @@ const customerRoute = loadTs('apps/mobile/src/app/client.tsx', {
   '@/components/app-icon': {},
   '@/lib/mobile-language': { useMobileLanguage: () => ({ language: 'en' }) },
 }).default;
+const renderCustomer=()=>{
+  routeRerender=false;
+  const element=customerRoute();
+  if(!routeRerender)return element;
+  assert.equal(element,null,'Transition must not render private content');
+  routeRerender=false;
+  const current=customerRoute();
+  assert.equal(routeRerender,false,'Identity update stabilizes after one rerender');
+  return current;
+};
 for (const unauthorized of [null, staff(['*']), { kind: 'client', name: 'Missing code' }]) {
   routeIdentity = unauthorized;
-  assert.equal(customerRoute().type, 'SafeAreaView', 'Unverified customer must not mount dashboard');
+  assert.equal(renderCustomer().type, 'SafeAreaView', 'Unverified customer must not mount dashboard');
 }
 routeIdentity = { kind: 'client', name: 'Customer A', customerCode: 'A' };
-const firstCustomer = customerRoute();
+const firstActor=routeIdentity;
+const firstCustomer = renderCustomer();
 assert.equal(typeof firstCustomer.type, 'function');
-assert.equal(firstCustomer.key, 'A');
 assert.equal(firstCustomer.props.identity, routeIdentity);
+assert.equal(renderCustomer().key,firstCustomer.key,'Same login preserves dashboard state');
 routeIdentity = { kind: 'client', name: 'Customer B', customerCode: 'B' };
-const nextCustomer = customerRoute();
+const nextCustomer = renderCustomer();
 assert.equal(nextCustomer.type, firstCustomer.type);
-assert.equal(nextCustomer.key, 'B');
 assert.notEqual(nextCustomer.key, firstCustomer.key, 'Account switch must remount private dashboard state');
-routeIdentity = null;
-assert.equal(customerRoute().type, 'SafeAreaView', 'Logout must unmount private dashboard state');
+routeIdentity = { kind: 'client', name: 'Same code, new login', customerCode: 'B' };
+const sameCode=renderCustomer();
+assert.notEqual(sameCode.key,nextCustomer.key,'A new verified actor with the same code must remount');
+assert.equal(sameCode.props.identity,routeIdentity);
+routeIdentity=null;
+assert.equal(renderCustomer().type,'SafeAreaView','Logout must unmount private dashboard state');
+routeIdentity=firstActor;
+assert.notEqual(renderCustomer().key,firstCustomer.key,'Reusing an old identity object after logout must not restore its dashboard');
 assert.match(clientSource, /if\(!active\.current\)return;const requestId/);
 assert.match(clientSource, /active\.current=false;clearTimeout\(timer\);requestSequence\.current\+\+/);
-assert.match(clientSource, /await asJson\(r\);if\(!active\.current\)return;if\(!r\.ok/);
+assert.match(clientSource, /await asJson\(r\);if\(!active\.current\|\|requestId!==requestSequence\.current\)return;if\(!r\.ok/);
 assert.match(clientSource, /if\(\(r\.status===401\|\|r\.status===403\)&&requestId===requestSequence\.current\)setData\(null\)/);
 console.log('Customer account route isolation and authorization-loss guards passed');
+
+// Execute the real refresh callback with controlled promises. No live requests.
+// It must ignore old success/authorization errors and a response after cleanup.
+{
+  const start=clientSource.indexOf('const load=useCallback(');
+  const end=clientSource.indexOf('\n  useEffect(',start);
+  assert.ok(start>=0 && end>start);
+  const code=ts.transpileModule(clientSource.slice(start,end),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+  const active={current:true},requestSequence={current:0},pending=[],events=[];
+  const load=vm.runInNewContext(code+'\nload;',{
+    active,requestSequence,useCallback:fn=>fn,
+    setData:v=>events.push(['data',v]),setNow:v=>events.push(['now',v]),
+    setLoading:v=>events.push(['loading',v]),setError:v=>events.push(['error',v]),
+    apiRequest:path=>{assert.equal(path,'/api/mobile/client');return new Promise(resolve=>pending.push(resolve));},
+    asJson:async response=>response.body,
+  });
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const success=label=>({ok:true,status:200,body:{success:true,label}});
+  load();load();
+  pending[1](success('new'));await flush();
+  assert.equal(events.filter(e=>e[0]==='data').at(-1)[1].label,'new');
+  assert.equal(events.filter(e=>e[0]==='now').length,1);
+  const beforeOld=events.length;
+  pending[0]({ok:false,status:401,body:{success:false,error:'old session'}});await flush();
+  assert.equal(events.length,beforeOld,'A stale authorization error must not clear new data');
+  load();load();
+  pending[3](success('newer'));await flush();
+  const beforeSuccess=events.length;
+  pending[2](success('stale'));await flush();
+  assert.equal(events.length,beforeSuccess,'A stale successful refresh must not overwrite data or observation time');
+  load();active.current=false;requestSequence.current++;
+  const beforeUnmount=events.length;
+  pending[4](success('unmounted'));await flush();
+  assert.equal(events.length,beforeUnmount,'Unmounted refresh must not publish state');
+  load();assert.equal(pending.length,5,'Unmounted callback must not send a request');
+  active.current=true;load();
+  pending[5]({ok:false,status:403,body:{success:false,error:'revoked'}});await flush();
+  assert.equal(events.filter(e=>e[0]==='data').at(-1)[1],null,'Current authorization loss must clear private data');
+  assert.equal(events.filter(e=>e[0]==='error').at(-1)[1],'revoked');
+  assert.equal(events.filter(e=>e[0]==='loading').at(-1)[1],false);
+  console.log('PASS actual native customer callback: latest response only, stale 401 and success ignored, unmount, current 403 data clearance');
+}
+
 
 console.log('Native Support create/status validation, review gate, role policy, double-tap lock and expired/uncertain handling passed');
 console.log('Native modules, role navigation, read adapter authorization and credential allowlists passed');
@@ -347,6 +507,35 @@ for (const body of [null, [], 'wrong body', { success: true, data: {} }]) {
   const malformedDashboard = await dashboardApi.loadStaffDashboard(staff(['billing.view']), async () => Response.json(body));
   assert.equal(malformedDashboard.invoices, null);
   assert.deepEqual(Array.from(malformedDashboard.errors), ['invoices']);
+}
+// Reject corrupted list payloads rather than silently filtering to false zeroes.
+for (const [permission, key] of [['billing.view', 'invoices'], ['customers.view', 'tickets']]) {
+  for (const data of [[null], [false], [[]], [{}], [{id: 0}], [{id: -1}], [{id: 1.5}], [{id: '1'}], [{id: 1, status: 'paid'}, null]]) {
+    const bad = await dashboardApi.loadStaffDashboard(staff([permission]), async () => Response.json({success:true,data}));
+    assert.equal(bad[key], null, `${key} malformed or mixed list must be unavailable`);
+    assert.deepEqual(Array.from(bad.errors), [key]);
+  }
+  for (const data of [[], [{id: 1, status: 'unknown'}]]) {
+    const good = await dashboardApi.loadStaffDashboard(staff([permission]), async () => Response.json({success:true,data}));
+    assert.deepEqual(plainDashboard(good[key]), data);
+    assert.deepEqual(Array.from(good.errors), []);
+  }
+}
+// An HTTP 200 alone is not an application-level success receipt.
+for (const [permission, key, payload] of [
+  ['dashboard.view', 'counts', {data:{customers:0}}],
+  ['payments.view', 'collections', {summary:{collected:0}}],
+  ['billing.view', 'invoices', {data:[]}],
+  ['customers.view', 'tickets', {data:[]}],
+]) {
+  for (const flag of [undefined, null, false, 0, 1, 'true', {}, [], true]) {
+    const body = {...payload};
+    if (flag !== undefined) body.success = flag;
+    const snapshot = await dashboardApi.loadStaffDashboard(staff([permission]), async () => Response.json(body));
+    const valid = flag === true || (flag === undefined && key === 'collections');
+    assert.equal(snapshot[key] !== null, valid, `${key} must honor its endpoint success contract`);
+    assert.deepEqual(Array.from(snapshot.errors), valid ? [] : [key]);
+  }
 }
 const partialDashboard = await dashboardApi.loadStaffDashboard(staff(['dashboard.view', 'billing.view']), async path =>
   path === '/api/dashboard'

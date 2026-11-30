@@ -67,6 +67,19 @@ class AdapterTest(unittest.TestCase):
                 self.assertIsNone(spool.execute("SELECT 1 FROM sqlite_master WHERE name='oracle_sync_checkpoint'").fetchone())
                 staged=a.sync_once(db,spool,"source-a","source-a",1,1,send=lambda *_:self.fail("Unexpected network"))
                 self.assertEqual((staged["staged"],staged["pending_batches"],staged["delivery_attempted"]),(1,1,False))
+                # A CLI preflight is not sufficient: library callers and a
+                # concurrent manual producer must not inject foreign rows.
+                saved=spool.execute("SELECT source_key,last_rowid,anchor FROM oracle_sync_checkpoint WHERE id=1").fetchone()
+                foreign={"source_id":"manual-foreign","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+                before_spool=spool.execute("SELECT event_id,payload,state FROM spool").fetchall()
+                with closing(a.forwarder.open_spool(spool_path,1,"source-a")) as manual:
+                    with self.assertRaisesRegex(ValueError,"matching staging checkpoint"):
+                        a.forwarder.enqueue(manual,foreign,"source-a")
+                    with self.assertRaisesRegex(ValueError,"matching staging checkpoint"):
+                        a.forwarder.enqueue(manual,foreign,"source-a",checkpoint=(saved[0],0,""))
+                    with self.assertRaisesRegex(ValueError,"matching staging checkpoint"):
+                        a.examine(db,"source-b",0,100,manual,"source-a")
+                self.assertEqual(spool.execute("SELECT event_id,payload,state FROM spool").fetchall(),before_spool)
                 outage=a.sync_once(db,spool,"source-a","source-a",1,100,True,token,
                                    send=fail,pause=lambda _:None)
                 self.assertEqual((outage["last_rowid"],outage["staged"],outage["pending_batches"],outage["acked_batches"]),(3,1,2,0))
@@ -137,6 +150,40 @@ class AdapterTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     a.sync_once(db,spool,"source-a","fixture",1,100)
                 self.assertEqual(spool.execute("SELECT COUNT(*) FROM spool").fetchone()[0],1)
+    def test_staging_and_checkpoint_rollback_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            queue=Path(tmp)/"spool.db"
+            now=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+            record={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1",
+                    "public_port":60000,"protocol":"tcp","mapping_started_at":now}
+            with closing(sqlite3.connect(path)) as writer:
+                writer.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                for eid in ("e1","e2"):
+                    event={"event_id":eid,"source":"s","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+                    writer.execute("INSERT INTO events VALUES(?,?,?,?)",(eid,"s",json.dumps(event),now))
+                writer.commit()
+            before=path.read_bytes()
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                first=a.sync_once(db,spool,"s","s",1,1)
+                self.assertEqual((first["staged"],first["last_rowid"]),(1,1))
+                checkpoint=spool.execute("SELECT * FROM oracle_sync_checkpoint").fetchone()
+                ledger=spool.execute("SELECT event_id,payload,state FROM spool").fetchall()
+                real_anchor=a.anchor_at
+                def interrupted(connection,source,rowid):
+                    if rowid==2: raise ValueError("fixture interrupted before checkpoint")
+                    return real_anchor(connection,source,rowid)
+                with patch.object(a,"anchor_at",side_effect=interrupted):
+                    with self.assertRaisesRegex(ValueError,"fixture interrupted"):
+                        a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=lambda *_:self.fail("Incomplete staging must not send"))
+                self.assertEqual(spool.execute("SELECT * FROM oracle_sync_checkpoint").fetchone(),checkpoint)
+                self.assertEqual(spool.execute("SELECT event_id,payload,state FROM spool").fetchall(),ledger)
+            self.assertEqual(path.read_bytes(),before)
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                resumed=a.sync_once(db,spool,"s","s",1,100)
+                self.assertEqual((resumed["staged"],resumed["last_rowid"],resumed["pending_batches"]),(1,2,2))
+            self.assertEqual(path.read_bytes(),before)
+
     def test_full_pending_queue_can_drain_without_cursor_skip(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"receiver.db"
@@ -206,4 +253,75 @@ class AdapterTest(unittest.TestCase):
                     self.assertEqual(spool.execute("SELECT last_rowid FROM oracle_sync_checkpoint").fetchone()[0],2)
                     self.assertEqual(spool.execute("SELECT event_id,digest,state FROM spool ORDER BY rowid").fetchall(),ledger)
             self.assertEqual(path.read_bytes(),before)
+    def test_receiver_replaced_after_open_refuses_initial_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                db.commit()
+            before=path.read_bytes()
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(Path(tmp)/"spool.db",1,"s")) as spool:
+                replacement=Path(tmp)/"replacement.db"
+                replacement.write_bytes(before)
+                replacement.replace(path)
+                with self.assertRaisesRegex(ValueError,"Receiver replaced"):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=lambda *_:self.fail("Replaced source must not send"))
+                self.assertIsNone(spool.execute("SELECT 1 FROM sqlite_master WHERE name='oracle_sync_checkpoint'").fetchone())
+                self.assertEqual(spool.execute("SELECT COUNT(*) FROM spool").fetchone()[0],0)
+            self.assertEqual(path.read_bytes(),before)
+
+    def test_receiver_replacement_between_retry_attempts_retains_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            now=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+            record={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1",
+                    "public_port":60000,"protocol":"tcp","mapping_started_at":now}
+            event={"event_id":"e1","source":"s","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                db.execute("INSERT INTO events VALUES(?,?,?,?)",("e1","s",json.dumps(event),now))
+                db.commit()
+            before=path.read_bytes()
+            sent=[]
+            def fail(*args):
+                sent.append(args[2]);return 503,{}
+            def rotate(_):
+                replacement=Path(tmp)/"replacement.db"
+                replacement.write_bytes(before)
+                replacement.replace(path)
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(Path(tmp)/"spool.db",1,"s")) as spool:
+                with self.assertRaisesRegex(ValueError,"Receiver replaced"):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=fail,pause=rotate)
+                self.assertEqual(len(sent),1)
+                self.assertEqual(spool.execute("SELECT state,payload,attempts FROM spool").fetchone(),("pending",sent[0],1))
+            self.assertEqual(path.read_bytes(),before)
+
+    def test_in_place_checkpoint_change_between_retries_retains_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"receiver.db"
+            queue=Path(tmp)/"spool.db"
+            now=dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+            record={"private_ip":"10.0.0.1","private_port":1,"public_ip":"203.0.113.1",
+                    "public_port":60000,"protocol":"tcp","mapping_started_at":now}
+            event={"event_id":"e1","source":"s","event_type":"nat_mapping_batch","timestamp":now,"records":[record]}
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE events(event_id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,received_at TEXT NOT NULL)")
+                db.execute("INSERT INTO events VALUES(?,?,?,?)",("e1","s",json.dumps(event),now))
+                db.commit()
+            sent=[]
+            def fail(*args):
+                sent.append(args[2]);return 503,{}
+            def rewrite(_):
+                with closing(sqlite3.connect(path)) as writer:
+                    writer.execute("UPDATE events SET received_at=? WHERE event_id='e1'",(now+"-changed",))
+                    writer.commit()
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                with self.assertRaisesRegex(ValueError,"Source checkpoint changed"):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=fail,pause=rewrite)
+                self.assertEqual(len(sent),1)
+                self.assertEqual(spool.execute("SELECT state,payload,attempts FROM spool").fetchone(),("pending",sent[0],1))
+            with closing(a.open_receiver(path)) as db, closing(a.forwarder.open_spool(queue,1,"s")) as spool:
+                with self.assertRaisesRegex(ValueError,"Source checkpoint changed"):
+                    a.sync_once(db,spool,"s","s",1,100,True,"a"*64,send=lambda *_:self.fail("Changed anchor must not send"))
+
 if __name__=="__main__":unittest.main()

@@ -1,0 +1,72 @@
+.bill-lookup, .bill-lookup * {box-sizing:border-box;}
+.bill-lookup {
+  --lookup-ink: #152c40;
+  --lookup-muted: #425b71;
+  --lookup-card: #fff;
+  --lookup-bg: #f3f7fa;
+  --lookup-line: #cbd9e4;
+  --lookup-brand: #07558b;
+  --lookup-button: #08648f;
+  width: min(100%, 57rem);
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: clamp(.65rem, 3vw, 2.5rem);
+  color: var(--lookup-ink);
+}
+.erp-public:has(.bill-lookup) {background: #f3f7fa;}
+.erp-public[data-theme="dark"]:has(.bill-lookup) {background: #0d1a29;}
+[data-theme="dark"] .bill-lookup {
+  color-scheme: dark;
+  --lookup-ink: #edf6ff;
+  --lookup-muted: #b8cadb;
+  --lookup-card: #15283b;
+  --lookup-bg: #112033;
+  --lookup-line: #476078;
+  --lookup-brand: #8bcdff;
+  --lookup-button: #146089;
+}
+.bill-lookup__brand,.bill-lookup__panel {
+  background: var(--lookup-card);
+  border: 1px solid var(--lookup-line);
+  border-radius: .95rem;
+  padding: clamp(.8rem, 3vw, 1.5rem);
+  overflow-wrap: anywhere;
+  margin-bottom: .9rem;
+}
+.bill-lookup__brand {display:flex; align-items:center; gap:.75rem; flex-wrap:wrap;}
+.bill-lookup__brand img {flex:none; object-fit:contain;}
+.bill-lookup h1,.bill-lookup h2,.bill-lookup p {margin:0;}
+.bill-lookup h1 {font-size:clamp(1.25rem,4vw,1.85rem);}
+.bill-lookup h2 {font-size:1.2rem;}
+.bill-lookup p {margin-top:.55rem; color:var(--lookup-muted);}
+.bill-lookup__company {font-weight:700;}
+.bill-lookup a:not(.bill-lookup__button) {color:var(--lookup-brand); text-decoration:underline;}
+.bill-lookup__support {margin-inline-start:auto;}
+.bill-lookup__search {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:.7rem; margin:1rem 0;}
+.bill-lookup__search label {display:grid; gap:.3rem; font-weight:650; min-width:0;}
+.bill-lookup :is(input,select) {
+  background: var(--lookup-bg); color: var(--lookup-ink);
+  border:1px solid var(--lookup-line); border-radius:.5rem;
+  height:2.85rem; padding:.45rem .5rem; width:100%; min-width:0;
+  font:inherit; font-size:1rem;
+}
+.bill-lookup__button {
+  display:inline-grid; place-items:center; min-height:2.85rem; text-align:center; border:0;
+  border-radius:.52rem; padding:.55rem 1.1rem; background:var(--lookup-button);
+  color:#fff; font:inherit; font-weight:700; cursor:pointer;
+}
+.bill-lookup button:disabled {opacity:.65; cursor:default;}
+.bill-lookup :is(a,button,input,select):focus-visible {outline:3px solid var(--lookup-brand); outline-offset:3px;}
+.bill-lookup__details {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.65rem; margin:1rem 0;}
+.bill-lookup__details > div {padding:.65rem; border:1px solid var(--lookup-line); border-radius:.55rem;}
+.bill-lookup__details > div.bill-lookup__total {grid-column:1/-1; background:var(--lookup-bg); font-size:1.12rem; border-color:var(--lookup-brand);}
+.bill-lookup__details dt {font-size:.9rem; color:var(--lookup-muted);}
+.bill-lookup__details dd {margin:0; font-weight:700;}
+.bill-lookup__details small {display:block; font-weight:400; color:var(--lookup-muted);}
+p.bill-lookup__expired {padding:.6rem .8rem; border:1px solid currentColor; color:#a83526; font-weight:700; border-radius:.5rem;}
+[data-theme="dark"] p.bill-lookup__expired {color:#ffb3a4;}
+@media (max-width: 37rem) {
+  .bill-lookup__search {grid-template-columns:minmax(0,1fr);}
+  .bill-lookup__support {margin-inline-start:0;}
+}
+@media (max-width: 22rem) { .bill-lookup__details {grid-template-columns:minmax(0,1fr);} }

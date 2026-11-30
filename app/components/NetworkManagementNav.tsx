@@ -21,7 +21,7 @@ const destinations: Section[] = [
   { id:"topology",label:"Network Topology",bn:"নেটওয়ার্ক টপোলজি",icon:"dashboard",links:[
     {to:"/network/olt-router-discovery#router-topology",label:"Router Topology",permissions:["network.olt.view","network.switch.view"]},
     {to:"/network",label:"Network Diagram",permissions:["network.view"]},
-    {to:"/network/nms",label:"Enterprise NMS & FTTH",permissions:["network.nms.view"]}
+    {to:"/network/nms",label:"Network Dashboard",permissions:["network.nms.view"]}
   ]},
   { id:"clients",label:"Clients & ONU",bn:"ক্লায়েন্ট ও ONU",icon:"users",links:[
     {to:"/network/online-clients",label:"Online Clients Monitoring",permissions:["customers.view","customers.list"]},
@@ -38,6 +38,21 @@ const destinations: Section[] = [
     {to:"/network/ip-management",label:"IP Management",permissions:["network.view"]}
   ]}
 ];
+
+// Navigation is presentation only. The existing NMS API independently checks
+// authenticated permissions and device scope before returning technical data.
+export function canOpenNetworkSettings(role: string | null | undefined, permissions: readonly string[]) {
+  if(!role)return false;
+  const admin=role==="admin"||role==="super_admin";
+  const can=(p:string)=>admin||permissions.includes("*")||permissions.includes(p);
+  return can("network.nms.view")&&(
+    can("network.nms.devices.manage")||can("network.nms.snmp.manage")||
+    can("network.nms.alerts.manage")||can("network.nms.audit.view"));
+}
+export const networkSettingsDestination="/network/nms?view=network_management";
+export function isCentralNetworkSettingsPath(pathname:string,search:string) {
+  return pathname==="/network/nms"&&new URLSearchParams(search).get("view")==="network_management";
+}
 
 export function visibleNetworkSections(role: string | null | undefined, permissions: readonly string[]): Section[] {
   if(!role) return [];
@@ -76,14 +91,14 @@ const glyphs: Record<string,ReactNode> = {
   settings:<><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a17 17 0 0 1 0 16M12 4a17 17 0 0 0 0 16"/></>,
 };
 export function NetworkManagementNav({role,permissions,pathname,hash,search="",lang,t}:{role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;search?:string;lang:string;t:(value:string)=>string}){
-  if(!isNetworkManagementPath(pathname))return null;
+  if(!isNetworkManagementPath(pathname)||isCentralNetworkSettingsPath(pathname,search))return null;
   const sections=visibleNetworkSections(role,permissions);
   const active=currentSection(sections,pathname,hash,search);
   if(!active||!sections.length)return null;
-  return <section className="nm-workspace" aria-label={lang==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"} data-section-key="network-management-workspace">
+  return <section className="nm-workspace" aria-label={lang==="bn"?"নেটওয়ার্কিং":"Networking"} data-section-key="network-management-workspace">
     <header className="nm-workspace-header">
       <div className="nm-workspace-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="8" y="2" width="8" height="6" rx="1.5"/><path d="M12 8v4M4 12h16M4 12v4M20 12v4M12 12v4"/><rect x="1" y="16" width="6" height="6" rx="1.5"/><rect x="9" y="16" width="6" height="6" rx="1.5"/><rect x="17" y="16" width="6" height="6" rx="1.5"/></svg></div>
-      <div className="nm-workspace-copy"><div className="nm-workspace-eyebrow">{lang==="bn"?"ড্যাশবোর্ড / নেটওয়ার্ক":"Dashboard / Network"}</div><strong>{lang==="bn"?"মাইক্রোটিক ও নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"}</strong><p>{lang==="bn"?"রাউটার, ডিভাইস, ক্লায়েন্ট ও মনিটরিং এক জায়গায়":"Routers, devices, clients and monitoring in one workspace"}</p></div>
+      <div className="nm-workspace-copy"><div className="nm-workspace-eyebrow">{lang==="bn"?"ড্যাশবোর্ড / নেটওয়ার্ক":"Dashboard / Network"}</div><strong>{lang==="bn"?"নেটওয়ার্কিং":"Networking"}</strong><p>{lang==="bn"?"রাউটার, ডিভাইস, ক্লায়েন্ট ও মনিটরিং এক জায়গায়":"Routers, devices, clients and monitoring in one workspace"}</p></div>
       <span className="nm-workspace-section">{lang==="bn"?active.bn:active.label}</span>
     </header>
     <nav className="nm-primary" aria-label={lang==="bn"?"নেটওয়ার্ক বিভাগ":"Network sections"}>{sections.map(section=><Link key={section.id} to={section.links[0].to} className={section.id===active.id?"nm-primary-active":undefined} aria-current={section.id===active.id?"location":undefined}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{glyphs[section.icon]}</svg><span>{lang==="bn"?section.bn:section.label}</span></Link>)}</nav>

@@ -128,11 +128,11 @@ export async function action({ request, context }: ActionFunctionArgs) {
       ).bind(deviceId,timestamp,incoming,...guardArgs,...authorizationArgs,deviceId,timestamp)
     ]);
     if(writeGuard){
-      const authorized=result[0]?.results?.[0]?.authorized;
+      const authorized=(result[0]?.results?.[0] as {authorized?:unknown}|undefined)?.authorized;
       if(authorized===0)return respond({success:false,error:"Oracle collection permission changed"},409);
       if(authorized!==1)throw Error("Missing OLT authorization check");
     }
-    const replayConflict = result[0]?.results?.[0]?.conflict;
+    const replayConflict = (result[0]?.results?.[0] as {conflict?:unknown}|undefined)?.conflict;
     if (replayConflict === 1) return respond({ success: false, error: "Conflicting OLT observation at existing timestamp" }, 409);
     if (replayConflict !== 0) throw new Error("Missing OLT replay check");
   } catch {

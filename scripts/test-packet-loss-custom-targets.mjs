@@ -88,6 +88,90 @@ try {
   assert.equal(mark.run(target).changes,1);
 } finally { db.close(); }
 
+// Compare the actual scoped latest-ping query to the previous window ranking
+// on synthetic history. Preserve every legacy key and source-time tie.
+const latestPingStart=route.indexOf("function networkLatestPingSql(");
+const latestPingEnd=route.indexOf("async function handleNetworkIngestStatus(",latestPingStart);
+assert.ok(latestPingStart>=0&&latestPingEnd>latestPingStart);
+const latestPingSql=runInNewContext(stripTypeScriptTypes(route.slice(latestPingStart,latestPingEnd)+"\nnetworkLatestPingSql"));
+assert.ok(route.includes("prepare(networkLatestPingSql(routerMarks)).bind(...visibleRouterIds)"),"Actual status handler must bind only scoped router IDs");
+const latestPingDb=new DatabaseSync(":memory:");
+try {
+ latestPingDb.exec(`
+ CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
+ CREATE TABLE network_router_ping_samples(id INTEGER PRIMARY KEY,router_id INTEGER NOT NULL,target_key TEXT NOT NULL,source_timestamp TEXT NOT NULL,received_at TEXT NOT NULL,status TEXT NOT NULL);
+ CREATE INDEX idx_network_router_ping_latest ON network_router_ping_samples(router_id,target_key,source_timestamp DESC);
+ INSERT INTO network_ingest_routers VALUES(1,'One'),(2,'Two'),(3,'Empty'),(4,'Four');
+ `);
+ const insert=latestPingDb.prepare("INSERT INTO network_router_ping_samples VALUES(?,?,?,?,?,?)");
+ const routerIds=[1,2,4,999],keys=["google","facebook","gateway","legacy_unknown","Äbc","äbc",""];
+ for(let i=1;i<=3500;i++){
+  insert.run(i,routerIds[i%4],keys[i%7],"2026-11-20T00:"+String(i%60).padStart(2,"0")+":00Z","2026-11-27 01:"+String((i*3)%60).padStart(2,"0")+":00",i%2?"online":"offline");
+ }
+ insert.run(3501,1,"tie","2026-11-24T00:00:00Z","2026-11-24 00:00:00","online");
+ insert.run(3502,1,"tie","2026-11-24T00:00:00Z","2026-11-23 00:00:00","offline");
+ const allIds=[1,2,3,4,999];
+ let compared=0;
+ for(let mask=1;mask<(1<<allIds.length);mask++){
+  const ids=allIds.filter((_,i)=>mask&(1<<i)),marks=ids.map(()=>"?").join(",");
+  const reference="SELECT p.*,r.name AS router_name FROM (SELECT samples.*,ROW_NUMBER() OVER(PARTITION BY router_id,target_key ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM network_router_ping_samples samples WHERE samples.router_id IN ("+marks+")) p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.sample_rank=1 ORDER BY p.router_id,p.target_key";
+  const before=latestPingDb.prepare(reference).all(...ids),after=latestPingDb.prepare(latestPingSql(marks)).all(...ids);
+  assert.deepEqual(after,before,"Exact latest sample projection for scope "+ids.join(","));
+  compared++;
+ }
+ const latest=latestPingDb.prepare(latestPingSql("?")).all(1);
+ assert.equal(latest.find(row=>row.target_key==="tie").id,3502,"Same source timestamp resolves to the larger original row ID");
+ assert.equal(latest.find(row=>row.target_key==="tie").status,"offline");
+ assert.ok(latest.some(row=>row.target_key==="legacy_unknown"));
+ assert.ok(latest.every(row=>row.router_id===1));
+ const plan=latestPingDb.prepare("EXPLAIN QUERY PLAN "+latestPingSql("?")).all(1);
+ assert.ok(plan.some(row=>row.detail.includes("idx_network_router_ping_latest")&&row.detail.includes("target_key>?")),"Existing index must support distinct target range seeks");
+ console.log("PASS latest ping indexed target walk: "+compared+" exact scope comparisons, legacy targets, empty and orphan routers, source-time and ID ties");
+} finally {latestPingDb.close();}
+
+// The exact old and indexed history queries must return the same top 100,
+// including received-time ties, old source timestamps and excluded routers.
+const historyStart=route.indexOf("function networkPingHistorySql(");
+const historyEnd=route.indexOf("async function handleNetworkIngestStatus(",historyStart);
+assert.ok(historyStart>=0&&historyEnd>historyStart);
+const historyApi=runInNewContext(stripTypeScriptTypes(route.slice(historyStart,historyEnd)+"\n({networkPingHistorySql,loadNetworkPingHistory})"));
+assert.ok(route.includes("loadNetworkPingHistory(env.DB,visibleRouterIds)"),"Status uses the already authorized router scope");
+const historyDb=new DatabaseSync(":memory:");
+try{
+ historyDb.exec("CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,name TEXT);CREATE TABLE network_router_ping_samples(id INTEGER PRIMARY KEY,router_id INTEGER NOT NULL,received_at TEXT NOT NULL,source_timestamp TEXT NOT NULL,status TEXT);CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY,router_id INTEGER,customer_id INTEGER,status TEXT,last_error TEXT);INSERT INTO network_ingest_routers VALUES(1,'A'),(2,'B'),(3,'Empty'),(4,'C');");
+ const ins=historyDb.prepare("INSERT INTO network_router_ping_samples VALUES(?,?,?,?,?)");
+ for(let i=1;i<=12000;i++)ins.run(i,[1,2,4,999][i%4],"2026-11-"+String(1+(i%27)).padStart(2,"0")+" 10:"+String(i%60).padStart(2,"0")+":00","2026-11-01T00:00:00Z",i%2?"online":"offline");
+ const cmd=historyDb.prepare("INSERT INTO mikrotik_agent_commands VALUES(?,?,?,?,?)");
+ for(let i=1;i<=3000;i++)cmd.run(i,1+i%3,1+i%83,"completed","fixture");
+ const historyReads=[];
+ const adapter={prepare(sql){let params=[];return {bind(...p){params=p;return this;},first:async()=>{historyReads.push(sql);return historyDb.prepare(sql).get(...params)??null;},all:async()=>{historyReads.push(sql);return {results:historyDb.prepare(sql).all(...params)};}}}};
+ const compare=(a,b)=>assert.deepEqual(JSON.parse(JSON.stringify(a)),JSON.parse(JSON.stringify(b)));
+ const reference=(ids)=>historyDb.prepare(historyApi.networkPingHistorySql(ids.length,false)).all(...ids);
+ const legacy=reference([1,2,3,4]);
+ compare((await historyApi.loadNetworkPingHistory(adapter,[1,2,3,4,1])).results,legacy);
+ assert.ok(!historyReads.some(s=>s.includes("INDEXED BY")),"Unmigrated schema retains old read path");
+ const migration=readFileSync(new URL("../migrations/2026-11-27-network-read-indexes.sql",import.meta.url),"utf8");
+ historyDb.exec(migration);historyDb.exec(migration);
+ const ids=[1,2,3,4,999];
+ let count=0;
+ for(let mask=1;mask<(1<<ids.length);mask++){
+  const scope=ids.filter((_,i)=>mask&(1<<i));
+  compare(historyDb.prepare(historyApi.networkPingHistorySql(scope.length,true)).all(...scope),reference(scope));
+  count++;
+ }
+ historyReads.length=0;
+ compare((await historyApi.loadNetworkPingHistory(adapter,[1,2,3,4,1])).results,legacy);
+ assert.ok(historyReads.some(s=>s.includes("INDEXED BY idx_network_router_ping_received_scope")));
+ historyReads.length=0;compare((await historyApi.loadNetworkPingHistory(adapter,[])).results,[]);assert.equal(historyReads.length,0);
+ assert.ok(!historyApi.networkPingHistorySql(81,true).includes("UNION ALL"),"Large scope retains legacy binding strategy");
+ assert.equal(historyDb.prepare("SELECT COUNT(*) n FROM network_router_ping_samples").get().n,12000);
+ assert.equal(historyDb.prepare("SELECT COUNT(*) n FROM mikrotik_agent_commands").get().n,3000);
+ const plan=historyDb.prepare("EXPLAIN QUERY PLAN "+historyApi.networkPingHistorySql(2,true)).all(1,2);
+ assert.ok(plan.some(row=>row.detail.includes("idx_network_router_ping_received_scope")));
+ assert.ok(historyDb.prepare("EXPLAIN QUERY PLAN SELECT status,last_error FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? ORDER BY id DESC LIMIT 1").all(1,2).some(row=>row.detail.includes("idx_mikrotik_agent_command_customer_history")));
+ console.log("PASS indexed ping history: "+count+" exact scope comparisons, legacy fallback, empty scope, idempotent indexes and preserved rows");
+}finally{historyDb.close();}
+
 // Run the actual target handler and permission resolver. Only storage is faked:
 // the real role, permission and origin helpers are evaluated with the route.
 const auth=readFileSync(new URL("../app/lib/auth.server.ts",import.meta.url),"utf8");

@@ -30,6 +30,7 @@ ROOT_UID = 0
 STATE_ROOT = Path("/var/lib/jupiterbd-oracle-host")
 PRIVATE_STATE_ROOT = Path("/var/lib/private/jupiterbd-oracle-host")
 MEASUREMENT_LIMIT = 8192
+MAX_UNCONFIRMED_MEASUREMENTS = 1000
 
 
 # systemd v255 LoadCredential may keep root ownership and grant the service
@@ -171,9 +172,14 @@ def local_for_grant(config, grant, probe):
 # The existing host service owns this private state root and already holds its
 # single-instance lock. No alternate collector, service, credential store or
 # customer/session state is created. A single pending observation per router
-# is retained until the ERP returns its exact commit receipt.
+# is retained until the ERP returns its exact commit receipt, or an exact
+# negative receipt allows preserving it as an explicitly unconfirmed archive.
 class MeasurementRejected(ValueError):
     pass
+
+
+class MeasurementNotRetained(OSError):
+    """ERP verified the scope, but no exact receipt is retained."""
 
 
 def wire_bytes(value):
@@ -292,6 +298,20 @@ def measurement_receipt(endpoint, inv, token, expected, probe, connect=http.clie
         conn.request("GET", url.path + "?" + urlencode(query),
                      headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
         response = conn.getresponse()
+        if response.status == 404:
+            # Only the authenticated receiver's exact negative receipt permits
+            # archival. A legacy/proxy 404 is not authoritative.
+            negative = {"success": False, "receipt_state": "not_retained", "error": "Exact receipt not retained",
+                        **{k: expected[k] for k in ("router_id", "device_id", "revision", "event_id",
+                                                    "source_timestamp", "payload_hash")}}
+            raw = response.read(MEASUREMENT_LIMIT + 1)
+            try:
+                reply = probe.strict_json(raw) if len(raw) <= MEASUREMENT_LIMIT else None
+            except (ValueError, UnicodeError):
+                reply = None
+            if isinstance(reply, dict) and set(reply) == set(negative) and exact_fields(reply, negative, negative):
+                raise MeasurementNotRetained("exact receipt not retained; observation remains unconfirmed")
+            raise OSError("exact receipt lookup temporarily unavailable")
         if response.status in (405, 408, 429) or 500 <= response.status <= 599:
             raise OSError("exact receipt lookup temporarily unavailable")
         if response.status != 200:
@@ -517,6 +537,14 @@ def persist_pending(fd, name, record):
     os.fsync(fd)
 
 
+def exact_measurement_record(record, binding):
+    """Reject malformed or numerically coerced identities in durable samples."""
+    return (type(record) is dict and set(record) == {"binding", "body"}
+            and type(record["binding"]) is dict
+            and set(record["binding"]) == set(binding)
+            and exact_fields(record["binding"], binding, binding))
+
+
 def recover_pending(fd, name, binding, descriptor, probe, clock):
     stage_name = name + ".staging"
     stage = read_pending(fd, stage_name, probe)
@@ -524,7 +552,7 @@ def recover_pending(fd, name, binding, descriptor, probe, clock):
     if stage is None:
         return current
     record, inode = stage
-    if set(record) != {"binding", "body"} or record["binding"] != binding:
+    if not exact_measurement_record(record, binding):
         raise ValueError("staged observation scope changed; retained")
     measurement_ack(binding["router_id"], descriptor, record["body"], clock, allow_stale=True)
     if current is not None:
@@ -547,6 +575,29 @@ def recover_pending(fd, name, binding, descriptor, probe, clock):
     return read_pending(fd, name, probe)
 
 
+def archive_unconfirmed(fd, name, inode, event_id):
+    """Preserve exact bytes before clearing the pending slot; never replay this archive."""
+    archive = name + ".unconfirmed." + event_id
+    current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if (current.st_dev, current.st_ino) != inode:
+        raise ValueError("pending observation changed during archival")
+    try:
+        saved = os.stat(archive, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        if sum(".unconfirmed." in entry for entry in os.listdir(fd)) >= MAX_UNCONFIRMED_MEASUREMENTS:
+            raise ValueError("unconfirmed measurement archive limit; pending observation retained")
+        os.link(name, archive, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        saved = os.stat(archive, dir_fd=fd, follow_symlinks=False)
+    if (saved.st_dev, saved.st_ino) != inode:
+        raise ValueError("different unconfirmed observation; pending retained")
+    os.fsync(fd)
+    current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if (current.st_dev, current.st_ino) != inode:
+        raise ValueError("pending observation changed during archival")
+    os.unlink(name, dir_fd=fd)
+    os.fsync(fd)
+
+
 def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, receipt_send=measurement_receipt):
     # A marker, including an interrupted marker publication, stops all replay.
     for marker in (name + ".blocked", name + ".blocked.staging"):
@@ -559,7 +610,7 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
     if loaded is None:
         return False
     record, inode = loaded
-    if set(record) != {"binding", "body"} or record["binding"] != binding:
+    if not exact_measurement_record(record, binding):
         raise ValueError("pending observation scope changed; retained")
     body = record["body"]
     now = clock() if clock else datetime.now(timezone.utc)
@@ -575,6 +626,14 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
         if (not isinstance(ack, dict) or set(ack) != set(expected)
                 or any(type(ack.get(k)) is not type(v) or ack[k] != v for k, v in expected.items())):
             raise MeasurementRejected("measurement receipt mismatch")
+    except MeasurementNotRetained:
+        if age <= 9 * 60:
+            raise
+        # No proof that the old observation committed. Preserve it locally
+        # without rewriting its timestamp or replaying it. A later fresh
+        # grant may collect a new event, but this is not a successful ACK.
+        archive_unconfirmed(fd, name, inode, body["event_id"])
+        return "archived"
     except MeasurementRejected:
         persist_pending(fd, name + ".blocked", {"terminal": True})
         raise
@@ -583,7 +642,7 @@ def deliver_pending(fd, name, binding, descriptor, token, probe, send, clock, re
         raise ValueError("pending observation changed during delivery")
     os.unlink(name, dir_fd=fd)
     os.fsync(fd)
-    return True
+    return "acknowledged"
 
 
 # Durable host-side management attempt journal. The ERP must supply a
@@ -1038,6 +1097,13 @@ def resume_management_receipts(state_root, endpoint, installation_token, probe, 
     return counts
 
 
+def exact_fields(value, expected, keys):
+    """Compare JSON scalar bindings without Python bool/int or float/int coercion."""
+    return isinstance(value, dict) and all(
+        type(value.get(key)) is type(expected.get(key)) and value.get(key) == expected.get(key)
+        for key in keys)
+
+
 def collect_router(config, token, item, probe, fetch, run, send=measurement_post,
                    state_root=STATE_ROOT, clock=None, receipt_send=measurement_receipt):
     descriptor = item.get("collection")
@@ -1058,13 +1124,13 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
     inv, tid = item["router_id"], item["telemetry_router_id"]
     grant = fetch(config["endpoint"], token, {"router_id": inv, "collection": 1,
                                              "revision": descriptor["revision"]}, probe)
-    if (grant.get("success") is not True or grant.get("router_id") != inv
-            or grant.get("telemetry_router_id") != tid
-            or grant.get("test_revision") != item["revision"]
-            or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False
-            or any(grant.get(k) != v for k, v in descriptor.items())
-            or grant.get("ping_target") != descriptor.get("ping_target")
-            or any(grant.get(k) != item.get(k) for k in ("host", "port", "transport", "access_mode",
+    if (not exact_fields(grant, {"success": True, "router_id": inv, "telemetry_router_id": tid,
+                                 "test_revision": item["revision"], "collection_active": False,
+                                 "erp_ingest_verified": False},
+                         ("success", "router_id", "telemetry_router_id", "test_revision",
+                          "collection_active", "erp_ingest_verified"))
+            or not exact_fields(grant, descriptor, (*descriptor, "ping_target"))
+            or not exact_fields(grant, item, ("host", "port", "transport", "access_mode",
                 "tls_server_name", "expected_routerboard_serial", "private_route_confirmed",
                 "source_restriction_confirmed", "public_plain_api_confirmed"))):
         raise ValueError("collection grant superseded")
@@ -1090,12 +1156,19 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
                "device_id": descriptor["device_id"], "revision": descriptor["revision"]}
     name = hashlib.sha256(wire_bytes([config["endpoint"], inv])).hexdigest() + ".json"
     with measurement_directory(state_root) as fd:
-        if deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send):
-            return "replayed"
+        # One controller owns measurement recovery, polling and delivery at a time.
+        # A competing invocation must defer without repolling or changing the spool.
+        # Closing the existing directory fd releases the lock even on failure.
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        recovered = deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send)
+        if recovered:
+            return "archived" if recovered == "archived" else "replayed"
         result = run(r, ip, ca, descriptor["ping_enabled"], measure=True, credential=credential)
-        if (result.get("api_authenticated") is not True
-                or result.get("api_ssl_authenticated") is not (r["transport"] == "api-ssl")
-                or result.get("inventory_router_id") != inv or result.get("telemetry_router_id") != tid):
+        if not exact_fields(result, {"api_authenticated": True,
+                                     "api_ssl_authenticated": r["transport"] == "api-ssl",
+                                     "inventory_router_id": inv, "telemetry_router_id": tid},
+                            ("api_authenticated", "api_ssl_authenticated",
+                             "inventory_router_id", "telemetry_router_id")):
             raise ValueError("unverified measurement source")
         now = clock() if clock else datetime.now(timezone.utc)
         body = {"revision": descriptor["revision"], "event_id": secrets.token_hex(32),
@@ -1105,9 +1178,10 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
             body["ping"] = result.get("ping")
         measurement_ack(inv, descriptor, body, clock)
         persist_pending(fd, name, {"binding": binding, "body": body})
-        if not deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send):
+        delivered = deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send)
+        if not delivered:
             raise ValueError("pending observation missing")
-        return "collected"
+        return "archived" if delivered == "archived" else "collected"
 
 
 def cycle(config, token, version, probe, manifest=host_request, request=None, run=None,
@@ -1119,7 +1193,8 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
     measurement_fetch = measurement_fetch or host_request
     measurement_send = measurement_send or measurement_post
     collection_enabled = config.get("allow_router_collection") is True
-    seen, telemetry, cursor, generation = set(), set(), 0, None
+    seen, telemetry, cursor, manifest_identity = set(), set(), 0, None
+    approved_entries = []
     summary = {"state": "checked", "version": version, "routers": 0,
                "passed": 0, "failed": 0, "unavailable": 0, "collection_active": False}
     # Receipt recovery is independent of current grants and collection policy.
@@ -1130,79 +1205,106 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
     if recovery["management_receipts_pending"] or recovery["management_receipts_deferred"]:
         summary.update(recovery)
     if collection_enabled:
-        summary.update(measurements_committed=0, measurements_replayed=0, measurements_unavailable=0)
+        summary.update(measurements_committed=0, measurements_replayed=0,
+                       measurements_unconfirmed_archived=0, measurements_unavailable=0)
     for _ in range(21):
         query = {"host_manifest": 1, "cursor": cursor, "controller_version": version}
         if collection_enabled:
             query["collections"] = 1
         page = manifest(config["endpoint"], token, query, probe)
+        if (type(page) is not dict or page.get("success") is not True
+                or page.get("collection_active") is not False or page.get("erp_ingest_verified") is not False):
+            raise ValueError("invalid host manifest page")
         current_generation = page.get("generation")
-        if generation is None:
-            generation = current_generation
-        elif generation != current_generation:
-            raise ValueError("manifest changed during pagination")
-        if not isinstance(page.get("version"), str) or not re.fullmatch(r"[0-9a-f]{64}", page["version"]):
+        current_bundle = page.get("version")
+        if not isinstance(current_generation, str) or not re.fullmatch(r"[0-9a-f]{64}", current_generation):
+            raise ValueError("invalid manifest generation")
+        if not isinstance(current_bundle, str) or not re.fullmatch(r"[0-9a-f]{64}", current_bundle):
             raise ValueError("invalid approved bundle version")
+        # Bind every page to the same registration generation and approved
+        # bundle. A malformed first page must never establish a partial scan.
+        identity = (current_generation, current_bundle)
+        if manifest_identity is None:
+            manifest_identity = identity
+        elif manifest_identity != identity:
+            raise ValueError("manifest changed during pagination")
         entries = page.get("routers")
         if not isinstance(entries, list) or len(entries) > 50:
             raise ValueError("invalid bounded manifest")
+        last_id = cursor
         for item in entries:
             if not isinstance(item, dict):
                 raise ValueError("invalid manifest entry")
             inv, tid = item.get("router_id"), item.get("telemetry_router_id")
             if (any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in (inv, tid))
-                    or inv in seen or tid in telemetry or len(seen) >= MAX_ROUTERS):
+                    or inv <= last_id or inv in seen or tid in telemetry or len(seen) >= MAX_ROUTERS):
                 raise ValueError("duplicate or invalid mapping")
+            if not isinstance(item.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", item["revision"]):
+                raise ValueError("invalid manifest entry revision")
+            last_id = inv
             seen.add(inv)
             telemetry.add(tid)
-            summary["routers"] += 1
-            try:
-                grant = request(config["endpoint"], inv, token)
-                if (grant.get("router_id") != inv or grant.get("telemetry_router_id") != tid
-                        or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False):
-                    raise ValueError("grant mapping mismatch")
-                # A stage/edit between manifest and grant must not test or ACK
-                # the new revision under metadata from the previous revision.
-                if (not isinstance(item.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", item["revision"])
-                        or grant.get("revision") != item["revision"]):
-                    raise ValueError("manifest superseded; retry next cycle")
-                # A finished exact receipt deliberately contains no credential
-                # or endpoint fields. It needs no socket and no duplicate ACK.
-                if grant.get("result") in ("passed", "failed"):
-                    summary[grant["result"]] += 1
-                    if collection_enabled and grant["result"] == "passed" and item.get("collection") is not None:
-                        try:
-                            outcome = collect_router(config, token, item, probe, measurement_fetch, run,
-                                                     measurement_send, state_root, clock)
-                            summary["measurements_replayed" if outcome == "replayed" else "measurements_committed"] += 1
-                        except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
-                            summary["measurements_unavailable"] += 1
-                    continue
-                if (any(grant.get(key) != item.get(key) for key in
-                        ("transport", "access_mode", "host", "port", "tls_server_name",
-                         "public_plain_api_confirmed", "source_restriction_confirmed", "private_route_confirmed"))
-                        or probe.optional_test_serial(grant) != probe.optional_test_serial(item)):
-                    raise ValueError("manifest superseded; retry next cycle")
-                local = local_for_grant(config, grant, probe)
-
-                def exact_request(endpoint, router_id, secret, body=None):
-                    if endpoint != config["endpoint"] or router_id != inv or secret != token:
-                        raise ValueError("request mismatch")
-                    return grant if body is None else request(endpoint, router_id, secret, body)
-
-                result = probe.sync_test_once(config["endpoint"], local, token, request=exact_request, run=run)
-                if result.get("result") not in ("passed", "failed"):
-                    raise ValueError("unexpected test result")
-                summary[result["result"]] += 1
-            except (OSError, ValueError, TypeError, KeyError, EOFError, http.client.HTTPException):
-                summary["unavailable"] += 1
+            approved_entries.append(item)
         next_cursor = page.get("next_cursor")
         if next_cursor is None:
-            return summary
-        if type(next_cursor) is not int or next_cursor <= cursor:
+            break
+        if (type(next_cursor) is not int or not cursor < next_cursor <= 9007199254740991
+                or next_cursor < last_id):
             raise ValueError("invalid manifest cursor")
         cursor = next_cursor
-    raise ValueError("host manifest exceeds configured limit")
+    else:
+        raise ValueError("host manifest exceeds configured limit")
+
+    # Finish validating the bounded snapshot before any grant, polling or ACK.
+    # Per-router fresh grant/revision checks below remain mandatory.
+    for item in approved_entries:
+        inv, tid = item["router_id"], item["telemetry_router_id"]
+        summary["routers"] += 1
+        try:
+            grant = request(config["endpoint"], inv, token)
+            if not exact_fields(grant, {"success": True, "router_id": inv, "telemetry_router_id": tid,
+                                        "collection_active": False, "erp_ingest_verified": False},
+                                ("success", "router_id", "telemetry_router_id",
+                                 "collection_active", "erp_ingest_verified")):
+                raise ValueError("grant mapping mismatch")
+            # A stage/edit between manifest and grant must not test or ACK
+            # the new revision under metadata from the previous revision.
+            if (not isinstance(item.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", item["revision"])
+                    or grant.get("revision") != item["revision"]):
+                raise ValueError("manifest superseded; retry next cycle")
+            # A finished exact receipt deliberately contains no credential
+            # or endpoint fields. It needs no socket and no duplicate ACK.
+            if grant.get("result") in ("passed", "failed"):
+                summary[grant["result"]] += 1
+                if collection_enabled and grant["result"] == "passed" and item.get("collection") is not None:
+                    try:
+                        outcome = collect_router(config, token, item, probe, measurement_fetch, run,
+                                                 measurement_send, state_root, clock)
+                        counter = {"replayed": "measurements_replayed", "archived": "measurements_unconfirmed_archived",
+                                   "collected": "measurements_committed"}[outcome]
+                        summary[counter] += 1
+                    except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
+                        summary["measurements_unavailable"] += 1
+                continue
+            if (not exact_fields(grant, item,
+                    ("transport", "access_mode", "host", "port", "tls_server_name",
+                     "public_plain_api_confirmed", "source_restriction_confirmed", "private_route_confirmed"))
+                    or probe.optional_test_serial(grant) != probe.optional_test_serial(item)):
+                raise ValueError("manifest superseded; retry next cycle")
+            local = local_for_grant(config, grant, probe)
+
+            def exact_request(endpoint, router_id, secret, body=None):
+                if endpoint != config["endpoint"] or router_id != inv or secret != token:
+                    raise ValueError("request mismatch")
+                return grant if body is None else request(endpoint, router_id, secret, body)
+
+            result = probe.sync_test_once(config["endpoint"], local, token, request=exact_request, run=run)
+            if result.get("result") not in ("passed", "failed"):
+                raise ValueError("unexpected test result")
+            summary[result["result"]] += 1
+        except (OSError, ValueError, TypeError, KeyError, EOFError, http.client.HTTPException):
+            summary["unavailable"] += 1
+    return summary
 
 
 def self_test():
@@ -1213,13 +1315,14 @@ def self_test():
               "ca_certificate_path": "/etc/ssl/certs/ca-certificates.crt"}
     policy(config, probe)
     grant = {"success": True, "router_id": 7, "telemetry_router_id": 8,
-             "transport": "api", "access_mode": "private", "host": "10.2.3.4", "port": 8728,
+             "transport": "api", "access_mode": "private", "private_route_confirmed": True,
+             "host": "10.2.3.4", "port": 8728,
              "expected_routerboard_serial": None, "tls_server_name": None,
              "revision": "a" * 64, "result": "pending", "collection_active": False,
              "erp_ingest_verified": False, "credential": {"username": "read", "password": "test"}}
     acks, probes = [], []
     def manifest(*_):
-        return {"success": True, "generation": "fixture", "version": "b" * 64,
+        return {"success": True, "generation": "c" * 64, "version": "b" * 64,
                 "routers": [{k: v for k, v in grant.items() if k != "credential"}], "next_cursor": None,
                 "collection_active": False, "erp_ingest_verified": False}
     def request(_, inv, token, body=None):
@@ -1237,7 +1340,9 @@ def self_test():
     grant["host"] = "192.168.10.1"
     result = cycle(config, "c" * 64, "b" * 64, probe, manifest, request, run)
     assert result["failed"] == 1 and acks[-1]["reason"] == "local_policy_rejected" and len(probes) == 1
-    grant.update(transport="api-ssl", access_mode="dst_nat", host="8.8.8.8", tls_server_name="router.example.net")
+    grant.pop("private_route_confirmed")
+    grant.update(transport="api-ssl", access_mode="dst_nat", host="8.8.8.8",
+                 source_restriction_confirmed=True, tls_server_name="router.example.net")
     local = local_for_grant(config, grant, probe)
     assert local["tls_server_name"] == "router.example.net"
     try:

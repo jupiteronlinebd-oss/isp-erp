@@ -144,7 +144,41 @@ print("PASS: NMS migration is repeatable, route-compatible, constrained, and pre
 # Existing NMS settings endpoint and encrypted secret store, not a parallel collector.
 nms_ui=Path("app/routes/nms.tsx").read_text(encoding="utf-8")
 nms_api=Path("app/routes/api.nms.tsx").read_text(encoding="utf-8")
+# Exercise the exact alert SELECT and existing scope on the real isolated migration.
+# NULL-device (including deleted-device) events have no current scoped device.
+import re
+alert_scope = re.search(r'const restricted=!admin\(session\), scope="([^"]+)";', nms_api).group(1)
+alert_select = re.search(r'prepare\(`(SELECT e.id,e.severity,CASE WHEN .*?FROM nms_alert_events.*?)`\)', nms_api).group(1).replace("${scope}", alert_scope)
+db.execute("SAVEPOINT alert_scope_fixture")
+db.execute("CREATE TABLE staff_branch_scopes(staff_id INTEGER, branch_id INTEGER, pop_id INTEGER)")
+db.execute("INSERT INTO staff_branch_scopes VALUES(3,1,2)")
+db.execute("INSERT INTO pops(id) VALUES(9)")
+db.execute("INSERT INTO network_devices(id,name,branch_id,pop_id) VALUES(9,'other-pop',1,9),(10,'removed-device',1,2)")
+db.execute("INSERT INTO nms_alert_events(rule_id,device_id,severity,message) VALUES(NULL,NULL,'critical','fixture global diagnostic'),(?,9,'warning','fixture other pop'),(?,10,'critical','fixture removed diagnostic'),(NULL,4,'warning','fixture unknown diagnostic')", (rule_id,rule_id))
+db.execute("DELETE FROM network_devices WHERE id=10")
+def alerts(raw, unrestricted, staff):
+    return db.execute(alert_select, (raw, unrestricted, staff)).fetchall()
+restricted_alerts = alerts(0,0,3)
+require(len(restricted_alerts)==2, "restricted alerts included unassigned or other-POP events")
+require({row[2] for row in restricted_alerts}=={"Device connection alert","Network alert"}, "operational alert text leaks diagnostics")
+require(all(row[5]=="kept-router" for row in restricted_alerts), "restricted alert lost device scope")
+require(alerts(0,0,99)==[], "unassigned staff received alerts")
+require({row[2] for row in alerts(1,0,3)}=={"down","fixture unknown diagnostic"}, "authorized technical scoped alerts changed")
+require(len(alerts(0,1,3))==5 and all("fixture" not in row[2] for row in alerts(0,1,3)), "admin operations exposed technical alert text or lost history")
+require(len(alerts(1,1,3))==5, "admin technical alert history changed")
+require("fixture removed diagnostic" in {row[2] for row in alerts(1,1,3)}, "deleted-device history was lost")
+db.execute("ROLLBACK TO alert_scope_fixture")
+db.execute("RELEASE alert_scope_fixture")
 assert 'data-section-key="nms-device-connection-settings"' in nms_ui
+# One settings entry; review and existing active editor cannot mount together.
+assert nms_ui.count('data-section-key="nms-device-connection-settings"') == 1
+assert nms_ui.count('<UnifiedPathSettings ') == 1
+assert 'connectionView==="review"?<UnifiedPathSettings' in nms_ui
+assert 'canManage={true}/>:<form onSubmit={submit}' in nms_ui
+assert 'useState<"active"|"review">("active")' in nms_ui
+assert 'data-section-key="nms-unified-connection-paths"' not in nms_ui
+assert 'selectedDevice&&!selectedIsMikroTik&&<DeviceConnectionSettings' in nms_ui
+
 assert 'name="auth_password" type="password"' in nms_ui
 assert 'name="privacy_password" type="password"' in nms_ui
 assert 'name="community" type="password"' in nms_ui
@@ -861,11 +895,11 @@ db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);
  "CREATE TABLE nms_metric_samples(id INTEGER PRIMARY KEY,device_id INTEGER,entity_kind TEXT,entity_key TEXT,metric_key TEXT,metric_value REAL,metric_text TEXT,source_timestamp TEXT,agent_id INTEGER,UNIQUE(device_id,entity_kind,entity_key,metric_key,source_timestamp));"+
  "INSERT INTO erp_mikrotik_routers VALUES(3,1,1,2),(4,1,1,2);INSERT INTO network_ingest_routers VALUES(30,3,1),(40,4,1);"+
  "INSERT INTO network_devices VALUES(7,3,'mikrotik',NULL,1,2,'online'),(8,4,'mikrotik',NULL,1,2,'online'),(9,3,'mikrotik',NULL,1,9,'online')");
-let beforeBatch=null;
-function statement(sql,args=[]){return {bind(...a){return statement(sql,a)},async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return sql.startsWith("SELECT ")?{results:db.prepare(sql).all(...args)}:{meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
+let beforeBatch=null,mutateReceiptResult=null;
+function statement(sql,args=[]){return {bind(...a){return statement(sql,a)},async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return sql.startsWith("SELECT ")?{success:true,results:db.prepare(sql).all(...args)}:{success:true,meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
 const env={NID_ENCRYPTION_KEY:"e".repeat(64),DB:{prepare:statement,async batch(stmts){
  if(beforeBatch){const f=beforeBatch;beforeBatch=null;f()}
- db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}
+ db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());const mutate=mutateReceiptResult;mutateReceiptResult=null;const returned=mutate?mutate(out):out;db.exec("COMMIT");return returned}catch(e){db.exec("ROLLBACK");throw e}
 }}};
 const host="b".repeat(64),testRevision="a".repeat(64),generation="c".repeat(64),regKey="nms.oracle.sync.registration.v1",testKey="nms.oracle.sync.router.v1.3",collectKey="nms.oracle.sync.router.collection.v1.3";
 const put=(key,value)=>db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,JSON.stringify(value));
@@ -876,6 +910,17 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  const registration={generation,token_hash:await auth.digestHex(host)};
  const test={generation,revision:testRevision,binding:JSON.stringify([3,30,1,2]),host:"10.44.0.2",port:2208,transport:"api-ssl",access_mode:"private",expected_routerboard_serial:"TEST-SERIAL",tls_server_name:null,private_route_confirmed:true,ciphertext:await encryptNmsSnmpCredential({username:"fixture-reader",password:"fixture-password"},env.NID_ENCRYPTION_KEY),last_result:"passed",reason:"verified",verified_at:new Date().toISOString()};
  put(regKey,registration);put(testKey,test);
+ // A pending read-only candidate can legitimately return its test credential.
+ // An unsupported management claim must never inherit that route, even with
+ // valid installation authentication or another otherwise valid selector.
+ put(testKey,{...test,last_result:"pending",reason:null});
+ const pendingControl=await machine("unused=1");assert.equal(pendingControl.status,200);assert.equal((await pendingControl.json()).credential.username,"fixture-reader");
+ const settingsBefore=db.prepare("SELECT key,value FROM settings ORDER BY key").all();
+ for(const query of ["management_claim=1","management_claim=0","management_claim=1&collection=1","management_claim=1&measurements=1","management_claim=1&management_authorize=check","management_claim=1&management_ack=1","management_unknown=1"]){
+   const rejected=await machine(query);assert.equal(rejected.status,400);assert.deepEqual(await rejected.json(),{success:false,error:"Unsupported Oracle management operation"});
+ }
+ assert.deepEqual(db.prepare("SELECT key,value FROM settings ORDER BY key").all(),settingsBefore);assert.equal(count(),0);
+ put(testKey,test);
  db.exec("ALTER TABLE network_devices ADD COLUMN name TEXT;UPDATE network_devices SET name='Fixture router' WHERE id=7");
  const opts=await (await admin("oracle_router_collection_options")).json();
  assert.equal(opts.can_authorize,true);assert.equal(opts.test_revision,testRevision);assert.deepEqual(opts.devices,[{id:7,name:"Fixture router"}]);assert.equal(opts.credential,undefined);
@@ -912,6 +957,7 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  assert.equal((await machine("collection=1&revision="+"f".repeat(64))).status,409);
  const sample={revision:c.revision,event_id:"f".repeat(64),source_timestamp:new Date().toISOString(),measured:{cpu_load_percent:15,memory_total_bytes:8192,memory_free_bytes:4096,active_pppoe_sessions:10,rx_bps:2500,tx_bps:1000,sample_seconds:3},ping:{target:"192.0.2.9",sent:3,received:2,packet_loss_percent:33.33,min_rtt_us:100,avg_rtt_us:150,max_rtt_us:200}};
  const send=(body=sample,token=cfg.ingest_token)=>machine("measurements=1",token,body);
+ const misrouted=await machine("management_claim=1&measurements=1",cfg.ingest_token,sample);assert.equal(misrouted.status,400);assert.deepEqual(await misrouted.json(),{success:false,error:"Unsupported Oracle management operation"});assert.equal(count(),0);
  assert.equal((await send(sample,host)).status,401);assert.equal(count(),0);
  assert.equal((await send({...sample,measured:{...sample.measured,rx_bps:"2500"}})).status,422);
  assert.equal((await send({...sample,ping:{...sample.ping,packet_loss_percent:0}})).status,422);
@@ -936,7 +982,23 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  db.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,entity_key,metric_key,metric_value,metric_text,source_timestamp,agent_id) VALUES(7,'device','oracle-router:3','foreign_extra',1,'foreign',?,9)").run(sample.source_timestamp);
  assert.equal((await lookup()).status,409);
  db.prepare("DELETE FROM nms_metric_samples WHERE metric_key='foreign_extra'").run();
- assert.equal((await lookup({source_timestamp:new Date(Date.now()-12*60000).toISOString()})).status,404);
+ const absentStamp=new Date(Date.now()-12*60000).toISOString(),absent=await lookup({source_timestamp:absentStamp});assert.equal(absent.status,404);
+ assert.deepEqual(await absent.json(),{success:false,receipt_state:"not_retained",error:"Exact receipt not retained",router_id:receipt.router_id,device_id:receipt.device_id,revision:receipt.revision,event_id:receipt.event_id,source_timestamp:absentStamp,payload_hash:receipt.payload_hash});assert.equal(count(),13);
+ // Failed or missing SELECT evidence must never be converted to the exact
+ // negative receipt that permits a host to archive an unconfirmed sample.
+ for(const corrupt of [
+  out=>out.slice(0,1),out=>[out[0],{success:false,results:[]}],
+  out=>[out[0],{success:true}],out=>[out[0],{success:true,results:null}],
+  out=>[out[0],{success:true,results:{}}],out=>[{results:out[0].results},out[1]],
+  out=>[{success:true,results:[...out[0].results,...out[0].results]},out[1]],
+  out=>[...out,out[1]]
+ ]){
+  mutateReceiptResult=corrupt;
+  const incomplete=await lookup({source_timestamp:absentStamp});assert.equal(incomplete.status,503);
+  assert.deepEqual(await incomplete.json(),{success:false,error:"Measurement storage unavailable"});
+  assert.equal(count(),13);
+ }
+ assert.equal((await lookup({source_timestamp:absentStamp})).status,404);
  assert.equal((await machine(exactQuery(),cfg.ingest_token,sample)).status,405);
  beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await lookup()).status,409);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
  assert.equal(count(),13);
@@ -966,3 +1028,66 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
 })().catch(e=>{console.error(e);process.exitCode=1});
 """],check=True)
 assert 'Reserved measurement source' in Path("app/routes/api.nms.ingest.tsx").read_text()
+
+# The tenant operational workspace must not receive infrastructure details.
+assert 'data-section-key="nms-network-management"' in nms_ui
+assert 'key={management?"management":"operations"}' in nms_ui
+assert 'view:"operations"' in nms_ui
+assert nms_ui.count('Generate / upgrade JOS agent script') == 1
+assert nms_ui.count('<DeviceConnectionSettings ') == 1
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript");
+const mod={exports:{}};let actor=null;
+const auth={getStaffSession:async()=>actor,hasPermission:(s,p)=>(s.permissions||[]).includes("*")||(s.permissions||[]).includes(p),isSameOrigin:()=>true};
+new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/routes/api.nms.tsx","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>n==="../lib/auth.server"?auth:{},mod,mod.exports);
+const device={id:7,name:"Fixture device",device_type:"olt",status:"online",management_host:"fixture-private-management-host",management_port:2208,connection_mode:"oracle_vpn",snmp_version:"v3",snmp_port:161,polling_enabled:1};
+const agent={id:1,router_name:"Fixture device",agent_name:"fixture-internal-agent",last_error:"fixture-internal-error"};
+const onu={id:2,olt_device_id:7,ip_address:"192.0.2.3",olt_ip_address:"fixture-private-management-host:2208",status:"online",previous_snapshot:JSON.stringify({status:"online",rx_power_dbm:-22,token:"fixture-secret"})};
+const audit={id:3,after_json:"fixture-technical-audit"};
+const alert={id:4,severity:"critical",message:"fixture-alert-technical-diagnostic",device_name:device.name};
+const db={prepare(sql){let args=[];return {bind(...values){args=values;return this},async all(){return {results:sql.includes("FROM network_devices d LEFT JOIN nms_device_settings")?[device]:sql.includes("FROM nms_agent_registrations a")?[agent]:sql.includes("FROM nms_olt_onus o JOIN")?[onu]:sql.includes("FROM nms_audit_logs l")?[audit]:sql.includes("FROM nms_alert_events e")?[{...alert,message:args[0]===1?alert.message:"Device connection alert"}]:[]}}}}};
+const load=(query="")=>mod.exports.loader({request:new Request("https://erp.example.test/api/nms"+query),context:{cloudflare:{env:{DB:db}}}});
+(async()=>{
+ assert.equal((await load("?view=network_management")).status,401);
+ actor={role:"staff",staffId:4,permissions:[]};assert.equal((await load()).status,403);
+ actor.permissions=["network.nms.view","network.nms.topology.manage"];
+ assert.equal((await load("?view=network_management")).status,403);
+ assert.equal((await load("?view=connection_paths&device_id=7")).status,403);
+ for(const query of ["","?view=operations"]){const res=await load(query);assert.equal(res.status,200);const v=await res.json();assert.equal(v.permissions.manageNetworkSetup,false);assert.equal(v.permissions.manageTopology,true);assert.equal(v.devices[0].name,device.name);assert.equal(v.devices[0].management_host,undefined);assert.equal(v.devices[0].connection_mode,undefined);assert.deepEqual(v.agents,[]);assert.deepEqual(v.auditLogs,[]);assert.equal(v.onus[0].olt_ip_address,undefined);assert.deepEqual(JSON.parse(v.onus[0].previous_snapshot),{status:"online",rx_power_dbm:-22});assert.ok(!JSON.stringify(v).includes("fixture-secret"));assert.equal(v.alerts[0].message,"Device connection alert");assert.ok(!JSON.stringify(v).includes(alert.message))}
+ actor.permissions.push("network.nms.devices.manage");const delegated=await (await load("?view=network_management")).json();assert.equal(delegated.permissions.manageNetworkSetup,true);assert.equal(delegated.devices[0].management_host,device.management_host);assert.deepEqual(delegated.auditLogs,[]);
+ actor={role:"staff",staffId:4,permissions:["network.nms.view","network.nms.alerts.manage"]};const alertsOnly=await (await load("?view=network_management")).json();assert.equal(alertsOnly.permissions.manageNetworkSetup,true);assert.equal(alertsOnly.permissions.viewConnectionSetup,false);assert.equal(alertsOnly.devices[0].management_host,undefined);assert.deepEqual(alertsOnly.agents,[]);assert.deepEqual(alertsOnly.auditLogs,[]);assert.equal(alertsOnly.alerts[0].message,alert.message);
+ actor={role:"staff",staffId:4,permissions:["network.nms.view","network.nms.audit.view"]};const auditOnly=await (await load("?view=network_management")).json();assert.equal(auditOnly.permissions.viewConnectionSetup,false);assert.equal(auditOnly.devices[0].management_host,undefined);assert.deepEqual(auditOnly.agents,[]);assert.equal(auditOnly.auditLogs[0].after_json,audit.after_json);
+ actor={role:"admin",staffId:1,permissions:[]};const technical=await (await load("?view=network_management")).json();assert.equal(technical.devices[0].management_port,2208);assert.equal(technical.agents[0].last_error,agent.last_error);assert.equal(technical.auditLogs[0].after_json,audit.after_json);assert.equal(technical.alerts[0].message,alert.message);
+ const operational=await (await load("?view=operations")).json();assert.equal(operational.permissions.manageNetworkSetup,true);assert.equal(operational.devices[0].management_port,undefined);assert.deepEqual(operational.agents,[]);assert.deepEqual(operational.auditLogs,[]);assert.equal(operational.alerts[0].message,"Device connection alert");assert.ok(!JSON.stringify(operational).includes(alert.message));
+ console.log("NMS operational/management view permission and response separation passed");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""],check=True)
+
+# Central Management uses the one canonical NMS configuration workspace.
+root_nav=(ROOT/"app/root.tsx").read_text(encoding="utf-8")
+network_nav=(ROOT/"app/components/NetworkManagementNav.tsx").read_text(encoding="utf-8")
+assert root_nav.count('data-menu-key="central-network-management"') == 1
+assert 'canAccessNetworkSettings&&<details' in root_nav
+assert 'networkWorkspaceActive=isNetworkManagementPath(location.pathname)&&!centralNetworkSettingsActive' in root_nav
+assert 'pathname,search))return null' in network_nav
+subprocess.run(["node","--input-type=commonjs","-e",r"""
+const assert=require("node:assert/strict"),fs=require("node:fs"),ts=require("typescript");
+const nav=fs.readFileSync("app/components/NetworkManagementNav.tsx","utf8");
+const helpers=nav.slice(nav.indexOf("export function canOpenNetworkSettings"),nav.indexOf("export function visibleNetworkSections"));
+const m={exports:{}};new Function("module","exports",ts.transpileModule(helpers,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(m,m.exports);
+const {canOpenNetworkSettings,isCentralNetworkSettingsPath,networkSettingsDestination}=m.exports;
+const source=fs.readFileSync("app/routes/api.nms.tsx","utf8");
+const policy=source.slice(source.indexOf("const admin="),source.indexOf("function operationalFields"));
+const apiGate=new Function("hasPermission",ts.transpileModule(policy+"\nreturn networkSetupAllowed;",{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)((s,p)=>s.permissions.includes("*")||s.permissions.includes(p));
+const permissions=["network.nms.view","network.nms.devices.manage","network.nms.snmp.manage","network.nms.alerts.manage","network.nms.audit.view","network.nms.oracle.grants.manage","network.nms.oracle.collection.approve","network.nms.topology.manage","network.nms.graphs.view","*"];
+for(const role of ["admin","super_admin","staff"])for(let mask=0;mask<(1<<permissions.length);mask++){
+ const selected=permissions.filter((_,i)=>(mask&(1<<i))!==0);
+ assert.equal(canOpenNetworkSettings(role,selected),apiGate({role,permissions:selected}),role+":"+selected.join(","));
+}
+assert.equal(canOpenNetworkSettings(null,["*"]),false);
+assert.equal(networkSettingsDestination,"/network/nms?view=network_management");
+assert.equal(isCentralNetworkSettingsPath("/network/nms","?view=network_management&device_id=8"),true);
+assert.equal(isCentralNetworkSettingsPath("/network/nms","?view=operations"),false);
+assert.equal(isCentralNetworkSettingsPath("/network","?view=network_management"),false);
+console.log("Central network management navigation permission parity and canonical link passed");
+"""],check=True)

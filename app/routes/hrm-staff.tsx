@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useState} from "react";
+import {useSearchParams} from "react-router";
 import {useUiLanguage} from "../lib/use-ui-language";
 import LegacyEmployeeImport from "../components/LegacyEmployeeImport";
 import StaffOnboardingForm from "../components/StaffOnboardingForm";
@@ -16,6 +17,8 @@ export default function HrmStaffDirectory(){
  const {t}=useUiLanguage();
  const [data,setData]=useState<Data|null>(null),[search,setSearch]=useState(""),[edit,setEdit]=useState<Staff|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
  const [lifecycle,setLifecycle]=useState<Lifecycle|null>(null),[lifecycleStaff,setLifecycleStaff]=useState<Staff|null>(null);
+ const [params]=useSearchParams();
+ const staffTarget=params.get("staff_id");
  const [selectedStaff,setSelectedStaff]=useState<Staff|null>(null);
  const [documentsStaff,setDocumentsStaff]=useState<Staff|null>(null),[securityStaff,setSecurityStaff]=useState<Staff|null>(null);
  const [transition,setTransition]=useState({operation:"resign",effective_date:new Date(Date.now()+21600000).toISOString().slice(0,10),reason:"",salary:""});
@@ -36,8 +39,8 @@ export default function HrmStaffDirectory(){
   }catch(e){setError(e instanceof Error?e.message:"Lifecycle change failed");}finally{setBusy(false);}
  }
 
- async function load(){try{const r=await fetch("/api/hrm/staff",{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Staff directory unavailable");setData(j);setError("");}catch(e){setError(e instanceof Error?e.message:"Unable to load staff");setData(null);}}
- useEffect(()=>{void load();},[]);
+ async function load(){try{const r=await fetch("/api/hrm/staff"+(staffTarget&&/^[1-9]\d{0,14}$/.test(staffTarget)?"?staff_id="+encodeURIComponent(staffTarget):""),{credentials:"same-origin",cache:"no-store"});const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Staff directory unavailable");setData(j);setError("");}catch(e){setError(e instanceof Error?e.message:"Unable to load staff");setData(null);}}
+ useEffect(()=>{setSelectedStaff(null);void load();},[staffTarget]);
  const filtered=useMemo(()=>(data?.staff||[]).filter(x=>[x.name,x.email,x.employee_code||"",x.phone||"",x.department||"",x.position_name||"",x.branches||""].join(" ").toLowerCase().includes(search.toLowerCase())),[data,search]);
  async function save(e:React.FormEvent<HTMLFormElement>){e.preventDefault();if(!edit)return;setBusy(true);setError("");setNotice("");
   try{const payload:Record<string,unknown>={staff_id:edit.id,name:edit.name,phone:edit.phone||"",department:edit.department||"operations",hire_date:(edit.hire_date||"").slice(0,10)};

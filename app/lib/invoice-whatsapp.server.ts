@@ -5,6 +5,15 @@ type WhatsappEnv = {
   PUBLIC_APP_URL?:string;
 };
 type Config={accessToken:string;phoneNumberId:string;graphVersion:string;template:string;language:string;appSecret:string;verifyToken:string;liveFromMs:number|null};
+// Accept canonical UTC and legacy SQLite UTC timestamps, never normalized invalid dates.
+function invoiceUtcTimestamp(raw:unknown):number|null {
+ if(typeof raw!=="string")return null;
+ const match=/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?Z?$/.exec(raw);
+ if(!match)return null;
+ const canonical=match[1]+"T"+match[2]+"."+(match[3]||"").padEnd(3,"0")+"Z";
+ const ms=Date.parse(canonical);
+ return Number.isFinite(ms)&&new Date(ms).toISOString()===canonical?ms:null;
+}
 export function parseInvoiceWhatsappConfig(raw?: string): Config|null {
   if(!raw)return null;
   try{
@@ -13,9 +22,9 @@ export function parseInvoiceWhatsappConfig(raw?: string): Config|null {
     const accessToken=field("accessToken"),phoneNumberId=field("phoneNumberId"),graphVersion=field("graphVersion");
     const template=field("template")||"jupiterbd_invoice_ready",language=field("language")||"en_US";
     const appSecret=field("appSecret"),verifyToken=field("verifyToken");
-    const starts=field("liveFrom"),liveFromMs=starts?Date.parse(starts):null;
+    const starts=field("liveFrom"),liveFromMs=starts?invoiceUtcTimestamp(starts):null;
     if(!accessToken||accessToken.length>5000||!/^\d{6,25}$/.test(phoneNumberId)||!/^v[1-9]\d*\.0$/.test(graphVersion)||!(/^[a-z0-9_]{1,128}$/).test(template)||!(/^[a-z]{2,3}(?:_[A-Z]{2})?$/).test(language)||!appSecret||!verifyToken||verifyToken.length<20)return null;
-    if(starts&&(!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(starts)||!Number.isFinite(liveFromMs)))return null;
+    if(starts&&(!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(starts)||liveFromMs===null))return null;
     return {accessToken,phoneNumberId,graphVersion,template,language,appSecret,verifyToken,liveFromMs};
   }catch{return null;}
 }
@@ -25,7 +34,11 @@ type Row = {
   created_at:string;
 };
 export function invoiceWhatsappPhone(raw:unknown):string|null{
- const digits=String(raw||"").replace(/[^0-9]/g,"");
+ // Do not turn arbitrary text, multiple contacts or extension markers into a recipient.
+ if(typeof raw!=="string")return null;
+ const value=raw.trim();
+ if(!/^\+?[0-9 ()\.\t-]+$/.test(value)||value.length>64)return null;
+ const digits=value.replace(/[^0-9]/g,"");
  const phone=/^01[3-9]\d{8}$/.test(digits)?"88"+digits:digits;
  return /^8801[3-9]\d{8}$/.test(phone)?phone:null;
 }
@@ -50,18 +63,35 @@ export async function saveInvoiceWhatsappPreference(db:D1Database,customerId:num
  .bind(on?phone:null,on?1:0,customerId,customer.phone).run();
  return Number(result.meta?.changes)===1;
 }
+function positiveProviderInteger(value:unknown,max:number):number|null {
+ const code=typeof value==="number"?value:typeof value==="string"&&/^[1-9]\d*$/.test(value)?Number(value):NaN;
+ return Number.isSafeInteger(code)&&code>0&&code<=max?code:null;
+}
 function providerErrorCode(value:unknown):number|null {
- const code=Number(value);
- return Number.isSafeInteger(code)&&code>0&&code<=999999999?code:null;
+ return positiveProviderInteger(value,999999999);
+}
+function receiptTimestamp(value:unknown,nowSeconds:number):number|null {
+ const at=positiveProviderInteger(value,nowSeconds+600);
+ return at!==null&&at>=1600000000?at:null;
+}
+function singleProviderMessageId(value:unknown):string|null {
+ if(!value||typeof value!=="object"||Array.isArray(value)||Object.hasOwn(value,"error"))return null;
+ const messages=(value as {messages?:unknown}).messages;
+ if(!Array.isArray(messages)||messages.length!==1)return null;
+ const message=messages[0];
+ if(!message||typeof message!=="object"||Array.isArray(message))return null;
+ const id=message.id;
+ return typeof id==="string"&&/^wamid\.[A-Za-z0-9+/=_-]{1,246}$/.test(id)?id:null;
 }
 type Result={status:"sent"|"failed"|"skipped"|"not_configured"|"unknown"; reason?:string; providerId?:string; providerCode?:number|null};
 export async function sendInvoiceWhatsapp(env: WhatsappEnv, row: Row, request: typeof fetch=fetch):Promise<Result>{
   const config=parseInvoiceWhatsappConfig(env.WHATSAPP_INVOICE_API);
   if(!config)return {status:"not_configured",reason:"provider_setup"};
   if(config.liveFromMs===null||config.liveFromMs>Date.now())return {status:"skipped",reason:"disabled"};
-  const created=Date.parse(row.created_at.replace(" ","T")+(row.created_at.endsWith("Z")?"":"Z"));
-  if(!Number.isFinite(created)||created<config.liveFromMs)return {status:"skipped",reason:"before_activation"};
-  if(Date.now()-created>86400000)return {status:"skipped",reason:"expired"};
+  const created=invoiceUtcTimestamp(row.created_at);
+  const now=Date.now();
+  if(created===null||created<config.liveFromMs||created>now)return {status:"skipped",reason:"before_activation"};
+  if(now-created>86400000)return {status:"skipped",reason:"expired"};
   if(row.invoice_current!==1||row.customer_current!==1)return {status:"skipped",reason:"unavailable_invoice"};
   const phone=invoiceWhatsappPhone(row.phone);
   if(!phone)return {status:"skipped",reason:"missing_phone"};
@@ -70,9 +100,11 @@ export async function sendInvoiceWhatsapp(env: WhatsappEnv, row: Row, request: t
   const portal=monthlyInvoicePortalUrl(env.PUBLIC_APP_URL);
   try{
     const response=await request(`https://graph.facebook.com/${version}/${id}/messages`,{
-      method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},signal:AbortSignal.timeout(12000),
+      method:"POST",redirect:"error",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},signal:AbortSignal.timeout(12000),
       body:JSON.stringify({messaging_product:"whatsapp",recipient_type:"individual",to:phone,type:"template",template:{name:template,language:{code:lang},components:[{type:"body",parameters:[row.invoice_number, "BDT "+Number(row.amount).toFixed(2), row.due_date||"See customer portal", portal].map(text=>({type:"text",text}))}]}}),
     });
+    // Never follow redirects with invoice contents or treat an ambiguous transport outcome as a definite rejection.
+    if(response.redirected||response.status===408||response.status===409||response.status===425||(response.status>=300&&response.status<400)||response.status>=500)return {status:"unknown",reason:"uncertain"};
     if(response.status===401||response.status===403)return {status:"failed",reason:"provider_auth"};
     if(response.status===429)return {status:"failed",reason:"provider_limit"};
     if(response.status===400||response.status===404){
@@ -80,12 +112,9 @@ export async function sendInvoiceWhatsapp(env: WhatsappEnv, row: Row, request: t
       const providerCode=providerErrorCode(body?.error?.code);
       return {status:"failed",reason:providerCode===190||providerCode===200||providerCode===131031?"provider_auth":"provider_template",providerCode};
     }
-    if(response.status>=500)return {status:"unknown",reason:"uncertain"};
     if(!response.ok)return {status:"failed",reason:"provider_rejected"};
-    const result=await response.json() as {messages?:{id?:string}[]};
-    const providerId=result.messages?.[0]?.id;
-    return typeof providerId==="string"&&/^wamid\.[A-Za-z0-9+/=_-]{1,246}$/.test(providerId)
-      ?{status:"sent",providerId}:{status:"unknown",reason:"uncertain"};
+    const providerId=singleProviderMessageId(await response.json());
+    return providerId?{status:"sent",providerId}:{status:"unknown",reason:"uncertain"};
   }catch{return {status:"unknown",reason:"uncertain"};}
 }
 export async function dispatchInvoiceWhatsapp(env: WhatsappEnv, limit=12):Promise<void>{
@@ -109,8 +138,16 @@ export async function dispatchInvoiceWhatsapp(env: WhatsappEnv, limit=12):Promis
       FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id
       LEFT JOIN customer_notification_consent x ON x.customer_id=c.id WHERE i.id=?`).bind(job.invoice_id).first<Row>();
     const result:Result=row?await sendInvoiceWhatsapp(env,row):{status:"skipped",reason:"unavailable_invoice"};
-    await db.prepare("UPDATE invoice_whatsapp_delivery SET status=?,reason=?,provider_message_id=?,provider_error_code=?,updated_at=datetime('now') WHERE invoice_id=? AND status='sending'")
-      .bind(result.status,result.reason||null,result.providerId||null,result.providerCode||null,job.invoice_id).run();
+    const saved=await db.prepare(`UPDATE invoice_whatsapp_delivery SET status=?,reason=?,provider_message_id=?,provider_error_code=?,updated_at=datetime('now')
+      WHERE invoice_id=? AND status='sending' AND (? IS NULL OR NOT EXISTS (
+        SELECT 1 FROM invoice_whatsapp_delivery WHERE provider_message_id=? AND invoice_id<>?))`)
+      .bind(result.status,result.reason||null,result.providerId||null,result.providerCode||null,job.invoice_id,result.providerId||null,result.providerId||null,job.invoice_id).run();
+    // A reused provider ID must never be attached to another invoice. The send may
+    // already have happened: leave it unconfirmed and continue without replay.
+    if(result.providerId&&Number(saved.meta?.changes)===0){
+      await db.prepare("UPDATE invoice_whatsapp_delivery SET status='unknown',reason='uncertain',updated_at=datetime('now') WHERE invoice_id=? AND status='sending'")
+        .bind(job.invoice_id).run();
+    }
   }
 }
 
@@ -160,10 +197,10 @@ export async function invoiceWhatsappWebhook(request:Request,env:WhatsappEnv):Pr
  const events:{id:string;status:string;at:number;reason:string|null;code:number|null}[]=[];
  for(const entry of Array.isArray(parsed.entry)?parsed.entry:[]){
  for(const change of Array.isArray(entry?.changes)?entry.changes:[]){
-  if(change?.field!=="messages"||String(change?.value?.metadata?.phone_number_id)!==config.phoneNumberId)continue;
+  if(change?.field!=="messages"||change?.value?.metadata?.phone_number_id!==config.phoneNumberId)continue;
   for(const receipt of Array.isArray(change?.value?.statuses)?change.value.statuses:[]){
-   const id=receipt?.id,status=receipt?.status,at=Number(receipt?.timestamp);
-   if(typeof id!=="string"||!/^wamid\.[A-Za-z0-9+/=_-]{1,246}$/.test(id)||!["sent","delivered","read","failed"].includes(status)||!Number.isSafeInteger(at)||at<1600000000||at>Math.floor(Date.now()/1000)+600)continue;
+   const id=receipt?.id,status=receipt?.status,at=receiptTimestamp(receipt?.timestamp,Math.floor(Date.now()/1000));
+   if(typeof id!=="string"||!/^wamid\.[A-Za-z0-9+/=_-]{1,246}$/.test(id)||!["sent","delivered","read","failed"].includes(status)||at===null)continue;
    if(events.length>=100)return new Response(null,{status:413});
    events.push({id,status,at,reason:status==="failed"?"delivery_failed":null,code:status==="failed"?providerErrorCode(receipt?.errors?.[0]?.code):null});
   }

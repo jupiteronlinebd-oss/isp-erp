@@ -230,7 +230,8 @@ def verify_oracle_attempt_reservation():
     sql = re.search(r"const reserveOracleAttemptSQL=\x60(.*?)\x60;", source, re.S).group(1)
     snapshot = re.search(r'const routerSnapshotSQL="([^"]+)"', source).group(1)
     actor_guard = re.search(r"const oracleCurrentActorSQL=\x60(.*?)\x60;", source, re.S).group(1)
-    sql = sql.replace("${routerSnapshotSQL}", snapshot).replace("${oracleCurrentActorSQL}", actor_guard)
+    maintenance_guard = re.search(r"const oracleMaintenanceClearSQL=`(.*?)`;", source, re.S).group(1)
+    sql = sql.replace("${routerSnapshotSQL}", snapshot).replace("${oracleCurrentActorSQL}", actor_guard).replace("${oracleMaintenanceClearSQL}", maintenance_guard)
     migration = (ROOT / "migrations/2026-11-27-oracle-command-attempt-journal.sql").read_text(encoding="utf8")
     db = sqlite3.connect(":memory:")
     db.executescript("""
@@ -241,6 +242,9 @@ def verify_oracle_attempt_reservation():
       CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active INTEGER,branch_id INTEGER,pop_id INTEGER);
       CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
       CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
+      CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT);
+      CREATE TABLE router_maintenance_policies(router_id INTEGER PRIMARY KEY,tenant_id TEXT,paused INTEGER);
+      INSERT INTO reseller_wallet_installation VALUES(1,'fixture-tenant');
       CREATE TABLE mikrotik_dispatch_locks(customer_id INTEGER PRIMARY KEY,token TEXT,expires_at TEXT);
       CREATE TABLE staff(id INTEGER PRIMARY KEY,role TEXT,is_active INTEGER);
       CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,login_enabled INTEGER,revoked_after_ms INTEGER);
@@ -276,6 +280,25 @@ def verify_oracle_attempt_reservation():
         values=args.copy()
         for key,value in overrides.items(): values[int(key[1:])]=value
         return db.execute(sql,values).rowcount
+    def missing_maintenance_schema_denied(*statements):
+        # Only the in-memory fixture is changed. The Oracle write admission
+        # must fail closed on incomplete main/draft schema integration.
+        for table in ("router_maintenance_policies", "reseller_wallet_installation"):
+            db.execute("SAVEPOINT missing_maintenance_schema")
+            try:
+                db.execute("ALTER TABLE " + table + " RENAME TO missing_maintenance_fixture")
+                for statement, bindings in statements:
+                    try:
+                        db.execute(statement, bindings)
+                    except sqlite3.OperationalError as error:
+                        assert "no such table: " + table in str(error), error
+                    else:
+                        raise AssertionError("Oracle admission accepted missing " + table)
+            finally:
+                db.execute("ROLLBACK TO missing_maintenance_schema")
+                db.execute("RELEASE missing_maintenance_schema")
+    missing_maintenance_schema_denied((sql, args))
+    assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone() == (0,)
     # Deny changed authority, wrong scope, old version, lock, ambiguous mapping,
     # stale or already attempted intent, and any preexisting legacy open row.
     for change,restore in [
@@ -295,6 +318,12 @@ def verify_oracle_attempt_reservation():
         assert reserve()==0, change
         assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone()[0]==0
         db.execute(restore)
+    for tenant, paused, expected in (("fixture-tenant",1,0),("foreign-tenant",0,0),("fixture-tenant",0,1)):
+        db.execute("SAVEPOINT maintenance_reserve")
+        db.execute("INSERT INTO router_maintenance_policies VALUES(3,?,?)",(tenant,paused))
+        assert reserve()==expected, (tenant,paused)
+        db.execute("ROLLBACK TO maintenance_reserve")
+        db.execute("RELEASE maintenance_reserve")
     assert reserve(p9=12)==0 and reserve(p13="wrong")==0
     # Revocation, account suspension and permission/scope changes are checked
     # atomically, including the current actor's individual overrides.
@@ -528,7 +557,7 @@ def verify_oracle_attempt_reservation():
     for bad in (binding.replace('"desired_state":"off"','"desired_state":"on"'),
                 binding.replace('"username_hash":','"unbound_username_hash":')):
         blocked("INSERT INTO mikrotik_oracle_command_delivery(attempt,token_hash,binding_json) VALUES(?,?,?)",("a"*64,"e"*64,bad))
-    current_intent = re.search(r"const oracleManagementCurrentIntentSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard)
+    current_intent = re.search(r"const oracleManagementCurrentIntentSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleCurrentActorSQL}",actor_guard).replace("${oracleMaintenanceClearSQL}",maintenance_guard)
     current_guard = re.search(r"const oracleManagementAuthorizationGuard=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementCurrentIntentSQL}",current_intent)
     issue = re.search(r"const oracleManagementIssueSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementCurrentIntentSQL}",current_intent)
     authorize = re.search(r"const oracleManagementAuthorizeSQL=`(.*?)`;", source, re.S).group(1).replace("${oracleManagementAuthorizationGuard}",current_guard)
@@ -537,6 +566,7 @@ def verify_oracle_attempt_reservation():
     assert authorize.count("?")==check.count("?")==len(authorize_args)
     issue_args=["e"*64,binding,"a"*64,3,7,"fixture-user","off",*authorize_args[3:]]
     assert issue.count("?")==len(issue_args)
+    missing_maintenance_schema_denied((issue, issue_args), (check, authorize_args), (authorize, authorize_args))
     # The issuer cannot adopt an active dispatch, old grant/actor or changed intent.
     assert db.execute(issue,issue_args).rowcount==0
     db.execute("SAVEPOINT exact_issue")
@@ -562,6 +592,10 @@ def verify_oracle_attempt_reservation():
         assert db.execute(issue,issue_args).rowcount==0, change
         db.execute("ROLLBACK TO issue_change")
         db.execute("RELEASE issue_change")
+    for tenant, paused in (("fixture-tenant",1),("foreign-tenant",0)):
+        db.execute("INSERT INTO router_maintenance_policies VALUES(3,?,?)",(tenant,paused))
+        assert db.execute(issue,issue_args).rowcount==0
+        db.execute("DELETE FROM router_maintenance_policies")
     assert db.execute(issue,issue_args).rowcount==1
     assert db.execute(issue,issue_args).rowcount==0
     assert db.execute(issue,["9"*64,*issue_args[1:]]).rowcount==0
@@ -606,6 +640,11 @@ def verify_oracle_attempt_reservation():
     assert db.execute(authorize,authorize_args).rowcount==0
     db.execute("DELETE FROM mikrotik_dispatch_locks WHERE customer_id=1")
     assert db.execute(check,authorize_args).fetchone()==(1,)
+    for tenant, paused in (("fixture-tenant",1),("foreign-tenant",0)):
+        db.execute("INSERT INTO router_maintenance_policies VALUES(3,?,?)",(tenant,paused))
+        assert db.execute(check,authorize_args).fetchone() is None
+        assert db.execute(authorize,authorize_args).rowcount==0
+        db.execute("DELETE FROM router_maintenance_policies")
     assert db.execute("SELECT authorized_at FROM mikrotik_oracle_command_delivery").fetchone()==(None,)
     for index in range(len(authorize_args)):
         wrong=authorize_args.copy()

@@ -2,6 +2,7 @@
 """Opt-in spool for NORMALIZED source batches only; not a syslog/IPFIX decoder.
 No router commands, credentials in files, or source-file deletion."""
 import argparse
+from contextlib import nullcontext
 import datetime as dt
 import hashlib
 import http.client
@@ -17,6 +18,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 UTC = dt.timezone.utc
 MAX_BYTES = 8192
@@ -86,7 +88,50 @@ def normalize(batch, source):
     if len(payload.encode())>MAX_BYTES: raise ValueError("Batch exceeds 8 KiB")
     return event_id,payload,len(result)
 
-def open_spool(path,router_id,source):
+def configured_origin(value=None):
+    # Custom destinations are explicit local configuration, never URLs
+    # supplied by an HTTP response. Preserve the existing legacy default.
+    value=ORIGIN if value is None else value
+    if not isinstance(value,str) or len(value)>512 or any(ord(c)<=32 or ord(c)>=127 for c in value) or any(c in value for c in ("\\","%","?","#")):
+        raise ValueError("Invalid ERP HTTPS origin")
+    try:
+        u=urlsplit(value)
+        host=u.hostname
+        port=u.port
+        if u.scheme!="https" or not host or u.username is not None or u.password is not None or u.path not in ("","/") or u.query or u.fragment or u.netloc.endswith(":"):
+            raise ValueError("Invalid ERP HTTPS origin")
+        if port is not None and not 1<=port<=65535:
+            raise ValueError("Invalid ERP HTTPS port")
+        try:
+            address=ipaddress.ip_address(host)
+            authority=f"[{address}]" if address.version==6 else str(address)
+        except ValueError:
+            if len(host)>253 or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",p) for p in host.split(".")) or all(c in "0123456789." for c in host):
+                raise ValueError("Invalid ERP HTTPS hostname")
+            authority=host
+        expected="["+host+"]" if ":" in host else host
+        if u.netloc.lower() not in (expected,expected+":"+str(port)):
+            raise ValueError("Invalid ERP authority")
+        return "https://"+authority+(":"+str(port) if port not in (None,443) else "")
+    except (ValueError,UnicodeError) as e:
+        raise ValueError("Invalid ERP HTTPS origin") from e
+
+def binding_source(source,origin=None):
+    if not isinstance(source,str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",source):
+        raise ValueError("Invalid spool source")
+    # Omitted origin is legacy. Any explicit origin requires exact receipts,
+    # even if it resolves to the historical ERP hostname. Old binaries
+    # cannot open a strict spool under the original source namespace.
+    explicit=origin is not None
+    origin=configured_origin(origin)
+    return "!origin:"+hashlib.sha256((origin+"\0"+source).encode()).hexdigest() if explicit else source
+
+def require_binding(db,router,source,origin=None):
+    if db.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()!=(router,binding_source(source,origin)):
+        raise ValueError("Spool destination/router/source binding mismatch")
+
+def open_spool(path,router_id,source,origin=None):
+    bound_source=binding_source(source,origin)
     # Run under a dedicated account in a private directory. Never accept a
     # symbolic link or relax the permissions of an existing operator file.
     path=Path(path).absolute()
@@ -104,19 +149,41 @@ def open_spool(path,router_id,source):
     db.executescript("""CREATE TABLE IF NOT EXISTS binding(id INTEGER PRIMARY KEY CHECK(id=1),router_id INTEGER NOT NULL,source TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spool(event_id TEXT PRIMARY KEY,payload TEXT NOT NULL,digest TEXT NOT NULL,record_count INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,last_status TEXT NOT NULL DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,acked_at TEXT);
 """)
-    with db:
-        db.execute("INSERT OR IGNORE INTO binding VALUES(1,?,?)",(router_id,source))
-        if db.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()!=(router_id,source):
-            raise ValueError("Spool binding mismatch")
-    return db
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            prior=db.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()
+            if prior is None:
+                if db.execute("SELECT EXISTS(SELECT 1 FROM spool)").fetchone()[0]:
+                    raise ValueError("Unbound spool requires reconciliation")
+                db.execute("INSERT INTO binding VALUES(1,?,?)",(router_id,bound_source))
+            require_binding(db,router_id,source,origin)
+        return db
+    except BaseException:
+        db.close()
+        raise
 
-def enqueue(db,batch,source):
-    binding=db.execute("SELECT source FROM binding WHERE id=1").fetchone()
-    if binding!=(source,): raise ValueError("Spool source binding mismatch")
+def enqueue(db,batch,source,origin=None,checkpoint=None):
+    bound_source=binding_source(source,origin)
     eid,payload,count=normalize(batch,source)
     digest=hashlib.sha256(payload.encode()).hexdigest()
-    with db:
-        db.execute("BEGIN IMMEDIATE")
+    # The receiver owns one transaction for its staging window and cursor.
+    # A manual enqueue retains its original independent transaction.
+    if checkpoint is not None and not db.in_transaction:
+        raise ValueError("Checkpoint-owned spool requires matching staging checkpoint transaction")
+    with (nullcontext() if checkpoint is not None else db):
+        if checkpoint is None: db.execute("BEGIN IMMEDIATE")
+        binding=db.execute("SELECT source FROM binding WHERE id=1").fetchone()
+        if binding!=(bound_source,): raise ValueError("Spool source binding mismatch")
+        # Manual enqueue must not inject rows into a checkpoint-owned spool,
+        # even if ownership changed after the caller's CLI preflight.
+        owned=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oracle_sync_checkpoint'").fetchone()
+        if owned:
+            current=db.execute("SELECT source_key,last_rowid,anchor FROM oracle_sync_checkpoint WHERE id=1").fetchone()
+            if checkpoint is None or current!=checkpoint:
+                raise ValueError("Checkpoint-owned spool requires matching staging checkpoint")
+        elif checkpoint is not None:
+            raise ValueError("Staging checkpoint missing")
         prior=db.execute("SELECT digest FROM spool WHERE event_id=?",(eid,)).fetchone()
         if prior:
             if prior[0]!=digest: raise ValueError("Source event ID reused with changed data")
@@ -146,8 +213,14 @@ def finite_ack_float(value):
         raise ValueError("Non-finite ACK number")
     return result
 
-def post(router,token,payload):
-    req=urllib.request.Request(ORIGIN+"/api/network-accounting-ingest/"+str(router),data=payload.encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},method="POST")
+def post(router,token,payload,origin=None):
+    exact=origin is not None
+    origin=configured_origin(origin)
+    headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"}
+    # Newly configured destinations must implement the exact receipt
+    # contract. Keep existing installations on their legacy protocol.
+    if exact: headers["X-Jupiter-Accounting-Receipt"]="sha256-v1"
+    req=urllib.request.Request(origin+"/api/network-accounting-ingest/"+str(router),data=payload.encode(),headers=headers,method="POST")
     status=0
     try:
         with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as response:
@@ -170,12 +243,23 @@ def post(router,token,payload):
     except (OSError,ValueError,urllib.error.URLError,http.client.HTTPException,RecursionError):
         return status,{}
 
-def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1):
+def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1,before_attempt=None,origin=None,source=None):
+    exact=origin is not None
+    # Do not normalize an omitted origin into a strict explicit origin.
+    if exact: origin=configured_origin(origin)
     if not re.fullmatch(r"[a-fA-F0-9]{64}",token or ""): raise ValueError("Router token required in environment")
     if not 1<=limit<=100 or type(retry_attempts) is not int or not 1<=retry_attempts<=5:
         raise ValueError("Invalid drain or retry limit")
-    if db.execute("SELECT router_id FROM binding WHERE id=1").fetchone()!=(router,):
-        raise ValueError("Spool router binding mismatch")
+    binding=db.execute("SELECT router_id,source FROM binding WHERE id=1").fetchone()
+    if source is None:
+        if not binding or binding[0]!=router or exact or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",binding[1]):
+            raise ValueError("Explicit destination/source required for this spool")
+        source=binding[1]
+    require_binding(db,router,source,origin)
+    if exact and send is not post:
+        raise ValueError("Exact receipt mode requires the bound HTTPS transport")
+    if before_attempt is not None and not callable(before_attempt):
+        raise ValueError("Invalid delivery authorization guard")
     # Keep the existing default (one attempt). Explicitly enabled bounded
     # transient retries never hold the SQLite lock while backing off.
     # All failures retain the payload and stable event ID for later replay.
@@ -185,6 +269,10 @@ def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1):
     while count<limit:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            # Checkpoint-owned spools must use the receiver adapter guard,
+            # including when ownership changes during retry backoff.
+            if before_attempt is None and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oracle_sync_checkpoint'").fetchone():
+                raise ValueError("Checkpoint-owned spool requires the receiver delivery guard")
             row=db.execute("SELECT event_id,payload,record_count,digest FROM spool WHERE state='pending' ORDER BY rowid LIMIT 1").fetchone()
             if not row: break
             eid,payload,n,digest=row
@@ -208,7 +296,12 @@ def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1):
             if age>30*86400 or age < -300:
                 db.execute("UPDATE spool SET last_status='outside_ingest_time_window' WHERE event_id=?",(eid,))
                 break
-            try: status,reply=send(router,token,payload)
+            # Guard rejection is not a transport error. Preserve the pending
+            # record and do not send or retry under a changed source binding.
+            if before_attempt is not None: before_attempt()
+            require_binding(db,router,source,origin)
+            try:
+                status,reply=post(router,token,payload,origin=origin) if send is post else send(router,token,payload)
             except (OSError,ValueError): status,reply=0,{}
             tries+=1
             # The deployed Worker returns either processed duplicate + zero
@@ -221,6 +314,11 @@ def drain(db,router,token,limit=20,send=post,pause=time.sleep,retry_attempts=1):
                    reply.get("event_type",envelope["event_type"])==envelope["event_type"]) or
                   (reply.get("duplicate",False) is False and reply["accepted"]==n and
                    reply.get("event_type")==envelope["event_type"])))
+            if ack and exact:
+                ack=(reply.get("event_id")==eid and reply.get("event_type")==envelope["event_type"] and
+                     type(reply.get("router_id")) is int and reply["router_id"]==router and
+                     type(reply.get("record_count")) is int and reply["record_count"]==n and
+                     reply.get("payload_sha256")==digest)
             if ack:
                 db.execute("UPDATE spool SET state='acked',payload='',attempts=attempts+1,last_status='ack',acked_at=CURRENT_TIMESTAMP WHERE event_id=?",(eid,))
                 count+=1
@@ -243,10 +341,11 @@ def main():
     os.umask(0o077)
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--spool",required=True);p.add_argument("--router-id",type=int,required=True);p.add_argument("--source",required=True)
+    p.add_argument("--erp-origin",help="Explicit provisioned HTTPS origin; exact receipts, immutable per spool")
     sub=p.add_subparsers(dest="cmd",required=True);sub.add_parser("enqueue");sub.add_parser("status");d=sub.add_parser("drain");d.add_argument("--limit",type=int,default=20);d.add_argument("--enable-send",action="store_true");d.add_argument("--retry-attempts",type=int,choices=range(1,6),default=1)
     a=p.parse_args()
     if a.router_id<1 or not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",a.source):p.error("Invalid router or source")
-    db=open_spool(a.spool,a.router_id,a.source)
+    db=open_spool(a.spool,a.router_id,a.source,a.erp_origin)
     try:
         if a.cmd in ("enqueue","drain") and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oracle_sync_checkpoint'").fetchone():
             raise ValueError("Checkpoint-owned spool requires the receiver sync adapter")
@@ -255,13 +354,13 @@ def main():
             count=0
             for line in sys.stdin.buffer:
                 if len(line)>32768: raise ValueError("Input line too large")
-                if line.strip(): count+=int(enqueue(db,json.loads(line),a.source))
+                if line.strip(): count+=int(enqueue(db,json.loads(line),a.source,a.erp_origin))
             print(json.dumps({"new_batches":count}))
         elif a.cmd=="status":
             print(json.dumps(dict(db.execute("SELECT state,COUNT(*) FROM spool GROUP BY state").fetchall())))
         else:
             if not a.enable_send: raise ValueError("Sending requires explicit --enable-send")
-            print(json.dumps({"acked_batches":drain(db,a.router_id,os.environ.get("JUPITER_ROUTER_TOKEN",""),a.limit,retry_attempts=a.retry_attempts)}))
+            print(json.dumps({"acked_batches":drain(db,a.router_id,os.environ.get("JUPITER_ROUTER_TOKEN",""),a.limit,retry_attempts=a.retry_attempts,origin=a.erp_origin,source=a.source)}))
     finally: db.close()
 
 if __name__=="__main__":

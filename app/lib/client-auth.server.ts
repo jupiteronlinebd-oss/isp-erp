@@ -1,4 +1,4 @@
-import { hashPassword, verifyPassword, type AuthEnv } from "./auth.server";
+import { hashPassword, verifyPassword, readSessionPair, retrySessionRead, type AuthEnv } from "./auth.server";
 
 export type ClientSession = { customerId: number; name: string; clientCode: string };
 const COOKIE_NAME = "jupiter_client_session";
@@ -11,6 +11,8 @@ export function readClientSessionToken(request: Request): string | null {
   const authorization = request.headers.get("Authorization") || "";
   const bearer = /^Bearer\s+([0-9a-f]{64})$/i.exec(authorization)?.[1];
   if (bearer) return bearer;
+  // Native callers use their SecureStore bearer only; never restore a cookie.
+  if (request.headers.get("X-Jupiter-Mobile") === "1") return null;
   const cookie = request.headers.get("Cookie") || "";
   const item = cookie.split(";").map((v) => v.trim()).find((v) => v.startsWith(COOKIE_NAME + "="));
   const token = item?.slice(COOKIE_NAME.length + 1);
@@ -41,16 +43,16 @@ export async function getClientSession(env: AuthEnv, request: Request, options:{
   const token = readClientSessionToken(request);
   if (!token) return null;
   try {
-    const [raw,revoked] = await Promise.all([env.CACHE.get("client-auth:session:" + token),env.CACHE.get("client-auth:revoked:" + token)]);
-    if (!raw || revoked==="1") return null;
+    const raw=await readSessionPair(env.CACHE,"client-auth:session:"+token,"client-auth:revoked:"+token);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as { customerId?: number };
     const customerId = Number(parsed.customerId);
     if (!Number.isSafeInteger(customerId) || customerId <= 0) return null;
-    const row = await env.DB.prepare(
+    const row = await retrySessionRead(()=>env.DB.prepare(
       "SELECT c.id, c.name, c.client_code FROM customers c " +
       "JOIN customer_portal_auth a ON a.customer_id=c.id " +
       "WHERE c.id=? AND c.status='active' AND a.is_enabled=1"
-    ).bind(customerId).first<{id:number;name:string;client_code:string}>();
+    ).bind(customerId).first<{id:number;name:string;client_code:string}>());
     if (!row) {
       await env.CACHE.delete("client-auth:session:" + token);
       return null;

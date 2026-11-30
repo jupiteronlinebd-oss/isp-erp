@@ -1,6 +1,7 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "../lib/auth.server";
-import {reconcileAttendanceDay} from "../lib/hrm-attendance-reconcile.server";
+import {attendanceEventWorkDate,attendanceWorkDateSql,readHrmTimeZone,reconcileAttendanceDay} from "../lib/hrm-attendance-reconcile.server";
+import {hrmWorkDate} from "../lib/hrm-punch-state";
 const json=(d:unknown,status=200)=>Response.json(d,{status,headers:{"Cache-Control":"no-store"}});
 const admin=(s:StaffSession)=>s.role==="admin"||s.role==="super_admin";
 const monthValid=(s:string)=>/^20\d{2}-(0[1-9]|1[0-2])$/.test(s);
@@ -12,7 +13,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  const manage=admin(s)||hasPermission(s,"hrm.attendance.events.view")||hasPermission(s,"hrm.attendance.report");
  const self=manage||hasPermission(s,"hrm.attendance.self")||hasPermission(s,"hrm.view");
  if(!self)return json({success:false,error:"Attendance history permission required"},403);
- const url=new URL(request.url),month=url.searchParams.get("month")||new Date(Date.now()+6*3600000).toISOString().slice(0,7);
+ const url=new URL(request.url),month=url.searchParams.get("month")||hrmWorkDate(Date.now(),await readHrmTimeZone(env.DB)).slice(0,7);
  if(!monthValid(month))return json({success:false,error:"Month must be YYYY-MM"},400);
  const team=manage&&url.searchParams.get("scope")==="team";
  const sourceFilter=url.searchParams.get("source")||"all";
@@ -21,7 +22,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  d.device_name,d.device_uid,d.branch_name,d.location_name,e.selfie_r2_key,e.raw_payload_json
  FROM hrm_attendance_events e JOIN staff s ON s.id=e.staff_id
  LEFT JOIN hrm_attendance_devices d ON d.id=e.device_id
- WHERE substr(e.occurred_at,1,7)=? AND (?='all' OR e.source=?)
+ WHERE substr(${attendanceWorkDateSql("e.")},1,7)=? AND (?='all' OR e.source=?)
  AND (e.staff_id=? OR (?=1 AND (?=1 OR EXISTS(
   SELECT 1 FROM staff_branch_scopes viewer JOIN staff_branch_scopes member
   ON viewer.branch_id=member.branch_id AND (viewer.pop_id IS NULL OR viewer.pop_id=member.pop_id)
@@ -68,7 +69,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!event)return json({success:false,error:"Attendance punch not found."},404);
  if(event.source!=="Mobile GPS")return json({success:false,error:"This review action is only for Mobile GPS punches."},400);
  if(event.processing_status!=="pending")return json({success:false,error:"This punch has already been reviewed or is no longer pending."},409);
- const day=String(event.occurred_at).slice(0,10),nextStatus=decision==="approve"?"processed":"rejected";
+ const day=attendanceEventWorkDate(event),nextStatus=decision==="approve"?"processed":"rejected";
  let reconciliation:{reconciled?:boolean;needsReview?:boolean;reason?:string;locked?:boolean}={reconciled:false};
  if(decision==="approve"){
   const locked=await env.DB.prepare("SELECT id FROM payroll WHERE staff_id=? AND month=? AND status IN ('approved','paid') LIMIT 1").bind(event.staff_id,day.slice(0,7)).first();
@@ -76,11 +77,11 @@ export async function action({request,context}:ActionFunctionArgs){
   const conflict=await env.DB.prepare("SELECT id FROM employee_attendance WHERE staff_id=? AND date=? AND lower(status) IN ('absent','leave','on_leave') LIMIT 1").bind(event.staff_id,day).first();
   if(conflict)return json({success:false,error:"An existing leave/absence record blocks approval. Resolve it through the HR attendance workflow first."},409);
   const dayData=await env.DB.prepare("SELECT check_in,check_out FROM employee_attendance WHERE staff_id=? AND date=? LIMIT 1").bind(event.staff_id,day).first<{check_in:string|null;check_out:string|null}>();
-  const events=await env.DB.prepare("SELECT id,occurred_at,punch_type FROM hrm_attendance_events WHERE staff_id=? AND substr(occurred_at,1,10)=? AND (processing_status='processed' OR id=?) ORDER BY occurred_at,id").bind(event.staff_id,day,event.id).all<{id:number;occurred_at:string;punch_type:string}>();
+  const events=await env.DB.prepare("SELECT id,occurred_at,punch_type FROM hrm_attendance_events WHERE staff_id=? AND "+attendanceWorkDateSql()+"=? AND (processing_status='processed' OR id=?) ORDER BY julianday(occurred_at),id").bind(event.staff_id,day,event.id).all<{id:number;occurred_at:string;punch_type:string}>();
   const sequence=[...(events.results||[])];
   if(dayData?.check_in&&!sequence.some(row=>row.punch_type==="check_in"))sequence.push({id:-1,occurred_at:dayData.check_in,punch_type:"check_in"});
   if(dayData?.check_out&&!sequence.some(row=>row.punch_type==="check_out"))sequence.push({id:-2,occurred_at:dayData.check_out,punch_type:"check_out"});
-  sequence.sort((a,b)=>String(a.occurred_at).localeCompare(String(b.occurred_at))||a.id-b.id);
+  sequence.sort((a,b)=>Date.parse(a.occurred_at)-Date.parse(b.occurred_at)||a.id-b.id);
   let hasIn=false,breakOpen=false,hasOut=false,invalid="";
   for(const row of sequence){
    if(row.punch_type==="check_in"){if(hasIn||hasOut){invalid="A check-in already exists for this day." ;break;}hasIn=true;}

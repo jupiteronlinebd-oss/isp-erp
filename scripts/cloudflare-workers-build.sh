@@ -85,17 +85,33 @@ trap cleanup_mobile EXIT
 command -v setsid >/dev/null
 echo "Starting independent mobile dependency, lint, typecheck and web export: $release_sha"
 setsid bash -Eeuo pipefail -c '
+  release_sha="$1"
   npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
+  export NODE_PATH="$PWD/apps/mobile/node_modules${NODE_PATH:+:$NODE_PATH}"
+  node scripts/test-mobile-auth-runtime.mjs
+  node scripts/test-mobile-storage-serial.mjs
+  node scripts/test-mobile-native-role-navigation.mjs
   npm run lint --prefix apps/mobile
   npm run typecheck --prefix apps/mobile
+  # Reuse the existing mobile validation helper exactly once, after npm ci.
+  # It includes the Ruby/APK guard, published menu and nonempty Android JS
+  # export gates; no signed APK or production activation is implied.
+  bash scripts/validate-mobile-cloudflare.sh "$release_sha"
   # Never package a cached/stale Expo export after a failed build.
   rm -rf -- apps/mobile/dist
   npm run build:web --prefix apps/mobile
   test -s apps/mobile/dist/index.html
-' &
+' _ "$release_sha" &
 mobile_pid=$!
 
+# Retain the exact ERP typecheck gate from main before runtime regressions.
+npm run typecheck
 npm run test:hrm-weekly-off
+npm run test:hrm-attendance-payroll
+node --experimental-sqlite scripts/test-wholesale-bandwidth.mjs
+node --experimental-sqlite scripts/test-upstream-vendor-directory.mjs
+node --experimental-sqlite scripts/test-pop-finance.mjs
+node --experimental-sqlite scripts/test-pop-bandwidth-pool.mjs
 npm run test:hrm-login-geofence
 npm run test:hrm-staff-audit
 python3 scripts/test-customer-connection-queue.py
@@ -108,6 +124,9 @@ python3 scripts/test-manual-invoice-inactive.py
 python3 scripts/test-olt-router-discovery.py
 python3 scripts/test-olt-four-vendor-profiles.py
 python3 scripts/test-payment-settlement.py
+node scripts/test-payment-credential-vault.mjs
+node scripts/test-universal-biller.mjs
+node scripts/test-payment-mfs-evidence.mjs
 python3 scripts/test-network-discovery-switch-fifo.py
 node scripts/test-router-agent-schema-compat.mjs
 node scripts/test-customer-monitoring-freshness.mjs
@@ -121,9 +140,16 @@ node scripts/test-client-presence-cards.mjs
 node scripts/test-customer-connection-polling.mjs
 node scripts/test-client-roster-ui.cjs
 node scripts/test-billing-status-action.mjs
+node --experimental-strip-types scripts/test-billing-mac-lock.mjs
 node scripts/test-connection-duration-clock.mjs
 node scripts/test-daily-billing-preflight.mjs
+node scripts/test-system-health.mjs
+# Existing synthetic backup workflow gates; never access production buckets.
+node scripts/test-backup-d1-export.mjs
+node scripts/test-backup-isolated.mjs
+node scripts/test-backup-d1-verify.mjs
 node scripts/test-btrc-ha-kit.mjs
+node scripts/test-dnsb-collector-policy.mjs
 node scripts/test-btrc-accounting-source-status.mjs
 python3 scripts/test-client-billing-date-modes.py
 node --experimental-sqlite --experimental-strip-types scripts/test-activation-invoices.mjs
@@ -132,12 +158,14 @@ node --experimental-vm-modules scripts/test-staff-api-scope.mjs
 node --experimental-vm-modules scripts/test-dashboard-scope.mjs
 node --experimental-vm-modules scripts/test-billing-list-scope.mjs
 node scripts/test-sms-preview.mjs
+node scripts/test-sms-dispatch.mjs
 node scripts/test-geofence-alert-sessions.mjs
 node scripts/test-session-location-guard.mjs
 node scripts/test-network-inventory-ssr.cjs
 node scripts/test-network-location.cjs
 node scripts/test-ipam-router-map.cjs
 node scripts/test-route-error-boundary.cjs
+node scripts/test-erp-search-scope.mjs
 node --experimental-vm-modules scripts/test-record-archive-scope.mjs
 node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
 node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
@@ -159,8 +187,7 @@ node scripts/test-tenant-business-boundaries.mjs
 node scripts/test-tenant-installation-preflight.mjs
 node scripts/test-tenant-stage-config.mjs
 node scripts/test-mobile-client-optional-data.mjs
-node scripts/test-mobile-native-role-navigation.mjs
-node scripts/test-mobile-apk-artifact.mjs
+node --check apps/control-plane/worker.mjs
 node apps/control-plane/test-entitlements.mjs
 python3 apps/control-plane/test_registry.py
 node apps/control-plane/test-worker.mjs
@@ -187,6 +214,7 @@ node --experimental-vm-modules scripts/test-staff-list-layout.mjs
 node scripts/test-jupiter-reference-ui.mjs
 node scripts/test-new-client-reference-fields.mjs
 node scripts/test-kyc-document-detection.mjs
+node --experimental-strip-types scripts/test-customer-age.mjs
 node scripts/test-month-end-inactivity.mjs
 # Cloudflare Ubuntu 24.04 has no root access and omits Chromium shared libraries.
 # Fetch authenticated Ubuntu packages into a temporary user-owned directory.
@@ -269,6 +297,7 @@ FONTCONFIG_EOF
   export FONTCONFIG_FILE="$browser_deps/fonts.conf"
   echo "Running mandatory Chromium visual regression with user-space libraries"
   node scripts/test-client-roster-browser.cjs
+  node scripts/test-mobile-roster-dialog-layout.cjs
 )
 npm run build
 node scripts/test-worker-navigation.mjs

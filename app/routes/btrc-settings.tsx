@@ -1,4 +1,5 @@
 import { collectorDisplayText } from "../lib/collector-display";
+import {COLLECTOR_PROTOCOLS,COLLECTOR_MODES,COLLECTOR_ALERT_CHANNELS,defaultCollectorAlerts,type CollectorAlertChannel,type CollectorAlertPolicy,type CollectorPolicy,type CollectorSlot} from "../lib/dnsb-collector-policy";
 import { useEffect, useState } from "react";
 import { useLoaderData } from "react-router";
 import { useUiLanguage } from "../lib/use-ui-language";
@@ -137,7 +138,7 @@ function HaBackupConfiguration(){
 
 type CollectorDraft={name:string;host:string;port:number;auth_type:"password"|"token";username:string;tls:true;primary_requested:boolean};
 const defaultCollector:CollectorDraft={name:"Local DNSB-LOG",host:"",port:443,auth_type:"password",username:"",tls:true,primary_requested:true};
-function DNSBCollectorDraft(){
+function LegacyDNSBCollectorDraft(){
  const [form,setForm]=useState<CollectorDraft>(defaultCollector);
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
  useEffect(()=>{let live=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(async r=>{const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Unable to load");if(live)setForm(j.config||defaultCollector)}).catch(e=>{if(live)setError(String(e.message||e))});return()=>{live=false}},[]);
@@ -164,32 +165,75 @@ function DNSBCollectorDraft(){
  </section>
 }
 
-function DnsbCollectorDraft(){
- const [form,setForm]=useState({name:"Local DNSB-LOG",host:"",port:443,auth_type:"password",username:"",tls:true,primary_requested:true});
- const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
- useEffect(()=>{let active=true;fetch("/api/dnsb-collectors",{cache:"no-store"}).then(r=>r.json()).then(j=>{if(active&&j.success)setForm(j.config)}).catch(()=>{if(active)setError("Collector draft unavailable")});return()=>{active=false}},[]);
- const update=(key:string,value:string|number|boolean)=>setForm(old=>({...old,[key]:value}));
- const save=async()=>{setBusy(true);setError("");setNotice("");try{
-  const r=await fetch("/api/dnsb-collectors",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(form)});
-  const j=await r.json();if(!r.ok||!j.success)throw new Error(j.error||"Save failed");setNotice(j.message);
- }catch(e){setError(e instanceof Error?e.message:"Save failed")}finally{setBusy(false)}};
- const field=(title:string,value:string,onChange:(v:string)=>void,placeholder:string)=><label style={{display:"grid",gap:5,fontSize:12,fontWeight:600}}>{title}<input style={input} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} autoComplete="off"/></label>;
+
+type SlotDraftView={revision:number;policy:CollectorPolicy;configuredSlots:number[]};
+const protocolName:Record<CollectorSlot["protocol"],string>={syslog_udp:"Syslog UDP",syslog_tcp:"Syslog TCP",syslog_tls:"Syslog TLS",rest_api:"REST API",mysql:"MySQL",postgresql:"PostgreSQL"};
+const modeName:Record<CollectorPolicy["mode"],string>={auto:"Auto-Failover Chain",manual:"Manual Active Pinning",mirror:"Dual / Mirror Backup"};
+const alertChannelName:Record<CollectorAlertChannel,string>={whatsapp:"WhatsApp",sms:"SMS",email:"Email",android_push:"Android app push",dashboard:"ERP dashboard banner",telegram:"Telegram",webhook:"Custom webhook"};
+function DNSBCollectorDraft(){
+ const [view,setView]=useState<SlotDraftView|null>(null),[legacy,setLegacy]=useState(false),[secrets,setSecrets]=useState<Record<string,string>>({}),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+ const load=()=>{setBusy(true);setNotice("");setSecrets({});fetch("/api/dnsb-collectors?view=slots",{cache:"no-store",credentials:"same-origin"}).then(async r=>{
+  const j=await r.json();if(j.code==="tenant_binding_required"){setLegacy(true);return;}
+  if(!r.ok||!j.success)throw Error("Collector settings unavailable");
+  setView({revision:j.revision,policy:j.policy,configuredSlots:j.configuredSlots});setLegacy(false);
+ }).catch(()=>setNotice("Collector settings unavailable; no changes made.")).finally(()=>setBusy(false));};
+ useEffect(()=>{load()},[]);
+ const setPolicy=(patch:Partial<CollectorPolicy>)=>setView(old=>old?{...old,policy:{...old.policy,...patch}}:old);
+ const alerts=view?.policy.alerts??defaultCollectorAlerts();
+ const setAlerts=(patch:Partial<CollectorAlertPolicy>)=>setPolicy({alerts:{...alerts,...patch}});
+
+ const edit=(id:number,patch:Partial<CollectorSlot>)=>setView(old=>old?{...old,policy:{...old.policy,slots:old.policy.slots.map(s=>s.slot===id?{...s,...patch}:s)}}:old);
+ const priority=(id:number,rank:number)=>setView(old=>{
+  if(!old)return old;const selected=old.policy.slots.find(s=>s.slot===id),other=old.policy.slots.find(s=>s.priority===rank);
+  if(!selected||!other)return old;return {...old,policy:{...old.policy,slots:old.policy.slots.map(s=>s.slot===id?{...s,priority:rank}:s.slot===other.slot?{...s,priority:selected.priority}:s)}};
+ });
+ const save=async()=>{
+  if(!view||busy)return;setBusy(true);setNotice("");
+  try{
+   const r=await fetch("/api/dnsb-collectors",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"save_slots",revision:view.revision,policy:view.policy,secrets})});
+   const j=await r.json();if(!r.ok||!j.success)throw Error(j.error||"Collector draft rejected");
+   setView({revision:j.revision,policy:j.policy,configuredSlots:j.configuredSlots});setSecrets({});setNotice("Draft saved. No collector or log routing activated.");
+  }catch(e){setSecrets({});setNotice(e instanceof Error?e.message:"Save failed");}finally{setBusy(false);}
+ };
+ if(legacy)return <LegacyDNSBCollectorDraft/>;
  return <section style={{...card,marginTop:18}} aria-label="DNSB-LOG Collector Management">
-  <h2 style={{fontSize:20,margin:"0 0 6px"}}>DNSB-LOG · Collector Management</h2>
-  <p style={{fontSize:12,color:"#475569"}}>Add a Local Collector like an email server. This is a safe configuration draft, not a live connection. No passwords or API tokens are accepted here.</p>
-  <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12}}>
-   {field("Collector Name",form.name,v=>update("name",v),"Local DNSB-LOG")}
-   {field("IP Address or Domain (port optional)",form.host,v=>update("host",v),"logs.example.com or 192.168.1.10")}
-   <label style={{display:"grid",gap:5,fontSize:12,fontWeight:600}}>HTTPS Port (default 443)<input style={input} type="number" min={1} max={65535} value={form.port} onChange={e=>update("port",e.target.value?Number(e.target.value):443)}/></label>
-   {field("Username (optional until configured)",form.username,v=>update("username",v),"Collector username")}
-   <label style={{display:"grid",gap:5,fontSize:12,fontWeight:600}}>Authentication type<select style={input} value={form.auth_type} onChange={e=>update("auth_type",e.target.value)}><option value="password">Username / Password</option><option value="token">API Token</option></select></label>
-  </div>
-  <div style={{display:"flex",gap:16,flexWrap:"wrap",marginTop:14,fontSize:12}}>
-   <label><input type="checkbox" checked={form.tls} disabled readOnly/> HTTPS / TLS required</label>
-   <label><input type="checkbox" checked={form.primary_requested} onChange={e=>update("primary_requested",e.target.checked)}/> Request Local as Primary</label>
-  </div>
-  <p style={{fontSize:12,color:"#92400e"}}>Password / token: configure through a dedicated encrypted secret-management integration when available. No credentials are stored in this draft. Connection status: Not verified. Primary routing: Unchanged.</p>
-  {error?<p role="alert" style={{color:"#b91c1c"}}>{collectorDisplayText(error,"receiver")}</p>:null}{notice?<p role="status" style={{color:"#166534"}}>{collectorDisplayText(notice,"receiver")}</p>:null}
-  <button type="button" disabled={busy} onClick={save} style={{background:"#164e91",color:"white",padding:"10px 15px",border:0,borderRadius:8,fontWeight:700}}>{busy?"Saving…":"Save Collector Draft"}</button>
+  <h2>DNSB-LOG · Collector Management</h2>
+  <p>Four configurable slots · Draft only · No verified connection or active failover.</p>
+  {!view?<button type="button" onClick={load} disabled={busy}>Reload collector settings</button>:<>
+   <div style={{display:"flex",gap:12,flexWrap:"wrap"}}>
+    <label style={label}>Operation mode<select style={input} value={view.policy.mode} onChange={e=>setPolicy({mode:e.target.value as CollectorPolicy["mode"]})}>{COLLECTOR_MODES.map(mode=><option key={mode} value={mode}>{modeName[mode]}</option>)}</select></label>
+    {view.policy.mode==="manual"&&<label style={label}>Pinned collector<select style={input} value={view.policy.manualSlot} onChange={e=>setPolicy({manualSlot:Number(e.target.value)})}>{view.policy.slots.map(s=><option key={s.slot} value={s.slot}>Collector {s.slot}</option>)}</select></label>}
+   </div>
+   <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,260px),1fr))",gap:12}}>
+    {view.policy.slots.map(s=><fieldset key={s.slot} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:10,minWidth:0}} disabled={busy}>
+     <legend>Collector {s.slot}</legend>
+     <label style={label}>Name<input style={input} maxLength={80} value={s.name} onChange={e=>edit(s.slot,{name:e.target.value})}/></label>
+     <label style={label}>Priority<select style={input} value={s.priority} onChange={e=>priority(s.slot,Number(e.target.value))}>{[1,2,3,4].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+     <label style={label}>Type<select style={input} value={s.kind} onChange={e=>edit(s.slot,{kind:e.target.value as CollectorSlot["kind"]})}><option value="managed">Managed collector</option><option value="external">External log server</option></select></label>
+     <label style={label}>Server IP / Host<input style={input} maxLength={253} value={s.host} onChange={e=>edit(s.slot,{host:e.target.value})}/></label>
+     <label style={label}>Port<input style={input} type="number" min={1} max={65535} value={s.port??""} onChange={e=>edit(s.slot,{port:e.target.value===""?null:Number(e.target.value)})}/></label>
+     <label style={label}>Protocol<select style={input} value={s.protocol} onChange={e=>{edit(s.slot,{protocol:e.target.value as CollectorSlot["protocol"]});setSecrets(old=>{const next={...old};delete next[String(s.slot)];return next;});}}>{COLLECTOR_PROTOCOLS.map(p=><option key={p} value={p}>{protocolName[p]}</option>)}</select></label>
+     <label style={label}>Username / API ID<input style={input} autoComplete="off" maxLength={100} value={s.username} onChange={e=>edit(s.slot,{username:e.target.value})}/></label>
+     {!["syslog_udp","syslog_tcp"].includes(s.protocol)&&<label style={label}>Password / secret<input style={input} type="password" autoComplete="new-password" maxLength={4096} placeholder={view.configuredSlots.includes(s.slot)?"Stored (leave unchanged)":"Not configured"} value={secrets[String(s.slot)]??""} onChange={e=>setSecrets(old=>{const next={...old};if(e.target.value)next[String(s.slot)]=e.target.value;else delete next[String(s.slot)];return next;})}/></label>}
+     <label style={label}><input type="checkbox" checked={Object.hasOwn(secrets,String(s.slot))&&secrets[String(s.slot)]===""} onChange={e=>setSecrets(old=>{const next={...old};if(e.target.checked)next[String(s.slot)]="";else delete next[String(s.slot)];return next;})}/> Clear saved secret</label>
+     <label style={label}><input type="checkbox" checked={s.requested} onChange={e=>edit(s.slot,{requested:e.target.checked})}/> Include in requested policy (not active)</label>
+     <button type="button" disabled title="Verified host transport and sync runner not yet connected">Test Connection &amp; Sync</button>
+    </fieldset>)}
+   </div>
+   <fieldset disabled={busy} style={{border:"1px solid #cbd5e1",borderRadius:8,padding:12,marginTop:12}}>
+    <legend>Downtime, log-stop &amp; recovery alerts</legend>
+    <label style={label}><input type="checkbox" checked={alerts.enabled} onChange={e=>setAlerts({enabled:e.target.checked})}/> Request collector alerts (draft only)</label>
+    <div style={{display:"flex",gap:12,flexWrap:"wrap"}}>
+      {COLLECTOR_ALERT_CHANNELS.map(channel=><label key={channel} style={label}><input type="checkbox" checked={alerts.channels[channel]} onChange={e=>setAlerts({channels:{...alerts.channels,[channel]:e.target.checked}})}/> {alertChannelName[channel]}</label>)}
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:12}}>
+      {([["cooldownMinutes","Alert cooldown (minutes)"],["heartbeatMinutes","Heartbeat timeout (minutes)"],["logSilenceMinutes","Expected log silence (minutes)"]] as const).map(([key,title])=><label key={key} style={label}>{title}<input style={input} type="number" min={1} max={1440} value={alerts[key]} onChange={e=>setAlerts({[key]:Number(e.target.value)})}/></label>)}
+    </div>
+    <p>Disk critical alert at 90%; existing earlier storage warnings stay unchanged. Recovery requires fresh verified evidence. Channels use existing approved provider settings; delivery is not active from this draft.</p>
+   </fieldset>
+   <p>Plain Syslog transports cannot confirm durable storage. Connection tests require an approved host, secure transport and verified source mapping. No credentials are sent to the control plane.</p>
+   <button type="button" disabled={busy} onClick={save}>Save Collector Draft</button>{" "}<button type="button" disabled={busy} onClick={load}>Reload</button>
+  </>}
+  {notice&&<p role="status">{collectorDisplayText(notice,"receiver")}</p>}
  </section>;
 }

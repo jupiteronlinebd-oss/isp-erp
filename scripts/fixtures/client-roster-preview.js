@@ -7,7 +7,7 @@ const hiddenBillingMonitoring=page==='monitoring'&&search.get('permissions')==='
 const savedState=__savedRosterStates[page==='billing'?'billing':'clients']?.[videoScenario?'video':search.get('layout')]?.[search.get('permissions')==='fields-denied'?'denied':'authorized'];
 try{localStorage.setItem('jupiter-dashboard-theme',mode);localStorage.setItem('jupiter-ui-language',language);document.cookie=`jupiter-language=${language}; Path=/`;}catch{}
 const routePath=page==='router-settings'?'/modules/mikrotik':page==='scheduler'?'/customers/scheduler':page==='billing'?'/billing/list':page==='monitoring'?'/network/online-clients':page==='daily'?'/billing/collections':page==='print'?'/billing/invoices/print':'/customers';
-const DataContext=React.createContext(null);
+const DataContext=React.createContext(null),FixtureOutletContext=React.createContext(null);
 const routeLocation={pathname:routePath,search:compactNetwork?'?view=network':'',hash:'',key:'fixture'};
 const rootData={language,ui:null,brand:null,appearance:null,stats:{openTickets:3,unpaidInvoices:2},subscription:null,sessionRole:'super_admin',sessionPermissions:['*'],assignedRoleNames:['Super Admin'],staffPhotoId:null,staffName:'Admin'};
 if(readOnlyMonitoring)Object.assign(rootData,{sessionRole:'staff',sessionPermissions:['customers.view'],assignedRoleNames:['Monitoring'],staffName:'Observer'});
@@ -101,7 +101,10 @@ function profileInvoiceRequest(method,u,body){
  if(!canReadFixtureBilling())return Response.json({success:false,message:'Billing is not available to this fixture role.'},{status:403});
  const id=Number(method==='GET'?u.searchParams.get('customer_id'):body?.customer_id),profile=invoiceProfile(id);
  if(!profile)return Response.json({success:false,message:'Customer unavailable'},{status:404});
- if(method==='GET')return Response.json(profile);
+ if(method==='GET'){
+  const period=u.searchParams.get('period');
+  return Response.json({...profile,invoices:profile.invoices.filter(invoice=>!period||invoice.billing_period===period)});
+ }
  const outcome=window.__fixtureInvoiceOutcome;window.__fixtureInvoiceOutcome=null;
  if(outcome==='conflict')return Response.json({success:false,message:'The bill changed. Refresh and reopen its latest version.'},{status:409});
  const pkg=fixturePackages.find(item=>item.id===body?.package_id)||null;
@@ -153,6 +156,7 @@ window.fetch=async(url,options={})=>{
  const method=(options.method||'GET').toUpperCase(),u=new URL(String(url),'https://fixture.invalid');
  let body=null;try{body=typeof options.body==='string'?JSON.parse(options.body):null;}catch{}
  window.__fixtureRequests.push({url:String(url),method,...(body?{body}:{})});
+ if(u.pathname==='/api/erp-search'&&method==='POST')return Response.json({groups:[{key:'customers',hits:[{id:1,label:'Fixture client result',href:'/customers/1'}],more:false}],unavailable:[]});
  if(page==='router-settings'){
   if(method!=='GET')return Response.json({success:false,error:'Preview only: writes and live probes disabled.'},{status:403});
   if(u.pathname==='/api/mikrotik/routers')return Response.json({success:true,data:[fixtureRouter],standaloneTelemetry:[]});
@@ -214,7 +218,8 @@ const useFixtureRevalidator=()=>{const snapshot=React.useSyncExternalStore(React
 const Router={
  Link:link,NavLink:navLink,Form:({children,navigate,reloadDocument,...props})=>React.createElement('form',{...props,onSubmit:reloadDocument&&props.className==='roster-table-search'?undefined:event=>event.preventDefault()},children),
  useLoaderData:()=>React.useContext(DataContext),useParams:()=>page==='router-settings'?{module:'mikrotik'}:{},useActionData:()=>undefined,useRouteLoaderData:()=>rootData,useLocation:()=>routeLocation,useSearchParams:()=>[new URLSearchParams(),()=>{}],useNavigate:()=>()=>{},useNavigation:()=>({state:'idle'}),useRevalidator:useFixtureRevalidator,useRouteError:()=>null,isRouteErrorResponse:()=>false,
- Outlet:()=>React.createElement(DataContext.Provider,{value:routeData},React.createElement(Route)),
+ useOutletContext:()=>React.useContext(FixtureOutletContext),
+ Outlet:({context})=>React.createElement(FixtureOutletContext.Provider,{value:context},React.createElement(DataContext.Provider,{value:routeData},React.createElement(Route))),
  Meta:()=>React.createElement('title',null,'JupiterBD — local UI fixture'),Links:()=>React.createElement('style',{'data-fixture-styles':true},styleText),Scripts:()=>null,ScrollRestoration:()=>null,
  useFetcher:()=>{
   const [data,setData]=React.useState(),[state,setState]=React.useState('idle');

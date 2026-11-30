@@ -141,6 +141,25 @@ const reset = () => {
 };
 const genericFailure = { success: false, error: 'Unable to sign in with these credentials. Contact support if needed.' };
 
+// The native app marks API calls even while signed out. React Native transports
+// may retain cookies despite credentials:omit; the server must not use them.
+for (const [readToken, cookieName] of [[auth.readSessionToken, 'jupiter_session'], [clientAuth.readClientSessionToken, 'jupiter_client_session']]) {
+  const cookieToken='a'.repeat(64), bearerToken='b'.repeat(64);
+  const request = (marker, authorization) => {
+    const headers=new Headers({Cookie:cookieName+'='+cookieToken});
+    if(marker!==null) headers.set('X-Jupiter-Mobile',marker);
+    if(authorization!==null) headers.set('Authorization',authorization);
+    return new Request('https://erp.example.invalid/api/mobile/session',{headers});
+  };
+  assert.equal(readToken(request('1',null)),null,'Native cookie alone cannot authenticate');
+  assert.equal(readToken(request('1','Bearer invalid')),null,'Malformed native bearer cannot fall back to a cookie');
+  assert.equal(readToken(request('1','Basic Zml4dHVyZQ==')),null,'Non-bearer native authorization cannot fall back');
+  assert.equal(readToken(request('1','Bearer '+bearerToken)),bearerToken,'Native bearer wins over stale cookie');
+  assert.equal(readToken(request(null,null)),cookieToken,'Existing web cookie authentication preserved');
+  assert.equal(readToken(request('0',null)),cookieToken,'Explicit web marker preserves cookie authentication');
+  assert.equal(readToken(request(null,'Bearer '+bearerToken)),bearerToken,'Unmarked valid bearer still works');
+}
+
 // A correct password for both colliding accounts must never authenticate either.
 // Case/whitespace aliases share the same existing identifier/IP and IP budgets.
 reset();
@@ -202,6 +221,9 @@ for (const [id, identifier, role] of staffFixtures.slice(0, 5)) {
   if (id === 3) assert.deepEqual([...principal.permissions].sort(), ['customers.view', 'support.view'], 'Server permission overrides remain effective');
   const cookieRequest = new Request('https://erp.example.invalid/', { headers: { Cookie: `jupiter_session=${body.mobileToken}` } });
   assert.equal((await auth.getStaffSession(env, cookieRequest)).staffId, id);
+  const nativeCookie = new Request('https://erp.example.invalid/api/mobile/session', {headers:{Cookie:`jupiter_session=${body.mobileToken}`,'X-Jupiter-Mobile':'1'}});
+  assert.equal(await auth.getStaffSession(env,nativeCookie),null);
+  assert.equal((await invoke(nativeCookie)).status,401,'Worker rejects a valid ambient staff cookie on signed-out native requests');
   await auth.destroyStaffSession(env, bearer);
   assert.equal(await auth.getStaffSession(env, bearer), null, 'Revoked session cannot restore');
 }
@@ -211,6 +233,8 @@ const clientBearer = new Request('https://erp.example.invalid/api/client/me', { 
 assert.equal((await clientAuth.getClientSession(env, clientBearer)).customerId, 101);
 const clientCookie = new Request('https://erp.example.invalid/', { headers: { Cookie: `jupiter_client_session=${body.mobileToken}` } });
 assert.equal((await clientAuth.getClientSession(env, clientCookie)).customerId, 101);
+const nativeClientCookie=new Request('https://erp.example.invalid/api/client/me',{headers:{Cookie:`jupiter_client_session=${body.mobileToken}`,'X-Jupiter-Mobile':'1'}});
+assert.equal(await clientAuth.getClientSession(env,nativeClientCookie),null,'A valid ambient customer cookie cannot authenticate a signed-out native app');
 sqlite.exec('UPDATE customer_portal_auth SET is_enabled=0 WHERE customer_id=101');
 assert.equal(await clientAuth.getClientSession(env, clientBearer), null, 'Disabled customer sessions cannot restore');
 sqlite.exec('UPDATE customer_portal_auth SET is_enabled=1 WHERE customer_id=101');
@@ -235,8 +259,9 @@ for(const [identifier,next] of [['C100','/client'],['admin','/'],['employee','/m
  assert.ok(active.startsWith(customer?'jupiter_client_session=':'jupiter_session='));
  assert.ok(expired.startsWith(customer?'jupiter_session=':'jupiter_client_session='));
  const endpoint=customer?'/api/client/session-heartbeat':'/api/session-heartbeat';
- const beat=(path=endpoint,overrides={})=>invoke(makeRequest({}, {Cookie:active.split(';')[0],...overrides},'https://erp.example.invalid'+path));
+ const beat=(path=endpoint,overrides={})=>invoke(makeRequest({}, {'X-Jupiter-Mobile':'0',Cookie:active.split(';')[0],...overrides},'https://erp.example.invalid'+path));
  let tick=await beat();assert.equal(tick.status,200);assert.equal(tick.headers.get('Set-Cookie'),active);
+ assert.equal((await beat(endpoint,{'X-Jupiter-Mobile':'1'})).status,401,'Native cookie-only heartbeat cannot renew web sessions');
  assert.equal((await beat(endpoint,{Origin:'https://other.example.invalid'})).status,403);
  assert.equal((await beat(customer?'/api/session-heartbeat':'/api/client/session-heartbeat')).status,401);
  failSql=customer?'JOIN customer_portal_auth':'LEFT JOIN hrm_staff_account_controls';

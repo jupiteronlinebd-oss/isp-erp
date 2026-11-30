@@ -184,7 +184,7 @@ export async function action(input:ActionFunctionArgs){
   if(Number(result[0].meta?.changes)!==1)return failure("Record, permissions or Branch/POP changed. Reload before saving again.",409,a.id);
   const saved=await customerRow(a);
   return json(await projection(a,saved,access));
- }catch(error){if(error instanceof Response)return error;throw error;}
+ }catch(error){if(error instanceof Response)return error;if(error instanceof Error&&error.message.includes("POP wallet"))return failure("POP wallet has insufficient balance, or no effective package tariff.",409);throw error;}
 }
 export default function CustomerBillingDate(){
  const data=useLoaderData<typeof loader>() as any,result=useActionData<any>(),navigation=useNavigation(),{t}=useUiLanguage();

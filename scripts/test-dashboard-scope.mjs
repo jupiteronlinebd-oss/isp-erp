@@ -30,6 +30,7 @@ async function load(file){
 }
 for(const [file,names] of [
   ['app/lib/language-preference.ts',['requestLanguage']],
+  ['app/lib/pop-display-labels.server.ts',['readPopDisplayLabels','noPopLabels']],
   ['app/lib/dashboard-layout.ts',['defaultDashboardLayout','readDashboardLayout','isDashboardLayout','layoutKey']],
   ['app/lib/software-subscription.ts',['readSoftwareSubscription','subscriptionKey','validSubscription']],
   ['app/lib/db.ts',['getDashboardStats','getTickets']],
@@ -258,6 +259,19 @@ const missingAppearance=await layoutCall();
 assert.equal(missingAppearance.appearance,null,'Appearance lookup failure must not break authorized page layout');
 assert.equal(missingAppearance.sessionRole,'manager','Appearance failure must not clear the authenticated session');
 failedQuery='';
+// Exercise the real display-label reader used by the extracted root loader.
+// Labels are presentation only; malformed values and outages retain defaults.
+assert.deepEqual(plain((await layoutCall()).popLabels),plain(context.noPopLabels));
+const insertLabel=sqlite.prepare("INSERT INTO settings(key,value) VALUES(?,?)");
+insertLabel.run("pop_label","  Fixture POP  ");
+insertLabel.run("master_pop_label","<invalid>");
+insertLabel.run("sub_pop_label","Fixture Sub");
+assert.deepEqual(plain((await layoutCall()).popLabels),{pop:"Fixture POP",master:null,sub:"Fixture Sub"});
+failedQuery="SELECT key,value FROM settings WHERE key IN";
+const missingLabels=await layoutCall();
+assert.deepEqual(plain(missingLabels.popLabels),plain(context.noPopLabels));
+assert.equal(missingLabels.sessionRole,"manager");
+failedQuery='';
 const noSession=await context.getDashboardStats(env.DB,null);
 assert.equal(noSession.customers,0);assert.equal(noSession.devices,0);assert.equal(noSession.staff,0);
 // Dhaka midnight: verify the actual production collection SQL with mixed case,
@@ -419,7 +433,7 @@ assert.equal(JSON.parse(storedAppearance().value).revision,nextAppearance.revisi
   const supportSource=fs.readFileSync('app/routes/support.tsx','utf8');
   const declaration=supportSource.slice(supportSource.indexOf('export async function loader'),supportSource.indexOf('export async function action'));
   let supportPrincipal=null,supportOutage=true,supportReads=0,supportLookups=0;
-  const supportContext=vm.createContext({Response,console,getStaffSession:async(_env,_request,touch,options)=>{
+  const supportContext=vm.createContext({Response,URL,console,getStaffSession:async(_env,_request,touch,options)=>{
    supportLookups++;
    assert.equal(touch,false);
    assert.equal(options?.throwOnError,true);

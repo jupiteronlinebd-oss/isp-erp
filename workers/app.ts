@@ -1,5 +1,18 @@
+import {serveAttendanceConnector,connectorEndpoint} from "../app/lib/hrm-device-connector.server";
+import {servePublicGuestPackages} from "../app/lib/public-guest-hotspot.server";
+import {ingestHotspotObservation,pruneHotspotObservations} from "./lib/hotspot-observations";
+import { readGatewayTenant } from "./lib/gateway-credential-vault";
+import { nativeHotspotCommandPaths,runDueHotspotReconcile,type NativeHotspotTransport } from "./lib/hotspot-lifecycle";
+import {servePublicBillLookup,type PublicBillEnv} from "../app/lib/public-bill-lookup.server";
+import { handlePopBandwidthPool } from "./lib/pop-bandwidth-pool";
+import { runDuePopSettlements } from "../app/lib/pop-finance.server";
+import { runWholesaleMonthlyBilling } from "../app/lib/wholesale-bandwidth.server";
+import { evaluateUpstreamVendorAlerts } from "../app/lib/upstream-vendor-directory.server";
+import { readHrmTimeZone } from "../app/lib/hrm-attendance-reconcile.server";
+import { hrmWorkDate } from "../app/lib/hrm-punch-state";
+import { handleMfsSmsIngest } from "./lib/mfs-sms-ingest";
 import { dispatchInvoiceWhatsapp, invoiceWhatsappWebhook } from "../app/lib/invoice-whatsapp.server";
-import { monthlyInvoicePortalUrl } from "../app/lib/invoice-delivery";
+import { invoiceNoticeDetails, monthlyInvoicePortalUrl } from "../app/lib/invoice-delivery";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
 import {collectionKeyPrefix,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
@@ -7,7 +20,8 @@ import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import { rollupNmsMetrics } from "./lib/nms-rollup";
 import { detectNmsDeviceOutages } from "./lib/nms-alerts";
-import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.server";
+import { runStorageGovernanceReadOnly, readStorageGovernance } from "../app/lib/storage-governance.server";
+import { runScheduledSystemHealth } from "../app/lib/system-health.server.mjs";
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
@@ -18,7 +32,7 @@ import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { readDailyBillingPreflight } from "../app/lib/daily-billing-preflight";
 import { runMonthEndCustomerInactivity } from "../app/lib/customer-month-end-inactivity.server.mjs";
-import { sendSms } from "../app/lib/sms";
+import { isSmsModuleEnabled, sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../app/lib/customer-branch-scope.server";
@@ -27,6 +41,9 @@ import { listTelemetryRegistrations, registerScopedHttpsRouter, withRouterTeleme
 import { withOracleRouterTestStatuses } from "../app/lib/nms-snmp-secret.server";
 import { handlePppoeAgentSetup, handlePppoeAgentWebhook } from "../app/lib/pppoe-agent.server";
 import { authenticateMikrotikAgentRequest, handleMikrotikAgentAccounting, handleMikrotikAgentAck, handleMikrotikAgentPoll, handleMikrotikAgentPing, handleMikrotikAgentDiscovery, handleMikrotikAgentAdmin, enqueueMikrotikAgentCommand } from "./lib/mikrotik-agent";
+import { inspectPppoeMac, normalizePppoeMac, setPppoeMacFromLive } from "../app/lib/pppoe-mac-lock";
+import {listForStaff,readListLayout} from "../app/lib/list-layout.server";
+import {mergeTable,tableSettings} from "../app/lib/ui-table.server";
 import { normalizePingTargetAddress } from "../app/lib/network-ping-target-address";
 
 
@@ -356,6 +373,42 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
 
 }
 
+// Enumerate each scoped router's existing target keys with index seeks, then
+// retrieve the exact newest row (including the existing id tie-breaker).
+// This avoids ranking its entire ping history. Unknown legacy target keys
+// remain visible, stale rows retain their timestamps, and no data is changed.
+function networkLatestPingSql(routerMarks:string):string {
+ return `WITH RECURSIVE target_keys(router_id,target_key) AS (
+ SELECT r.id,(SELECT p.target_key FROM network_router_ping_samples p WHERE p.router_id=r.id ORDER BY p.target_key LIMIT 1)
+ FROM network_ingest_routers r WHERE r.id IN (${routerMarks})
+ UNION ALL
+ SELECT k.router_id,(SELECT p.target_key FROM network_router_ping_samples p WHERE p.router_id=k.router_id AND p.target_key>k.target_key ORDER BY p.target_key LIMIT 1)
+ FROM target_keys k WHERE k.target_key IS NOT NULL
+) SELECT p.*,1 AS sample_rank,r.name AS router_name FROM target_keys k
+ JOIN network_router_ping_samples p ON p.id=(SELECT s.id FROM network_router_ping_samples s WHERE s.router_id=k.router_id AND s.target_key=k.target_key ORDER BY s.source_timestamp DESC,s.id DESC LIMIT 1)
+ JOIN network_ingest_routers r ON r.id=p.router_id WHERE k.target_key IS NOT NULL ORDER BY p.router_id,p.target_key`;
+}
+
+// When the additive received-at index is available, merge at most 100
+// candidates per permitted router. The global top 100 cannot contain a row
+// ranked below 100 within its own router. Legacy schema keeps the exact
+// original query; no migration or history deletion runs at request time.
+function networkPingHistorySql(routerCount:number,indexed:boolean):string {
+ if(!Number.isSafeInteger(routerCount)||routerCount<1)throw Error("Invalid ping history scope");
+ if(!indexed||routerCount>80){
+  const routerMarks=Array.from({length:routerCount},()=>"?").join(",");
+  return "SELECT p.*,r.name AS router_name FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.router_id IN ("+routerMarks+") ORDER BY p.received_at DESC,p.id DESC LIMIT 100";
+ }
+ const candidates=Array.from({length:routerCount},()=>"SELECT id FROM (SELECT id FROM network_router_ping_samples INDEXED BY idx_network_router_ping_received_scope WHERE router_id=? ORDER BY received_at DESC,id DESC LIMIT 100)").join(" UNION ALL ");
+ return "WITH candidates AS ("+candidates+") SELECT p.*,r.name AS router_name FROM candidates c JOIN network_router_ping_samples p ON p.id=c.id JOIN network_ingest_routers r ON r.id=p.router_id ORDER BY p.received_at DESC,p.id DESC LIMIT 100";
+}
+async function loadNetworkPingHistory(db:D1Database,visibleRouterIds:number[]){
+ const ids=[...new Set(visibleRouterIds)];
+ if(!ids.length)return {results:[] as any[]};
+ const index=ids.length<=80?await db.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='network_router_ping_samples' AND name='idx_network_router_ping_received_scope'").first<{name:string}>():null;
+ return db.prepare(networkPingHistorySql(ids.length,index?.name==="idx_network_router_ping_received_scope")).bind(...ids).all<any>();
+}
+
 async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSession):Promise<Response>{
   if(request.method!=="GET")return Response.json({success:false,error:"Method not allowed."},{status:405});
   const admin=networkIsAdmin(session);
@@ -384,8 +437,8 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
     env.DB.prepare("SELECT router_id,device_id FROM network_ingest_device_map WHERE router_id IN ("+routerMarks+") ORDER BY router_id,device_id").bind(...visibleRouterIds).all<any>(),
     env.DB.prepare("WITH recent AS (SELECT t.* FROM network_traffic_samples t WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') UNION ALL SELECT p.* FROM network_traffic_samples p WHERE p.router_id IN ("+routerMarks+") AND p.id IN (SELECT (SELECT p2.id FROM network_traffic_samples p2 WHERE p2.router_id=t.router_id AND p2.interface_name=t.interface_name AND julianday(p2.source_timestamp)<julianday('now','-24 hours') ORDER BY p2.source_timestamp DESC,p2.id DESC LIMIT 1) FROM network_traffic_samples t WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') GROUP BY t.router_id,t.interface_name)),traffic_with_previous AS (SELECT recent.*,LAG(source_timestamp) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_source_timestamp,LAG(rx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_rx_bps,LAG(tx_bps) OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp,id) AS previous_tx_bps,ROW_NUMBER() OVER (PARTITION BY router_id,interface_name ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM recent) SELECT t.id,t.router_id,r.name AS router_name,t.interface_name,t.rx_bps,t.tx_bps,t.source_timestamp,t.received_at,t.previous_source_timestamp,t.previous_rx_bps,t.previous_tx_bps,CASE WHEN t.previous_source_timestamp IS NOT NULL AND julianday(t.source_timestamp)>julianday(t.previous_source_timestamp) THEN ROUND((julianday(t.source_timestamp)-julianday(t.previous_source_timestamp))*86400,3) ELSE NULL END AS elapsed_seconds FROM traffic_with_previous t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") AND julianday(t.source_timestamp)>=julianday('now','-24 hours') AND t.sample_rank<=2881 ORDER BY t.source_timestamp DESC,t.id DESC").bind(...visibleRouterIds,...visibleRouterIds,...visibleRouterIds,...visibleRouterIds).all<any>(),
     env.DB.prepare("SELECT t.*,r.name AS router_name FROM network_router_telemetry t JOIN network_ingest_routers r ON r.id=t.router_id WHERE t.router_id IN ("+routerMarks+") ORDER BY t.received_at DESC").bind(...visibleRouterIds).all<any>(),
-    env.DB.prepare("SELECT p.*,r.name AS router_name FROM (SELECT samples.*,ROW_NUMBER() OVER(PARTITION BY router_id,target_key ORDER BY source_timestamp DESC,id DESC) AS sample_rank FROM network_router_ping_samples samples WHERE samples.router_id IN ("+routerMarks+")) p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.sample_rank=1 ORDER BY p.router_id,p.target_key").bind(...visibleRouterIds).all<any>(),
-    env.DB.prepare("SELECT p.*,r.name AS router_name FROM network_router_ping_samples p JOIN network_ingest_routers r ON r.id=p.router_id WHERE p.router_id IN ("+routerMarks+") ORDER BY p.received_at DESC,p.id DESC LIMIT 100").bind(...visibleRouterIds).all<any>(),
+    env.DB.prepare(networkLatestPingSql(routerMarks)).bind(...visibleRouterIds).all<any>(),
+    loadNetworkPingHistory(env.DB,visibleRouterIds),
     env.DB.prepare("SELECT s.*,r.name AS router_name FROM network_router_link_state s JOIN network_ingest_routers r ON r.id=s.router_id WHERE s.router_id IN ("+routerMarks+") ORDER BY r.name,s.interface_name").bind(...visibleRouterIds).all<any>(),
     env.DB.prepare("SELECT e.*,r.name AS router_name FROM network_router_link_events e JOIN network_ingest_routers r ON r.id=e.router_id WHERE e.router_id IN ("+routerMarks+") ORDER BY e.source_timestamp DESC LIMIT 100").bind(...visibleRouterIds).all<any>()
   ]):[{results:[]},{results:[]},{results:[]},{results:[]},{results:[]},{results:[]},{results:[]}];
@@ -505,6 +558,111 @@ async function handlePacketLossHistory(request:Request,env:Env,session:StaffSess
 
 
 /** Staff API: desired state is independent of lifecycle status and invoices. */
+type MacBinding={id:number;caller_id:string;last_seen_at:string};
+function macBindingReply(data:unknown,status=200){
+ return Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
+}
+async function latestBoundMac(db:D1Database,routerId:number,customerId:number,username:string){
+ const {results}=await db.prepare(`SELECT s.id,s.caller_id,s.last_seen_at
+   FROM network_pppoe_sessions s JOIN network_ingest_routers ir ON ir.id=s.router_id
+   WHERE ir.mikrotik_router_id=? AND ir.is_active=1 AND s.customer_id=? AND s.pppoe_username=?
+    AND s.service_name='pppoe' AND julianday(s.last_seen_at)<=julianday('now')
+   ORDER BY julianday(s.last_seen_at) DESC,s.id DESC LIMIT 2`).bind(routerId,customerId,username).all<MacBinding>();
+ const first=results[0],mac=normalizePppoeMac(first?.caller_id);
+ if(!first||!mac||!first.last_seen_at||results.slice(1).some(row=>row.last_seen_at===first.last_seen_at&&normalizePppoeMac(row.caller_id)!==mac))return null;
+ return {id:first.id,mac,seenAt:first.last_seen_at};
+}
+async function macApprovalKey(env:Env){
+ const raw=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
+ if(typeof raw!=="string"||!/^[0-9a-f]{64}$/i.test(raw))return null;
+ const seed=await crypto.subtle.digest("SHA-256",routerTextEncoder.encode("jupiterbd:pppoe-mac-fallback:v1:"+raw));
+ return crypto.subtle.importKey("raw",seed,{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+}
+function macApprovalBytes(staffId:number,customerId:number,routerId:number,username:string,secretId:string,record:{id:number;mac:string;seenAt:string},expires:number){
+ return routerTextEncoder.encode(JSON.stringify([staffId,customerId,routerId,username,secretId,record.id,record.mac,record.seenAt,expires]));
+}
+async function handleBillingMac(env:Env,session:StaffSession,input:any,customerId:number,mapping:NonNullable<Awaited<ReturnType<typeof linkedCustomerRouter>>>|null):Promise<Response>{
+ const fail=(code:string,status=409)=>macBindingReply({success:false,code},status);
+ if(!hasPermission(session,"billing.view")||!hasPermission(session,"customers.view")||!hasPermission(session,"network.nms.view"))return fail("NO_PERMISSION",403);
+ if(!mapping)return fail("NO_ROUTER");
+ const action=input.action,expected=input.expected_state;
+ if(!["mac-read","mac-lock","mac-unlock","mac-confirm-last-seen"].includes(action))return fail("INVALID_MAC_ACTION",400);
+ if(action!=="mac-read"&&expected!=="locked"&&expected!=="unlocked")return fail("INVALID_MAC_ACTION",400);
+ if((action==="mac-lock"||action==="mac-confirm-last-seen")&&expected!=="unlocked"||action==="mac-unlock"&&expected!=="locked")return fail("LOCK_STATE_CHANGED");
+ const db=env.DB,admin=session.role==="admin"||session.role==="super_admin";
+ const view=await listForStaff(db,session,"billing",[],await mergeTable(db,"billing",await readListLayout(db,"billing"),await tableSettings(db,"billing")));
+ if(!["c17","c18"].every(id=>view.items.some(item=>item.id===id&&item.place==="column")))return fail("NO_PERMISSION",403);
+ const readCustomer=()=>db.prepare("SELECT trim(COALESCE(c.username,'')) username,lower(trim(COALESCE(c.protocol_type,''))) protocol FROM customers c WHERE c.id=? AND c.archived_at IS NULL"+(admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL))
+  .bind(customerId,...(admin?[]:[session.staffId])).first<{username:string;protocol:string}>();
+ const work=async()=>{
+  let socket:ReturnType<typeof connect>|undefined,timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+   const customer=await readCustomer(),scope=await linkedCustomerRouter(db,customerId);
+   if(!customer||customer.protocol!=="pppoe"||!customer.username||scope?.router_id!==mapping.router_id||!await networkBranchPopAllowed(db,session,scope.branch_id,scope.pop_id))return fail("CUSTOMER_UNVERIFIED");
+   const name=customer.username,routerId=mapping.router_id;
+   const unique=await db.prepare("SELECT COUNT(*) n FROM customers WHERE archived_at IS NULL AND lower(trim(username))=lower(?)").bind(name).first<{n:number}>();
+   if(Number(unique?.n)!==1)return fail("CUSTOMER_UNVERIFIED");
+   const router=await db.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds,connection_mode FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<{host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number;connection_mode:string|null}>();
+   if(router?.connection_mode==="router_agent")return fail("MAC_AGENT_NOT_READY");
+   if(!router||router.connection_mode!=="api_ssl"||!routerHostIsPublic(router.host)||!Number.isInteger(router.port)||router.port<1||router.port>65535)return fail("NO_API_SSL");
+   const password=await decryptRouterPassword(router.password_ciphertext,(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY);
+   const channel=socket=connect({hostname:router.host,port:router.port},{secureTransport:"on",allowHalfOpen:false});
+   let didWrite=false;
+   const perform=async()=>{
+    const reader=new RouterSentenceReader(channel.readable.getReader()),writer=channel.writable.getWriter();
+    await routerCommand(writer,reader,["/login","=name="+router.username,"=password="+password]);
+    const readSecrets=()=>routerCommand(writer,reader,["/ppp/secret/print","=.proplist=.id,name,service,caller-id","?name="+name]);
+    const readActive=()=>routerCommand(writer,reader,["/ppp/active/print","=.proplist=name,service,session-id,caller-id","?name="+name,"?service=pppoe"]);
+    const check=()=>inspectPppoeMac({readSecrets,readActive},name);
+    const start=await check();
+    if(!start.ok)return fail(start.code);
+    if(action==="mac-read")return macBindingReply({success:true,state:start.state,live_mac:start.live.mac});
+    if(start.state!==expected)return fail("LOCK_STATE_CHANGED");
+    let fallback:string|undefined,approvalFingerprint:string|undefined;
+    if(action==="mac-confirm-last-seen"&&start.live.mac)return fail("ROUTER_STATE_CHANGED");
+    if((action==="mac-lock"&&!start.live.mac)||action==="mac-confirm-last-seen"){
+     const [record,key]=await Promise.all([latestBoundMac(db,routerId,customerId,name),macApprovalKey(env)]);
+     if(!record||!key)return fail("NO_ACTIVE_MAC");
+     if(action==="mac-lock"){
+      const expires=Date.now()+90_000;
+      const sig=new Uint8Array(await crypto.subtle.sign("HMAC",key,macApprovalBytes(session.staffId,customerId,routerId,name,start.secret.id,record,expires)));
+      return macBindingReply({success:false,code:"CONFIRM_LAST_SEEN",mac:record.mac,seen_at:record.seenAt,expires,confirmation:Array.from(sig,b=>b.toString(16).padStart(2,"0")).join("")},409);
+     }
+     if(!Number.isSafeInteger(input.expires)||input.expires<Date.now()||input.expires>Date.now()+90_000||typeof input.confirmation!=="string"||!/^[0-9a-f]{64}$/.test(input.confirmation))return fail("CONFIRMATION_EXPIRED");
+     const signature=Uint8Array.from(input.confirmation.match(/../g) as string[],word=>parseInt(word,16));
+     if(!await crypto.subtle.verify("HMAC",key,signature,macApprovalBytes(session.staffId,customerId,routerId,name,start.secret.id,record,input.expires)))return fail("CONFIRMATION_EXPIRED");
+     fallback=record.mac;
+     approvalFingerprint=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",signature)),b=>b.toString(16).padStart(2,"0")).join("");
+    }
+    const desired=action==="mac-unlock"?"unlock":"lock";
+    const out=await setPppoeMacFromLive({readSecrets,readActive,setCallerId:async(id,next)=>{
+     if(id!==start.secret.id||desired==="lock"&&next!==(start.live.mac??fallback))throw new Error("Target changed");
+     const [current,m]=await Promise.all([readCustomer(),linkedCustomerRouter(db,customerId)]);
+     if(current?.username!==name||current.protocol!=="pppoe"||m?.router_id!==routerId||!await networkBranchPopAllowed(db,session,m.branch_id,m.pop_id))throw new Error("Scope changed");
+     const intent="mikrotik.mac."+desired+".requested";
+     const audit=JSON.stringify({router_id:routerId,source:fallback?"confirmed_last_seen":"live_or_clear",...(approvalFingerprint?{approval_fingerprint:approvalFingerprint}:{})});
+     const before=await db.prepare(`INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json)
+        SELECT ?,?,'network','customer',?,?
+        WHERE ? IS NULL OR NOT EXISTS(SELECT 1 FROM erp_audit_logs
+          WHERE action=? AND entity_type='customer' AND entity_id=? AND created_at>=datetime('now','-3 minutes')
+          AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.approval_fingerprint')=? ELSE 0 END)`)
+      .bind(session.staffId,intent,customerId,audit,approvalFingerprint||null,intent,customerId,approvalFingerprint||null).run();
+     if(before.meta.changes!==1)throw new Error("Previous confirmation was already used");
+     didWrite=true;
+     await routerCommand(writer,reader,["/ppp/secret/set","=.id="+id,"=caller-id="+next]);
+    }},name,desired,expected,fallback);
+    if(!out.ok)return fail(out.code,out.code==="WRITE_UNCONFIRMED"?502:409);
+    await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
+     .bind(session.staffId,"mikrotik.mac."+desired+".verified","network","customer",customerId,JSON.stringify({router_id:routerId,state:out.state})).run().catch(()=>console.error("Verified MAC outcome audit unavailable",{customerId,routerId}));
+    return macBindingReply({success:true,state:out.state,live_mac:out.liveMac});
+   };
+   return await Promise.race([perform(),new Promise<Response>(resolve=>{timer=setTimeout(()=>{void channel.close().catch(()=>{});resolve(fail(didWrite?"WRITE_UNCONFIRMED":"ROUTER_UNAVAILABLE",502))},Math.max(5,Math.min(15,Number(router.timeout_seconds)||10))*1000)})]);
+  }catch{return fail("ROUTER_UNAVAILABLE",502);}
+  finally{if(timer)clearTimeout(timer);try{if(socket)await socket.close();}catch{}}
+ };
+ return action==="mac-read"?work():withCustomerDispatch(db,customerId,work);
+}
+
 async function handleStaffConnectionControl(request:Request,env:Env,session:StaffSession):Promise<Response>{
  const response=(value:unknown,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
  const read=request.method==="GET";
@@ -527,6 +685,7 @@ async function handleStaffConnectionControl(request:Request,env:Env,session:Staf
  if(mapping&&!await networkBranchPopAllowed(env.DB,session,mapping.branch_id,mapping.pop_id))
   return response({success:false,error:"Router outside assigned Branch / POP"},403);
  if(read)return response({success:true,...await customerConnectionRead(env.DB,customerId)});
+ if(typeof input?.action==="string"&&input.action.startsWith("mac-"))return handleBillingMac(env,session,input,customerId,mapping);
  if(!validState(input?.desired_state)||typeof input?.expected_version!=="number"||!Number.isSafeInteger(input.expected_version)||input.expected_version<0)
   return response({success:false,error:"Valid desired_state and expected_version required"},400);
  // Never accept an ON/OFF request that cannot reach a router. Previously an
@@ -796,14 +955,38 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  if(Number(typeEnabled||0)!==1)return Response.json({success:false,error:"This accounting event type is disabled for this router."},{status:403,headers});
  const timeMs=timestamp?Date.parse(timestamp):NaN;
  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!["pppoe_session","pppoe_usage_sample","flow_batch","nat_mapping_batch","dns_activity_batch"].includes(type)||!Number.isFinite(timeMs)||timeMs>Date.now()+300000||timeMs<Date.now()-30*86400000)return Response.json({success:false,error:"Invalid event ID, type or timestamp."},{status:400,headers});
- const priorEvent=await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
+ // Opt-in receipt protocol for the existing DNSB forwarder only. Legacy
+ // router scripts keep their original response and schema compatibility.
+ const receiptVersion=request.headers.get("X-Jupiter-Accounting-Receipt");
+ const exact=receiptVersion==="sha256-v1";
+ if(receiptVersion!==null&&!exact)return Response.json({success:false,error:"Unsupported receipt protocol."},{status:400,headers});
+ if(exact&&(!["flow_batch","nat_mapping_batch"].includes(type)||body?.event_id!==eventId||!/^cloudlog:[a-f0-9]{64}$/.test(eventId)))
+  return Response.json({success:false,error:"Invalid exact log receipt request."},{status:400,headers});
+ const digest=exact?ingestHex(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))):null;
+ type ExactEvent={event_type:string;processing_status:string;record_count:number;payload_sha256:string|null};
+ const readExact=()=>env.DB.prepare("SELECT event_type,processing_status,record_count,payload_sha256 FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<ExactEvent>();
+ const exactReply=(prior:ExactEvent)=>prior.event_type===type&&prior.processing_status==="processed"&&prior.payload_sha256===digest&&digest!==null
+  ?Response.json({success:true,duplicate:true,accepted:0,router_id:routerId,event_id:eventId,event_type:type,record_count:prior.record_count,payload_sha256:digest},{headers})
+  :Response.json({success:false,error:"Exact receipt unavailable or event ID conflict."},{status:409,headers});
+ if(exact){
+  try{const prior=await readExact();if(prior)return exactReply(prior);}
+  catch{return Response.json({success:false,error:"Exact receipt schema unavailable."},{status:503,headers});}
+ }
+ const priorEvent=exact?null:await env.DB.prepare("SELECT event_type,processing_status,lease_until FROM network_accounting_events WHERE router_id=? AND event_id=?").bind(routerId,eventId).first<{event_type:string;processing_status:string;lease_until:number|null}>();
  if(priorEvent){if(priorEvent.event_type!==type)return Response.json({success:false,error:"Event ID conflicts with an existing event."},{status:409,headers});if(priorEvent.processing_status==="processed")return Response.json({success:true,duplicate:true,accepted:0},{headers});if(priorEvent.processing_status==="processing"&&Number(priorEvent.lease_until||0)>=Math.floor(Date.now()/1000))return Response.json({success:false,error:"Event is being processed; retry later."},{status:409,headers});}
  const records=type==="pppoe_session"?(Array.isArray(body?.records)?body.records:[body]):body?.records;
  const maxRecords=type==="pppoe_session"?40:type==="pppoe_usage_sample"?40:50;
  if(!Array.isArray(records)||records.length<1||records.length>maxRecords)return Response.json({success:false,error:"Provide a bounded batch (1 session, up to 40 usage samples, or up to 50 flow/NAT records). "},{status:400,headers});
  const statements:D1PreparedStatement[]=[];
  const usageSessionsInBatch=new Set<string>();
+ const exactFields=type==="flow_batch"
+  ?new Set(["source_ip","source_port","destination_ip","destination_port","protocol","bytes","packets","first_seen_at","last_seen_at","translated_source_ip","translated_source_port","flow_direction"])
+  :new Set(["private_ip","private_port","public_ip","public_port","destination_ip","destination_port","protocol","mapping_started_at","mapping_ended_at"]);
  for(const r of records){
+  // Exact DNSB requests never accept a caller-supplied customer/session
+  // identity; resolve only by the existing router-scoped historical lookup.
+  if(exact&&(!r||typeof r!=="object"||Array.isArray(r)||Object.keys(r).some(k=>!exactFields.has(k))))
+   return Response.json({success:false,error:"Unexpected exact log record fields."},{status:400,headers});
   const username=acctText(r?.pppoe_username),sessionId=acctText(r?.session_id);
   if(type==="pppoe_usage_sample"){const key=routerId+":"+sessionId;if(usageSessionsInBatch.has(key))return Response.json({success:false,error:"Only one usage sample per PPPoE session is allowed in each batch."},{status:400,headers});usageSessionsInBatch.add(key);}
   if((type==="pppoe_session"||type==="pppoe_usage_sample")&&(!username||!sessionId))return Response.json({success:false,error:"PPPoE Username and session ID are required for session accounting."},{status:400,headers});
@@ -842,6 +1025,23 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
    statements.push(env.DB.prepare("INSERT INTO network_nat_mappings(router_id,customer_id,pppoe_username,customer_code,session_id,private_ip,private_port,public_ip,public_port,destination_ip,destination_port,protocol,mapping_started_at,mapping_ended_at,source_event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(routerId,linkedCustomer?.id??null,username||ipMatch?.pppoe_username||null,linkedCustomer?.client_code??null,sessionId||ipMatch?.session_id||null,priv,privPort,pub,pubPort,dst,dstPort,proto,started,ended,eventId));
   }
  }
+ if(exact){
+  // Atomically store the receipt and all records. A unique-event conflict,
+  // revoked credential or disabled type aborts the whole transaction. Do
+  // not use the legacy reclaimable lease for this opt-in log protocol.
+  const claimExact=env.DB.prepare("INSERT INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count,processing_status,lease_until,payload_sha256) VALUES((SELECT r.id FROM network_ingest_routers r JOIN network_ingest_credentials c ON c.router_id=r.id JOIN btrc_accounting_router_settings s ON s.router_id=r.id WHERE r.id=? AND r.is_active=1 AND c.token_hash=? AND s.accounting_enabled=1 AND CASE WHEN ?='flow_batch' THEN s.flow_enabled ELSE s.nat_enabled END=1),?,?,?,?,'processed',NULL,?)").bind(routerId,credential.token_hash,type,eventId,type,timestamp,records.length,digest);
+  try{
+   await env.DB.batch([claimExact,...statements,
+    env.DB.prepare("UPDATE network_ingest_credentials SET last_seen_at=datetime('now'),updated_at=datetime('now') WHERE router_id=?").bind(routerId),
+    env.DB.prepare("UPDATE network_ingest_routers SET last_seen_at=datetime('now') WHERE id=?").bind(routerId)]);
+  }catch{
+   // A lost response after commit or concurrent identical delivery may
+   // have committed. Only a persisted matching digest can prove that.
+   try{const prior=await readExact();if(prior)return exactReply(prior);}catch{/* fail closed */}
+   return Response.json({success:false,error:"Exact receipt not committed; retry later."},{status:503,headers});
+  }
+  return Response.json({success:true,duplicate:false,accepted:records.length,router_id:routerId,event_id:eventId,event_type:type,record_count:records.length,payload_sha256:digest},{headers});
+ }
  await env.DB.prepare("INSERT OR IGNORE INTO network_accounting_events(router_id,event_id,event_type,source_timestamp,record_count) VALUES(?,?,?,?,?)").bind(routerId,eventId,type,timestamp,records.length).run();
  const claim=await env.DB.prepare("UPDATE network_accounting_events SET processing_status='processing',lease_until=unixepoch()+120 WHERE router_id=? AND event_id=? AND event_type=? AND (processing_status='pending' OR (processing_status='processing' AND lease_until<unixepoch())) RETURNING id").bind(routerId,eventId,type).first<{id:number}>();
  if(!claim){
@@ -857,6 +1057,56 @@ async function handleNetworkAccountingIngest(request:Request,env:Env,routerId:nu
  return Response.json({success:true,accepted:records.length,event_type:type},{headers});
 }
 
+// Local Hotspot uses the same certificate-validated RouterOS API-SSL framing
+// as existing ERP features. There is no fallback to public plain TCP.
+function nativeHotspotTransport(env:Env):NativeHotspotTransport{
+ return async (routerId,work)=>{
+  const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1 AND connection_mode='api_ssl'")
+    .bind(routerId).first<{host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number}>();
+  if(!router||!routerHostIsPublic(router.host)||!Number.isInteger(router.port)||router.port<1||router.port>65535)
+    throw new Error("Hotspot API-SSL transport unavailable");
+  const password=await decryptRouterPassword(router.password_ciphertext,(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY);
+  const socket=connect({hostname:router.host,port:router.port},{secureTransport:"on",allowHalfOpen:false});
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+   const task=async()=>{
+    const reader=new RouterSentenceReader(socket.readable.getReader()),writer=socket.writable.getWriter();
+    await routerCommand(writer,reader,["/login","=name="+router.username,"=password="+password]);
+    return work(words=>{
+      if(!nativeHotspotCommandPaths.includes(words[0]))return Promise.reject(new Error("Unsupported Hotspot router command"));
+      return routerCommand(writer,reader,words);
+    });
+   };
+   return await Promise.race([task(),new Promise<never>((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error("Hotspot API-SSL operation unconfirmed")),Math.max(5,Math.min(30,Number(router.timeout_seconds)||10))*1000);
+   })]);
+  }finally{if(timer)clearTimeout(timer);try{await socket.close();}catch{}}
+ };
+}
+
+// Reuse the existing RouterOS API-SSL framing; this adapter accepts
+// only the fixed operations needed for a verified POP pool.
+async function withNativePopPoolRouter<T>(env:Env,session:StaffSession,routerId:number,run:(command:(words:string[])=>Promise<Record<string,string>[]>)=>Promise<T>):Promise<T>{
+ const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds,connection_mode,branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1")
+  .bind(routerId).first<{host:string;port:number;username:string;password_ciphertext:string;timeout_seconds:number;connection_mode:string|null;branch_id:number|null;pop_id:number|null}>();
+ if(!router||router.connection_mode!=="api_ssl"||!routerHostIsPublic(router.host)||!Number.isInteger(router.port)||router.port<1||router.port>65535
+    ||!await networkBranchPopAllowed(env.DB,session,router.branch_id,router.pop_id))throw new Error("Stored API-SSL router is unavailable for this POP.");
+ const password=await decryptRouterPassword(router.password_ciphertext,(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY);
+ const socket=connect({hostname:router.host,port:router.port},{secureTransport:"on",allowHalfOpen:false});
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  const task=async()=>{
+   const reader=new RouterSentenceReader(socket.readable.getReader()),writer=socket.writable.getWriter();
+   await routerCommand(writer,reader,["/login","=name="+router.username,"=password="+password]);
+   const paths=new Set(["/queue/simple/print","/queue/simple/add","/queue/simple/set","/queue/type/print","/ip/firewall/filter/print"]);
+   return run(words=>{
+    if(!paths.has(words[0]))return Promise.reject(new Error("Unsupported operation in the POP queue adapter."));
+    return routerCommand(writer,reader,words);
+   });
+  };
+  return await Promise.race([task(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("POP queue operation timed out; verify read-back before retrying.")),Math.max(5,Math.min(30,Number(router.timeout_seconds)||10))*1000);})]);
+ }finally{if(timer)clearTimeout(timer);try{await socket.close();}catch{}}
+}
 async function fetchRouterPppProfiles(env:Env,routerId:number):Promise<Record<string,string>[]>{
  const secret=(env as Env&{NID_ENCRYPTION_KEY?:string}).NID_ENCRYPTION_KEY;
  const router=await env.DB.prepare("SELECT host,port,username,password_ciphertext,timeout_seconds FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<any>();
@@ -1271,11 +1521,11 @@ const requestHandler = createRequestHandler(
   import.meta.env.MODE,
 );
 
-function securityHeaders(response: Response): Response {
+function securityHeaders(response: Response, privateReferrer=false): Response {
   const headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Referrer-Policy", privateReferrer?"no-referrer":"strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(self)");
   headers.set("Cache-Control", "no-store");
   // Release evidence: immutable GitHub commit on the custom domain; never expose tokens.
@@ -1302,6 +1552,7 @@ function signInRedirect(request: Request, location: "/login" | "/client/login", 
 }
 
 function requiredPermission(path: string, method: string): string | null {
+  if (["/api/olt-pon-power","/api/olt-pons","/api/olt-port-db"].includes(path)) return method==="GET"||method==="HEAD"?"network.olt.view":"network.olt.manage";
   if (path === "/network/nms") return "network.nms.view";
   if (path === "/api/nms" || path === "/api/nms/ingest" || path === "/api/nms/agent-config") return null;
   if (path === "/backup-settings" || path === "/api/backup-settings") return method === "GET" || method === "HEAD" ? "backup.view" : "backup.manage";
@@ -1313,6 +1564,9 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/reports/btrc-ip-log" || path === "/reports/btrc-ip-log.data" || path === "/reports/btrc-ip-log.csv" || path === "/reports/btrc-ip-log.xlsx" || path === "/reports/btrc-ip-log.print") return "btrc.accounting.view";
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   const staffPage=path.replace(/\.data$/,"");
+  if(staffPage==="/modules/bandwidth-sale")return method==="GET"||method==="HEAD"?"billing.view":"billing.create_invoice";
+  if(staffPage==="/modules/bandwidth-buy"||/^\/reports\/btrc-upstream\/vendor-file\/[1-9]\d*\/(logo|contract)$/.test(staffPage))return "btrc.upstream.view";
+  if(staffPage==="/api/network/pop-bandwidth-pool")return method==="GET"||method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage";
   if(staffPage==="/customers/scheduler")return method==="GET"||method==="HEAD"?"customers.view":"customers.update";
   if(staffPage==="/api/sms-send")return method==="GET"||method==="HEAD"?"customers.view":"billing.create_invoice";
   if(staffPage==="/api/billing-notifications")return "billing.create_invoice";
@@ -1335,7 +1589,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/modules/hrm-final-settlements" || path === "/api/hrm/final-settlements")
     return method==="GET"||method==="HEAD" ? "hrm.settlement.view" : "hrm.settlement.prepare";
   if (path === "/modules/hrm-my-payslips" || /^\/modules\/hrm-payslip\/\d+$/.test(path)) return "hrm.payroll.payslip.self";
-  if (path === "/api/hrm/attendance" || path === "/api/hrm/my-overview" || path === "/modules/hrm-my-attendance") return "hrm.attendance.self";
+  if (path === "/api/hrm/attendance" || path === "/api/hrm/my-overview" || path === "/modules/hrm-my-attendance" || path === "/modules/attendance") return "hrm.attendance.self";
   if (path === "/modules/events" || path === "/api/hrm/calendar") return method==="GET"||method==="HEAD" ? "hrm.calendar.view" : "hrm.calendar.manage";
   if (path === "/api/hrm/device-enrollment" || path === "/modules/hrm-device-enrollment") return "hrm.devices.enroll";
   if (path === "/api/hrm/events" || path === "/modules/hrm-attendance-history" || /^\/api\/hrm\/selfie\/\d+$/.test(path)) return "hrm.view";
@@ -1414,62 +1668,140 @@ function requiredPermission(path: string, method: string): string | null {
 }
 
 type InvoiceNoticeRow = {
-  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number;
+  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number; updated_at:string|null;
   customer_name:string; phone:string|null; email:string|null;
-  invoice_number:string; amount:number; due_date:string|null;
+  invoice_number:string; amount:number; due_date:string|null; invoice_status:string;
+  invoice_period:string|null; paid_minor:number; discount_minor:number;
 };
 
 async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
   const db=env.DB;
+  // A stale claim may already have reached the provider; never replay it.
+  await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes') AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes') ORDER BY id LIMIT ?)").bind(limit).run();
+  await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='Email delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='email' AND status='sending' AND updated_at<datetime('now','-30 minutes') AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='email' AND status='sending' AND updated_at<datetime('now','-30 minutes') ORDER BY id LIMIT ?)").bind(limit).run();
+  // Previously attempted SMS can be left queued by older releases; their outcome is unknown.
+  await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='sms' AND status='queued' AND attempts>0 AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='sms' AND status='queued' AND attempts>0 ORDER BY id LIMIT ?)").bind(limit).run();
+  const rateLimitRetry="Email provider rate limit; retry scheduled";
+  const ready=`(q.channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')) AND q.attempts<4 AND (
+    (q.status='queued' AND q.attempts=0 AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')))
+    OR (q.channel='email' AND q.status='failed' AND q.last_error=? AND q.next_attempt_at<=datetime('now'))
+  )`;
+  const eligibleInvoice=(invoice:string,customer:string)=>`${invoice}.archived_at IS NULL AND ${customer}.archived_at IS NULL
+    AND lower(trim(coalesce(${invoice}.status,''))) NOT IN ('','cancelled','canceled','void','voided','archived','draft')`;
+  const eligibleAtClaim=`EXISTS(SELECT 1 FROM invoices i JOIN customers c ON c.id=i.customer_id
+    WHERE i.id=q.invoice_id AND ${eligibleInvoice("i","c")})`;
+  await db.prepare(`UPDATE invoice_notification_queue AS q SET status='failed',
+    last_error=CASE WHEN q.channel='sms' THEN 'Invoice or customer is not eligible for SMS' ELSE 'Invoice or customer is not eligible for email' END,next_attempt_at=NULL,updated_at=datetime('now')
+    WHERE ${ready} AND NOT ${eligibleAtClaim} AND q.id IN (
+      SELECT q.id FROM invoice_notification_queue q WHERE ${ready} AND NOT ${eligibleAtClaim} ORDER BY q.id LIMIT ?
+    )`).bind(rateLimitRetry,rateLimitRetry,limit).run();
   const {results}=await db.prepare(`
-    SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
-      i.invoice_number,i.amount,i.due_date
+    SELECT q.id,q.invoice_id,q.channel,q.attempts,q.updated_at,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
+      i.invoice_number,i.amount,i.due_date,i.status invoice_status,COALESCE(i.billing_period,substr(i.issue_date,1,7)) invoice_period,
+      COALESCE((SELECT SUM(ROUND(COALESCE(py.amount,0)*100)) FROM payments py
+        WHERE py.invoice_id=i.id AND py.customer_id=i.customer_id AND lower(py.payment_status)='completed'),0) paid_minor,
+      COALESCE((SELECT SUM(ROUND(COALESCE(py.discount_amount,0)*100)) FROM payments py
+        WHERE py.invoice_id=i.id AND py.customer_id=i.customer_id AND lower(py.payment_status)='completed'),0) discount_minor
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
     JOIN customers c ON c.id=i.customer_id
-    WHERE (q.status IN ('queued','failed') AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
-       OR (q.status='sending' AND q.updated_at<datetime('now','-30 minutes'))
+    WHERE ${ready} AND (${eligibleInvoice("i","c")})
     ORDER BY q.id LIMIT ?
-  `).bind(limit).all<InvoiceNoticeRow>();
+  `).bind(rateLimitRetry,limit).all<InvoiceNoticeRow>();
 
   for(const row of results||[]) {
-    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND ((status IN ('queued','failed') AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (status='sending' AND updated_at<datetime('now','-30 minutes')))`)
-      .bind(row.id).run();
+    const claim=await db.prepare(`UPDATE invoice_notification_queue AS q SET status='sending',attempts=attempts+1,updated_at=datetime('now')
+     WHERE q.id=? AND q.attempts=? AND q.updated_at IS ? AND ${ready} AND ${eligibleAtClaim}`)
+      .bind(row.id,row.attempts,row.updated_at,rateLimitRetry).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
-    let result:{success:boolean;error?:string};
+    let result:{success:boolean;skipped?:boolean;error?:string;rateLimited?:boolean;acceptedId?:string};
     const portalUrl=monthlyInvoicePortalUrl((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL);
     try {
+      const finance={status:row.invoice_status,period:row.invoice_period,amount:Number(row.amount),
+        paidMinor:row.paid_minor,discountMinor:row.discount_minor,dueDate:row.due_date};
       if(row.channel==="sms") {
-        const message=`JupiterBD: Monthly invoice ${row.invoice_number} for BDT ${Number(row.amount).toFixed(2)} is ready. Due ${row.due_date||"as shown in your account"}. Sign in: ${portalUrl}`;
-        result=row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
+        const message=`JupiterBD: Invoice ${row.invoice_number}\n${invoiceNoticeDetails(finance).lines.join("\n")}\nSign in: ${portalUrl}`;
+        result=!await isSmsModuleEnabled(db)?{success:false,skipped:true}:row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
       } else {
-        result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,amount:Number(row.amount),dueDate:row.due_date||null}):{success:false,error:"Customer email missing"};
+        result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,...finance}):{success:false,error:"Customer email missing"};
       }
-    } catch(error) {
-      result={success:false,error:error instanceof Error?error.message:"Notification provider request failed"};
+    } catch {
+      result={success:false,error:row.channel==="sms"?"SMS delivery uncertain; do not retry":"Email delivery uncertain; do not retry"};
+    }
+    // Only a never-sent SMS can report skipped. Preserve its retry budget on an OFF race.
+    if(row.channel==="sms"&&result.skipped===true&&result.success===false) {
+      await db.prepare("UPDATE invoice_notification_queue SET status='queued',attempts=?,updated_at=? WHERE id=? AND channel='sms' AND status='sending' AND attempts=?")
+        .bind(row.attempts,row.updated_at,row.id,attempts).run();
+      continue;
     }
     const notConfigured=result.error?.toLowerCase().includes("not configured")===true;
     const status=result.success?"sent":notConfigured?"not_configured":"failed";
     const retryHours=[1,6,24][Math.min(attempts-1,2)];
-    const retryAt=status==="failed"&&attempts<4?`datetime('now','+${retryHours} hours)`:null;
+    const mayRetry=row.channel==="email"&&status==="failed"&&result.rateLimited===true&&attempts<4;
+    const reason=mayRetry?rateLimitRetry:result.error||null;
+    // Evaluate datetime in SQLite; never store an SQL expression as a value.
+    const modifier=mayRetry?`+${retryHours} hours`:null;
     await db.batch([
-      db.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
-        .bind(row.invoice_id,row.channel,row.channel==="sms"?(row.phone||"missing"):(row.email||"missing"),status,result.error||null),
-      db.prepare("UPDATE invoice_notification_queue SET status=?,last_error=?,next_attempt_at=?,updated_at=datetime('now') WHERE id=?")
-        .bind(status,result.error||null,retryAt,row.id)
+      db.prepare("UPDATE invoice_notification_queue SET status=?,last_error=?,next_attempt_at=datetime('now',?),updated_at=datetime('now') WHERE id=? AND status='sending' AND attempts=?")
+        .bind(status,reason,modifier,row.id,attempts),
+      db.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) SELECT ?,?,?,?,? WHERE changes()=1")
+        .bind(row.invoice_id,row.channel,row.channel==="sms"?(row.phone||"missing"):(row.email||"missing"),status,result.acceptedId?`Resend accepted: ${result.acceptedId}`:reason)
     ]);
   }
 }
 
 // Opt-in isolated staging only. Legacy JupiterBD has neither variable and keeps
 // its existing behavior. No request-controlled tenant ID or database selection.
-type TenantStageEnv = Env & { TENANT_STAGE_ID?: string; TENANT_STAGE_ORIGIN?: string; BRAND_ASSETS?: R2Bucket; BACKUPS?: R2Bucket };
+type TenantStageEnv = Env & { TENANT_STAGE_ID?: string; TENANT_STAGE_ORIGIN?: string; TENANT_STAGE_ACCESS_AUD?: string; TENANT_STAGE_ACCESS_EMAILS?: string; TENANT_STAGE_ACCESS_ISSUER?: string; BRAND_ASSETS?: R2Bucket; BACKUPS?: R2Bucket };
 function tenantStageConfigured(env:Env):boolean {
   const stage=env as TenantStageEnv;
-  return stage.TENANT_STAGE_ID!==undefined || stage.TENANT_STAGE_ORIGIN!==undefined;
+  return stage.TENANT_STAGE_ID!==undefined || stage.TENANT_STAGE_ORIGIN!==undefined || stage.TENANT_STAGE_ACCESS_AUD!==undefined || stage.TENANT_STAGE_ACCESS_EMAILS!==undefined || stage.TENANT_STAGE_ACCESS_ISSUER!==undefined;
 }
-async function tenantStageGate(request:Request,env:Env):Promise<Response|null> {
+// Static Assets Workers may not receive ctx.access from the asset router.
+// Verify a signed Access application token against the explicitly configured
+// team issuer in that case; never accept an unsigned identity header.
+let stageAccessKeys:{issuer:string;expires:number;keys:JsonWebKey[]}|undefined;
+function stageJwtBytes(value:string):Uint8Array {
+  if(!/^[A-Za-z0-9_-]+$/.test(value)||value.length%4===1)throw Error("Invalid JWT encoding");
+  return Uint8Array.from(atob(value.replace(/-/g,"+").replace(/_/g,"/").padEnd(Math.ceil(value.length/4)*4,"=")),c=>c.charCodeAt(0));
+}
+async function verifiedStageAccessEmail(request:Request,issuer:string,aud:string):Promise<string> {
+  try{
+    const token=request.headers.get("Cf-Access-Jwt-Assertion");
+    if(!token||token.length>16384)return "";
+    const parts=token.split(".");
+    if(parts.length!==3)return "";
+    const parse=(v:string)=>JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(stageJwtBytes(v)));
+    const h=parse(parts[0]),p=parse(parts[1]),now=Math.floor(Date.now()/1000);
+    if(h?.alg!=="RS256"||h.typ!=="JWT"||typeof h.kid!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(h.kid)||
+       p?.iss!==issuer||p.type!=="app"||!Array.isArray(p.aud)||!p.aud.includes(aud)||
+       !Number.isSafeInteger(p.exp)||p.exp<=now||!Number.isSafeInteger(p.iat)||p.iat>now||
+       !Number.isSafeInteger(p.nbf)||p.nbf>now||typeof p.sub!=="string"||!p.sub||
+       p.service_token_status===true||typeof p.email!=="string")return "";
+    // The URL is derived only from the reviewed tenant configuration, not JWT claims.
+    if(!stageAccessKeys||stageAccessKeys.issuer!==issuer||stageAccessKeys.expires<=Date.now()){
+      const response=await fetch(issuer+"/cdn-cgi/access/certs",{redirect:"error",headers:{Accept:"application/json"}});
+      if(!response.ok)return "";
+      const body=await response.text();
+      if(body.length>65536)return "";
+      const {keys}=JSON.parse(body);
+      if(!Array.isArray(keys)||keys.length<1||keys.length>16)return "";
+      stageAccessKeys={issuer,expires:Date.now()+300000,keys};
+    }
+    const keys=stageAccessKeys.keys.filter(k=>k&&k.kty==="RSA"&&(k as JsonWebKey&{kid?:string}).kid===h.kid&&(!k.alg||k.alg==="RS256")&&(!k.use||k.use==="sig"));
+    if(keys.length!==1)return "";
+    const key=await crypto.subtle.importKey("jwk",keys[0],{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
+    if((key.algorithm as RsaHashedKeyAlgorithm).modulusLength<2048)return "";
+    const signature=stageJwtBytes(parts[2]);
+    if(!await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,signature,new TextEncoder().encode(parts[0]+"."+parts[1])))return "";
+    return p.email.trim().toLowerCase();
+  }catch{return ""}
+}
+// Preview traffic must also have an independently authenticated stage Access
+// identity. Never trust client-supplied identity headers or ERP session cookies.
+// Device/service-token staging requires a separate reviewed ingress contract.
+async function tenantStageGate(request:Request,env:Env,ctx:ExecutionContext):Promise<Response|null> {
   if(!tenantStageConfigured(env))return null;
   const stage=env as TenantStageEnv,id=stage.TENANT_STAGE_ID,origin=stage.TENANT_STAGE_ORIGIN;
   const unavailable=()=>Response.json({success:false,error:"Isolated ISP staging bindings are not verified."},{status:503});
@@ -1479,6 +1811,22 @@ async function tenantStageGate(request:Request,env:Env):Promise<Response|null> {
     if(url.protocol!=="https:"||url.origin!==origin||url.port||!url.hostname.includes(".")||!/[a-z]/.test(url.hostname.split(".").at(-1)||"")||
        !url.hostname.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))return unavailable();
     if(new URL(request.url).origin!==origin)return Response.json({success:false,error:"ISP staging origin mismatch."},{status:421});
+    const aud=stage.TENANT_STAGE_ACCESS_AUD, emails=stage.TENANT_STAGE_ACCESS_EMAILS,issuer=stage.TENANT_STAGE_ACCESS_ISSUER;
+    if(typeof aud!=="string"||!/^[a-f0-9]{64}$/.test(aud)||typeof emails!=="string"||emails.length>4096||
+       typeof issuer!=="string"||!/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/.test(issuer))return unavailable();
+    const allow=emails.split(",").map(email=>email.trim().toLowerCase());
+    if(!allow.length||!allow.every(email=>email.length<=200&&/^[^\s@,]+@[^\s@,]+$/.test(email)))return unavailable();
+    const access=(ctx as ExecutionContext & {access?:{aud?:string|string[];getIdentity?:()=>Promise<{email?:string}|null>}})?.access;
+    let email="";
+    if(access){
+      // A present, contradictory Access context is denied, not overridden.
+      if(!(access.aud===aud||(Array.isArray(access.aud)&&access.aud.includes(aud)))||typeof access.getIdentity!=="function")
+        return Response.json({success:false,error:"Stage Access authentication required."},{status:403,headers:{"Cache-Control":"no-store"}});
+      try{const identity=await access.getIdentity();email=typeof identity?.email==="string"?identity.email.trim().toLowerCase():"";}catch{}
+    }else{
+      email=await verifiedStageAccessEmail(request,issuer,aud);
+    }
+    if(!allow.includes(email))return Response.json({success:false,error:"Stage Access authentication required."},{status:403,headers:{"Cache-Control":"no-store"}});
     const marker=JSON.stringify([id,origin]);
     const [row,kv]=await Promise.all([
       stage.DB.prepare("SELECT tenant_id,origin FROM saas_stage_identity WHERE singleton=1").first<{tenant_id:string;origin:string}>(),
@@ -1503,9 +1851,24 @@ async function tenantStageGate(request:Request,env:Env):Promise<Response|null> {
   return null;
 }
 
+// A D1 capacity failure is not a credential rejection or successful command
+// receipt. Keep the existing authenticated handlers and their idempotency
+// contracts; do not repeat any request here, especially a possible write.
+async function withNetworkStorageAvailability(route:string,readOnly:boolean,run:()=>Promise<Response>):Promise<Response>{
+  try{return await run();}
+  catch(error){
+    const message=error instanceof Error?error.message:String(error);
+    if(!/\bD1_ERROR\b/i.test(message)||!/\bD1 DB is overloaded\b/i.test(message))throw error;
+    console.warn("Network storage temporarily overloaded",{route,readOnly});
+    return Response.json({success:false,error:"Network storage temporarily unavailable.",code:"NETWORK_STORAGE_OVERLOADED",
+      ...(readOnly?{retryable:true}:{outcome:"unconfirmed"})},
+      {status:503,headers:{"Cache-Control":"no-store",...(readOnly?{"Retry-After":"30"}:{})}});
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const stageFailure=await tenantStageGate(request,env);
+    const stageFailure=await tenantStageGate(request,env,ctx);
     if(stageFailure)return securityHeaders(stageFailure);
     if(new URL(request.url).pathname==="/api/whatsapp/invoice-webhook"){
       try{return await invoiceWhatsappWebhook(request,env);}
@@ -1514,7 +1877,17 @@ export default {
 
     const url = new URL(request.url);
     const path = url.pathname;
+    if(path===connectorEndpoint||/^\/iclock\/(?:cdata|getrequest)(?:\/|$)/.test(path))
+      return securityHeaders(await serveAttendanceConnector(request,env),true);
+    if (path === "/api/ipn/mfs-sms-ingest") return securityHeaders(await handleMfsSmsIngest(request,env as Env & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string;MFS_SMS_INGEST_MODE?:string}));
+    const hotspotObservation=/^\/api\/v1\/hotspot\/log-session\/(\d+)$/.exec(path);
+    if(hotspotObservation)return securityHeaders(await ingestHotspotObservation(request,env,Number(hotspotObservation[1])));
     const page = documentPath(path);
+    const billLookup=/^\/api\/v1\/public\/([a-z0-9-]{1,63})\/lookup-bill$/.exec(path);
+    if(billLookup)return securityHeaders(await servePublicBillLookup(request,env as PublicBillEnv,billLookup[1]),true);
+    const guestPackages=/^\/api\/v1\/public\/([a-z0-9-]{1,63})\/hotspot-packages$/.exec(path);
+    if(guestPackages)return securityHeaders(await servePublicGuestPackages(request,env as PublicBillEnv,guestPackages[1]),true);
+    const isPublicBillingPage=/^\/(?:pay|hotspot)\/[^/]+\/?$/.test(page)&&["GET","HEAD"].includes(request.method);
     if (path === "/__manifest") {
       // Older open tabs still ask for lazy route patches after a deployment.
       // Tell their router to load the current document and its bundled manifest.
@@ -1547,11 +1920,11 @@ export default {
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
      const publicConnectionControl = path.match(/^\/api\/network-ingest\/(\d+)\/connection-commands$/);
     const publicPppoeAgent = path.match(/^\/api\/mikrotik\/pppoe-agents\/(\d+)\/commands$/);
-    if (path === "/api/mikrotik/agent/poll") return securityHeaders(await handleMikrotikAgentPoll(request,env));
+    if (path === "/api/mikrotik/agent/poll") return securityHeaders(await withNetworkStorageAvailability("agent-poll",false,()=>handleMikrotikAgentPoll(request,env)));
     if (path === "/api/mikrotik/agent/ping") return securityHeaders(await handleMikrotikAgentPing(request,env));
     if (path === "/api/mikrotik/agent/discovery") return securityHeaders(await handleMikrotikAgentDiscovery(request,env));
     if (path === "/api/mikrotik/agent/ack") return securityHeaders(await handleMikrotikAgentAck(request,env));
-    if (path === "/api/mikrotik/agent/accounting") return securityHeaders(await handleMikrotikAgentAccounting(request,env));
+    if (path === "/api/mikrotik/agent/accounting") return securityHeaders(await withNetworkStorageAvailability("agent-accounting",false,()=>handleMikrotikAgentAccounting(request,env)));
     const publicNetworkAccountingIngest = path.match(/^\/api\/network-accounting-ingest\/(\d+)$/);
     const isClientOnlyPath = page === "/client" || page === "/client/usage" || path === "/api/client/me" || path === "/api/client/logout" || path === "/api/client/nid" || path === "/api/client/location" || path === "/api/mobile/client";
 
@@ -1568,7 +1941,7 @@ export default {
     }
     if (publicNetworkIngest) {
       const id=Number(publicNetworkIngest[1]);
-      return securityHeaders(await handleNetworkIngest(request,env,id));
+      return securityHeaders(await withNetworkStorageAvailability("network-ingest",false,()=>handleNetworkIngest(request,env,id)));
     }
 
     if (publicNetworkAccountingIngest) {
@@ -1577,7 +1950,17 @@ export default {
     }
 
     if (isClientOnlyPath) {
-      const client = await getClientSession(env as AuthEnv, request);
+      let client: Awaited<ReturnType<typeof getClientSession>>;
+      try {
+        client = await getClientSession(env as AuthEnv, request, { throwOnError: true });
+      } catch {
+        const message = "Session verification temporarily unavailable; retry shortly";
+        const headers = { "Cache-Control": "no-store" };
+        const retry = path.startsWith("/api/")
+          ? Response.json({ success: false, error: message, retryable: true }, { status: 503, headers })
+          : new Response(message, { status: 503, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
+        return securityHeaders(retry);
+      }
       if (!client) {
         if (path.startsWith("/api/")) return securityHeaders(Response.json({ success: false, error: "Client authentication required" }, { status: 401 }));
         return signInRedirect(request, "/login", page !== path);
@@ -1585,7 +1968,7 @@ export default {
       if (!["GET", "HEAD"].includes(request.method) && !isSameOrigin(request)) {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
-    } else if (!publicPaths.has(page) && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
+    } else if (!publicPaths.has(page) && !isPublicBillingPage && !isPublicInvoice && !(request.method==="GET" && /^\/ui-assets\/a[a-f0-9-]{36}$/.test(path))) {
       const sessionLocationRequest = path === "/api/session-location";
       let session: StaffSession | null;
       try {
@@ -1621,7 +2004,7 @@ export default {
       // route independently checks current account, policy and fresh GPS evidence.
       const selfPhotoRequest = request.method === "GET" && /^\/api\/hrm\/staff-document\/[1-9]\d*$/.test(path) && new URL(request.url).searchParams.get("selfPhoto") === "1";
       const ownProfileRequest=((page==="/my-profile") && ["GET","HEAD"].includes(request.method)) || (path==="/api/my-profile" && ["GET","POST","HEAD"].includes(request.method));
-      if (!permission && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
+      if (!permission && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/mobile/menu" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
     }
@@ -1629,7 +2012,14 @@ export default {
     if (path === "/api/network-ingest/routers") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleNetworkIngestRouters(request,env,staffSession)); }
     if (path === "/api/network-ingest/ping-targets") { const session=await getStaffSession(env as AuthEnv,request); if(!session)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleNetworkPingTargets(request,env,session)); }
     if (path === "/api/network-ingest/packet-loss") { const session=await getStaffSession(env as AuthEnv,request); if(!session)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePacketLossHistory(request,env,session)); }
-    if (path === "/api/network-ingest/status") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkIngestStatus(request,env,staffSession)); }
+    if (path === "/api/network-ingest/status") {
+      let staffSession:Awaited<ReturnType<typeof getStaffSession>>;
+      try{staffSession=await getStaffSession(env as AuthEnv,request,false,{throwOnError:true});}
+      catch{return securityHeaders(Response.json({success:false,error:"Session verification temporarily unavailable",retryable:true},{status:503,headers:{"Cache-Control":"no-store"}}));}
+      if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
+      if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403}));
+      return securityHeaders(await withNetworkStorageAvailability("network-ingest-status",request.method==="GET",()=>handleNetworkIngestStatus(request,env,staffSession)));
+    }
     if (path === "/api/network-ingest/credentials") {
       const staffSession=await getStaffSession(env as AuthEnv,request);
       if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
@@ -1639,14 +2029,19 @@ export default {
     if (path === "/api/customer-connection-control") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleStaffConnectionControl(request,env,staffSession)); }
      if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/pppoe-agents") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePppoeAgentSetup(request,env,staffSession)); }
+    if(path==="/api/network/pop-bandwidth-pool"){
+      const actor=await getStaffSession(env as AuthEnv,request);
+      if(!actor)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401}));
+      return securityHeaders(await handlePopBandwidthPool(request,env,actor,(routerId,run)=>withNativePopPoolRouter(env,actor,routerId,run)));
+    }
     if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
     if (path === "/api/mikrotik/sync-selected-clients") { try{const staffSession=await getStaffSession(env as AuthEnv,request,false,{throwOnError:true}); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession));}catch(error){console.error("Client sync request failed",{message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Client sync service is temporarily unavailable.",retryable:true},{status:503,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
     if (path === "/api/mikrotik/routers" || path === "/api/mikrotik/interfaces" || path === "/api/network/devices") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(path==="/api/mikrotik/routers"&&!hasPermission(staffSession,request.method==="GET"||request.method==="HEAD"?"network.mikrotik.view":"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik category permission required."},{status:403})); if(path==="/api/mikrotik/interfaces"&&!hasPermission(staffSession,"network.mikrotik.view"))return securityHeaders(Response.json({success:false,error:"MikroTik view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method==="GET"&&!hasPermission(staffSession,"network.devices.view"))return securityHeaders(Response.json({success:false,error:"Network device inventory view permission required."},{status:403})); if(path==="/api/network/devices"&&request.method!=="GET"&&!hasPermission(staffSession,"network.devices.manage"))return securityHeaders(Response.json({success:false,error:"Network device inventory manage permission required."},{status:403})); if(path==="/api/mikrotik/routers")return securityHeaders(await handleMikrotikRouters(request,env,staffSession)); if(path==="/api/mikrotik/interfaces")return securityHeaders(await handleMikrotikInterfaceStatus(request,env,staffSession)); try{return securityHeaders(await handleNetworkDevices(request,env,staffSession));}catch(error){console.error("Network device inventory API error",{method:request.method,category:"network_devices",message:error instanceof Error?error.message:String(error)});return securityHeaders(Response.json({success:false,error:"Device inventory database operation failed. Check Worker logs and D1 migration status.",code:"NETWORK_DEVICE_STORAGE_ERROR"},{status:500,headers:{"Cache-Control":"no-store"}}));} }
     if (path === "/api/network-monitoring") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!networkIsAdmin(staffSession)&&!["network.mikrotik.view","network.olt.view","network.switch.view"].some(key=>hasPermission(staffSession,key)))return securityHeaders(Response.json({success:false,error:"Network category view permission required."},{status:403})); return securityHeaders(await handleNetworkMonitoring(request,env,staffSession)); }
 
-    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission}));
-    return securityHeaders(response);
+    const response = await requestHandler(request, Object.assign({cloudflare:{env,ctx}}, {routePermission:requiredPermission,...(path==="/api/hotspot-settings"?{hotspotNativeTransport:nativeHotspotTransport(env)}:{})}));
+    return securityHeaders(response,isPublicBillingPage);
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -1689,6 +2084,27 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      // Scope is the current ERP tenant's DB. Opt-in/accounting guards live in
+      // the existing services; one failure must not block other scheduled work.
+      ctx.waitUntil(runDuePopSettlements(env.DB,event.scheduledTime).catch(()=>console.error("Scheduled POP allocation unavailable")));
+      const hotspotTenant=(env as Env & {HOTSPOT_RUNTIME_TENANT_ID?:string}).HOTSPOT_RUNTIME_TENANT_ID;
+      if(hotspotTenant) ctx.waitUntil((async()=>{
+        const tenantId=await readGatewayTenant(env.DB);
+        if(!tenantId||tenantId!==hotspotTenant)return;
+        if(new Date(event.scheduledTime).getUTCMinutes()===0)ctx.waitUntil(pruneHotspotObservations(env).catch(()=>console.warn("Hotspot retention unavailable")));
+        await runDueHotspotReconcile({...env,tenantId},nativeHotspotTransport(env),new Date(event.scheduledTime));
+      })().catch(()=>console.error("Scheduled Hotspot reconciliation unavailable")));
+      ctx.waitUntil(evaluateUpstreamVendorAlerts(env.DB,event.scheduledTime).catch(()=>console.error("Scheduled upstream observation unavailable")));
+      if(new Date(event.scheduledTime).getUTCMinutes()===0){
+        ctx.waitUntil(readHrmTimeZone(env.DB).then(zone=>runWholesaleMonthlyBilling(env.DB,hrmWorkDate(event.scheduledTime,zone)))
+          .catch(()=>console.error("Scheduled wholesale billing unavailable")));
+      }
+      // Reuse existing cron, one bounded read-only health sample each UTC hour.
+      if(new Date(event.scheduledTime).getUTCMinutes()===0){
+        ctx.waitUntil(runScheduledSystemHealth(env,readStorageGovernance,new Date(event.scheduledTime)).then(result=>{
+          if(!result.stored||result.databaseStatus==="failed")console.warn("ERP hourly health evidence incomplete",{stored:result.stored,databaseStatus:result.databaseStatus});
+        }).catch(()=>console.warn("ERP hourly health probe unavailable")));
+      }
       ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));
       try { await detectNmsDeviceOutages(env.DB); } catch (error) { console.error("Scheduled NMS outage detection failed", error); }
       try {

@@ -103,4 +103,38 @@ for(const [id,expected] of [[11,'Receipt verified'],[12,null],[13,'Wrong receipt
 }
 assert.deepEqual((await d.prepare("SELECT status FROM invoices ORDER BY id").all()).results.map(x=>x.status),['paid','paid','unpaid','paid']);
 console.log('PASS batch decision contract: approval accepts empty note, records provided reason, rejects blank rejection and preserves reason without settling.');
+
+// Exercise the actual collection edit callback with synthetic responses only.
+{
+ const collection=fs.readFileSync('app/routes/daily-collection.tsx','utf8');
+ const start=collection.indexOf(' const updatePayment=async');
+ const end=collection.indexOf('   const appliedStaffFilters=',start);
+ assert.ok(start>=0&&end>start,'Collection update callback extraction');
+ assert.match(collection,/const \[bulkNotice,setBulkNotice\]=useState\("")/);
+ const updateSource=collection.slice(start,end);
+ const {stripTypeScriptTypes}=require('node:module');
+ const uncertain='Update could not be confirmed. Refresh the collection list before retrying.';
+ const cases=[
+  [true,{success:true,message:'Saved'},'Saved',1],
+  [true,{success:true},'Update complete',1],
+  [false,{success:false,error:'Denied'},'Denied',0],
+  [true,{success:false,message:'Rejected'},'Rejected',0],
+  [false,{success:true,message:'Saved'},uncertain,0],
+  [true,{success:'true'},uncertain,0],
+  [true,null,uncertain,0],
+  [true,[],uncertain,0],
+  [true,'bad-json',uncertain,0],
+  [true,'network-failure',uncertain,0],
+  [true,{success:false,error:{bad:1}},'Update failed',0]
+ ];
+ for(const [ok,body,expected,refresh] of cases){
+  const notices=[];let calls=0,revalidations=0;
+  const update=vm.runInNewContext(stripTypeScriptTypes(updateSource,{mode:'strip'})+'\nupdatePayment',{
+   fetch:async(url,init)=>{calls++;assert.equal(url,'/api/payments');assert.equal(init.method,'POST');assert.equal(init.credentials,'same-origin');assert.deepEqual(JSON.parse(init.body),{intent:'update',payment_id:7,notes:'fixture'});if(body==='network-failure')throw new Error('network');return {ok,json:async()=>{if(body==='bad-json')throw new SyntaxError('bad');return body}};},
+   setBulkNotice:v=>notices.push(v),t:v=>v,revalidator:{revalidate:()=>revalidations++}
+  });
+  await update(7,{notes:'fixture'});assert.equal(calls,1);assert.equal(notices[0],'');assert.equal(notices.at(-1),expected);assert.equal(revalidations,refresh);
+ }
+ console.log('PASS collection update UI outcomes (11 cases); no automatic retry or false success');
+}
 sqlite.close();})().catch(e=>{console.error(e);process.exitCode=1});
