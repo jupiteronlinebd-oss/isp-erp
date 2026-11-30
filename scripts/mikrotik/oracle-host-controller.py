@@ -1038,6 +1038,13 @@ def resume_management_receipts(state_root, endpoint, installation_token, probe, 
     return counts
 
 
+def exact_fields(value, expected, keys):
+    """Compare JSON scalar bindings without Python bool/int or float/int coercion."""
+    return isinstance(value, dict) and all(
+        type(value.get(key)) is type(expected.get(key)) and value.get(key) == expected.get(key)
+        for key in keys)
+
+
 def collect_router(config, token, item, probe, fetch, run, send=measurement_post,
                    state_root=STATE_ROOT, clock=None, receipt_send=measurement_receipt):
     descriptor = item.get("collection")
@@ -1058,13 +1065,13 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
     inv, tid = item["router_id"], item["telemetry_router_id"]
     grant = fetch(config["endpoint"], token, {"router_id": inv, "collection": 1,
                                              "revision": descriptor["revision"]}, probe)
-    if (grant.get("success") is not True or grant.get("router_id") != inv
-            or grant.get("telemetry_router_id") != tid
-            or grant.get("test_revision") != item["revision"]
-            or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False
-            or any(grant.get(k) != v for k, v in descriptor.items())
-            or grant.get("ping_target") != descriptor.get("ping_target")
-            or any(grant.get(k) != item.get(k) for k in ("host", "port", "transport", "access_mode",
+    if (not exact_fields(grant, {"success": True, "router_id": inv, "telemetry_router_id": tid,
+                                 "test_revision": item["revision"], "collection_active": False,
+                                 "erp_ingest_verified": False},
+                         ("success", "router_id", "telemetry_router_id", "test_revision",
+                          "collection_active", "erp_ingest_verified"))
+            or not exact_fields(grant, descriptor, (*descriptor, "ping_target"))
+            or not exact_fields(grant, item, ("host", "port", "transport", "access_mode",
                 "tls_server_name", "expected_routerboard_serial", "private_route_confirmed",
                 "source_restriction_confirmed", "public_plain_api_confirmed"))):
         raise ValueError("collection grant superseded")
@@ -1097,9 +1104,11 @@ def collect_router(config, token, item, probe, fetch, run, send=measurement_post
         if deliver_pending(fd, name, binding, descriptor, bearer, probe, send, clock, receipt_send):
             return "replayed"
         result = run(r, ip, ca, descriptor["ping_enabled"], measure=True, credential=credential)
-        if (result.get("api_authenticated") is not True
-                or result.get("api_ssl_authenticated") is not (r["transport"] == "api-ssl")
-                or result.get("inventory_router_id") != inv or result.get("telemetry_router_id") != tid):
+        if not exact_fields(result, {"api_authenticated": True,
+                                     "api_ssl_authenticated": r["transport"] == "api-ssl",
+                                     "inventory_router_id": inv, "telemetry_router_id": tid},
+                            ("api_authenticated", "api_ssl_authenticated",
+                             "inventory_router_id", "telemetry_router_id")):
             raise ValueError("unverified measurement source")
         now = clock() if clock else datetime.now(timezone.utc)
         body = {"revision": descriptor["revision"], "event_id": secrets.token_hex(32),
@@ -1140,7 +1149,8 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
         if collection_enabled:
             query["collections"] = 1
         page = manifest(config["endpoint"], token, query, probe)
-        if type(page) is not dict:
+        if (type(page) is not dict or page.get("success") is not True
+                or page.get("collection_active") is not False or page.get("erp_ingest_verified") is not False):
             raise ValueError("invalid host manifest page")
         current_generation = page.get("generation")
         current_bundle = page.get("version")
@@ -1170,8 +1180,10 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
             summary["routers"] += 1
             try:
                 grant = request(config["endpoint"], inv, token)
-                if (grant.get("router_id") != inv or grant.get("telemetry_router_id") != tid
-                        or grant.get("collection_active") is not False or grant.get("erp_ingest_verified") is not False):
+                if not exact_fields(grant, {"success": True, "router_id": inv, "telemetry_router_id": tid,
+                                            "collection_active": False, "erp_ingest_verified": False},
+                                    ("success", "router_id", "telemetry_router_id",
+                                     "collection_active", "erp_ingest_verified")):
                     raise ValueError("grant mapping mismatch")
                 # A stage/edit between manifest and grant must not test or ACK
                 # the new revision under metadata from the previous revision.
@@ -1190,7 +1202,7 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
                         except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
                             summary["measurements_unavailable"] += 1
                     continue
-                if (any(grant.get(key) != item.get(key) for key in
+                if (not exact_fields(grant, item,
                         ("transport", "access_mode", "host", "port", "tls_server_name",
                          "public_plain_api_confirmed", "source_restriction_confirmed", "private_route_confirmed"))
                         or probe.optional_test_serial(grant) != probe.optional_test_serial(item)):

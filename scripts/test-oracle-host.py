@@ -289,6 +289,18 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.dials[-1][0]["port"], 28728)
         self.assertEqual(self.dials[-1][0]["erp_inventory_router_id"], 6)
 
+    def test_typed_grant_binding_rejects_coercion_and_failed_terminal_receipt(self):
+        original = dict(self.grant)
+        for changes in ({"router_id": 5.0}, {"telemetry_router_id": 9.0},
+                        {"port": 8728.0}, {"success": False, "result": "passed"},
+                        {"router_id": 5.0, "result": "passed"}):
+            with self.subTest(changes=changes):
+                self.grant = {**original, **changes}
+                self.calls.clear()
+                self.assertEqual(self.cycle()["unavailable"], 1)
+                self.assertEqual(self.calls, [None])
+                self.assertEqual(self.dials, [])
+
     def test_manifest_revision_race_skips_without_socket_or_ack(self):
         self.grant.update(revision="f" * 64, host="10.9.8.7")
         result = self.cycle()
@@ -532,6 +544,24 @@ class MeasurementControllerTests(unittest.TestCase):
         return self.controller.collect_router(self.config, "d"*64, self.item, self.probe,
                                               self.fetch, self.read, self.send, self.state, lambda: self.now,
                                               receipt_send=self.receipt)
+
+    def test_collection_grant_and_observation_require_exact_scalar_types(self):
+        original = dict(self.grant)
+        for changes in ({"device_id": 7.0}, {"ping_enabled": 1},
+                        {"router_id": 5.0}, {"private_route_confirmed": 1}, {"port": 2208.0}):
+            with self.subTest(changes=changes):
+                self.grant = {**original, **changes}
+                with self.assertRaisesRegex(ValueError, "collection grant superseded"):
+                    self.collect()
+                self.assertEqual(self.reads, [])
+                self.assertEqual(self.sends, [])
+        self.grant = original
+        read = self.read
+        self.read = lambda *args, **kwargs: {**read(*args, **kwargs), "inventory_router_id": 5.0}
+        with self.assertRaisesRegex(ValueError, "unverified measurement source"):
+            self.collect()
+        self.assertEqual(self.sends, [])
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
 
     def test_exact_ack_and_restart_retry_without_new_poll(self):
         self.failure = "outage"
