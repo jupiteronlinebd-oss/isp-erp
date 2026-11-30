@@ -3,9 +3,10 @@ import type {LoaderFunctionArgs,ActionFunctionArgs} from "react-router";
 import {isSameOrigin} from "../lib/auth.server";
 import {recoveryAccess,type Job,type RecoveryEnv} from "../lib/disaster-recovery.server";
 export async function loader({request,context}:LoaderFunctionArgs){
- const env=context.cloudflare.env as RecoveryEnv,{manage,restore,tenant}=await recoveryAccess(env,request);
+ const env=context.cloudflare.env as RecoveryEnv,{manage,restore,tenant,connected}=await recoveryAccess(env,request);
+ if(!connected)return {settings:null,jobs:[] as Job[],manage:false,restore:false,connected,ref:"",now:Date.now()};
  const [settings,jobs]=await Promise.all([env.DB.prepare("SELECT interval_hours,last_seen,free_bytes,active_archive,previous_archive FROM recovery_agent_policy WHERE tenant_id=?").bind(tenant).first<{interval_hours:number;last_seen:number;free_bytes:number;active_archive:string|null;previous_archive:string|null}>(),env.DB.prepare("SELECT id,kind,archive,state,created_ms,finished_ms,detail FROM recovery_agent_jobs WHERE tenant_id=? ORDER BY created_ms DESC LIMIT 100").bind(tenant).all<Job>()]);
- return {settings,jobs:jobs.results,manage,restore,ref:crypto.randomUUID(),now:Date.now()};
+ return {settings,jobs:jobs.results,manage,restore,connected,ref:crypto.randomUUID(),now:Date.now()};
 }
 export async function action({request,context}:ActionFunctionArgs){
  const env=context.cloudflare.env as RecoveryEnv,{manage,restore,tenant,user}=await recoveryAccess(env,request);
@@ -22,6 +23,7 @@ export async function action({request,context}:ActionFunctionArgs){
 }
 export default function Recovery(){
  const d=useLoaderData<typeof loader>(),out=useActionData<typeof action>(),p=d.settings;
+ if(!d.connected)return <main className="support-workspace"><h1>Disaster recovery</h1><p role="status">Recovery agent is not configured. Connect the installation’s recovery agent to enable backups and restores.</p></main>;
  const submit=(kind:string,label:string,archive="")=><Form method="post"><input type="hidden" name="ref" value={d.ref}/><input type="hidden" name="kind" value={kind}/><input type="hidden" name="archive" value={archive}/><button>{label}</button></Form>;
  return <main className="support-workspace"><h1>Disaster recovery</h1><p>Agent · {p?.last_seen?d.now-p.last_seen<120000?"Online":"Stale":"Awaiting heartbeat"}{p?.free_bytes!=null?" · Archive disk free "+(p.free_bytes/2**30).toFixed(1)+" GiB":""}</p><p>Recovery slot · {p?.active_archive||"Empty"}</p>{out&&<p role="status">{out.message}</p>}
  {d.manage&&<><Form method="post"><input type="hidden" name="kind" value="schedule"/><label>Backup interval in hours (0 = OFF) <input name="hours" type="number" min="0" max="720" defaultValue={p?.interval_hours||0} required/></label><button>Save schedule</button></Form>{submit("backup","Create encrypted backup")}</>}

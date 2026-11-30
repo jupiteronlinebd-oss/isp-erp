@@ -4,10 +4,11 @@ export type RecoveryEnv=AuthEnv&{RECOVERY_AGENT_TOKEN?:string};
 export type Job={id:string;kind:string;archive:string|null;state:string;created_ms:number;finished_ms:number|null;detail:string|null;lease?:string};
 export function linked(env:RecoveryEnv){return !!env.RECOVERY_AGENT_TOKEN&&env.RECOVERY_AGENT_TOKEN.length>=32}
 export async function recoveryAccess(env:RecoveryEnv,request:Request){
- if(!linked(env))throw new Response("Unavailable",{status:404});
  const user=await getStaffSession(env,request,false,{throwOnError:true});
  if(!user||!hasPermission(user,"backup.view")||await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(user.staffId).first())throw new Response("Backup permission required",{status:user?403:401});
- return {user,tenant:await installationTenant(env),manage:hasPermission(user,"backup.manage"),restore:hasPermission(user,"backup.restore")};
+ const connected=linked(env);
+ if(!connected&&request.method!=="GET"&&request.method!=="HEAD")throw new Response("Configure the recovery agent first",{status:409});
+ return {user,connected,tenant:await installationTenant(env),manage:hasPermission(user,"backup.manage"),restore:hasPermission(user,"backup.restore")};
 }
 export async function agent(env:RecoveryEnv,request:Request,data:Record<string,unknown>){
  if(!linked(env)||!safeSecretEqual(request.headers.get("Authorization")||"","Bearer "+env.RECOVERY_AGENT_TOKEN))throw new Response("Unauthorized",{status:401});

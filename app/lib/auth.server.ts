@@ -23,7 +23,11 @@ export async function retrySessionRead<T>(read:()=>Promise<T>):Promise<T>{
   try{return await read();}catch(error){
    if(!transientSessionFailure(error))throw error;
    if(attempt>=2)throw new SessionReadUnavailable(error instanceof Error?error.message:String(error));
-   await new Promise<void>(resolve=>setTimeout(resolve,attempt===0?200:500));
+   // D1 reports overload in ten-second windows. Give the final read a fresh
+   // window and stagger callers while still checking the authoritative store.
+   const overload=sessionVerifyReason(error)==="D1_OVERLOAD";
+   const delay=overload&&attempt===1?10_000+Math.floor(Math.random()*1_000):attempt===0?200:500;
+   await new Promise<void>(resolve=>setTimeout(resolve,delay));
   }
  }
 }
