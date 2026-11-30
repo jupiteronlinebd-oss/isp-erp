@@ -46,7 +46,7 @@ export function sessionVerifyReason(error:unknown):string{
 }
 const PASSWORD_ITERATIONS=100_000;
 function bytesToHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
-function hexToBytes(value:string):Uint8Array{if(!/^(?:[0-9a-f]{2})+$/i.test(value))throw new Error("Invalid encoded value");const bytes=new Uint8Array(value.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(value.slice(i*2,i*2+2),16);return bytes;}
+function hexToBytes(value:string){if(!/^(?:[0-9a-f]{2})+$/i.test(value))throw new Error("Invalid encoded value");const bytes=new Uint8Array(value.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(value.slice(i*2,i*2+2),16);return bytes;}
 function constantTimeEqual(a:string,b:string):boolean{let diff=a.length^b.length;const length=Math.max(a.length,b.length);for(let i=0;i<length;i++)diff|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return diff===0;}
 export function safeSecretEqual(a:string,b:string):boolean{return constantTimeEqual(a,b);}
 export function isSameOrigin(request:Request):boolean{const origin=request.headers.get("Origin");if(!origin)return false;try{return new URL(origin).origin===new URL(request.url).origin;}catch{return false;}}
