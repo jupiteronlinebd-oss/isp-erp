@@ -12,6 +12,10 @@ async function authorized(input:LoaderFunctionArgs|ActionFunctionArgs,id:number)
   const env=input.context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,input.request);
   if(!actor)throw json({success:false,error:"Authentication required."},401);
   if(!hasPermission(actor,"customers.view"))throw json({success:false,error:"Customer view permission required."},403);
+  // Legacy customer/contact, settings and audit tables are installation-scoped.
+  // Match the existing vault suite boundary before any customer or gateway read.
+  if(env.PAYMENT_POLICY_MODE!=="owner_standalone"||env.PAYMENT_POLICY_TENANT_ID||env.PAYMENT_POLICY_DB)
+    throw json({success:false,error:"Isolated installation required."},403);
   if(!await isSmsModuleEnabled(env.DB))throw json({success:false,skipped:true,error:"SMS module is disabled."},403);
   const admin=actor.role==="admin"||actor.role==="super_admin",scope=admin?"":" AND "+STAFF_CUSTOMER_SCOPE_SQL,args=admin?[]:[actor.staffId];
   const customer=await env.DB.prepare(`SELECT c.id,c.name,c.client_code,c.phone,c.mobile_number FROM customers c WHERE c.id=? AND c.archived_at IS NULL${scope}`).bind(id,...args).first<Record<string,any>>();
