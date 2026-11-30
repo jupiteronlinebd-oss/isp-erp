@@ -7,7 +7,7 @@ const {mutate}=require('../app/lib/olt-switch-commands.server.ts');
 const {collector}=require('../app/lib/olt-switch-collector.server.ts');
 const {ownDevice,inspect}=require('../app/lib/olt-switch-inventory.server.ts');
 const raw=new DatabaseSync(':memory:');
-const db={prepare(q){const st=raw.prepare(q);let params=[];return {bind(...p){params=p;return this},first(k){const r=st.get(...params);return k?r?.[k]??null:r??null},all(){return {results:st.all(...params)}},run(){return {meta:{changes:Number(st.run(...params).changes)}}},batchRun(){if(st.columns().length)return {...this.all(),meta:{changes:0}};return {...this.run(),results:[]}}}},async batch(items){raw.exec('BEGIN');try{const out=items.map(i=>i.batchRun());raw.exec('COMMIT');return out}catch(e){raw.exec('ROLLBACK');throw e}}};
+const db={prepare(q){const st=raw.prepare(q);let params=[];return {bind(...p){params=p;return this},first(k){const r=st.get(...params);return k?r?.[k]??null:r??null},all(){return {results:st.all(...params)}},run(){return {meta:{changes:Number(st.run(...params).changes)}}},batchRun(){if(st.columns().length)return {success:true,...this.all(),meta:{changes:0}};return {success:true,...this.run(),results:[]}}}},async batch(items){raw.exec('BEGIN');try{const out=items.map(i=>i.batchRun());raw.exec('COMMIT');return out}catch(e){raw.exec('ROLLBACK');throw e}}};
 raw.exec("CREATE TABLE reseller_wallet_installation(singleton,tenant_id);INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');CREATE TABLE erp_mikrotik_routers(id,name,host);INSERT INTO erp_mikrotik_routers VALUES(12,'protected','protected.invalid');CREATE TABLE customers(id,name,pppoe_username,username,mac_address,branch_id,pop_id);INSERT INTO customers VALUES(1,'permitted','user',NULL,NULL,NULL,NULL),(2,'outside','user',NULL,NULL,8,9);");
 const migrate=fs.readFileSync('migrations/0035_olt_switch_management.sql','utf8');
 raw.exec(migrate);raw.exec(migrate);
@@ -37,6 +37,17 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  assert.deepEqual(JSON.parse(Buffer.from(decoded)),{ro:'fixture-read',rw:null});
  const at=Math.floor(Date.now()/1000);
  await agent('telemetry',{sampled_at:at,health:{oper_status:'online',cpu_usage_pct:22},ports:[{key:'1',kind:'pon',oper_status:'up'}],onus:[{key:'1.2',pppoe_username:'user',oper_status:'los',admin_status:'down',rx_power_dbm:-29}]});
+ // An HTTP success must not acknowledge an empty, stale, or superseded observation.
+ await assert.rejects(agent('telemetry',{sampled_at:at}),status(400));
+ await assert.rejects(agent('telemetry',{sampled_at:at-1,health:{oper_status:'offline'}}),status(409));
+ await assert.rejects(agent('telemetry',{sampled_at:at-1,onus:[{key:'1.2',oper_status:'offline'}]}),status(409));
+ assert.equal(raw.prepare('SELECT last_sample FROM network_olt_onus WHERE device_id=? AND onu_key=?').get(id,'1.2').last_sample,at);
+ const originalBatch=db.batch;
+ try {
+  db.batch=async items=>{raw.prepare('UPDATE network_olt_switches SET revision=3 WHERE id=?').run(id);return originalBatch.call(db,items)};
+  await assert.rejects(agent('telemetry',{sampled_at:at,health:{oper_status:'offline'}}),status(409));
+ } finally {db.batch=originalBatch;raw.prepare('UPDATE network_olt_switches SET revision=2 WHERE id=?').run(id)}
+ assert.equal(raw.prepare('SELECT oper_status FROM network_olt_switches WHERE id=?').get(id).oper_status,'online');
  const readings=await inspect(env,s,id);assert.equal(readings.connected_onus[0].customer_name,'permitted');assert.equal(readings.pon_ports.length,1);
  const spec={revision:2,request_id:'unique-00112233',kind:'onu',key:'1.2',operation:'admin',value:'up'};
  await assert.rejects(mutate(env,s,id,'snmp-write',spec),status(403));

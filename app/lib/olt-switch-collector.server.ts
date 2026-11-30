@@ -80,5 +80,10 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if(isOnu)insert("network_olt_onus",["pon_key","serial","mac_address","pppoe_username",...common],[row.key,str(row.pon_key),str(row.serial),str(row.mac_address),str(row.pppoe_username),...values],"onu_key");
  else {if(!["pon","uplink","interface"].includes(row.kind))return fail();insert("network_olt_ports",["kind","name",...common],[row.key,row.kind,str(row.name),...values],"port_key")}
  }
- if(sql.length)await db.batch(sql);return {accepted:true};
+ // A guarded UPDATE/UPSERT may legitimately affect zero rows after revocation
+ // or a newer measurement. Never report that batch as fully accepted.
+ if(!sql.length)return fail();
+ const results=await db.batch(sql);
+ if(results.length!==sql.length||results.some(r=>r.success!==true||r.meta?.changes!==1))return unavailable(409,"Observation not fully applied.");
+ return {accepted:true};
 }
