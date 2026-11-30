@@ -931,7 +931,8 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
  const [revealed,setRevealed]=useState<Record<string,string>|null>(null);
  const [notice,setNotice]=useState("");
  const [busy,setBusy]=useState(false);
- const [logs,setLogs]=useState<unknown>(null);
+ type ReviewRow={queue_id:number;invoice_id:number;attempts:number;status:string;updated_at:string;review_reason:"interrupted"|"configuration_required"|"delivery_unconfirmed"};
+ const [logs,setLogs]=useState<{data:unknown[];manual_review:ReviewRow[]}|null>(null);
  const [schedule,setSchedule]=useState("");
  const labels:Record<SmsGatewayProvider,string>={ssl_wireless:"SSL Wireless",bulksmsbd:"BulkSMSBD",greenweb:"GreenWeb",elitbuzz:"ElitBuzz",mimsms:"MimSMS",alpha_sms:"Alpha SMS",adn_digital:"ADN Digital",custom_bd_http:"Custom BD HTTP",twilio:"Twilio",vonage:"Vonage",infobip:"Infobip",meta_whatsapp_cloud:"Meta WhatsApp Cloud",whatsapp_qr_api:"WhatsApp QR API",telegram_bot:"Telegram Bot",viber:"Viber",android_sim_gateway:"Android SIM Gateway"};
  const selected=status.find(row=>row.provider===provider),ready=Boolean(liveEnabled&&selected?.configured&&selected.approved&&!["telegram_bot","viber"].includes(provider));
@@ -983,10 +984,21 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
  };
  useEffect(()=>{setRevealed(null);setPassword("");setShowReauth(false);setSavedProvider(null);},[provider,tab]);
  useEffect(()=>{if(!revealed)return;const timer=window.setTimeout(()=>setRevealed(null),30000);return()=>window.clearTimeout(timer);},[revealed]);
- const loadLogs=async()=>{setBusy(true);setNotice("");try{const r=await fetch("/api/sms-logs",{credentials:"same-origin",cache:"no-store"});if(!r.ok)throw new Error("Delivery logs unavailable");setLogs(await r.json());}catch{setNotice("Delivery logs unavailable");}finally{setBusy(false);}};
+ const loadLogs=async()=>{
+  if(busy)return;
+  setLogs(null);setBusy(true);setNotice("");
+  try{
+   const r=await fetch("/api/sms-logs",{credentials:"same-origin",cache:"no-store"});
+   if(!r.ok)throw new Error("Delivery logs unavailable");
+   const result=await r.json() as {success?:boolean;data?:unknown[];manual_review?:ReviewRow[]};
+   if(result.success!==true||!Array.isArray(result.data)||!Array.isArray(result.manual_review))throw new Error("Delivery logs unavailable");
+   setLogs({data:result.data,manual_review:result.manual_review});
+  }catch{setLogs(null);setNotice("Delivery logs unavailable");}
+  finally{setBusy(false);}
+ };
  return <section style={{width:"100%",minWidth:0}}>
   <h1 style={{margin:"4px 0 12px",fontSize:22}}>SMS &amp; Messaging</h1>
-  <nav aria-label="SMS sections" style={{display:"flex",flexWrap:"wrap",gap:6,position:"sticky",top:0,zIndex:2,background:"var(--surface,#fff)",padding:8,borderBottom:"1px solid var(--line,#dce6ed)"}}>{["SMS Gateways","Send SMS","Auto Triggers & Templates","Delivery Logs"].map(name=><button key={name} type="button" aria-pressed={tab===name} disabled={busy} onClick={()=>setTab(name)} style={{padding:"9px 12px",border:"1px solid var(--line,#cbd5e1)",borderRadius:7,background:tab===name?"var(--erp-accent,#0088cc)":"var(--surface,#fff)",color:tab===name?"white":"inherit",fontWeight:600}}>{name}</button>)}</nav>
+  <nav aria-label="SMS sections" style={{display:"flex",flexWrap:"wrap",gap:6,position:"sticky",top:0,zIndex:2,background:"var(--surface,#fff)",padding:8,borderBottom:"1px solid var(--line,#dce6ed)"}}>{["SMS Gateways","Send SMS","Auto Triggers & Templates","Delivery Logs"].map(name=><button key={name} type="button" aria-pressed={tab===name} disabled={busy} onClick={()=>{setLogs(null);setTab(name);}} style={{padding:"9px 12px",border:"1px solid var(--line,#cbd5e1)",borderRadius:7,background:tab===name?"var(--erp-accent,#0088cc)":"var(--surface,#fff)",color:tab===name?"white":"inherit",fontWeight:600}}>{name}</button>)}</nav>
   {notice&&<p role="status">{notice}</p>}
   {tab==="SMS Gateways"?<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,340px),1fr))",gap:12,marginTop:12}}>
    <aside style={panel}><h2 style={{fontSize:16}}>SMS Providers List</h2>{(Object.keys(labels) as SmsGatewayProvider[]).map(key=>{const row=status.find(x=>x.provider===key);return <button key={key} type="button" aria-pressed={provider===key} disabled={busy} onClick={()=>setProvider(key)} style={{display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%",padding:10,marginBottom:5,border:"1px solid var(--line,#dce6ed)",borderRadius:7,background:provider===key?"var(--jupiter-cyan-soft,#e8f8ff)":"var(--surface,#fff)",color:provider===key?"#12344a":"inherit",textAlign:"left"}}><strong>{labels[key]}</strong><small>{liveEnabled&&row?.configured&&row.approved&&!["telegram_bot","viber"].includes(key)?"READY":"OFF"}</small></button>;})}</aside>
@@ -1006,7 +1018,15 @@ function SmsMessagingPanel({providers:status=[],vaultAvailable=false,liveEnabled
     {revealed&&<div style={panel}><p>Revealed for 30 seconds.</p>{Object.entries(revealed).map(([key,value])=><div key={key}><strong>{key}: </strong><code style={{overflowWrap:"anywhere"}}>{value}</code></div>)}<button type="button" onClick={()=>setRevealed(null)}>Hide Keys</button></div>}
     <label>Authorized test customer ID<input value={recipients} onChange={e=>setRecipients(e.target.value)} style={field}/></label><label>Test message<textarea value={message} onChange={e=>setMessage(e.target.value)} style={field}/></label>
     <button type="button" disabled={!ready||busy||!validIds||ids.length!==1||!message.trim()||unsupported||!!previewError} onClick={()=>{if(window.confirm("Submit a real test message to the selected customer?"))void send("test");}}>Send Test SMS</button>
-   </div></div>:tab==="Delivery Logs"?<div style={{...panel,marginTop:12}}><h2>Delivery Logs</h2><button type="button" disabled={busy} onClick={()=>void loadLogs()}>Load delivery logs</button>{logs!==null&&<pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify(logs,null,2)}</pre>}</div>:<div style={{...panel,marginTop:12}}><h2>{tab}</h2>
+   </div></div>:tab==="Delivery Logs"?<div style={{...panel,marginTop:12}}><h2>Delivery Logs</h2><button type="button" disabled={busy} onClick={()=>void loadLogs()}>Load delivery logs</button>{logs!==null&&<>
+    <h3>Invoice SMS — Manual review required</h3>
+    <p>Read-only worklist, up to 50 records. Verify delivery with the provider before taking any separate action. No automatic resend is available.</p>
+    {logs.manual_review.length===0?<p>No attempted SMS requires review in the current worklist.</p>:<div style={{overflowX:"auto"}}><table aria-label="Invoice SMS manual review" style={{width:"100%",borderCollapse:"collapse",textAlign:"left"}}>
+     <thead><tr>{["Queue ID","Invoice ID","Attempts","Status","Reason","Updated (UTC)"].map(label=><th key={label} scope="col" style={{padding:8,borderBottom:"1px solid var(--line,#dce6ed)"}}>{label}</th>)}</tr></thead>
+     <tbody>{logs.manual_review.map(row=><tr key={row.queue_id}><td>{row.queue_id}</td><td>{row.invoice_id}</td><td>{row.attempts}</td><td>{row.status}</td><td>{row.review_reason==="interrupted"?"Interrupted":row.review_reason==="configuration_required"?"Configuration required":"Delivery unconfirmed"}</td><td>{row.updated_at}</td></tr>)}</tbody>
+    </table></div>}
+    <h3>Existing delivery logs</h3><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{JSON.stringify(logs.data,null,2)}</pre>
+   </>}</div>:<div style={{...panel,marginTop:12}}><h2>{tab}</h2>
    {tab==="Auto Triggers & Templates"?<p>Template preview. Persistent templates and automatic trigger configuration are not enabled yet.</p>:<><label>Send mode<select value={mode} onChange={e=>setMode(e.target.value)} style={field}><option value="individual">Individual</option><option value="bulk">Bulk (up to 5 customer IDs)</option><option value="scheduled">Scheduled</option></select></label><label>Customer IDs (comma-separated)<textarea value={recipients} onChange={e=>setRecipients(e.target.value)} style={field}/></label>{mode==="scheduled"&&<label>Schedule time<input type="datetime-local" value={schedule} onChange={e=>setSchedule(e.target.value)} style={field}/></label>}</>}
    <div style={{display:"flex",gap:5,flexWrap:"wrap",marginTop:10}}>{chips.map(key=><button key={key} type="button" onClick={()=>setMessage(v=>v+" {{"+key+"}}")}>{"{"+key+"}"}</button>)}</div>
    <label>বাংলা / English message<textarea value={message} onChange={e=>setMessage(e.target.value)} rows={6} maxLength={640} style={field}/></label>

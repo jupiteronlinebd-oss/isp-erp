@@ -238,3 +238,18 @@ turnOffDuringRead=true;assert.equal((await getReview()).status,403);
 turnOffDuringRead=false;setting(key,"1");
 assert.equal(sql.prepare("SELECT status FROM invoice_notification_queue WHERE id=18").get().status,"sending");
 console.log("PASS: read-only SMS reconciliation metadata excludes other channels, secrets, fresh and completed sends; isolated admin, limit and OFF-race gates.");
+
+
+// Manual review is displayed in the existing Delivery Logs tab, with no resend action.
+const reviewUi=smsUi.slice(smsUi.indexOf('tab==="Delivery Logs"?'),smsUi.indexOf('tab==="Auto Triggers & Templates"?',smsUi.indexOf('tab==="Delivery Logs"?')));
+const loadReviewUi=smsUi.slice(smsUi.indexOf(" const loadLogs=async"),smsUi.indexOf(" return <section",smsUi.indexOf(" const loadLogs=async")));
+assert.match(loadReviewUi,/setLogs\(null\);setBusy\(true\)/);
+assert.match(loadReviewUi,/fetch\("\/api\/sms-logs",\{credentials:"same-origin",cache:"no-store"\}\)/);
+assert.match(loadReviewUi,/result\.success!==true\|\|!Array\.isArray\(result\.data\)\|\|!Array\.isArray\(result\.manual_review\)/);
+assert.match(loadReviewUi,/catch\{setLogs\(null\)/);
+assert.match(reviewUi,/aria-label="Invoice SMS manual review"/);
+assert.match(reviewUi,/logs\.manual_review\.map/);
+assert.match(reviewUi,/JSON\.stringify\(logs\.data,null,2\)/);
+assert.doesNotMatch(reviewUi,/send\(|retry\(|row\.(?:phone|message|last_error|recipient)/);
+assert.match(smsUi,/onClick=\{\(\)=>\{setLogs\(null\);setTab\(name\);\}\}/);
+console.log("PASS: existing Delivery Logs includes read-only SMS review table, clears stale results and provides no replay action.");
