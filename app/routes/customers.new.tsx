@@ -116,7 +116,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const layout=await readEntryLayout(env.DB);
   if(form.has("entry_revision") && Number(form.get("entry_revision"))!==layout.revision) return {error:"The form settings changed. Review the updated fields and save again."};
   let extensionValues;try{extensionValues=await captureFields(env.DB,"customer",fieldInput(form));}catch(e){return {error:(e as Error).message};}
-  const policy=await networkPolicy(env.DB);let binding:AppliedNetwork|undefined;
+  const policy=await networkPolicy(env.DB,{form,packageId:Number(input.package_id)});let binding:AppliedNetwork|undefined;
   if(policy){try{binding=resolvePackageNetwork(policy,await networkInventory(env.DB,session),Number(input.package_id),networkFormInput(form));}catch(e){return {error:(e as Error).message};}}
   const conditions=Object.fromEntries(conditionSources.map(k=>[k,String(form.get(k)||"")]));
   if(binding)conditions.protocol_type=binding.protocol_type;

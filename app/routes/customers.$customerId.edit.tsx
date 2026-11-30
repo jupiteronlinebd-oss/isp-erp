@@ -169,7 +169,17 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const result=await entryValueTable(db)==="customer_entry_values"?await db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT ?,? WHERE COALESCE((SELECT custom_form_data FROM customer_entry_values WHERE id=?),? )=? AND (SELECT revision FROM customer_entry_layout WHERE id=1)=? ON CONFLICT(id) DO UPDATE SET custom_form_data=excluded.custom_form_data").bind(id,JSON.stringify(next),id,"{}",previous,config.revision).run():await db.prepare("UPDATE customers SET custom_form_data=?,updated_at=datetime('now') WHERE id=? AND custom_form_data=? AND (SELECT revision FROM customer_entry_layout WHERE id=1)=?").bind(JSON.stringify(next),id,previous,config.revision).run();
     return result.meta.changes?{extraSaved:true}:{error:"The customer or form settings changed. Reload before saving."};
   }
-  const policy=await networkPolicy(db);
+  const parity=form.get("intent")==="entry-parity";
+  const parityLayout=parity?await readEntryLayout(db):null;
+  if(parityLayout && Number(form.get("entry_revision"))!==parityLayout.revision)return {error:"Form settings changed. Reload before saving."};
+  const visible=(key:string)=>!parityLayout || parityLayout.fields.some(f=>f.id===key&&!f.hidden);
+  // Hidden or edit-only fields that were not submitted retain their current value.
+  const input: Record<string,string> = {};
+  for (const key of editable) {
+    const hidden=parityLayout?.fields.some(f=>f.id===key&&f.hidden);
+    input[key] = String((hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")).trim();
+  }
+  const policy=await networkPolicy(db,{form,packageId:Number(input.package_id)});
   const routerField = policy?null:form.get("mikrotik_router_id");
   let nextRouterId:number|null=current.mikrotik_router_id==null?null:Number(current.mikrotik_router_id);
   if(routerField!==null){
@@ -187,16 +197,6 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }else nextRouterId=null;
   }
 
-  const parity=form.get("intent")==="entry-parity";
-  const parityLayout=parity?await readEntryLayout(db):null;
-  if(parityLayout && Number(form.get("entry_revision"))!==parityLayout.revision)return {error:"Form settings changed. Reload before saving."};
-  const visible=(key:string)=>!parityLayout || parityLayout.fields.some(f=>f.id===key&&!f.hidden);
-  // Hidden or edit-only fields that were not submitted retain their current value.
-  const input: Record<string,string> = {};
-  for (const key of editable) {
-    const hidden=parityLayout?.fields.some(f=>f.id===key&&f.hidden);
-    input[key] = String((hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")).trim();
-  }
   let binding:AppliedNetwork|undefined;
   if(policy){
     try{binding=resolvePackageNetwork(policy,await networkInventory(db,editorSession),Number(input.package_id),networkFormInput(form));}catch(e){return {error:(e as Error).message};}
