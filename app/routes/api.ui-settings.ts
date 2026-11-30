@@ -1,9 +1,10 @@
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
+import {sidebarTenant} from "../lib/sidebar-store.server";
 import {configuration,persist,requireUi,type UiEnv} from "../lib/ui-settings.server";
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as UiEnv;
  await requireUi(env,request,"ui.settings.export");
- const state=await configuration(env.DB);
+ const state=await configuration(env.DB,await sidebarTenant(env));
  return Response.json(state.config,{headers:{"Cache-Control":"private,no-store","Content-Disposition":"attachment; filename=jupiter-settings.json"}});
 }
 export async function action({context,request}:ActionFunctionArgs){

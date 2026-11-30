@@ -226,8 +226,7 @@ FONTCONFIG_EOF
 npm run build
 node scripts/test-worker-navigation.mjs
 node scripts/test-portable-runtime.mjs
-npm ci --prefix apps/mobile --include=optional --no-audit --no-fund
-npm run build:mobile
-echo "All configured release checks and ERP/mobile builds passed: $release_sha"
+node scripts/test-sidebar-menu.cjs
+echo "All configured web ERP release checks and builds passed: $release_sha"
 # Workers Builds performs a separate version upload. Do not add wrangler deploy,
 # D1 migrations, secret rotation or device/collector operations here.

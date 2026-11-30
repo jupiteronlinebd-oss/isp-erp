@@ -73,7 +73,7 @@ vm.runInNewContext(output, {
       useRouteError: () => routeError,
       isRouteErrorResponse: value => value != null && typeof value.status === 'number' && typeof value.statusText === 'string' && typeof value.internal === 'boolean' && 'data' in value,
     };
-    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
+    if (['./lib/enterprise-controls.server','./lib/language-preference','./lib/use-ui-language','./lib/ui-settings.server','./lib/ui-contract','./lib/ui-catalog','./lib/sidebar-menu','./components/PublishedUi','./lib/ui-navigation','./components/ErpAppearance','./lib/erp-appearance','./components/StaffAccountMenu','./components/PageHelp','./components/SupportLauncher','./components/CustomerSearch','./components/NetworkManagementNav','./lib/hrm-staff-document-access.server','./lib/software-subscription'].includes(specifier)) return new Proxy({}, {get:()=>unexpected});
     if (specifier === './components/FeatureFlagProvider') return featureProvider;
     if (specifier === './components/ThemeAppearanceProvider') return appearanceShell;
     if (specifier === './lib/db') return { getDashboardStats: unexpected };
@@ -230,6 +230,14 @@ void (async () => {
     navigation: { items: [] }, actions: [], widgets: [], tables: []
   } };
   const scopedUi = { revision: 4, navigation: { items: [] }, actions: [] };
+  async function readPublication() {
+    if (fault === 'publication') throw new Error('D1 publication read failed');
+    if (fault === 'malformed') return { revision: 4, config: { branding: null, theme: null } };
+    if (fault === 'missing-tagline') return { revision: 4, config: { ...fixtureUi.config, branding: { companyName: 'Incomplete' } } };
+    if (fault === 'empty-presets') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, presets: [] } } };
+    if (fault === 'missing-typography') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, typography: null } } };
+    return fixtureUi;
+  }
   let sessionChecks = 0, projectionChecks = 0, authFault = 'none';
   const rootExports = {};
   vm.runInNewContext(output, {
@@ -239,15 +247,10 @@ void (async () => {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'react-router') return {};
       if (name === './lib/language-preference') return { requestLanguage: () => 'bn' };
+      if (name === './lib/sidebar-menu') return {menuNodes:items=>items.flatMap(n=>[n,...n.children])};
       if (name === './lib/ui-settings.server') return {
-        async published() {
-          if (fault === 'publication') throw new Error('D1 publication read failed');
-          if (fault === 'malformed') return { revision: 4, config: { branding: null, theme: null } };
-          if (fault === 'missing-tagline') return { revision: 4, config: { ...fixtureUi.config, branding: { companyName: 'Incomplete' } } };
-          if (fault === 'empty-presets') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, presets: [] } } };
-          if (fault === 'missing-typography') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, typography: null } } };
-          return fixtureUi;
-        },
+        sidebarPublication: readPublication,
+        published: readPublication,
         async staffProjection() {
           projectionChecks++;
           if (fault === 'projection') throw new Error('Optional capabilities query failed');
@@ -646,14 +649,14 @@ void (async () => {
         hasPermission:(s,p)=>s.permissions.includes(p),
         isSameOrigin:r=>r.headers.get('Origin')==='https://erp.jupiterbd.net',
       };
-      if(['./ui-navigation','./ui-catalog','./bill-receive-design','./ui-contract'].includes(name))return {};
+      if(['./sidebar-menu','./sidebar-store.server','./ui-navigation','./ui-catalog','./bill-receive-design','./ui-contract'].includes(name))return {};
       throw Error('Unexpected import: '+name);
     },
   });
   const api={};
   vm.runInNewContext(compile('app/routes/api.ui-settings.ts'),{
     exports:api,Response,
-    require(name){assert.equal(name,'../lib/ui-settings.server');return guard;},
+    require(name){if(name==='../lib/sidebar-store.server')return {sidebarTenant:unexpected};assert.equal(name,'../lib/ui-settings.server');return guard;},
   });
   const env={DB:{prepare(){dbCalls++;throw Error('Unexpected configuration read/write');}}};
   const args=(method='GET',origin='https://erp.jupiterbd.net')=>({

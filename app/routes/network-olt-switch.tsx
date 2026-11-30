@@ -5,13 +5,13 @@ import {useUiLanguage} from "../lib/use-ui-language";
 import {categories,type Device,type Detail,type Inventory,type Reading} from "../lib/olt-switch";
 import {visibleNetworkSections} from "../components/NetworkManagementNav";
 import {hardwareAllowed,hardwareRouteRights} from "../lib/hardware-permissions";
-import {OltSwitchForm} from "../components/OltSwitchForm";
+import {OltSwitchForm,VendorProfileForm,type MibVendor} from "../components/OltSwitchForm";
 import "./network-olt-switch.css";
 
 export async function loader({context,request}:LoaderFunctionArgs){const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request);const screens=visibleNetworkSections(s.actor.role,s.actor.permissions,path=>{
  const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>hardwareAllowed(s.access,r));
  }).map(section=>({id:section.id,label:section.label,bn:section.bn,to:section.links[0].to}));
- return {...await inventory(env,s),screens}}
+ return {...await inventory(env,s),screens,showVendorProfiles:s.grant("olt","view")&&!s.disabled.includes("action.vendor_profiles")}}
 const base="/api/olt-switches";
 async function api<T>(url:string,method="GET",body?:unknown,signal?:AbortSignal):Promise<T>{
  const res=await fetch(url,{method,credentials:"same-origin",cache:"no-store",signal,headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});
@@ -23,6 +23,14 @@ export default function OltSwitchPage(){
  const [data,setData]=useState<Inventory>(initial),[id,select]=useState<string|null>(initial.groups.OLT[0]?.id??initial.devices[0]?.id??null);
  const [detail,setDetail]=useState<Detail|null>(null),[tab,setTab]=useState<Tab>("onus"),[page,setPage]=useState(0),[reload,refresh]=useState(0),[error,setError]=useState(""),[message,notice]=useState(""),[busy,setBusy]=useState(false);
  const [form,setForm]=useState<"add"|"edit"|"ro"|"rw"|null>(null),[token,setToken]=useState(""),[confirm,setConfirm]=useState<"archive"|"enroll"|null>(null);
+ const [catalog,setCatalog]=useState<{profiles:MibVendor[];canManage:boolean}>({profiles:[],canManage:false});
+ const [vendorForm,openVendorForm]=useState(false),[catalogError,setCatalogError]=useState(""),[catalogRetry,retryCatalog]=useState(0);
+ useEffect(()=>{const c=new AbortController();
+   if(initial.showVendorProfiles)api<typeof catalog>(base+"/vendor-profiles","GET",undefined,c.signal)
+     .then(result=>{if(!c.signal.aborted){setCatalog(result);setCatalogError("")}})
+     .catch(e=>{if(!c.signal.aborted)setCatalogError(e.message)});
+   return ()=>c.abort();
+ },[initial.showVendorProfiles,catalogRetry]);
  const selected=detail?.device.id===id?detail:null,d=selected?.device,target=useRef(id);target.current=id;
  useEffect(()=>{setData(initial)},[initial]);
  useEffect(()=>{if(!id){setDetail(null);return}const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;
@@ -44,7 +52,11 @@ export default function OltSwitchPage(){
  const k=data.kpis,kpis=[[l("Total Devices","মোট ডিভাইস"),k.total_devices],[l("Online Ports","অনলাইন পোর্ট"),k.online_ports+"/"+k.total_ports],[l("Offline/LOS ONUs","অফলাইন/LOS ONU"),k.offline_los_onus],[l("High Temp Alerts","উচ্চ তাপমাত্রার সতর্কতা"),k.high_temp_alerts]];
  const groupName=(c:string)=>c==="OLT"?"OLT":c==="SWITCH"?l("SWITCH","সুইচ"):l("ROUTER","রাউটার");
  const portLabel=d?.device_category==="OLT"?l("PON Ports","PON পোর্ট"):l("Interfaces","ইন্টারফেস");
- return <section className="os-page" data-section-key="olt-switch-management"><header className="os-top"><h1>{l("Network Management","নেটওয়ার্ক ম্যানেজমেন্ট")}</h1>{data.canAdd.length>0&&<button className="os-primary" onClick={()=>setForm("add")}>＋ {l("Add Device","ডিভাইস যোগ")}</button>}</header>
+ return <section className="os-page" data-section-key="olt-switch-management"><header className="os-top"><h1>{l("Network Management","নেটওয়ার্ক ম্যানেজমেন্ট")}</h1>{data.canAdd.length>0&&<button className="os-primary" onClick={()=>setForm("add")}>＋ {l("Add Device","ডিভাইস যোগ")}</button>}{initial.showVendorProfiles&&catalog.canManage&&<button onClick={()=>openVendorForm(true)}>＋ {l("Add Vendor Profile","ভেন্ডর প্রোফাইল যোগ")}</button>}</header>
+ {catalogError&&<p role="alert">{catalogError} <button onClick={()=>retryCatalog(n=>n+1)}>{l("Retry","আবার চেষ্টা করুন")}</button></p>}
+ {vendorForm&&initial.showVendorProfiles&&catalog.canManage&&<VendorProfileForm catalog={catalog.profiles} bn={bn} close={()=>openVendorForm(false)} save={async body=>{
+   await api(base+"/vendor-profiles","POST",body);openVendorForm(false);retryCatalog(n=>n+1);notice(l("Vendor profile saved.","ভেন্ডর প্রোফাইল সংরক্ষিত হয়েছে।"));
+ }}/>}
  <nav className="os-section" aria-label={l("Network sections","নেটওয়ার্ক সেকশন")}>{initial.screens.map(v=>v.id==="devices"?<strong key={v.id} aria-current="page">{bn?v.bn:v.label}</strong>:<Link key={v.id} to={v.to}>{bn?v.bn:v.label}</Link>)}{!initial.screens.some(v=>v.id==="devices")&&<strong aria-current="page">{l("OLT & Switch","OLT & Switch")}</strong>}</nav>
  <div className="os-kpis">{kpis.map(([name,n],i)=><div className={"os-kpi k"+i} key={name}><span>{name}</span><b>{n}</b></div>)}</div>
  <div className="os-split"><aside className="os-devices"><button aria-pressed={!id} onClick={()=>choose(null)}>{l("All Devices","সব ডিভাইস")} ({data.devices.length})</button>{categories.map((cat,i)=><section key={cat}><h3>{i+1}: {groupName(cat)} <small>{data.groups[cat].length}</small></h3>{data.groups[cat].map(dev=><button key={dev.id} aria-pressed={id===dev.id} onClick={()=>choose(dev)}><span aria-hidden="true">▤</span>{dev.name}<i className={"os-dot "+(dev.oper_status??"unknown")} aria-label={dev.oper_status??"unknown"}/></button>)}</section>)}</aside>
@@ -64,6 +76,6 @@ export default function OltSwitchPage(){
  {d.canEdit&&!d.readonly&&<details className="os-tools"><summary>{l("Collector & device settings","কালেক্টর ও ডিভাইস সেটিংস")}</summary><button onClick={()=>setConfirm("enroll")}>{d.enrolled?l("Rotate collector token","কালেক্টর টোকেন বদলান"):l("Enroll collector","কালেক্টর যুক্ত করুন")}</button> {!d.id.startsWith("inventory:")&&<button onClick={()=>setConfirm("archive")}>{l("Archive device","ডিভাইস আর্কাইভ")}</button>}
  {confirm&&<div><p>{confirm==="archive"?l("Archive this device and revoke its collector?","এই ডিভাইস আর্কাইভ ও কালেক্টরের অনুমতি বাতিল করবেন?"):l("Issue a new token for this device? Any previous token will expire.","এই ডিভাইসের নতুন টোকেন তৈরি করবেন? আগেরটি বাতিল হবে।")}</p><button disabled={busy} onClick={()=>setConfirm(null)}>{l("Cancel","বাতিল")}</button> <button disabled={busy} onClick={()=>confirm==="archive"?void execute("/"+d.id,"DELETE",{revision:d.revision},()=>choose(null)):void execute("/"+d.id+"/enroll","POST",{revision:d.revision},v=>{setToken(v.token??"");setConfirm(null)})}>{l("Confirm","নিশ্চিত করুন")}</button></div>}
  {token&&<label>{l("One-time collector token","একবার প্রদর্শিত কালেক্টর টোকেন")}<input readOnly value={token} onFocus={e=>e.target.select()}/><button onClick={()=>setToken("")}>{l("Hide","লুকান")}</button></label>}</details>}
- </>}</main></div>{form&&(form==="add"||d?.canEdit)&&<OltSwitchForm data={data} bn={bn} device={form==="add"?null:d!} enable={form==="ro"||form==="rw"?form:undefined} close={()=>setForm(null)} save={async body=>{
+ </>}</main></div>{form&&(form==="add"||d?.canEdit)&&<OltSwitchForm catalog={initial.showVendorProfiles?catalog.profiles:[]} data={data} bn={bn} device={form==="add"?null:d!} enable={form==="ro"||form==="rw"?form:undefined} close={()=>setForm(null)} save={async body=>{
  const saved=await api<{id:string}>(base+(form!=="add"&&d?"/"+d.id:""),form==="add"?"POST":"PUT",body);setForm(null);setData(await api<Inventory>(base));select(saved.id);setTab(body.device_category==="OLT"?"onus":"ports");refresh(n=>n+1);notice(l("Device saved.","ডিভাইস সেভ হয়েছে।"))}}/>}</section>;
 }

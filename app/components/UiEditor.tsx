@@ -1,3 +1,4 @@
+import {canonicalMenu,menuNodes} from "../lib/sidebar-menu";
 import {useState} from "react";
 import {columnNames} from "../lib/list-layout";
 import schema from "../../docs/white-label/settings.schema.json";
@@ -47,7 +48,10 @@ export function UiEditor({section,loginPage=false,...props}:Props&{section:keyof
  const loginKey=(key:string)=>key.startsWith("login")||key.startsWith("banner");
  const original=resolve(root.properties[section]);
  const spec=section==="branding"?{...original,properties:Object.fromEntries(Object.entries(original.properties||{}).filter(([key])=>loginKey(key)===loginPage))}:original;
- const {bn,config,onChange}=props;return <Node {...props} name={section} spec={spec} value={config[section] as Json}
+ const {bn,onChange}=props;
+ const config=section==="navigation"?{...props.config,navigation:{...props.config.navigation,
+   items:props.config.navigation.items.length?canonicalMenu(props.config.navigation.items):defaultMenu()}}:props.config;
+ return <Node {...props} config={config} name={section} spec={spec} value={config[section] as Json}
   update={v=>onChange({...config,[section]:v})} depth={0}/>;
 }
 function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:string;spec:Spec;value:Json|undefined;update:(v:Json)=>void;depth:number}&Props){
@@ -73,7 +77,7 @@ function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:
    if(name==="tables"){const table=config.tables.some(t=>t.key==="clients")?"billing":"clients";row={key:table,density:"comfortable",pageSize:100,columns:columnNames[table].map((title,i)=>({key:"c"+i,label:label(title),source:"builtin",visible:true}))};}
    if(name==="forms"){const entity=["customer","package","billing","expense"].find(e=>!config.forms.some(f=>e===f.entity))||"customer";row={entity,sections:[]};}
    if(name==="actions")row={key:newKey(),page:"dashboard",commandKey:"customers",label:label("Client List","গ্রাহক তালিকা"),placement:"toolbar",visible:true};
-   if(name==="items"||name==="children")row={key:newKey(),label:label("New menu","নতুন মেনু"),icon:"link",routeKey:"customers",visible:true,children:[]};
+   if(name==="items"||name==="children")row={key:newKey(),label:label("New menu","নতুন মেনু"),icon:"link",routeKey:null,visible:true,children:[]};
    if(name==="appearanceOverrides")row={target:"menu",page:"dashboard",mode:"light",background:"#ffffff",text:"#163650",border:"#9eaeb8"};
    update([...rows,row]);
   }
@@ -81,7 +85,7 @@ function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:
    {name==="items"&&<button type="button" onClick={()=>update(defaultMenu() as Json[])}>{bn?"সিস্টেম ডিফল্টে ফিরুন":"Reset to System Default"}</button>}
    {name==="widgets"&&!rows.length&&<button type="button" onClick={()=>update(widgetKeys.map(k=>({key:k,page:"dashboard",renderer:k,label:label(readable(k)),icon:"chart",visible:true,columns:{desktop:3,tablet:6,mobile:12},style:structuredClone(config.theme.defaultCard),sourceKey:null})))}>{bn?"ড্যাশবোর্ডের কার্ড আনুন":"Load dashboard cards"}</button>}</header>
    {rows.map((r,i)=>{const o=r as ObjectJson;const l=o?.label as ObjectJson|undefined;const text=String(l?.[bn?"bn":"en"]||l?.en||o?.kind||o?.entity||o?.key||i+1);
-    return <details key={i} className="uc-row" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(drag!==null)move(drag,i);setDrag(null);}}>
+    return <details key={typeof o?.key==="string"?o.key:i} className="uc-row" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(drag!==null)move(drag,i);setDrag(null);}}>
      <summary><span draggable onDragStart={()=>setDrag(i)} onDragEnd={()=>setDrag(null)} title="Drag">⠿</span>{text}</summary>
      {(name==="children"||name==="items")&&typeof o.key==="string"&&<label>{bn?"অন্য গ্রুপে সরান":"Move to group"}
        <select value="" onChange={e=>{
@@ -93,13 +97,13 @@ function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:
          const items=parent==="__root__"?[...without,moving]:appendMenu(without,parent,moving);
          onChange({...config,navigation:{...config.navigation,items}});
        }}><option value="">{bn?"গ্রুপ বেছে নিন":"Choose group"}</option><option value="__root__">{bn?"প্রধান মেনু":"Top level"}</option>
-       {config.navigation.items.filter(n=>n.key!==o.key).map(n=><option key={n.key} value={n.key}>{n.label[bn?"bn":"en"]}</option>)}</select></label>}
+       {menuNodes(config.navigation.items).filter(n=>n.key!==o.key&&!findMenu((o as unknown as MenuNode).children,n.key)).map(n=><option key={n.key} value={n.key}>{n.label[bn?"bn":"en"]}</option>)}</select></label>}
      <div className="uc-tools"><button type="button" disabled={!i} onClick={()=>move(i,i-1)}>↑</button><button type="button" disabled={i===rows.length-1} onClick={()=>move(i,i+1)}>↓</button><button type="button" onClick={()=>update(rows.filter((_,j)=>j!==i))}>{bn?"সরান":"Remove"}</button></div>
      <Node {...common} name="item" value={r} spec={childSpec} depth={depth+1} update={v=>update(rows.map((a,j)=>j===i?v:a))}/></details>;})}</section>;
  }
  if(s.properties){
   const o=(value&&typeof value==="object"&&!Array.isArray(value)?value:{}) as ObjectJson;
-  const body=<div className="uc-grid">{Object.entries(s.properties).filter(([k])=>(k!=="options"||["choice","multiChoice"].includes(String(o.type)))&&(k!=="loginTitle"||o.loginTitleDisplay==="custom")).map(([k,v])=><Node key={k} {...common} name={k} value={k==="loginDesign"?(o[k]||defaultUi().branding.loginDesign as Json):o[k]} spec={v} depth={depth+1} update={next=>{
+  const body=<div className="uc-grid">{Object.entries(s.properties).filter(([k])=>!(k==="key"&&"routeKey" in o)&&(k!=="options"||["choice","multiChoice"].includes(String(o.type)))&&(k!=="loginTitle"||o.loginTitleDisplay==="custom")).map(([k,v])=><Node key={k} {...common} name={k} value={k==="loginDesign"?(o[k]||defaultUi().branding.loginDesign as Json):o[k]} spec={v} depth={depth+1} update={next=>{
     const result={...(!value ? seed(spec) as ObjectJson : {}),...o,[k]:next};if(k.endsWith("Mode")&&next!=="uploaded")result[k.replace("Mode","Asset")]=null;
     if(k.endsWith("Asset")&&k!=="signatureAsset")result[k.replace("Asset","Mode")]=next?"uploaded":"hidden";
     if(k==="loginTitleDisplay"&&next==="custom"&&!result.loginTitle)result.loginTitle=label(config.branding.companyName||"JupiterBD ERP",config.branding.companyName||"জুপিটারবিডি ইআরপি");
@@ -113,8 +117,9 @@ function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:
   if(depth===0||name==="item"||name==="loginDesign")return body;
   return <details className="uc-group" data-setting-key={name}><summary>{title}</summary>{body}</details>;
  }
+ const assigned=name==="routeKey"?new Set(menuNodes(config.navigation.items).map(n=>n.routeKey)):null;
  const choices=s.enum||(name==="page"||name==="routeKey"||name==="commandKey"||name==="sourceKey"?Object.keys(destinations):name==="renderer"?["shortcut",...widgetKeys]:name==="icon"?Object.keys(iconText):name==="fontFamily"?fonts:name==="activePreset"?config.theme.presets.map(p=>p.key):null);
- if(choices)return field(<select value={value==null?(name==="loginTitleDisplay"||name==="loginLogoMode"?"company":""):String(value)} onChange={e=>update(e.target.value===""?null:choices.find(v=>String(v)===e.target.value)??e.target.value)}>{(name==="routeKey"||name==="sourceKey")&&<option value="">—</option>}{choices.map(v=><option key={String(v)} value={String(v)}>{(loginFields[name]&&loginOptions[String(v)]?.[bn?1:0])||(bn&&["paletteSource","backgroundStyle","alignment","logoPlacement","buttonStyle","bannerMode"].includes(name)&&designChoices[String(v)])||destinations[String(v)]?.name||String(v)}</option>)}</select>);
+ if(choices)return field(<select value={value==null?(name==="loginTitleDisplay"||name==="loginLogoMode"?"company":""):String(value)} onChange={e=>update(e.target.value===""?null:choices.find(v=>String(v)===e.target.value)??e.target.value)}>{(name==="routeKey"||name==="sourceKey")&&<option value="">—</option>}{choices.map(v=><option key={String(v)} disabled={!!assigned&&value!==v&&assigned.has(String(v))} value={String(v)}>{(loginFields[name]&&loginOptions[String(v)]?.[bn?1:0])||(bn&&["paletteSource","backgroundStyle","alignment","logoPlacement","buttonStyle","bannerMode"].includes(name)&&designChoices[String(v)])||destinations[String(v)]?.name||String(v)}</option>)}</select>);
  if(s.type==="boolean")return field(<input type="checkbox" checked={value===true} onChange={e=>update(e.target.checked)}/>);
  const numeric=s.type==="integer"||s.type==="number"||Array.isArray(s.type)&&s.type.includes("number");
  const color=spec.$ref?.endsWith("/color")||["color","gradientEnd","border"].includes(name);

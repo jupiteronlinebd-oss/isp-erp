@@ -2,6 +2,8 @@
 
 **CRITICAL DIRECTIVE:** These rules are permanent and immutable for the entire lifecycle of the JupiterBD ERP project. Any AI assistant, developer, or automated tool working on this codebase MUST strictly adhere to these policies. No rule below may be altered, bypassed, or overridden without explicit written authorization from the Project Owner.
 
+- **Skip Mobile/Expo Builds Until Full Web ERP Completion:** Do NOT run any mobile app or Expo web export commands (`npm --prefix mobile...`, `expo export`, `metro`) during web ERP development, CI checks, or Cloudflare production deployments until the entire web ERP is 100% finished and the user explicitly requests the final mobile app build.
+
 ## 1. Infrastructure & Backend Management
 - **Universal Backend:** Ubuntu/Oracle must serve as the Universal Backend, completely manageable directly from the ERP interface.
 - **Zero-SSH Daily Operations:** Day-to-day operations, configurations, and maintenance must NOT require manual Ubuntu SSH access. Everything must be executable via the ERP UI/API.

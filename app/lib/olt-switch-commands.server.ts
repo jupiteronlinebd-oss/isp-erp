@@ -55,6 +55,10 @@ export async function mutate(env:OltEnv,s:Scope,id:string|undefined,op:string,b:
  const roCipher=await secret("ro",ro),rwCipher=await secret("rw",rw);
  const values=[name,cat,host,branch,pop,port,String(v),interval,Number(ro),roCipher,Number(rw),rwCipher,JSON.stringify(b.profile),temp,warn,crit];
  const names=["name","device_category","host","branch_id","pop_id","snmp_port","snmp_version","polling_interval_sec","snmp_ro_enabled","snmp_ro_community_enc","snmp_rw_enabled","snmp_rw_community_enc","oid_profile","high_temp_c","rx_warning_dbm","rx_critical_dbm"];
+ if(Object.hasOwn(b,"vendor_profile_key")){
+   names.push("vendor_profile_key");
+   values.push(b.vendor_profile_key as string|null);
+ }
  const update=old?db.prepare("UPDATE network_olt_switches SET "+names.map(n=>n+"=?").join(",")+",revision=revision+1 WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL").bind(...values,s.tenant,key,old.revision):
  db.prepare("INSERT INTO network_olt_switches ("+names.join(",")+",tenant_id,id) VALUES("+values.map(()=>"?").join(",")+",?,?)").bind(...values,s.tenant,key);
  if(!(await update.run()).meta.changes)return unavailable(409,"Concurrent settings change.");

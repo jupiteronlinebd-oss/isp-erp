@@ -34,7 +34,7 @@ CREATE TABLE invoices(id INTEGER PRIMARY KEY); CREATE TABLE payments(id INTEGER 
 CREATE TABLE pop_funding(id INTEGER PRIMARY KEY); CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY);`);
 db.exec(fs.readFileSync(path.join(root,'migrations/0153_erp_ui_customizer.sql'),'utf8'));
 const DB={prepare(sql){return{bind(...p){const s=db.prepare(sql);return {
-  first:()=>s.get(...p),all:()=>({results:s.all(...p)}),run:()=>({meta:s.run(...p)}),
+  first:async(column)=>{const row=s.get(...p);return (column?row?.[column]:row)??null;},all:async()=>({results:s.all(...p)}),run:async()=>({meta:s.run(...p)}),
   statement:()=>s.columns().length?{results:s.all(...p)}:{meta:s.run(...p)},
 }}}},batch(st){db.exec('BEGIN');try{const out=st.map(s=>s.statement());db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;}}};
 // D1's .bind() is optional for statements with no parameters.
@@ -43,7 +43,9 @@ DB.prepare=(sql)=>{const prepared=original(sql);return {...prepared,...prepared.
 async function main(){
   const generated=await import('../app/lib/ui-schema.generated.js');
   const contract=compile('app/lib/ui-contract.ts',{'./ui-schema.generated.js':{...generated,__esModule:true},'./ui-catalog':catalog,'./bill-receive-design':bill});
-  const service=compile('app/lib/ui-settings.server.ts',{'./auth.server':auth,'./ui-navigation':{mikrotikMenuItems:[]},'./ui-catalog':catalog,
+  const sidebar=compile('app/lib/sidebar-menu.ts');
+  const store=compile('app/lib/sidebar-store.server.ts',{'./sidebar-menu':sidebar,'./installation-identity.server':{installationTenant:async()=> 'bill-receive-fixture'}});
+  const service=compile('app/lib/ui-settings.server.ts',{'./sidebar-menu':sidebar,'./sidebar-store.server':store,'./auth.server':auth,'./ui-navigation':{mikrotikMenuItems:[]},'./ui-catalog':catalog,
     './ui-contract':contract,'./bill-receive-design':bill});
   const save=(id,op,config,base=null,version=0,origin='https://erp.example',restore)=> service.persist({DB},new Request('https://erp.example/api/ui-settings',
     {method:'POST',headers:{'x-test-actor':id,'content-type':'application/json',origin},body:JSON.stringify({op,config,base,version,restore,requestId:crypto.randomUUID()})}));

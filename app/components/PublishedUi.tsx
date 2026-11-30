@@ -10,10 +10,10 @@ export function themeVariables(theme:UiTheme,mode:"light"|"dark"){
 }
 export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  return <>{items.filter(n=>n.visible).map(n=>{
- const route=n.routeKey&&destinations[n.routeKey]?.path,name=n.label[lang]||n.label.en;
+ const path=n.routeKey&&destinations[n.routeKey]?.path,route=path==="/settings/customizer"?path+"?tab=menu":path,name=n.label[lang]||n.label.en;
  if(route && route.split("#")[0]==="/modules/mikrotik/telemetry/setup")return null;
  const text=<><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{name}</>;
- return n.children.length?<details key={n.key} className="j-nav-parent"><summary data-menu-key={n.key}>{text}</summary><div className="j-subnav">{route&&!n.children.some(child=>child.visible&&child.routeKey===n.routeKey)&&<NavLink end to={route}>{name}</NavLink>}<PublishedMenu items={n.children} lang={lang}/></div></details>:route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
+ return n.children.length?<details key={n.key} className="j-nav-parent"><summary data-menu-key={n.key}>{route?<NavLink end to={route}>{text}</NavLink>:text}</summary><div className="j-subnav"><PublishedMenu items={n.children} lang={lang}/></div></details>:route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
  })}</>;
 }
 export function PageWidgets({ui,path,lang}:{ui:StaffUi;path:string;lang:Lang}){

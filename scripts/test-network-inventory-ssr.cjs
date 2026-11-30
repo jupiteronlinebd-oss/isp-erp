@@ -434,9 +434,15 @@ async function verifyGlobalNetworkNavigation() {
   const allNodes=flatten(defaultMenu());
   const node=key=>allNodes.find(item=>item.key===key);
   const network=node('nav0.4');
-  assert.ok(network && allNodes.some(item=>item.label.en==='OLT & Fiber') && allNodes.some(item=>item.label.en==='MikroTik'));
+  assert.ok(network && node('nav0.4.5')?.label.en==='OLT Management' && node('nav0.4.4')?.label.en==='MikroTik');
+  const routes=allNodes.map(item=>item.routeKey).filter(Boolean);
+  assert.equal(new Set(routes).size,routes.length,'Each default sidebar destination appears once');
   // Reconstruct the historical saved group, including its OLT and switch shortcuts.
-  const builtIn={...network,children:Array.from({length:7},(_,i)=>node('nav0.4.'+i))};
+  const {navGroups}=loadLocalTypescript('app/lib/ui-navigation.ts');
+  const historical=(source,key)=>({key,label:label(source.label),routeKey:routeKey(source.to),icon:'menu',visible:true,
+    children:Array.from(source.children||[],(child,index)=>historical(child,key+'.'+(child.catalogIndex??index)))});
+  const raw=historical(navGroups[0].items.find(item=>item.to==='/network'),'nav0.4');
+  const builtIn={...raw,children:Array.from({length:7},(_,i)=>raw.children.find(item=>item.key==='nav0.4.'+i))};
   assert.equal(builtIn.key,'nav0.4');
   assert.equal(allNodes.find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
   const stableRoutes={
@@ -448,7 +454,10 @@ async function verifyGlobalNetworkNavigation() {
     'nav0.4.5.4':'/modules/olts','nav0.4.5.5':'/network#olt-topology-details','nav0.4.5.6':'/modules/network',
     'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
   };
-  for(const [key,to] of Object.entries(stableRoutes))assert.equal(node(key)?.routeKey,routeKey(to),key+' retains its destination');
+  for(const [key,to] of Object.entries(stableRoutes)){
+    assert.ok(routes.includes(routeKey(to)),to+' remains reachable');
+    assert.ok(catalog.defaultMenuAliases[routeKey(to)].includes(key),key+' retains its destination permission');
+  }
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
 
   const settings={};
@@ -457,6 +466,8 @@ async function verifyGlobalNetworkNavigation() {
   }).outputText,{
     exports:settings,
     require(specifier){
+      if(specifier==='./sidebar-menu')return loadLocalTypescript('app/lib/sidebar-menu.ts');
+      if(specifier==='./sidebar-store.server')return new Proxy({},{get:()=>unexpected});
       if(specifier==='./ui-catalog')return catalog;
       if(specifier==='./ui-navigation')return loadLocalTypescript('app/lib/ui-navigation.ts');
       if(specifier==='./auth.server')return {hasPermission:(session,permission)=>session.permissions.includes('*')||session.permissions.includes(permission)};
@@ -490,6 +501,8 @@ async function verifyGlobalNetworkNavigation() {
     })),
   });
   const childKeys=group=>Array.from(group.children,item=>item.key);
+  const uniqueChildren=group=>group.children.filter(child=>child.routeKey!==group.routeKey);
+  const expectedKeys=group=>Array.from(uniqueChildren(group),child=>child.key);
   const graphKey='nav0.4.1.0';
   const hasRoute=(items,route)=>flatten(items).some(item=>item.routeKey===routeKey(route));
   const item=(key,to,visible=true)=>({key,routeKey:routeKey(to),visible,label:label('Saved shortcut'),icon:'link',children:[]});
@@ -497,14 +510,14 @@ async function verifyGlobalNetworkNavigation() {
     const original=legacy(order),[shown]=await project(configFor([original]));
     assert.equal(shown.label.en,'Network');
     assert.equal(shown.label.bn,label('Network').bn);
-    assert.deepEqual(childKeys(shown),childKeys(original),'Saved Network layouts keep their own ordering');
-    for(const saved of original.children)assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
+    assert.deepEqual(childKeys(shown),expectedKeys(original),'Unique destinations keep their saved ordering');
+    for(const saved of uniqueChildren(original))assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
     assert.ok(!hasRoute([shown],'/network/accounting'),'Published layouts do not gain a Usage & Sessions link');
   }
   const withExtra=legacy();
   withExtra.children.splice(2,0,item('saved-extra','/my-profile'));
   const [withExtraShown]=await project(configFor([withExtra]));
-  assert.equal(withExtraShown.children[2].key,'saved-extra','Custom children stay in their saved position');
+  assert.deepEqual(childKeys(withExtraShown),expectedKeys(withExtra),'Custom children keep their position among retained destinations');
   for(const customize of [
     group=>{group.label=label('Our operations');},
     group=>{group.children.reverse();},
@@ -512,13 +525,13 @@ async function verifyGlobalNetworkNavigation() {
   ]){
     const original=legacy();customize(original);
     const [shown]=await project(configFor([original]));
-    assert.deepEqual(childKeys(shown),childKeys(original),'Customized ordering must be preserved');
+    assert.deepEqual(childKeys(shown),expectedKeys(original),'Customized ordering must be preserved');
     assert.equal(JSON.stringify(shown.label),JSON.stringify(original.label));
   }
   const unfamiliar=legacy();unfamiliar.key='saved-network';
   const [unfamiliarShown]=await project(configFor([unfamiliar]));
   assert.equal(unfamiliarShown.label.en,'Network');
-  assert.deepEqual(childKeys(unfamiliarShown),childKeys(unfamiliar),'Unrecognized published groups must not be rewritten');
+  assert.deepEqual(childKeys(unfamiliarShown),expectedKeys(unfamiliar),'Unrecognized published groups retain their order');
 
   assert.equal((await project(configFor([legacy()]),staff(['network.view']),[capability('menu','nav0.4')])).length,0);
   const hiddenGroup=legacy();hiddenGroup.visible=false;

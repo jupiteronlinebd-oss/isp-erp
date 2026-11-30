@@ -12,7 +12,8 @@ let principal=null;
 const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
 context.staffProjection=async()=>({navigation:{items:[]}});
 context.centralControls=async()=>({});
-context.published=async()=>({revision:0,config:{}});
+context.published=async()=>({revision:0,config:{navigation:{items:[]}}});
+context.sidebarPublication=context.published;
 const modules=new Map();
 async function load(file){
   const absolute=path.resolve(file);
@@ -28,6 +29,7 @@ async function load(file){
 }
 for(const [file,names] of [
   ['app/lib/language-preference.ts',['requestLanguage']],
+  ['app/lib/sidebar-menu.ts',['menuNodes']],
   ['app/lib/sms.ts',['isSmsModuleEnabled']],
   ['app/lib/dashboard-layout.ts',['defaultDashboardLayout','readDashboardLayout','isDashboardLayout','layoutKey']],
   ['app/lib/software-subscription.ts',['readSoftwareSubscription','subscriptionKey','validSubscription']],

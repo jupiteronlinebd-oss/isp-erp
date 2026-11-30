@@ -603,8 +603,9 @@ export default function DashboardPage() {
     olt:isSuperUser || (allowedCards.has("network.view") && allowedCards.has("network.olt.view")),
     inventory:canViewModule("inventory"),reports:isSuperUser || ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key=>allowedCards.has(key))
   };
-  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string}|null>();
-  const roleDashboard=shell?.dashboardTitle ?? tr("Dashboard");
+  const shell=useOutletContext<{dashboardTitle:string;roleLabel:string;showMenuManager?:boolean}|null>();
+  const masterDashboard=["admin","super_admin"].includes(dashboardData.dashboardRole);
+  const roleDashboard=masterDashboard?(lang==="bn"?"মাস্টার ড্যাশবোর্ড":"Master Dashboard"):shell?.dashboardTitle??tr("Dashboard");
   const visibleMenu=(sharedLayout.topMenu ?? defaultTopMenu).filter(id=>menuAccess[id]);
   const canSetOrder=loadedLayout!==null && ["admin","super_admin"].includes(dashboardData.dashboardRole);
   const cardLayout = useDashboardCardPreferences(dashboardData.staffId,sharedLayout.extras);
@@ -1003,7 +1004,7 @@ export default function DashboardPage() {
     <style>{workspaceStyles}</style>
     <header className="jbd-command-bar" aria-label={tr("Quick actions")}>
       <div className="jbd-role-identity">
-        <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{tr("Dashboard")}</h1>
+        <h1 aria-label={roleDashboard}><DashboardIcon name="modules"/>{shell?.roleLabel && <b className="jbd-role-badge">{shell.roleLabel}</b>}{masterDashboard?roleDashboard:tr("Dashboard")}</h1>
       </div>
       <div className="jbd-command-actions">
         <AppearanceShortcut placement="pin_dashboard_top_bar" label={lang==="bn"?"চেহারা ও ডিসপ্লে":"Appearance & Display"}/>
@@ -1113,6 +1114,7 @@ export default function DashboardPage() {
     <div id="dashboard-card-settings" className="jbd-card-settings" popover="auto" role="dialog" aria-label="Dashboard card settings">
       <div className="jbd-panel-head"><h2>{tr("Dashboard settings")}</h2><button type="button" popoverTarget="dashboard-card-settings" popoverTargetAction="hide" aria-label="Close dashboard card settings">×</button></div>
     <CardChoices cards={[...dashboardChoices,...extraChoices]} layout={cardLayout} tr={tr} tab={settingsTab} onTab={setSettingsTab} canSetOrder={canSetOrder}/>
+    {settingsTab==="menu" && shell?.showMenuManager && <Link to="/settings/customizer?tab=menu">{lang==="bn"?"সাইডবার মেনু ম্যানেজার":"Sidebar Menu Manager"}</Link>}
     {settingsTab==="menu" && canSetOrder && <DashboardTopMenuEditor saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}
     {settingsTab==="team" && canSetOrder && <DashboardLayoutEditor cards={[...dashboardChoices,...extraChoices]} saved={sharedLayout} onSave={setSharedLayout} tr={tr}/>}
     <details className="jbd-appearance-details"><summary>{tr("Appearance & other metrics")}</summary>
