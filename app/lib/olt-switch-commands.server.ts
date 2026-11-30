@@ -23,6 +23,8 @@ function vaultValue(version:string,raw:unknown){
  return {user:v.user,auth:v.auth,priv:v.priv,authProtocol:v.authProtocol,privProtocol:v.privProtocol};
 }
 export async function mutate(env:OltEnv,s:Scope,id:string|undefined,op:string,b:Json){
+ // Permanent network policy: SNMP must never issue device write commands.
+ if(op==="snmp-write")return unavailable(403,"SNMP is read-only.");
  const db=env.DB;
  if("tenant_id" in b||id?.startsWith("router:"))return unavailable(403,"Synced inventory is read-only.");
  const inherited=id?.startsWith("inventory:")?(await legacyInventory(env,s)).devices.find(d=>d.id===id):null;
