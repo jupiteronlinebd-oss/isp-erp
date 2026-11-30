@@ -253,3 +253,6 @@ assert.match(reviewUi,/JSON\.stringify\(logs\.data,null,2\)/);
 assert.doesNotMatch(reviewUi,/send\(|retry\(|row\.(?:phone|message|last_error|recipient)/);
 assert.match(smsUi,/onClick=\{\(\)=>\{setLogs\(null\);setTab\(name\);\}\}/);
 console.log("PASS: existing Delivery Logs includes read-only SMS review table, clears stale results and provides no replay action.");
+
+// Reuse the existing SQLite profile/recovery integration suite for OTP master-switch coverage.
+await import("./test-staff-self-profile.mjs");
