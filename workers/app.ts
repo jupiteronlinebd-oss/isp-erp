@@ -1612,7 +1612,7 @@ export default {
           error instanceof Error ? error.message : String(error));
       }
       try {
-        await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime));
+        await runScheduledMonthlyBilling(env.DB, new Date(event.scheduledTime), env as Env & AuthEnv);
       } catch (error) {
         console.error("Scheduled monthly billing failed", error);
       }

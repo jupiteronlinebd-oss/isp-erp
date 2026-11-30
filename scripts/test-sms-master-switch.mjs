@@ -81,6 +81,40 @@ assert.equal(sql.prepare(claim).run(sms.id,sms.status,sms.attempts,sms.updated_a
 assert.equal(sql.prepare("SELECT attempts FROM invoice_notification_queue WHERE channel='sms'").get().attempts,0);
 console.log("PASS: strict persisted ON, OFF/unknown/DB failure/final-check race block provider fetch, HTTPS only, masked logs, automatic queue SQL gates preserve email.");
 
+// Exercise the actual monthly invoice generator with trusted installation bindings.
+// Retain the invoice/email statements and audit of the original request.
+const monthlyGenerator=load("app/lib/monthly-billing.server.ts",{crypto:{randomUUID:()=>"fixture-run"}});
+const monthInput={period:"2026-11",dueDate:"2026-11-10",initiatedBy:1,initiatedByName:"Fixture",initiatedByEmail:"fixture@example.invalid",source:"manual",notifySms:true,notifyEmail:true,generationMode:"monthly_fixed_date",fixedBillingDay:1,dueDay:10,asOfDate:"2026-11-01"};
+for(const [policy,allowed] of [
+  [undefined,false],[{},false],
+  [{PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:"tenant-b",PAYMENT_POLICY_DB:{}},false],
+  [{PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_TENANT_ID:"tenant-b"},false],
+  [{PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_DB:{}},false],
+  [{PAYMENT_POLICY_MODE:"unknown"},false],[{PAYMENT_POLICY_MODE:"owner_standalone"},true],
+]){
+  let writes=[];
+  const generatorDb={prepare(query){return {query,args:[],bind(...args){this.args=args;return this;},async first(){return {total_amount:50,sms_queued:0,email_queued:0};}}},async batch(statements){writes=statements;return statements.map(()=>({meta:{changes:1}}));}};
+  await monthlyGenerator.generateMonthlyInvoices(generatorDb,monthInput,policy);
+  assert.equal(writes.length,4);
+  assert.match(writes[0].query,/INSERT OR IGNORE INTO invoices/);
+  assert.deepEqual(writes[1].args,["fixture-run",allowed?1:0]);
+  assert.deepEqual(writes[2].args,["fixture-run",1]);
+  assert.equal(writes[3].args.at(-2),1);
+  // The SQL itself still checks the persisted master flag at write time.
+  const fixtureDb=new DatabaseSync(":memory:");
+  try{
+    fixtureDb.exec("CREATE TABLE settings(key TEXT,value TEXT); CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT,email TEXT); CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,billing_run_id TEXT); CREATE TABLE invoice_notification_queue(invoice_id INTEGER,channel TEXT,UNIQUE(invoice_id,channel)); INSERT INTO customers VALUES(1,'01700000000','fixture@example.invalid'); INSERT INTO invoices VALUES(1,1,'fixture-run'); INSERT INTO settings VALUES('sms_module_enabled','1');");
+    assert.equal(fixtureDb.prepare(writes[1].query).run(...writes[1].args).changes,allowed?1:0);
+    assert.equal(fixtureDb.prepare(writes[2].query).run(...writes[2].args).changes,1);
+    fixtureDb.exec("DELETE FROM invoice_notification_queue WHERE channel='sms'; UPDATE settings SET value='0';");
+    assert.equal(fixtureDb.prepare(writes[1].query).run(...writes[1].args).changes,0);
+  }finally{fixtureDb.close();}
+}
+assert.match(read("app/routes/api.billing-runs.tsx"),/}, env as Env & AuthEnv\);/);
+assert.match(monthly,/asOfDate:[^\n]+\n  }, policy\);/);
+assert.match(dispatch,/runScheduledMonthlyBilling\(env\.DB, new Date\(event\.scheduledTime\), env as Env & AuthEnv\)/);
+console.log("PASS: monthly SMS producer respects the installation policy and persisted OFF at insertion; invoice generation, email and requested audit retained.");
+
 // Execute the real queue selection, claim and quarantine SQL using SQLite.
 setting(key,"1");
 const quarantine=dispatch.match(/UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; manual review required'[\s\S]*?(?=`\)\.run\(\))/)?.[0];

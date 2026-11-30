@@ -84,7 +84,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       fixedBillingDay,
       dueDay,
       asOfDate: `${today.year}-${String(today.month).padStart(2,"0")}-${String(today.day).padStart(2,"0")}`
-    });
+    }, env as Env & AuthEnv);
     return Response.json({
       success: true,
       message: result.created ? "Monthly invoices generated" : "No eligible customers remained to bill for this month",

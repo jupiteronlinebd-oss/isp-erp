@@ -13,7 +13,17 @@ type MonthlyBillingInput = {
   asOfDate: string;
 };
 
-export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
+// Legacy contact and notification queue tables are installation-scoped.
+// Accept only trusted server bindings; an omitted or contradictory policy fails closed.
+type LegacySmsInstallationPolicy = {
+  PAYMENT_POLICY_MODE?: string;
+  PAYMENT_POLICY_TENANT_ID?: string;
+  PAYMENT_POLICY_DB?: unknown;
+};
+
+export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput, policy?: LegacySmsInstallationPolicy) {
+  const smsAllowed = input.notifySms && policy?.PAYMENT_POLICY_MODE === "owner_standalone"
+    && !policy.PAYMENT_POLICY_TENANT_ID && !policy.PAYMENT_POLICY_DB;
   // The fixed-date mode must stamp the configured billing date, not the first
   // of the month. Clamp 29–31 to the actual last day (including leap years).
   const [billingYear, billingMonth] = input.period.split("-").map(Number);
@@ -57,7 +67,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
       SELECT i.id, 'sms' FROM invoices i JOIN customers c ON c.id=i.customer_id
       WHERE i.billing_run_id=? AND ?=1 AND trim(coalesce(c.phone,''))<>''
         AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
-    `).bind(runId, input.notifySms ? 1 : 0),
+    `).bind(runId, smsAllowed ? 1 : 0),
     db.prepare(`
       INSERT OR IGNORE INTO invoice_notification_queue (invoice_id, channel)
       SELECT i.id, 'email' FROM invoices i JOIN customers c ON c.id=i.customer_id
@@ -89,7 +99,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
   };
 }
 
-export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
+export async function runScheduledMonthlyBilling(db: D1Database, now: Date, policy?: LegacySmsInstallationPolicy) {
   const settings = await db.prepare(`
     SELECT enabled,billing_day,billing_hour,billing_minute,due_day,notify_sms,notify_email,
       generation_mode,fixed_billing_day,invoice_due_day
@@ -119,6 +129,6 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
     notifySms: Boolean(settings.notify_sms), notifyEmail: Boolean(settings.notify_email),
     generationMode: mode, fixedBillingDay: fixedDay, dueDay,
     asOfDate: `${parts.year}-${parts.month}-${parts.day}`
-  });
+  }, policy);
 }
 
