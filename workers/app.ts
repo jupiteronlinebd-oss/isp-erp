@@ -1604,7 +1604,8 @@ export default {
       if (!permission && page !== "/field/tasks" && path !== "/api/field-tasks" && !staffNoc && !staffSearchRead && page !== "/customers/requests" && !ownProfileRequest && !selfPhotoRequest && !sessionLocationRequest && path !== "/api/nms" && path !== "/api/nms/ingest" && path !== "/api/nms/agent-config" && path !== "/api/mobile/session" && path !== "/api/reports" && page !== "/modules/reports" && path !== "/api/network-ingest/status" && path !== "/api/network-ingest/packet-loss" && path !== "/api/network-monitoring" && page !== "/network/traffic-graphs" && path !== "/api/network-traffic-graphs" && path !== "/api/customer-connection-control" && session.role !== "admin" && session.role !== "super_admin") {
         return securityHeaders(Response.json({ success: false, error: "Administrator permission required" }, { status: 403 }));
       }
-      if(!sessionLocationRequest){
+      // Identity and location endpoints must work before business modules are provisioned.
+      if(!sessionLocationRequest && page!=="/api/mobile/session"){
         try{await ensureScopeSchema(env.DB);}
         catch(error){
           console.error("scope_schema_unavailable",{reason:sessionVerifyReason(error),ray:request.headers.get("CF-Ray")});
