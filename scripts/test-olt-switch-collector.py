@@ -15,19 +15,38 @@ class CollectorTests(unittest.TestCase):
                      "profile":{"onu.admin":{"oid":"1.3.6.1.4.1.99.1","values":{"1":"up","2":"down"}}}}
         self.secrets={"rw":{"user":"agent","authProtocol":"SHA-256","privProtocol":"AES","auth":"fixture-auth","priv":"fixture-priv"}}
 
-    def test_identity_and_readback(self):
-        for observed,expected in [("up","failed"),("1","verified")]:
-            with patch.object(worker,"read_oid",side_effect=["fixture olt",observed]),patch.object(worker,"run_snmp") as transport,patch.object(worker,"post") as post:
-                worker.execute(self.policy,self.cfg,self.secrets)
-                self.assertEqual([x.args[1] for x in post.call_args_list],["authorize","ack"])
-                self.assertEqual(post.call_args.kwargs["status"],expected)
-                self.assertEqual(transport.call_args.args[-1],("i","1"))
+    def test_legacy_write_jobs_never_touch_transport_or_ack(self):
+        for operation in ("admin", "description", "unknown", None):
+            p = {**self.policy, "job": {**self.policy["job"], "operation": operation}}
+            with patch.object(worker, "private_session") as session, patch.object(worker, "run_snmp") as transport, patch.object(worker, "post") as post:
+                self.assertFalse(worker.execute(p, self.cfg, self.secrets))
+                session.assert_not_called()
+                transport.assert_not_called()
+                post.assert_not_called()
+
+    def test_transport_denies_mutation_even_if_called_directly(self):
+        with patch.object(worker.subprocess, "run") as transport:
+            for mode, extra in (("set", ("i", "1")), ("set", ()), ("unknown", ()), ("get", ("-c", "fixture"))):
+                with self.assertRaisesRegex(ValueError, "read-only"):
+                    worker.run_snmp(mode, "1.3.6.1.2.1.1.5.0", self.policy, self.cfg, {}, extra)
+            transport.assert_not_called()
+
+    def test_read_only_probe_uses_read_credential_and_exact_ack(self):
+        p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
+             "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
+                         "health.uptime": {"oid": "1.3.6.1.2.1.1.3.0"}}}
+        secrets = {"ro": self.secrets["rw"], "rw": None}
+        for values, status in [(["Fixture OLT", "12 days"], "verified"), ([None, "12 days"], "failed")]:
+            with patch.object(worker, "read_oid", side_effect=values), patch.object(worker, "post") as post:
+                self.assertTrue(worker.execute(p, self.cfg, secrets))
+                post.assert_called_once()
+                self.assertEqual(post.call_args.args[1], "ack")
+                self.assertEqual(post.call_args.kwargs["status"], status)
+                self.assertEqual(post.call_args.kwargs["id"], "j")
+                self.assertEqual(post.call_args.kwargs["lease"], "l")
+                self.assertEqual(post.call_args.kwargs["revision"], 9)
 
     def test_foreign_device(self):
-        with patch.object(worker,"read_oid",return_value="another olt"),patch.object(worker,"run_snmp") as transport,patch.object(worker,"post") as post:
-            worker.execute(self.policy,self.cfg,self.secrets)
-            transport.assert_not_called()
-            self.assertEqual(post.call_args.kwargs["status"],"failed")
         with self.assertRaises(ValueError):
             worker.target({**self.policy,"host":"another.invalid"},self.cfg)
 

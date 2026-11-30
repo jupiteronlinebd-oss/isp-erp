@@ -23,7 +23,7 @@ HEALTH = {"cpu": "cpu_usage_pct", "ram": "ram_usage_pct", "temperature": "temper
 MAP = {"pon": "pon_key", "mac": "mac_address", "username": "pppoe_username", "oper": "oper_status",
        "admin": "admin_status", "rx": "rx_power_dbm", "tx": "tx_power_dbm"}
 NUMERIC = {"cpu", "ram", "temperature", "rx", "tx"}
-OPS = {"get": "snmpget", "walk": "snmpwalk", "set": "snmpset"}
+OPS = {"get": "snmpget", "walk": "snmpwalk"}
 
 
 class Unreachable(RuntimeError):
@@ -99,6 +99,9 @@ def target(policy, cfg):
 
 
 def run_snmp(mode, oid, policy, cfg, env, extra=()):
+    # Reject every mutation mode and extra CLI argument before process creation.
+    if mode not in ("get", "walk") or extra:
+        raise ValueError("SNMP is read-only")
     root = oid.lstrip(".")
     if not OID.fullmatch(root):
         raise ValueError("Invalid OID")
@@ -171,41 +174,23 @@ def observation(policy, cfg, env):
 
 
 def execute(policy, cfg, credentials):
-    job=policy["job"]
-    mode="ro" if job["operation"]=="probe" else "rw"
-    result={"status":"failed"}
+    job = policy["job"]
+    # A stale ERP may offer a write job. Never authorize, execute or ACK
+    # it: a previous attempt may have an unknown outcome.
+    if job.get("operation") != "probe":
+        return False
+    result = {"status": "failed"}
     try:
-        with private_session(policy["version"],credentials[mode]) as env:
-            if mode=="ro":
-                desc,uptime=(read_oid(policy,cfg,env,policy["profile"]["health."+k]["oid"]) for k in ("description","uptime"))
-                if desc is None or uptime is None:
-                    raise RuntimeError("Probe verification failed")
-                result={"status":"verified","result":(desc+" · "+uptime)[:240]}
-            else:
-                if job["target_kind"] not in ("port","onu") or job["operation"] not in ("description","admin") or not INDEX.fullmatch(job["target_key"]):
-                    raise ValueError("Unsupported write operation")
-                identity=read_oid(policy,cfg,env,cfg["identity_oid"])
-                if not identity or identity!=cfg["expected_identity"]:
-                    raise ValueError("Device identity mismatch")
-                binding=policy["profile"][job["target_kind"]+"."+job["operation"]]
-                addr=binding["oid"]+"."+job["target_key"]
-                desired=job["desired"]
-                if job["operation"]=="admin":
-                    codes=[k for k,v in binding.get("values",{}).items() if v==desired and k.isdecimal()]
-                    if len(codes)!=1 or desired not in ("up","down"):
-                        raise ValueError("Ambiguous admin state")
-                    kind,value="i",codes[0]
-                else:
-                    kind,value="s",desired
-                post(cfg,"authorize",revision=policy["revision"],id=job["id"],lease=job["lease"])
-                run_snmp("set",addr,policy,cfg,env,(kind,value))
-                observed=read_oid(policy,cfg,env,addr)
-                if observed!=value:
-                    raise RuntimeError("Readback mismatch")
-                result={"status":"verified","readback":desired}
+        with private_session(policy["version"], credentials["ro"]) as env:
+            desc, uptime = (read_oid(policy, cfg, env, policy["profile"]["health." + k]["oid"])
+                            for k in ("description", "uptime"))
+            if desc is None or uptime is None:
+                raise RuntimeError("Probe verification failed")
+            result = {"status": "verified", "result": (desc + " · " + uptime)[:240]}
     except (KeyError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
         pass
-    post(cfg,"ack",revision=policy["revision"],id=job["id"],lease=job["lease"],**result)
+    post(cfg, "ack", revision=policy["revision"], id=job["id"], lease=job["lease"], **result)
+    return True
 
 
 def cycle(cfg):

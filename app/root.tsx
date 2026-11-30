@@ -478,17 +478,9 @@ export default function App() {
             <NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>
           </section>}
           {sessionRole && <section className="j-nav-group">
-            <div className="j-nav-label">JOS AI</div>
-            <NavLink to="/jos-ai"><span className="j-nav-icon">✧</span>{t("Jos AI Assistant")}</NavLink>
-          </section>}
-          {sessionRole && <section className="j-nav-group">
             <div className="j-nav-label">MOBILE APP</div>
             <a href="/mobile-app/" target="_blank" rel="noreferrer"><span className="j-nav-icon">▣</span>Open Mobile App</a>
             <a href="/mobile-app/android.apk"><span className="j-nav-icon">↓</span>Download Android APK</a>
-          </section>}
-          {sessionRole === "super_admin" && <section className="j-nav-group">
-            <div className="j-nav-label">JOS AI CONTROL</div>
-            <NavLink to="/jos-ai-logs"><span className="j-nav-icon">✧</span>{t("Jos AI Activity & Logs")}</NavLink>
           </section>}
           <AppearanceShortcut placement="pin_left_sidebar" label={appearanceLabel}/>
         </nav>
