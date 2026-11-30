@@ -1133,6 +1133,7 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
     measurement_send = measurement_send or measurement_post
     collection_enabled = config.get("allow_router_collection") is True
     seen, telemetry, cursor, manifest_identity = set(), set(), 0, None
+    approved_entries = []
     summary = {"state": "checked", "version": version, "routers": 0,
                "passed": 0, "failed": 0, "unavailable": 0, "collection_active": False}
     # Receipt recovery is independent of current grants and collection policy.
@@ -1177,56 +1178,64 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
                 raise ValueError("duplicate or invalid mapping")
             seen.add(inv)
             telemetry.add(tid)
-            summary["routers"] += 1
-            try:
-                grant = request(config["endpoint"], inv, token)
-                if not exact_fields(grant, {"success": True, "router_id": inv, "telemetry_router_id": tid,
-                                            "collection_active": False, "erp_ingest_verified": False},
-                                    ("success", "router_id", "telemetry_router_id",
-                                     "collection_active", "erp_ingest_verified")):
-                    raise ValueError("grant mapping mismatch")
-                # A stage/edit between manifest and grant must not test or ACK
-                # the new revision under metadata from the previous revision.
-                if (not isinstance(item.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", item["revision"])
-                        or grant.get("revision") != item["revision"]):
-                    raise ValueError("manifest superseded; retry next cycle")
-                # A finished exact receipt deliberately contains no credential
-                # or endpoint fields. It needs no socket and no duplicate ACK.
-                if grant.get("result") in ("passed", "failed"):
-                    summary[grant["result"]] += 1
-                    if collection_enabled and grant["result"] == "passed" and item.get("collection") is not None:
-                        try:
-                            outcome = collect_router(config, token, item, probe, measurement_fetch, run,
-                                                     measurement_send, state_root, clock)
-                            summary["measurements_replayed" if outcome == "replayed" else "measurements_committed"] += 1
-                        except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
-                            summary["measurements_unavailable"] += 1
-                    continue
-                if (not exact_fields(grant, item,
-                        ("transport", "access_mode", "host", "port", "tls_server_name",
-                         "public_plain_api_confirmed", "source_restriction_confirmed", "private_route_confirmed"))
-                        or probe.optional_test_serial(grant) != probe.optional_test_serial(item)):
-                    raise ValueError("manifest superseded; retry next cycle")
-                local = local_for_grant(config, grant, probe)
-
-                def exact_request(endpoint, router_id, secret, body=None):
-                    if endpoint != config["endpoint"] or router_id != inv or secret != token:
-                        raise ValueError("request mismatch")
-                    return grant if body is None else request(endpoint, router_id, secret, body)
-
-                result = probe.sync_test_once(config["endpoint"], local, token, request=exact_request, run=run)
-                if result.get("result") not in ("passed", "failed"):
-                    raise ValueError("unexpected test result")
-                summary[result["result"]] += 1
-            except (OSError, ValueError, TypeError, KeyError, EOFError, http.client.HTTPException):
-                summary["unavailable"] += 1
+            approved_entries.append(item)
         next_cursor = page.get("next_cursor")
         if next_cursor is None:
-            return summary
+            break
         if type(next_cursor) is not int or next_cursor <= cursor:
             raise ValueError("invalid manifest cursor")
         cursor = next_cursor
-    raise ValueError("host manifest exceeds configured limit")
+    else:
+        raise ValueError("host manifest exceeds configured limit")
+
+    # Finish validating the bounded snapshot before any grant, polling or ACK.
+    # Per-router fresh grant/revision checks below remain mandatory.
+    for item in approved_entries:
+        inv, tid = item["router_id"], item["telemetry_router_id"]
+        summary["routers"] += 1
+        try:
+            grant = request(config["endpoint"], inv, token)
+            if not exact_fields(grant, {"success": True, "router_id": inv, "telemetry_router_id": tid,
+                                        "collection_active": False, "erp_ingest_verified": False},
+                                ("success", "router_id", "telemetry_router_id",
+                                 "collection_active", "erp_ingest_verified")):
+                raise ValueError("grant mapping mismatch")
+            # A stage/edit between manifest and grant must not test or ACK
+            # the new revision under metadata from the previous revision.
+            if (not isinstance(item.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", item["revision"])
+                    or grant.get("revision") != item["revision"]):
+                raise ValueError("manifest superseded; retry next cycle")
+            # A finished exact receipt deliberately contains no credential
+            # or endpoint fields. It needs no socket and no duplicate ACK.
+            if grant.get("result") in ("passed", "failed"):
+                summary[grant["result"]] += 1
+                if collection_enabled and grant["result"] == "passed" and item.get("collection") is not None:
+                    try:
+                        outcome = collect_router(config, token, item, probe, measurement_fetch, run,
+                                                 measurement_send, state_root, clock)
+                        summary["measurements_replayed" if outcome == "replayed" else "measurements_committed"] += 1
+                    except (OSError, ValueError, TypeError, KeyError, EOFError, OverflowError, http.client.HTTPException):
+                        summary["measurements_unavailable"] += 1
+                continue
+            if (not exact_fields(grant, item,
+                    ("transport", "access_mode", "host", "port", "tls_server_name",
+                     "public_plain_api_confirmed", "source_restriction_confirmed", "private_route_confirmed"))
+                    or probe.optional_test_serial(grant) != probe.optional_test_serial(item)):
+                raise ValueError("manifest superseded; retry next cycle")
+            local = local_for_grant(config, grant, probe)
+
+            def exact_request(endpoint, router_id, secret, body=None):
+                if endpoint != config["endpoint"] or router_id != inv or secret != token:
+                    raise ValueError("request mismatch")
+                return grant if body is None else request(endpoint, router_id, secret, body)
+
+            result = probe.sync_test_once(config["endpoint"], local, token, request=exact_request, run=run)
+            if result.get("result") not in ("passed", "failed"):
+                raise ValueError("unexpected test result")
+            summary[result["result"]] += 1
+        except (OSError, ValueError, TypeError, KeyError, EOFError, http.client.HTTPException):
+            summary["unavailable"] += 1
+    return summary
 
 
 def self_test():
