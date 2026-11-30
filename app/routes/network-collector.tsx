@@ -9,21 +9,31 @@ import OracleSetupCard from "../components/OracleSetupCard";
 import {useUiLanguage} from "../lib/use-ui-language";
 import "./network-olt-switch.css";
 
+async function optionalSource<T>(name:string, query:Promise<D1Result<T>>) {
+  try {
+    return {rows:(await query).results,available:true};
+  } catch(error) {
+    const missing=String(error).match(/no such table:\s*(?:main\.)?([\w]+)/i);
+    if(missing?.[1]!==name) throw error;
+    return {rows:[] as T[],available:false};
+  }
+}
+
 export async function loader({context,request}:LoaderFunctionArgs) {
   const env=context.cloudflare.env as CatalogEnv;
   await requireCollector(env,request);
   const [profiles,seeds,adapters]=await Promise.all([
     catalogRows(env,false),
-    env.DB.prepare("SELECT profile_key,label,oid_map FROM network_olt_mib_templates ORDER BY label").all<{profile_key:string;label:string;oid_map:string}>(),
-    env.DB.prepare("SELECT adapter_code,protocol_name FROM hrm_device_adapters WHERE is_enabled=1 ORDER BY protocol_name").all<{adapter_code:string;protocol_name:string}>()
+    optionalSource("network_olt_mib_templates", env.DB.prepare("SELECT profile_key,label,oid_map FROM network_olt_mib_templates ORDER BY label").all<{profile_key:string;label:string;oid_map:string}>()),
+    optionalSource("hrm_device_adapters", env.DB.prepare("SELECT adapter_code,protocol_name FROM hrm_device_adapters WHERE is_enabled=1 ORDER BY protocol_name").all<{adapter_code:string;protocol_name:string}>())
   ]);
-  return {shared:!!env.COLLECTOR_CATALOG_DB,profiles,seeds:seeds.results.map(s=>({id:s.profile_key,label:s.label,profile:JSON.parse(s.oid_map) as Profile})).filter(s=>validProfile(s.profile)),adapters:adapters.results};
+  return {shared:!!env.COLLECTOR_CATALOG_DB,profiles,templatesAvailable:seeds.available,adaptersAvailable:adapters.available,seeds:seeds.rows.map(s=>({id:s.profile_key,label:s.label,profile:JSON.parse(s.oid_map) as Profile})).filter(s=>validProfile(s.profile)),adapters:adapters.rows};
 }
 function blank():CollectorPreset {
   return {name:"",deviceType:"",vendor:"",model:"",driver:"OLT",port:null,interval:null,transport:null,adapter:"",mappings:{}};
 }
 export default function Collector() {
-  const {shared,profiles,seeds,adapters}=useLoaderData<typeof loader>();
+  const {shared,profiles,seeds,adapters,templatesAvailable,adaptersAvailable}=useLoaderData<typeof loader>();
   const revalidate=useRevalidator();
   const {language}=useUiLanguage();
   const [edit,setEdit]=useState<PresetRow|null>(null),[driver,choose]=useState<Driver>("OLT");
@@ -48,6 +58,8 @@ export default function Collector() {
   return <main data-section-key="collector" className="os-page"><h1>Collector</h1>
     <section data-section-key="ubuntu-collector"><h2>Ubuntu Collector</h2><OracleSetupCard/></section>
     <section data-section-key="collector-profiles"><h2>Vendor MIB &amp; device profiles</h2><p>{shared?"Published profiles are available to connected ISPs.":"Profiles are available on this installation."}</p>
+    {!templatesAvailable&&<p role="status">Vendor templates are unavailable on this installation. You can still enter numeric OID mappings.</p>}
+    {driver==="attendance"&&!adaptersAvailable&&<p role="status">Attendance adapters are unavailable on this installation.</p>}
     <button type="button" disabled={saving} onClick={()=>open({id:crypto.randomUUID(),revision:0,published:false,preset:blank()})}>Add profile</button>
     {profiles.length>0&&<ul>{profiles.map(row=><li key={row.id}><button type="button" disabled={saving} onClick={()=>open(row)}>{row.preset.name}</button> · {row.preset.deviceType} · {row.published?"Published":"Draft"} · v{row.revision}</li>)}</ul>}
     {edit&&<form key={edit.id} onSubmit={save}><fieldset className="os-form" disabled={saving}>
