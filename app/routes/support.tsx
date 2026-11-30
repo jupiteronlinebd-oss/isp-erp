@@ -7,7 +7,9 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as Env & AuthEnv;
- const session=await getStaffSession(env,request);
+ let session:Awaited<ReturnType<typeof getStaffSession>>;
+ try{session=await getStaffSession(env,request,false,{throwOnError:true});}
+ catch{throw new Response("Session verification temporarily unavailable; retry shortly",{status:503,headers:{"Cache-Control":"private, no-store"}});}
  if(!session||!["admin","super_admin"].includes(session.role))throw new Response("Administrator access required",{status:403});
  const db=env.DB;
  const selectedTicket=Number(new URL(request.url).searchParams.get("ticket")) || 0;
