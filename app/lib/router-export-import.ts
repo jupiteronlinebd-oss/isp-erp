@@ -1,4 +1,4 @@
-export function routerExportRows(text:string){
+export function routerExportRows(text:string,maxRows=5000){
  let section="",rows:Record<string,string>[]=[];
  for(const original of text.replace(/\\\r?\n[ \t]*/g,"").split(/\r?\n/)){
   let line=original.trim();
@@ -18,7 +18,7 @@ export function routerExportRows(text:string){
   }
   if(!fields.name||(fields.service&&!["pppoe","any"].includes(fields.service)))continue;
   rows.push({username:fields.name,name:fields.comment||"",client_code:"",phone:""});
-  if(rows.length>500)throw Error("Import at most 500 accounts at a time.");
+  if(rows.length>maxRows)throw Error("This file exceeds the configured row limit.");
  }
  if(!rows.length)throw Error("No PPPoE secret records found.");
  return rows;
