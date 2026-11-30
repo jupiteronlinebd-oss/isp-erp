@@ -423,6 +423,10 @@ const oracleCurrentActorSQL=`EXISTS(SELECT 1 FROM staff actor LEFT JOIN hrm_staf
 async function oracleManagementSnapshotHash(regRaw:string,testRaw:string,managementRaw:string,approvalRaw:string){
  return digestHex(JSON.stringify(["oracle-management-v1",regRaw,testRaw,managementRaw,approvalRaw]));
 }
+// The canonical main maintenance policy must be present in the integrated schema.
+// Missing schema or a foreign/invalid policy fails closed for new Oracle writes.
+// Apply within every reservation/issue/check/consume statement, never to ACK recovery.
+const oracleMaintenanceClearSQL=`NOT EXISTS(SELECT 1 FROM router_maintenance_policies mp WHERE mp.router_id=r.id AND (mp.paused IS NOT 0 OR NOT EXISTS(SELECT 1 FROM reseller_wallet_installation mi WHERE mi.singleton=1 AND mi.tenant_id=mp.tenant_id)))`;
 const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
  (attempt,customer_id,router_id,telemetry_router_id,control_version,actor_staff_id,branch_id,pop_id,desired_state,pppoe_username,generation,revision,test_revision,grant_snapshot_hash)
  SELECT ?,ctrl.customer_id,?,?,ctrl.version,ctrl.requested_by_staff_id,r.branch_id,r.pop_id,ctrl.desired_state,trim(c.username),?,?,?,?
@@ -444,6 +448,7 @@ const reserveOracleAttemptSQL=`INSERT INTO mikrotik_oracle_command_attempts
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND ${routerSnapshotSQL}
+ AND ${oracleMaintenanceClearSQL}
  AND ${oracleCurrentActorSQL}`;
 export async function reserveOraclePppoeAttempt(env:OracleSyncEnv,routerId:number,customerId:number,actor:number,version:number,desired:"on"|"off",dispatchLockToken:string){
  // The eventual caller MUST first enforce current tenant/device/actor RBAC
@@ -657,6 +662,7 @@ const oracleManagementCurrentIntentSQL=`a.generation=? AND a.revision=? AND a.te
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
  AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+ AND ${oracleMaintenanceClearSQL}
  AND ${oracleCurrentActorSQL}`;
 const oracleManagementAuthorizationGuard=`attempt=? AND token_hash=? AND binding_json=?
  AND EXISTS(SELECT 1 FROM mikrotik_oracle_command_attempts a
