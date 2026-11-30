@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: D1 Switch CCTV FIFO storage guard
 
 on:
@@ -14,7 +15,7 @@ concurrency:
 
 jobs:
   guard:
-    runs-on: windows-latest
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 10
     steps:
       - name: Checkout source

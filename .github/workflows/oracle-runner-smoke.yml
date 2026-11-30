@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: Oracle runner read-only smoke check
 
 on:

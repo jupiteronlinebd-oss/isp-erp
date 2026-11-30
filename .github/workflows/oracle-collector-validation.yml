@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 # Read-only validation lane on the registered Oracle ARM64 runner.
 name: Oracle collector validation (manual)
 on:
