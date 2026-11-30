@@ -1346,20 +1346,24 @@ type InvoiceNoticeRow = {
 
 async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void> {
   const db=env.DB;
+  // An interrupted SMS submission may already have reached its provider. Never
+  // automatically replay it without provider-confirmed idempotency.
+  await db.prepare(`UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; manual review required',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='sms' AND status='sending' AND updated_at<datetime('now','-30 minutes')`).run();
   const {results}=await db.prepare(`
     SELECT q.id,q.invoice_id,q.channel,q.attempts,q.status,q.updated_at,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
       i.invoice_number,i.amount,i.due_date
     FROM invoice_notification_queue q
     JOIN invoices i ON i.id=q.invoice_id
     JOIN customers c ON c.id=i.customer_id
-    WHERE ((q.status IN ('queued','failed') AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
-       OR (q.status='sending' AND q.updated_at<datetime('now','-30 minutes')))
+    WHERE ((q.status='queued' AND (q.channel<>'sms' OR q.attempts=0) AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
+       OR (q.channel<>'sms' AND q.status='failed' AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')) AND q.attempts<4)
+       OR (q.channel<>'sms' AND q.status='sending' AND q.updated_at<datetime('now','-30 minutes')))
       AND (q.channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1'))
     ORDER BY q.id LIMIT ?
   `).bind(limit).all<InvoiceNoticeRow>();
 
   for(const row of results||[]) {
-    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND status=? AND attempts=? AND updated_at=? AND (channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')) AND ((status IN ('queued','failed') AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (status='sending' AND updated_at<datetime('now','-30 minutes')))`)
+    const claim=await db.prepare(`UPDATE invoice_notification_queue SET status='sending',attempts=attempts+1,updated_at=datetime('now') WHERE id=? AND status=? AND attempts=? AND updated_at=? AND (channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')) AND ((status='queued' AND (channel<>'sms' OR attempts=0) AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (channel<>'sms' AND status='failed' AND (next_attempt_at IS NULL OR next_attempt_at<=datetime('now')) AND attempts<4) OR (channel<>'sms' AND status='sending' AND updated_at<datetime('now','-30 minutes')))`)
       .bind(row.id,row.status,row.attempts,row.updated_at).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
@@ -1388,8 +1392,9 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
     }
     const notConfigured=result.error?.toLowerCase().includes("not configured")===true;
     const status=result.success?"sent":notConfigured?"not_configured":"failed";
+    if(row.channel==="sms"&&status==="failed")result.error="SMS delivery not confirmed; manual review required";
     const retryHours=[1,6,24][Math.min(attempts-1,2)];
-    const retryAt=status==="failed"&&attempts<4?`datetime('now','+${retryHours} hours)`:null;
+    const retryAt=row.channel!=="sms"&&status==="failed"&&attempts<4?`datetime('now','+${retryHours} hours)`:null;
     await db.batch([
       db.prepare("INSERT INTO invoice_notifications(invoice_id,channel,recipient,status,detail) VALUES(?,?,?,?,?)")
         .bind(row.invoice_id,row.channel,row.channel==="sms"?(row.phone||"missing"):(row.email||"missing"),status,result.error||null),
