@@ -123,6 +123,7 @@ GitHub API থেকে PR state যাচাই করা হয়েছে। **
 | [#949](https://github.com/jupiteronlinebd-oss/isp-erp/pull/949) | SNMP write-denial policy | Open draft |
 | [#950](https://github.com/jupiteronlinebd-oss/isp-erp/pull/950) | Collector profiles / network navigation | Open |
 | [#951](https://github.com/jupiteronlinebd-oss/isp-erp/pull/951) | Cancel import preview | Open draft |
+| [#952](https://github.com/jupiteronlinebd-oss/isp-erp/pull/952) | Phase-2 completion: backup authentication, Turbo rate fingerprints, remaining integrations and local verification | Open — ready for review |
 <!-- PR-INVENTORY-END -->
 
-এই completion branch-এর নতুন PR তৈরি হওয়ার পরে তার নম্বরও একই inventory-তে যোগ করা হবে। বিস্তারিত head SHA, branch ও merge metadata: [PR inventory JSON](enterprise-phase2-pr-inventory.json)।
+**মোট ৩৩টি PR: ৮টি merged, ২৩টি open draft এবং ২টি open ready-for-review (#950, #952)।** এই completion-এর PR [#952](https://github.com/jupiteronlinebd-oss/isp-erp/pull/952); implementation commit `f04fdc865a00458a9a4a164f1e5c0d781170405a`। রিপোর্টের metadata commit code পরিবর্তন করে না। বিস্তারিত head SHA, branch ও merge metadata: [PR inventory JSON](enterprise-phase2-pr-inventory.json)।

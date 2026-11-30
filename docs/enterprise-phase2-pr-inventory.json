@@ -354,6 +354,25 @@
       "head_sha": "9bc207613043fa752d06a63b4c910e8eecf7a7b3",
       "head_ref": "fix/client-bulk-import-cancel-preview",
       "base_ref": "main"
+    },
+    {
+      "number": 952,
+      "title": "Complete Phase-2 backup authentication, Turbo rate guards and local verification",
+      "url": "https://github.com/jupiteronlinebd-oss/isp-erp/pull/952",
+      "state": "open",
+      "draft": false,
+      "merged_at": null,
+      "head_sha_at_creation": "f04fdc865a00458a9a4a164f1e5c0d781170405a",
+      "head_ref": "feat/enterprise-phase2-completion-20261201",
+      "base_ref": "main",
+      "feature": "Phase-2 completion: backup authentication, rate fingerprints, demo, retention, ONU, accounting and local verification"
     }
-  ]
+  ],
+  "counts": {
+    "total": 33,
+    "merged": 8,
+    "open_draft": 23,
+    "open_ready_for_review": 2
+  },
+  "completion_implementation_commit": "f04fdc865a00458a9a4a164f1e5c0d781170405a"
 }
