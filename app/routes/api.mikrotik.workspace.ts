@@ -1,3 +1,4 @@
+import {readRouterLiveReadings} from "../lib/mikrotik-collection.server";
 import {readRouterCard} from "../lib/router-card.server";
 import {deviceOverrides,effectiveRouterPolicy} from "../lib/device-visibility.server";
 import {monitorPath,snmpProfile,saveSnmpProfile} from "../lib/mikrotik-monitor.server";
@@ -43,6 +44,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   const collection=await routerCollection(env.DB,"inventory",id);
   if((tab==="discovery"||tab==="unmapped")&&!collection.discovery)return unavailable(403,"Discovery is off.");
   const db=env.DB;
+  if(tab==="routers"&&url.searchParams.get("readings")==="1")return response(await readRouterLiveReadings(db,id,collection));
   const telemetry=collection.monitoring?await db.prepare(`SELECT t.routeros_version,t.uptime,t.cpu_load,t.free_memory,t.total_memory,t.received_at
    FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id
    WHERE n.mikrotik_router_id=? AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1`).bind(id).first():null;

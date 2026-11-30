@@ -72,6 +72,8 @@ export default [
   route("customers/:customerId/edit", "routes/customers.$customerId.edit.tsx"),
   route("customers/:customerId", "routes/customers.$customerId.tsx"),
   route("network", "routes/network.tsx"),
+  route("network/collector","routes/network-collector.tsx"),
+  route("api/collector/profiles","routes/api.collector-profiles.ts"),
   route("network/olt-switch","routes/network-olt-switch.tsx"),
   route("api/olt-switches/*","routes/api.olt-switches.ts"),
   route("api/collector/olt-telemetry","routes/api.collector-olt-telemetry.ts"),

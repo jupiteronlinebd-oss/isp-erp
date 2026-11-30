@@ -1,5 +1,7 @@
 import type { UiNavItem } from "./ui-types";
 
+const canonicalRoute=(route:string)=>route==="modules-network"?"network-olt-router-discovery":route;
+
 export type MenuAliases = Record<string, string[]>;
 
 export function menuNodes(items: UiNavItem[]): UiNavItem[] {
@@ -18,7 +20,8 @@ export function canonicalMenu(items: UiNavItem[]): UiNavItem[] {
     parent: UiNavItem | undefined,
     inherited: boolean,
   ) {
-    for (const source of nodes) {
+    for (const entry of nodes) {
+      const source=entry.routeKey?{...entry,routeKey:canonicalRoute(entry.routeKey)}:entry;
       let node =
         byKey.get(source.key) ||
         (source.routeKey ? byRoute.get(source.routeKey) : undefined);
@@ -44,14 +47,16 @@ export function menuAliases(
   items: UiNavItem[],
   previous: MenuAliases = {},
 ): MenuAliases {
-  const aliases = new Map(
-    Object.entries(previous).map(([route, keys]) => [route, new Set(keys)]),
-  );
+  const aliases = new Map<string,Set<string>>();
+  for(const [route,keys] of Object.entries(previous)){
+    const key=canonicalRoute(route);aliases.set(key,new Set([...(aliases.get(key)??[]),...keys]));
+  }
   for (const n of menuNodes(items)) {
     if (!n.routeKey) continue;
-    const keys = aliases.get(n.routeKey) || new Set<string>();
+    const route=canonicalRoute(n.routeKey);
+    const keys = aliases.get(route) || new Set<string>();
     keys.add(n.key);
-    aliases.set(n.routeKey, keys);
+    aliases.set(route, keys);
   }
   return Object.fromEntries(
     [...aliases].map(([route, keys]) => [route, [...keys]]),

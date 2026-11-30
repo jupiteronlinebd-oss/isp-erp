@@ -136,11 +136,11 @@ const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(r
 assert.equal(sectionLinks(null,[]).length,0);
 assert.equal(sectionLinks('staff',['billing.view']).length,0);
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
-assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
 assert.ok(!sectionLinks('staff',['billing.view']).includes('/network/online-clients?view=network'));
 const renderNetworkView=search=>renderToStaticMarkup(React.createElement(networkNavModule.NetworkManagementNav,{role:'staff',permissions:['customers.view'],pathname:'/network/online-clients',hash:'',search,lang:'en',t:value=>value}));
 const compactNav=renderNetworkView('?view=network&q=sample');
-assert.match(compactNav,/href="\/network\/online-clients\?view=network"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients\?view=network"/);
+assert.match(compactNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);
 assert.equal((compactNav.match(/aria-current="page"/g)||[]).length,1);
 const standardNav=renderNetworkView('?q=sample');
 assert.match(standardNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);

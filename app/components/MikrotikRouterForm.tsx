@@ -1,3 +1,5 @@
+import {collectionFeatures,collectionLabels} from "../lib/mikrotik-collection";
+import {CollectorPresetSelect} from "./CollectorPresetSelect";
 import {useEffect,useState} from "react";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
 import {blankEndpoint,emptyRouter,routerRoles,type EndpointKey,type EndpointDraft,type RouterDraft} from "../lib/mikrotik-router-form";
@@ -29,10 +31,11 @@ export function MikrotikRouterForm({id,branches,pops,close,saved,visibleModes}:N
   }catch(e){setError(e instanceof Error?e.message:"Save failed.")}finally{setBusy(false)}
  }
  return <form onSubmit={e=>{e.preventDefault();void save(e.currentTarget)}}><fieldset disabled={busy}><legend>Router &amp; location</legend>
+  {!id&&<CollectorPresetSelect driver="mikrotik" accept={p=>!!p.transport&&(!visibleModes||visibleModes.includes(p.transport))} apply={p=>set({...d,policy:{...d.policy,interval:p.interval,routes:d.policy.routes.map(r=>({...r,enabled:r.key===p.transport}))}})}/>}
   <label>Router name<input autoFocus maxLength={80} value={d.name} onChange={e=>set({...d,name:e.target.value})} required/></label>
   <label>Router type<select value={d.role} onChange={e=>set({...d,role:e.target.value as RouterDraft["role"]})}>{routerRoles.map(role=><option key={role}>{role}</option>)}</select></label>
   <NetworkLocationFields branches={branches} pops={pops} initial={d} allowUnassigned/>
- </fieldset><fieldset disabled={busy}><legend>Connection modes &amp; failover</legend>
+ </fieldset><fieldset disabled={busy}><legend>Monitoring for this router</legend>{collectionFeatures.map(k=><label key={k}><input type="checkbox" checked={d.collection[k]} onChange={e=>set({...d,collection:{...d.collection,[k]:e.target.checked}})}/>{collectionLabels[k]}</label>)}</fieldset><fieldset disabled={busy}><legend>Connection modes &amp; failover</legend>
  {(!visibleModes||visibleModes.includes("outbound_agent"))&&<button type="button" onClick={()=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(r=>({...r,enabled:r.key==="outbound_agent"}))}})}>Agent only / Behind NAT</button>}
  <button type="button" onClick={()=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(r=>({...r,enabled:!visibleModes||visibleModes.includes(r.key)}))}})}>{visibleModes?"Enable available modes":"Enable all six"}</button>
  {d.policy.routes.map((r,i)=>visibleModes&&!visibleModes.includes(r.key)?null:<div className="mk-w-policy" key={r.key}><label><input type="checkbox" checked={r.enabled} onChange={e=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(m=>m.key===r.key?{...m,enabled:e.target.checked}:m)}})}/>{transports[r.key]}</label>

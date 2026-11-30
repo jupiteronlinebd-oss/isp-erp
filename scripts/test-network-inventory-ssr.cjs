@@ -342,7 +342,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
-  assert.deepEqual(Array.from(network.children,item=>item.label),['Network & Device Management','Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Online Clients Monitoring']);
+  assert.deepEqual(Array.from(network.children,item=>item.label),['Network & Device Management','Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Clients & ONU']);
   assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[7,0,2,4,5,6,1,3]);
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
@@ -352,7 +352,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(!JSON.stringify(network).includes('/modules/mikrotik/telemetry/setup'));
   const shell=fs.readFileSync('app/root.tsx','utf8');
   assert.ok(!shell.includes('mikrotik-workspace-tabs'));
-  assert.ok(shell.includes('<details className="j-monitor-menu"'),'The original header shortcut remains available');
+  assert.ok(!shell.includes('<details className="j-monitor-menu"'),'Network destinations live in the vertical sidebar');
   assert.match(shell,/data-menu-key=\{item\.label\}/,'The original Network appearance identity remains stable');
   assert.ok(shell.includes('<StaffAccountMenu')&&shell.includes('className="j-language-tabs"')&&shell.includes('aria-label="Open tickets"')&&shell.includes('aria-label="Unpaid invoices"'));
   assert.ok(fs.readFileSync('app/routes/_index.tsx','utf8').includes('<Link to="/network"><span>⌁</span><span>{tr("Network")}</span></Link>'),'The existing dashboard shortcut remains Network');
@@ -455,8 +455,9 @@ async function verifyGlobalNetworkNavigation() {
     'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
   };
   for(const [key,to] of Object.entries(stableRoutes)){
-    assert.ok(routes.includes(routeKey(to)),to+' remains reachable');
-    assert.ok(catalog.defaultMenuAliases[routeKey(to)].includes(key),key+' retains its destination permission');
+    const canonical=to==='/modules/network'?routeKey('/network/olt-router-discovery'):routeKey(to);
+    assert.ok(routes.includes(canonical),to+' remains reachable');
+    assert.ok(catalog.defaultMenuAliases[canonical].includes(key),key+' retains its destination permission');
   }
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
 
