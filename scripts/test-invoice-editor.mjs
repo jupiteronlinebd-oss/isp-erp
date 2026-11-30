@@ -30,6 +30,39 @@ async function load(file){
   return module;
 }
 async function namespace(file){const module=await load(path.resolve(file));if(module.status!=='evaluated')await module.evaluate();return module.namespace;}
+
+ // Validate the actual UI response guard without executing a live invoice mutation.
+ {
+   const source = readFileSync('app/components/CustomerBillsPanel.tsx','utf8');
+   const start = source.indexOf('function parseBillSaveResponse(');
+   const end = source.indexOf('/** The same issued-bill editor', start);
+   assert.ok(start >= 0 && end > start, 'Bill-save response guard extraction');
+   const parse = vm.runInThisContext(stripTypeScriptTypes(source.slice(start,end),{mode:'strip'})+'\nparseBillSaveResponse');
+   const good = { success:true, customer_id:7, invoice_id:11 };
+   const cases = [
+     [good,7,null,true,{success:true,packageUpdated:false}],
+     [{...good,current_package_updated:true},7,11,true,{success:true,packageUpdated:true}],
+     [{...good,current_package_updated:false},7,11,true,{success:true,packageUpdated:false}],
+     [{success:false,message:'Denied'},7,11,false,{success:false,message:'Denied'}],
+     [{error:'Conflict'},7,11,false,{success:false,message:'Conflict'}],
+     [{success:false,message:{bad:true},error:'Safe error'},7,11,true,{success:false,message:'Safe error'}],
+     [{...good,message:'Unexpected status'},7,11,false,{success:false,message:'Unexpected status'}],
+     [null,7,null,true,'throw'],[[],7,null,true,'throw'],['invalid',7,null,true,'throw'],
+     [{...good,success:'true'},7,null,true,'throw'],[{...good,customer_id:8},7,null,true,'throw'],
+     [{...good,customer_id:'7'},7,null,true,'throw'],[{...good,invoice_id:12},7,11,true,'throw'],
+     [{...good,invoice_id:0},7,null,true,'throw'],[{...good,invoice_id:undefined},7,null,true,'throw'],
+     [{...good,invoice_id:'11'},7,null,true,'throw'],[{...good,invoice_id:11.5},7,null,true,'throw'],
+     [{...good,current_package_updated:'false'},7,11,true,'throw'],[{...good,current_package_updated:null},7,11,true,'throw']
+   ];
+   for (const [value,customerId,invoiceId,ok,expected] of cases) {
+     if (expected === 'throw') assert.throws(()=>parse(value,customerId,invoiceId,ok),TypeError);
+     else assert.deepEqual(parse(value,customerId,invoiceId,ok),expected);
+   }
+   assert.match(source,/parseBillSaveResponse\(body, customerId, invoice\?\.id \?\? null, response\.ok\)/);
+   assert.match(source,/if \(uncertain\) setStale\(true\)/);
+   console.log('PASS bill-save response identity and malformed outcome guard (20 cases).');
+ }
+
 const route=await namespace('app/routes/api.invoices.tsx');
 const helper=await namespace('app/lib/invoice-editor.server.ts');
 const layout=await namespace('app/lib/list-layout.ts');
