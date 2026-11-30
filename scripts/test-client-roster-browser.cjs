@@ -741,6 +741,7 @@ async function main() {
         console.error('FAIL '+failures.at(-1));
       }finally{await page.close();}
     }
+    await require('./test-settings-sidebar-resize.cjs')(browser,origin);
     await verifyClientFormParity(browser);
     for (const name of ['customers', 'billing', 'monitoring']) for (const width of [1536, 1440, 390, 360]) for (const theme of ['light', 'dark']) {
       const page = await browser.newPage({ viewport: { width, height: width > 1000 ? 960 : 844 }, deviceScaleFactor: 1 });

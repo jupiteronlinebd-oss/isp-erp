@@ -1,0 +1,63 @@
+const assert = require('node:assert/strict');
+
+module.exports = async function checkSettingsSidebar(browser, origin) {
+  const page = await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(5000);
+  const toggle = page.locator('.j-menu-toggle');
+  const sidebar = page.locator('.j-sidebar');
+  const backdrop = page.locator('.j-sidebar-backdrop');
+  const settings = sidebar.locator('summary[data-menu-key="Settings"]');
+  const general = sidebar.locator('a[href="/settings"]').first();
+  const width = value => page.setViewportSize({width:value,height:800});
+  try {
+    await page.goto(origin+'/?page=billing&layout=billing-stamped');
+    await toggle.click();
+    await settings.click();
+    await general.waitFor({state:'visible'});
+    await width(1100);
+    await sidebar.waitFor({state:'hidden'});
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false','A desktop sidebar must not open a tablet drawer on resize');
+    await backdrop.waitFor({state:'hidden'});
+    await toggle.click();
+    await general.waitFor({state:'visible'});
+    await width(390);
+    await general.scrollIntoViewIfNeeded();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true','Resizing inside the drawer range keeps Settings open');
+    await width(1101);
+    await general.waitFor({state:'visible'});
+    await backdrop.waitFor({state:'hidden'});
+    await width(390);
+    await sidebar.waitFor({state:'hidden'});
+    await toggle.click();
+    await general.focus();
+    await page.keyboard.press('Escape');
+    await sidebar.waitFor({state:'hidden'});
+    assert.equal(await toggle.evaluate(el=>el===document.activeElement),true,'Escape returns focus to the drawer trigger');
+    await width(1440);
+    await general.waitFor({state:'visible'});
+    await toggle.click();
+    await sidebar.waitFor({state:'hidden'});
+    await width(980);
+    await toggle.click();
+    await general.waitFor({state:'visible'});
+    await width(1440);
+    await sidebar.waitFor({state:'hidden'});
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false','Opening a tablet drawer must not overwrite the collapsed desktop preference');
+    await page.goto(origin+'/?page=customers&theme=dark');
+    await sidebar.waitFor({state:'visible'});
+    await settings.click();
+    await general.waitFor({state:'visible'});
+    await width(390);
+    await sidebar.waitFor({state:'hidden'});
+    await toggle.click();
+    await general.scrollIntoViewIfNeeded();
+    await backdrop.click({position:{x:380,y:100}});
+    await sidebar.waitFor({state:'hidden'});
+    await width(1440);
+    await general.waitFor({state:'visible'});
+    assert.equal(await backdrop.isVisible(),false,'The fixed desktop sidebar has no backdrop after returning from a phone width');
+    console.log('PASS Settings disclosure, independent desktop and mobile navigation, resize boundaries and keyboard dismissal.');
+  } finally {
+    await page.close();
+  }
+};
