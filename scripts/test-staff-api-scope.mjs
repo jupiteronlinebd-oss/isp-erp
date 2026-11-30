@@ -360,7 +360,32 @@ console.log('PASS scoped profile/message actions: source grants, clicked-client 
 
 const notificationsApi=await route('api.billing-notifications.tsx');
 const writesBeforeNotice=writes;
-assert.equal((await notificationsApi.action(args('/api/billing-notifications','POST',{ids:[3],channel:'sms'}))).status,404);
-assert.equal(writes,writesBeforeNotice,'Out-of-scope notification must not queue or audit another client');
+for(const policy of [
+  {},
+  {PAYMENT_POLICY_MODE:'central_managed',PAYMENT_POLICY_TENANT_ID:'tenant-b',PAYMENT_POLICY_DB:db},
+  {PAYMENT_POLICY_MODE:'owner_standalone',PAYMENT_POLICY_TENANT_ID:'tenant-b'},
+  {PAYMENT_POLICY_MODE:'owner_standalone',PAYMENT_POLICY_DB:db},
+  {PAYMENT_POLICY_MODE:'unknown'},
+]){
+  // Even an admin cannot query legacy contacts or queue work outside the
+  // explicitly isolated installation. A sentinel rejects any database access.
+  principal=actor(1,'admin',['*']);
+  const notice=args('/api/billing-notifications','POST',{ids:[1],channel:'sms'});
+  Object.assign(notice.context.cloudflare.env,policy,{DB:{prepare(){throw Error('Unexpected legacy database access');}}});
+  const denied=await notificationsApi.action(notice);
+  assert.equal(denied.status,403);
+  assert.equal(denied.headers.get('Cache-Control'),'no-store');
+  assert.equal((await denied.json()).error,'Isolated installation required.');
+}
+principal=actor();
+sqlite.prepare("UPDATE settings SET value='0' WHERE key='sms_module_enabled'").run();
+assert.equal((await notificationsApi.action(smsArgs('/api/billing-notifications','POST',{ids:[1],channel:'sms'}))).status,403);
+sqlite.prepare("UPDATE settings SET value='1' WHERE key='sms_module_enabled'").run();
+assert.equal((await notificationsApi.action(smsArgs('/api/billing-notifications','POST',{ids:[3],channel:'sms'}))).status,404);
+const emailNotice=args('/api/billing-notifications','POST',{ids:[3],channel:'email'});
+Object.assign(emailNotice.context.cloudflare.env,{RESEND_API_KEY:'fixture',INVOICE_FROM_EMAIL:'fixture@example.invalid'});
+assert.equal((await notificationsApi.action(emailNotice)).status,404,'Email retains existing branch scope without SMS installation gate');
+assert.equal(writes,writesBeforeNotice,'Denied notification must not queue or audit another client');
 assert.equal(notificationCalls,callsBefore+2);
+console.log('PASS billing SMS installation boundary: denies before legacy database access, preserves standalone Master OFF, branch scope and email path');
 sqlite.close();
