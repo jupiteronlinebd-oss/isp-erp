@@ -1,3 +1,4 @@
+import { manualInvoicesDisabled, MANUAL_INVOICE_MESSAGE } from "../lib/billing-eligibility";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getInvoices } from "../lib/db";
 import { sendSms } from "../lib/sms";
@@ -39,6 +40,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
   const permission = request.method === "PATCH" ? "billing.update_invoice" : "billing.create_invoice";
   if (!hasPermission(session, permission)) return Response.json({ success: false, message: request.method === "PATCH" ? "Invoice update permission required" : "Invoice creation permission required" }, { status: 403 });
+  if (request.method === "POST" && manualInvoicesDisabled()) return Response.json({ success: false, message: MANUAL_INVOICE_MESSAGE, code: "AUTOMATIC_BILLING_ONLY" }, {status:403});
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, message: "JSON request body required" }, { status: 415 });
   }

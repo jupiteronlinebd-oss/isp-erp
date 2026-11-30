@@ -1,3 +1,6 @@
+import { activationReviewSettings, openingBillFor } from "./activation-billing-review.server";
+import { activationInvoiceStatements } from "./activation-invoice-writer.server";
+import { billableCustomer } from "./activation-invoice-plan";
 import {customerPackageQuote} from "./customer-package-price.server";
 import type {AppliedNetwork} from "./package-network";
 import {ipType,ipv4,type IpObservation} from "./ipam";
@@ -181,7 +184,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork, firstBillInput?:{get(name:string):unknown}) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -284,6 +287,20 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     const profile=db.prepare(`INSERT INTO customer_network_profiles(customer_id,pppoe_server,ip_pool)
       SELECT CAST(last_insert_rowid() AS TEXT),?,? WHERE changes()=1`).bind(binding.pppoe_server,binding.ip_pool);
     extensions=[profile,...extensions];
+  }
+  const billable=billableCustomer("active",value("billing_status",30)||"pending",monthlyBill,value("client_type",60));
+  if(billable){
+    if(!firstBillInput)throw new CustomerFieldError("","Review the first bill in Client Add before saving.");
+    const settings=await activationReviewSettings(db);
+    let opening;
+    try{opening=openingBillFor(settings,firstBillInput,{...input,status:"active",billing_day:billingDay},monthlyBill);}
+    catch(e){throw new CustomerFieldError("",(e as Error).message);}
+    if(!opening)throw new CustomerFieldError("","Review the first bill again.");
+    const requestId=firstBillInput.get("first_bill_request_id");
+    if(typeof requestId!=="string"||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestId))
+      throw new CustomerFieldError("","Reload Client Add to start a new first bill review.");
+    const mark=db.prepare("INSERT INTO activation_invoice_request(request_id,customer_id) SELECT ?,last_insert_rowid() WHERE changes()=1").bind(requestId);
+    extensions=[mark,...extensions,...activationInvoiceStatements(db,{id:null,package_id:packageId,monthly_bill:monthlyBill},opening.plan,opening.dueDay,{sms:false,email:false},null,true,requestId)];
   }
   const placeholders = columns.map(() => "?").join(", ");
   const fromValues = layoutRevision === undefined

@@ -1,3 +1,4 @@
+import { manualInvoicesDisabled, MANUAL_INVOICE_MESSAGE } from "../lib/billing-eligibility";
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
 import { generateMonthlyInvoices } from "../lib/monthly-billing.server";
@@ -43,6 +44,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const session = await getStaffSession(env as AuthEnv, request);
   if (!session) return Response.json({ success: false, error: "Authentication required" }, { status: 401 });
   if (!hasPermission(session, "billing.create_invoice")) return Response.json({ success: false, error: "Invoice generation permission required" }, { status: 403 });
+  if (manualInvoicesDisabled()) return Response.json({ success: false, error: MANUAL_INVOICE_MESSAGE, code: "AUTOMATIC_BILLING_ONLY" }, {status:403});
 
   try {
     const legacySettings = await env.DB.prepare("SELECT billing_day,due_day,notify_sms,notify_email FROM monthly_billing_settings WHERE id=1")

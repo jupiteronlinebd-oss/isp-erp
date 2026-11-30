@@ -105,7 +105,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
     const policy=await networkPolicy(env.DB);
     const binding=policy?resolvePackageNetwork(policy,await networkInventory(env.DB,session),Number(input.package_id),input):undefined;
     if(binding)Object.assign(input,binding);
-    const result = await createCustomer(env.DB,input,keys.PPPOE_ENCRYPTION_KEY,keys.NID_ENCRYPTION_KEY,undefined,undefined,undefined,[],binding);
+    const result = await createCustomer(env.DB,input,keys.PPPOE_ENCRYPTION_KEY,keys.NID_ENCRYPTION_KEY,undefined,undefined,undefined,[],binding,{get:name=>input[name]});
     return Response.json(
       { success: true, message: "Customer created", meta: result.meta },
       { status: 201, headers: { "Cache-Control": "no-store" } }

@@ -1,3 +1,5 @@
+import { ACTIVE_BILLING_CUSTOMER_SQL, manualInvoicesDisabled, MANUAL_INVOICE_MESSAGE } from "./billing-eligibility";
+import { activationInvoiceSchemaReady, runTrackedMonthlyBilling } from "./activation-invoice-writer.server";
 import {prorateActivation,activationCycleSql} from "./billing-proration.server";
 type MonthlyBillingInput = {
   period: string;
@@ -16,6 +18,8 @@ type MonthlyBillingInput = {
 };
 
 export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
+  if(input.source==='manual'&&manualInvoicesDisabled())throw Error(MANUAL_INVOICE_MESSAGE);
+  const trackedFilter=await activationInvoiceSchemaReady(db)?'AND NOT EXISTS(SELECT 1 FROM activation_invoice_coverage t WHERE t.customer_id=c.id)':'';
   // The fixed-date mode must stamp the configured billing date, not the first
   // of the month. Clamp 29–31 to the actual last day (including leap years).
   const [billingYear, billingMonth] = input.period.split("-").map(Number);
@@ -52,8 +56,9 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
         'Monthly bill for ' || cycle.period, cycle.period, cycle.run_id
       FROM customers c
       CROSS JOIN (SELECT ? AS period, ? AS issue_date, ? AS due_date, ? AS run_id, ? AS due_day, ? AS fixed_billing_day) cycle
-      WHERE c.archived_at IS NULL
-        AND lower(c.status) = 'active'
+      WHERE ${ACTIVE_BILLING_CUSTOMER_SQL}
+        ${trackedFilter}
+        AND EXISTS (SELECT 1 FROM monthly_billing_settings WHERE id=1 AND enabled=1)
         AND round(coalesce(c.monthly_bill, 0), 2) > 0
         ${activationFilter}
         ${clientDueFilter}
@@ -119,9 +124,11 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
   if (Number(parts.hour) !== Number(settings.billing_hour) || Number(parts.minute) !== Number(settings.billing_minute)) return null;
   const actualDay=Math.min(fixedDay,new Date(Date.UTC(Number(parts.year), Number(parts.month),0)).getUTCDate());
   const activationCatchUp=mode==="monthly_fixed_date"&&Number(parts.day)!==actualDay;
+  const asOfDate=`${parts.year}-${parts.month}-${parts.day}`;
+  const dueDay = Number(settings.invoice_due_day || settings.due_day || 10);
+  const tracked=await runTrackedMonthlyBilling(db,asOfDate,dueDay,{sms:Boolean(settings.notify_sms),email:Boolean(settings.notify_email)});
   if(activationCatchUp&&!await prorateActivation(db))return null;
   const period = activationCatchUp&&Number(parts.day)<actualDay?new Date(Date.UTC(Number(parts.year),Number(parts.month)-2,1)).toISOString().slice(0,7): `${parts.year}-${parts.month}`;
-  const dueDay = Number(settings.invoice_due_day || settings.due_day || 10);
   const lastDay = new Date(Date.UTC(Number(period.slice(0,4)), Number(period.slice(5)), 0)).getUTCDate();
   const effectiveFixedDay = Math.min(fixedDay,lastDay);
   const invoiceDuePeriod = dueDay < effectiveFixedDay
@@ -140,6 +147,7 @@ export async function runScheduledMonthlyBilling(db: D1Database, now: Date) {
     const previous=new Date(Date.UTC(Number(parts.year),Number(parts.month)-2,1)).toISOString().slice(0,7);
     await generateMonthlyInvoices(db,{...details,period:previous,activationCatchUp:true});
   }
-  return generateMonthlyInvoices(db,details);
+  const recurring=await generateMonthlyInvoices(db,details);
+  return {...recurring,trackedCreated:tracked.created};
 }
 

@@ -16,13 +16,16 @@ if (!vm.SourceTextModule) {
 let notifications=0;
 const context=vm.createContext({Response,Request,URL,Headers,FormData,crypto,TextEncoder,TextDecoder,Date,console,setTimeout,clearTimeout});
 const modules=new Map();
+// Exercise the retired manual writer only in its historical regression fixtures.
+const historicalManualFixture=process.argv.includes('--manual-create-sql');
 const mocks={
   'sms.ts':{sendSms:async()=>{notifications++;return {success:true};}},
   'email.ts':{sendInvoiceEmail:async()=>{notifications++;return {success:true};}},
 };
 async function load(file){
   if(modules.has(file))return modules.get(file);
-  const mock=mocks[path.basename(file)];
+  const mock=historicalManualFixture&&path.basename(file)==="billing-eligibility.ts"
+    ?{manualInvoicesDisabled:()=>false,MANUAL_INVOICE_MESSAGE:"Manual fixture only"}:mocks[path.basename(file)];
   if(mock){const module=new vm.SyntheticModule(Object.keys(mock),function(){for(const [key,value] of Object.entries(mock))this.setExport(key,value);},{context,identifier:file});modules.set(file,module);return module;}
   const source=stripTypeScriptTypes(readFileSync(file,'utf8'),{mode:'strip'});
   const module=new vm.SourceTextModule(source,{context,identifier:file});modules.set(file,module);
@@ -154,31 +157,15 @@ for(const list of ['clients','billing']){
   assert.equal((await invoke(f,request())).status,403,'Published field resource restrictions cannot be bypassed by deep link');
 }
 
-// Creation persists the selected month, never changes service, and optional
-// notification suppression sends nothing. Existing callers retain their sends.
+// Production policy rejects even authorized manual creation before any business write.
 {
-  const f=fixture(),before=preserved(f),customer=rows(f,'customers'),calls=notifications;
-  const payload={customer_id:1,package_id:2,amount:725.50,due_date:'2027-02-01',billing_period:'2027-01',notes:'New month',notify:false};
-  const created=await invoke(f,request('POST',payload));assert.equal(created.status,201,JSON.stringify(created.body));
-  assert.equal(created.body.customer_id,1);assert.ok(created.body.invoice_id>5);assert.equal(created.body.notifications_requested,false);
-  const invoice=row(f,'invoices',created.body.invoice_id);assert.equal(invoice.billing_period,'2027-01');assert.equal(invoice.package_id,2);assert.equal(invoice.amount,725.50);
-  assert.equal(notifications,calls);assert.equal(count(f,'invoice_notifications'),0);assert.deepEqual(preserved(f),before);assert.equal(rows(f,'customers'),customer);
-  assert.equal((await invoke(f,request('POST',payload))).status,409,'Same customer/month cannot be issued twice');
-  assert.equal((await invoke(f,request('POST',{...payload,billing_period:'2027-13'}))).status,400);
-  assert.equal((await invoke(f,request('POST',{...payload,billing_period:'2027-02',amount:1.001}))).status,400);
-  const legacy=await invoke(f,request('POST',{customer_id:1,amount:100}));assert.equal(legacy.status,201);assert.equal(notifications,calls+2,'Unspecified notification flag preserves legacy behavior');
-  f.sqlite.exec("INSERT INTO invoices(customer_id,invoice_number,package_id,amount,status,issue_date,billing_period) VALUES(1,'LEGACY-MONTH',1,500,'unpaid','2027-05-01',NULL)");
-  assert.equal((await invoke(f,request('POST',{...payload,billing_period:'2027-05'}))).status,409,'Legacy issue-month invoice is not duplicated by new explicit-month creation');
-}
-for(const [name,change,explicit] of [
-  ['Profile create source publication changed',db=>db.exec("UPDATE erp_ui_revisions SET config_json='{\"tables\":[]}' WHERE id=1"),true],
-  ['Profile create permission revoked',db=>db.exec('INSERT INTO hrm_staff_permission_overrides VALUES(100,3,0)'),true],
-  ['Legacy create permission revoked',db=>db.exec('INSERT INTO hrm_staff_permission_overrides VALUES(100,3,0)'),false],
-  ['Selected package moved outside staff scope',db=>db.exec('UPDATE packages SET mikrotik_router_id=20 WHERE id=2'),true],
-]){
-  const f=fixture(),before=rows(f,'invoices'),calls=notifications;f.state.beforeBatch=change;
-  const saved=await invoke(f,request('POST',{customer_id:1,package_id:2,amount:500,...(explicit?{billing_period:'2027-03'}:{}),notify:false}));
-  assert.equal(saved.status,409,name+': '+JSON.stringify(saved.body));assert.equal(rows(f,'invoices'),before,name);assert.equal(count(f,'erp_audit_logs'),0);assert.equal(notifications,calls);
+  const f=fixture(),before=rows(f,'invoices'),customer=rows(f,'customers'),calls=notifications;
+  const result=await invoke(f,request('POST',{customer_id:1,package_id:2,amount:725.50,due_date:'2027-02-01',billing_period:'2027-01',notify:false}));
+  assert.equal(result.status,403);
+  assert.equal(result.body.code,'AUTOMATIC_BILLING_ONLY');
+  assert.equal((await view(f)).canCreate,false);
+  assert.equal(rows(f,'invoices'),before);assert.equal(rows(f,'customers'),customer);
+  assert.equal(notifications,calls);assert.equal(count(f,'erp_audit_logs'),0);
 }
 
 // Unpaid invoice edit is independent of the current service/monthly tariff.

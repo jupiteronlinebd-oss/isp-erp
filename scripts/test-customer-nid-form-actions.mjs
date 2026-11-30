@@ -105,6 +105,7 @@ function fixture({history=true}={}) {
   `);
   sqlite.exec("CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_mode TEXT); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE payment_settlements(id INTEGER PRIMARY KEY); CREATE TABLE reseller_wallet_entries(id INTEGER PRIMARY KEY)");
   sqlite.exec(fs.readFileSync("migrations/2026-12-02-package-network-tariffs.sql","utf8"));
+  sqlite.exec("CREATE TABLE monthly_billing_settings(id INTEGER,enabled INTEGER,generation_mode TEXT,fixed_billing_day INTEGER,billing_day INTEGER,invoice_due_day INTEGER,due_day INTEGER)");
   sqlite.exec("CREATE TABLE permissions(permission_key TEXT PRIMARY KEY,module TEXT,action TEXT,description TEXT)");
   sqlite.exec(fs.readFileSync("migrations/0145_customer_entry_fields.sql","utf8"));
   sqlite.exec(fs.readFileSync("migrations/0146_customer_entry_sections.sql","utf8"));
