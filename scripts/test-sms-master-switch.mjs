@@ -16,7 +16,7 @@ const sql=new DatabaseSync(":memory:");
 sql.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE system_logs(level TEXT,category TEXT,message TEXT);
 CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT, phone TEXT, mobile_number TEXT, email TEXT);
 CREATE TABLE invoices(id INTEGER PRIMARY KEY, customer_id INTEGER, invoice_number TEXT,amount REAL,due_date TEXT,billing_run_id TEXT);
-CREATE TABLE invoice_notification_queue(id INTEGER PRIMARY KEY, invoice_id INTEGER, channel TEXT, attempts INTEGER DEFAULT 0,status TEXT DEFAULT 'queued',updated_at TEXT DEFAULT (datetime('now')),next_attempt_at TEXT);
+CREATE TABLE invoice_notification_queue(id INTEGER PRIMARY KEY, invoice_id INTEGER, channel TEXT, attempts INTEGER DEFAULT 0,status TEXT DEFAULT 'queued',updated_at TEXT DEFAULT (datetime('now')),next_attempt_at TEXT,last_error TEXT);
 INSERT INTO customers VALUES(1,'Sample','01700000000',NULL,'fixture@example.invalid');
 INSERT INTO invoices VALUES(1,1,'FIXTURE',50,NULL,'fixture');`);
 const key="sms_module_enabled";
@@ -80,6 +80,35 @@ assert.deepEqual(sql.prepare(select).all(25).map(x=>x.channel),["email"]);
 assert.equal(sql.prepare(claim).run(sms.id,sms.status,sms.attempts,sms.updated_at).changes,0);
 assert.equal(sql.prepare("SELECT attempts FROM invoice_notification_queue WHERE channel='sms'").get().attempts,0);
 console.log("PASS: strict persisted ON, OFF/unknown/DB failure/final-check race block provider fetch, HTTPS only, masked logs, automatic queue SQL gates preserve email.");
+
+// Execute the real queue selection, claim and quarantine SQL using SQLite.
+setting(key,"1");
+const quarantine=dispatch.match(/UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; manual review required'[\s\S]*?(?=`\)\.run\(\))/)?.[0];
+assert.ok(quarantine);
+sql.exec(`INSERT INTO invoice_notification_queue(id,invoice_id,channel,attempts,status,updated_at,next_attempt_at) VALUES
+ (10,1,'sms',1,'sending',datetime('now','-31 minutes'),NULL),
+ (11,1,'sms',1,'failed',datetime('now','-31 minutes'),datetime('now','-1 minute')),
+ (12,1,'sms',1,'queued',datetime('now','-31 minutes'),NULL),
+ (13,1,'email',1,'sending',datetime('now','-31 minutes'),NULL),
+ (14,1,'email',1,'failed',datetime('now','-31 minutes'),datetime('now','-1 minute')),
+ (15,1,'sms',0,'queued',datetime('now'),NULL),
+ (16,1,'sms',0,'queued',datetime('now'),datetime('now','+1 hour')),
+ (17,1,'sms',1,'sending',datetime('now'),NULL)`);
+let eligible=sql.prepare(select).all(25).map(r=>r.id);
+for(const id of [10,11,12,16,17])assert.ok(!eligible.includes(id));
+for(const id of [13,14,15])assert.ok(eligible.includes(id));
+const claimById=id=>{const r=sql.prepare("SELECT * FROM invoice_notification_queue WHERE id=?").get(id);return sql.prepare(claim).run(r.id,r.status,r.attempts,r.updated_at).changes;};
+for(const id of [10,11,12,16,17])assert.equal(claimById(id),0);
+assert.equal(sql.prepare(quarantine).run().changes,1);
+assert.deepEqual({...sql.prepare("SELECT status,last_error,next_attempt_at FROM invoice_notification_queue WHERE id=10").get()},{status:"failed",last_error:"SMS delivery uncertain; manual review required",next_attempt_at:null});
+assert.equal(sql.prepare(quarantine).run().changes,0);
+assert.equal(claimById(10),0);
+assert.equal(claimById(13),1);
+assert.equal(claimById(14),1);
+assert.equal(claimById(15),1);
+assert.equal(claimById(15),0);
+assert.match(dispatch,/const retryAt=row\.channel!=="sms"&&status==="failed"&&attempts<4/);
+console.log("PASS: ambiguous/stale/failed SMS cannot automatically replay; fresh SMS atomic claim and existing email recovery preserved.");
 
 // Regression: the browser-facing template helper cannot resolve a server-only vault.
 const sharedSms=read("app/lib/sms.ts"), vaultSms=read("app/lib/sms-vault.server.ts");
