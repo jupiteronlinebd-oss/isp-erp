@@ -392,7 +392,23 @@ function CollectionView({data}:{data:any}){
  };
  useEffect(()=>{if(!customerModal)return;const term=customerQuery.trim();if(term.length<2){setCustomerResults([]);setCustomerLoading(false);return;}const controller=new AbortController();setCustomerLoading(true);const timer=setTimeout(async()=>{try{const response=await fetch("/api/customers?q="+encodeURIComponent(term)+"&page=1&limit=12",{credentials:"same-origin",cache:"no-store",signal:controller.signal});const json=await response.json() as {success?:boolean;data?:any[]};setCustomerResults(response.ok&&json.success?json.data||[]:[]);}catch(e){if(!(e instanceof DOMException&&e.name==="AbortError"))setCustomerResults([]);}finally{if(!controller.signal.aborted)setCustomerLoading(false);}},250);return()=>{clearTimeout(timer);controller.abort();};},[customerModal,customerQuery]);
 
- const updatePayment=async(paymentId:number,values:Record<string,unknown>)=>{const response=await fetch("/api/payments",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({intent:"update",payment_id:paymentId,...values})});const result=await response.json() as {success?:boolean;message?:string;error?:string};setNotice(result.message||result.error||"Update complete");if(response.ok&&result.success)revalidator.revalidate();};
+ const updatePayment=async(paymentId:number,values:Record<string,unknown>)=>{
+  setBulkNotice("");
+  try{
+   const response=await fetch("/api/payments",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({intent:"update",payment_id:paymentId,...values})});
+   const body:unknown=await response.json();
+   if(!body||typeof body!=="object"||Array.isArray(body))throw new Error("Unexpected response");
+   const result=body as Record<string,unknown>;
+   if(response.ok&&result.success===true){
+    setBulkNotice(typeof result.message==="string"&&result.message?result.message:t("Update complete"));
+    revalidator.revalidate();return;
+   }
+   if(result.success===false){
+    setBulkNotice(typeof result.error==="string"&&result.error?result.error:typeof result.message==="string"&&result.message?result.message:t("Update failed"));return;
+   }
+   throw new Error("Unconfirmed response");
+  }catch{setBulkNotice(t("Update could not be confirmed. Refresh the collection list before retrying."));}
+ };
    const appliedStaffFilters=[["received_by",selectedStaffIds(data.receivedBy)],["approved_by",selectedStaffIds(data.approvedBy)],["entry_by",selectedStaffIds(data.entryBy)]] as const;
    const pageUrl=(p:number)=>{const params=new URLSearchParams();params.set("page",String(p));params.set("limit",data.showAll?"all":String(data.limit));if(data.initialCustomer?.id)params.set("customer_id",String(data.initialCustomer.id));for(const [k,v] of [["from",data.from],["to",data.to],["period",data.period],["period_value",data.periodValue],["method",data.method],["status",data.status],["username",data.username],["q",data.q],["zone",data.zone]])if(v)params.set(k,v);for(const [k,ids] of appliedStaffFilters)for(const id of ids)params.append(k,id);return "/billing/collections?"+params.toString();};
   const pageItems=(()=>{if(data.pages<=7)return Array.from({length:data.pages},(_,i)=>i+1);const items=[1];const start=Math.max(2,data.page-1);const end=Math.min(data.pages-1,data.page+1);if(start>2)items.push(0);for(let page=start;page<=end;page++)items.push(page);if(end<data.pages-1)items.push(0);items.push(data.pages);return items;})();
