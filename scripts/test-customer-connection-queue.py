@@ -280,6 +280,25 @@ def verify_oracle_attempt_reservation():
         values=args.copy()
         for key,value in overrides.items(): values[int(key[1:])]=value
         return db.execute(sql,values).rowcount
+    def missing_maintenance_schema_denied(*statements):
+        # Only the in-memory fixture is changed. The Oracle write admission
+        # must fail closed on incomplete main/draft schema integration.
+        for table in ("router_maintenance_policies", "reseller_wallet_installation"):
+            db.execute("SAVEPOINT missing_maintenance_schema")
+            try:
+                db.execute("ALTER TABLE " + table + " RENAME TO missing_maintenance_fixture")
+                for statement, bindings in statements:
+                    try:
+                        db.execute(statement, bindings)
+                    except sqlite3.OperationalError as error:
+                        assert "no such table: " + table in str(error), error
+                    else:
+                        raise AssertionError("Oracle admission accepted missing " + table)
+            finally:
+                db.execute("ROLLBACK TO missing_maintenance_schema")
+                db.execute("RELEASE missing_maintenance_schema")
+    missing_maintenance_schema_denied((sql, args))
+    assert db.execute("SELECT count(*) FROM mikrotik_oracle_command_attempts").fetchone() == (0,)
     # Deny changed authority, wrong scope, old version, lock, ambiguous mapping,
     # stale or already attempted intent, and any preexisting legacy open row.
     for change,restore in [
@@ -547,6 +566,7 @@ def verify_oracle_attempt_reservation():
     assert authorize.count("?")==check.count("?")==len(authorize_args)
     issue_args=["e"*64,binding,"a"*64,3,7,"fixture-user","off",*authorize_args[3:]]
     assert issue.count("?")==len(issue_args)
+    missing_maintenance_schema_denied((issue, issue_args), (check, authorize_args), (authorize, authorize_args))
     # The issuer cannot adopt an active dispatch, old grant/actor or changed intent.
     assert db.execute(issue,issue_args).rowcount==0
     db.execute("SAVEPOINT exact_issue")
