@@ -294,7 +294,7 @@ void (async () => {
         './components/SessionLocationGuard', './components/StaffErpPageAudit',
       ].includes(name)) return {};
       if (name === './lib/db') return { getDashboardStats: unexpected };
-      if (name === './lib/enterprise-controls.server') return {centralControls:async()=>({})};
+      if (name === './lib/enterprise-controls.server') return {centralControls:async()=>({}),featureEnabled:async()=>false};
       throw new Error('Unexpected root loader import: ' + name);
     },
     console, URL, Date, Response, Request, Error, fetch: unexpected,
