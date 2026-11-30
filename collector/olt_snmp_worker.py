@@ -53,7 +53,12 @@ def post(config, op, **data):
     req = urllib.request.Request(endpoint(config), data=payload, headers={
         "Content-Type": "application/json", "Authorization": "Bearer " + config["token"]})
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=positive(config["request_timeout_sec"])) as resp:
-        return json.load(resp)
+        reply = json.load(resp)
+    if not isinstance(reply, dict):
+        raise ValueError("Invalid collector response")
+    if op in ("ack", "telemetry") and reply.get("accepted") is not True:
+        raise RuntimeError("Collector receipt not accepted")
+    return reply
 
 
 def unseal(config, envelope):

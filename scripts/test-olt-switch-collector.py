@@ -59,5 +59,24 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(onus[0]["oper_status"],"los")
             self.assertAlmostEqual(onus[0]["rx_power_dbm"],-29.4)
 
+    def test_post_rejects_unaccepted_receipt(self):
+        cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector", "device_id": "fixture", "token": "fixture-token"}
+        for op in ("ack", "telemetry"):
+            for reply in ({"accepted": False}, {}, {"accepted": 1}, []):
+                with self.subTest(op=op, reply=reply):
+                    with patch.object(worker.urllib.request, "build_opener") as opener:
+                        response = opener.return_value.open.return_value.__enter__.return_value
+                        response.read.return_value = worker.json.dumps(reply).encode()
+                        with self.assertRaises((ValueError, RuntimeError)):
+                            worker.post(cfg, op, revision=9)
+            with patch.object(worker.urllib.request, "build_opener") as opener:
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.read.return_value = b'{"accepted":true}'
+                self.assertEqual(worker.post(cfg, op, revision=9), {"accepted": True})
+        with patch.object(worker.urllib.request, "build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.read.return_value = b'{"revision":9}'
+            self.assertEqual(worker.post(cfg, "poll"), {"revision": 9})
+
 if __name__=="__main__":
     unittest.main()
