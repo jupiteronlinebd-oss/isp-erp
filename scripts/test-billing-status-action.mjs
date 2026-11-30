@@ -531,9 +531,12 @@ const scopeExports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync("app
 const metadataExports={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/payment-referenced-months.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:metadataExports});
 const routeExports={};
+const billingEligibility={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/billing-eligibility.ts","utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{exports:billingEligibility});
 vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/routes/daily-collection.tsx","utf8"),{fileName:"daily-collection.tsx",compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
  exports:routeExports,URL,Response,Intl,Date,console,
  require(name){
+   if(name==="../lib/billing-eligibility")return billingEligibility;
    if(name==="../lib/auth.server")return {getStaffSession:async()=>principal,hasPermission:(actor,key)=>actor?.permissions.includes("*")||actor?.permissions.includes(key)};
    if(name==="../lib/customer-branch-scope.server")return scopeExports;
    if(name==="../lib/payment-referenced-months")return metadataExports;
@@ -599,7 +602,7 @@ for(const permissions of [[...cashier.permissions,"billing.create_invoice"],[...
  principal={...cashier,permissions};assert.equal((await request("customer_id=9")).canCreateInvoice,false,"Create Bill requires the existing page and invoice-creation permissions");
 }
 principal={...cashier,permissions:[...cashier.permissions,"billing.view","billing.create_invoice"]};
-assert.equal((await request("customer_id=9")).canCreateInvoice,true);
+assert.equal((await request("customer_id=9")).canCreateInvoice,false,"Manual issue is hidden even with the historical permission");
 sqlCalls.length=0;await assert.rejects(request("customer_id=8"),error=>error.status===404);
 assert.equal(sqlCalls.some(sql=>sql.includes("FROM invoices i")),false,"invoice creation permission never bypasses customer scope");
 sqlite.close();
