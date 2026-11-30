@@ -1,0 +1,92 @@
+import {encryptNmsSnmpCredential} from "./nms-snmp-secret.server";
+import {digestHex} from "./auth.server";
+import {unavailable} from "./mikrotik-workspace.server";
+import {categories,objectIndex,validProfile,type Category,type Profile} from "./olt-switch";
+import {legacyInventory,ownDevice,writable,type OltEnv,type Scope} from "./olt-switch-inventory.server";
+
+type Json=Record<string,unknown>;
+const fail=(text:string)=>unavailable(400,text);
+const trimmed=(value:unknown,max:number)=>typeof value==="string"&&value.trim().length<=max?value.trim():"";
+const integer=(v:unknown,min:number,max:number)=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=min&&v<=max;
+function nullable(v:unknown,min:number,max:number,whole=false){
+ if(v==null||v==="")return null;
+ if(typeof v!=="number"||!Number.isFinite(v)||v<min||v>max||(whole&&!Number.isSafeInteger(v)))return fail("Invalid numeric setting.");
+ return v;
+}
+function vaultValue(version:string,raw:unknown){
+ if(!raw)return null;
+ if(version==="2c"){if(typeof raw!=="string"||raw.length>255||/[\x00-\x1f\x7f]/.test(raw))return fail("Invalid SNMP community.");return raw;}
+ if(typeof raw!=="object"||Array.isArray(raw))return fail("SNMPv3 requires a USM profile.");
+ const v=raw as Json;
+ if(typeof v.user!=="string"||!v.user||!/^[-\w.@]+$/.test(v.user)||typeof v.auth!=="string"||v.auth.length<8||typeof v.priv!=="string"||v.priv.length<8||[v.auth,v.priv].some(x=>x.length>128||/[\x00-\x1f\x7f]/.test(x))||
+ !["SHA","SHA-256","SHA-512"].includes(String(v.authProtocol))||!["AES","AES-256"].includes(String(v.privProtocol)))return fail("Enter valid SNMPv3 authPriv credentials.");
+ return {user:v.user,auth:v.auth,priv:v.priv,authProtocol:v.authProtocol,privProtocol:v.privProtocol};
+}
+export async function mutate(env:OltEnv,s:Scope,id:string|undefined,op:string,b:Json){
+ const db=env.DB;
+ if("tenant_id" in b||id?.startsWith("router:"))return unavailable(403,"Synced inventory is read-only.");
+ const inherited=id?.startsWith("inventory:")?(await legacyInventory(env,s)).devices.find(d=>d.id===id):null;
+ if(id?.startsWith("inventory:")&&(!inherited?.canEdit||op==="delete"))return unavailable(403,"Preserve original device registration.");
+ const existing=id&&await db.prepare("SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND archived_at IS NULL").bind(s.tenant,id).first();
+ const old=existing&&id?await ownDevice(db,s,id):null;
+ if(id&&!old&&(!inherited||op!=="save"||b.revision!==0))return unavailable(404,"Device unavailable.");
+ if(old&&!old.canEdit)return unavailable(403,"Device management permission required.");
+ if(old&&(!integer(b.revision,1,Number.MAX_SAFE_INTEGER)||old.revision!==b.revision))return unavailable(409,"Device settings changed. Refresh before continuing.");
+ if(op==="save"){
+ const name=trimmed(b.name,140),host=trimmed(b.host,253).toLowerCase(),cat=b.device_category as Category,v=b.snmp_version,ro=b.snmp_ro_enabled,rw=b.snmp_rw_enabled;
+ if(!name||!host||!(/^(?:[a-z\d](?:[a-z\d.-]*[a-z\d])?|[0-9a-f:]+)$/.test(host))||host.includes("..")||!categories.includes(cat)||old&&cat!==old.device_category||!["2c","3"].includes(String(v))||typeof ro!=="boolean"||typeof rw!=="boolean"||!validProfile(b.profile))return fail("Invalid name, host, category, SNMP mode or OID profile.");
+ const branch=nullable(b.branch_id,1,Number.MAX_SAFE_INTEGER,true),pop=nullable(b.pop_id,1,Number.MAX_SAFE_INTEGER,true);
+ if(inherited&&(branch!==inherited.branch_id||pop!==inherited.pop_id||cat!==inherited.device_category))return fail("Location and category follow the inventory record.");
+ if(!await writable(db,s,cat,old||inherited?"edit":"add",branch,pop))return unavailable(403,"Location access denied.");
+ if(branch&&!await db.prepare("SELECT 1 FROM branches b JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=? WHERE b.id=? AND b.status='active'").bind(s.tenant,branch).first()||
+ pop&&!await db.prepare("SELECT 1 FROM pops p JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=? WHERE p.id=? AND p.branch_id IS ? AND p.status='active'").bind(s.tenant,pop,branch).first())return fail("Choose an active Branch/POP.");
+ if(await db.prepare("SELECT 1 FROM erp_mikrotik_routers r JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=? WHERE lower(r.host)=? OR lower(r.name)=lower(?)").bind(s.tenant,host,name).first())return unavailable(409,"This router is managed in MikroTik Servers.");
+ const port=nullable(b.snmp_port,1,65535,true),interval=nullable(b.polling_interval_sec,1,2147483647,true),temp=nullable(b.high_temp_c,-273,500),warn=nullable(b.rx_warning_dbm,-150,100),crit=nullable(b.rx_critical_dbm,-150,100);
+ if((ro||rw)&&(!port||!interval)||warn!==null&&crit!==null&&crit>=warn)return fail("Check SNMP port, interval and alert thresholds.");
+ const key=old?.id??inherited?.id??crypto.randomUUID();
+ const secret=async(flag:"ro"|"rw",enabled:boolean)=>{
+ const value=vaultValue(String(v),b[flag+"_credential"]);
+ if(!value){
+   const existing=old&&old.snmp_version===v?await db.prepare("SELECT snmp_"+flag+"_community_enc c FROM network_olt_switches WHERE tenant_id=? AND id=?").bind(s.tenant,key).first<string>("c"):null;
+   if(enabled&&!existing)return fail("Credentials required for the enabled SNMP mode.");return existing;
+ }
+ return encryptNmsSnmpCredential({tenant:s.tenant,device:key,mode:flag,value},env.NID_ENCRYPTION_KEY);
+ };
+ const roCipher=await secret("ro",ro),rwCipher=await secret("rw",rw);
+ const values=[name,cat,host,branch,pop,port,String(v),interval,Number(ro),roCipher,Number(rw),rwCipher,JSON.stringify(b.profile),temp,warn,crit];
+ const names=["name","device_category","host","branch_id","pop_id","snmp_port","snmp_version","polling_interval_sec","snmp_ro_enabled","snmp_ro_community_enc","snmp_rw_enabled","snmp_rw_community_enc","oid_profile","high_temp_c","rx_warning_dbm","rx_critical_dbm"];
+ const update=old?db.prepare("UPDATE network_olt_switches SET "+names.map(n=>n+"=?").join(",")+",revision=revision+1 WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL").bind(...values,s.tenant,key,old.revision):
+ db.prepare("INSERT INTO network_olt_switches ("+names.join(",")+",tenant_id,id) VALUES("+values.map(()=>"?").join(",")+",?,?)").bind(...values,s.tenant,key);
+ if(!(await update.run()).meta.changes)return unavailable(409,"Concurrent settings change.");
+ return {id:key};
+ }
+ if(!old||!id)return unavailable(404,"Device unavailable.");
+ if(op==="delete"){
+ const row=await db.prepare("UPDATE network_olt_switches SET archived_at=CURRENT_TIMESTAMP,collector_hash=NULL,revision=revision+1 WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL").bind(s.tenant,id,old.revision).run();
+ if(!row.meta.changes)return unavailable(409,"Device changed.");return {archived:true};
+ }
+ if(op==="enroll"){
+ const token=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,"0")).join("");
+ const stored=await db.prepare("UPDATE network_olt_switches SET collector_hash=?,revision=revision+1 WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL").bind(await digestHex(token),s.tenant,id,old.revision).run();
+ if(!stored.meta.changes)return unavailable(409,"Enrollment changed.");return {id,token};
+ }
+ if(op!=="test-snmp"&&op!=="snmp-write")return unavailable(404,"Unknown operation.");
+ const probe=op==="test-snmp",operation=probe?"probe":b.operation,kind=probe?null:b.kind,key=probe?null:b.key;
+ if(!old.enrolled||probe&&!old.snmp_ro_enabled||!probe&&!old.snmp_rw_enabled)return unavailable(409,"Required collector or SNMP mode is off.");
+ if(!probe){
+ if((kind!=="onu"&&kind!=="port")||!objectIndex(key)||!["description","admin"].includes(String(operation)))return fail("Invalid operation.");
+ const profile=old.profile??{},binding=profile[(kind+"."+operation) as keyof Profile];
+ if(!binding||operation==="admin"&&!Object.entries(binding.values??{}).some(([n,v])=>/^\d+$/.test(n)&&v===b.value))return fail("Configure this control in the device OID profile.");
+ if(operation==="description"&&(typeof b.value!=="string"||b.value.length>240||/[\x00-\x1f\x7f]/.test(b.value))||operation==="admin"&&!["up","down"].includes(String(b.value)))return fail("Invalid control value.");
+ const table=kind==="onu"?"network_olt_onus":"network_olt_ports",col=kind==="onu"?"onu_key":"port_key";
+ if(!await db.prepare("SELECT 1 FROM "+table+" WHERE tenant_id=? AND device_id=? AND "+col+"=?").bind(s.tenant,id,key).first())return unavailable(404,"Unknown port or ONU.");
+ }else if(!old.profile?.["health.description"]||!old.profile["health.uptime"])return fail("Configure sysDescr and sysUpTime in the profile.");
+ const request=b.request_id;
+ if(typeof request!=="string"||!/^[-a-zA-Z0-9]{12,80}$/.test(request))return fail("A request ID is required.");
+ const result=await db.prepare(`INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,target_kind,target_key,desired,requested_at)
+ SELECT tenant_id,id,?,?,revision,?,?,?,?,unixepoch() FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL
+ ON CONFLICT(tenant_id,device_id,id) DO NOTHING`).bind(request,s.actor.staffId,String(operation),kind as string|null,key as string|null,probe?null:b.value as string,s.tenant,id,old.revision).run();
+ const job=await db.prepare("SELECT id,status,operation,target_kind,target_key,desired,actor_id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?").bind(s.tenant,id,request).first();
+ if(!job||job.actor_id!==s.actor.staffId||job.operation!==operation||job.target_kind!==kind||job.target_key!==key||job.desired!==(probe?null:b.value))return unavailable(409,"Request changed.");
+ return {id:job.id,status:job.status,queued:!!result.meta.changes};
+}
