@@ -34,3 +34,5 @@
 .device-metrics small{display:block;font-weight:400}
 .mk-w-grid footer .mk-w-primary{margin-inline-start:auto;background:var(--erp-primary,#007cb5);border-color:transparent;color:white}
 @media(max-width:440px){.mk-workspace dl.subscriber-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+@media (max-width:680px), (hover:none) and (pointer:coarse){.mk-w-grid footer button,.mk-w-grid footer a{min-height:44px}.mk-w-modal input,.mk-w-modal select{font-size:1rem}}

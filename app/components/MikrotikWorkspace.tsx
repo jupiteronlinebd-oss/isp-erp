@@ -27,7 +27,14 @@ async function fetchResult<T>(url:string,init?:RequestInit):Promise<T>{
   if(!res.ok)throw Error(data.error||"Router workspace unavailable ("+res.status+").");
   return data;
 }
-function read(id:number,tab:WorkspaceTab,signal?:AbortSignal,page=0):Promise<Snapshot>{return fetchResult<Snapshot>(api+"?router_id="+id+"&tab="+tab+"&page="+page,{signal})}
+async function read(id:number,tab:WorkspaceTab,signal?:AbortSignal,page=0):Promise<Snapshot>{
+  const data=await fetchResult<Snapshot>(api+"?router_id="+id+"&tab="+tab+"&page="+page,{signal});
+  if(!data?.rights||!data.collection||!Array.isArray(data.policy?.routes)||!Array.isArray(data.policy.tabs)||
+    !Array.isArray(data.policy.metrics)||!Array.isArray(data.rows)||!Array.isArray(data.health)||!Array.isArray(data.legacy)||!Array.isArray(data.packages)){
+    throw Error("Router details unavailable. Refresh to try again.");
+  }
+  return data;
+}
 function post(id:number,op:string,fields:Record<string,unknown>={}){
   return fetchResult<{message:string}>(api,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({router_id:id,op,...fields})});
 }

@@ -145,6 +145,16 @@ window.fetch=async(url,options={})=>{
  window.__fixtureRequests.push({url:String(url),method,...(body?{body}:{})});
  if(page==='router-settings'){
   if(method!=='GET')return Response.json({success:false,error:'Preview only: writes and live probes disabled.'},{status:403});
+  if(u.pathname==='/api/mikrotik/workspace'||u.pathname==='/api/mikrotik/routers/'+fixtureRouter.id){
+    const modes=['api','api_ssl','direct_rest','outbound_agent','snmp','tunnel_rest'];
+    const policy={routes:modes.map(key=>({key,enabled:true})),tabs:['routers','queue','discovery','clients','unmapped'],metrics:['version','publicIp','tunnelIp','cpu','ram','uptime','active','poll'],push:true,pull:true,interval:30,retries:2};
+    if(u.pathname.endsWith('/workspace'))return Response.json({policy,revision:1,rows:[],packages:[],hasMore:false,health:[],legacy:[],monitor:null,snmp:null,
+      collection:{discovery:true,monitoring:true,ping:false,graph:true},rights:{clients:true,edit:true,profiles:true,assign:true,create:true,update:true,accounting:true},
+      card:{counts:{total:24,online:17,offline:7,disabled:3},online:true,seen:'2026-01-02T10:30:00Z',states:{api:'Offline',api_ssl:'Active',direct_rest:'Standby',outbound_agent:'Active',snmp:'Standby',tunnel_rest:'Standby'},
+      metrics:{RouterOS:fixtureRouter.routeros_version,'Public IP':null,'Tunnel IP':null,'CPU %':12,'RAM used / total':'128 / 512 MiB',Uptime:'1d','Last Poll':'2026-01-02T10:30:00Z'}}});
+    return Response.json({name:fixtureRouter.name,role:'Core',branch_id:1,pop_id:11,revision:1,policyRevision:1,timeout:10,policy,
+      endpoints:{api_ssl:{host:fixtureRouter.host,port:String(fixtureRouter.port),username:fixtureRouter.username,password:'',community:'',tlsVerify:true,hasSecret:true}}});
+  }
   if(u.pathname==='/api/mikrotik/routers')return Response.json({success:true,data:[fixtureRouter],standaloneTelemetry:[]});
   if(u.pathname==='/api/mikrotik/pppoe-agents')return Response.json({success:true,agents:[],telemetry_routers:[],unlinked_telemetry:[],can_link:false});
   if(u.pathname==='/api/mikrotik/collection')return Response.json({success:true,version:'fixture',policy:{discovery:true,ping:false,graph:true,monitoring:true}});
