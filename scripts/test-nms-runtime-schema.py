@@ -895,11 +895,11 @@ db.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);
  "CREATE TABLE nms_metric_samples(id INTEGER PRIMARY KEY,device_id INTEGER,entity_kind TEXT,entity_key TEXT,metric_key TEXT,metric_value REAL,metric_text TEXT,source_timestamp TEXT,agent_id INTEGER,UNIQUE(device_id,entity_kind,entity_key,metric_key,source_timestamp));"+
  "INSERT INTO erp_mikrotik_routers VALUES(3,1,1,2),(4,1,1,2);INSERT INTO network_ingest_routers VALUES(30,3,1),(40,4,1);"+
  "INSERT INTO network_devices VALUES(7,3,'mikrotik',NULL,1,2,'online'),(8,4,'mikrotik',NULL,1,2,'online'),(9,3,'mikrotik',NULL,1,9,'online')");
-let beforeBatch=null;
-function statement(sql,args=[]){return {bind(...a){return statement(sql,a)},async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return sql.startsWith("SELECT ")?{results:db.prepare(sql).all(...args)}:{meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
+let beforeBatch=null,mutateReceiptResult=null;
+function statement(sql,args=[]){return {bind(...a){return statement(sql,a)},async first(){return db.prepare(sql).get(...args)||null},async all(){return {results:db.prepare(sql).all(...args)}},async run(){return sql.startsWith("SELECT ")?{success:true,results:db.prepare(sql).all(...args)}:{success:true,meta:{changes:Number(db.prepare(sql).run(...args).changes)}}}}}
 const env={NID_ENCRYPTION_KEY:"e".repeat(64),DB:{prepare:statement,async batch(stmts){
  if(beforeBatch){const f=beforeBatch;beforeBatch=null;f()}
- db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());db.exec("COMMIT");return out}catch(e){db.exec("ROLLBACK");throw e}
+ db.exec("BEGIN");try{const out=[];for(const s of stmts)out.push(await s.run());const mutate=mutateReceiptResult;mutateReceiptResult=null;const returned=mutate?mutate(out):out;db.exec("COMMIT");return returned}catch(e){db.exec("ROLLBACK");throw e}
 }}};
 const host="b".repeat(64),testRevision="a".repeat(64),generation="c".repeat(64),regKey="nms.oracle.sync.registration.v1",testKey="nms.oracle.sync.router.v1.3",collectKey="nms.oracle.sync.router.collection.v1.3";
 const put=(key,value)=>db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,JSON.stringify(value));
@@ -984,6 +984,21 @@ const machine=(query,token=host,body)=>oracleRouterMachine(new Request("https://
  db.prepare("DELETE FROM nms_metric_samples WHERE metric_key='foreign_extra'").run();
  const absentStamp=new Date(Date.now()-12*60000).toISOString(),absent=await lookup({source_timestamp:absentStamp});assert.equal(absent.status,404);
  assert.deepEqual(await absent.json(),{success:false,receipt_state:"not_retained",error:"Exact receipt not retained",router_id:receipt.router_id,device_id:receipt.device_id,revision:receipt.revision,event_id:receipt.event_id,source_timestamp:absentStamp,payload_hash:receipt.payload_hash});assert.equal(count(),13);
+ // Failed or missing SELECT evidence must never be converted to the exact
+ // negative receipt that permits a host to archive an unconfirmed sample.
+ for(const corrupt of [
+  out=>out.slice(0,1),out=>[out[0],{success:false,results:[]}],
+  out=>[out[0],{success:true}],out=>[out[0],{success:true,results:null}],
+  out=>[out[0],{success:true,results:{}}],out=>[{results:out[0].results},out[1]],
+  out=>[{success:true,results:[...out[0].results,...out[0].results]},out[1]],
+  out=>[...out,out[1]]
+ ]){
+  mutateReceiptResult=corrupt;
+  const incomplete=await lookup({source_timestamp:absentStamp});assert.equal(incomplete.status,503);
+  assert.deepEqual(await incomplete.json(),{success:false,error:"Measurement storage unavailable"});
+  assert.equal(count(),13);
+ }
+ assert.equal((await lookup({source_timestamp:absentStamp})).status,404);
  assert.equal((await machine(exactQuery(),cfg.ingest_token,sample)).status,405);
  beforeBatch=()=>db.exec("UPDATE network_devices SET pop_id=9 WHERE id=7");assert.equal((await lookup()).status,409);db.exec("UPDATE network_devices SET pop_id=2 WHERE id=7");
  assert.equal(count(),13);

@@ -893,10 +893,13 @@ async function readOracleRouterExactReceipt(env:OracleSyncEnv,url:URL,row:Router
   env.DB.prepare("SELECT "+guard+" AS authorized").bind(...args),
   env.DB.prepare("SELECT metric_key,metric_value,metric_text,agent_id FROM nms_metric_samples WHERE device_id=? AND entity_kind='device' AND entity_key=? AND source_timestamp=? AND "+guard+" ORDER BY metric_key LIMIT 14").bind(c.device_id,"oracle-router:"+row.id,stamp,...args)
  ]);
+ // A failed or incomplete D1 batch is not proof of receipt absence. Only
+ // successful SELECTs with actual result arrays may authorize archival.
+ if(result.length!==2||result.some(r=>r?.success!==true||!Array.isArray(r.results))||result[0].results.length!==1)throw Error("Incomplete exact receipt query");
  const authorized=(result[0]?.results?.[0] as {authorized?:number}|undefined)?.authorized;
  if(authorized===0)return noStore({success:false,error:"Measurement authorization changed"},409);
  if(authorized!==1)throw Error("Missing receipt authorization result");
- const rows=(result[1]?.results||[]) as {metric_key:string;metric_value:number|null;metric_text:string;agent_id:number|null}[];
+ const rows=result[1].results as {metric_key:string;metric_value:number|null;metric_text:string;agent_id:number|null}[];
  if(!rows.length)return noStore({success:false,receipt_state:"not_retained",error:"Exact receipt not retained",router_id:row.id,device_id:c.device_id,revision:c.revision,event_id:event,source_timestamp:stamp,payload_hash:hash},404);
  const keys=oracleRouterMetricKeys(c),meta="oracle:v1:"+c.revision+":"+event+":"+hash;
  const values=new Map(rows.map(v=>[v.metric_key,v.metric_value]));
