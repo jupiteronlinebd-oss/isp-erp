@@ -1169,20 +1169,25 @@ def cycle(config, token, version, probe, manifest=host_request, request=None, ru
         entries = page.get("routers")
         if not isinstance(entries, list) or len(entries) > 50:
             raise ValueError("invalid bounded manifest")
+        last_id = cursor
         for item in entries:
             if not isinstance(item, dict):
                 raise ValueError("invalid manifest entry")
             inv, tid = item.get("router_id"), item.get("telemetry_router_id")
             if (any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in (inv, tid))
-                    or inv in seen or tid in telemetry or len(seen) >= MAX_ROUTERS):
+                    or inv <= last_id or inv in seen or tid in telemetry or len(seen) >= MAX_ROUTERS):
                 raise ValueError("duplicate or invalid mapping")
+            if not isinstance(item.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", item["revision"]):
+                raise ValueError("invalid manifest entry revision")
+            last_id = inv
             seen.add(inv)
             telemetry.add(tid)
             approved_entries.append(item)
         next_cursor = page.get("next_cursor")
         if next_cursor is None:
             break
-        if type(next_cursor) is not int or next_cursor <= cursor:
+        if (type(next_cursor) is not int or not cursor < next_cursor <= 9007199254740991
+                or next_cursor < last_id):
             raise ValueError("invalid manifest cursor")
         cursor = next_cursor
     else:

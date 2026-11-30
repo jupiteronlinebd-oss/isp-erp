@@ -315,11 +315,11 @@ class ControllerTests(unittest.TestCase):
             pages.append(query["cursor"])
             page = original(endpoint, token, query, probe)
             if query["cursor"] == 0:
-                page.update(routers=[], next_cursor=50)
+                page.update(routers=[], next_cursor=4)
             return page
         self.manifest = manifest
         self.assertEqual(self.cycle()["passed"], 1)
-        self.assertEqual(pages, [0, 50])
+        self.assertEqual(pages, [0, 4])
 
     def test_invalid_manifest_identity_rejects_before_grant_or_device_io(self):
         original = self.manifest
@@ -391,6 +391,43 @@ class ControllerTests(unittest.TestCase):
                     self.assertEqual(self.calls, [])
                     self.assertEqual(self.dials, [])
                 self.assertEqual(pages, [0, 50])
+
+    def test_manifest_keyset_boundaries_reject_before_new_device_io(self):
+        original = self.manifest
+        for failure in ("prior_id", "equal_id", "cursor_behind", "cursor_overflow",
+                        "invalid_revision", "uppercase_revision", "unsorted", "duplicate_telemetry"):
+            with self.subTest(failure=failure):
+                self.calls.clear()
+                self.dials.clear()
+                def manifest(endpoint, token, query, probe):
+                    page = original(endpoint, token, query, probe)
+                    if query["cursor"] == 0:
+                        page["next_cursor"] = 50
+                        if failure == "cursor_behind":
+                            page["next_cursor"] = 4
+                        elif failure == "cursor_overflow":
+                            page["next_cursor"] = 9007199254740992
+                        elif failure == "unsorted":
+                            page["routers"] = [self.item, {**self.item, "router_id": 4, "telemetry_router_id": 10}]
+                    else:
+                        item = {**self.item, "router_id": 55, "telemetry_router_id": 10}
+                        if failure == "prior_id":
+                            item["router_id"] = 49
+                        elif failure == "equal_id":
+                            item["router_id"] = 50
+                        elif failure == "invalid_revision":
+                            item["revision"] = None
+                        elif failure == "uppercase_revision":
+                            item["revision"] = "A" * 64
+                        elif failure == "duplicate_telemetry":
+                            item["telemetry_router_id"] = self.item["telemetry_router_id"]
+                        page["routers"] = [item]
+                    return page
+                self.manifest = manifest
+                with self.assertRaises(ValueError):
+                    self.cycle()
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.dials, [])
 
     def test_terminal_exact_receipt_without_endpoint_is_counted_without_dial_or_ack(self):
         self.grant = {k: self.grant[k] for k in ("success", "router_id", "telemetry_router_id", "revision", "collection_active", "erp_ingest_verified")}
