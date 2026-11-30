@@ -1,3 +1,4 @@
+import {canManageCollector} from "../lib/collector-profiles.server";
 import {addVendorProfile} from "../lib/network-vendors.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,isSameOrigin,type AuthEnv} from "../lib/auth.server";
@@ -28,7 +29,10 @@ export async function action(args:ActionFunctionArgs){
   if(args.request.method!=="POST"||!isSameOrigin(args.request))return unavailable(403,"Same-origin POST required.");
   const {env,s}=await contextOf(args),data=await args.request.json<Parameters<typeof saveDevice>[2]&Parameters<typeof deviceOperation>[2]&{disabled?:unknown}>().catch(()=>null);
   if(!data||typeof data!=="object"||"tenant_id" in data)return unavailable(400,"Invalid request.");
-  if(data.op==="add_vendor")return json(await addVendorProfile(env.DB,s,data));
+  if(data.op==="add_vendor"){
+    if(!canManageCollector(env,s.actor))return unavailable(403,"Collector Super Admin permission required.");
+    return json(await addVendorProfile(env.DB,s,data));
+  }
   if(data.op==="visibility"){await saveVisibility(env.DB,s,data.disabled);return json({message:"Visibility saved."})}
   if(data.op==="save")return json(await saveDevice(env,s,data));return json(await deviceOperation(env,s,data));
  }catch(err){return fault(err)}

@@ -1,3 +1,4 @@
+import {RouterLiveReadings} from "./RouterLiveReadings";
 import {RouterCardReadings} from "./RouterCardReadings";
 import {NeighborTable} from "./NeighborTable";
 import {MikrotikRouterForm,routerJson} from "./MikrotikRouterForm";
@@ -14,7 +15,7 @@ type Router={branch_id:number|null;pop_id:number|null;telemetry_router_id?:numbe
 type ResultRow={id?:number;name:string;status?:string;kind?:string;profile?:string;disabled?:number;package_name?:string;attempt_count?:number;requested_at?:string;last_error?:string};
 type SnmpFields={endpoint:string;target:string;port:number;module:string;auth:string;identity:string;revision:number};
 type Snapshot={card?:import("../lib/router-card").RouterCardData;neighbors?:import("../lib/mikrotik-neighbors").NeighborPage|null;snmp:SnmpFields|null;monitor:{mode:string;checkedAt:string;version?:string;uptime?:string;cpu?:number;free?:number;total?:number}|null;policy:SyncPolicy;revision:number;rights:{assign:boolean;accounting:boolean;edit:boolean;profiles:boolean;clients:boolean;create:boolean;update:boolean};
-  collection:{discovery:boolean;monitoring:boolean};telemetry:Record<string,number|string|null>|null;
+  collection:import("../lib/mikrotik-collection").CollectionPolicy;telemetry:Record<string,number|string|null>|null;
   collector:{state:string;checked_at:string|null}|null;activeCount:number|null;health:{mode:string;status:string;checked_at:string;version:string|null;public_ip:string|null;tunnel_ip:string|null}[];legacy:{mode_key:string;health_status:string;is_active_route:number;latency_ms:number|null}[];
   rows:ResultRow[];hasMore:boolean;packages:{id:number;name:string}[]};
 type Props=NetworkLocationOptions & {routers:Router[];registrations:{id:number;name:string;telemetry_online:number;last_seen_at:string|null}[];
@@ -149,8 +150,9 @@ export function MikrotikWorkspace(props:Props){
     return act(current,"import",{names:rows.map(r=>r.name),kind:rows[0].kind,job_id:crypto.randomUUID()})};
   return <section className="mk-workspace" data-section-key="mikrotik-workspace"><header className="mk-w-head"><div><h1>MikroTik Management</h1><span>ERP ↔ MikroTik Sync</span></div>{props.canAdd&&<button className="mk-w-primary" onClick={()=>setRecordForm("add")}>+ Add Router</button>}</header>
     <div className="mk-w-split"><aside aria-label="Router navigation"><h2>Routers</h2><button aria-pressed={routerId===null} onClick={()=>{choose(null);navigate("routers")}}>All routers <b>{props.routers.length+props.registrations.length}</b></button>
-    {props.routers.map(r=><button key={r.id} aria-pressed={r.id===routerId} onClick={()=>{choose(r.id);navigate("routers")}}>{r.name}</button>)}{props.filter}</aside>
-    <main><nav aria-label="MikroTik tabs">{(Object.keys(workspaceTabs) as WorkspaceTab[]).filter(k=>k==="routers"||settings&&shown(settings,k)).map(k=><button key={k} aria-current={tab===k?"page":undefined} onClick={()=>navigate(k)}>{workspaceTabs[k]}</button>)}</nav>
+    {props.routers.map(r=><button key={r.id} aria-pressed={r.id===routerId} onClick={()=>{choose(r.id);navigate("routers")}}>{r.name}</button>)}{props.filter}
+<nav aria-label="MikroTik tabs">{(Object.keys(workspaceTabs) as WorkspaceTab[]).filter(k=>k==="routers"||settings&&shown(settings,k)).map(k=><button key={k} aria-current={tab===k?"page":undefined} onClick={()=>navigate(k)}>{workspaceTabs[k]}</button>)}</nav></aside>
+    <main>
     {loadError&&<p role="alert">{loadError}</p>}{notice&&<p role="status">{notice}</p>}
     {tab==="routers"?<><div className="mk-w-toolbar"><h2>{routerId===null?"Router inventory":visible[0]?.name}</h2>
     <button disabled={busy} onClick={()=>void run(async()=>{await props.onRefresh();return "Router status refreshed."})}>Refresh</button>{!!syncable.length&&<button disabled={busy} onClick={bulkSync}>Sync All Now</button>}
@@ -159,6 +161,7 @@ export function MikrotikWorkspace(props:Props){
       const agentEnabled=s?.policy.routes.some(m=>m.enabled&&m.key==="outbound_agent");
       const online=s?.card?s.card.online===true:!!(r.telemetry_online||agentEnabled&&r.router_agent_online||freshTest),seen=s?.card?s.card.online!==null:!!(r.telemetry_last_seen_at||agentEnabled&&r.router_agent_last_seen_at||s?.health.length);
       return <article key={r.id} data-section-key="mikrotik-router-card"><header><div><h3>{r.name}</h3><small>{[r.branch_name,r.pop_name].filter(Boolean).join(" / ")||"Main ISP"}</small></div><strong className="mk-w-pill" data-status={online?"Active":seen?"Offline":"Standby"}>{r.is_active?(online?"Online":seen?"Offline":"No heartbeat"):"Archived"}</strong></header>
+      {routerId===r.id&&s&&(s.collection.ping||s.collection.graph)&&<RouterLiveReadings key={r.id} id={r.id} interval={s.policy.interval}/>}
       {s?.card?<RouterCardReadings data={s.card} modes={s.policy.routes.filter(m=>m.enabled).map(m=>({key:m.key,label:transports[m.key]}))} interval={s.policy.interval}/>:s&&<><div className="mk-w-pills">{s.policy.routes.filter(m=>m.enabled).map(m=>{const state=s.legacy.find(l=>l.mode_key===m.key),probe=s.health.find(h=>h.mode===m.key);
         return <span className="mk-w-pill" key={m.key}>{transports[m.key]} · {m.key==="api"&&s.collector?s.collector.state+" · "+localTime(s.collector.checked_at):probe?probe.status+" · "+localTime(probe.checked_at):state?.health_status?.replaceAll("_"," ")??"Unverified"}{m.key==="outbound_agent"&&r.router_agent_version?" · v"+r.router_agent_version:""}{state?.is_active_route?" · Active path":""}</span>})}</div>{details(r,s)}</>}
       {props.canManage&&r.can_edit&&r.is_active===1&&<footer><button onClick={()=>setRecordForm(r.id)}>Edit router</button>{s?.rights.edit&&<><button onClick={()=>edit(r.id)}>Modes &amp; priorities</button>

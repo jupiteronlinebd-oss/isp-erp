@@ -76,9 +76,10 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
   const key="group."+group;
   return allowed("menu",key)&&controls["menu."+key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+key]!=="default_off");
  }
+ const publishedAliases=menuAliases([],aliases);
  const routeAliases=menuAliases(config.navigation.items,defaultMenuAliases);
  const permitsItem=(n:UiNavItem)=>{
-   const keys=n.routeKey?new Set([n.key,...(routeAliases[n.routeKey]||[]),...(aliases[n.routeKey]||[])]):[n.key];
+   const keys=n.routeKey?new Set([n.key,...(routeAliases[n.routeKey]||[]),...(publishedAliases[n.routeKey]||[])]):[n.key];
    return [...keys].every(key=>allowed("menu",key)&&controls["menu."+key]!=="locked"&&
       (config.navigation.items.length>0||controls["menu."+key]!=="default_off"));
  };

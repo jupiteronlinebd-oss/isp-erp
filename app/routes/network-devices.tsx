@@ -1,3 +1,4 @@
+import {canManageCollector} from "../lib/collector-profiles.server";
 import {RouterCardReadings} from "../components/RouterCardReadings";
 import {AddVendorProfile} from "../components/AddVendorProfile";
 import {useEffect,useState} from "react";
@@ -15,14 +16,14 @@ import "../components/mikrotik-workspace.css";
 export async function loader({request,context}:LoaderFunctionArgs){
   const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
   if(!actor)throw new Response("Sign in required.",{status:401});
-  return await deviceInventory(env,await deviceContext(env,actor));
+  return {...await deviceInventory(env,await deviceContext(env,actor)),canManageProfiles:canManageCollector(env,actor)};
 }
 type Row={id?:number;name:string;kind?:string;status?:string;package_name?:string;details?:string;disabled?:number};
 type Records={rows:Row[];hasMore:boolean;neighbors?:NeighborPage;rights?:{create:boolean;edit:boolean;profiles:boolean;update:boolean};policy?:{push:boolean;pull:boolean};packages?:{id:number;name:string}[]};
 const identity=(d:Device)=>d.family+"-"+d.id;
 const send=<T,>(url:string,body:unknown)=>routerJson<T>(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
 export default function Devices(){
- const data=useLoaderData<typeof loader>() as Inventory,revalidate=useRevalidator();
+ const data=useLoaderData<typeof loader>() as Inventory & {canManageProfiles:boolean},revalidate=useRevalidator();
  const [filter,setFilter]=useState<Family|"all">("all"),[selected,select]=useState(""),[tab,openTab]=useState<Tab>("setup");
  const [form,edit]=useState<Device|"new"|null>(null),[settings,configure]=useState<string[]|null>(null),[notice,report]=useState(""),[busy,pending]=useState(false);
  const [vendorOpen,openVendor]=useState(false);
@@ -51,11 +52,12 @@ export default function Devices(){
  const selectedRows=(r:Row)=>checked.some(x=>x.name===r.name&&x.kind===r.kind&&x.id===r.id);
  const setDone=()=>{edit(null);report("Device saved.");void revalidate.revalidate();refresh(n=>n+1)};
  return <section className="mk-workspace"><header className="mk-w-head"><h1>Network &amp; Device Management</h1><div>
- {data.canAdmin&&view==="setup"&&permitted("action.vendor_profiles")&&data.vendors.some(v=>["switch","olt"].includes(v.family))&&<button onClick={()=>openVendor(true)}>+ Add Vendor Profile</button>} {data.canAdmin&&<button onClick={()=>configure([...data.disabled])}>Visibility settings</button>} {view==="setup"&&data.canAdd.length>0&&<button className="mk-w-primary" onClick={()=>edit("new")}>+ Add Device</button>}
+ {data.canManageProfiles&&view==="setup"&&permitted("action.vendor_profiles")&&data.vendors.some(v=>["switch","olt"].includes(v.family))&&<button onClick={()=>openVendor(true)}>+ Add Vendor Profile</button>} {data.canAdmin&&<button onClick={()=>configure([...data.disabled])}>Visibility settings</button>} {view==="setup"&&data.canAdd.length>0&&<button className="mk-w-primary" onClick={()=>edit("new")}>+ Add Device</button>}
  {view==="setup"&&permitted("action.sync")&&shown.some(d=>showAction("sync",d))&&<button disabled={busy} onClick={()=>void run(async()=>{const messages=[];for(const d of shown.filter(d=>showAction("sync",d)&&["pull","both"].includes(d.direction))){try{messages.push(d.name+" · "+await operation(d,"sync"))}catch(e){messages.push(d.name+" · "+(e instanceof Error?e.message:"Failed"))}}return messages.join(" / ")})}>Sync All Now</button>}</div></header>
  <div className="mk-w-split"><aside aria-label="Device filter"><h2>Devices</h2>{(["all",...Object.keys(families)] as ("all"|Family)[]).filter(k=>k==="all"||data.vendors.some(v=>v.family===k)).map(k=><button key={k} aria-pressed={filter===k} onClick={()=>{setFilter(k);select("");report("")}}>{k==="all"?"All devices":families[k]}</button>)}
- {view!=="setup"&&shown.map(d=><button key={identity(d)} aria-current={current===d?"page":undefined} onClick={()=>select(identity(d))}>{d.name}</button>)}</aside>
- <main><nav aria-label="Device workspace">{visibleTabs.map(k=><button key={k} aria-current={view===k?"page":undefined} onClick={()=>{openTab(k);report("")}}>{tabs[k]}</button>)}</nav>
+ {view!=="setup"&&shown.map(d=><button key={identity(d)} aria-current={current===d?"page":undefined} onClick={()=>select(identity(d))}>{d.name}</button>)}
+<nav aria-label="Device workspace">{visibleTabs.map(k=><button key={k} aria-current={view===k?"page":undefined} onClick={()=>{openTab(k);report("")}}>{tabs[k]}</button>)}</nav></aside>
+    <main>
  {notice&&<p role="status">{notice}</p>}
  {vendorOpen&&<WorkspaceDialog title="Add Vendor Profile" close={()=>openVendor(false)}><AddVendorProfile vendors={data.vendors} close={()=>openVendor(false)} saved={name=>{openVendor(false);report(name+" added to the device vendor list.");void revalidate.revalidate()}}/></WorkspaceDialog>}
  {view==="setup"?<div className="mk-w-grid">{!shown.length&&<p>No devices in this scope.</p>}{shown.map(d=><article key={identity(d)}>

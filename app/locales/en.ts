@@ -1,4 +1,8 @@
 export const en = {
+  "Ubuntu Collector": "Ubuntu Collector",
+  "Vendor MIB & device profiles": "Vendor MIB & device profiles",
+  "Client List Settings": "Client List Settings",
+  "Billing List Settings": "Billing List Settings",
   "Global search": "Global search",
   "Search ERP": "Search ERP",
   "Search results": "Search results",

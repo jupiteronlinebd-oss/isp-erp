@@ -1,3 +1,4 @@
+import {inventoryCollectionSql,validCollection,parseCollection,collectionKeyPrefix} from "./mikrotik-collection.server";
 import {deviceOverrides} from "./device-visibility.server";
 import {hardwareAccess} from "./hardware-permissions.server";
 import {hardwareAllowed} from "./hardware-permissions";
@@ -38,8 +39,9 @@ async function existing(env:Env,tenant:string,id:number){
     endpoints[mode.mode_key]={host:url.hostname,port:url.port,username:mode.rest_username??router.username,
       cipher:mode.rest_ciphertext??(url.hostname===router.host?router.password_ciphertext:""),tlsVerify:true};
   }}
+  const collectionVersion=await db.prepare(`SELECT ${inventoryCollectionSql} AS value FROM erp_mikrotik_routers r WHERE r.id=?`).bind(id).first<string>("value");
   const pref=await workspacePolicy(db,tenant,id);
-  return {router,meta,endpoints,pref};
+  return {router,meta,endpoints,pref,collectionVersion};
 }
 function publicEndpoints(endpoints:Endpoints){
   return Object.fromEntries(Object.entries(endpoints).map(([k,e])=>[k,{host:e.host,port:e.port,username:e.username,tlsVerify:e.tlsVerify,password:"",community:"",hasSecret:!!e.cipher}]));
@@ -99,13 +101,15 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
     await db.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id) VALUES(?,'router.installer.read','network','router',?)").bind(staff.staffId,String(id)).run();
     return json(tokens);
   }
-  if(request.method==="GET"&&prev){const r=prev.router;return json({...emptyRouter(),name:r.name,role:prev.meta?.role??(r.pop_id?"POP":r.branch_id?"Branch":"Core"),
+  if(request.method==="GET"&&prev){const r=prev.router;return json({...emptyRouter(),collection:parseCollection(prev.collectionVersion),collectionVersion:prev.collectionVersion,name:r.name,role:prev.meta?.role??(r.pop_id?"POP":r.branch_id?"Branch":"Core"),
     branch_id:r.branch_id,pop_id:r.pop_id,revision:prev.meta?.revision??0,policyRevision:prev.pref.revision,timeout:r.timeout_seconds,policy:prev.pref.policy,endpoints:Object.fromEntries(Object.entries(publicEndpoints(prev.endpoints)).filter(([k])=>!off.includes("mode."+k)))});}
   if(request.method!==(id===null?"POST":"PATCH"))return unavailable(405,"Method unavailable.");
   const input=await request.json().catch(()=>null) as RouterDraft&{tenant_id?:unknown;requestId?:string};
   if(!input||Object.hasOwn(input,"tenant_id")||!clean(input.name,80)||!input.name.trim()||!routerRoles.includes(input.role)||!validPolicy(input.policy)||!input.policy.routes.some(r=>r.enabled)||
     !Number.isSafeInteger(input.revision)||input.revision<0||!Number.isSafeInteger(input.policyRevision)||input.policyRevision<0||
     !Number.isSafeInteger(input.timeout)||input.timeout!<1||input.timeout!>300||!input.requestId||!/^[a-f0-9-]{36}$/i.test(input.requestId))return unavailable(400,"Check router name, role, connection modes, timeout and settings.");
+  const hasCollection=Object.hasOwn(input,"collection");
+  if(hasCollection&&(!validCollection(input.collection)||!(input.collectionVersion===null||typeof input.collectionVersion==="string")))return unavailable(400,"Invalid monitoring settings.");
   if(input.role==="Branch"&&input.branch_id===null||input.role==="POP"&&input.pop_id===null)return unavailable(400,"Select the location for this router role.");
   for(const route of input.policy.routes.filter(m=>off.includes("mode."+m.key))){
     const old=prev?.pref.policy.routes.find(r=>r.key===route.key)?.enabled??false;
@@ -136,15 +140,20 @@ export async function routerRecord(request:Request,env:Env,staff:StaffSession,id
     statements.push(db.prepare(`INSERT INTO mikrotik_managed_routers(tenant_id,router_id,role,endpoints_json,revision,last_operation)
      SELECT ?,?,?,?,1,? WHERE ${own} AND EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND is_active=1 AND branch_id IS ? AND pop_id IS ?)
      AND NOT EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id<>? AND lower(trim(name))=lower(?))
+     AND (?=0 OR (SELECT ${inventoryCollectionSql} FROM erp_mikrotik_routers r WHERE r.id=?) IS ?)
      AND coalesce((SELECT revision FROM mikrotik_sync_policy WHERE tenant_id=? AND router_id=?),0)=?
      AND coalesce((SELECT revision FROM mikrotik_managed_routers WHERE tenant_id=? AND router_id=?),0)=?
      ON CONFLICT(tenant_id,router_id) DO UPDATE SET role=excluded.role,endpoints_json=excluded.endpoints_json,last_operation=excluded.last_operation,revision=revision+1`)
-      .bind(tenant,id,input.role,JSON.stringify(routes),op,tenant,id,previous!.branch_id,previous!.pop_id,id,name,tenant,id,input.policyRevision,tenant,id,input.revision),
+      .bind(tenant,id,input.role,JSON.stringify(routes),op,tenant,id,previous!.branch_id,previous!.pop_id,id,name,Number(hasCollection),id,input.collectionVersion??null,tenant,id,input.policyRevision,tenant,id,input.revision),
       db.prepare(`UPDATE erp_mikrotik_routers SET name=?,host=?,port=?,username=?,password_ciphertext=?,connection_mode=?,timeout_seconds=?,branch_id=?,pop_id=?,updated_at=datetime('now') WHERE id=${ref}`)
       .bind(name,host,port,ssl?.username??previous!.username,ssl?.cipher??previous!.password_ciphertext,connection,input.timeout,input.branch_id,input.pop_id,...b));
   }
   statements.push(db.prepare(`INSERT INTO mikrotik_sync_policy(tenant_id,router_id,config_json,revision) SELECT tenant_id,router_id,?,1 FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?
     ON CONFLICT(tenant_id,router_id) DO UPDATE SET revision=revision+1,config_json=excluded.config_json`).bind(JSON.stringify(input.policy),...b));
+  if(hasCollection){
+    statements.push(db.prepare(`INSERT INTO settings(key,value) SELECT ?||router_id,? FROM mikrotik_managed_routers WHERE tenant_id=? AND last_operation=?
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP`).bind(collectionKeyPrefix+"inventory.",JSON.stringify(input.collection),...b));
+  }
   const mapped=input.policy.routes.filter(r=>["direct_rest","tunnel_rest","outbound_agent"].includes(r.key));
   for(const [i,m] of mapped.entries()){
     const endpoint=m.key==="outbound_agent"?null:routes[m.key as EndpointKey],url=endpoint?endpointUrl("https://"+endpoint.host+":"+endpoint.port+"/rest"):null;

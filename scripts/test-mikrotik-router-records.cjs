@@ -20,7 +20,7 @@ async function migration(db,name){
  const proxy=await getPlatformProxy({configPath:file,persist:false,remoteBindings:false});try{
  const db=proxy.env.DB,env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"bc".repeat(32)};
  await base(db,`CREATE TABLE staff(id INTEGER PRIMARY KEY);INSERT INTO staff VALUES(1),(2);
- CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);CREATE TABLE branches(id INTEGER PRIMARY KEY,status TEXT);CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,status TEXT);
+ CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);CREATE TABLE branches(id INTEGER PRIMARY KEY,status TEXT);CREATE TABLE pops(id INTEGER PRIMARY KEY,branch_id INTEGER,status TEXT);
  CREATE TABLE reseller_wallet_installation(singleton INTEGER PRIMARY KEY,tenant_id TEXT UNIQUE);
  CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id,access_level);CREATE TABLE staff_direct_pop_scopes(staff_id,pop_id);
  CREATE VIEW enterprise_staff_scopes AS SELECT staff_id,branch_id,pop_id FROM staff_branch_scopes UNION ALL SELECT staff_id,NULL,pop_id FROM staff_direct_pop_scopes;
@@ -42,12 +42,15 @@ async function migration(db,name){
  await db.prepare("CREATE TABLE network_workspace_visibility(tenant_id TEXT,role TEXT,disabled_json TEXT,revision INTEGER,PRIMARY KEY(tenant_id,role))").run();
  const call=(method,id,data,actor=admin,installer=false)=>routerRecord(new Request(origin+"/api/mikrotik/routers"+(id?"/"+id:"")+(installer?"/installer":""),{method,headers:{Origin:origin,"Content-Type":"application/json"},body:method==="GET"?undefined:JSON.stringify(data??{})}),env,actor,id,installer);
  const payload={...emptyRouter(),requestId:crypto.randomUUID(),name:"Branch fixture",role:"POP",branch_id:1,pop_id:5,timeout:20};
+ payload.collection={discovery:false,ping:true,graph:false,monitoring:true};
  payload.policy.routes.forEach(r=>r.enabled=r.key==="outbound_agent");payload.policy.interval=27;payload.policy.retries=2;
  const parsed=async(p,status)=>{const r=await p,b=await r.json();assert.equal(r.status,status,JSON.stringify(b));return b};
  const {id}=await parsed(call("POST",null,payload),201);assert(id>1);
  const pair=await parsed(call("POST",id,null,admin,true),200);assert.notEqual(pair.agent,pair.monitor);
  assert.match(pair.agent,/^josmt_[0-9a-f]{64}$/);assert.match(pair.monitor,/^[0-9a-f]{64}$/);
  const first=await parsed(call("GET",id),200);assert.equal(first.name,payload.name);assert.equal(first.pop_id,5);assert.equal(first.revision,1);
+ assert.deepEqual(first.collection,payload.collection);
+ await parsed(call("PATCH",id,{...first,collectionVersion:"stale",requestId:crypto.randomUUID()}),409);
  const unchanged=await db.prepare("SELECT token_hash FROM mikrotik_router_agent_tokens WHERE router_id=1").first("token_hash");assert.equal(unchanged,"fixture-existing-hash");
  await parsed(call("POST",null,payload),409);await parsed(call("GET",id,null,{...admin,role:"staff",staffId:2}),403);
  await parsed(call("PATCH",id,{...first,tenant_id:"other",requestId:crypto.randomUUID()}),400);
@@ -65,6 +68,19 @@ async function migration(db,name){
  await db.prepare("CREATE TRIGGER reject_enrollment BEFORE INSERT ON network_ingest_credentials BEGIN SELECT RAISE(ABORT,'fixture simulated write failure'); END").run();
  await parsed(call("POST",null,{...payload,name:"Rolled back",requestId:crypto.randomUUID()}),503);
  assert.equal(await db.prepare("SELECT count(*) n FROM erp_mikrotik_routers WHERE name='Rolled back'").first("n"),0);
+ const {catalogRows,saveCatalog,canManageCollector}=require("../app/lib/collector-profiles.server.ts");
+ const owner={...admin,role:"super_admin"};
+ await base(db,fs.readFileSync("migrations/2026-12-08-collector-profile-catalog.sql","utf8"));
+ const idProfile=crypto.randomUUID(),preset={name:"Lab switch",deviceType:"Aggregation",vendor:"Example",model:"S1",driver:"SWITCH",port:161,interval:60,transport:null,adapter:"",mappings:{"port.name":{oid:"1.3.6.1.2.1"}}};
+ assert.equal(canManageCollector(env,admin),false);
+ await assert.rejects(saveCatalog(env,admin,idProfile,0,true,preset),e=>e.status===403);
+ await saveCatalog(env,owner,idProfile,0,false,preset);
+ assert.equal((await catalogRows(env,true)).length,0);
+ await saveCatalog(env,owner,idProfile,1,true,preset);
+ await saveCatalog(env,owner,idProfile,2,false,{...preset,name:"Unpublished change"});
+ assert.deepEqual((await catalogRows(env,true))[0].preset,preset);
+ await assert.rejects(saveCatalog(env,owner,idProfile,2,true,preset),e=>e.status===409);
+ await assert.rejects(saveCatalog(env,owner,idProfile,3,true,{...preset,token:"private"}),e=>e.status===400);
  await require("./network-device-d1-cases.cjs")(db,env,admin,base);
  await db.prepare("UPDATE reseller_wallet_installation SET tenant_id='other'").run();await parsed(call("GET",id),403);
  console.log("PASS real local D1: agent-only CREATE, all six modes PATCH/read, duplicate/revision/tenant/location guards, encrypted credentials, separate installer tokens, legacy preservation and atomic rollback.");
