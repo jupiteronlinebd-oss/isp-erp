@@ -1,0 +1,59 @@
+import type { UiNavItem } from "./ui-types";
+
+export type MenuAliases = Record<string, string[]>;
+
+export function menuNodes(items: UiNavItem[]): UiNavItem[] {
+  return items.flatMap((item) => [item, ...menuNodes(item.children)]);
+}
+
+// The first occurrence owns the destination and its configured position.
+// When duplicate folders contain different children, retain both sets.
+export function canonicalMenu(items: UiNavItem[]): UiNavItem[] {
+  const byKey = new Map<string, UiNavItem>();
+  const byRoute = new Map<string, UiNavItem>();
+  const roots: UiNavItem[] = [];
+  const hiddenOccurrences = new Set<UiNavItem>();
+  function visit(
+    nodes: UiNavItem[],
+    parent: UiNavItem | undefined,
+    inherited: boolean,
+  ) {
+    for (const source of nodes) {
+      let node =
+        byKey.get(source.key) ||
+        (source.routeKey ? byRoute.get(source.routeKey) : undefined);
+      const visible = inherited && source.visible === true;
+      if (!node) {
+        node = { ...source, children: [] };
+        (parent ? parent.children : roots).push(node);
+      } else if (!visible || hiddenOccurrences.has(node)) {
+        node.visible = false;
+      }
+      if (!visible) hiddenOccurrences.add(node);
+      byKey.set(source.key, node);
+      if (source.routeKey) byRoute.set(source.routeKey, node);
+      visit(source.children, node, visible);
+    }
+  }
+  visit(items, undefined, true);
+  return roots;
+}
+
+// Retired keys can still carry an administrator's role or central policy.
+export function menuAliases(
+  items: UiNavItem[],
+  previous: MenuAliases = {},
+): MenuAliases {
+  const aliases = new Map(
+    Object.entries(previous).map(([route, keys]) => [route, new Set(keys)]),
+  );
+  for (const n of menuNodes(items)) {
+    if (!n.routeKey) continue;
+    const keys = aliases.get(n.routeKey) || new Set<string>();
+    keys.add(n.key);
+    aliases.set(n.routeKey, keys);
+  }
+  return Object.fromEntries(
+    [...aliases].map(([route, keys]) => [route, [...keys]]),
+  );
+}

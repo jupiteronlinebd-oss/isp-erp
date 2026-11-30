@@ -98,11 +98,11 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
     { to: "/modules/reports", label: "Report", icon: "▥" },
     { to: "/modules/settings", label: "Settings", icon: "⚙", children: [
       {to:"/settings",label:"General Settings"},
-      {to:"/settings/customizer",label:"ERP Customizer"},
+      {to:"/settings/customizer",label:"Menu Organizer"},
       {to:"/settings/invoice-brand",label:"Invoice settings"},
       {to:"/settings/billing-grace",label:"Default grace period"},
       {to:"/settings/software-subscription",label:"Software Subscription"},
-      {to:"/settings/payments",label:"Payments / Settlement Modes"},
+      {to:"/settings/payments",label:"Payment Gateways"},
       {to:"/settings/automatic-activity",label:"Automatic Activity"},
       {to:"/modules/configuration",label:"Configuration",children:[
         {to:"/configuration/zone",label:"Zone"},
@@ -122,19 +122,10 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/staff-permissions",label:"Staff & Permissions"},
       {to:"/security-activity",label:"Security Activity"},
       {to:"/security-geofence",label:"Employee Geo Security"},
-      {to:"/settings/payments",label:"Payment Gateways"},
-      {to:"/settings/customizer",label:"Menu Organizer"},
-      {to:"/security-geofence",label:"VPN Guard"},
-      {to:"/settings",label:"Anti-Copy & Export Controls"},
-      {to:"/configuration/package",label:"2-Mode Package Form"},
-      {to:"/modules/mikrotik",label:"Router Offline Queue & Dead Router Recovery"},
-      {to:"/settings/billing-grace",label:"Permission-Wise Grace Limit"}
+
     ] },
 
-    {to:"/settings/payments",label:"Payment Gateways"},
-    {to:"/modules/mikrotik",label:"MikroTik"},
-    {to:"/modules/olts",label:"OLT & Fiber"},
-    {to:"/modules/sms",label:"SMS & Messaging"},
+
   ]},
 ];
 

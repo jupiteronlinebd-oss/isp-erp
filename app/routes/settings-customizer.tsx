@@ -5,6 +5,7 @@ import {localizationKeys} from "../lib/tenant-localization";
 import {hasPermission} from "../lib/auth.server";
 import {useRef,useState} from "react";
 import {Link,useLoaderData,useRevalidator,type LoaderFunctionArgs,type ActionFunctionArgs} from "react-router";
+import {canonicalMenu} from "../lib/sidebar-menu";
 import {editPage,requireUi,type UiEnv} from "../lib/ui-settings.server";
 import {BillReceiveDesignEditor,BillReceiveDesignPreview} from "../components/BillReceiveDesignEditor";
 import {assertBillReceiveDesign} from "../lib/bill-receive-design";
@@ -68,7 +69,7 @@ export default function Customizer(){
    if(!res.ok){const raw=await res.text();let error=raw;try{error=JSON.parse(raw).error||raw;}catch{}throw Error(error);}
    const result=await res.json() as {revision:number;version:number};
    if(op==="reset"||op==="restore"){window.location.reload();return;}
-   setConfig(next);setVersion(result.version);if(op!=="draft")setBase(result.revision);setDirty(false);
+   setConfig({...next,navigation:{...next.navigation,items:canonicalMenu(next.navigation.items)}});setVersion(result.version);if(op!=="draft")setBase(result.revision);setDirty(false);
    setMessage(op==="draft"?l("Draft saved","খসড়া সংরক্ষিত"):l("Published","প্রকাশিত"));await revalidator.revalidate();
   }catch(e){setMessage(String(e instanceof Error?e.message:e));}finally{setBusy(false);}
  }

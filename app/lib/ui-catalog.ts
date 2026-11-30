@@ -1,3 +1,4 @@
+import {canonicalMenu,menuAliases} from "./sidebar-menu";
 import defaults from "../../docs/white-label/jupiter-defaults.json";
 import type { UiConfig,UiNavItem,UiLabel,UiBrand } from "./ui-types";
 import {navGroups,mikrotikDestinations,type NavItem} from "./ui-navigation";
@@ -36,7 +37,7 @@ const contextualLinks = [
 ] as const;
 for(const [path,name] of contextualLinks) allRoutes.set(routeKey(path),{path,name});
 export const destinations=Object.fromEntries(allRoutes);
-export function defaultMenu(){
+function seedMenu(){
   const visit=(items:NavItem[],prefix:string):UiNavItem[]=>items.map((item,i)=>{
     const key=prefix+"."+(item.catalogIndex??i);
     return {key,label:label(item.label),icon:"menu",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
@@ -53,6 +54,16 @@ export function defaultMenu(){
   }
   return roots;
 }
+// Stable capability keys from the former duplicate shortcuts. These are
+// policy aliases only and never create links or dictate placement.
+const retired:Record<string,string[]>={
+ "settings-payments":["nav0.11.14","nav0.12"],"settings-customizer":["nav0.11.15"],
+ "security-geofence":["nav0.11.16"],settings:["nav0.11.17"],"configuration-package":["nav0.11.18"],
+ "modules-mikrotik":["nav0.11.19","nav0.13"],"settings-billing-grace":["nav0.11.20"],
+ "modules-olts":["nav0.14"],"modules-sms":["nav0.15"]
+};
+export const defaultMenuAliases=menuAliases(seedMenu(),retired);
+export function defaultMenu(){return canonicalMenu(seedMenu());}
 export const widgetKeys="attendance clients today month due status expiry weak tickets expenses sms history latency zones approval requests hrm stock switches modules collections support".split(" ");
 export const iconText:Record<string,string>={menu:"◦",people:"♙",chart:"▥",money:"৳",network:"⌘",support:"✉",settings:"⚙",home:"⌂",link:"↗"};
 export const pageKeys=Object.keys(destinations);
