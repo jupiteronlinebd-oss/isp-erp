@@ -63,6 +63,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
       INSERT OR IGNORE INTO invoice_notification_queue (invoice_id, channel)
       SELECT i.id, 'sms' FROM invoices i JOIN customers c ON c.id=i.customer_id
       WHERE i.billing_run_id=? AND ?=1 AND trim(coalesce(c.phone,''))<>''
+        AND EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')
     `).bind(runId, input.notifySms ? 1 : 0),
     db.prepare(`
       INSERT OR IGNORE INTO invoice_notification_queue (invoice_id, channel)

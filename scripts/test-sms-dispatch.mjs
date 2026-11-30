@@ -6,10 +6,10 @@ import ts from 'typescript';
 const root=new URL('../',import.meta.url);
 const source=f=>readFileSync(new URL(f,root),'utf8');
 const compile=(code,extra={})=>{const exports={};const result=ts.transpileModule(code,{reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});assert.equal(result.diagnostics.length,0);vm.runInNewContext(result.outputText,{exports,URL,AbortSignal,fetch:()=>{throw Error('Unexpected real network');},...extra});return exports;};
-const {sendSms}=compile(source('app/lib/sms.ts'));
+const {sendSms,isSmsModuleEnabled,renderSmsTemplate}=compile(source('app/lib/sms.ts'));
 const db=new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
-INSERT INTO settings VALUES('sms_api_url','https://fixture.example.test/send'),('sms_api_key','synthetic-secret'),('sms_sender_id','FIXTURE');
+INSERT INTO settings VALUES('sms_api_url','https://fixture.example.test/send'),('sms_api_key','synthetic-secret'),('sms_sender_id','FIXTURE'),('sms_module_enabled','1');
 CREATE TABLE system_logs(level TEXT,category TEXT,message TEXT);
 CREATE TABLE invoice_notification_queue(id INTEGER PRIMARY KEY,invoice_id INTEGER,channel TEXT CHECK(channel IN ('sms','email')),status TEXT CHECK(status IN ('queued','sending','sent','failed','not_configured')),attempts INTEGER,next_attempt_at TEXT,last_error TEXT,updated_at TEXT);
 CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,invoice_number TEXT,amount REAL,due_date TEXT,status TEXT,billing_period TEXT,issue_date TEXT, archived_at TEXT);
@@ -17,12 +17,25 @@ CREATE TABLE customers(id INTEGER PRIMARY KEY,name TEXT,phone TEXT,mobile_number
 CREATE TABLE payments(invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL,payment_status TEXT);
 CREATE TABLE invoice_notifications(invoice_id INTEGER,channel TEXT,recipient TEXT,status TEXT,detail TEXT);
 INSERT INTO customers VALUES(1,'Fixture','01700000000',NULL,'fixture@example.test',NULL);`);
-let failAudit=false,failBatch=false;
-const adapter={prepare(sql){const stmt=(args=[])=>({bind:(...p)=>stmt(p),all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>{if(failAudit&&sql.includes('INSERT INTO system_logs'))throw Error('audit unavailable');const r=db.prepare(sql).run(...args);return {meta:{changes:Number(r.changes)}};}});return stmt();},async batch(stmts){if(failBatch)throw Error('batch unavailable');db.exec('BEGIN');try{for(const s of stmts)await s.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
+let failAudit=false,failBatch=false,flipConfig=false,flipClaim=false;
+const switchSms=value=>db.prepare("UPDATE settings SET value=? WHERE key='sms_module_enabled'").run(value);
+const adapter={prepare(sql){const stmt=(args=[])=>({bind:(...p)=>stmt(p),first:async()=>db.prepare(sql).get(...args)??null,all:async()=>{const results=db.prepare(sql).all(...args);if(flipConfig&&sql.includes('key IN'))switchSms('0');return {results};},run:async()=>{if(failAudit&&sql.includes('INSERT INTO system_logs'))throw Error('audit unavailable');const r=db.prepare(sql).run(...args);if(flipClaim&&sql.includes("SET status='sending',attempts=attempts+1")&&Number(r.changes)===1){flipClaim=false;switchSms('0');}return {meta:{changes:Number(r.changes)}};}});return stmt();},async batch(stmts){if(failBatch)throw Error('batch unavailable');db.exec('BEGIN');try{for(const s of stmts)await s.run();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}};
 let assertions=0;const eq=(a,b)=>{assert.equal(a,b);assertions++;};
 let sends=0;
-const accepted=async(url,options)=>{sends++;eq(url,'https://fixture.example.test/send');eq(options.redirect,'error');eq(options.method,'POST');eq(options.headers.Authorization,'Bearer synthetic-secret');eq(options.signal.aborted,false);return new Response(null,{status:202});};
+const accepted=async(url,options)=>{sends++;eq(url,'https://fixture.example.test/send');eq(options.redirect,'error');eq(options.method,'POST');eq(options.headers.Authorization,'Bearer synthetic-secret');eq(options.signal.aborted,false);eq(JSON.parse(options.body).to,'8801700000000');return new Response(null,{status:202});};
 const send=mock=>sendSms(adapter,'01700000000','fixture message',mock);
+// Canonical master-switch contract; no provider I/O on missing/unknown/OFF or failed reads.
+for(const value of ['0','true',' 1','2',null]){switchSms(value);eq((await send(accepted)).skipped,true);}
+db.exec("DELETE FROM settings WHERE key='sms_module_enabled'");
+eq((await send(accepted)).skipped,true);
+db.exec("INSERT INTO settings VALUES('sms_module_enabled','1')");
+eq((await sendSms({prepare(){throw Error('synthetic D1 outage');}},'01700000000','fixture message',accepted)).skipped,true);
+flipConfig=true;eq((await send(accepted)).skipped,true);flipConfig=false;switchSms('1');
+eq(sends,0);eq(db.prepare('SELECT count(*) n FROM system_logs').get().n,0);
+eq(renderSmsTemplate('Hello {{name}}',{name:'Sample'}).message,'Hello Sample');
+eq(renderSmsTemplate('^'.repeat(81),{}).parts,2);
+eq(renderSmsTemplate('অ'.repeat(71),{}).parts,2);
+assert.throws(()=>renderSmsTemplate('{{missing}}',{}));assertions++;
 eq((await send(accepted)).success,true);eq(sends,1);
 failAudit=true;eq((await send(accepted)).success,true);eq(sends,2);failAudit=false;
 for(const endpoint of ['http://fixture.example.test/send','https://a:b@fixture.example.test/send','https://fixture.example.test/send#private','invalid']){db.prepare("UPDATE settings SET value=? WHERE key='sms_api_url'").run(endpoint);eq((await send(accepted)).error,'SMS gateway not configured securely');}
@@ -40,7 +53,7 @@ const {sendMonthlyBillingEmail}=compile(source('app/lib/email.ts'),{require:id=>
 }});
 const fixtureEnv={DB:adapter,RESEND_API_KEY:'synthetic-secret',INVOICE_FROM_EMAIL:'billing@example.test'};
 
-const {dispatchInvoiceNotificationQueue:dispatch}=compile(fn+'\nexport {dispatchInvoiceNotificationQueue};',{monthlyInvoicePortalUrl:()=> 'https://fixture.example.test/login',invoiceNoticeDetails:()=>({lines:['fixture']}),sendSms:async()=>{smsCalls++;return {success:false,error:'SMS delivery uncertain; do not retry'};},sendMonthlyBillingEmail});
+const {dispatchInvoiceNotificationQueue:dispatch}=compile(fn+'\nexport {dispatchInvoiceNotificationQueue};',{isSmsModuleEnabled,monthlyInvoicePortalUrl:()=> 'https://fixture.example.test/login',invoiceNoticeDetails:()=>({lines:['fixture']}),sendSms:async()=>{smsCalls++;return {success:false,error:'SMS delivery uncertain; do not retry'};},sendMonthlyBillingEmail});
 const add=(id,channel,status,attempts)=>{db.prepare("INSERT INTO invoices VALUES(?,1,?,525,'2026-12-01','unpaid','2026-11','2026-11-01',NULL)").run(id,'fixture-'+id);db.prepare("INSERT INTO invoice_notification_queue VALUES(?,?,?,?,?,NULL,NULL,datetime('now','-31 minutes'))").run(id,id,channel,status,attempts);};
 const row=id=>db.prepare('SELECT * FROM invoice_notification_queue WHERE id=?').get(id);
 add(1,'sms','queued',0);add(2,'sms','failed',1);add(3,'sms','sending',1);add(4,'email','failed',1);add(5,'email','sending',4);
@@ -95,4 +108,29 @@ eq(row(16).attempts,1);eq(row(16).status,'failed');eq(row(16).last_error,'SMS de
 for(const id of [17,18,19,20]){eq(row(id).status,'failed');eq(row(id).attempts,0);eq(row(id).last_error,'Invoice or customer is not eligible for SMS');eq(row(id).next_attempt_at,null);}
 eq(row(21).attempts,1);eq(row(21).status,'failed'); // injected uncertain result; paid notice remains eligible
 await dispatch(fixtureEnv);eq(smsCalls,3);
+// OFF leaves never-sent SMS queued while email continues. A claim/OFF race spends no retry.
+switchSms('0');add(22,'sms','queued',0);add(23,'email','queued',0);
+const beforeOff=row(22).updated_at;
+reply=()=>new Response(JSON.stringify({id:'accepted-fixture'}),{status:200});
+await dispatch(fixtureEnv);
+eq(row(22).status,'queued');eq(row(22).attempts,0);eq(row(22).updated_at,beforeOff);
+eq(row(23).status,'sent');eq(emailCalls,11);eq(smsCalls,3);
+switchSms('1');flipClaim=true;await dispatch(fixtureEnv);
+eq(row(22).status,'queued');eq(row(22).attempts,0);eq(row(22).updated_at,beforeOff);eq(smsCalls,3);
+eq(db.prepare('SELECT count(*) n FROM invoice_notifications WHERE invoice_id=22').get().n,0);
+switchSms('1');await Promise.all([dispatch(fixtureEnv),dispatch(fixtureEnv)]);
+eq(row(22).status,'failed');eq(row(22).attempts,1);eq(row(22).last_error,'SMS delivery uncertain; do not retry');eq(smsCalls,4);
+await dispatch(fixtureEnv);eq(smsCalls,4);
+// The actual monthly producer SQL must honor the same installation-scoped switch.
+const producer=source('app/lib/monthly-billing.server.ts').match(/INSERT OR IGNORE INTO invoice_notification_queue \(invoice_id, channel\)\s+SELECT i.id, 'sms'[\s\S]*?(?=`\)\.bind)/)?.[0];
+assert.ok(producer);assertions++;
+const producerDb=new DatabaseSync(':memory:');
+producerDb.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE invoices(id INTEGER PRIMARY KEY,customer_id INTEGER,billing_run_id TEXT); CREATE TABLE customers(id INTEGER PRIMARY KEY,phone TEXT); CREATE TABLE invoice_notification_queue(invoice_id INTEGER,channel TEXT,UNIQUE(invoice_id,channel)); INSERT INTO customers VALUES(1,'01700000000'); INSERT INTO invoices VALUES(1,1,'fixture');");
+eq(Number(producerDb.prepare(producer).run('fixture',1).changes),0);
+producerDb.exec("INSERT INTO settings VALUES('sms_module_enabled','0')");
+eq(Number(producerDb.prepare(producer).run('fixture',1).changes),0);
+producerDb.exec("UPDATE settings SET value='1'");
+eq(Number(producerDb.prepare(producer).run('fixture',0).changes),0);
+eq(Number(producerDb.prepare(producer).run('fixture',1).changes),1);
+eq(Number(producerDb.prepare(producer).run('fixture',1).changes),0);
 console.log('PASS: '+assertions+' synthetic SMS/email transport and real SQLite queue assertions; no real network or financial effects.');

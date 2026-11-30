@@ -32,7 +32,7 @@ import { getClientSession } from "../app/lib/client-auth.server";
 import { runScheduledMonthlyBilling } from "../app/lib/monthly-billing.server";
 import { readDailyBillingPreflight } from "../app/lib/daily-billing-preflight";
 import { runMonthEndCustomerInactivity } from "../app/lib/customer-month-end-inactivity.server.mjs";
-import { sendSms } from "../app/lib/sms";
+import { isSmsModuleEnabled, sendSms } from "../app/lib/sms";
 import { sendMonthlyBillingEmail } from "../app/lib/email";
 import { runMonthlyBtrcDisSchedule } from "./lib/btrc-dis-monthly";
 import { STAFF_CUSTOMER_SCOPE_SQL } from "../app/lib/customer-branch-scope.server";
@@ -1668,7 +1668,7 @@ function requiredPermission(path: string, method: string): string | null {
 }
 
 type InvoiceNoticeRow = {
-  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number;
+  id:number; invoice_id:number; channel:"sms"|"email"; attempts:number; updated_at:string|null;
   customer_name:string; phone:string|null; email:string|null;
   invoice_number:string; amount:number; due_date:string|null; invoice_status:string;
   invoice_period:string|null; paid_minor:number; discount_minor:number;
@@ -1682,7 +1682,7 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
   // Previously attempted SMS can be left queued by older releases; their outcome is unknown.
   await db.prepare("UPDATE invoice_notification_queue SET status='failed',last_error='SMS delivery uncertain; do not retry',next_attempt_at=NULL,updated_at=datetime('now') WHERE channel='sms' AND status='queued' AND attempts>0 AND id IN (SELECT id FROM invoice_notification_queue WHERE channel='sms' AND status='queued' AND attempts>0 ORDER BY id LIMIT ?)").bind(limit).run();
   const rateLimitRetry="Email provider rate limit; retry scheduled";
-  const ready=`q.attempts<4 AND (
+  const ready=`(q.channel<>'sms' OR EXISTS(SELECT 1 FROM settings WHERE key='sms_module_enabled' AND value='1')) AND q.attempts<4 AND (
     (q.status='queued' AND q.attempts=0 AND (q.next_attempt_at IS NULL OR q.next_attempt_at<=datetime('now')))
     OR (q.channel='email' AND q.status='failed' AND q.last_error=? AND q.next_attempt_at<=datetime('now'))
   )`;
@@ -1696,7 +1696,7 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
       SELECT q.id FROM invoice_notification_queue q WHERE ${ready} AND NOT ${eligibleAtClaim} ORDER BY q.id LIMIT ?
     )`).bind(rateLimitRetry,rateLimitRetry,limit).run();
   const {results}=await db.prepare(`
-    SELECT q.id,q.invoice_id,q.channel,q.attempts,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
+    SELECT q.id,q.invoice_id,q.channel,q.attempts,q.updated_at,c.name customer_name,COALESCE(NULLIF(trim(c.phone),''),NULLIF(trim(c.mobile_number),'')) phone,NULLIF(trim(c.email),'') email,
       i.invoice_number,i.amount,i.due_date,i.status invoice_status,COALESCE(i.billing_period,substr(i.issue_date,1,7)) invoice_period,
       COALESCE((SELECT SUM(ROUND(COALESCE(py.amount,0)*100)) FROM payments py
         WHERE py.invoice_id=i.id AND py.customer_id=i.customer_id AND lower(py.payment_status)='completed'),0) paid_minor,
@@ -1711,23 +1711,29 @@ async function dispatchInvoiceNotificationQueue(env:Env, limit=25):Promise<void>
 
   for(const row of results||[]) {
     const claim=await db.prepare(`UPDATE invoice_notification_queue AS q SET status='sending',attempts=attempts+1,updated_at=datetime('now')
-     WHERE q.id=? AND q.attempts=? AND ${ready} AND ${eligibleAtClaim}`)
-      .bind(row.id,row.attempts,rateLimitRetry).run();
+     WHERE q.id=? AND q.attempts=? AND q.updated_at IS ? AND ${ready} AND ${eligibleAtClaim}`)
+      .bind(row.id,row.attempts,row.updated_at,rateLimitRetry).run();
     if(Number(claim.meta?.changes||0)!==1)continue;
     const attempts=Number(row.attempts||0)+1;
-    let result:{success:boolean;error?:string;rateLimited?:boolean;acceptedId?:string};
+    let result:{success:boolean;skipped?:boolean;error?:string;rateLimited?:boolean;acceptedId?:string};
     const portalUrl=monthlyInvoicePortalUrl((env as Env&{PUBLIC_APP_URL?:string}).PUBLIC_APP_URL);
     try {
       const finance={status:row.invoice_status,period:row.invoice_period,amount:Number(row.amount),
         paidMinor:row.paid_minor,discountMinor:row.discount_minor,dueDate:row.due_date};
       if(row.channel==="sms") {
         const message=`JupiterBD: Invoice ${row.invoice_number}\n${invoiceNoticeDetails(finance).lines.join("\n")}\nSign in: ${portalUrl}`;
-        result=row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
+        result=!await isSmsModuleEnabled(db)?{success:false,skipped:true}:row.phone?await sendSms(db,row.phone,message):{success:false,error:"Customer phone missing"};
       } else {
         result=row.email?await sendMonthlyBillingEmail(env as Env&{RESEND_API_KEY?:string;INVOICE_FROM_EMAIL?:string;INVOICE_FROM_NAME?:string;PUBLIC_APP_URL?:string},{to:row.email,customerName:row.customer_name,invoiceNumber:row.invoice_number,...finance}):{success:false,error:"Customer email missing"};
       }
     } catch {
       result={success:false,error:row.channel==="sms"?"SMS delivery uncertain; do not retry":"Email delivery uncertain; do not retry"};
+    }
+    // Only a never-sent SMS can report skipped. Preserve its retry budget on an OFF race.
+    if(row.channel==="sms"&&result.skipped===true&&result.success===false) {
+      await db.prepare("UPDATE invoice_notification_queue SET status='queued',attempts=?,updated_at=? WHERE id=? AND channel='sms' AND status='sending' AND attempts=?")
+        .bind(row.attempts,row.updated_at,row.id,attempts).run();
+      continue;
     }
     const notConfigured=result.error?.toLowerCase().includes("not configured")===true;
     const status=result.success?"sent":notConfigured?"not_configured":"failed";
