@@ -349,6 +349,12 @@ export default function App() {
     if(!bar||!shell)return;
     const measure=()=>shell.style.setProperty("--account-bar-width",Math.ceil(bar.getBoundingClientRect().width)+"px");
     measure();
+    // Older embedded browsers may not expose ResizeObserver. Keep layout
+    // measurement optional instead of crashing the dashboard on mount.
+    if(typeof ResizeObserver!=="function"){
+      window.addEventListener("resize",measure);
+      return ()=>{window.removeEventListener("resize",measure);shell.style.removeProperty("--account-bar-width");};
+    }
     const observer=new ResizeObserver(measure);
     observer.observe(bar);
     return ()=>{observer.disconnect();shell.style.removeProperty("--account-bar-width");};
