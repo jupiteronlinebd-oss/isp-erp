@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   guard:
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 10
     steps:
       - name: Checkout source

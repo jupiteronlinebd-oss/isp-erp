@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Runner to validate (no production deploy)'
+        description: 'Validate the approved Oracle ARM64 runner (legacy choices retained; no deploy)'
         required: true
         type: choice
         default: self-hosted-ubuntu
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   choose-runner:
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     outputs:
       labels: ${{ steps.pick.outputs.labels }}
     steps:
@@ -32,8 +32,8 @@ jobs:
           RUNNER_CHOICE: ${{ inputs.runner }}
         run: |
           case "$RUNNER_CHOICE" in
-            self-hosted-ubuntu) echo 'labels="self-hosted"' >> "$GITHUB_OUTPUT" ;;
-            oracle-arm64) echo 'labels=["self-hosted","Linux","ARM64","oracle-dnsb-log"]' >> "$GITHUB_OUTPUT" ;;
+            # Both legacy input values target the same approved owner-managed runner.
+            self-hosted-ubuntu|oracle-arm64) echo 'labels=["self-hosted","Linux","ARM64","oracle-dnsb-log"]' >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
           esac
 

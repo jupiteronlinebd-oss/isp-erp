@@ -28,7 +28,7 @@ permissions:
 jobs:
   snmp-identity-read-only:
     name: Inspect one OLT via SNMP GET only
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 6
     defaults:
       run:

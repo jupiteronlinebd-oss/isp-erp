@@ -25,7 +25,7 @@ jobs:
   validate:
     # Never execute fork PR code on a persistent owner-managed runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: self-hosted
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
