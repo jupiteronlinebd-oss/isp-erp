@@ -1,0 +1,12 @@
+{
+ "churn_optical":"Churn and weak optical signal prediction",
+ "receipt_bot":"WhatsApp and Telegram receipt bot",
+ "referral_cashback":"Referral cashback",
+ "ipam_visual":"Visual IPv4 and IPv6 IP pools",
+ "otdr":"OTDR fiber cut locator",
+ "night_boost":"Off-peak speed boost",
+ "cash_handover":"Collector cash handover",
+ "upstream_sla":"Upstream SLA and latency",
+ "client_timeline":"Client 360 timeline",
+ "migration_wizard":"Excel and MikroTik migration"
+}

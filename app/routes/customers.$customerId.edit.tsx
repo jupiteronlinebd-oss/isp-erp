@@ -1,3 +1,9 @@
+import {customerPackageQuote} from "../lib/customer-package-price.server";
+import {networkPolicy,networkInventory} from "../lib/package-network.server";
+import {networkFormInput,resolvePackageNetwork,replacedNetworkFields,type AppliedNetwork} from "../lib/package-network";
+import {ClientNetworkFields} from "../components/ClientNetworkFields";
+import {headquarters} from "../lib/package-network.server";
+import {customerPackages} from "../lib/customer-onboarding-options.server";
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
 import {attachEntryValues,entryValueTable} from "../lib/customer-entry-storage";
 import {readEntryLayout} from "../lib/customer-entry.server";
@@ -33,13 +39,13 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const db = (context.cloudflare.env as Env).DB;
   const session = await getStaffSession(context.cloudflare.env as AuthEnv, request);
   if (!session || !hasPermission(session, "customers.update")) throw new Response("Customer edit permission required", { status: 403 });
-  if (session.role !== "admin" && session.role !== "super_admin") {
+  if (!await headquarters(db,session)) {
     const scoped = await db.prepare(`SELECT c.id FROM customers c WHERE c.id=? AND ${STAFF_CUSTOMER_SCOPE_SQL}`).bind(id, session.staffId).first();
     if (!scoped) throw new Response("Customer not found", { status: 404 });
   }
   const [customer, packages, boxes, zones, subZones, staff, configRows] = await Promise.all([
     db.prepare("SELECT * FROM customers WHERE id=?").bind(id).first<any>(),
-    db.prepare("SELECT p.id,p.name,p.speed_mbps,p.price,p.mikrotik_profile_name AS profile_name,r.name AS server_name FROM packages p LEFT JOIN erp_mikrotik_routers r ON r.id=p.mikrotik_router_id AND r.is_active=1 WHERE p.is_active=1 ORDER BY p.price").all(),
+    customerPackages(db,session),
     db.prepare("SELECT b.id,b.name,b.parent_id AS sub_zone_id,sz.parent_id AS zone_id FROM config_options b JOIN config_options sz ON sz.id=b.parent_id AND sz.category='sub-zone' AND sz.status='active' JOIN config_options z ON z.id=sz.parent_id AND z.category='zone' AND z.status='active' WHERE b.category='box' AND b.status='active' ORDER BY b.name").all(),
     db.prepare("SELECT id,name FROM config_options WHERE category='zone' AND status='active' ORDER BY name").all(),
     db.prepare("SELECT id,name,parent_id FROM config_options WHERE category='sub-zone' AND status='active' ORDER BY name").all(),
@@ -87,7 +93,8 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const canManageFields=hasPermission(session,"customers.create")&&(canManageLocations||hasPermission(session,"customers.form.manage"));
   const used=canManageFields?(await db.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(db)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key):[];
   const published=await readCustomerEditFields(db,id);
-  return { publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
+  const policy=await networkPolicy(db);
+  return { policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
 export async function action({ context, params, request }: ActionFunctionArgs) {
@@ -117,7 +124,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (!isSameOrigin(request)) return { error: "Invalid request origin." };
   const editorSession = await getStaffSession(env,request);
   if(!editorSession || !hasPermission(editorSession,"customers.update"))return {error:"Customer edit permission required."};
-  if (editorSession.role !== "admin" && editorSession.role !== "super_admin") {
+  if (!await headquarters(db,editorSession)) {
     const scoped = await db.prepare(`SELECT c.id FROM customers c WHERE c.id=? AND ${STAFF_CUSTOMER_SCOPE_SQL}`).bind(id, editorSession.staffId).first();
     if (!scoped) throw new Response("Customer not found", { status: 404 });
   }
@@ -156,7 +163,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const result=await entryValueTable(db)==="customer_entry_values"?await db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT ?,? WHERE COALESCE((SELECT custom_form_data FROM customer_entry_values WHERE id=?),? )=? AND (SELECT revision FROM customer_entry_layout WHERE id=1)=? ON CONFLICT(id) DO UPDATE SET custom_form_data=excluded.custom_form_data").bind(id,JSON.stringify(next),id,"{}",previous,config.revision).run():await db.prepare("UPDATE customers SET custom_form_data=?,updated_at=datetime('now') WHERE id=? AND custom_form_data=? AND (SELECT revision FROM customer_entry_layout WHERE id=1)=?").bind(JSON.stringify(next),id,previous,config.revision).run();
     return result.meta.changes?{extraSaved:true}:{error:"The customer or form settings changed. Reload before saving."};
   }
-  const routerField = form.get("mikrotik_router_id");
+  const policy=await networkPolicy(db);
+  const routerField = policy?null:form.get("mikrotik_router_id");
   let nextRouterId:number|null=current.mikrotik_router_id==null?null:Number(current.mikrotik_router_id);
   if(routerField!==null){
     if(!hasPermission(editorSession,"network.mikrotik.manage"))return {error:"MikroTik management permission is required to change a client's Router mapping."};
@@ -183,6 +191,12 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const hidden=parityLayout?.fields.some(f=>f.id===key&&f.hidden);
     input[key] = String((hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")).trim();
   }
+  let binding:AppliedNetwork|undefined;
+  if(policy){
+    try{binding=resolvePackageNetwork(policy,await networkInventory(db,editorSession),Number(input.package_id),networkFormInput(form));}catch(e){return {error:(e as Error).message};}
+    nextRouterId=binding.mikrotik_router_id;
+    for(const key of ["protocol_type","mikrotik_profile","server_name"] as const)input[key]=binding[key]??"";
+  }
   if(!form.has("billing_start_month")) input.billing_start_month=String(current.billing_start_month ?? "");
   const connectedNames = parity&&!visible("connected_by")?selectedStaffNames(current.connected_by):[...new Set(form.getAll("connected_by").map((value) => String(value).trim()).filter(Boolean))];
   const assignedNames = parity&&!visible("assigned_to")?selectedStaffNames(current.assigned_to):[...new Set(form.getAll("assigned_to").map((value) => String(value).trim()).filter(Boolean))];
@@ -206,7 +220,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if(parityLayout){
     const conditions=Object.fromEntries(conditionSources.map(key=>[key,input[key]||""]));
     for(const spec of parityLayout.fields){
-      if(spec.hidden||!entryRequired(spec,conditions))continue;
+      if(spec.hidden||(binding&&replacedNetworkFields.includes(spec.id))||!entryRequired(spec,conditions))continue;
       if(spec.kind!=="standard"){
         if(!String(form.get(spec.id)||"").trim())return {error:spec.label+" is required."};
       }else if((editable as readonly string[]).includes(spec.id)&&!input[spec.id]){
@@ -265,7 +279,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
 
   const packageId = input.package_id ? Number(input.package_id) : null;
   if (packageId !== null && (!Number.isSafeInteger(packageId) || packageId <= 0)) return { error: "Invalid package." };
-  if(routerField!==null){
+  if(routerField!==null||binding){
     const mappedDevices=await db.prepare("SELECT DISTINCT router_id FROM customer_network_devices WHERE customer_id=? AND router_id IS NOT NULL AND status!='retired' LIMIT 2")
       .bind(id).all<{router_id:number}>();
     if((mappedDevices.results||[]).length>1)return {error:"This client has conflicting device router mappings. Resolve them before changing its MikroTik Router."};
@@ -280,7 +294,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   if (!Number.isFinite(manualMonthlyBill) || manualMonthlyBill < 0 || manualMonthlyBill > 10000000) return { error: "Monthly Bill must be a valid amount between 0 and 10,000,000." };
   let monthlyBill = Number(current.monthly_bill || 0);
   if (packageId !== null) {
-    const pkg = await db.prepare("SELECT price FROM packages WHERE id=? AND is_active=1").bind(packageId).first<any>();
+    const pkg = await customerPackageQuote(db,packageId,nextRouterId);
     if (!pkg) return { error: "Selected package is unavailable." };
     const packageChanged = Number(current.package_id || 0) !== packageId;
     monthlyBill = packageChanged && manualMonthlyBill === Number(current.monthly_bill || 0) ? Number(pkg.price || 0) : manualMonthlyBill;
@@ -440,8 +454,8 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   try {
     await db.batch([
-    db.prepare(`UPDATE customers SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
+    db.prepare(`UPDATE customers SET ${assignments},pppoe_server=?,ip_pool=?,package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(...profileValues,binding?binding.pppoe_server:current.pppoe_server??null,binding?binding.ip_pool:current.ip_pool??null,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
     ...(customTable==="customer_entry_values"?[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(?,json_patch('{}',?)) ON CONFLICT(id) DO UPDATE SET custom_form_data=json_patch(COALESCE(customer_entry_values.custom_form_data,'{}'),?)").bind(id,JSON.stringify(customPatch),JSON.stringify(customPatch))]:customTable==="customers"?[db.prepare("UPDATE customers SET custom_form_data=json_patch(COALESCE(custom_form_data,'{}'),?) WHERE id=?").bind(JSON.stringify(customPatch),id)]:[]),
     ...fieldWrites(db,"customer",editorSession.staffId,publishedChanges,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
@@ -696,7 +710,7 @@ function EmployeeChoice({name,label,staff,selectLabel,required,initial=[]}:{init
 
 export default function EditCustomerPage() {
   const {t}=useUiLanguage();
-  const {publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
+  const {policy,inventory,publishedSections,publishedValues,publishedRevision,entryLayout:layout,canManageLocations,canManageFields,used,customer:c,packages,boxes,zones,subZones,staff,configOptions,routerOptions,selectedZoneId,selectedSubZoneId,hasPppoeSecret,canViewSensitiveDocuments,canViewKyc,kycDocuments,onboardingConsents,nidBackAvailable,nidBackUnavailable,canToggle,canInternet}=useLoaderData<typeof loader>();
   const result=useActionData<typeof action>();
   const locationFetcher=useFetcher<{saved?:boolean;error?:string}>();
   const [quickTarget,setQuickTarget]=useState("");
@@ -813,7 +827,7 @@ export default function EditCustomerPage() {
   };
   function renderFields(section:EntrySection){
     const nodes:React.ReactNode[]=[];
-    const visible=layout.fields.filter(f=>f.section===section&&!f.hidden);
+    const visible=layout.fields.filter(f=>f.section===section&&!f.hidden).filter(f=>!policy||!replacedNetworkFields.includes(f.id));
     const family=(id:string)=>["customer_photo","registration_form_photo","nid_photo","nid_back_photo"].includes(id)?"client-upload-row":["facebook_url","linkedin_url","twitter_url"].includes(id)?"client-social-fields":["is_vip","greeting"].includes(id)?"client-form-flags":"";
     const render=(f:EntryField)=><React.Fragment key={f.id}>{f.kind==="standard"?inputs[f.id]:<Input name={f.id} label={f.label} value={extraValues[f.id]} required={required(f.id)} multiline={f.kind==="textarea"} type={f.kind==="textarea"?"text":f.kind}/>}</React.Fragment>;
     for(let i=0;i<visible.length;i++){
@@ -833,6 +847,7 @@ export default function EditCustomerPage() {
       <input type="hidden" name="intent" value="entry-parity"/>
       <input type="hidden" name="entry_revision" value={layout.revision}/>
       <input type="hidden" name="published_revision" value={publishedRevision}/>
+      {policy&&inventory&&<ClientNetworkFields key={selectedPackageId} policy={policy} inventory={inventory} current={String(c.package_id)===selectedPackageId?c:undefined} packageId={selectedPackageId} onProtocol={setProtocol}/>}
       <input type="hidden" name="client_profile" value={c.client_profile??""}/>
       <input type="hidden" name="server_name" value={c.server_name??""}/>
       {layout.sections.map(({id:section,label:title})=><Section key={section} title={t(title)} tone={section}>{renderFields(section)}</Section>)}
@@ -841,7 +856,7 @@ export default function EditCustomerPage() {
         <Link to={"/customers/"+c.id}>{t("Back to Profile")}</Link>
         <SelectField label={t("Customer Status")} name="status" value={c.status}>{!["active","inactive","left","blocked"].includes(String(c.status??""))&&<option value={String(c.status??"")}>{t("Current status")}</option>}<option value="active">{t("Active")}</option><option value="inactive">{t("Inactive")}</option><option value="left">{t("Left")}</option><option value="blocked">{t("Blocked")}</option></SelectField>
         <Input label={t("Address (legacy)")} name="address" value={c.address} multiline/>
-        {canInternet&&<label style={field}>{t("MikroTik Router for PPPoE ON/OFF")}
+        {!policy&&canInternet&&<label style={field}>{t("MikroTik Router for PPPoE ON/OFF")}
           <UnifiedSearchBar aria-label={t("Search routers")} value={routerSearch} onQuery={value => setRouterSearch(value)} placeholder={t("Search routers")} /><select name="mikrotik_router_id" defaultValue={c.mikrotik_router_id??""} style={control}>
             <option value="">{t("Use Package Router (if assigned)")}</option>
             {(routerOptions as any[]).map((router:any)=><option key={router.id} value={router.id}>{router.name} · {router.connection_mode==="router_agent"?t("HTTPS Router Agent"):t("Other mode")}</option>)}

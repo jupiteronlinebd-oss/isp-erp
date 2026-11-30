@@ -20,6 +20,7 @@ function database(prefix) {
   sqlite.exec(`CREATE TABLE customers(id INTEGER,name,client_code,username,phone,mobile_number,archived_at,package_id,mikrotik_router_id);
     CREATE TABLE packages(id,mikrotik_router_id); CREATE TABLE customer_network_devices(customer_id,router_id,status);
     CREATE TABLE erp_mikrotik_routers(id,name,branch_id,pop_id,is_active); CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
     CREATE TABLE invoices(id,invoice_number,customer_id,archived_at); CREATE TABLE tickets(id,ticket_number,subject);
     CREATE TABLE network_devices(id,name,device_type,type,branch_id,pop_id);
     INSERT INTO staff_branch_scopes VALUES(7,1,1);

@@ -11,6 +11,7 @@ CREATE TABLE network_ingest_credentials(router_id INTEGER PRIMARY KEY,last_seen_
 CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,before_json,after_json);
 CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
+CREATE VIEW enterprise_staff_scopes AS SELECT rowid AS id,* FROM staff_branch_scopes;
 CREATE TABLE customers(id INTEGER PRIMARY KEY,name,username,package_id,mikrotik_router_id,archived_at,protocol_type);
 CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id);
 CREATE TABLE customer_network_devices(customer_id,router_id,status);

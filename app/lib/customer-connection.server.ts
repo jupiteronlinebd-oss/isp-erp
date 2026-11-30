@@ -1,3 +1,4 @@
+import {routerMaintenance} from "./router-maintenance.server";
 import { customerGraceSql } from "./customer-grace";
 /**
  * Outbound RouterOS polling for CGNAT-connected MikroTik routers.
@@ -92,6 +93,8 @@ export async function requestConnection(db:D1Database,customerId:number,desired:
 
 /** Send a small bounded batch; failed ACKs may be retried, but never mistaken for sync. */
 export async function pullConnectionCommands(db:D1Database,routerId:number):Promise<Response>{
+ const delivery=await routerMaintenance(db,routerId,true,true);
+ if(delivery.paused)return json({success:true,commands:[]});
  // Configured routers send staff commands through the cascade. Keep legacy delivery for scheduled system intents.
  let cascade=false;
  try{cascade=!!await db.prepare("SELECT 1 AS ok FROM mikrotik_router_connection_modes m JOIN network_ingest_routers ir ON ir.mikrotik_router_id=m.router_id WHERE ir.id=? LIMIT 1").bind(routerId).first();}
@@ -119,6 +122,7 @@ export async function pullConnectionCommands(db:D1Database,routerId:number):Prom
    AND (q.next_retry_at IS NULL OR datetime(q.next_retry_at)<=datetime('now'))
    AND length(trim(COALESCE(c.username,'')))>0
    AND q.requested_pppoe_username=trim(c.username)
+   ${delivery.manual?"AND EXISTS(SELECT 1 FROM router_manual_versions v WHERE v.router_id=mr.id AND v.customer_id=c.id AND v.version=q.version)":""}
    ${cascade?"AND q.requested_by_staff_id IS NULL":""}
    AND NOT EXISTS (SELECT 1 FROM customers other WHERE other.id!=c.id AND lower(trim(other.username))=lower(trim(c.username)))
  ORDER BY q.requested_at,q.customer_id LIMIT 20`;

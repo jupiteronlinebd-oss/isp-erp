@@ -1,3 +1,4 @@
+import {readGuard,saveGuard,canSetGuard} from "../lib/staff-network-guard.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "../lib/auth.server";
 import type {GeoMode} from "../lib/hrm-login-geofence";
@@ -30,7 +31,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
  // Do not expose unrelated branch site metadata to branch-scoped viewers.
  const safeLocations=admin(s)?locations.results||[]:(locations.results||[]).filter((l:any)=>(users.results||[]).length>0&&l.branch_id===null);
  await env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id) VALUES(?,'security.geofence.report.view','security','geofence_report',?)").bind(s.staffId,String(from||"all")+":"+String(to||"all")).run();
- return response({success:true,staff:users.results||[],events:events.results||[],locations:safeLocations,canManage:canManage(s),limited:true});
+ const guard=await canSetGuard(env,s)?await readGuard(env):null;
+ return response({guard,success:true,staff:users.results||[],events:events.results||[],locations:safeLocations,canManage:canManage(s),limited:true});
 }
 export async function action({request,context}:ActionFunctionArgs){
  if(request.method!=="POST"||!isSameOrigin(request))return response({success:false,error:"Invalid request origin or method"},403);
@@ -41,6 +43,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!s)return response({success:false,error:"Authentication required"},401);
  if(!canManage(s))return response({success:false,error:"Geo-fence management permission required"},403);
  let body:any;try{body=await request.json()}catch{return response({success:false,error:"Invalid JSON"},400);}
+ if(body?.intent==="network_guard"){await saveGuard(env,s,body);return response({success:true});}
  const staffId=Number(body?.staff_id),mode=body?.mode as GeoMode;
  if(!Number.isSafeInteger(staffId)||staffId<=0||!["disabled","alert","block"].includes(mode))return response({success:false,error:"Valid staff ID and mode required"},400);
  const target=await env.DB.prepare("SELECT s.id,s.name,s.role FROM staff s WHERE s.id=? AND "+accessSql).bind(staffId,admin(s)?1:0,s.staffId).first<{id:number;name:string;role:string}>();

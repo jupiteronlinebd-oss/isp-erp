@@ -84,6 +84,7 @@ const monitorDb={prepare(sql){return {async all(){return {results:sql.includes("
   ?[{collection,id:1,name:"Fixture router",host:"192.0.2.100",port:8729,username:"fixture",password_ciphertext:"fixture",timeout_seconds:5,branch_id:1,pop_id:1}]:devices};}};}};
 runInNewContext(monitorCode,{
   exports:monitorExports,Response,Date,...collectionExports,
+  hardwareAccess:async()=>({head:true,grants:[]}),hardwareAllowed:()=>true,deviceRight:kind=>kind+".view",
   hasPermission:()=>true,networkBranchPopAllowed:async()=>true,decryptRouterPassword:async()=>"fixture-only",
   routerDefaultGateways:async()=>[],
   routerPing:async(_host,_port,_user,_password,_timeout,target)=>{

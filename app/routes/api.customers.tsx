@@ -1,3 +1,6 @@
+import {featureEnabled} from "../lib/enterprise-controls.server";
+import {headquarters,networkPolicy,networkInventory} from "../lib/package-network.server";
+import {resolvePackageNetwork} from "../lib/package-network";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { createCustomer, getCustomersPaginated } from "../lib/db";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
@@ -67,6 +70,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const env = context.cloudflare.env as Env & AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session) return Response.json({ success: false, message: "Authentication required" }, { status: 401 });
+  if(request.headers.get("X-ERP-Migration")==="1"&&!await featureEnabled(env,"migration_wizard"))return Response.json({error:"Feature unavailable"},{status:403});
   if (!hasPermission(session, "customers.create")) return Response.json({ success: false, message: "Customer creation permission required" }, { status: 403 });
   const contentType = request.headers.get("Content-Type") || "";
   if (!contentType.toLowerCase().includes("application/json")) {
@@ -86,19 +90,22 @@ export async function action({ context, request }: ActionFunctionArgs) {
 
   // The existing create helper resolves customer ownership through its package.
   // A scoped staff member cannot create an unmapped or out-of-branch customer.
-  if (session.role !== "admin" && session.role !== "super_admin") {
+  if (!await headquarters(env.DB,session)) {
     const packageId = Number(input.package_id);
     if (!Number.isSafeInteger(packageId) || packageId <= 0) return Response.json({success:false,message:"An assigned package is required"},{status:403});
     const allowed = await env.DB.prepare(`SELECT p.id FROM packages p
       JOIN erp_mikrotik_routers r ON r.id=p.mikrotik_router_id AND r.is_active=1
-      JOIN staff_branch_scopes sc ON sc.staff_id=? AND sc.branch_id=r.branch_id
+      JOIN enterprise_staff_scopes sc ON sc.staff_id=? AND sc.branch_id IS r.branch_id
         AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id)
       WHERE p.id=? AND p.is_active=1 LIMIT 1`).bind(session.staffId, packageId).first();
     if (!allowed) return Response.json({success:false,message:"An assigned package is required"},{status:403});
   }
   try {
     const keys = env as Env & { PPPOE_ENCRYPTION_KEY?: string; NID_ENCRYPTION_KEY?: string };
-    const result = await createCustomer(env.DB, input, keys.PPPOE_ENCRYPTION_KEY, keys.NID_ENCRYPTION_KEY);
+    const policy=await networkPolicy(env.DB);
+    const binding=policy?resolvePackageNetwork(policy,await networkInventory(env.DB,session),Number(input.package_id),input):undefined;
+    if(binding)Object.assign(input,binding);
+    const result = await createCustomer(env.DB,input,keys.PPPOE_ENCRYPTION_KEY,keys.NID_ENCRYPTION_KEY,undefined,undefined,undefined,[],binding);
     return Response.json(
       { success: true, message: "Customer created", meta: result.meta },
       { status: 201, headers: { "Cache-Control": "no-store" } }

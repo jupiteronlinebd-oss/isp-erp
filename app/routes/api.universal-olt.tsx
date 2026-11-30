@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import {hardwareAccess,hardwareDeviceAllowed} from "../lib/hardware-permissions.server";
 import { parseUniversalOltOpticalPower } from "../lib/universal-olt-optical-parser";
 
 const respond = (value: unknown, status = 200) =>
@@ -50,8 +51,10 @@ export async function action({ request, context }: ActionFunctionArgs) {
       const id=Number(input.olt_device_id);
       if(!Number.isSafeInteger(id)||id<1||!readings.length||readings.length>100)
         return respond({success:false,error:"Select an OLT and provide 1–100 readings per import"},400);
-      const scope="d.id=? AND d.device_type='olt' AND lower(coalesce(d.status,''))!='archived' AND (?=1 OR EXISTS(SELECT 1 FROM staff_branch_scopes s WHERE s.staff_id=? AND s.branch_id=d.branch_id AND (s.pop_id IS NULL OR s.pop_id=d.pop_id)))";
-      const params=[id,Number(admin),session.staffId];
+      const access=await hardwareAccess(env.DB,session);
+      if(!await hardwareDeviceAllowed(env.DB,access,id,"olt.optical")||!await hardwareDeviceAllowed(env.DB,access,id,"olt.view"))return respond({success:false,error:"OLT unavailable"},404);
+      const scope="d.id=? AND d.device_type='olt' AND lower(coalesce(d.status,''))!='archived' AND (?=1 OR EXISTS(SELECT 1 FROM enterprise_staff_scopes s WHERE s.staff_id=? AND s.branch_id IS d.branch_id AND (s.pop_id IS NULL OR s.pop_id=d.pop_id)))";
+      const params=[id,Number(access.head),session.staffId];
       if(!await env.DB.prepare("SELECT d.id FROM network_devices d WHERE "+scope).bind(...params).first())
         return respond({success:false,error:"OLT unavailable in your scope"},404);
       const normalized=readings.map(r=>({mac:r.mac_address,power:r.rx_power_dbm}));

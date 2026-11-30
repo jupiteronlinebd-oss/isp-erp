@@ -1,3 +1,5 @@
+import {HardwarePermissionForm} from "./HardwarePermissionForm";
+import {popModes,type PopMode} from "../lib/pop-mode";
 import { UnifiedSearchBar } from "./UnifiedSearchBar";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Form, useActionData, useLocation, useNavigation } from "react-router";
@@ -10,6 +12,7 @@ interface Row {
   status: string;
   branch_code?: string;
   pop_code?: string;
+  pop_mode?: PopMode;
   branch_id?: number;
   branch_name?: string;
   address?: string;
@@ -21,6 +24,7 @@ interface Row {
   pop_name?: string;
 }
 interface WorkspaceData {
+  policies:{scope:string;grants_json:string}[];
   branches: Record<string, unknown>[];
   pops: Record<string, unknown>[];
   staff: Record<string, unknown>[];
@@ -162,7 +166,7 @@ function BranchEditor({
       />
     </Field>
   );
-  const branchRequired = intent !== "pop-create" || !headOffice;
+  const branchRequired = !headOffice;
   return (
     <dialog
       ref={ref}
@@ -243,6 +247,10 @@ function BranchEditor({
                 </select>
               </Field>
             )}
+            {(intent==="pop-create"||intent==="pop-assign")&&<Field label={t("POP mode")} required>
+              <select name="pop_mode" defaultValue={record?.pop_mode||"own"}>
+                {Object.entries(popModes).map(([key,label])=><option key={key} value={key}>{t(label)}</option>)}
+              </select></Field>}
             {["pop-create", "pop-assign", "staff-scope"].includes(intent) && (
               <Field label={t("Branch")} required={branchRequired}>
                 <select
@@ -252,7 +260,7 @@ function BranchEditor({
                   required={branchRequired}
                 >
                   <option value="">
-                    {t(branchRequired ? "Select branch" : "Unassigned")}
+                    {t(branchRequired ? "Select branch" : "Main ISP")}
                   </option>
                   {branches
                     .filter((b) => b.status === "active")
@@ -266,10 +274,10 @@ function BranchEditor({
             )}
             {intent === "staff-scope" && (
               <Field label={t("POP")}>
-                <select key={branch} name="pop_id" defaultValue="">
-                  <option value="">{t("All POPs in branch")}</option>
+                <select key={branch} required={!branch} name="pop_id" defaultValue="">
+                  <option value="">{t(branch?"All POPs in branch":"Select direct POP")}</option>
                   {pops
-                    .filter((p) => String(p.branch_id) === branch)
+                    .filter((p) => String(p.branch_id??"") === branch)
                     .map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
@@ -413,6 +421,7 @@ export function BranchWorkspace(data: WorkspaceData) {
   return (
     <main className="bp-workspace" data-erp-style="branch-workspace">
       <style>{workspaceStyles}</style>
+      {headOffice&&<HardwarePermissionForm policies={data.policies} scopes={[...data.branches.map(b=>({id:"branch:"+b.id,name:"Branch · "+b.name})),...data.pops.map(p=>({id:"pop:"+p.id,name:"POP · "+p.name}))]}/> }
       <header className="bp-mast" data-erp-style="branch-page-header">
         <div>
           <p>
@@ -585,7 +594,7 @@ export function BranchWorkspace(data: WorkspaceData) {
                       </>
                     ) : tab === "pops" ? (
                       <>
-                        <td>{r.branch_name || t("Unassigned")}</td>
+                        <td>{r.branch_name || t("Main ISP")}<small>{t(popModes[r.pop_mode||"own"])}</small></td>
                         <td>
                           <Status status={r.status} />
                         </td>

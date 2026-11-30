@@ -492,6 +492,7 @@ sqlite.exec(`
  CREATE TABLE config_options(id INTEGER PRIMARY KEY,name TEXT,parent_id INTEGER);
  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id INTEGER,pop_id INTEGER,is_active INTEGER);
  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
  CREATE TABLE customer_network_devices(customer_id INTEGER,router_id INTEGER,status TEXT);
  CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT,is_active INTEGER);
  CREATE TABLE invoices(id INTEGER PRIMARY KEY,invoice_number TEXT,customer_id INTEGER,package_id INTEGER,amount REAL,status TEXT,due_date TEXT,issue_date TEXT,billing_period TEXT,archived_at TEXT);

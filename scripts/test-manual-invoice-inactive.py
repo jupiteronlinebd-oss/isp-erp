@@ -39,7 +39,7 @@ class InvoiceLifecycleTests(unittest.TestCase):
         cls.prepared = json.loads(result.stdout)
         cls.invoice_sql = cls.prepared["invoice"]["sql"]
         cls.audit_sql = cls.prepared["audit"]["sql"]
-        for guard in ["actor.is_active=1", "revoked_after_ms", "staff_branch_scopes",
+        for guard in ["actor.is_active=1", "revoked_after_ms", "enterprise_staff_scopes",
                       "erp_ui_publication", "billing_period"]:
             if guard not in cls.invoice_sql:
                 raise AssertionError("Prepared invoice guard missing: " + guard)
@@ -55,6 +55,7 @@ class InvoiceLifecycleTests(unittest.TestCase):
                     'INSERT INTO "' + table["name"] + '" (' + columns + ') VALUES (' + marks + ')',
                     table["rows"])
         self.db.executescript("""
+          CREATE VIEW IF NOT EXISTS enterprise_staff_scopes AS SELECT rowid AS id,* FROM staff_branch_scopes;
           CREATE TABLE customers (
             id INTEGER PRIMARY KEY, status TEXT NOT NULL, archived_at TEXT,
             mikrotik_router_id INTEGER DEFAULT 10, package_id INTEGER DEFAULT 1);

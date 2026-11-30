@@ -60,7 +60,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   const paymentProviders=[...new Set(approved.map(row=>row.provider))];
   const hosted=Object.fromEntries(paymentProviders.map(provider=>[provider,approved.find(r=>r.provider===provider&&r.url)?.url??null]));
   const paymentLogos=await logoSources(env,paymentProviders);
-  return {paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
+  return {bots:await (await import("../lib/receipt-bot.server")).availableBots(env).catch(()=>[]),paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph:!graphAccess||Number(graphAccess.is_enabled)===1,announcements,tickets,ticketMessages};
 }
 export async function action({request,context}:ActionFunctionArgs){
   const headers={"Cache-Control":"no-store"};
@@ -69,6 +69,8 @@ export async function action({request,context}:ActionFunctionArgs){
   const session=await getClientSession(env,request);
   if(!session)return Response.json({success:false,error:"Customer login required"},{status:401,headers});
   let form:FormData;try{form=await request.formData();}catch{return Response.json({success:false,error:"Invalid request body"},{status:400,headers});}
+  if(form.get("intent")==="bot-link"||form.get("intent")==="bot-stop")return Response.json(await (await import("../lib/receipt-bot.server")).portalBot(env,session.customerId,String(form.get("provider")),form.get("intent")==="bot-stop"),{headers});
+
   const ticketId=Number(form.get("ticket_id"));
   const message=String(form.get("message")||"").trim();
   if(form.get("intent")!=="reply"||!Number.isSafeInteger(ticketId)||ticketId<=0||!message||message.length>2000)return Response.json({success:false,error:"Enter a reply under 2,000 characters"},{status:400,headers});
@@ -83,7 +85,8 @@ export async function action({request,context}:ActionFunctionArgs){
 }
 export default function ClientPortalPage() {
     const { t } = useUiLanguage();
-const {paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=useLoaderData<typeof loader>();
+const {bots,paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph,announcements,tickets,ticketMessages}=useLoaderData<typeof loader>();
+  const botFetcher=useFetcher<{code?:string;stopped?:boolean;error?:string}>();
   const chatFetcher=useFetcher<any>();
   const revalidator=useRevalidator();
   const [drafts,setDrafts]=useState<Record<number,string>>({});
@@ -141,6 +144,12 @@ const {paymentLogos,paymentProviders,hosted,customer,audit,canViewUsageGraph,ann
     finally{setBusy(false);}
   }
   return <main style={{maxWidth:900,margin:"40px auto",padding:20,color:"#243448"}}>
+    {bots?.length>0&&<details><summary>Bill and receipt messages / বিল ও রসিদ</summary>
+      <botFetcher.Form method="post"><label>Service <select name="provider">{bots.map(p=><option key={p} value={p}>{p==="telegram_bot"?"Telegram":"WhatsApp"}</option>)}</select></label>
+       <button name="intent" value="bot-link">Link my private chat</button><button name="intent" value="bot-stop">Unsubscribe</button></botFetcher.Form>
+      {botFetcher.data?.code&&<p>Send <code>/link {botFetcher.data.code}</code> in a private chat with your ISP’s bot within 10 minutes. This enables automatic receipts and /bill queries.</p>}
+      {botFetcher.data?.stopped&&<p>Unsubscribed</p>}{botFetcher.data?.error&&<p>{botFetcher.data.error}</p>}</details>}
+
     {announcements.length?<section aria-label={t("Service announcements")} style={{marginTop:16,padding:16,border:"1px solid #f3d17a",borderRadius:10,background:"#fff9e7",display:"grid",gap:9}}><h2 style={{fontSize:16,margin:0}}>{t("Service & Maintenance Notices")}</h2>{announcements.map((notice:any)=><article key={notice.id} style={{borderLeft:`4px solid ${notice.severity==="critical"?"#c62828":notice.severity==="warning"?"#df8b00":"#2582a5"}`,padding:"7px 10px",background:"#fff",borderRadius:5}}><strong>{notice.title}</strong><div style={{fontSize:13,whiteSpace:"pre-wrap",marginTop:4}}>{notice.body}</div><small style={{color:"#64748b"}}>{t(String(notice.severity))} · {String(notice.created_at||"").replace("T"," ").slice(0,19)}</small></article>)}</section>:null}
     <header style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
       <div><h1 style={{fontSize:24,margin:0}}>{t("Customer Portal")}</h1><p style={{color:"#64748b"}}>Welcome, {customer.name}</p></div>

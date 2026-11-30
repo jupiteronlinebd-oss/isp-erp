@@ -43,6 +43,8 @@ const workerExports = {};
 vm.runInNewContext(workerCode, {
   exports: workerExports,
   require(id) {
+    if (id === '../app/lib/hardware-permissions') return {hardwareRouteRights:()=>[]};
+    if (id === '../app/lib/installation-guard.server') return {installationGate:async()=>null};
     if (id === '../app/lib/auth.server') return auth;
     if (id === '../app/lib/client-auth.server') return clientAuth;
     if (id === 'react-router') return { createRequestHandler: () => async (request, context) => {

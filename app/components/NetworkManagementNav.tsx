@@ -39,10 +39,10 @@ const destinations: Section[] = [
   ]}
 ];
 
-export function visibleNetworkSections(role: string | null | undefined, permissions: readonly string[]): Section[] {
+export function visibleNetworkSections(role: string | null | undefined, permissions: readonly string[],allowed:(path:string)=>boolean=()=>true): Section[] {
   if(!role) return [];
   const admin=role==="admin"||role==="super_admin"||permissions.includes("*");
-  return destinations.map(section=>({...section,links:section.links.filter(link=>admin||!link.permissions||link.permissions.some(permission=>permissions.includes(permission)))})).filter(section=>section.links.length);
+  return destinations.map(section=>({...section,links:section.links.filter(link=>allowed(link.to)&&(admin||!link.permissions||link.permissions.some(permission=>permissions.includes(permission))))})).filter(section=>section.links.length);
 }
 
 function matches(to: string, pathname: string, hash: string, search="") {
@@ -75,9 +75,9 @@ const glyphs: Record<string,ReactNode> = {
   chart:<><path d="M3 3v18h18M6 15l4-5 4 3 6-8"/></>,
   settings:<><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a17 17 0 0 1 0 16M12 4a17 17 0 0 0 0 16"/></>,
 };
-export function NetworkManagementNav({role,permissions,pathname,hash,search="",lang,t}:{role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;search?:string;lang:string;t:(value:string)=>string}){
+export function NetworkManagementNav({allowed,role,permissions,pathname,hash,search="",lang,t}:{allowed?:(path:string)=>boolean;role:string|null|undefined;permissions:readonly string[];pathname:string;hash:string;search?:string;lang:string;t:(value:string)=>string}){
   if(!isNetworkManagementPath(pathname))return null;
-  const sections=visibleNetworkSections(role,permissions);
+  const sections=visibleNetworkSections(role,permissions,allowed);
   const active=currentSection(sections,pathname,hash,search);
   if(!active||!sections.length)return null;
   return <section className="nm-workspace" aria-label={lang==="bn"?"নেটওয়ার্ক ম্যানেজমেন্ট":"Network Management"} data-section-key="network-management-workspace">

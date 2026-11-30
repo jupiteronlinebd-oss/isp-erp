@@ -61,8 +61,12 @@ def extended_router_pull_tests():
     found = re.search(r"const query=\x60(.*?)\x60;", source, re.S)
     assert found, "Router pull query not found in actual TypeScript source"
     grace = (ROOT / "app/lib/customer-grace.ts").read_text(encoding="utf-8")
-    grace_sql = re.search(r'export const customerGraceSql = "([^"]+)"', grace).group(1)
+    grace_sql = re.search(r"export const customerGraceSql = `([^`]+)`", grace, re.S).group(1)
     pull = found.group(1).replace("${customerGraceSql}", grace_sql).replace('${cascade?"AND q.requested_by_staff_id IS NULL":""}', "")
+
+    # Exercise the default automatic delivery query. Manual release has a separate integration fixture.
+    pull, substitutions = re.subn(r'\$\{delivery\.manual\?"[^"]*":""\}', "", pull)
+    assert substitutions == 1
 
     updated = re.search(
         r'const write=db\.prepare\(\s*"(UPDATE customer_connection_control SET .*?)"\s*\)\.bind',
@@ -97,6 +101,14 @@ def extended_router_pull_tests():
         INSERT INTO customers VALUES(1,'test_ppp',10,NULL,'active',0);
         INSERT INTO invoices VALUES(1,1,1000);
         INSERT INTO payments VALUES(1,1,200);
+        ALTER TABLE customers ADD COLUMN mikrotik_router_id INTEGER;
+        ALTER TABLE customers ADD COLUMN expire_date TEXT;
+        ALTER TABLE invoices ADD COLUMN archived_at TEXT;
+        ALTER TABLE invoices ADD COLUMN status TEXT;
+        ALTER TABLE invoices ADD COLUMN due_date TEXT;
+        ALTER TABLE payments ADD COLUMN invoice_id INTEGER;
+        ALTER TABLE payments ADD COLUMN payment_status TEXT;
+        ALTER TABLE payments ADD COLUMN discount_amount REAL;
     """)
     financial = (
         [tuple(x) for x in db.execute("SELECT * FROM invoices")] +
@@ -114,6 +126,9 @@ def extended_router_pull_tests():
 
     assert [x["version"] for x in commands(20)] == [1]
     assert commands(21) == [], "Command leaked to a different router"
+    db.execute("UPDATE customers SET mikrotik_router_id=8 WHERE id=1")
+    assert commands(20)==[] and len(commands(21))==1
+    db.execute("UPDATE customers SET mikrotik_router_id=NULL WHERE id=1")
 
     # VIP/grace protect automatic queued OFF, without overriding explicit staff OFF.
     db.execute("UPDATE customers SET is_vip=1 WHERE id=1")
@@ -157,7 +172,7 @@ def extended_router_pull_tests():
 
     # Duplicate PPPoE IDs must fail closed, even with an otherwise valid router map.
     db.execute("UPDATE customer_connection_control SET desired_state='on',version=4,sync_state='pending' WHERE customer_id=1")
-    db.execute("INSERT INTO customers VALUES(2,'TEST_PPP',11,NULL,'active',0)")
+    db.execute("INSERT INTO customers(id,username,package_id,archived_at,status,is_vip) VALUES(2,'TEST_PPP',11,NULL,'active',0)")
     assert commands(20) == [], "Duplicate PPPoE identity should block pull"
     db.execute("UPDATE customers SET username='different_user' WHERE id=2")
     assert len(commands(20)) == 1

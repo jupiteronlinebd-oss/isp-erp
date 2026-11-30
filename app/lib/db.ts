@@ -1,3 +1,5 @@
+import {customerPackageQuote} from "./customer-package-price.server";
+import type {AppliedNetwork} from "./package-network";
 import {ipType,ipv4,type IpObservation} from "./ipam";
 import {entryValueTable} from "./customer-entry-storage";
 import { CustomerFieldError } from "./customer-field-error";
@@ -126,6 +128,10 @@ export async function getCustomersPaginated(
     else {conditions.push(paymentState+" = ?");searchParams.push(filters.paymentStatus);}
   }
   const where = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
+  const returnsInstalled=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wallet_return_approvals'").first();
+  const referralInstalled=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='referral_credits'").first();
+  const referralAdvance=referralInstalled?"coalesce((SELECT sum(rc.credit_minor)/100.0 FROM referral_credits rc JOIN reseller_wallet_installation wi ON wi.tenant_id=rc.tenant_id WHERE rc.sponsor_id=c.id),0)":"0";
+  const returnedAdvance=returnsInstalled?"coalesce((SELECT sum(r.customer_minor)/100.0 FROM wallet_unused_returns r JOIN wallet_return_approvals a ON a.return_id=r.id JOIN reseller_wallet_installation wi ON wi.tenant_id=r.tenant_id WHERE r.customer_id=c.id),0)":"0";
   const joins = `
     FROM customers c
     LEFT JOIN packages p ON p.id = c.package_id
@@ -164,7 +170,7 @@ export async function getCustomersPaginated(
       c.device_serial,c.monthly_bill,c.balance,c.connection_date,c.expire_date,c.client_code,c.username,c.server_name,
       c.is_vip,c.created_at,c.updated_at,p.name AS package_name,p.speed_mbps,
       b.name AS box_name,sz.name AS sub_zone_name,z.name AS zone_name,
-      COALESCE(inv.due,0) AS due,COALESCE(pay.advance,0) AS advance,COALESCE(pay.received,0) AS received,pay.last_payment,
+      COALESCE(inv.due,0) AS due,COALESCE(pay.advance,0)+${returnedAdvance}+${referralAdvance} AS advance,COALESCE(pay.received,0) AS received,pay.last_payment,
       ${paymentState} AS list_payment_status,
       CASE WHEN ccs.last_checked_at IS NOT NULL AND datetime(ccs.last_checked_at)>=datetime('now','-5 minutes') AND datetime(ccs.last_checked_at)<=datetime('now','+1 minute') THEN ccs.connection_status ELSE 'unknown' END AS connection_status,
       ccs.connection_status AS observed_connection_status,
@@ -177,7 +183,7 @@ export async function getCustomersPaginated(
 }
 
 /** Insert a customer from an allowlist of profile fields. Use the active package price unless the caller supplies a validated, authorized monthly charge. */
-export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = []) {
+export async function createCustomer(db: D1Database, input: Record<string, unknown>, encryptionKey?: string, nidEncryptionKey?: string, monthlyBillOverride?:number, customValues?:Record<string,string>, layoutRevision?:number, extensions:D1PreparedStatement[] = [], binding?:AppliedNetwork) {
   const name = typeof input.name === "string" ? input.name.trim().slice(0, 150) : "";
   const phone = typeof input.phone === "string" ? input.phone.trim().slice(0, 30) : "";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 254) : null;
@@ -203,7 +209,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
 
   let monthlyBill = 0;
   if (packageId !== null) {
-    const pkg = await db.prepare("SELECT price FROM packages WHERE id = ? AND is_active = 1").bind(packageId).first<{ price: number }>();
+    const pkg = await customerPackageQuote(db,packageId,binding?.mikrotik_router_id??null);
     if (!pkg) throw new CustomerFieldError("package_id","Selected package is not available");
     monthlyBill = monthlyBillOverride ?? (Number(pkg.price) || 0);
   }
@@ -256,6 +262,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("billing_start_month",10),value("expire_date",10),billingDay,value("reference_by",150),isVip,value("connected_by",150),
     value("assigned_to",150),value("affiliate_id",60),encryptedSecret,value("customer_photo_key",500),value("nid_photo_key",500),value("registration_form_photo_key",500)
   ];
+  if(binding){columns.push("mikrotik_router_id","pppoe_server","ip_pool");values.push(binding.mikrotik_router_id,binding.pppoe_server,binding.ip_pool);}
   const duplicate = await db.prepare(`
     SELECT id, client_code, username FROM customers
     WHERE lower(trim(client_code)) = lower(trim(?))

@@ -58,7 +58,7 @@ function profileFixture({tab="monitoring",visible=true,from="",to=""}={}){
  runInNewContext(compiled.outputText,{
   exports:values,window,document,Date,URLSearchParams,console,
   require(name){
-   if(name==="react")return {useEffect(effect,deps){const index=cursor++,previous=hooks[index];if(!previous||deps.some((value,i)=>!Object.is(value,previous.deps[i]))){const slot=hooks[index]=previous||{};slot.deps=deps;effects.push(()=>{slot.cleanup?.();slot.cleanup=effect();});}}};
+   if(name==="react")return {useRef:value=>({current:value}),useEffect(effect,deps){const index=cursor++,previous=hooks[index];if(!previous||deps.some((value,i)=>!Object.is(value,previous.deps[i]))){const slot=hooks[index]=previous||{};slot.deps=deps;effects.push(()=>{slot.cleanup?.();slot.cleanup=effect();});}}};
    if(name==="react/jsx-runtime")return jsxRuntime;
    if(name==="react-router")return {Link:props=>React.createElement("a",{href:props.to},props.children),useLoaderData:()=>data,useRevalidator:()=>revalidator,useNavigation:()=>navigation,useSearchParams:()=>[new URLSearchParams(search),next=>{search=new URLSearchParams(next);fixture.render();}]};
    if(name==="../lib/use-ui-language")return {useUiLanguage:()=>({t:value=>value})};
@@ -228,6 +228,7 @@ async function loadProfileFixture({tab="monitoring",allowed=true,admin=true,scop
  },async all(){return {results:[]};},async run(){return {success:true};}};}};
  const staff={staffId:4,role:admin?"admin":"staff"};
  runInNewContext(compiled.outputText,{exports:values,Date,URL,URLSearchParams,Response,console:{error(){}},require(name){
+  if(name==="../lib/enterprise-controls.server")return {featureEnabled:async()=>false};
   if(name==="react")return {useEffect(){throw Error("Loader must not render");}};
   if(name==="react/jsx-runtime")return jsxRuntime;
   if(name==="react-router"||name.endsWith(".css")||name.startsWith("../components/"))return {};

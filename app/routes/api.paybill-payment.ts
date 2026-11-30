@@ -5,7 +5,7 @@ import {verifyProviderPayment,unavailableInquiryAdapter,type MerchantIdentity,ty
 import {decryptMerchant,type MerchantEnvelope} from "../lib/payment-merchant-vault.server";
 import {settleCommercialPaybill,type CommercialPaybillEnv} from "../lib/saas-paybill.server";
 import {saveVerifiedUnmatchedPaybill,settleMatchedProviderPayment} from "../lib/payment-unmatched-provider.server";
-import {SettlementError,PaymentSettlementEngine,resolvePaybillCustomerCode,getPaymentSettlementScope} from "../lib/payment-settlement.server";
+import {SettlementError,PaymentSettlementEngine,resolvePaybillCustomerCode,getPaymentSettlementScope,merchantReceivesCustomer} from "../lib/payment-settlement.server";
 
 /** Observed legacy payload shape. Shape validation is NOT proof of payment.
  * Independent provider inquiry remains required before any financial write.
@@ -142,8 +142,9 @@ export async function action({request,context}:ActionFunctionArgs){
    if(!match.matched)return review(match.reason);
    const scope=await getPaymentSettlementScope(env.DB,match.customerId,null);
    const merchant=merchants.find(m=>m.id===identity.merchantId);
-   if(!merchant||!scope.branch_id||scope.branch_id!==merchant.branch_id||(merchant.pop_id!==null&&scope.pop_id!==merchant.pop_id))return review("merchant_scope_mismatch");
-   if(!await permitsMerchantPortal(env,identity.merchantId,"customer_portal",scope.branch_id,scope.pop_id,null))return review("merchant_portal_scope_denied");
+   const policyBranch=merchant?await merchantReceivesCustomer(env.DB,merchant.id,scope.branch_id,scope.pop_id):null;
+   if(!policyBranch)return review("merchant_scope_mismatch");
+   if(!await permitsMerchantPortal(env,identity.merchantId,"customer_portal",policyBranch,scope.pop_id,null))return review("merchant_portal_scope_denied");
    const orders=(await env.DB.prepare("SELECT internal_order_id,invoice_id FROM payment_checkout_attempts WHERE merchant_account_id=? AND gateway=? AND environment='live' AND status='verified' AND verified_at IS NOT NULL AND provider_transaction_id=? AND customer_id=? AND amount_minor=? AND currency='BDT' LIMIT 2")
     .bind(identity.merchantId,claim.provider,tx,match.customerId,Math.round(amount*100)).all<{internal_order_id:string;invoice_id:number}>()).results||[];
    if(!orders.length){

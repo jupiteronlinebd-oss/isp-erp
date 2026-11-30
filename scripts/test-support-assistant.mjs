@@ -17,7 +17,7 @@ function installation(){
  const sql=new DatabaseSync(":memory:");
  sql.exec(`CREATE TABLE customers(id INTEGER PRIMARY KEY,name,phone,mobile_number,archived_at,mikrotik_router_id,package_id,monthly_bill,expire_date,username);
  CREATE TABLE tickets(id INTEGER PRIMARY KEY,ticket_number UNIQUE,customer_id,subject,description,priority,status,assigned_to,created_at DEFAULT CURRENT_TIMESTAMP,resolved_at,updated_at);
- CREATE TABLE staff(id INTEGER PRIMARY KEY,name,role,is_active,phone); CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
+ CREATE TABLE staff(id INTEGER PRIMARY KEY,name,role,is_active,phone); CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id); CREATE VIEW enterprise_staff_scopes AS SELECT rowid AS id,* FROM staff_branch_scopes;
  CREATE TABLE packages(id INTEGER PRIMARY KEY,mikrotik_router_id);
  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,branch_id,pop_id,is_active);
  CREATE TABLE customer_network_devices(id INTEGER PRIMARY KEY,customer_id,device_type,status,serial_number,router_id);

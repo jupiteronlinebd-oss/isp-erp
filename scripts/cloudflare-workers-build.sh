@@ -105,6 +105,7 @@ node apps/control-plane/test-worker.mjs
 node scripts/test-saas-paybill.mjs
 node scripts/test-mobile-client-optional-data.mjs
 node scripts/test-mobile-native-role-navigation.mjs
+node scripts/test-mobile-storage-serial.mjs
 python3 scripts/test-mikrotik-service-state-schema.py
 node --experimental-strip-types scripts/test-cloud-ip-log-report.mjs
 node --experimental-strip-types scripts/test-cloud-ip-log-export.mjs

@@ -1,3 +1,4 @@
+import {featureEnabled} from "../lib/enterprise-controls.server";
 import {Form,useLoaderData,useActionData} from "react-router";
 import type {LoaderFunctionArgs,ActionFunctionArgs} from "react-router";
 import {useState} from "react";
@@ -8,7 +9,13 @@ export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as UpstreamEnv;await upstreamAdmin(env,request);
  const {rules}=await upstreamRules(env);
  const ports=await env.DB.prepare("SELECT p.device_id,p.if_index,p.if_name,d.name FROM switch_snmp_ports_latest p JOIN network_devices d ON d.id=p.device_id ORDER BY d.name,p.if_index").all<{device_id:number;if_index:number;if_name:string;name:string}>();
- return {rules,ports:ports.results};
+ const sla=await featureEnabled(env,"upstream_sla")?(await env.DB.prepare(`SELECT s.router_id,s.target_label,COUNT(*) samples,
+   ROUND(100.0*SUM(s.status='online')/COUNT(*),2) availability,ROUND(AVG(CASE WHEN s.status='online' THEN s.latency_ms END),2) latency,
+   ROUND(AVG(s.packet_loss),2) loss,MAX(s.source_timestamp) last_seen
+   FROM network_router_ping_samples s JOIN network_ingest_routers r ON r.id=s.router_id AND r.is_active=1
+   WHERE s.target_key='gateway' AND datetime(s.source_timestamp) BETWEEN datetime('now','-1 day') AND datetime('now')
+   GROUP BY s.router_id,s.target_label ORDER BY s.router_id`).all<{router_id:number;target_label:string;samples:number;availability:number;latency:number|null;loss:number|null;last_seen:string}>()).results:null;
+ return {rules,ports:ports.results,sla};
 }
 export async function action({context,request}:ActionFunctionArgs){
  const env=context.cloudflare.env as UpstreamEnv,actor=await upstreamAdmin(env,request);
@@ -36,8 +43,10 @@ function Fields({ports,rule}:{ports:Data["ports"];rule?:Data["rules"][number]}){
 }
 import "../components/expired-portal.css";
 export default function Upstreams(){
- const {rules,ports}=useLoaderData<typeof loader>(),result=useActionData<typeof action>(),[edit,setEdit]=useState("");
- return <main className="support-workspace"><h1>Upstream traffic &amp; failover</h1>{result&&<p role="status">{result.message}</p>}
+ const {rules,ports,sla}=useLoaderData<typeof loader>(),result=useActionData<typeof action>(),[edit,setEdit]=useState("");
+ return <main className="support-workspace"><h1>Upstream traffic &amp; failover</h1>{sla&&<section><h2>Upstream SLA observations · 24 hours</h2><p>Gateway reachability uses the probes received. Missing samples are excluded.</p>
+ {sla.length?<table><thead><tr>{["Router","Gateway","Probes","Reachable","Mean latency","Mean loss","Last observation"].map(c=><th key={c}>{c}</th>)}</tr></thead>
+ <tbody>{sla.map(r=><tr key={r.router_id+"-"+r.target_label}><td>{r.router_id}</td><td>{r.target_label}</td><td>{r.samples}</td><td>{r.availability}%</td><td>{r.latency===null?"—":r.latency+" ms"}</td><td>{r.loss===null?"—":r.loss+"%"}</td><td>{r.last_seen}</td></tr>)}</tbody></table>:<p>No gateway probes in this period.</p>}</section>}{result&&<p role="status">{result.message}</p>}
  <details><summary>Add traffic group</summary><Fields ports={ports}/></details>
  {rules.map(r=><section key={r.rule_key} className="expired-editor"><h2>{r.label}</h2>
  <Form method="post"><input type="hidden" name="key" value={r.rule_key}/><input type="hidden" name="revision" value={r.revision}/><button name="change" value={r.enabled?"disable":"enable"}>{r.enabled?"Turn automation OFF":"Turn automation ON"}</button>{!r.enabled&&<><button type="button" onClick={()=>setEdit(edit===r.rule_key?"":r.rule_key)}>Edit</button><button name="change" value="remove">Remove</button></>}</Form>

@@ -33,6 +33,16 @@ function seed(spec:Spec,key=""):Json{
  if(s.type==="integer"||s.type==="number")return s.minimum??0;
  return "";
 }
+type MenuNode=UiConfig["navigation"]["items"][number];
+function findMenu(items:MenuNode[],key:string):MenuNode|undefined {
+ for(const item of items){if(item.key===key)return item;const child=findMenu(item.children,key);if(child)return child;}
+}
+function removeMenu(items:MenuNode[],key:string):MenuNode[] {
+ return items.filter(n=>n.key!==key).map(n=>({...n,children:removeMenu(n.children,key)}));
+}
+function appendMenu(items:MenuNode[],parent:string,node:MenuNode):MenuNode[] {
+ return items.map(n=>({...n,children:n.key===parent?[...n.children,node]:appendMenu(n.children,parent,node)}));
+}
 export function UiEditor({section,loginPage=false,...props}:Props&{section:keyof UiConfig;loginPage?:boolean}){
  const loginKey=(key:string)=>key.startsWith("login")||key.startsWith("banner");
  const original=resolve(root.properties[section]);
@@ -68,11 +78,22 @@ function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:
    update([...rows,row]);
   }
   return <section className="uc-array"><header><strong>{title}</strong><button type="button" onClick={add}>＋ {bn?"যোগ করুন":"Add"}</button>
-   {name==="items"&&!rows.length&&<button type="button" onClick={()=>update(defaultMenu() as Json[])}>{bn?"বর্তমান মেনু আনুন":"Load current menus"}</button>}
+   {name==="items"&&<button type="button" onClick={()=>update(defaultMenu() as Json[])}>{bn?"সিস্টেম ডিফল্টে ফিরুন":"Reset to System Default"}</button>}
    {name==="widgets"&&!rows.length&&<button type="button" onClick={()=>update(widgetKeys.map(k=>({key:k,page:"dashboard",renderer:k,label:label(readable(k)),icon:"chart",visible:true,columns:{desktop:3,tablet:6,mobile:12},style:structuredClone(config.theme.defaultCard),sourceKey:null})))}>{bn?"ড্যাশবোর্ডের কার্ড আনুন":"Load dashboard cards"}</button>}</header>
    {rows.map((r,i)=>{const o=r as ObjectJson;const l=o?.label as ObjectJson|undefined;const text=String(l?.[bn?"bn":"en"]||l?.en||o?.kind||o?.entity||o?.key||i+1);
     return <details key={i} className="uc-row" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(drag!==null)move(drag,i);setDrag(null);}}>
      <summary><span draggable onDragStart={()=>setDrag(i)} onDragEnd={()=>setDrag(null)} title="Drag">⠿</span>{text}</summary>
+     {(name==="children"||name==="items")&&typeof o.key==="string"&&<label>{bn?"অন্য গ্রুপে সরান":"Move to group"}
+       <select value="" onChange={e=>{
+         const parent=e.target.value;
+         const source=config.navigation.items;
+         const moving=findMenu(source,String(o.key));
+         if(!moving||!parent||moving.key===parent||findMenu(moving.children,parent))return;
+         const without=removeMenu(source,moving.key);
+         const items=parent==="__root__"?[...without,moving]:appendMenu(without,parent,moving);
+         onChange({...config,navigation:{...config.navigation,items}});
+       }}><option value="">{bn?"গ্রুপ বেছে নিন":"Choose group"}</option><option value="__root__">{bn?"প্রধান মেনু":"Top level"}</option>
+       {config.navigation.items.filter(n=>n.key!==o.key).map(n=><option key={n.key} value={n.key}>{n.label[bn?"bn":"en"]}</option>)}</select></label>}
      <div className="uc-tools"><button type="button" disabled={!i} onClick={()=>move(i,i-1)}>↑</button><button type="button" disabled={i===rows.length-1} onClick={()=>move(i,i+1)}>↓</button><button type="button" onClick={()=>update(rows.filter((_,j)=>j!==i))}>{bn?"সরান":"Remove"}</button></div>
      <Node {...common} name="item" value={r} spec={childSpec} depth={depth+1} update={v=>update(rows.map((a,j)=>j===i?v:a))}/></details>;})}</section>;
  }

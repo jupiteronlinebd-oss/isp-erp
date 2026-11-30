@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/auth-context';
-import { apiRequest, canEnrollMfsDevice, readMfsEnrollment, saveMfsEnrollment, clearMfsEnrollment, type MobileIdentity } from '@/lib/api';
+import { apiRequest, canEnrollMfsDevice, beginMfsEnrollment, readMfsEnrollment, saveMfsEnrollment, clearMfsEnrollment, type MobileIdentity } from '@/lib/api';
 import { canOpenStaffModule, findStaffModule, hasStaffPermission, isStaffAdministrator, staffDataPath, type StaffModule } from '@/lib/staff-modules';
 
 type Row = Record<string, unknown>;
@@ -323,10 +323,14 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
     if(inFlight.current||!canEnrollMfsDevice(identity)||registered||!consent||!name.trim()||!selected.length)return;
     inFlight.current=true;setBusy(true);
     try{
+      const expected=beginMfsEnrollment(identity);
+      const seq=generation.current;
       const response=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'enroll',device_name:name.trim(),providers:selected,consent:true})});
       const result=await response.json();
       if(!response.ok||!result.success)throw Error('Enrollment denied');
-      await saveMfsEnrollment(identity,result.deviceUuid,result.deviceToken);
+      if(seq!==generation.current)return;
+      await saveMfsEnrollment(identity,result.deviceUuid,result.deviceToken,expected);
+      if(seq!==generation.current)return;
       setConsent(false);setRegistered(true);setNotice('Pending approval in ERP · capture OFF');
     }catch{setNotice('Enrollment not confirmed. Review ERP devices before retrying.');}
     finally{setBusy(false);inFlight.current=false;}
@@ -335,9 +339,10 @@ function MfsDeviceEnrollment({identity}:{identity:MobileIdentity}){
     if(inFlight.current||!canEnrollMfsDevice(identity))return;
     inFlight.current=true;setBusy(true);
     try{
+      const expected=beginMfsEnrollment(identity);
       const existing=await readMfsEnrollment(identity);
       if(existing){const response=await apiRequest('/api/mfs-listener-management',{method:'POST',body:JSON.stringify({intent:'revoke',device_uuid:existing.deviceUuid})});if(!response.ok)throw Error('Revoke not confirmed');}
-      await clearMfsEnrollment();setRegistered(false);setNotice('Device revoked · capture OFF');
+      await clearMfsEnrollment(expected);setRegistered(false);setNotice('Device revoked · capture OFF');
     }catch{setNotice('Revoke not confirmed. Revoke this device in ERP. Capture remains OFF.');}
     finally{setBusy(false);inFlight.current=false;}
   };

@@ -20,6 +20,11 @@ async function load(file){
  if(path.basename(file) === 'use-ui-language.ts')mock={useUiLanguage:()=>({t:value=>value,language:'en'})};
  if(path.basename(file) === 'CustomerBillingSettings.tsx')mock={CustomerBillingSettings(){}};
  if(mock){const mod=new vm.SyntheticModule(Object.keys(mock),function(){for(const [k,v] of Object.entries(mock))this.setExport(k,v);},{context,identifier:file});modules.set(file,mod);return mod;}
+ if(file.endsWith('.json')){
+  const value=JSON.parse(readFileSync(file,'utf8'));
+  const module=new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:file});
+  modules.set(file,module);return module;
+ }
  let code=readFileSync(file,'utf8');code=file.endsWith('.tsx')?(await transform(code,{loader:'tsx',format:'esm',jsx:'automatic'})).code:stripTypeScriptTypes(code,{mode:'strip'});
  const mod=new vm.SourceTextModule(code,{context,identifier:file});modules.set(file,mod);
  await mod.link(async(specifier,owner)=>{if(mocks[specifier])return load(specifier);const base=path.resolve(path.dirname(owner.identifier),specifier);return load([base,base+'.ts',base+'.tsx'].find(existsSync)||base+'.ts');});return mod;
@@ -43,6 +48,7 @@ function fixture(){
  CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
  CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
  CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
  CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE erp_ui_publication(singleton INTEGER PRIMARY KEY,revision_id INTEGER);
  CREATE TABLE erp_ui_revisions(id INTEGER PRIMARY KEY,config_json TEXT);

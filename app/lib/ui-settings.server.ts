@@ -33,7 +33,7 @@ export async function requireUi(env:UiEnv,request:Request,permission:string){
  if(request.method!=="GET"&&(!isSameOrigin(request)||request.method!=="POST"))throw new Response("Invalid request",{status:403});
  return staff;
 }
-export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config}:Snapshot,permissionFor?:(path:string,method:string)=>string|null):Promise<StaffUi>{
+export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config}:Snapshot,permissionFor?:((path:string,method:string)=>string|null),controls:Record<string,string>={}):Promise<StaffUi>{
  const entries=revision?(await db.prepare("SELECT p.permission_key FROM erp_ui_capabilities c JOIN permissions p ON p.id=c.permission_id").all<{permission_key:string}>()).results:[];
  const managed=new Set(entries.map(r=>r.permission_key));
  const allowed=(kind:string,key:string)=>!managed.has(capability(kind,key))||hasPermission(staff,capability(kind,key));
@@ -45,10 +45,10 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    // This page's loader authorizes any permitted graph category; the Worker
    // intentionally has no single permission for it.
    if(path==="/network/traffic-graphs")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
-   const p=permissionFor?.(path,"GET");
+   const p=permissionFor?.(path.split(/[?#]/)[0],"GET");
    return p?hasPermission(staff,p):path==="/my-profile"||path==="/customers/requests"&&hasPermission(staff,"customers.view");
  };
- const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
+ const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>n.visible&&allowed("menu",n.key)&&controls["menu."+n.key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+n.key]!=="default_off")).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
  // Older published layouts stored the MikroTik manager as a leaf. Keep published labels,
  // explicit hidden links and capability checks when exposing its former workspace tabs.
  const configuredPaths=new Set<string>();
@@ -67,7 +67,8 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
      expanded=true;return children.length?{...n,children}:n;
    });
  }
- const navigation={...config.navigation,items:menu(legacyRouterMenu(config.navigation.items))};
+ const configuredMenu=config.navigation.items.length?legacyRouterMenu(config.navigation.items):defaultMenu();
+ const navigation={...config.navigation,items:menu(configuredMenu)};
  return {revision,billReceiveDesign:safeBillReceiveDesign(config.billReceiveDesign),customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
  helpLocations:config.helpLocations,appearanceOverrides:config.appearanceOverrides};

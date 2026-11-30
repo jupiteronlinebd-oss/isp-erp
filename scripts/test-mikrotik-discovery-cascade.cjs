@@ -50,7 +50,7 @@ async function main(){
     hasPermission:(_,key)=>key===permission,isSameOrigin:()=>true}};
   require.extensions[".tsx"]=require.extensions[".ts"];
   const {action:importPower}=require("../app/routes/api.universal-olt.tsx");
-  sql.exec("ALTER TABLE network_devices ADD COLUMN device_type TEXT DEFAULT 'olt'; ALTER TABLE nms_olt_onus ADD COLUMN rx_power_dbm REAL; CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id); INSERT INTO staff_branch_scopes VALUES(5,2,3);");
+  sql.exec("ALTER TABLE network_devices ADD COLUMN device_type TEXT DEFAULT 'olt'; ALTER TABLE network_devices ADD COLUMN type TEXT; ALTER TABLE nms_olt_onus ADD COLUMN rx_power_dbm REAL; CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id); CREATE VIEW enterprise_staff_scopes AS SELECT rowid AS id,* FROM staff_branch_scopes; CREATE TABLE scope_hardware_permissions(scope,grants_json); INSERT INTO staff_branch_scopes VALUES(5,2,3);");
   const save=(id,raw)=>importPower({request:new Request("https://erp.example/api/universal-olt?action=parse_olt_power",{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({apply:true,olt_device_id:id,raw_output:raw})}),context:{cloudflare:{env:{DB:db}}}});
   const reading="0200.0000.0010 RX -30 dBm";

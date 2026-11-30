@@ -1,3 +1,4 @@
+import {dashboardForecasts} from "../lib/dashboard-forecasts.server";
 import { AppearanceShortcut, useAppearanceShortcutVisible } from "../components/ThemeAppearanceProvider";
 import workspaceStyles from "../styles/operations-workspace.css?inline";
 import {useUiLanguage} from "../lib/use-ui-language";
@@ -240,6 +241,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   return {
     expiringClients,
     todayCollection,
+    forecasts:await dashboardForecasts(env,session,readBilling&&readCustomers,readNetwork).catch(()=>null),
     optical, popExpenses, readPopExpenses,
     billingHistory,
     zoneSummary,
@@ -1085,6 +1087,13 @@ export default function DashboardPage() {
               </div>;
             })}
         </>}
+        {showBilling&&showCustomers&&dashboardData.forecasts?.renewals&&<p>
+          {lang==="bn"?"নবায়ন ঝুঁকি":"Non-renewal risk"} · {dashboardData.forecasts.renewals.samples>=20
+            ? Math.round(100*dashboardData.forecasts.renewals.missed/dashboardData.forecasts.renewals.samples)+"% ("+dashboardData.forecasts.renewals.samples+")"
+            :tr("Insufficient history")}
+          <small> {lang==="bn"?"নির্ধারিত দিনে বকেয়া বিলের কত শতাংশ ৩০ দিন পরও বকেয়া ছিল।":"Share of invoices unpaid on their due date that remained unpaid after 30 days."}</small></p>}
+        {showNetwork&&dashboardData.forecasts?.optical&&<p>{lang==="bn"?"দুর্বল সিগনালের পূর্বাভাস":"Weak optical signal forecast"} · {dashboardData.forecasts.optical.samples?dashboardData.forecasts.optical.at_risk:tr("Insufficient history")}
+          <small> {lang==="bn"?"শেষ দুই রিডিংয়ের প্রবণতায় পরবর্তী রিডিংয়ে অ্যালার্ট সীমা অতিক্রম করতে পারে।":"ONUs projected to cross their configured alert threshold at the next reading, using the last two samples."}</small></p>}
         {showNetwork && <Link className="jbd-optical-link" to="/network/olt-dashboard">
           <b>{tr("Weak ONU signal")} · {weakCount ?? "—"}</b><small>{weakCount === null ? tr("No fresh readings") : tr("RX below −27 dBm · last 5 minutes")}</small>
           <span>{tr("OLT Dashboard →")}</span></Link>}

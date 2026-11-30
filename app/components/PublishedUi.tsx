@@ -8,6 +8,24 @@ export function themeVariables(theme:UiTheme,mode:"light"|"dark"){
  const palette=(theme.presets.find(p=>p.key===theme.activePreset)||theme.presets[0])[mode];
  return Object.fromEntries([...Object.entries(palette).map(([k,v])=>["--erp-"+k,v]),["--erp-font",theme.typography.fontFamily],...(["body","heading","cardNumber","table"] as const).flatMap(k=>[["--erp-"+k+"-size",theme.typography[k].size+"px"],["--erp-"+k+"-weight",String(theme.typography[k].weight)]])]) as React.CSSProperties;
 }
+export function ContextualMenuTabs({items,lang,pathname,hash}:{items:UiNavItem[];lang:Lang;pathname:string;hash:string}){
+ const groups=items.filter(group=>group.visible&&group.children.length).map(group=>{
+  const links=new Map<string,string>();
+  function visit(nodes:UiNavItem[]){
+   for(const node of nodes){
+    if(!node.visible)continue;
+    const path=node.routeKey&&destinations[node.routeKey]?.path;
+    if(path&&!links.has(path)&&path!=="/modules/mikrotik/telemetry/setup")links.set(path,node.label[lang]||node.label.en);
+    visit(node.children);
+   }
+  }
+  visit(group.children);
+  return {label:group.label[lang]||group.label.en,links};
+ });
+ const active=groups.find(group=>hash&&group.links.has(pathname+hash))??groups.find(group=>group.links.has(pathname));
+ if(!active)return null;
+ return <nav className="contextual-menu-tabs" aria-label={active.label}>{Array.from(active.links,([path,name])=><NavLink end key={path} to={path} className={path===(hash?pathname+hash:pathname)?"selected":undefined}>{name}</NavLink>)}</nav>;
+}
 export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  return <>{items.filter(n=>n.visible).map(n=>{
  const route=n.routeKey&&destinations[n.routeKey]?.path,name=n.label[lang]||n.label.en;

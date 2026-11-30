@@ -133,6 +133,7 @@ db.exec(`
  CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY,is_active,branch_id,pop_id);
  CREATE TABLE customer_network_devices(customer_id,router_id,status);
  CREATE TABLE staff_branch_scopes(staff_id,branch_id,pop_id);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
  INSERT INTO erp_mikrotik_routers VALUES(42,1,60,61);
  UPDATE customers SET mikrotik_router_id=42 WHERE id=1;
  INSERT INTO staff_branch_scopes VALUES(9,60,62),(8,70,61);

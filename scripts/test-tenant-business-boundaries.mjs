@@ -22,7 +22,7 @@ function loadTs(path,imports={}){
 const auth=loadTs("app/lib/auth.server.ts");
 const clients=loadTs("app/lib/client-auth.server.ts",{"./auth.server":auth});
 const policy=loadTs("app/lib/payment-tenant-policy.server.ts");
-const payment=loadTs("app/lib/payment-settlement.server.ts",{
+const payment=loadTs("app/lib/payment-settlement.server.ts",{"./enterprise-controls.server":{featureEnabled:async()=>false},"./installation-identity.server":{},"./referral-credit.server":{},
  "./auth.server":auth,
  "./payment-tenant-policy.server":policy,
  "./customer-connection.server":{linkedCustomerRouter:()=>{throw Error("No settlement/router actions in this test")}},
@@ -31,6 +31,7 @@ const payment=loadTs("app/lib/payment-settlement.server.ts",{
 const routerCredentials=loadTs("app/lib/mikrotik-credentials.server.ts");
 const deny=()=>{throw Error("Unexpected device write or transport")};
 const agents=loadTs("workers/lib/mikrotik-agent.ts",{
+ "../../app/lib/router-maintenance.server":loadTs("app/lib/router-maintenance.server.ts",{"./router-conflict.server":{readConflictPolicy:async()=>null},"./router-delivery.server":{deliveryPolicy:async()=>null}}),
  "../../app/lib/ipam-router-binding.server":{claimAddressBinding:deny,acknowledgeAddressBinding:deny},
  "../../app/lib/mikrotik-collection.server":loadTs("app/lib/mikrotik-collection.server.ts"),
  "../../app/lib/mikrotik-cascade.server":{modesFor:deny},

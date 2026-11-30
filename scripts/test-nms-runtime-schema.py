@@ -485,7 +485,7 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const routeAuth={...auth,getStaffSession:async()=>routeSession,hasPermission:(s,p)=>(s.permissions||[]).includes(p),isSameOrigin:()=>sameOrigin};
  new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/routes/api.nms.tsx","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{
   if(n==="../lib/auth.server")return routeAuth;if(n==="../lib/nms-snmp-secret.server")return mod.exports;
-  assert.ok(["../lib/customer-branch-scope.server","../lib/online-client-monitoring.server","../lib/verified-customer-onu.server"].includes(n));return {};
+  assert.ok(["../lib/customer-branch-scope.server","../lib/online-client-monitoring.server","../lib/verified-customer-onu.server","../lib/hardware-permissions","../lib/hardware-permissions.server"].includes(n));return {};
  },routeMod,routeMod.exports);
  const routeCall=body=>routeMod.exports.action({request:new Request("https://erp.example.net/api/nms",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}),context:{cloudflare:{env}}});
  const bootstrapBody={operation:"oracle_sync_installer"},guardedRegistry=kv.get(registrationKey);

@@ -1,3 +1,4 @@
+import {checkNetworkGuard} from "./staff-network-guard.server";
 import type { ActionFunctionArgs } from "react-router";
 import { createAdminSession,digestHex,isSameOrigin,sessionCookie,verifyPassword,reserveStaffLoginQuota,retrySessionRead,type AuthEnv } from "./auth.server";
 import {assessLoginLocation,geoLoginDecision,type GeoMode,type LoginSite} from "./hrm-login-geofence";
@@ -64,6 +65,8 @@ async function staffLoginAttempt({request,context}:ActionFunctionArgs,denyAuthen
  if(d1Quota===null)await env.CACHE.delete(throttleKey);
  // Approved attendance sites double as employee ERP login zones. Default is alert only;
  // blocking is per employee, explicitly enabled by an authorized administrator.
+ const networkBlock=await checkNetworkGuard(env,request,Number(staff.id),staff.role,"login");
+ if(networkBlock)return networkBlock;
  const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(Number(staff.id)).first<{mode:GeoMode}>();
  const mode:GeoMode=policy?.mode==="block"||policy?.mode==="disabled"?policy.mode:"alert";
  const sites=mode==="disabled"?[]:(await env.DB.prepare(`SELECT l.id,l.name,l.latitude,l.longitude,l.radius_m

@@ -1,3 +1,4 @@
+import {centralControls} from "./lib/enterprise-controls.server";
 import type {UiNavItem} from "./lib/ui-types";
 import { isSmsModuleEnabled } from "./lib/sms";
 import {FeatureFlagProvider} from "./components/FeatureFlagProvider";
@@ -6,7 +7,8 @@ import {requestLanguage} from "./lib/language-preference";
 import {published,staffProjection} from "./lib/ui-settings.server";
 import {validateUi} from "./lib/ui-contract";
 import {imageUrl,routeKey,loginIdentity,defaultUi,destinations} from "./lib/ui-catalog";
-import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
+import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} from "./lib/hardware-permissions";
+import {ContextualMenuTabs,PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
 import { NetworkManagementNav, isNetworkManagementPath, visibleNetworkSections } from "./components/NetworkManagementNav";
@@ -116,7 +118,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       return !!(config.portal_enabled||config.app_enabled);
     }).catch(()=>false);
   }
-  return { showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?await staffProjection(env.DB,session,uiSnapshot,(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission).catch(() => null):null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
+  const hardware=await import("./lib/hardware-permissions.server").then(m=>m.hardwareAccess(env.DB,session)).then(a=>(Object.keys(hardwareRights) as HardwareRight[]).filter(r=>hardwareAllowed(a,r))).catch(()=>[] as HardwareRight[]);
+  const routePermission=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
+  const menuSource=uiSnapshot||(snapshot?.revision===0?snapshot:null);
+  const centralMenu=await centralControls(env).catch(()=>null);
+  const projection=menuSource&&centralMenu?await staffProjection(env.DB,session,menuSource,routePermission,centralMenu).catch(()=>null):null;
+  return { contextualMenu:centralMenu===null||(!projection&&Object.keys(centralMenu).some(k=>k.startsWith("menu.")))?[]:routePermission?projection?.navigation.items:null,hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
 }
@@ -214,7 +221,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
 export default function App() {
   const rootData=useLoaderData<typeof loader>();
   const smsEnabled=Boolean(rootData && "smsModuleEnabled" in rootData && rootData.smsModuleEnabled===true);
-  const withoutSms=(items:UiNavItem[]):UiNavItem[]=>items.filter(item=>!item.routeKey||destinations[item.routeKey]?.path!=="/modules/sms").map(item=>({...item,children:withoutSms(item.children)}));
+  const hardwareVisible=(path:string)=>{const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
+  const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.filter(item=>{const path=item.routeKey&&destinations[item.routeKey]?.path;return !path||((smsEnabled||path!=="/modules/sms")&&hardwareVisible(path));}).map(item=>({...item,children:visibleMenu(item.children)}));
   const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = rootData ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const monitoring=Boolean(rootData&&"monitoring" in rootData&&rootData.monitoring);
   useCustomerUpdates(Boolean(sessionRole)&&!monitoring);
@@ -222,7 +230,7 @@ export default function App() {
   const [appliedAppearance, setAppliedAppearance] = useState<Appearance | null>(null);
   useEffect(() => { setAppliedAppearance(null); }, [appearance]);
   const canEditAppearance = Boolean(sessionRole && (sessionPermissions.includes("*") || sessionPermissions.includes("settings.appearance.manage")));
-  const networkSections=visibleNetworkSections(sessionRole,sessionPermissions);
+  const networkSections=visibleNetworkSections(sessionRole,sessionPermissions,hardwareVisible);
   const networkHome=networkSections[0]?.links[0]?.to;
   const networkWorkspaceActive=isNetworkManagementPath(location.pathname);
   useEffect(()=>{if(!brand)return;
@@ -354,7 +362,7 @@ export default function App() {
         </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setSidebarOpen(false); }}>
           {rootData && "showNocDesk" in rootData && rootData.showNocDesk && !ui?.customNav && <NavLink className="j-nav-item" data-menu-key="smart-noc" to="/support/noc">Smart NOC &amp; Live Chat</NavLink>}
-          {ui?.customNav?<PublishedMenu items={smsEnabled?ui.navigation.items:withoutSms(ui.navigation.items)} lang={uiLanguage}/>:navGroups.map((group) => (
+          {rootData&&"contextualMenu" in rootData&&rootData.contextualMenu?<PublishedMenu items={visibleMenu(rootData.contextualMenu)} lang={uiLanguage}/>:ui?.customNav?<PublishedMenu items={visibleMenu(ui.navigation.items)} lang={uiLanguage}/>:navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
               {group.items.filter(item=>item.label!=="HR & Payroll"
@@ -526,8 +534,9 @@ export default function App() {
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
+        {rootData&&"contextualMenu" in rootData&&rootData.contextualMenu&&<ContextualMenuTabs items={visibleMenu(rootData.contextualMenu)} lang={uiLanguage} pathname={location.pathname} hash={location.hash}/>}
         <main className="j-content"><UiLanguageContext.Provider value={uiLanguage}>
-          <NetworkManagementNav role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
+          <NetworkManagementNav allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
           {location.pathname === "/modules/settings" && canEditAppearance && <section id="appearance-display" className="appearance-settings-entry">
             <AppearanceShortcut label={appearanceLabel} description={appearanceHint}/>
           </section>}

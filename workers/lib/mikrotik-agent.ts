@@ -1,3 +1,4 @@
+import {routerMaintenance} from "../../app/lib/router-maintenance.server";
 import {claimAddressBinding,acknowledgeAddressBinding} from "../../app/lib/ipam-router-binding.server";
 import {parseCollection,inventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
 import { modesFor } from "../../app/lib/mikrotik-cascade.server";
@@ -375,10 +376,11 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
   // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
   // requested secret change before the next queued command is sent.
   const savedModes=await modesFor(env.DB,identity.routerId);
-  const deliver=!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1);
+  const delivery=await routerMaintenance(env.DB,identity.routerId,false,true);
+  const deliver=!delivery.paused && (!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
   const pending = !deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
-    ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
+    ${delivery.manual?'AND id<=?':''} ORDER BY id LIMIT 1`).bind(identity.routerId,...(delivery.manual?[delivery.manual.released_command_id]:[])).all<any>();
   const commands: any[] = [];
   for (const queued of pending.results || []) {
     const claim = await env.DB.prepare(`UPDATE mikrotik_agent_commands SET status='claimed',claimed_at=datetime('now'),

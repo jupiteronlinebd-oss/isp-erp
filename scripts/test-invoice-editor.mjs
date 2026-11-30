@@ -24,6 +24,11 @@ async function load(file){
   if(modules.has(file))return modules.get(file);
   const mock=mocks[path.basename(file)];
   if(mock){const module=new vm.SyntheticModule(Object.keys(mock),function(){for(const [key,value] of Object.entries(mock))this.setExport(key,value);},{context,identifier:file});modules.set(file,module);return module;}
+  if(file.endsWith('.json')){
+    const value=JSON.parse(readFileSync(file,'utf8'));
+    const module=new vm.SyntheticModule(['default'],function(){this.setExport('default',value);},{context,identifier:file});
+    modules.set(file,module);return module;
+  }
   const source=stripTypeScriptTypes(readFileSync(file,'utf8'),{mode:'strip'});
   const module=new vm.SourceTextModule(source,{context,identifier:file});modules.set(file,module);
   await module.link(async(specifier,owner)=>{const base=path.resolve(path.dirname(owner.identifier),specifier);const target=[base,base+'.ts',base+'.tsx',base+'.mjs'].find(candidate=>existsSync(candidate));assert.ok(target,'Resolved '+specifier);return load(target);});
@@ -55,6 +60,7 @@ function fixture(){
     CREATE TABLE staff_role_assignments(staff_id INTEGER,role_id INTEGER);
     CREATE TABLE hrm_staff_permission_overrides(staff_id INTEGER,permission_id INTEGER,allowed INTEGER);
     CREATE TABLE staff_branch_scopes(staff_id INTEGER,branch_id INTEGER,pop_id INTEGER);
+  ${process.getBuiltinModule('fs').readFileSync('migrations/2026-12-02-direct-pop-scopes.sql','utf8')}
     CREATE TABLE invoices(id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER,invoice_number TEXT UNIQUE,package_id INTEGER,amount REAL,notes TEXT,status TEXT,issue_date TEXT DEFAULT CURRENT_TIMESTAMP,due_date TEXT,paid_date TEXT,billing_period TEXT,billing_run_id TEXT,archived_at TEXT,access_token_hash TEXT,access_expires_at TEXT);
     CREATE UNIQUE INDEX invoice_period ON invoices(customer_id,billing_period) WHERE billing_period IS NOT NULL;
     CREATE TABLE payments(id INTEGER PRIMARY KEY,invoice_id INTEGER,customer_id INTEGER,amount REAL,discount_amount REAL DEFAULT 0,advance_amount REAL DEFAULT 0,payment_status TEXT,approved_at TEXT,approved_by INTEGER,reference TEXT);

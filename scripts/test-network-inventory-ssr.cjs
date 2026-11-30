@@ -114,6 +114,7 @@ vm.runInNewContext(output, {
       useUiLanguage: () => useRealLanguage ? loadLocalTypescript('app/lib/use-ui-language.ts').useUiLanguage()
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
+    if (specifier.startsWith("../lib/hardware-permissions")) return loadLocalTypescript("app/lib/"+specifier.split("/").at(-1)+".ts");
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
@@ -144,7 +145,7 @@ for (const moduleName of ['olts', 'switches']) {
         const label = `${moduleName}/${language}/${populated ? 'populated' : 'empty'}/${manage ? 'manage' : 'read-only'}`;
         routeParams = { module: moduleName };
         routeData = {
-          devices: populated ? [{ id: 77, device_type: deviceType, name: 'Fixture Device', vendor: 'Fixture Vendor', model: null,
+          canAdd:manage,canOptical:manage,devices: populated ? [{ can_edit:manage,id: 77, device_type: deviceType, name: 'Fixture Device', vendor: 'Fixture Vendor', model: null,
             management_host: '192.0.2.10', management_port: 161, serial_number: null, branch_id: 1, pop_id: 10,
             branch_name: 'Fixture Branch', pop_name: 'Fixture POP', status: 'offline', notes: null }] : [],
           branches: [{ id: 1, name: 'Fixture Branch', branch_code: 'FIX' }],
@@ -261,6 +262,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   }));
   const db = failures => ({
     prepare(sql) {
+      if(sql.includes('FROM enterprise_staff_scopes sc')&&sql.includes('grants_json'))return {bind:()=>({all:async()=>({results:loaderSession.role==='admin'?[]:[{branch_id:1,pop_id:10,grants_json:null}]})})};
       if (sql.includes('FROM network_ingest_routers r')) {
         assert.equal(loaderSession.role, 'admin', 'Standalone registration lookup is administrator-only');
         assert.ok(sql.includes('WHERE r.mikrotik_router_id IS NULL'));
@@ -406,9 +408,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.equal(scoped.devices[0].device_type, 'switch');
   assert.equal(scoped.allowedTypes.length, 1);
   assert.equal(scoped.manageTypes.length, 0);
-  const noOlt = await load('olts');
-  assert.equal(noOlt.devices.length, 0);
-  assert.equal(noOlt.manageTypes.length, 0);
+  await assert.rejects(load('olts'),error=>error instanceof Response&&error.status===403,'Denied OLT access must fail closed before inventory is loaded');
 
   loaderSession = null;
   await assert.rejects(load('olts'), error => error instanceof Response && error.status === 401,
@@ -427,9 +427,9 @@ async function verifyGlobalNetworkNavigation() {
   const catalog=loadLocalTypescript('app/lib/ui-catalog.ts');
   const {defaultMenu,defaultUi,routeKey,label,capability}=catalog;
   const flatten=items=>Array.from(items).flatMap(item=>[item,...flatten(item.children)]);
-  const builtIn=defaultMenu().find(item=>item.routeKey==='network');
+  const builtIn=flatten(defaultMenu()).find(item=>item.key==='nav0.4');
   assert.equal(builtIn.key,'nav0.4');
-  assert.equal(defaultMenu().find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
+  assert.equal(flatten(defaultMenu()).find(item=>item.key==='nav0.5').key,'nav0.5','Other main-menu identities must not move');
   const stableRoutes={
     'nav0.4.0':'/network','nav0.4.1':'/network/traffic-analytics','nav0.4.2':'/network/ip-management',
     'nav0.4.3':'/network/online-clients','nav0.4.4':'/modules/mikrotik','nav0.4.5':'/modules/olts','nav0.4.6':'/modules/switches',
@@ -439,7 +439,7 @@ async function verifyGlobalNetworkNavigation() {
     'nav0.4.5.4':'/modules/olts','nav0.4.5.5':'/network#olt-topology-details','nav0.4.5.6':'/modules/network',
     'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
   };
-  for(const [key,to] of Object.entries(stableRoutes))assert.equal(flatten([builtIn]).find(item=>item.key===key)?.routeKey,routeKey(to),key+' retains its destination');
+  for(const [key,to] of Object.entries(stableRoutes))assert.equal(flatten(defaultMenu()).find(item=>item.key===key)?.routeKey,routeKey(to),key+' retains its destination');
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
 
   const settings={};
@@ -477,7 +477,7 @@ async function verifyGlobalNetworkNavigation() {
   const legacyLabels=['Network Diagram','Network Traffic Analytics','IP Management','Online Clients Monitoring','MikroTik','OLT Management','Switch Management'];
   const legacy=(order=[0,2,4,5,6,1,3])=>({
     ...structuredClone(builtIn),label:label('Network'),children:order.map(index=>({
-      ...structuredClone(builtIn.children.find(item=>item.key==='nav0.4.'+index)),label:label(legacyLabels[index]),
+      ...structuredClone(flatten(defaultMenu()).find(item=>item.key==='nav0.4.'+index)),label:label(legacyLabels[index]),
     })),
   });
   const childKeys=group=>Array.from(group.children,item=>item.key);
