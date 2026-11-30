@@ -13,6 +13,7 @@ export function hardwareAllowed(access:HardwareAccess,right:HardwareRight,branch
  (g.grants_json===null||JSON.parse(g.grants_json).includes(right)));
 }
 export function hardwareRouteRights(path:string):HardwareRight[]{
+ if(path==="/network/olt-switch"||/^\/api\/olt-switches(?:\/|$)/.test(path))return ["olt.view","switch.view","mikrotik.view"];
  if(path==="/network#olt-topology-details")return ["olt.view"];
  path=path.split(/[?#]/)[0];
  if(path==="/modules/network"||path==="/network/olt-router-discovery")return ["olt.view","switch.view"];

@@ -54,7 +54,8 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
         { to: "/network/olt-router-discovery", label: "OLT Router Auto Discovery" },
         { to: "/modules/olts", label: "OLT Settings & Devices" },
         { to: "/network#olt-topology-details", label: "PON / Splitter / ONU Topology" },
-        { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
+        { to: "/modules/network", label: "Shared OLT / Switch Device Tools" },
+        { to: "/network/olt-switch", catalogIndex:7, label: "OLT & Switch" }
       ] },
       { to: "/modules/switches", catalogIndex:6, label: "Switch Management", children: [
         { to: "/modules/switches", label: "Switch Inventory" },

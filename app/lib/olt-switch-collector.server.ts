@@ -1,0 +1,91 @@
+import {digestHex} from "./auth.server";
+import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
+import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
+import {objectIndex,type Device,type Profile} from "./olt-switch";
+import type {OltEnv} from "./olt-switch-inventory.server";
+type Input=Record<string,unknown>;
+type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
+const seconds=()=>Math.floor(Date.now()/1000);
+const hex=(bytes:ArrayBuffer|Uint8Array)=>Array.from(new Uint8Array(bytes as ArrayBuffer),b=>b.toString(16).padStart(2,"0")).join("");
+const fail=()=>unavailable(400,"Invalid collector observation.");
+function num(v:unknown,min:number,max:number){if(v==null)return null;if(typeof v!=="number"||!Number.isFinite(v)||v<min||v>max)return fail();return v}
+function str(v:unknown,max=240){if(v==null)return null;if(typeof v!=="string"||v.length>max||/[\x00-\x1f\x7f]/.test(v))return fail();return v}
+function state(v:unknown,allowed:string[]){if(v==null)return null;if(typeof v!=="string"||!allowed.includes(v))return fail();return v}
+async function transportEnvelope(token:string,id:string,payload:unknown){
+ const enc=new TextEncoder(),raw=await crypto.subtle.digest("SHA-256",enc.encode("olt-collector/v1:"+token));
+ const key=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt"]),iv=crypto.getRandomValues(new Uint8Array(12));
+ return {iv:hex(iv),cipher:hex(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:enc.encode(id)},key,enc.encode(JSON.stringify(payload))))};
+}
+async function readSecret(env:OltEnv,t:string,d:Target,mode:"ro"|"rw"){
+ const c=mode==="ro"?d.snmp_ro_community_enc:d.snmp_rw_community_enc;
+ if(!c)return unavailable(409,"Collector credential missing.");
+ const secret=await decryptNmsSnmpCredential(c,env.NID_ENCRYPTION_KEY);
+ if(secret.tenant!==t||secret.device!==d.id||secret.mode!==mode)return unavailable(403,"Credential scope mismatch.");
+ return secret.value;
+}
+export async function collector(env:OltEnv,req:Request,b:Input){
+ const token=/^Bearer ([a-f0-9]{64})$/.exec(req.headers.get("Authorization")??"")?.[1];if(!token)return unavailable(401,"Collector authentication required.");
+ const t=await tenantForWorkspace(env),db=env.DB,id=b.device_id;
+ if(typeof id!=="string"||"tenant_id" in b)return fail();
+ const hash=await digestHex(token);
+ const d=await db.prepare("SELECT * FROM network_olt_switches WHERE tenant_id=? AND id=? AND collector_hash=? AND archived_at IS NULL").bind(t,id,hash).first<Target>();
+ if(!d)return unavailable(403,"Collector not assigned.");
+ const interval=d.polling_interval_sec,profile:Profile=JSON.parse(d.oid_profile);
+ if(!interval||!d.snmp_port||!(d.snmp_ro_enabled||d.snmp_rw_enabled))return unavailable(409,"Device collection disabled.");
+ const now=seconds(),scope=[t,id,d.revision,hash];
+ const valid="EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL)";
+ if(b.op==="poll"){
+ const lease=crypto.randomUUID();
+ const results=await db.batch<Record<string,unknown>>([
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND status IN ('pending','running')").bind(t,id,d.revision),
+ db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND status='running' AND lease_until<?").bind(t,id,now),
+ db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+valid+`
+ AND id=(SELECT id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND ((operation='probe' AND ?=1) OR (operation<>'probe' AND ?=1))
+ ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND status='running')
+ RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...scope,t,id,d.revision,d.snmp_ro_enabled,d.snmp_rw_enabled,t,id)]);
+ const job=results[2].results[0];const credentials={ro:d.snmp_ro_enabled?await readSecret(env,t,d,"ro"):null,rw:job&&job.operation!=="probe"&&d.snmp_rw_enabled?await readSecret(env,t,d,"rw"):null};
+ return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,envelope:await transportEnvelope(token,id,credentials),job:job?{...job,lease}:null};
+ }
+ if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");
+ if(b.op==="authorize"){
+ if(typeof b.id!=="string"||typeof b.lease!=="string"||!d.snmp_rw_enabled)return unavailable(403,"Write disabled.");
+ const job=await db.prepare("SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND revision=? AND lease_until>=? AND status='running' AND operation IN ('admin','description') AND "+valid).bind(t,id,b.id,b.lease,d.revision,now,...scope).first();
+ if(!job)return unavailable(409,"Write authorization expired.");return {authorized:true};
+ }
+ if(b.op==="ack"){
+ if(typeof b.id!=="string"||typeof b.lease!=="string"||!["verified","failed"].includes(String(b.status)))return fail();
+ const job=await db.prepare("SELECT operation,target_kind,target_key,desired FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND lease_until>=? AND status='running' AND revision=?").bind(t,id,b.id,b.lease,now,d.revision).first<{operation:string;target_kind:string;target_key:string;desired:string}>();
+ if(!job)return unavailable(409,"Lease expired.");
+ const report=b.status==="failed"?"Collector could not verify operation":job.operation==="probe"?str(b.result,240):"Device readback verified";
+ if(b.status==="verified"&&(job.operation==="probe"?!report:b.readback!==job.desired))return fail();
+ const statements:D1PreparedStatement[]=[];
+ if(job.operation!=="probe"&&b.status==="verified"){
+ if(!d.snmp_rw_enabled)return unavailable(403,"Writes disabled.");
+ const onu=job.target_kind==="onu",table=onu?"network_olt_onus":"network_olt_ports",col=job.operation==="admin"?"admin_status":"description";
+ statements.push(db.prepare("UPDATE "+table+" SET "+col+"=? WHERE tenant_id=? AND device_id=? AND "+(onu?"onu_key":"port_key")+"=? AND "+valid+" AND EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND status='running' AND lease_until>=?)").bind(job.desired,t,id,job.target_key,...scope,t,id,b.id,b.lease,now));
+ }
+ statements.push(db.prepare("UPDATE network_olt_operations SET status=?,result_text=?,lease=NULL WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND status='running' AND lease_until>=? AND "+valid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...scope));
+ if(!(await db.batch(statements)).at(-1)?.meta.changes)return unavailable(409,"Operation changed.");
+ return {accepted:true};
+ }
+ if(b.op!=="telemetry"||!d.snmp_ro_enabled)return unavailable(403,"Telemetry disabled.");
+ const stamp=b.sampled_at;if(!Number.isSafeInteger(stamp)||typeof stamp!=="number"||stamp<1||stamp>now+interval)return fail();
+ const health=b.health as Input|undefined,ports=b.ports??[],onus=b.onus??[];
+ if(!Array.isArray(ports)||!Array.isArray(onus)||ports.length+onus.length>100)return fail();
+ const sql:D1PreparedStatement[]=[];
+ const insert=(table:string,names:string[],values:unknown[],index:string)=>{
+ const cols=["tenant_id","device_id",index,...names,"last_sample"];
+ sql.push(db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+cols.map(()=>"?").join(",")+" WHERE "+valid+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,...values,stamp,...scope));
+ };
+ if(health){
+ const st=state(health.oper_status,["online","offline","unknown"]);
+ sql.push(db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND (last_sample IS NULL OR last_sample<=?)").bind(stamp,st,str(health.uptime_text),num(health.cpu_usage_pct,0,100),num(health.ram_usage_pct,0,100),num(health.temperature_c,-273,500),...scope,stamp));
+ }
+ for(const [isOnu,rows] of [[false,ports],[true,onus]] as const)for(const row of rows){
+ if(!row||typeof row!=="object"||!objectIndex(row.key))return fail();
+ const common=["description","admin_status","oper_status","rx_power_dbm","tx_power_dbm"],values=[str(row.description),state(row.admin_status,["up","down","unknown"]),state(row.oper_status,["up","down","online","offline","los","dyinggasp","unknown"]),num(row.rx_power_dbm,-150,100),num(row.tx_power_dbm,-150,100)];
+ if(isOnu)insert("network_olt_onus",["pon_key","serial","mac_address","pppoe_username",...common],[row.key,str(row.pon_key),str(row.serial),str(row.mac_address),str(row.pppoe_username),...values],"onu_key");
+ else {if(!["pon","uplink","interface"].includes(row.kind))return fail();insert("network_olt_ports",["kind","name",...common],[row.key,row.kind,str(row.name),...values],"port_key")}
+ }
+ if(sql.length)await db.batch(sql);return {accepted:true};
+}
