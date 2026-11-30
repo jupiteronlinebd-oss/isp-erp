@@ -358,6 +358,40 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(self.calls, [])
                 self.assertEqual(self.dials, [])
 
+    def test_nonempty_first_page_is_not_processed_before_complete_snapshot(self):
+        original = self.manifest
+        for failure in ("generation", "version", "duplicate", "cursor", "malformed", "valid"):
+            with self.subTest(failure=failure):
+                self.calls.clear()
+                self.dials.clear()
+                pages = []
+                def manifest(endpoint, token, query, probe):
+                    self.assertEqual(self.calls, [])
+                    self.assertEqual(self.dials, [])
+                    page = original(endpoint, token, query, probe)
+                    pages.append(query["cursor"])
+                    if query["cursor"] == 0:
+                        page["next_cursor"] = 50
+                    elif failure in ("generation", "version"):
+                        page[failure] = "f" * 64
+                    elif failure == "cursor":
+                        page.update(routers=[], next_cursor=50)
+                    elif failure == "malformed":
+                        page["routers"] = None
+                    elif failure == "valid":
+                        page["routers"] = []
+                    return page
+                self.manifest = manifest
+                if failure == "valid":
+                    self.assertEqual(self.cycle()["passed"], 1)
+                    self.assertEqual(len(self.dials), 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        self.cycle()
+                    self.assertEqual(self.calls, [])
+                    self.assertEqual(self.dials, [])
+                self.assertEqual(pages, [0, 50])
+
     def test_terminal_exact_receipt_without_endpoint_is_counted_without_dial_or_ack(self):
         self.grant = {k: self.grant[k] for k in ("success", "router_id", "telemetry_router_id", "revision", "collection_active", "erp_ingest_verified")}
         self.grant.update(result="passed", reason="verified")
