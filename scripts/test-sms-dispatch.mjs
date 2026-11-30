@@ -133,4 +133,29 @@ producerDb.exec("UPDATE settings SET value='1'");
 eq(Number(producerDb.prepare(producer).run('fixture',0).changes),0);
 eq(Number(producerDb.prepare(producer).run('fixture',1).changes),1);
 eq(Number(producerDb.prepare(producer).run('fixture',1).changes),0);
+// Manual queue admission uses the same persisted switch at the actual write,
+// preserving month selection and avoiding false queued counts on an OFF race.
+const manualSource=source('app/routes/api.billing-notifications.tsx');
+const manualInsert=manualSource.match(/"(INSERT OR IGNORE INTO invoice_notification_queue[^\n"]+)"/)?.[1];
+const manualUpdate=manualSource.match(/"(UPDATE invoice_notification_queue SET status='queued'[^\n"]+)"/)?.[1];
+assert.ok(manualInsert&&manualUpdate);
+assert.match(manualSource,/queued\s*=\s*writes\.reduce/);
+assert.match(manualSource,/q?\.?billing_period|billing_period/);
+assert.match(manualSource,/json_each/);
+const manualDb=new DatabaseSync(':memory:');
+manualDb.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE invoice_notification_queue(invoice_id INTEGER,channel TEXT,status TEXT,attempts INTEGER,next_attempt_at TEXT,last_error TEXT,updated_at TEXT,UNIQUE(invoice_id,channel)); INSERT INTO invoice_notification_queue VALUES(2,'sms','not_configured',1,NULL,'not configured',NULL),(2,'email','not_configured',1,NULL,'not configured',NULL);");
+const manualAdd=(id,ch)=>Number(manualDb.prepare(manualInsert).run(id,ch,ch).changes);
+const manualRetry=(id,ch)=>Number(manualDb.prepare(manualUpdate).run(id,ch).changes);
+const manualRow=(id,ch)=>manualDb.prepare('SELECT status,attempts FROM invoice_notification_queue WHERE invoice_id=? AND channel=?').get(id,ch);
+for(const value of [null,'0','true',' 1','2']){
+  manualDb.exec('DELETE FROM settings');
+  if(value!==null)manualDb.prepare('INSERT INTO settings VALUES(?,?)').run('sms_module_enabled',value);
+  eq(manualAdd(1,'sms'),0);eq(manualRetry(2,'sms'),0);eq(manualRow(2,'sms').attempts,1);
+}
+eq(manualAdd(1,'email'),1);eq(manualRetry(2,'email'),1);eq(manualRow(2,'email').attempts,0);eq(manualAdd(1,'email'),0);
+manualDb.exec("UPDATE settings SET value='1'");
+eq(manualAdd(1,'sms'),1);eq(manualRetry(2,'sms'),1);eq(manualRow(2,'sms').attempts,0);eq(manualAdd(1,'sms'),0);eq(manualRetry(2,'sms'),0);
+manualDb.exec("UPDATE settings SET value='0'");
+eq(manualAdd(3,'sms'),0);eq(manualAdd(3,'email'),1);
+manualDb.close();
 console.log('PASS: '+assertions+' synthetic SMS/email transport and real SQLite queue assertions; no real network or financial effects.');
