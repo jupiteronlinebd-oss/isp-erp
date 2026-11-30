@@ -13,11 +13,14 @@ const migrate=fs.readFileSync('migrations/0035_olt_switch_management.sql','utf8'
 raw.exec(migrate);raw.exec(migrate);
 const env={DB:db,PAYMENT_POLICY_MODE:'owner_standalone',NID_ENCRYPTION_KEY:'bc'.repeat(32)},s={tenant:'owner_standalone',access:{head:true},grant:()=>true,disabled:[],actor:{staffId:1,role:'admin',permissions:['*']}};
 const profile={'health.description':{oid:'1.3.6.1.2.1.1.1.0'},'health.uptime':{oid:'1.3.6.1.2.1.1.3.0'},'onu.admin':{oid:'1.3.6.1.4.1.99.2',values:{1:'up',2:'down'}}};
-const input={name:'Fixture',host:'fixture.invalid',device_category:'OLT',snmp_version:'2c',snmp_port:5161,polling_interval_sec:40,snmp_ro_enabled:true,snmp_rw_enabled:true,ro_credential:'fixture-read',rw_credential:'fixture-write',profile};
+const input={name:'Fixture',host:'fixture.invalid',device_category:'OLT',snmp_version:'2c',snmp_port:5161,polling_interval_sec:40,snmp_ro_enabled:true,snmp_rw_enabled:false,ro_credential:'fixture-read',profile};
 const status=n=>e=>e instanceof Response&&e.status===n;
 (async()=>{
  await assert.rejects(mutate(env,s,undefined,'save',{...input,host:'protected.invalid'}),status(409));
+ await assert.rejects(mutate(env,s,undefined,'save',{...input,snmp_rw_enabled:true,rw_credential:'fixture-write'}),status(403));
  const {id}=await mutate(env,s,undefined,'save',input);
+ // Historical configuration remains inert and untouched in this isolated fixture.
+ raw.prepare("UPDATE network_olt_switches SET snmp_rw_enabled=1,snmp_rw_community_enc=? WHERE id=?").run("legacy-cipher-fixture",id);
  const stored=raw.prepare('SELECT * FROM network_olt_switches WHERE id=?').get(id);
  assert.match(stored.snmp_ro_community_enc,/^nms1\./);assert.ok(!JSON.stringify(stored).includes('fixture-write'));
  assert.ok(!JSON.stringify(await ownDevice(db,s,id)).includes('nms1.'));
@@ -48,11 +51,14 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await assert.rejects(agent('authorize',{id:spec.request_id,lease:'legacy-lease'}),status(403));
  await assert.rejects(agent('ack',{id:spec.request_id,lease:'legacy-lease',status:'verified',readback:'up'}),status(403));
  assert.equal((await inspect(env,s,id)).connected_onus[0].admin_status,'down');
- // Expired legacy lease uses the existing expiry/reconciliation behavior.
+ // Expired historical write lease is not altered by read-only polling.
  raw.prepare("UPDATE network_olt_operations SET lease_until=? WHERE id=?").run(at-1,spec.request_id);
  await mutate(env,s,id,'test-snmp',{revision:2,request_id:'probe-00112233'});const probe=(await agent('poll')).job;
  await agent('ack',{id:probe.id,lease:probe.lease,status:'verified',result:'Fixture · 12 days'});
+ assert.equal(raw.prepare("SELECT status FROM network_olt_operations WHERE id=?").get(spec.request_id).status,"running");
  await mutate(env,s,id,'save',{...input,snmp_rw_enabled:false,revision:2});
+ const historical=raw.prepare("SELECT snmp_rw_enabled,snmp_rw_community_enc FROM network_olt_switches WHERE id=?").get(id);
+ assert.equal(historical.snmp_rw_enabled,1);assert.equal(historical.snmp_rw_community_enc,"legacy-cipher-fixture");
  await assert.rejects(mutate(env,s,id,'snmp-write',{...spec,revision:3}),status(403));
  await assert.rejects(mutate(env,s,id,'delete',{revision:2}),status(409));await mutate(env,s,id,'delete',{revision:3});
  await assert.rejects(agent('poll'),status(403));

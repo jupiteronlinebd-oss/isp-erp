@@ -44,7 +44,7 @@ export function VendorProfileForm({catalog,bn,close,save}:{catalog:MibVendor[];b
    {error&&<p role="alert">{error}</p>}<footer><button type="button" disabled={busy} onClick={close}>{bn?"বাতিল":"Cancel"}</button>
    <button className="os-primary" disabled={busy}>{bn?"প্রোফাইল সংরক্ষণ":"Save Profile"}</button></footer></form></dialog>;
 }
-type Props={data:Inventory;device:ManagedDevice|null;catalog?:MibVendor[];enable?:"ro"|"rw";bn:boolean;close:()=>void;save:(body:Record<string,unknown>)=>Promise<void>};
+type Props={data:Inventory;device:ManagedDevice|null;catalog?:MibVendor[];enable?:"ro";bn:boolean;close:()=>void;save:(body:Record<string,unknown>)=>Promise<void>};
 export function OltSwitchForm({data,device:d,enable,bn,close,save,catalog=[]}:Props){
  const L=(en:string,b:string)=>bn?b:en,dialog=useRef<HTMLDialogElement>(null);
  const [category,setCategory]=useState<Category>(d?.device_category??data.canAdd[0]),[profileKey,setProfileKey]=useState(d?.vendor_profile_key??"");
@@ -56,7 +56,7 @@ export function OltSwitchForm({data,device:d,enable,bn,close,save,catalog=[]}:Pr
    const choices=matches(key),custom=choices.filter(p=>!p.preset);
    setProfileKey((custom.length===1?custom[0]:choices.find(p=>p.preset)??choices[0])?.profile_key??"");
  }
- const [ro,setRo]=useState(enable==="ro"||!!d?.snmp_ro_enabled),[rw,setRw]=useState(enable==="rw"||!!d?.snmp_rw_enabled),[version,setVersion]=useState(d?.snmp_version||"2c"),[branch,setBranch]=useState(String(d?.branch_id??""));
+ const [ro,setRo]=useState(enable==="ro"||!!d?.snmp_ro_enabled),[version,setVersion]=useState(d?.snmp_version||"2c"),[branch,setBranch]=useState(String(d?.branch_id??""));
  const [busy,setBusy]=useState(false),[error,setError]=useState("");
  useEffect(()=>{const n=dialog.current;n?.showModal();return ()=>n?.close()},[]);
  async function submit(e:FormEvent<HTMLFormElement>){
@@ -65,8 +65,8 @@ export function OltSwitchForm({data,device:d,enable,bn,close,save,catalog=[]}:Pr
  const credential=(key:string)=>version==="2c"?f.get(key+"_community")||undefined:str(key+"_user")?{user:str(key+"_user"),auth:f.get(key+"_auth"),priv:f.get(key+"_priv"),authProtocol:str(key+"_ap"),privProtocol:str(key+"_pp")}:undefined;
  setBusy(true);setError("");
  await save({revision:d?.revision,name:str("name"),device_category:d?.device_category||str("category"),host:str("host"),branch_id:num("branch"),pop_id:num("pop"),
- snmp_version:version,snmp_port:num("port"),polling_interval_sec:num("interval"),high_temp_c:num("temperature"),rx_warning_dbm:num("warn"),rx_critical_dbm:num("critical"),snmp_ro_enabled:ro,snmp_rw_enabled:rw,
- ro_credential:ro?credential("ro"):undefined,rw_credential:rw?credential("rw"):undefined,profile,...(hasCatalog?{vendor_profile_key:selected?.profile_key??null}:{})});
+ snmp_version:version,snmp_port:num("port"),polling_interval_sec:num("interval"),high_temp_c:num("temperature"),rx_warning_dbm:num("warn"),rx_critical_dbm:num("critical"),snmp_ro_enabled:ro,snmp_rw_enabled:!!d?.snmp_rw_enabled,
+ ro_credential:ro?credential("ro"):undefined,profile,...(hasCatalog?{vendor_profile_key:selected?.profile_key??null}:{})});
  }catch(err){setError(err instanceof Error?err.message:L("Save failed.","সেভ হয়নি।"));setBusy(false)}
  }
  const numeric=(name:string,label:string,v:number|null|undefined,required=false,step="1")=><label>{label}<input name={name} type="number" step={step} defaultValue={v??""} required={required}/></label>;
@@ -82,9 +82,9 @@ export function OltSwitchForm({data,device:d,enable,bn,close,save,catalog=[]}:Pr
  <label>{L("Branch","ব্রাঞ্চ")}<select name="branch" value={branch} onChange={e=>setBranch(e.target.value)}><option value="">—</option>{data.branches.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
  <label>POP<select key={branch} name="pop" defaultValue={String(d?.branch_id??"")===branch?d?.pop_id??"":""}><option value="">—</option>{data.pops.filter(x=>String(x.branch_id??"")===branch).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
  <label>{L("Host / IP","হোস্ট / আইপি")}<input name="host" defaultValue={d?.host} required/></label><label>SNMP<select value={version} onChange={e=>setVersion(e.target.value)}><option value="2c">v2c</option><option value="3">v3 authPriv</option></select></label>
- {numeric("port",L("SNMP port","SNMP পোর্ট"),d?.snmp_port,ro||rw)}{numeric("interval",L("Polling interval (seconds)","পোলিং বিরতি (সেকেন্ড)"),d?.polling_interval_sec,ro||rw)}
- <label className="os-check"><input type="checkbox" checked={ro} onChange={e=>setRo(e.target.checked)}/>SNMP Read-Only</label><label className="os-check"><input type="checkbox" checked={rw} onChange={e=>setRw(e.target.checked)}/>SNMP Read-Write</label>
- {credentials("ro",ro)}{credentials("rw",rw)}
+ {numeric("port",L("SNMP port","SNMP পোর্ট"),d?.snmp_port,ro)}{numeric("interval",L("Polling interval (seconds)","পোলিং বিরতি (সেকেন্ড)"),d?.polling_interval_sec,ro)}
+ <label className="os-check"><input type="checkbox" checked={ro} onChange={e=>setRo(e.target.checked)}/>SNMP Read-Only</label>
+ {credentials("ro",ro)}
  {numeric("temperature",L("High temperature (°C)","উচ্চ তাপমাত্রা (°C)"),d?.high_temp_c,false,"any")}{numeric("warn",L("Warning Rx (dBm)","সতর্কতা Rx (dBm)"),d?.rx_warning_dbm,false,"any")}{numeric("critical",L("Critical Rx (dBm)","সংকটজনক Rx (dBm)"),d?.rx_critical_dbm,false,"any")}
  <details className="os-wide"><summary>{L("Vendor OID mappings","ভেন্ডর OID ম্যাপিং")}</summary><p>{L("Enter numeric OIDs. For tables, use the column OID without an instance. Map device codes to up/down, online/offline/los/dyinggasp or pon/interface/uplink.","সংখ্যায় OID দিন। টেবিলের জন্য ইনস্ট্যান্স ছাড়া কলাম OID দিন। স্ট্যাটাস বা পোর্টের ধরন ম্যাপ করুন।")}</p>
  <MappingFields key={selected?.profile_key??"manual"} bn={bn} profile={selected?.profile??d?.profile} locked={!!selected}/></details></fieldset>

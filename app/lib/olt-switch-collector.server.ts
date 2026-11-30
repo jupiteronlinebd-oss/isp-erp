@@ -16,8 +16,8 @@ async function transportEnvelope(token:string,id:string,payload:unknown){
  const key=await crypto.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt"]),iv=crypto.getRandomValues(new Uint8Array(12));
  return {iv:hex(iv),cipher:hex(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:enc.encode(id)},key,enc.encode(JSON.stringify(payload))))};
 }
-async function readSecret(env:OltEnv,t:string,d:Target,mode:"ro"|"rw"){
- const c=mode==="ro"?d.snmp_ro_community_enc:d.snmp_rw_community_enc;
+async function readSecret(env:OltEnv,t:string,d:Target,mode:"ro"){
+ const c=d.snmp_ro_community_enc;
  if(!c)return unavailable(409,"Collector credential missing.");
  const secret=await decryptNmsSnmpCredential(c,env.NID_ENCRYPTION_KEY);
  if(secret.tenant!==t||secret.device!==d.id||secret.mode!==mode)return unavailable(403,"Credential scope mismatch.");
@@ -37,11 +37,11 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if(b.op==="poll"){
  const lease=crypto.randomUUID();
  const results=await db.batch<Record<string,unknown>>([
- db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND status IN ('pending','running')").bind(t,id,d.revision),
- db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND status='running' AND lease_until<?").bind(t,id,now),
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND operation='probe' AND status IN ('pending','running')").bind(t,id,d.revision),
+ db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running' AND lease_until<?").bind(t,id,now),
  db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+valid+`
  AND id=(SELECT id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND operation='probe' AND ?=1
- ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND status='running')
+ ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running')
  RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...scope,t,id,d.revision,d.snmp_ro_enabled,t,id)]);
  const job=results[2].results[0];const credentials={ro:await readSecret(env,t,d,"ro"),rw:null};
  return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,envelope:await transportEnvelope(token,id,credentials),job:job?{...job,lease}:null};
@@ -54,15 +54,10 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const job=await db.prepare("SELECT operation,target_kind,target_key,desired FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND lease_until>=? AND status='running' AND revision=?").bind(t,id,b.id,b.lease,now,d.revision).first<{operation:string;target_kind:string;target_key:string;desired:string}>();
  if(!job)return unavailable(409,"Lease expired.");
  if(job.operation!=="probe")return unavailable(403,"SNMP is read-only; verify any historical write independently.");
- const report=b.status==="failed"?"Collector could not verify operation":job.operation==="probe"?str(b.result,240):"Device readback verified";
- if(b.status==="verified"&&(job.operation==="probe"?!report:b.readback!==job.desired))return fail();
+ const report=b.status==="failed"?"Collector could not verify operation":str(b.result,240);
+ if(b.status==="verified"&&!report)return fail();
  const statements:D1PreparedStatement[]=[];
- if(job.operation!=="probe"&&b.status==="verified"){
- if(!d.snmp_rw_enabled)return unavailable(403,"Writes disabled.");
- const onu=job.target_kind==="onu",table=onu?"network_olt_onus":"network_olt_ports",col=job.operation==="admin"?"admin_status":"description";
- statements.push(db.prepare("UPDATE "+table+" SET "+col+"=? WHERE tenant_id=? AND device_id=? AND "+(onu?"onu_key":"port_key")+"=? AND "+valid+" AND EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND status='running' AND lease_until>=?)").bind(job.desired,t,id,job.target_key,...scope,t,id,b.id,b.lease,now));
- }
- statements.push(db.prepare("UPDATE network_olt_operations SET status=?,result_text=?,lease=NULL WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND status='running' AND lease_until>=? AND "+valid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...scope));
+ statements.push(db.prepare("UPDATE network_olt_operations SET status=?,result_text=?,lease=NULL WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status='running' AND lease_until>=? AND "+valid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...scope));
  if(!(await db.batch(statements)).at(-1)?.meta.changes)return unavailable(409,"Operation changed.");
  return {accepted:true};
  }
