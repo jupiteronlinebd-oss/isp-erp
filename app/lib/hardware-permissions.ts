@@ -1,6 +1,7 @@
 export const hardwareRights={
  "mikrotik.view":"MikroTik · View","mikrotik.add":"MikroTik · Add","mikrotik.edit":"MikroTik · Edit","mikrotik.profiles":"MikroTik · Manage profiles / pools",
  "olt.view":"OLT · View","olt.add":"OLT · Add","olt.edit":"OLT · Edit","olt.authorize":"ONU · Authorize","olt.reboot":"ONU · Reboot","olt.optical":"ONU · Optical check",
+ "collector.view":"Collector - View","collector.add":"Collector - Add","collector.edit":"Collector - Edit",
  "switch.view":"Switch · View","switch.add":"Switch · Add","switch.edit":"Switch · Edit"
 } as const;
 export type HardwareRight=keyof typeof hardwareRights;
@@ -12,6 +13,7 @@ export function hardwareAllowed(access:HardwareAccess,right:HardwareRight,branch
  (g.grants_json===null||JSON.parse(g.grants_json).includes(right)));
 }
 export function hardwareRouteRights(path:string):HardwareRight[]{
+ if(path==="/network/olt-switch"||/^\/api\/olt-switches(?:\/|$)/.test(path))return ["olt.view","switch.view","mikrotik.view"];
  if(path==="/network#olt-topology-details")return ["olt.view"];
  path=path.split(/[?#]/)[0];
  if(path==="/modules/network"||path==="/network/olt-router-discovery")return ["olt.view","switch.view"];

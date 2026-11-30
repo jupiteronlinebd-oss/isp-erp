@@ -1,3 +1,5 @@
+import {validPolicy,type SyncPolicy} from "../../app/lib/mikrotik-workspace";
+import {paymentPortalTenant,type PaymentPolicyEnv} from "../../app/lib/payment-tenant-policy.server";
 import {routerMaintenance} from "../../app/lib/router-maintenance.server";
 import {claimAddressBinding,acknowledgeAddressBinding} from "../../app/lib/ipam-router-binding.server";
 import {parseCollection,inventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
@@ -82,7 +84,7 @@ function routerOsDurationToMilliseconds(value: unknown): number | null {
 export function prepareMikrotikAgentCommand(db:D1Database,routerId:number,customerId:number,forcePassword=false,onlyAfterWrite=false){
   return db.prepare(`INSERT OR IGNORE INTO mikrotik_agent_commands(router_id,customer_id,operation,force_password,status)
     SELECT ?,?,'sync',?,'pending'
-    WHERE ${onlyAfterWrite?"changes()=1 AND ":""}EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND connection_mode='router_agent' AND is_active=1)
+    WHERE ${onlyAfterWrite?"changes()=1 AND ":""}EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND (connection_mode='router_agent' OR EXISTS(SELECT 1 FROM mikrotik_router_connection_modes m WHERE m.router_id=erp_mikrotik_routers.id AND m.mode_key='outbound_agent' AND m.enabled=1)) AND is_active=1)
       AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=? AND customer_id=? AND status IN ('pending','claimed'))`)
     .bind(routerId,customerId,forcePassword?1:0,routerId,routerId,customerId);
 }
@@ -202,7 +204,19 @@ export async function handleMikrotikAgentDiscovery(request:Request,env: { DB:D1D
 
 }
 
-export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string }): Promise<Response> {
+async function agentWorkspacePolicy(env:{DB:D1Database},id:number):Promise<{tenant:string;policy:SyncPolicy}|null>{
+  const tenant=paymentPortalTenant(env as PaymentPolicyEnv);
+  try{
+    const saved=await env.DB.prepare(`SELECT p.tenant_id,p.config_json FROM mikrotik_sync_policy p
+      JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=p.tenant_id WHERE p.router_id=?`).bind(id).first<{tenant_id:string;config_json:string}>();
+    if(!saved)return null;
+    const policy:unknown=JSON.parse(saved.config_json);
+    if(!tenant||saved.tenant_id!==tenant||!validPolicy(policy))throw Error("Router workspace identity or configuration mismatch.");
+    return {tenant,policy};
+  }catch(error){if(missingOptionalAgentSchema(error,"mikrotik_sync_policy"))return null;throw error}
+}
+
+export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Database; PPPOE_ENCRYPTION_KEY?:string },wakeDiscovery?:(id:number)=>void): Promise<Response> {
   if (request.method !== "POST") return Response.json({ success: false, error: "Method not allowed." }, { status: 405 });
   if (!(request.headers.get("Content-Type") || "").toLowerCase().includes("application/json")) {
     return Response.json({ success: false, error: "JSON request body required." }, { status: 415 });
@@ -375,8 +389,20 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
 
   // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
   // requested secret change before the next queued command is sent.
+  const workspace=await agentWorkspacePolicy(env,identity.routerId);
+  if(workspace?.policy.pull&&workspace.policy.interval&&(collection.discovery||collection.monitoring))wakeDiscovery?.(identity.routerId);
+  if(workspace&&workspace.policy.pull&&collection.monitoring&&Array.isArray(body.active_sessions)&&body.active_sessions.length<=10000){
+    await env.DB.prepare(`INSERT INTO mikrotik_sync_observations(tenant_id,router_id,observed_at,active_pppoe) VALUES(?,?,datetime('now'),?)
+      ON CONFLICT(tenant_id,router_id) DO UPDATE SET observed_at=excluded.observed_at,active_pppoe=excluded.active_pppoe
+      WHERE active_pppoe IS NOT excluded.active_pppoe OR observed_at<datetime('now','-5 minutes')`).bind(workspace.tenant,identity.routerId,body.active_sessions.length).run();
+  }
   const savedModes=await modesFor(env.DB,identity.routerId);
-  const deliver=!(await routerMaintenance(env.DB,identity.routerId)).paused && (!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
+  const deliver=(!workspace||workspace.policy.push&&workspace.policy.routes.some(r=>r.key==="outbound_agent"&&r.enabled)) && !(await routerMaintenance(env.DB,identity.routerId)).paused && (!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
+  const retryLimit=workspace?.policy.retries;
+  if(deliver&&retryLimit!=null){
+    await env.DB.prepare(`UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error='Acknowledgement timed out. Verify the router before retrying.'
+      WHERE router_id=? AND status='claimed' AND claimed_at<=datetime('now','-2 minutes') AND attempt_count>?`).bind(identity.routerId,retryLimit).run();
+  }
   const pending = !deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
     ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();
@@ -862,6 +888,7 @@ export async function handleMikrotikAgentAck(request: Request, env: { DB:D1Datab
     await env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_latency_ms=?,last_latency_at=datetime('now') WHERE router_id=?")
       .bind(pollLatencyMs, identity.routerId).run();
   }
+  const workspace=await agentWorkspacePolicy(env,identity.routerId);
   const statements: any[] = [];
   const controlAcks: {customerId:number;version:number;observed:"on"|"off"}[] = [];
   const acknowledgedClients: {customerId:number;profile:string|null;username:string;claimedAt:string|null;profileSynced:boolean}[] = [];
@@ -943,7 +970,10 @@ export async function handleMikrotikAgentAck(request: Request, env: { DB:D1Datab
       accepted++;
     } else {
       const error = String(result?.error || "RouterOS agent could not apply the requested PPPoE state.").slice(0, 240);
-      statements.push(env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=? AND status='claimed'").bind(error, id));
+      const retry=workspace?.policy.push&&workspace.policy.routes.some(r=>r.key==="outbound_agent"&&r.enabled)?workspace.policy.retries:null;
+      statements.push(env.DB.prepare(`UPDATE mikrotik_agent_commands SET
+        status=CASE WHEN attempt_count<=? AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands n WHERE n.router_id=mikrotik_agent_commands.router_id AND n.customer_id=mikrotik_agent_commands.customer_id AND n.id>mikrotik_agent_commands.id) THEN 'pending' ELSE 'failed' END,
+        completed_at=datetime('now'),last_error=? WHERE id=? AND router_id=? AND claimed_at IS ? AND status='claimed'`).bind(retry??0,error,id,identity.routerId,command.claimed_at));
       statements.push(env.DB.prepare("UPDATE mikrotik_router_agent_tokens SET last_error=? WHERE router_id=?").bind(error, identity.routerId));
       // Keep the customer switch honest when RouterOS explicitly rejects a
       // command. A negative ACK must not leave the desired state Pending forever.

@@ -16,12 +16,17 @@ const collection = {};
 runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection});
 const grace = {};
 runInNewContext(transpile(read("app/lib/customer-grace.ts")), { exports: grace });
+const workspace = {}, tenantPolicy = {};
+runInNewContext(transpile(read("app/lib/mikrotik-workspace.ts")), {exports:workspace});
+runInNewContext(transpile(read("app/lib/payment-tenant-policy.server.ts")), {exports:tenantPolicy});
 const exports = {};
 runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
   exports, module: { exports }, crypto: webcrypto, TextEncoder,
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("/mikrotik-workspace")) return workspace;
+    if (name.endsWith("/payment-tenant-policy.server")) return tenantPolicy;
     if (name.endsWith("ipam-router-binding.server")) return {
       claimAddressBinding:()=>assert.fail("Accounting attempted to claim an IP binding"),
       acknowledgeAddressBinding:()=>assert.fail("Accounting attempted to acknowledge an IP binding"),

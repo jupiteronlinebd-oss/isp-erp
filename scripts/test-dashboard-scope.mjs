@@ -12,7 +12,8 @@ let principal=null;
 const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers,Date,Intl,console:{...console,error(){}},crypto});
 context.staffProjection=async()=>({navigation:{items:[]}});
 context.centralControls=async()=>({});
-context.published=async()=>({revision:0,config:{}});
+context.published=async()=>({revision:0,config:{navigation:{items:[]}}});
+context.sidebarPublication=context.published;
 const modules=new Map();
 async function load(file){
   const absolute=path.resolve(file);
@@ -28,6 +29,7 @@ async function load(file){
 }
 for(const [file,names] of [
   ['app/lib/language-preference.ts',['requestLanguage']],
+  ['app/lib/sidebar-menu.ts',['menuNodes']],
   ['app/lib/sms.ts',['isSmsModuleEnabled']],
   ['app/lib/dashboard-layout.ts',['defaultDashboardLayout','readDashboardLayout','isDashboardLayout','layoutKey']],
   ['app/lib/software-subscription.ts',['readSoftwareSubscription','subscriptionKey','validSubscription']],
@@ -46,7 +48,13 @@ const appearance=await load("app/lib/erp-appearance.ts");await appearance.evalua
 const rootSource=fs.readFileSync('app/root.tsx','utf8');
 context.DEFAULT_APPEARANCE_CONFIG=appearance.namespace.DEFAULT_APPEARANCE_CONFIG;
 const layoutLoader=rootSource.slice(rootSource.indexOf('const publicShellPath ='),rootSource.indexOf('\nexport function Layout'));
-vm.runInContext(stripTypeScriptTypes(layoutLoader,{mode:'strip'}).replace('export async function loader','async function layoutLoader')+'\nglobalThis.layoutLoader=layoutLoader;',context);
+vm.runInContext(stripTypeScriptTypes(layoutLoader,{mode:'strip'}).replace('export async function loader','async function layoutLoader')+'\nglobalThis.layoutLoader=layoutLoader;',context,{
+  async importModuleDynamically(specifier){
+    if(specifier!=="./lib/enterprise-controls.server")throw Error("Optional dashboard dependency unavailable: "+specifier);
+    const mod=new vm.SyntheticModule(["featureEnabled"],function(){this.setExport("featureEnabled",async()=>false)},{context});
+    await mod.link(()=>{});await mod.evaluate();return mod;
+  }
+});
 const apiSource=fs.readFileSync('app/routes/api.dashboard.tsx','utf8');
 vm.runInContext(stripTypeScriptTypes(apiSource.slice(apiSource.indexOf('const privateHeaders')),{mode:'strip'}).replace('export async function loader','async function apiLoader')+'\nglobalThis.apiLoader=apiLoader;',context);
 

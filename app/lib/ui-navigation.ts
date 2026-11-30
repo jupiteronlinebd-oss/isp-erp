@@ -43,6 +43,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/modules/affiliation", label: "Affiliation" }
     ] },
     { to: "/network", label: "Network", icon: "⌘", children: [
+      { to: "/network/devices", catalogIndex:7, label: "Network & Device Management" },
       { to: "/network", catalogIndex:0, label: "Network Diagram" },
       { to: "/network/ip-management", catalogIndex:2, label: "IP Management" },
       { to: "/modules/mikrotik", catalogIndex:4, label: "MikroTik", children: mikrotikMenuItems },
@@ -53,7 +54,8 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
         { to: "/network/olt-router-discovery", label: "OLT Router Auto Discovery" },
         { to: "/modules/olts", label: "OLT Settings & Devices" },
         { to: "/network#olt-topology-details", label: "PON / Splitter / ONU Topology" },
-        { to: "/modules/network", label: "Shared OLT / Switch Device Tools" }
+        { to: "/modules/network", label: "Shared OLT / Switch Device Tools" },
+        { to: "/network/olt-switch", catalogIndex:7, label: "OLT & Switch" }
       ] },
       { to: "/modules/switches", catalogIndex:6, label: "Switch Management", children: [
         { to: "/modules/switches", label: "Switch Inventory" },

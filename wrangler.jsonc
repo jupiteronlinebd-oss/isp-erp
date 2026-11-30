@@ -6,6 +6,21 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
   "vars": { "PAYMENT_POLICY_MODE": "owner_standalone" },
+  "previews": {
+    "vars": { "PAYMENT_POLICY_MODE": "owner_standalone" },
+    "d1_databases": [
+      { "binding": "DB", "database_name": "isp-erp-pr-preview-db", "database_id": "046c3379-83bb-4e54-8a18-a744657e0120" }
+    ],
+    "kv_namespaces": [
+      { "binding": "CACHE", "id": "6e3245f4497f4dfba79c0e5a14804a67" }
+    ],
+    "r2_buckets": [
+      { "binding": "CUSTOMER_DOCUMENTS", "bucket_name": "isp-erp-pr-preview-documents" },
+      { "binding": "BRAND_ASSETS", "bucket_name": "isp-erp-pr-preview-branding" },
+      { "binding": "BACKUPS", "bucket_name": "isp-erp-pr-preview-backups" },
+      { "binding": "MOBILE_APP_DOWNLOADS", "bucket_name": "isp-erp-pr-preview-mobile" }
+    ]
+  },
   "assets": {
     "directory": "./build/client"
   },

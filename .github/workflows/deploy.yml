@@ -75,9 +75,6 @@ jobs:
       - name: Install dependencies
         run: npm install --include=optional
 
-      - name: Install Expo mobile dependencies
-        run: npm ci --prefix apps/mobile --include=optional
-
       - name: Verify POP authorization and branch scope static guards
         run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-pop-security.py'
       - name: Verify mobile unified login contract
@@ -153,9 +150,6 @@ jobs:
 
       - name: Build application
         run: npm run build
-
-      - name: Build and package mobile PWA
-        run: npm run build:mobile
 
       # Only the two additive read-only OLT observation tables are required for
       # this feature. Avoid executing unrelated pending production migrations.

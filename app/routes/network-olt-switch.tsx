@@ -1,0 +1,81 @@
+import {useEffect,useRef,useState} from "react";
+import {Link,useLoaderData,type LoaderFunctionArgs} from "react-router";
+import {inventory,staffScope,type OltEnv} from "../lib/olt-switch-inventory.server";
+import {useUiLanguage} from "../lib/use-ui-language";
+import {categories,type Device,type Detail,type Inventory,type Reading} from "../lib/olt-switch";
+import {visibleNetworkSections} from "../components/NetworkManagementNav";
+import {hardwareAllowed,hardwareRouteRights} from "../lib/hardware-permissions";
+import {OltSwitchForm,VendorProfileForm,type MibVendor} from "../components/OltSwitchForm";
+import "./network-olt-switch.css";
+
+export async function loader({context,request}:LoaderFunctionArgs){const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request);const screens=visibleNetworkSections(s.actor.role,s.actor.permissions,path=>{
+ const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>hardwareAllowed(s.access,r));
+ }).map(section=>({id:section.id,label:section.label,bn:section.bn,to:section.links[0].to}));
+ return {...await inventory(env,s),screens,showVendorProfiles:s.grant("olt","view")&&!s.disabled.includes("action.vendor_profiles")}}
+const base="/api/olt-switches";
+async function api<T>(url:string,method="GET",body?:unknown,signal?:AbortSignal):Promise<T>{
+ const res=await fetch(url,{method,credentials:"same-origin",cache:"no-store",signal,headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});
+ const value=await res.json().catch(()=>({}));if(!res.ok)throw Error((value as {error?:string}|null)?.error||"Device service unavailable.");return value as T;
+}
+type Tab="ports"|"onus"|"uplinks";
+export default function OltSwitchPage(){
+ const initial=useLoaderData<typeof loader>(),bn=useUiLanguage().language==="bn",l=(en:string,b:string)=>bn?b:en;
+ const [data,setData]=useState<Inventory>(initial),[id,select]=useState<string|null>(initial.groups.OLT[0]?.id??initial.devices[0]?.id??null);
+ const [detail,setDetail]=useState<Detail|null>(null),[tab,setTab]=useState<Tab>("onus"),[page,setPage]=useState(0),[reload,refresh]=useState(0),[error,setError]=useState(""),[message,notice]=useState(""),[busy,setBusy]=useState(false);
+ const [form,setForm]=useState<"add"|"edit"|"ro"|"rw"|null>(null),[token,setToken]=useState(""),[confirm,setConfirm]=useState<"archive"|"enroll"|null>(null);
+ const [catalog,setCatalog]=useState<{profiles:MibVendor[];canManage:boolean}>({profiles:[],canManage:false});
+ const [vendorForm,openVendorForm]=useState(false),[catalogError,setCatalogError]=useState(""),[catalogRetry,retryCatalog]=useState(0);
+ useEffect(()=>{const c=new AbortController();
+   if(initial.showVendorProfiles)api<typeof catalog>(base+"/vendor-profiles","GET",undefined,c.signal)
+     .then(result=>{if(!c.signal.aborted){setCatalog(result);setCatalogError("")}})
+     .catch(e=>{if(!c.signal.aborted)setCatalogError(e.message)});
+   return ()=>c.abort();
+ },[initial.showVendorProfiles,catalogRetry]);
+ const selected=detail?.device.id===id?detail:null,d=selected?.device,target=useRef(id);target.current=id;
+ useEffect(()=>{setData(initial)},[initial]);
+ useEffect(()=>{if(!id){setDetail(null);return}const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;
+ async function read(){try{const got=await api<Detail>(base+"/"+encodeURIComponent(id!)+"/inspect","GET",undefined,controller.signal);
+ if(controller.signal.aborted)return;setDetail(got);setError("");const sec=got.device.polling_interval_sec;if(sec&&sec>0)timer=setTimeout(read,Math.min(sec*1000,2147483647));
+ }catch(e){if(!controller.signal.aborted){setDetail(null);setError(e instanceof Error?e.message:"Unavailable")}}}void read();return ()=>{controller.abort();clearTimeout(timer)}},[id,reload]);
+ function choose(d:Device|null){if(d?.id===id)refresh(n=>n+1);select(d?.id??null);setTab(d?.device_category==="OLT"?"onus":"ports");setPage(0);setDetail(null);setToken("");notice("");setError("");setConfirm(null)}
+ async function sync(){setData(await api<Inventory>(base));refresh(n=>n+1)}
+ async function execute(path:string,method:string,body:unknown,after?:(v:{id:string;status?:string;token?:string})=>void){
+ if(busy)return;setBusy(true);setError("");const before=id;
+ try{const v=await api<{id:string;status?:string;token?:string}>(base+path,method,body);if(target.current===before){after?.(v);if(v.status)notice(l("Queued for collector verification","কালেক্টর যাচাইয়ের জন্য কিউতে যোগ হয়েছে"))}await sync()}
+ catch(e){setError(e instanceof Error?e.message:"Unavailable")}finally{setBusy(false)}}
+ const write=!!(d?.canEdit&&d.snmp_rw_enabled&&selected),rows=selected?(tab==="ports"?[...selected.pon_ports,...selected.interfaces]:tab==="onus"?selected.connected_onus:selected.uplink_interfaces):[];
+ const pageSize=25,currentPage=Math.min(page,Math.max(0,Math.ceil(rows.length/pageSize)-1));
+ function post(op:string,body:Record<string,unknown>={}){if(!d)return;void execute("/"+d.id+"/"+op,"POST",{request_id:crypto.randomUUID(),revision:d.revision,...body})}
+ function toggle(mode:"ro"|"rw",on:boolean){if(!d?.canEdit)return;if(on){setForm(mode);return}
+ void execute("/"+d.id,"PUT",{...d,snmp_ro_enabled:mode==="ro"?false:!!d.snmp_ro_enabled,snmp_rw_enabled:mode==="rw"?false:!!d.snmp_rw_enabled})}
+ function editReading(row:Reading,op:"description"|"admin",value:string){post("snmp-write",{kind:tab==="onus"?"onu":"port",key:row.key,operation:op,value})}
+ const k=data.kpis,kpis=[[l("Total Devices","মোট ডিভাইস"),k.total_devices],[l("Online Ports","অনলাইন পোর্ট"),k.online_ports+"/"+k.total_ports],[l("Offline/LOS ONUs","অফলাইন/LOS ONU"),k.offline_los_onus],[l("High Temp Alerts","উচ্চ তাপমাত্রার সতর্কতা"),k.high_temp_alerts]];
+ const groupName=(c:string)=>c==="OLT"?"OLT":c==="SWITCH"?l("SWITCH","সুইচ"):l("ROUTER","রাউটার");
+ const portLabel=d?.device_category==="OLT"?l("PON Ports","PON পোর্ট"):l("Interfaces","ইন্টারফেস");
+ return <section className="os-page" data-section-key="olt-switch-management"><header className="os-top"><h1>{l("Network Management","নেটওয়ার্ক ম্যানেজমেন্ট")}</h1>{data.canAdd.length>0&&<button className="os-primary" onClick={()=>setForm("add")}>＋ {l("Add Device","ডিভাইস যোগ")}</button>}{initial.showVendorProfiles&&catalog.canManage&&<button onClick={()=>openVendorForm(true)}>＋ {l("Add Vendor Profile","ভেন্ডর প্রোফাইল যোগ")}</button>}</header>
+ {catalogError&&<p role="alert">{catalogError} <button onClick={()=>retryCatalog(n=>n+1)}>{l("Retry","আবার চেষ্টা করুন")}</button></p>}
+ {vendorForm&&initial.showVendorProfiles&&catalog.canManage&&<VendorProfileForm catalog={catalog.profiles} bn={bn} close={()=>openVendorForm(false)} save={async body=>{
+   await api(base+"/vendor-profiles","POST",body);openVendorForm(false);retryCatalog(n=>n+1);notice(l("Vendor profile saved.","ভেন্ডর প্রোফাইল সংরক্ষিত হয়েছে।"));
+ }}/>}
+ <nav className="os-section" aria-label={l("Network sections","নেটওয়ার্ক সেকশন")}>{initial.screens.map(v=>v.id==="devices"?<strong key={v.id} aria-current="page">{bn?v.bn:v.label}</strong>:<Link key={v.id} to={v.to}>{bn?v.bn:v.label}</Link>)}{!initial.screens.some(v=>v.id==="devices")&&<strong aria-current="page">{l("OLT & Switch","OLT & Switch")}</strong>}</nav>
+ <div className="os-kpis">{kpis.map(([name,n],i)=><div className={"os-kpi k"+i} key={name}><span>{name}</span><b>{n}</b></div>)}</div>
+ <div className="os-split"><aside className="os-devices"><button aria-pressed={!id} onClick={()=>choose(null)}>{l("All Devices","সব ডিভাইস")} ({data.devices.length})</button>{categories.map((cat,i)=><section key={cat}><h3>{i+1}: {groupName(cat)} <small>{data.groups[cat].length}</small></h3>{data.groups[cat].map(dev=><button key={dev.id} aria-pressed={id===dev.id} onClick={()=>choose(dev)}><span aria-hidden="true">▤</span>{dev.name}<i className={"os-dot "+(dev.oper_status??"unknown")} aria-label={dev.oper_status??"unknown"}/></button>)}</section>)}</aside>
+ <main className="os-inspector"><header><h2>{id?l("Live Inspector & Controls","লাইভ ইন্সপেক্টর ও কন্ট্রোল"):l("All Devices","সব ডিভাইস")}</h2><button disabled={busy} onClick={()=>void sync().catch(e=>setError(e.message))}>{l("Refresh","রিফ্রেশ")}</button></header>
+ {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
+ {!id?<div className="os-box os-list">{data.devices.map(dev=><button key={dev.id} onClick={()=>choose(dev)}>{groupName(dev.device_category)} · {dev.name}</button>)}</div>:!d||!selected?(!error&&<p role="status">{l("Loading device…","ডিভাইস লোড হচ্ছে…")}</p>):<>
+ <div className="os-box os-health"><div><b className="os-pill category">{groupName(d.device_category)}</b> <strong>{d.name}</strong> <span>{d.host||"—"}</span></div><div className="os-actions"><span className={"os-pill "+(d.snmp_ro_enabled||d.snmp_rw_enabled?"good":"")}>{d.snmp_ro_enabled&&d.snmp_rw_enabled?"SNMP RO + RW":d.snmp_rw_enabled?"SNMP RW":d.snmp_ro_enabled?"SNMP RO":"SNMP Off"}</span>{d.canEdit&&!d.readonly&&!!d.snmp_ro_enabled&&<button disabled={busy} onClick={()=>post("test-snmp")}>Test SNMP</button>}{d.canEdit&&<button onClick={()=>setForm("edit")}>{l("Edit","এডিট")}</button>}</div>
+ <div className="os-metrics">{[[l("Uptime","আপটাইম"),d.uptime_text],["CPU",d.cpu_usage_pct==null?null:d.cpu_usage_pct+"%"],["RAM",d.ram_usage_pct==null?null:d.ram_usage_pct+"%"],[l("Temp","তাপমাত্রা"),d.temperature_c==null?null:d.temperature_c+"°C"]].map(([a,b])=><span key={a}>{a}: <b>{b??"—"}</b></span>)}</div></div>
+ <div className="os-perms">{(["ro","rw"] as const).map(mode=><label key={mode}><input type="checkbox" checked={!!d[mode==="ro"?"snmp_ro_enabled":"snmp_rw_enabled"]} disabled={!d.canEdit||busy} onChange={e=>toggle(mode,e.target.checked)}/> SNMP {mode==="ro"?"Read-Only":"Read-Write"}</label>)}</div>
+ <div className="os-box os-table"><nav>{([["ports",portLabel,selected.pon_ports.length+selected.interfaces.length],...(d.device_category==="OLT"?[["onus",l("Connected ONUs","সংযুক্ত ONU"),selected.connected_onus.length]]:[]),["uplinks",l("Uplink Interfaces","আপলিংক ইন্টারফেস"),selected.uplink_interfaces.length]] as const).map(([key,label,n])=><button key={key} aria-pressed={tab===key} onClick={()=>{setTab(key as Tab);setPage(0)}}>{label} ({n})</button>)}</nav>
+ <div className="os-scroll"><table><thead><tr><th>{tab==="onus"?"ONU ID":portLabel}</th><th>{tab==="onus"?l("Customer / PPPoE Name","গ্রাহক / PPPoE নাম"):l("Interface","ইন্টারফেস")}</th>{tab==="onus"&&<th>Serial / MAC</th>}<th>{l("Status","অবস্থা")}</th><th>Optical Rx Power</th>{write&&<><th>{l("Port/ONU Description","পোর্ট/ONU বিবরণ")}</th><th>{l("Enable/Disable","চালু/বন্ধ")}</th></>}</tr></thead>
+ <tbody>{rows.slice(currentPage*pageSize,(currentPage+1)*pageSize).map(r=><tr key={(r.pon_key??"")+"."+r.key}><td>{r.key}</td><td>{r.customer_name||r.name||r.pppoe_username||"—"}{r.customer_name&&r.pppoe_username&&<small>{r.pppoe_username}</small>}</td>{tab==="onus"&&<td>{r.serial||r.mac_address||"—"}</td>}<td><span className={"os-pill "+(["up","online"].includes(r.oper_status??"")?"good":["down","los","offline","dyinggasp"].includes(r.oper_status??"")?"bad":"")}>{r.oper_status??"—"}</span></td>
+ <td>{r.rx_power_dbm==null?"—":<span className={"os-pill "+(d.rx_critical_dbm!=null&&r.rx_power_dbm<=d.rx_critical_dbm?"bad":d.rx_warning_dbm!=null&&r.rx_power_dbm<=d.rx_warning_dbm?"warn":d.rx_warning_dbm!=null?"good":"")}>{r.rx_power_dbm} dBm</span>}</td>
+ {write&&<><td><form key={[d.id,r.key,r.description].join("/")} onSubmit={e=>{e.preventDefault();editReading(r,"description",String(new FormData(e.currentTarget).get("description")??""))}}><input name="description" aria-label={l("Description","বিবরণ")+" "+r.key} maxLength={240} defaultValue={r.description??""}/><button disabled={busy}>{l("Save","সেভ")}</button></form></td><td><button role="switch" aria-label={l("Enable","চালু")+" "+r.key} aria-checked={r.admin_status==="up"} disabled={busy} onClick={()=>editReading(r,"admin",r.admin_status==="up"?"down":"up")}>{r.admin_status==="up"?l("On","চালু"):r.admin_status==="down"?l("Off","বন্ধ"):"—"}</button></td></>}</tr>)}</tbody></table>{rows.length===0&&<p>{l("No readings available.","এখনও রিডিং পাওয়া যায়নি।")}</p>}</div>
+ {rows.length>pageSize&&<footer><button disabled={!currentPage} onClick={()=>setPage(currentPage-1)}>‹</button> {currentPage+1} / {Math.ceil(rows.length/pageSize)} <button disabled={(currentPage+1)*pageSize>=rows.length} onClick={()=>setPage(currentPage+1)}>›</button></footer>}</div>
+ {selected.operations.length>0&&<details className="os-box"><summary>{l("Collector operations","কালেক্টর অপারেশন")} · {selected.operations[0].status}</summary>{selected.operations.map(o=><p key={o.id}>{o.operation} · {o.status} {o.result_text}</p>)}</details>}
+ {d.canEdit&&!d.readonly&&<details className="os-tools"><summary>{l("Collector & device settings","কালেক্টর ও ডিভাইস সেটিংস")}</summary><button onClick={()=>setConfirm("enroll")}>{d.enrolled?l("Rotate collector token","কালেক্টর টোকেন বদলান"):l("Enroll collector","কালেক্টর যুক্ত করুন")}</button> {!d.id.startsWith("inventory:")&&<button onClick={()=>setConfirm("archive")}>{l("Archive device","ডিভাইস আর্কাইভ")}</button>}
+ {confirm&&<div><p>{confirm==="archive"?l("Archive this device and revoke its collector?","এই ডিভাইস আর্কাইভ ও কালেক্টরের অনুমতি বাতিল করবেন?"):l("Issue a new token for this device? Any previous token will expire.","এই ডিভাইসের নতুন টোকেন তৈরি করবেন? আগেরটি বাতিল হবে।")}</p><button disabled={busy} onClick={()=>setConfirm(null)}>{l("Cancel","বাতিল")}</button> <button disabled={busy} onClick={()=>confirm==="archive"?void execute("/"+d.id,"DELETE",{revision:d.revision},()=>choose(null)):void execute("/"+d.id+"/enroll","POST",{revision:d.revision},v=>{setToken(v.token??"");setConfirm(null)})}>{l("Confirm","নিশ্চিত করুন")}</button></div>}
+ {token&&<label>{l("One-time collector token","একবার প্রদর্শিত কালেক্টর টোকেন")}<input readOnly value={token} onFocus={e=>e.target.select()}/><button onClick={()=>setToken("")}>{l("Hide","লুকান")}</button></label>}</details>}
+ </>}</main></div>{form&&(form==="add"||d?.canEdit)&&<OltSwitchForm catalog={initial.showVendorProfiles?catalog.profiles:[]} data={data} bn={bn} device={form==="add"?null:d!} enable={form==="ro"||form==="rw"?form:undefined} close={()=>setForm(null)} save={async body=>{
+ const saved=await api<{id:string}>(base+(form!=="add"&&d?"/"+d.id:""),form==="add"?"POST":"PUT",body);setForm(null);setData(await api<Inventory>(base));select(saved.id);setTab(body.device_category==="OLT"?"onus":"ports");refresh(n=>n+1);notice(l("Device saved.","ডিভাইস সেভ হয়েছে।"))}}/>}</section>;
+}

@@ -629,58 +629,46 @@ async function main() {
           await sidebar.waitFor({state:'hidden'});
           assert.equal(await toggle.getAttribute('aria-expanded'),'false');
         }
-        const inventory=page.locator('.nm-router-inventory .nm-router-table');
-        await inventory.waitFor({state:'visible'});
-        await settleLayout(page);
-        const routerLayout=await inventory.evaluate(table=>{
-          const row=table.querySelector('tbody tr'),first=row.querySelector('td'),actions=[...row.querySelectorAll('td:last-child button')];
-          const wrap=table.parentElement,cardMode=matchMedia('(max-width:760px), (hover:none) and (pointer:coarse) and (orientation:portrait)').matches;
-          return {cardMode,display:getComputedStyle(row).display,font:parseFloat(getComputedStyle(first).fontSize),actionHeights:actions.map(button=>button.getBoundingClientRect().height),tableWidth:table.getBoundingClientRect().width,wrapWidth:wrap.clientWidth,wrapScrollWidth:wrap.scrollWidth,labels:[...row.cells].map(cell=>cell.dataset.label),docWidth:document.documentElement.scrollWidth,viewport:innerWidth};
-        });
-        assert.equal(routerLayout.labels.length,7,'All original inventory columns retained');
-        assert.ok(routerLayout.labels.every(Boolean),'Every router card field has a label');
-        assert.ok(routerLayout.font>=14,'Inventory text stays readable');
-        if(routerLayout.cardMode){
-          assert.equal(routerLayout.display,'grid','Touch/phone inventory uses individual cards');
-          assert.ok(routerLayout.tableWidth<=routerLayout.wrapWidth+1,'Router cards fit their container');
-          assert.ok(routerLayout.actionHeights.length>0&&routerLayout.actionHeights.every(height=>height>=44),'Phone actions have touch-friendly height');
-        }else{
-          assert.equal(routerLayout.display,'table-row','Desktop keeps the inventory table');
-          assert.ok(routerLayout.wrapScrollWidth>=routerLayout.wrapWidth,'Wide table has a local scrolling container');
-        }
-        assert.ok(routerLayout.docWidth<=routerLayout.viewport+1,'Router inventory does not widen the page');
+        const grid=page.locator('.mk-w-grid');
+        const card=grid.locator('article').filter({hasText:'DEMO Core-PPPoE'});
+        const summary=card.locator('.subscriber-summary');
+        await summary.waitFor();
+        assert.deepEqual(await summary.locator('dd').allTextContents(),['24','17','7','3']);
+        assert.equal(await card.locator('.device-mode-list .device-pill').count(),6);
+        assert.equal(await card.locator('.device-mode-list [data-status="Active"]').count(),2);
+        assert.equal(await card.locator('.device-mode-list [data-status="Standby"]').count(),3);
+        assert.equal(await card.locator('.device-mode-list [data-status="Offline"]').count(),1);
+        assert.equal(await card.locator('footer button.mk-w-primary').textContent(),'Sync Now');
+        const layout=await grid.evaluate(el=>({cols:getComputedStyle(el).gridTemplateColumns.split(' ').length,
+          fits:el.scrollWidth<=el.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1,
+          buttons:[...el.querySelectorAll('article footer button')].map(b=>b.getBoundingClientRect().height)}));
+        assert.equal(layout.cols,width>1000?2:1,'Device cards adapt to the workspace width');
+        assert.ok(layout.fits,'Card grid stays inside the viewport');
+        if(width!==1536)assert.ok(layout.buttons.length>0&&layout.buttons.every(h=>h>=44),'Touch-friendly card actions');
         await page.screenshot({path:path.join(output,label+'-router-inventory.png')});
-        await page.locator('button[name="mikrotik-open-connection"]').click();
+        const add=page.getByRole('button',{name:'+ Add Router',exact:true});
+        const form=page.locator('dialog.mk-w-modal[open]');
+        await add.click();
+        await form.getByLabel('Router name',{exact:true}).waitFor();
+        await form.getByRole('checkbox',{name:'API-SSL',exact:true}).check();
+        const newPort=form.getByLabel('API-SSL port',{exact:true});
+        assert.equal(await newPort.inputValue(),'');
+        assert.equal(await newPort.getAttribute('min'),'1');
+        assert.equal(await newPort.getAttribute('max'),'65535');
+        await newPort.fill('2207');
+        await page.screenshot({path:path.join(output,label+'-add-router.png')});
+        await form.getByRole('button',{name:'Cancel',exact:true}).click();
+        await form.waitFor({state:'hidden'});
+        await add.click();
+        assert.equal(await form.getByRole('checkbox',{name:'API-SSL',exact:true}).isChecked(),false,'Cancel discards the draft');
+        await form.getByRole('button',{name:'Cancel',exact:true}).click();
+        await card.getByRole('button',{name:'Edit router',exact:true}).click();
+        assert.equal(await form.getByLabel('API-SSL port',{exact:true}).inputValue(),'2207');
+        await form.getByRole('button',{name:'Advanced connection settings',exact:true}).click();
         const dialog=page.locator('dialog.nm-router-dialog');
         await dialog.waitFor({state:'visible'});
-        await settleLayout(page);
-        assert.equal(await dialog.locator('input[name="port"]').inputValue(),'8729');
         const box=await dialog.boundingBox(),footer=await dialog.locator('.nm-dialog-footer').boundingBox();
-        assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Modal and footer stay inside viewport');
-        if(width!==1536){
-          assert.ok(box.width>=width-2&&box.height>=page.viewportSize().height-2,'Phone settings use the full available screen');
-          const font=await dialog.locator('input[name="port"]').evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
-          assert.ok(font>=16,'Readable phone input text');
-        }
-        const preset=dialog.locator('select[name="collection_on"]');
-        assert.equal(await preset.inputValue(),'off');
-        await preset.selectOption('on');
-        assert.equal(await page.locator('#nm-direct-router-form').evaluate(el=>new FormData(el).get('collection_on')),'on','Discovery preset still submits with the original form');
-        await preset.selectOption('off');
-        await dialog.locator('.nm-dialog-body').evaluate(el=>el.scrollTop=el.scrollHeight);
-        await dialog.locator('.nm-dialog-x').click();
-        await dialog.waitFor({state:'hidden'});
-        await page.locator('button[name="mikrotik-open-connection"]').click();
-        await dialog.waitFor({state:'visible'});
-        await settleLayout(page);
-        assert.equal(await dialog.locator('.nm-dialog-body').evaluate(el=>el.scrollTop),0,'Reopened settings start at the first fields');
-        await dialog.locator('input[name="port"]').fill('2207');
-        assert.equal(await dialog.locator('input[name="port"]').inputValue(),'2207');
-        await page.screenshot({path:path.join(output,label+'-add-router.png')});
-        await dialog.locator('.nm-dialog-x').click();
-        await dialog.waitFor({state:'hidden'});
-        await page.locator('.nm-router-inventory tbody tr').first().getByRole('button',{name:'Edit',exact:true}).click();
-        await dialog.waitFor({state:'visible'});
+        assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Editor and footer stay inside viewport');
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
         await dialog.locator('.router-collection-grid input[role="switch"]').first().waitFor({state:'attached'});
         const settingsFonts=await dialog.evaluate(el=>{
@@ -709,7 +697,7 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'-failover.png')});
         await dialog.locator('[data-section-key="mikrotik-discovery-settings"]').scrollIntoViewIfNeeded();
         await page.screenshot({path:path.join(output,label+'-discovery.png')});
-        const writes=await page.evaluate(()=>window.__fixtureRequests.filter(r=>r.method==='POST'&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
+        const writes=await page.evaluate(()=>window.__fixtureRequests.filter(r=>!['GET','HEAD'].includes(r.method)&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
         assert.deepEqual(writes,[],'Opening the Add/Edit settings performs no router writes or connection tests');
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();

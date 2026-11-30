@@ -18,6 +18,8 @@ runInNewContext(js, {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("/mikrotik-workspace")) return localModule("mikrotik-workspace");
+    if (name.endsWith("/payment-tenant-policy.server")) return localModule("payment-tenant-policy.server");
     if (name.endsWith("ipam-router-binding.server")) return {
       claimAddressBinding:async(_db,id)=>{bindingCalls.push(id);throw Error("D1_ERROR: no such table: ipam_managed_addresses");},
       acknowledgeAddressBinding:async()=>false,
@@ -56,6 +58,10 @@ function environment({ collectionRaw=null, legacy = false, unexpected = false, m
         values: [],
         bind(...values) { this.values = values; return this; },
         async first() {
+          if (sql.includes("FROM mikrotik_sync_policy")) {
+            if (legacy) throw new Error("D1_ERROR: no such table: mikrotik_sync_policy");
+            return null;
+          }
           if (sql.includes("WHERE t.token_hash=?")) {
             if (unexpected) throw new Error("D1_ERROR: database is locked");
             if (legacy && sql.includes("t.pending_token_hash AS")) {

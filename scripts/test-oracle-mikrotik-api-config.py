@@ -62,11 +62,11 @@ assert 'setInlineSettings(current=>({...current,[kind]:!current[kind]}))' in pag
 assert 'key={"modal-mode-"+settingsRouter.id}' in page and 'autoProbe={false}' in page
 assert 'key={"modal-collection-"+settingsRouter.id}' in page
 assert 'setDialogEditId(router?.id??null)' in page
-assert 'if(router.is_active===1)openRouterSettings(router)' in page
+assert 'if(r?.can_edit&&r.is_active===1)openRouterSettings(r)' in page
 assert 'value={dialogRouter?"edit-api-ssl":"save-test"}' in page
 assert 'required={!dialogRouter}' in page
 assert 'if(dialogEditId!==null&&selected?.id!==dialogEditId)' in page
-assert 'defaultValue={dialogRouter&&dialogRouter.port>0?dialogRouter.port:8729}' in page
+assert 'defaultValue={dialogRouter&&dialogRouter.port>0?dialogRouter.port:""}' in page
 assert 'setSettingsRouterId(router?String(router.id):"")' in page
 assert 'onSubmit={dialogRouter?saveMetadata:saveRouter}' in page and '<MikrotikPppoeAgentSetup routers={savedRouters}' in page
 assert 'className="nm-dialog-footer"' in page and 'form="nm-direct-router-form"' in page and 'form="nm-oracle-router-form"' in page
@@ -91,8 +91,8 @@ assert 'status.router_id===Number(oracleSelected)' in page
 assert '!oracleEndpointEdited.current&&current?.transport===registrationTransport' in page
 assert 'setOracleHostDraft(current.host);setOraclePortDraft(String(current.port))' in page
 assert 'data-section-key="mikrotik-connection-dialog"' in page and 'dialog.showModal()' in page
-assert 'name="mikrotik-row-oracle-connection"' in page and 'openRouterConnection(router)' in page
-assert 'name="mikrotik-refresh-list"' in page and 'void reloadRouters().then' in page
+assert 'openRouterSettings(r)' in page and 'openRouterConnection(router)' in page
+assert 'onRefresh={reloadRouters}' in page and 'await props.onRefresh()' in Path("app/components/MikrotikWorkspace.tsx").read_text(encoding="utf-8")
 assert 'canManage&&!routerLoadError&&<dialog' in page
 assert 'if(!connectionDialogOpen&&dialog?.open)' in page and 'dialog.close()' in page
 assert 'dialog.querySelectorAll<HTMLInputElement>' in page and 'password.value=""' in page
@@ -100,7 +100,7 @@ assert 'connectionDialogOpen&&canManage&&canEditTelemetry' in page
 assert 'if(connectionDialogOpen&&(!canManage||routerLoadError))' in page
 assert 'Custom API port (1–65535)' in page
 assert 'port,transport:oracleTransport' in page
-assert 'Plain API authentication requires a verified protected private route' in page
+assert 'Protected private route verified (private addresses only)' in page
 print("Oracle custom API port form preserves explicit user-entered and saved port values")
 
 print("Three transport choices preserve existing registration and keep legacy Oracle exports disabled")

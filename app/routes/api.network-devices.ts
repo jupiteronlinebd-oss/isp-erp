@@ -1,0 +1,35 @@
+import {addVendorProfile} from "../lib/network-vendors.server";
+import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
+import {getStaffSession,isSameOrigin,type AuthEnv} from "../lib/auth.server";
+import {deviceContext,deviceInventory,saveDevice,saveVisibility} from "../lib/device-workspace.server";
+import {deviceOperation,deviceRows} from "../lib/device-workspace-jobs.server";
+import {allowed,tabs,type Tab} from "../lib/device-workspace";
+import {unavailable} from "../lib/mikrotik-workspace.server";
+const json=(data:unknown)=>Response.json(data,{headers:{"Cache-Control":"private, no-store"}});
+const fault=(err:unknown)=>err instanceof Response?err:Response.json({error:"Device workspace unavailable. Check its migrations and database binding."},{status:503,headers:{"Cache-Control":"no-store"}});
+async function contextOf(args:ActionFunctionArgs|LoaderFunctionArgs){
+  const env=args.context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,args.request);
+  if(!actor)return unavailable(401,"Sign in required.");return {env,s:await deviceContext(env,actor)};
+}
+export async function loader(args:LoaderFunctionArgs){
+ try{
+  const {env,s}=await contextOf(args),data=await deviceInventory(env,s),q=new URL(args.request.url).searchParams;
+  if(!q.has("tab"))return json(data);
+  const tab=q.get("tab") as Tab;
+  if(!Object.hasOwn(tabs,tab)||!allowed(s.disabled,"tab."+tab))return unavailable(403,"Tab unavailable.");
+  const d=data.devices.find(d=>d.family===q.get("family")&&d.id===Number(q.get("id")));
+  if(!d)return unavailable(403,"Device unavailable.");
+  if(d.family==="mikrotik")return unavailable(400,"Use the router workspace for this device.");
+  const rows=await deviceRows(env,s,d,tab,Number(q.get("page")??0));return json({rows:rows.slice(0,100),hasMore:rows.length>100});
+ }catch(err){return fault(err)}
+}
+export async function action(args:ActionFunctionArgs){
+ try{
+  if(args.request.method!=="POST"||!isSameOrigin(args.request))return unavailable(403,"Same-origin POST required.");
+  const {env,s}=await contextOf(args),data=await args.request.json<Parameters<typeof saveDevice>[2]&Parameters<typeof deviceOperation>[2]&{disabled?:unknown}>().catch(()=>null);
+  if(!data||typeof data!=="object"||"tenant_id" in data)return unavailable(400,"Invalid request.");
+  if(data.op==="add_vendor")return json(await addVendorProfile(env.DB,s,data));
+  if(data.op==="visibility"){await saveVisibility(env.DB,s,data.disabled);return json({message:"Visibility saved."})}
+  if(data.op==="save")return json(await saveDevice(env,s,data));return json(await deviceOperation(env,s,data));
+ }catch(err){return fault(err)}
+}

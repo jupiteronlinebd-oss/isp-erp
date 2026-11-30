@@ -26,6 +26,7 @@ function loadLocalTypescript(filename) {
   vm.runInNewContext(javascript, {
     exports: values, Response, structuredClone,
     require(specifier) {
+      if (specifier.endsWith('.css')) return {};
       if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
       if (specifier === 'react-router') return {Link:require('react-router').Link,NavLink:require('react-router').NavLink,useLoaderData:()=>routeData};
       // Downloads never run during SSR; fail if the real setup card tries one.
@@ -115,6 +116,8 @@ vm.runInNewContext(output, {
         : ({ t: text => { translationsUsed++; return language === 'bn' ? translations[text] || text : text; } }),
     };
     if (specifier.startsWith("../lib/hardware-permissions")) return loadLocalTypescript("app/lib/"+specifier.split("/").at(-1)+".ts");
+    if (specifier === '../lib/mikrotik-workspace.server') return {tenantForWorkspace:async()=>"test-installation"};
+    if (specifier === '../components/MikrotikWorkspace') return loadLocalTypescript('app/components/MikrotikWorkspace.tsx');
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
@@ -276,7 +279,8 @@ async function verifyNetworkInventoryLoaderFailures() {
       if (failures.includes(table + '-prepare')) throw Error('Fixture prepare failure');
       return {
         bind(...args) {
-          if (table === 'devices' || table === 'routers') assert.equal(args.length, 2);
+          if (table === 'devices') assert.equal(args.length, 2);
+          if (table === 'routers') assert.deepEqual(args,['test-installation',1,7]);
           return {
             async all() {
               if (failures.includes(table)) throw Error('Fixture read failure');
@@ -310,16 +314,16 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(portInput,/\btype="number"/);
   assert.match(portInput,/\bmin="1"/);
   assert.match(portInput,/\bmax="65535"/);
-  assert.match(portInput,/\bvalue="8729"/);
+  assert.match(portInput,/\bvalue=""/,"New registrations require an operator-supplied port");
   assert.match(settingsDialog,/class="nm-dialog-footer"/);
   assert.match(settingsDialog,/form="nm-direct-router-form"/);
   assert.match(settingsDialog,/Generate Router Script/);
   assert.doesNotMatch(settingsDialog,/OLT detected: [0-9]+|ONU count: [0-9]+/,'No synthetic device counts');
 
   assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
-  assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('Waiting for first heartbeat'));
-  const standaloneAction = html => html.match(/<tr[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/tr>/)?.[1] ?? '';
-  assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit<\/button>/);
+  assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('No heartbeat'));
+  const standaloneAction = html => html.match(/<article[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/article>/)?.[1] ?? '';
+  assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit registration<\/button>/);
   assert.match(standaloneAction(initialHtml), /Collection settings/);
   assert.match(initialHtml, /name="collection_on"[^>]*><option value="off" selected="">(?:All off|সব বন্ধ)<\/option><option value="on">(?:All on|সব চালু)<\/option>/);
   routeData = {...routeData,canEditTelemetry:false};
@@ -338,8 +342,8 @@ async function verifyNetworkInventoryLoaderFailures() {
   const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
-  assert.deepEqual(Array.from(network.children,item=>item.label),['Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Online Clients Monitoring']);
-  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[0,2,4,5,6,1,3]);
+  assert.deepEqual(Array.from(network.children,item=>item.label),['Network & Device Management','Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Online Clients Monitoring']);
+  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[7,0,2,4,5,6,1,3]);
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   const router=network.children.find(item=>item.label==='MikroTik');
@@ -393,9 +397,9 @@ async function verifyNetworkInventoryLoaderFailures() {
   routeData = missingRouter;
   useRealLanguage = false; language = 'en';
   const routerHtml = renderToStaticMarkup(React.createElement(exported.default));
-  assert.match(routerHtml, /Router list temporarily unavailable/,
+  assert.match(routerHtml, /Router inventory unavailable/,
     'A failed router read must not report that zero routers are registered');
-  assert.match(routerHtml, /Active Routers \(\?\)/,
+  assert.doesNotMatch(routerHtml, /Active Routers \(0\)|No routers registered|Total PPPoE/,
     'A failed router read must not show a fabricated zero count');
   assert.doesNotMatch(routerHtml, /Add \/ Update Router · Test & Save/,
     'A failed router read must disable router creation');
@@ -430,9 +434,15 @@ async function verifyGlobalNetworkNavigation() {
   const allNodes=flatten(defaultMenu());
   const node=key=>allNodes.find(item=>item.key===key);
   const network=node('nav0.4');
-  assert.ok(network && allNodes.some(item=>item.label.en==='OLT & Fiber') && allNodes.some(item=>item.label.en==='MikroTik'));
+  assert.ok(network && node('nav0.4.5')?.label.en==='OLT Management' && node('nav0.4.4')?.label.en==='MikroTik');
+  const routes=allNodes.map(item=>item.routeKey).filter(Boolean);
+  assert.equal(new Set(routes).size,routes.length,'Each default sidebar destination appears once');
   // Reconstruct the historical saved group, including its OLT and switch shortcuts.
-  const builtIn={...network,children:Array.from({length:7},(_,i)=>node('nav0.4.'+i))};
+  const {navGroups}=loadLocalTypescript('app/lib/ui-navigation.ts');
+  const historical=(source,key)=>({key,label:label(source.label),routeKey:routeKey(source.to),icon:'menu',visible:true,
+    children:Array.from(source.children||[],(child,index)=>historical(child,key+'.'+(child.catalogIndex??index)))});
+  const raw=historical(navGroups[0].items.find(item=>item.to==='/network'),'nav0.4');
+  const builtIn={...raw,children:Array.from({length:7},(_,i)=>raw.children.find(item=>item.key==='nav0.4.'+i))};
   assert.equal(builtIn.key,'nav0.4');
   assert.equal(allNodes.find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
   const stableRoutes={
@@ -444,7 +454,10 @@ async function verifyGlobalNetworkNavigation() {
     'nav0.4.5.4':'/modules/olts','nav0.4.5.5':'/network#olt-topology-details','nav0.4.5.6':'/modules/network',
     'nav0.4.6.0':'/modules/switches','nav0.4.6.1':'/modules/network',
   };
-  for(const [key,to] of Object.entries(stableRoutes))assert.equal(node(key)?.routeKey,routeKey(to),key+' retains its destination');
+  for(const [key,to] of Object.entries(stableRoutes)){
+    assert.ok(routes.includes(routeKey(to)),to+' remains reachable');
+    assert.ok(catalog.defaultMenuAliases[routeKey(to)].includes(key),key+' retains its destination permission');
+  }
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
 
   const settings={};
@@ -453,6 +466,8 @@ async function verifyGlobalNetworkNavigation() {
   }).outputText,{
     exports:settings,
     require(specifier){
+      if(specifier==='./sidebar-menu')return loadLocalTypescript('app/lib/sidebar-menu.ts');
+      if(specifier==='./sidebar-store.server')return new Proxy({},{get:()=>unexpected});
       if(specifier==='./ui-catalog')return catalog;
       if(specifier==='./ui-navigation')return loadLocalTypescript('app/lib/ui-navigation.ts');
       if(specifier==='./auth.server')return {hasPermission:(session,permission)=>session.permissions.includes('*')||session.permissions.includes(permission)};
@@ -486,6 +501,8 @@ async function verifyGlobalNetworkNavigation() {
     })),
   });
   const childKeys=group=>Array.from(group.children,item=>item.key);
+  const uniqueChildren=group=>group.children.filter(child=>child.routeKey!==group.routeKey);
+  const expectedKeys=group=>Array.from(uniqueChildren(group),child=>child.key);
   const graphKey='nav0.4.1.0';
   const hasRoute=(items,route)=>flatten(items).some(item=>item.routeKey===routeKey(route));
   const item=(key,to,visible=true)=>({key,routeKey:routeKey(to),visible,label:label('Saved shortcut'),icon:'link',children:[]});
@@ -493,14 +510,14 @@ async function verifyGlobalNetworkNavigation() {
     const original=legacy(order),[shown]=await project(configFor([original]));
     assert.equal(shown.label.en,'Network');
     assert.equal(shown.label.bn,label('Network').bn);
-    assert.deepEqual(childKeys(shown),childKeys(original),'Saved Network layouts keep their own ordering');
-    for(const saved of original.children)assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
+    assert.deepEqual(childKeys(shown),expectedKeys(original),'Unique destinations keep their saved ordering');
+    for(const saved of uniqueChildren(original))assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
     assert.ok(!hasRoute([shown],'/network/accounting'),'Published layouts do not gain a Usage & Sessions link');
   }
   const withExtra=legacy();
   withExtra.children.splice(2,0,item('saved-extra','/my-profile'));
   const [withExtraShown]=await project(configFor([withExtra]));
-  assert.equal(withExtraShown.children[2].key,'saved-extra','Custom children stay in their saved position');
+  assert.deepEqual(childKeys(withExtraShown),expectedKeys(withExtra),'Custom children keep their position among retained destinations');
   for(const customize of [
     group=>{group.label=label('Our operations');},
     group=>{group.children.reverse();},
@@ -508,13 +525,13 @@ async function verifyGlobalNetworkNavigation() {
   ]){
     const original=legacy();customize(original);
     const [shown]=await project(configFor([original]));
-    assert.deepEqual(childKeys(shown),childKeys(original),'Customized ordering must be preserved');
+    assert.deepEqual(childKeys(shown),expectedKeys(original),'Customized ordering must be preserved');
     assert.equal(JSON.stringify(shown.label),JSON.stringify(original.label));
   }
   const unfamiliar=legacy();unfamiliar.key='saved-network';
   const [unfamiliarShown]=await project(configFor([unfamiliar]));
   assert.equal(unfamiliarShown.label.en,'Network');
-  assert.deepEqual(childKeys(unfamiliarShown),childKeys(unfamiliar),'Unrecognized published groups must not be rewritten');
+  assert.deepEqual(childKeys(unfamiliarShown),expectedKeys(unfamiliar),'Unrecognized published groups retain their order');
 
   assert.equal((await project(configFor([legacy()]),staff(['network.view']),[capability('menu','nav0.4')])).length,0);
   const hiddenGroup=legacy();hiddenGroup.visible=false;
@@ -547,7 +564,7 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
 }).catch(error => { console.error(error); process.exitCode = 1; });
 
  // The exact-ID API edit is separate from the old metadata / add registration path.
- assert.match(source,/name="op" value="edit-api-ssl"/);
+ assert.match(source,/name="op" value=\{dialogRouter\?"edit-api-ssl":"save-test"\}/);
  assert.match(source,/name="password" type="password" autoComplete="new-password"/);
  assert.match(source,/\/network\/nms\?device_id=/);
  const workerSource=fs.readFileSync('workers/app.ts','utf8');

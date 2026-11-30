@@ -1,5 +1,5 @@
 import {digestHex,safeSecretEqual,type AuthEnv} from "./auth.server";
-import {getOracleHostBundle} from "./oracle-host-bundle.server";
+
 const encoder=new TextEncoder();
 function decodeKey(secret?:string):Uint8Array<ArrayBuffer>{
  if(!secret||!/^[0-9a-f]{64}$/i.test(secret))throw new Error("NID_ENCRYPTION_KEY must be configured before storing SNMP credentials.");
@@ -118,7 +118,7 @@ export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any)
    if(current instanceof Response)return current;
    let token:string|null;
    try{token=await installerKey(env,current.reg)}catch{return noStore({success:false,error:"Protected Oracle installer key unavailable. Existing keys were not changed."},503)}
-   const bundle=await getOracleHostBundle();
+   const bundle=await (await import("./oracle-host-bundle.server")).getOracleHostBundle();
    if(await setting(env.DB,oracleKey)!==current.raw)return noStore({success:false,error:"Oracle registration changed; download the installer again."},409);
    return noStore({success:true,installer:{oracle_key:token,key_from_existing_host_required:token===null,version:bundle.version,capabilities:bundle.capabilities}});
  }
@@ -227,6 +227,14 @@ function routerTestStatus(g:RouterGrant|null,reg:Registration|null,row:RouterLin
    ...(current?{revision:g.revision,host:g.host,port:g.port,transport:g.transport,reason:g.reason,verified_at:g.verified_at}:{}),
    collection_active:false,erp_ingest_verified:false};
 }
+// Read-only receipt for a router already authorized by the MikroTik workspace.
+export async function mikrotikCollectorReceipt(db:D1Database,id:number){
+ const row=await linkedOracleRouter(db,id);
+ if(!row)return null;
+ const [key,raw]=await Promise.all([setting(db,oracleKey),setting(db,routerGrantKey(id))]);
+ const status=routerTestStatus(routerGrant(raw),registration(key),row,raw);
+ return status.transport?{transport:status.transport,state:status.state,reason:status.reason,checked_at:status.verified_at}:null;
+}
 // Caller must be an authenticated same-origin administrator with router manage
 // permission. Every staged endpoint needs explicit new read-only credentials.
 export async function oracleRouterAdmin(env:OracleSyncEnv,staffId:number,body:any){
@@ -274,7 +282,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  if(manifest||bundleRequest){
    if(request.method!=="GET")return noStore({success:false,error:"Method not allowed"},405);
    if(manifest&&bundleRequest||url.searchParams.has("router_id"))return noStore({success:false,error:"Choose one Oracle host operation"},400);
-   const bundle=await getOracleHostBundle();
+   const bundle=await (await import("./oracle-host-bundle.server")).getOracleHostBundle();
    if(bundleRequest)return noStore({success:true,bundle});
    const cursorText=url.searchParams.get("cursor")??"0",cursor=Number(cursorText),reportedVersion=url.searchParams.get("controller_version");
    if(!/^\d{1,16}$/.test(cursorText)||!Number.isSafeInteger(cursor)||cursor<0||(reportedVersion!==null&&!hashPattern.test(reportedVersion)))return noStore({success:false,error:"Invalid host manifest cursor or version"},400);
