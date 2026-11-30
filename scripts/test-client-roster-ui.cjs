@@ -29,7 +29,26 @@ function load(file) {
   } }, { filename: file });
   return exports;
 }
-const { GroupedListCells, ListColumns, ListActions } = load('app/components/ListColumns.tsx');
+const { GroupedListCells, ListColumns, ListActions, readRosterProfile, readRosterMessageDetails, readRosterMessageOutcome } = load('app/components/ListColumns.tsx');
+// API response contracts: synthetic only; no real customer or provider calls.
+const smsFixture={success:true,customer_id:5,name:'Synthetic',client_code:'SYN-5',phone:'8801712345678',can_send:true,gateway_ready:false};
+assert.equal(readRosterProfile({success:true,customer_id:5,customer:{name:'Synthetic'},canViewBilling:true},5).can_view_bills,true);
+assert.equal(readRosterProfile({success:true,customer_id:5,customer:{can_view_bills:true},canViewBilling:1},5).can_view_bills,false);
+for(const value of [null,[],{success:true,customer_id:6,customer:{}},{success:true,customer_id:5,customer:null},{success:'true',customer_id:5,customer:{}}]){
+  assert.throws(()=>readRosterProfile(value,5),/Invalid response|Customer unavailable/);
+}
+assert.equal(readRosterMessageDetails(smsFixture,5).phone,smsFixture.phone);
+assert.equal(readRosterMessageDetails({...smsFixture,name:null,phone:null},5).phone,null);
+for(const change of [{customer_id:6},{success:'true'},{phone:'bad/path'},{phone:123},{can_send:'false'},{gateway_ready:1}]){
+  assert.throws(()=>readRosterMessageDetails({...smsFixture,...change},5),/Customer unavailable/);
+}
+assert.equal(readRosterMessageOutcome({success:true,customer_id:5},5,true,200).status,'accepted');
+assert.equal(readRosterMessageOutcome({success:false,error:'Forbidden'},5,false,403).status,'');
+assert.equal(readRosterMessageOutcome({success:false,error:'Timeout'},5,false,502).status,'unknown');
+assert.equal(readRosterMessageOutcome({success:false,customer_id:5,status:'rejected'},5,false,502).status,'rejected');
+for(const [value,ok] of [[{success:true,customer_id:6},true],[{success:false,customer_id:5},true],[{success:true,customer_id:5},false],[{success:false,customer_id:6},false],[null,true]]){
+  assert.throws(()=>readRosterMessageOutcome(value,5,ok,ok?200:502),/Unverified message response|Invalid response/);
+}
 const { listItem, initialItems, normalizeRosterLayout } = load('app/lib/list-layout.ts');
 const h = React.createElement;
 let controlMounts = 0;

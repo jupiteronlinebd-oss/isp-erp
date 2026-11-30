@@ -444,12 +444,42 @@ function rowActionFace(item:ListItem,label:string){
   return path?<span className="roster-action-face"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg><span>{label}</span></span>:label;
 }
 
+function rosterResponseRecord(value:unknown):Record<string,unknown>{
+  if(!value||typeof value!=="object"||Array.isArray(value))throw new TypeError("Invalid response.");
+  return value as Record<string,unknown>;
+}
+export function readRosterProfile(value:unknown,customerId:number){
+  const result=rosterResponseRecord(value);
+  if(result.success!==true||result.customer_id!==customerId)throw new TypeError("Customer unavailable.");
+  return {...rosterResponseRecord(result.customer),can_view_bills:result.canViewBilling===true};
+}
+type CustomerMessageDetails={customer_id:number;name?:string;client_code?:string;phone:string|null;can_send:boolean;gateway_ready:boolean};
+export function readRosterMessageDetails(value:unknown,customerId:number):CustomerMessageDetails{
+  const result=rosterResponseRecord(value);
+  if(result.success!==true||result.customer_id!==customerId||
+    (result.phone!==null&&(typeof result.phone!=="string"||!/^\d{7,15}$/.test(result.phone)))||
+    typeof result.can_send!=="boolean"||typeof result.gateway_ready!=="boolean")throw new TypeError("Customer unavailable.");
+  return {customer_id:customerId,name:typeof result.name==="string"?result.name:undefined,
+    client_code:typeof result.client_code==="string"?result.client_code:undefined,phone:result.phone,
+    can_send:result.can_send,gateway_ready:result.gateway_ready};
+}
+export function readRosterMessageOutcome(value:unknown,customerId:number,ok:boolean,statusCode:number){
+  const result=rosterResponseRecord(value);
+  if(ok){
+    if(result.success!==true||result.customer_id!==customerId)throw new TypeError("Unverified message response.");
+    return {status:"accepted",error:""};
+  }
+  if(result.success===true||("customer_id" in result&&result.customer_id!==customerId))throw new TypeError("Unverified message response.");
+  const status=typeof result.status==="string"&&result.status?result.status:"";
+  return {status:status||(statusCode>=500?"unknown":""),error:typeof result.error==="string"&&result.error?result.error:"Message could not be submitted."};
+}
+
 function CustomerProfileBody({customerId}:{customerId:number}){
   const {t}=useUiLanguage(),[data,setData]=useState<Record<string,any>|null>(null),[error,setError]=useState(false);
   const [tab,setTab]=useState<"details"|"invoices">("details"),[revision,setRevision]=useState(0);
   useEffect(()=>{const controller=new AbortController();setError(false);
     void fetch(`/api/customers?view=profile&customer_id=${customerId}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal})
-      .then(async response=>{const result=await response.json();if(!response.ok||!result.success||result.customer_id!==customerId)throw Error();setData({...result.customer,can_view_bills:result.canViewBilling===true});})
+      .then(async response=>{const result=await response.json();if(!response.ok)throw Error();setData(readRosterProfile(result,customerId));})
       .catch(()=>{if(!controller.signal.aborted)setError(true);});return()=>controller.abort();
   },[customerId,revision]);
   useEffect(()=>subscribeCustomerUpdates(update=>{if(update.customerId===customerId)setRevision(value=>value+1);}),[customerId]);
@@ -462,12 +492,12 @@ function CustomerProfileBody({customerId}:{customerId:number}){
 
 function CustomerMessageBody({customerId}:{customerId:number}){
   const {t,language}=useUiLanguage(),bn=language==="bn";
-  const [data,setData]=useState<{customer_id:number;name?:string;client_code?:string;phone:string|null;can_send:boolean;gateway_ready:boolean}|null>(null);
+  const [data,setData]=useState<CustomerMessageDetails|null>(null);
   const [message,setMessage]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[status,setStatus]=useState("");
   const requestId=useRef(crypto.randomUUID()),lock=useRef(false),mounted=useRef(true);
   useEffect(()=>{const controller=new AbortController();mounted.current=true;
     void fetch(`/api/sms-send?customer_id=${customerId}`,{credentials:"same-origin",cache:"no-store",signal:controller.signal}).then(async response=>{
-      const result=await response.json();if(!response.ok||!result.success||result.customer_id!==customerId)throw Error(result.error||"Customer unavailable.");setData(result);
+      const result=rosterResponseRecord(await response.json());if(!response.ok)throw Error(typeof result.error==="string"&&result.error?result.error:"Customer unavailable.");setData(readRosterMessageDetails(result,customerId));
     }).catch(error=>{if(!controller.signal.aborted)setError(error.message||"Customer unavailable.");});return()=>{mounted.current=false;controller.abort();};
   },[customerId]);
   async function send(){
@@ -475,8 +505,9 @@ function CustomerMessageBody({customerId}:{customerId:number}){
     lock.current=true;setBusy(true);setError("");
     try{const response=await fetch("/api/sms-send",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({customer_id:customerId,message:message.trim(),request_id:requestId.current})});
       const result=await response.json();if(!mounted.current)return;
-      if(response.ok&&result.success&&result.customer_id===customerId){setStatus("accepted");}
-      else{setError(result.error||"Message could not be submitted.");if(response.status>=500||result.status)setStatus(result.status||"unknown");}
+      const outcome=readRosterMessageOutcome(result,customerId,response.ok,response.status);
+      if(outcome.status)setStatus(outcome.status);
+      if(outcome.error)setError(outcome.error);
     }catch{if(mounted.current){setStatus("unknown");setError("Delivery could not be confirmed. Check the gateway before sending again.");}}
     finally{lock.current=false;if(mounted.current)setBusy(false);}
   }
