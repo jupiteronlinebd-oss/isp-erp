@@ -28,7 +28,7 @@ function loadLocalTypescript(filename) {
     require(specifier) {
       if (specifier.endsWith('.css')) return {};
       if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
-      if (specifier === 'react-router') return {Link:require('react-router').Link,NavLink:require('react-router').NavLink,useLoaderData:()=>routeData};
+      if (specifier === 'react-router') return {Link:require('react-router').Link,NavLink:require('react-router').NavLink,useLocation:require('react-router').useLocation,useLoaderData:()=>routeData};
       // Downloads never run during SSR; fail if the real setup card tries one.
       if (specifier === '../lib/oracle-host-installer') return {default:unexpected};
       if (!specifier.startsWith('.')) throw new Error('Unexpected language import: ' + specifier);
@@ -325,7 +325,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   const standaloneAction = html => html.match(/<article[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/article>/)?.[1] ?? '';
   assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit registration<\/button>/);
   assert.match(standaloneAction(initialHtml), /Collection settings/);
-  assert.match(initialHtml, /name="collection_on"[^>]*><option value="off" selected="">(?:All off|সব বন্ধ)<\/option><option value="on">(?:All on|সব চালু)<\/option>/);
+  for(const key of ["ping","graph","monitoring","discovery"])assert.ok(initialHtml.includes('name="collect_'+key+'"'));
   routeData = {...routeData,canEditTelemetry:false};
   assert.doesNotMatch(standaloneAction(renderToStaticMarkup(React.createElement(exported.default))), /<button/);
 

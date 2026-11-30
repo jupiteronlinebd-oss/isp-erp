@@ -1,17 +1,13 @@
 import {useEffect,useRef,useState} from "react";
-import {Link,useLoaderData,type LoaderFunctionArgs} from "react-router";
+import {useLoaderData,type LoaderFunctionArgs} from "react-router";
 import {inventory,staffScope,type OltEnv} from "../lib/olt-switch-inventory.server";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {categories,type Device,type Detail,type Inventory,type Reading} from "../lib/olt-switch";
-import {visibleNetworkSections} from "../components/NetworkManagementNav";
-import {hardwareAllowed,hardwareRouteRights} from "../lib/hardware-permissions";
 import {OltSwitchForm,VendorProfileForm,type MibVendor} from "../components/OltSwitchForm";
 import "./network-olt-switch.css";
 
-export async function loader({context,request}:LoaderFunctionArgs){const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request);const screens=visibleNetworkSections(s.actor.role,s.actor.permissions,path=>{
- const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>hardwareAllowed(s.access,r));
- }).map(section=>({id:section.id,label:section.label,bn:section.bn,to:section.links[0].to}));
- return {...await inventory(env,s),screens,showVendorProfiles:s.grant("olt","view")&&!s.disabled.includes("action.vendor_profiles")}}
+export async function loader({context,request}:LoaderFunctionArgs){const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request);
+ return {...await inventory(env,s),showVendorProfiles:s.grant("olt","view")&&!s.disabled.includes("action.vendor_profiles")}}
 const base="/api/olt-switches";
 async function api<T>(url:string,method="GET",body?:unknown,signal?:AbortSignal):Promise<T>{
  const res=await fetch(url,{method,credentials:"same-origin",cache:"no-store",signal,headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});

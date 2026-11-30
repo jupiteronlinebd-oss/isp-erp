@@ -1,3 +1,4 @@
+import {collectionFromForm} from "../lib/mikrotik-collection";
 import {CollectionPresetField} from "./RouterCollectionSettings";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
@@ -87,7 +88,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
  const addHttpsRouter=async(form:HTMLFormElement,legacy?:{id:number;name:string})=>{
   const name=legacy?.name??addRouterName.trim();
   const fields=new FormData(form);
-  const collection_on=fields.get("collection_on")==="on";
+  const collection=collectionFromForm(fields);
   const branchId=Number(fields.get("branch_id"))||null;
   const popId=Number(fields.get("pop_id"))||null;
   const existing=legacy?null:addInventoryRouterId;
@@ -98,7 +99,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
    const j=await read(await fetch("/api/network-ingest/routers",{
     method:"POST",credentials:"same-origin",
     headers:{"Content-Type":"application/json",Accept:"application/json"},
-    body:JSON.stringify(!existing&&branchId?{operation:"register_scoped",name,collection_on,branch_id:branchId,pop_id:popId,registration_id:legacy?.id??null}:{name,collection_on,mikrotik_router_id:addInventoryRouterId?Number(addInventoryRouterId):null})
+    body:JSON.stringify(!existing&&branchId?{operation:"register_scoped",name,collection,branch_id:branchId,pop_id:popId,registration_id:legacy?.id??null}:{name,collection,mikrotik_router_id:addInventoryRouterId?Number(addInventoryRouterId):null})
    }));
    const id=Number(j.router?.id);
    if(!Number.isSafeInteger(id)||id<=0)throw new Error("Router registration returned no valid ID");

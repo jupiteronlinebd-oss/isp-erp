@@ -14,6 +14,7 @@ export function CollectorPresetSelect({driver,apply,accept}:{driver:Driver;apply
         if(r.status===403)return;
         if(!r.ok)throw Error();
         const data=await r.json() as {profiles:PresetRow[]};
+        if(!Array.isArray(data.profiles))throw Error("Invalid catalog response.");
         if(!ctrl.signal.aborted)setRows(data.profiles);
       }catch{if(!ctrl.signal.aborted)setFailed(true);}
     })();

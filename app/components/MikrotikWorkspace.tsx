@@ -15,7 +15,7 @@ type Router={branch_id:number|null;pop_id:number|null;telemetry_router_id?:numbe
 type ResultRow={id?:number;name:string;status?:string;kind?:string;profile?:string;disabled?:number;package_name?:string;attempt_count?:number;requested_at?:string;last_error?:string};
 type SnmpFields={endpoint:string;target:string;port:number;module:string;auth:string;identity:string;revision:number};
 type Snapshot={card?:import("../lib/router-card").RouterCardData;neighbors?:import("../lib/mikrotik-neighbors").NeighborPage|null;snmp:SnmpFields|null;monitor:{mode:string;checkedAt:string;version?:string;uptime?:string;cpu?:number;free?:number;total?:number}|null;policy:SyncPolicy;revision:number;rights:{assign:boolean;accounting:boolean;edit:boolean;profiles:boolean;clients:boolean;create:boolean;update:boolean};
-  collection:{discovery:boolean;monitoring:boolean};telemetry:Record<string,number|string|null>|null;
+  collection:import("../lib/mikrotik-collection").CollectionPolicy;telemetry:Record<string,number|string|null>|null;
   collector:{state:string;checked_at:string|null}|null;activeCount:number|null;health:{mode:string;status:string;checked_at:string;version:string|null;public_ip:string|null;tunnel_ip:string|null}[];legacy:{mode_key:string;health_status:string;is_active_route:number;latency_ms:number|null}[];
   rows:ResultRow[];hasMore:boolean;packages:{id:number;name:string}[]};
 type Props=NetworkLocationOptions & {routers:Router[];registrations:{id:number;name:string;telemetry_online:number;last_seen_at:string|null}[];

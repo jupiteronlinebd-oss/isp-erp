@@ -10,7 +10,15 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   if (!staff) return reply({error:"Sign in required."},401);
   if (!driver || !Object.hasOwn(collectorDrivers,driver)) return reply({error:"Invalid device driver."},400);
   if (!await canSelectPreset(env,staff,driver)) return reply({error:"Device access required."},403);
-  try {return reply({profiles:(await catalogRows(env,true)).filter(row=>row.preset.driver===driver)});}
+  try {
+    let profiles=(await catalogRows(env,true)).filter(row=>row.preset.driver===driver);
+    if(driver==="attendance"&&profiles.length){
+      const enabled=await env.DB.prepare("SELECT adapter_code FROM hrm_device_adapters WHERE is_enabled=1").all<{adapter_code:string}>();
+      const codes=new Set(enabled.results.map(a=>a.adapter_code));
+      profiles=profiles.filter(row=>codes.has(row.preset.adapter));
+    }
+    return reply({profiles});
+  }
   catch(e) {if(e instanceof Response)throw e;return reply({error:"Published profiles unavailable."},503);}
 }
 

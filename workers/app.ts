@@ -4,7 +4,8 @@ import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardwa
 import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
-import {collectionKeyPrefix,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
+import {collectionFromForm} from "../app/lib/mikrotik-collection";
+import {collectionKeyPrefix,validCollection,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
@@ -233,13 +234,15 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+  if(body?.collection!==undefined&&!validCollection(body.collection))return Response.json({success:false,error:"Invalid router monitoring options."},{status:400});
+  const collection=body?.collection??collectionPreset(body?.collection_on===true);
   if(body?.operation==="register_scoped"){
     const {branch_id:branchId,pop_id:popId=null,registration_id:registrationId=null}=body;
     const name=typeof body.name==="string"?body.name.trim():"";
     const validId=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>0;
     if(!name||name.length>80||!validId(branchId)||(popId!==null&&!validId(popId))||(registrationId!==null&&!validId(registrationId)))
       return Response.json({success:false,error:"Enter a router name and a valid Branch/POP."},{status:400});
-    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId,body.collection_on===true);
+    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId,collection);
   }
   // Reversible removal only. Never deactivate a connected, mapped or credentialed HTTPS router.
   if(body?.operation==="archive"||body?.operation==="restore"){
@@ -319,7 +322,7 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
     ON CONFLICT DO NOTHING`).bind(name,mikrotikRouterId,session.staffId,name,mikrotikRouterId,mikrotikRouterId);
   const [result]=await env.DB.batch([createRegistration,env.DB.prepare(`INSERT OR IGNORE INTO settings(key,value)
     SELECT ?||last_insert_rowid(),? WHERE changes()=1 AND ? IS NULL`)
-    .bind(collectionKeyPrefix+"telemetry.",JSON.stringify(collectionPreset(body.collection_on===true)),mikrotikRouterId)]);
+    .bind(collectionKeyPrefix+"telemetry.",JSON.stringify(collection),mikrotikRouterId)]);
   if(Number(result.meta.changes)!==1){
     const existing=mikrotikRouterId===null?await env.DB.prepare("SELECT min(id) AS id,name,is_active,last_seen_at FROM network_ingest_routers WHERE is_active=1 AND mikrotik_router_id IS NULL AND lower(trim(name))=lower(?) HAVING count(*)=1").bind(name).first():await env.DB.prepare("SELECT id,name,is_active,last_seen_at FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1").bind(mikrotikRouterId).first();
     if(existing)return Response.json({success:true,already_registered:true,router:existing},{headers:{"Cache-Control":"no-store"}});
@@ -1178,7 +1181,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
  if(existingRouter){const saved=await saveInventory.run();if(!saved.meta.changes)return Response.json({error:"Router ownership changed. Refresh and retry."},{status:409});}
  else {
   const saved=await db.batch([saveInventory,db.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?||id,? FROM erp_mikrotik_routers WHERE host=? AND port=? AND changes()=1")
-   .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionPreset(form.get("collection_on")==="on")),host,port)]);
+   .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionFromForm(form)),host,port)]);
   if(!saved[0].meta.changes)return Response.json({error:"Another request registered this router. Refresh and retry."},{status:409});
  }
 

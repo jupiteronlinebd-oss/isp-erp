@@ -595,7 +595,7 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
       </fieldset>
       <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-discovery-settings">
         <legend>{t("Auto-discovery & connected devices")}</legend>
-        {!dialogRouter&&registrationTransport==="api-ssl"&&sslRoute==="direct"&&<div className="nm-new-router-collection"><CollectionPresetField form="nm-direct-router-form"/><small className="nm-router-help">{t("Configure individual collection features and failover for a saved router below.")}</small></div>}
+        {!dialogRouter&&registrationTransport==="api-ssl"&&sslRoute==="direct"&&<div className="nm-new-router-collection"><CollectionPresetField form="nm-direct-router-form"/></div>}
         <div className="nm-router-fields">
           <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} aria-expanded={inlineSettings.collection} onClick={()=>openSavedSettings("collection")}>{t("Discovery / monitoring settings")} {inlineSettings.collection?"▴":"▾"}</button>
           <a href="#https-router-setup" onClick={e=>{e.preventDefault();setConnectionDialogOpen(false);setAux("registration")}}>{t("Open existing router script setup")} ↗</a>

@@ -8,6 +8,8 @@ const destinations: Section[] = [
     {to:"/modules/mikrotik",label:"MikroTik",permissions:["network.mikrotik.view","network.mikrotik.manage"]},
   ]},
   { id:"devices",label:"OLT & Switch",bn:"ওএলটি ও সুইচ",icon:"devices",links:[
+    {to:"/network/devices",label:"Network & Device Management",permissions:["network.view","network.mikrotik.view","network.switch.view","network.olt.view"]},
+    {to:"/network/olt-switch",label:"OLT & Switch Management",permissions:["network.switch.view","network.olt.view"]},
     {to:"/network/olt-router-discovery",label:"OLT Router Auto Discovery",permissions:["network.olt.view","network.switch.view"]},
     {to:"/network/olt-dashboard",label:"OLT Dashboard",permissions:["network.olt.view"]},
     {to:"/network/olt-snmp-monitoring",label:"OLT Optical Monitoring",permissions:["network.olt.view"]},
