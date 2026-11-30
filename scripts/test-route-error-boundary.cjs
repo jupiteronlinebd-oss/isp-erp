@@ -185,6 +185,11 @@ for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['sta
   for(const pathname of ['/billing/list','/billing/collections','/customers','/customers/','/network/online-clients','/customers/42','/support','/','/login']) {
     shellPath=pathname;
     const html=renderToStaticMarkup(React.createElement(shell.default));
+    if(role && pathname !== '/login') {
+      const sidebar=html.match(/<nav class="j-nav"[^>]*>[\s\S]*?<\/nav>/)?.[0];
+      assert.ok(sidebar,'Expected the staff sidebar on '+pathname);
+      assert.doesNotMatch(sidebar,/Jos AI|href="\/jos-ai(?:-logs)?"/i,'JOS AI shortcuts must stay out of the sidebar for '+role);
+    }
     const customerForms=Array.from(html.matchAll(/<form\b[^>]*action="\/search"[^>]*>[\s\S]*?<\/form>/g),match=>match[0]);
     assert.equal(customerForms.length,role && pathname!=="/login" ? 1 : 0,"All staff pages expose one global search");
     for(const form of customerForms) {
