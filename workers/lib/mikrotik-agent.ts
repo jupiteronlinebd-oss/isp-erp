@@ -1,3 +1,4 @@
+import {routerMaintenance} from "../../app/lib/router-maintenance.server";
 import {claimAddressBinding,acknowledgeAddressBinding} from "../../app/lib/ipam-router-binding.server";
 import {parseCollection,inventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
 import { modesFor } from "../../app/lib/mikrotik-cascade.server";
@@ -409,8 +410,11 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
   // and avoids reopening stale work superseded by a newer command.
   // Preserve legacy recovery only. Split-role profile refresh must never
   // reopen historical failed commands without operator-approved retry.
+  // Preserve the current main maintenance pause for both command delivery and legacy recovery.
+  // Monitor polls must not read or modify command-control state.
+  const maintenancePaused=!monitorOnly && Boolean((await routerMaintenance(env.DB,identity.routerId)).paused);
   const legacyFence=monitorOnly?"":await legacyQueueFence(env.DB);
-  if (!monitorOnly && !controlOnly && supportsProfileWarning) {
+  if (!monitorOnly && !controlOnly && !maintenancePaused && supportsProfileWarning) {
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
       WHERE router_id=? AND status='failed' AND
@@ -428,7 +432,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
   // Keep acknowledgements unambiguous: the RouterOS agent must confirm each
   // requested secret change before the next queued command is sent.
   const savedModes=monitorOnly?[]:await modesFor(env.DB,identity.routerId);
-  const deliver=!monitorOnly&&(!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
+  const deliver=!monitorOnly&&!maintenancePaused&&(!savedModes.length || savedModes.some(m=>m.mode_key==="outbound_agent" && m.enabled===1));
   const pending = !deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
     ${legacyFence} ORDER BY id LIMIT 1`).bind(identity.routerId).all<any>();

@@ -23,6 +23,7 @@ runInNewContext(js, {
       claimAddressBinding:async(_db,id)=>{bindingCalls.push(id);throw Error("D1_ERROR: no such table: ipam_managed_addresses");},
       acknowledgeAddressBinding:async()=>false,
     };
+    if (name.endsWith("router-maintenance.server")) return localModule("router-maintenance.server");
     if (name.endsWith("mikrotik-cascade.server")) return {modesFor:async()=>[]};
     if (name.endsWith("onu-bridge.server")) return {recordBridgeObservations:async()=>0};
     if (name.endsWith("mikrotik-collection.server")) return localModule("mikrotik-collection.server");
@@ -41,7 +42,7 @@ function localModule(name){
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");
 
-function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false, recoverCommands = null, profileBatch = null, journalDb = null, journalReadError = false } = {}) {
+function environment({ collectionRaw=null, legacy = false, unexpected = false, missingOnlineSince = false, heartbeatWriteError = false, recoverCommands = null, profileBatch = null, journalDb = null, journalReadError = false, maintenance = null } = {}) {
   const calls = [], writes = [];
   const identity = {
     collectionRaw, routerId: 27, name: "TEST", isActive: 1, tokenIsActive: 1,
@@ -68,6 +69,11 @@ function environment({ collectionRaw=null, legacy = false, unexpected = false, m
             if (journalReadError) throw new Error("D1_ERROR: database is locked");
             // Use real isolated SQLite when supplied; older schemas lack this optional table.
             return journalDb ? journalDb.prepare(sql).get() ?? null : null;
+          }
+          if (sql.includes("FROM router_maintenance_policies")) {
+            assert.deepEqual(this.values,[27]);
+            if (legacy) throw new Error("D1_ERROR: no such table: router_maintenance_policies");
+            return maintenance;
           }
           if (sql.includes("SELECT ping_last_requested_at")) {
             if (legacy) throw new Error("D1_ERROR: no such column: ping_last_requested_at");
@@ -281,6 +287,18 @@ function request(value = token,capability = {}) {
   assert.equal(bindingCalls.length,priorBindings);
 }
 {
+  // Maintenance pauses both the existing legacy recovery and split control delivery.
+  for (const capability of [{agent_version:"1.21"},{agent_version:"1.23",agent_role:"pppoe"}]) {
+    const {env,calls,writes}=environment({maintenance:{paused:1,revision:2,outage_delay_minutes:null}});
+    const r=await exports.handleMikrotikAgentPoll(request(token,capability),env);
+    assert.equal(r.status,200);
+    assert.deepEqual((await r.json()).commands,[]);
+    assert.ok(calls.some(sql=>sql.includes("FROM router_maintenance_policies")));
+    assert.ok(!calls.some(sql=>sql.includes("FROM mikrotik_agent_commands")||sql.includes("UPDATE mikrotik_agent_commands")));
+    assert.ok(writes.some(sql=>sql.includes("last_seen_at=datetime(\'now\')")));
+  }
+}
+{
   // A successful split control profile refresh must not reopen old failures.
   let recoveryAttempts=0;
   const {env,writes}=environment({recoverCommands(){recoveryAttempts++;}});
@@ -341,7 +359,7 @@ function request(value = token,capability = {}) {
   assert.equal(body.agent_role,"monitor");assert.equal(body.commands,undefined);
   assert.equal(body.accounting_due,"false");assert.equal(body.ipam_binding,undefined);
   assert.ok(calls.some(sql=>sql.includes("JOIN btrc_accounting_router_settings")));
-  assert.ok(!calls.some(sql=>/FROM mikrotik_agent_commands|UPDATE mikrotik_agent_commands|mikrotik_ppp_profiles|SET token_hash=pending_token_hash|last_seen_at=datetime\('now'\)|SELECT ping_last_requested_at/.test(sql)));
+  assert.ok(!calls.some(sql=>/FROM router_maintenance_policies|FROM mikrotik_agent_commands|UPDATE mikrotik_agent_commands|mikrotik_ppp_profiles|SET token_hash=pending_token_hash|last_seen_at=datetime\('now'\)|SELECT ping_last_requested_at/.test(sql)));
   assert.equal(bindingCalls.length,priorBindings);
   assert.equal(writes.length,0);
 }
