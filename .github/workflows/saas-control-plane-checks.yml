@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: SaaS control plane foundation
 on:
   pull_request:
@@ -9,7 +10,9 @@ permissions:
   contents: read
 jobs:
   registry-and-entitlements:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: self-hosted
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

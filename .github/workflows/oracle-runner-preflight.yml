@@ -1,3 +1,4 @@
+# Cost control: self-hosted execution only; see AI_RULES.md.
 name: Oracle runner host read-only preflight
 
 on:
@@ -13,7 +14,10 @@ permissions:
 
 jobs:
   preflight:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 5
     steps:
       - name: Configure pinned SSH key
@@ -24,10 +28,13 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SSH_KEY" && test -n "$SSH_KNOWN_HOSTS"
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/oracle_key
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/oracle_key ~/.ssh/known_hosts
+          umask 077
+          ORACLE_SSH_DIR="$(mktemp -d "$RUNNER_TEMP/oracle-ssh.XXXXXXXX")"
+          printf 'ORACLE_SSH_DIR=%s\n' "$ORACLE_SSH_DIR" >> "$GITHUB_ENV"
+          trap 'rm -rf -- "$ORACLE_SSH_DIR"' ERR
+          printf '%s\n' "$SSH_KEY" > "$ORACLE_SSH_DIR/oracle_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ORACLE_SSH_DIR/known_hosts"
+          chmod 600 "$ORACLE_SSH_DIR/oracle_key" "$ORACLE_SSH_DIR/known_hosts"
       - name: Inspect host capacity and runner isolation without changes
         shell: bash
         env:
@@ -35,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$ORACLE_HOST"
-          ssh -i ~/.ssh/oracle_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes "ubuntu@$ORACLE_HOST" 'bash -s' <<'REMOTE'
+          ssh -F /dev/null -o UserKnownHostsFile="$ORACLE_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -i "$ORACLE_SSH_DIR/oracle_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes "ubuntu@$ORACLE_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           echo "== OS / architecture =="
           uname -sm
@@ -67,3 +74,13 @@ jobs:
           df -i /
           echo "Read-only preflight complete. No installation or receiver modification."
           REMOTE
+      - name: Remove per-run SSH credentials
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${ORACLE_SSH_DIR:-}" in
+            "$RUNNER_TEMP"/oracle-ssh.*) rm -rf -- "$ORACLE_SSH_DIR" ;;
+            "") ;;
+            *) echo "::error::Refusing cleanup outside the per-run SSH directory"; exit 1 ;;
+          esac

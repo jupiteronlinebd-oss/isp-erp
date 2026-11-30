@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: JOS-R5 RouterOS import
 on:
   pull_request:
@@ -10,17 +11,23 @@ permissions:
   contents: read
 jobs:
   routeros:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: self-hosted
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Verify preinstalled isolated RouterOS test prerequisites
+        run: |
+          for tool in qemu-system-x86_64 nc curl unzip openssl sha256sum; do
+            command -v "$tool" >/dev/null || { echo "::error::Required runner tool is missing: $tool"; exit 1; }
+          done
+          /usr/bin/python3 -c 'import pexpect'
       - name: Prepare RouterOS 7.24.5 and fixture
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 python3-pexpect netcat-openbsd
           mkdir -p "$RUNNER_TEMP/r5-chr"
           curl --fail --location --retry 2 https://download.mikrotik.com/routeros/7.24.5/chr-7.24.5.img.zip -o "$RUNNER_TEMP/r5-chr/chr.zip"
           unzip -p "$RUNNER_TEMP/r5-chr/chr.zip" 'chr-7.24.5.img' > "$RUNNER_TEMP/r5-chr/chr.img"

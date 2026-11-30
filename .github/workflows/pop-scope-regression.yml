@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: POP scope regression
 on:
   pull_request:
@@ -9,7 +10,9 @@ on:
   workflow_dispatch:
 jobs:
   pop-scope-regression:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: self-hosted
     permissions:
       contents: read
     steps:
