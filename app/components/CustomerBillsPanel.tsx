@@ -27,6 +27,22 @@ const amountOf = (value: unknown) => Math.round(Number(value || 0) * 100) / 100;
 const currentMonth = () => { const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit" }).formatToParts(new Date()); return parts.find(item => item.type === "year")!.value + "-" + parts.find(item => item.type === "month")!.value; };
 const monthOf = (row: ProfileInvoice) => String(row.billing_period || row.issue_date || "").slice(0, 7);
 
+function parseBillSaveResponse(value: unknown, customerId: number, invoiceId: number | null, responseOk: boolean): { success: false; message: string | undefined } | { success: true; packageUpdated: boolean } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("Unverified bill response");
+  const result = value as Record<string, unknown>;
+  if (!responseOk || result.success === false) {
+    const message = typeof result.message === "string" && result.message ? result.message :
+      typeof result.error === "string" && result.error ? result.error : undefined;
+    return { success: false, message };
+  }
+  if (result.success !== true || result.customer_id !== customerId ||
+      typeof result.invoice_id !== "number" || !Number.isSafeInteger(result.invoice_id) || result.invoice_id <= 0 ||
+      (invoiceId !== null && result.invoice_id !== invoiceId) ||
+      (result.current_package_updated !== undefined && typeof result.current_package_updated !== "boolean"))
+    throw new TypeError("Unverified bill response");
+  return { success: true, packageUpdated: result.current_package_updated === true };
+}
+
 /** The same issued-bill editor is available in the Profile drawer and full Profile. */
 export function CustomerBillsPanel({ customerId, compact = false, from, to, initialQuery = "", initialStatus = "all" }: {
   customerId: number; compact?: boolean; from?: string | null; to?: string | null; initialQuery?: string; initialStatus?: string;
@@ -139,14 +155,14 @@ function BillEditor({ customerId, data, editor, onClose, onSaved }: {
       amount: total, notes: notes.trim(), billing_period: period, due_date: dueDate || null, notify: false };
     try {
       const response = await fetch("/api/invoices", { method: invoice ? "PATCH" : "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      const result = await response.json(); if (!mounted.current) return;
-      if (!response.ok || !result.success) {
+      const body: unknown = await response.json(); if (!mounted.current) return;
+      const result = parseBillSaveResponse(body, customerId, invoice?.id ?? null, response.ok);
+      if (!result.success) {
         if (response.status === 409 || response.status >= 500) setStale(true);
-        throw Error(result.message || result.error || (bn ? "বিল সংরক্ষণ হয়নি।" : "The bill could not be saved."));
+        throw Error(result.message || (bn ? "বিল সংরক্ষণ হয়নি।" : "The bill could not be saved."));
       }
-      if (result.customer_id !== customerId || (invoice && result.invoice_id !== invoice.id)) throw new TypeError("Unverified bill response");
-      const sync = result.current_package_updated ? (bn ? " বর্তমান প্যাকেজ আপডেট হয়েছে; রাউটারের সমন্বয় অবস্থা দেখুন।" : " Current package updated; check the router sync state.") : "";
-      onSaved((invoice ? (bn ? "বিল সংশোধন হয়েছে।" : "Bill updated.") : (bn ? "বিল তৈরি হয়েছে।" : "Bill generated.")) + sync, Boolean(result.current_package_updated), invoice ? undefined : period);
+      const sync = result.packageUpdated ? (bn ? " বর্তমান প্যাকেজ আপডেট হয়েছে; রাউটারের সমন্বয় অবস্থা দেখুন।" : " Current package updated; check the router sync state.") : "";
+      onSaved((invoice ? (bn ? "বিল সংশোধন হয়েছে।" : "Bill updated.") : (bn ? "বিল তৈরি হয়েছে।" : "Bill generated.")) + sync, result.packageUpdated, invoice ? undefined : period);
     } catch (error) {
       if (!mounted.current) return;
       const uncertain = error instanceof TypeError || error instanceof SyntaxError;
