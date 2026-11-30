@@ -189,3 +189,52 @@ assert.match(smsUi,/name="current_password" type="password"/);
 assert.match(smsUi,/enabled&&manage\?<SmsMessagingPanel/);
 assert.doesNotMatch(smsUi,/import\s*\{[^}]*saveSmsGatewayCredentials/);
 console.log("PASS: SMS credential UI uses the existing reauthenticated API, clears form fields, refreshes metadata and remains hidden without vault access.");
+
+// Exercise the actual read-only review loader and its SQL against SQLite.
+sql.exec(`INSERT INTO invoice_notification_queue(id,invoice_id,channel,attempts,status,updated_at,last_error) VALUES
+ (18,1,'sms',1,'sending',datetime('now','-31 minutes'),'fixture-sensitive-detail'),
+ (19,1,'sms',1,'not_configured',datetime('now'),'fixture-sensitive-detail'),
+ (20,1,'sms',1,'sent',datetime('now'),NULL),
+ (21,1,'email',1,'failed',datetime('now'),'fixture-sensitive-detail')`);
+let logReads=0,turnOffDuringRead=false;
+const reviewDb={prepare(q){
+ logReads++;
+ if(q.includes("FROM system_logs"))return {bind(){return this},async all(){return {results:[]}}};
+ const stmt=db.prepare(q);
+ return {bind(...args){stmt.bind(...args);return this},async all(){
+  const result=await stmt.all();
+  if(turnOffDuringRead)setting(key,"0");
+  return result;
+ }};
+}};
+const reviewRoute=load("app/routes/api.sms-logs.tsx",{Response,Request,URL,require:n=>{
+ if(n.endsWith("/auth.server"))return {getStaffSession:async()=>actor,hasPermission:(a,p)=>a.permissions.includes(p)};
+ if(n.endsWith("/sms"))return {isSmsModuleEnabled:async()=>isSmsModuleEnabled(db)};
+ throw Error("Unexpected review dependency");
+}});
+const getReview=(envOverride={},query="")=>reviewRoute.loader({context:{cloudflare:{env:{DB:reviewDb,PAYMENT_POLICY_MODE:"owner_standalone",...envOverride}}},request:new Request("https://fixture.invalid/api/sms-logs"+query)});
+actor=null;assert.equal((await getReview()).status,401);
+actor={staffId:7,role:"manager",permissions:["roles.manage"]};assert.equal((await getReview()).status,403);
+actor={staffId:7,role:"admin",permissions:[]};assert.equal((await getReview()).status,403);
+actor={staffId:7,role:"admin",permissions:["roles.manage"]};
+assert.equal((await getReview({PAYMENT_POLICY_MODE:"central_managed"})).status,403);
+assert.equal((await getReview({PAYMENT_POLICY_TENANT_ID:"other"})).status,403);
+assert.equal((await getReview({PAYMENT_POLICY_DB:{}})).status,403);
+setting(key,"0");assert.equal((await getReview()).status,403);
+assert.equal(logReads,0);
+setting(key,"1");
+const reviewResponse=await getReview();
+assert.equal(reviewResponse.status,200);
+assert.equal(reviewResponse.headers.get("Cache-Control"),"no-store");
+const review=await reviewResponse.json();
+assert.deepEqual(review.manual_review.map(r=>r.queue_id).sort((a,b)=>a-b),[10,11,18,19]);
+assert.equal(review.manual_review.find(r=>r.queue_id===18).review_reason,"interrupted");
+assert.equal(review.manual_review.find(r=>r.queue_id===19).review_reason,"configuration_required");
+assert.equal(review.manual_review.find(r=>r.queue_id===10).review_reason,"delivery_unconfirmed");
+assert.ok(review.manual_review.every(r=>Object.keys(r).sort().join(",")==="attempts,invoice_id,queue_id,review_reason,status,updated_at"));
+assert.ok(!JSON.stringify(review).includes("fixture-sensitive-detail"));
+assert.equal((await (await getReview({},"?limit=1")).json()).manual_review.length,1);
+turnOffDuringRead=true;assert.equal((await getReview()).status,403);
+turnOffDuringRead=false;setting(key,"1");
+assert.equal(sql.prepare("SELECT status FROM invoice_notification_queue WHERE id=18").get().status,"sending");
+console.log("PASS: read-only SMS reconciliation metadata excludes other channels, secrets, fresh and completed sends; isolated admin, limit and OFF-race gates.");
