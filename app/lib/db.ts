@@ -260,7 +260,7 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
     value("billing_start_month",10),value("expire_date",10),billingDay,value("reference_by",150),isVip,value("connected_by",150),
     value("assigned_to",150),value("affiliate_id",60),encryptedSecret,value("customer_photo_key",500),value("nid_photo_key",500),value("registration_form_photo_key",500)
   ];
-  if(binding){columns.push("mikrotik_router_id","pppoe_server","ip_pool");values.push(binding.mikrotik_router_id,binding.pppoe_server,binding.ip_pool);}
+  if(binding){columns.push("mikrotik_router_id");values.push(binding.mikrotik_router_id);}
   const duplicate = await db.prepare(`
     SELECT id, client_code, username FROM customers
     WHERE lower(trim(client_code)) = lower(trim(?))
@@ -279,6 +279,11 @@ export async function createCustomer(db: D1Database, input: Record<string, unkno
   if(customValues && Object.keys(customValues).length) {
     if(await entryValueTable(db)==="customers"){columns.push("custom_form_data");values.push(JSON.stringify(customValues));}
     else extensions=[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) SELECT last_insert_rowid(),? WHERE changes()=1").bind(JSON.stringify(customValues)),...extensions];
+  }
+  if(binding){
+    const profile=db.prepare(`INSERT INTO customer_network_profiles(customer_id,pppoe_server,ip_pool)
+      SELECT CAST(last_insert_rowid() AS TEXT),?,? WHERE changes()=1`).bind(binding.pppoe_server,binding.ip_pool);
+    extensions=[profile,...extensions];
   }
   const placeholders = columns.map(() => "?").join(", ");
   const fromValues = layoutRevision === undefined

@@ -18,8 +18,35 @@ INSERT INTO packages VALUES(1);
 INSERT INTO invoices VALUES(1,1,1,100),(2,1,1,100),(3,1,1,100);
 INSERT INTO payment_merchant_accounts VALUES(1,'live','verified',1,NULL,'BKASH_PAYBILL'),(2,'live','verified',1,2,'NAGAD_PAYBILL');
 """)
+# Match the live D1 limit before applying the actual migration.
+db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 100)
+for n in range(99):
+    db.execute(f"ALTER TABLE customers ADD COLUMN existing_{n} TEXT")
+db.execute("INSERT INTO customers(id,existing_0) VALUES(17,'retained')")
 for migration in ["2026-11-30-reseller-wallets.sql","2026-12-02-package-network-tariffs.sql"]:
     db.executescript((Path("migrations")/migration).read_text())
+assert len(db.execute("PRAGMA table_info(customers)").fetchall()) == 100
+assert db.execute("SELECT existing_0 FROM customers WHERE id=17").fetchone() == ("retained",)
+create_source = Path("app/lib/db.ts").read_text(encoding="utf8")
+edit_source = Path("app/routes/customers.$customerId.edit.tsx").read_text(encoding="utf8")
+def profile_sql(source):
+    return source.split("prepare(`INSERT INTO customer_network_profiles", 1)[1].split("`)", 1)[0]
+create_profile = "INSERT INTO customer_network_profiles" + profile_sql(create_source)
+edit_profile = "INSERT INTO customer_network_profiles" + profile_sql(edit_source)
+read_profile = edit_source.split('db.prepare("SELECT pppoe_server,ip_pool ',1)[1].split('")',1)[0]
+read_profile = "SELECT pppoe_server,ip_pool " + read_profile
+assert db.execute(read_profile, ("17",)).fetchone() is None
+db.execute("INSERT INTO customers(id) VALUES(29)")
+db.execute(create_profile, ("access-a", "pool-a"))
+assert db.execute("SELECT last_insert_rowid(), changes()").fetchone() == (29, 1)
+assert db.execute(read_profile, ("29",)).fetchone() == ("access-a", "pool-a")
+db.execute("INSERT INTO customers(id) SELECT 30 WHERE 0")
+db.execute(create_profile, ("wrong", "wrong"))
+assert db.execute(read_profile, ("29",)).fetchone() == ("access-a", "pool-a")
+db.execute(edit_profile, ("17", "access-b", "pool-b"))
+db.execute(edit_profile, ("17", None, "pool-c"))
+assert db.execute(read_profile, ("17",)).fetchone() == (None, "pool-c")
+print("PASS 100-column migration, legacy customer, creation batch identity, stale form and profile upsert")
 db.executescript("""
 INSERT INTO reseller_wallet_installation VALUES(1,'sample');
 INSERT INTO reseller_wallets(id,tenant_id,scope,mode,rate_bps,credit_limit_minor,enabled) VALUES(1,'sample','pop:2','prepaid',1000,0,1);

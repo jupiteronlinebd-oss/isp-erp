@@ -33,6 +33,11 @@ const editable = ["name","phone","email","address","client_code","username","pac
 
 const selectedStaffNames = (value: unknown) => String(value || "").split(/\s*(?:\|\||[;,])\s*/).map((name) => name.trim()).filter(Boolean);
 
+async function readNetworkProfile(db:D1Database,id:number){
+  return db.prepare("SELECT pppoe_server,ip_pool FROM customer_network_profiles WHERE customer_id=?")
+    .bind(String(id)).first<{pppoe_server:string|null;ip_pool:string|null}>();
+}
+
 export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const id = Number(params.customerId);
   if (!Number.isSafeInteger(id) || id <= 0) throw new Response("Customer not found", { status: 404 });
@@ -94,6 +99,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const used=canManageFields?(await db.prepare("SELECT DISTINCT v.key FROM "+await entryValueTable(db)+" c,json_each(c.custom_form_data) v WHERE c.custom_form_data <> '{}'").all<{key:string}>()).results.map(r=>r.key):[];
   const published=await readCustomerEditFields(db,id);
   const policy=await networkPolicy(db);
+  if(policy)Object.assign(customer,await readNetworkProfile(db,id));
   return { policy,inventory:policy?await networkInventory(db,session):null,publishedSections:editFieldSections(published.sections,published.values),publishedValues:published.values,publishedRevision:published.revision,entryLayout,canManageLocations,canManageFields,used, extraFields:entryLayout.fields.filter(f=>f.kind!=="standard" && !f.hidden),customer, packages: packages.results, boxes: boxes.results, zones: zones.results, subZones: subZones.results, staff: staff.results, configOptions:configRows.results, routerOptions:routerOptions.results||[], selectedZoneId: selectedBox?.zone_id ?? "", selectedSubZoneId: selectedBox?.sub_zone_id ?? "", hasPppoeSecret, kycDocuments, onboardingConsents, canViewKyc, nidBackAvailable, nidBackUnavailable, canViewSensitiveDocuments: Boolean(session && hasPermission(session,"customers.nid.view")), canToggle: Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session,"customers.update"))), canInternet };
 }
 
@@ -194,6 +200,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   let binding:AppliedNetwork|undefined;
   if(policy){
     try{binding=resolvePackageNetwork(policy,await networkInventory(db,editorSession),Number(input.package_id),networkFormInput(form));}catch(e){return {error:(e as Error).message};}
+    Object.assign(current,await readNetworkProfile(db,id));
     nextRouterId=binding.mikrotik_router_id;
     for(const key of ["protocol_type","mikrotik_profile","server_name"] as const)input[key]=binding[key]??"";
   }
@@ -429,6 +436,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
+  if(binding)for(const key of ["pppoe_server","ip_pool"] as const){
+    const previous=current[key]??null;
+    if(previous!==binding[key])changes[key]={from:previous,to:binding[key]};
+  }
   if(customTable)changes.custom_form_data={from:"[existing custom values]",to:"[updated custom values]"};
   if(publishedChanges.length)changes.published_fields={from:"[existing custom values]",to:"[updated custom values]"};
   for (const key of editable) {
@@ -454,8 +465,11 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   const assignments = profileColumns.map((key) => `${key}=?`).join(",");
   try {
     await db.batch([
-    db.prepare(`UPDATE customers SET ${assignments},pppoe_server=?,ip_pool=?,package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
-      .bind(...profileValues,binding?binding.pppoe_server:current.pppoe_server??null,binding?binding.ip_pool:current.ip_pool??null,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
+    db.prepare(`UPDATE customers SET ${assignments},package_id=?,mikrotik_router_id=?,monthly_bill=?,box_id=?,latitude=?,longitude=?,nid_number=CASE WHEN ? IS NOT NULL THEN NULL ELSE nid_number END,nid_number_ciphertext=COALESCE(?,nid_number_ciphertext),pppoe_secret_ciphertext=COALESCE(?,pppoe_secret_ciphertext),customer_photo_key=COALESCE(?,customer_photo_key),nid_photo_key=COALESCE(?,nid_photo_key),registration_form_photo_key=COALESCE(?,registration_form_photo_key),is_vip=?,updated_at=datetime('now') WHERE id=?`)
+      .bind(...profileValues,packageId,nextRouterId,monthlyBill,boxId,latitude,longitude,encryptedNid,encryptedNid,encryptedSecret,documentChanges.customer_photo_key ?? null,documentChanges.nid_photo_key ?? null,documentChanges.registration_form_photo_key ?? null,nextVip,id),
+    ...(binding&&(changes.pppoe_server||changes.ip_pool)?[db.prepare(`INSERT INTO customer_network_profiles(customer_id,pppoe_server,ip_pool)
+      VALUES(?,?,?) ON CONFLICT(customer_id) DO UPDATE SET pppoe_server=excluded.pppoe_server,
+      ip_pool=excluded.ip_pool,updated_at=CURRENT_TIMESTAMP`).bind(String(id),binding.pppoe_server,binding.ip_pool)]:[]),
     ...(customTable==="customer_entry_values"?[db.prepare("INSERT INTO customer_entry_values(id,custom_form_data) VALUES(?,json_patch('{}',?)) ON CONFLICT(id) DO UPDATE SET custom_form_data=json_patch(COALESCE(customer_entry_values.custom_form_data,'{}'),?)").bind(id,JSON.stringify(customPatch),JSON.stringify(customPatch))]:customTable==="customers"?[db.prepare("UPDATE customers SET custom_form_data=json_patch(COALESCE(custom_form_data,'{}'),?) WHERE id=?").bind(JSON.stringify(customPatch),id)]:[]),
     ...fieldWrites(db,"customer",editorSession.staffId,publishedChanges,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")

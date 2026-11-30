@@ -2,8 +2,13 @@
 ALTER TABLE packages ADD COLUMN network_protocol TEXT CHECK(network_protocol IN ('pppoe','hotspot','static-ip','dhcp','ipoe'));
 ALTER TABLE packages ADD COLUMN pppoe_server TEXT;
 ALTER TABLE packages ADD COLUMN ip_pool TEXT;
-ALTER TABLE customers ADD COLUMN pppoe_server TEXT;
-ALTER TABLE customers ADD COLUMN ip_pool TEXT;
+-- WITHOUT ROWID preserves the customer insert ID for subsequent statements in the creation batch.
+CREATE TABLE IF NOT EXISTS customer_network_profiles (
+ customer_id TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
+ pppoe_server TEXT,
+ ip_pool TEXT,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS package_tariff_rates (
  package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
