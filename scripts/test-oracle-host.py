@@ -705,6 +705,52 @@ class MeasurementControllerTests(unittest.TestCase):
         self.assertEqual(query["router_id"], ["5"])
         self.assertEqual(query["payload_hash"], [expected["payload_hash"]])
 
+    def test_missing_stale_receipt_is_read_only_retry_until_restored(self):
+        self.failure = "lost_ack"
+        with self.assertRaises(OSError):
+            self.collect()
+        pending = next((self.state/"router-measurements").iterdir())
+        saved = pending.read_bytes()
+        self.now += self.controller.datetime.resolution * 660000000
+        self.failure = None
+        captured = []
+        status = 404
+        committed = self.committed_receipt
+
+        class Connection:
+            def request(self, method, path, **kwargs):
+                captured.append((method, path, kwargs))
+
+            def getresponse(self):
+                return SimpleNamespace(status=status,
+                                       read=lambda _: json.dumps(committed).encode())
+
+            def close(self):
+                pass
+
+        def lookup(endpoint, inv, token, expected, probe):
+            return self.controller.measurement_receipt(
+                endpoint, inv, token, expected, probe, connect=lambda *a, **k: Connection())
+
+        self.receipt = lookup
+        for _ in range(2):
+            with self.assertRaises(OSError):
+                self.collect()
+            self.assertEqual(pending.read_bytes(), saved)
+            self.assertEqual(list((self.state/"router-measurements").iterdir()), [pending])
+            self.assertEqual(len(self.reads), 1)
+            self.assertEqual(len(self.sends), 1)
+        status = 200
+        self.controller = load("oracle-host-controller")
+        self.assertEqual(self.collect(), "replayed")
+        self.assertEqual(len(captured), 3)
+        self.assertTrue(all(method == "GET" and "body" not in kwargs
+                            for method, _, kwargs in captured))
+        self.assertTrue(all(path == captured[0][1] for _, path, _ in captured))
+        self.assertEqual(len(self.reads), 1)
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(list((self.state/"router-measurements").iterdir()), [])
+
     def test_long_outage_uses_exact_receipt_not_expired_post(self):
         self.failure = "lost_ack"
         with self.assertRaises(OSError):

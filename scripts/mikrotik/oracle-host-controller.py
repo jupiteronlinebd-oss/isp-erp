@@ -292,7 +292,10 @@ def measurement_receipt(endpoint, inv, token, expected, probe, connect=http.clie
         conn.request("GET", url.path + "?" + urlencode(query),
                      headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
         response = conn.getresponse()
-        if response.status in (405, 408, 429) or 500 <= response.status <= 599:
+        # Absence of a retained receipt is not evidence that the sample was
+        # never committed. Keep it pending and retry only this read-only GET;
+        # a later restore may recover the exact receipt. Never replay POST.
+        if response.status in (404, 405, 408, 429) or 500 <= response.status <= 599:
             raise OSError("exact receipt lookup temporarily unavailable")
         if response.status != 200:
             raise MeasurementRejected("exact receipt not verified; pending observation retained")
