@@ -11,9 +11,13 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 files = [next((root / "migrations").glob(f"{i:04d}_*.sql")) for i in range(145, 154)]
 parser = argparse.ArgumentParser()
-parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance","check-mikrotik","apply-mikrotik","check-ipam","apply-ipam","check-scheduler","apply-scheduler"])
+parser.add_argument("mode", choices=["check", "apply","check-advance","apply-advance","check-mikrotik","apply-mikrotik","check-ipam","apply-ipam","check-scheduler","apply-scheduler","check-legacy","apply-legacy"])
 parser.add_argument("--local-fixture", type=Path)
 args = parser.parse_args()
+legacy = args.mode.endswith("-legacy")
+if legacy:
+    files=[root / "migrations/0120a_legacy_agent_scope_baseline.sql", root / "migrations/0163_customer_connected_device_history.sql"]
+    args.mode=args.mode.removesuffix("-legacy")
 scheduler = args.mode.endswith("-scheduler")
 if scheduler:
     files=[root / "migrations/0161_customer_schedule_actions.sql"]
@@ -74,6 +78,8 @@ def statements(file):
 def plan():
     metadata = {r["name"]: r for r in query("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL")}
     required = {"customers","invoices","payments","staff","permissions","roles","config_options","customer_network_devices","pop_funding","customer_requests","packages","erp_audit_logs"}
+    if legacy:
+        required={"customers","staff","pops","branches","staff_branch_scopes","erp_mikrotik_routers","network_devices","customer_network_devices"}
     if mikrotik:
         required = {"network_devices", "erp_mikrotik_routers", "customers", "packages", "nms_olt_onus",
                     "nms_onu_pppoe_mappings", "network_device_router_links", "network_ingest_routers",
@@ -104,7 +110,8 @@ def plan():
                     current = normalize(metadata[name]["sql"])
                     expected = normalize(sql)
                     # 0146 appends a section column to the original 0145 layout.
-                    if current!=expected and not (name=="customer_entry_layout" and current.startswith(expected[:-1]+",")):
+                    has_later_columns = name in {"customer_entry_layout","mikrotik_router_agent_tokens"} and current.startswith(expected[:-1]+",")
+                    if current!=expected and not has_later_columns:
                         raise RuntimeError("Existing definition differs: "+name)
                 else:
                     commands.append(sql)
@@ -116,13 +123,19 @@ def plan():
                 if column not in cols[table]:
                     commands.append(sql)
                 else:
-                    if cols[table][column]["type"].upper()!=spec.split()[0].rstrip(";").upper() or normalize(column+" "+spec) not in normalize(metadata[table]["sql"]):
+                    expected=normalize(column+" "+spec)
+                    actual=normalize(metadata[table]["sql"])
+                    compatible=expected in actual
+                    if legacy and column=="access_level":
+                        # Preserve the default and all existing grants on older installations.
+                        compatible=compatible or expected.replace("default'read'","default'full'") in actual
+                    if cols[table][column]["type"].upper()!=spec.split()[0].rstrip(";").upper() or not compatible:
                         raise RuntimeError("Existing column differs: "+table+"."+column)
             elif sql.startswith("INSERT OR IGNORE INTO ") or sql.startswith("INSERT INTO customer_entry_layout("):
                 commands.append(sql.replace("INSERT INTO customer_entry_layout(", "INSERT OR IGNORE INTO customer_entry_layout("))
             else:
                 raise RuntimeError("Unexpected release operation in "+file.name)
-    if (mikrotik or ipam or scheduler) and "d1_migrations" in metadata:
+    if (mikrotik or ipam or scheduler or legacy) and "d1_migrations" in metadata:
         applied = {row["name"] for row in query("SELECT name FROM d1_migrations")}
         commands.extend("INSERT OR IGNORE INTO d1_migrations(name) VALUES ('" + file.name + "');"
                         for file in files if file.name not in applied)
@@ -130,7 +143,7 @@ def plan():
 
 commands = plan()
 print(f"Validated the ERP schema. {len(commands)} additive or idempotent statements.")
-if mikrotik or ipam or scheduler:
+if mikrotik or ipam or scheduler or legacy:
     print("Migration files:", ", ".join(file.name for file in files))
 if args.mode=="apply" and commands:
     script="\n".join(commands)
@@ -144,7 +157,7 @@ if args.mode=="apply" and commands:
         finally:
             os.unlink(f.name)
     remaining=plan()
-    if ((mikrotik or ipam or scheduler) and remaining) or any(not s.startswith("INSERT OR IGNORE") for s in remaining):
+    if ((mikrotik or ipam or scheduler or legacy) and remaining) or any(not s.startswith("INSERT OR IGNORE") for s in remaining):
         raise RuntimeError("Release schema verification failed")
     print("All release tables, columns, indices and triggers verified.")
 

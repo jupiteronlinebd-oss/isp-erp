@@ -235,6 +235,12 @@ export default function App() {
   const location = useLocation();
   const [appliedAppearance, setAppliedAppearance] = useState<Appearance | null>(null);
   useEffect(() => { setAppliedAppearance(null); }, [appearance]);
+  const primaryMenu=rootData&&"contextualMenu" in rootData&&rootData.contextualMenu!=null
+    ?rootData.contextualMenu:ui?.customNav?ui.navigation.items:null;
+  const headerDestinationVisible=(key:string)=>primaryMenu===null||menuNodes(primaryMenu).some(n=>n.visible&&n.routeKey===key);
+  const adminTools=sessionRole==="admin"||sessionRole==="super_admin";
+  const showTicketInbox=adminTools&&headerDestinationVisible("support");
+  const showDueInvoices=(adminTools||sessionPermissions.includes("*")||sessionPermissions.includes("billing.view"))&&headerDestinationVisible("billing-list");
   const canEditAppearance = Boolean(sessionRole && (sessionPermissions.includes("*") || sessionPermissions.includes("settings.appearance.manage")));
   const networkWorkspaceActive=isNetworkManagementPath(location.pathname);
   useEffect(()=>{if(!brand)return;
@@ -540,7 +546,7 @@ export default function App() {
 
             <div className="j-language-tabs" role="group" aria-label="Select interface language"><button type="button" className={uiLanguage==="en"?"active":""} aria-pressed={uiLanguage==="en"} onClick={()=>setUiLanguage("en")}>EN</button><button type="button" className={uiLanguage==="bn"?"active":""} aria-pressed={uiLanguage==="bn"} onClick={()=>setUiLanguage("bn")}>বাংলা</button></div>{subscription && <a className="j-next-bill" data-menu-key="software-subscription" href={subscription.portalUrl} target="_blank" rel="noopener noreferrer" aria-label={t("Software Subscription") + (subscription.dueDate ? " · " + subscription.dueDate : "") + " · CRM"}>
               <span>{t("Software Subscription")}</span>{subscription.dueDate && <time dateTime={subscription.dueDate}>{new Intl.DateTimeFormat(uiLanguage==="bn"?"bn-BD":"en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"}).format(new Date(subscription.dueDate))}</time>} ↗
-            </a>}</div></div>{location.pathname !== "/" && <NavLink className="j-top-link" to="/support">▣ {t("Open Support Ticket")}</NavLink>}<NavLink className="j-top-icon" to="/support" aria-label="Open tickets"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h7"/></svg><small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink><NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>{sessionRole ? <StaffAccountMenu
+            </a>}</div></div>{showTicketInbox&&<NavLink className="j-top-icon" to="/support" aria-label={t("Open tickets")} title={t("Open tickets")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h7"/></svg><small>{stats?.openTickets==null?"—":Number(stats.openTickets)}</small></NavLink>}{showDueInvoices&&<NavLink className="j-top-icon" to="/billing/list?payment_status=due" aria-label="Unpaid invoices"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z"/><path d="M9 8h6M9 12h6"/></svg><small>{stats?.unpaidInvoices==null?"—":Number(stats.unpaidInvoices)}</small></NavLink>}{sessionRole ? <StaffAccountMenu
             name={staffName} roleLabel={roleLabel} photoId={staffPhotoId} t={t}/>
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>

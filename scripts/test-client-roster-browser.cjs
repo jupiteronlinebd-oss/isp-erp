@@ -597,7 +597,7 @@ async function main() {
   const all = [], failures = [];
   let browser;
   try {
-    browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    browser = await chromium.launch({ executablePath: process.env.BROWSER_BIN || undefined, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
     // The actual new router settings and compact control-panel routes, using
     // the same isolated fixture renderer. Never connect to a production router.
     for(const width of [1536,390,980])for(const theme of ['light','dark']){

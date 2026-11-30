@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: Validate Mobile App
 on:
   workflow_dispatch:
@@ -5,7 +6,7 @@ permissions:
   contents: read
 jobs:
   mobile-typecheck:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     defaults:
       run:
         working-directory: apps/mobile

@@ -1,3 +1,4 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 name: Validate JOS Inventory Read-only Migrations
 on:
   pull_request:
@@ -18,27 +19,15 @@ jobs:
   sqlite-migration-check:
     # Do not execute fork PR code on a persistent self-hosted machine.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: windows-latest
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     defaults:
       run:
-        shell: cmd
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Install user-local Python for existing checks
-        shell: cmd
+      - name: Verify preinstalled Python 3
         run: |
-          set "PYTHON_DIR=%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13"
-          if not exist "%PYTHON_DIR%\python.exe" (
-            if not exist "%LOCALAPPDATA%\Programs\Python" mkdir "%LOCALAPPDATA%\Programs\Python"
-            curl.exe --fail --location --silent --show-error "https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe" --output "%RUNNER_TEMP%\python-3.13.17-amd64.exe"
-            if errorlevel 1 exit /b 1
-            "%RUNNER_TEMP%\python-3.13.17-amd64.exe" /quiet InstallAllUsers=0 TargetDir="%PYTHON_DIR%" Include_launcher=0 Include_test=0 Include_pip=0 Include_tcltk=0 Include_tools=0 AssociateFiles=0 Shortcuts=0 PrependPath=0
-            if errorlevel 1 exit /b 1
-          )
-          node -e "require('fs').writeFileSync(process.env.LOCALAPPDATA + '\\Programs\\Python\\JOS-ERP-3.13\\python3.cmd', Buffer.from('QGVjaG8gb2ZmDQoiJX5kcDBweXRob24uZXhlIiAlKg0K','base64'))"
-          if errorlevel 1 exit /b 1
-          echo %PYTHON_DIR%>>"%GITHUB_PATH%"
-          if not exist "%PYTHON_DIR%\python.exe" exit /b 1
-          "%PYTHON_DIR%\python.exe" --version
+          command -v python3 >/dev/null || { echo "::error::Install Python 3 on the approved self-hosted runner before running this workflow"; exit 1; }
+          python3 --version
       - name: Validate additive inventory schema without production writes
-        run: '"%LOCALAPPDATA%\Programs\Python\JOS-ERP-3.13\python.exe" scripts/test-jos-inventory-migrations.py'
+        run: python3 scripts/test-jos-inventory-migrations.py

@@ -13,8 +13,11 @@ export const STAFF_CUSTOMER_SCOPE_SQL = `EXISTS(
         WHERE d.customer_id=scoped_c.id AND d.router_id IS NOT NULL AND d.status!='retired' LIMIT 1))
      AND scoped_router.is_active=1
    JOIN enterprise_staff_scopes scoped_staff
-     ON scoped_staff.staff_id=? AND scoped_staff.branch_id=scoped_router.branch_id
-     AND (scoped_staff.pop_id IS NULL OR scoped_staff.pop_id=scoped_router.pop_id)
+     ON scoped_staff.staff_id=?
+     AND ((scoped_staff.branch_id=scoped_router.branch_id
+           AND (scoped_staff.pop_id IS NULL OR scoped_staff.pop_id=scoped_router.pop_id))
+       OR (scoped_staff.branch_id IS NULL AND scoped_router.branch_id IS NULL
+           AND scoped_staff.pop_id=scoped_router.pop_id))
    WHERE scoped_c.id=c.id AND scoped_c.archived_at IS NULL
      AND NOT EXISTS(SELECT 1 FROM customer_network_devices conflicting_device
        WHERE conflicting_device.customer_id=scoped_c.id AND conflicting_device.router_id IS NOT NULL

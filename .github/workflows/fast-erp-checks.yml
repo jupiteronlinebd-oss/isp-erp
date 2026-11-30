@@ -1,5 +1,6 @@
+# Cost control: owner-managed runners only; no hosted fallback (AI_RULES.md).
 # Independent fast verification lane; no secrets, deployments or D1 writes.
-name: Fast ERP checks (GitHub hosted)
+name: Fast ERP checks (Oracle ARM64)
 on:
   push:
     branches: [main]
@@ -13,13 +14,19 @@ on:
 permissions:
   contents: read
 
+env:
+  # Type generation is local; CI must not send Cloudflare telemetry or publish artifacts there.
+  WRANGLER_SEND_METRICS: 'false'
+
 concurrency:
   group: fast-erp-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   client-roster-browser:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +37,8 @@ jobs:
         run: |
           npm install --include=optional
           npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
-          npx playwright install --with-deps chromium
+          # Chromium OS libraries are provisioned on the isolated runner, never via CI sudo.
+          npx playwright install chromium
       - name: Verify actual grouped fields and payment approval states
         run: |
           node scripts/test-client-roster-ui.cjs
@@ -46,7 +54,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   security-and-billing:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -58,6 +68,18 @@ jobs:
           python-version: '3.13'
       - name: Install root test dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Typecheck the complete web ERP without a Cloudflare Build
+        run: npm run typecheck
+      - name: Native passkey and recovery-code tenant isolation
+        run: node scripts/test-native-staff-passkey.mjs
+      - name: Public billing mask and expired PPPoE portal
+        run: node scripts/test-expired-portal.cjs
+      - name: Double-entry accounting, VAT and POP wallet fixtures
+        run: |
+          python scripts/test-accounting-journal.py
+          python scripts/test-reseller-wallets.py
+      - name: SaaS settlement and subscription isolation
+        run: node scripts/test-saas-paybill.mjs
       - name: POP authorization and scope
         run: |
           node scripts/test-pop-authorization.mjs
@@ -89,13 +111,17 @@ jobs:
         run: node --experimental-vm-modules scripts/test-record-archive-scope.mjs
       - name: NMS streamed ingest body limit
         run: node scripts/test-nms-ingest-body.mjs
+      - name: Legacy ERP schema and customer device history
+        run: python scripts/test-legacy-erp-schema.py
       - name: NMS runtime schema migration
         run: python scripts/test-nms-runtime-schema.py
       - name: ONU PPPoE MAC mapping regression
         run: python scripts/test-nms-onu-pppoe-mapping.py
 
   network-and-mobile:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -107,6 +133,15 @@ jobs:
           python-version: '3.13'
       - name: Install root test dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Interactive Fiber GIS and standalone monitoring profiles
+        run: |
+          node scripts/test-fiber-gis.mjs
+          node scripts/test-monitoring-profile.mjs
+      - name: Isolated encrypted backup, verification and export
+        run: |
+          node scripts/test-backup-isolated.mjs
+          node scripts/test-backup-d1-verify.mjs
+          node scripts/test-backup-d1-export.mjs
       - name: Mobile unified login
         run: python scripts/test-mobile-unified-login.py
       - name: Session location policy and Worker boundary
@@ -166,7 +201,9 @@ jobs:
         run: node --experimental-vm-modules scripts/test-customer-nid-form-actions.mjs
 
   dashboard-and-billing-regressions:
-    runs-on: ubuntu-latest
+    # Never execute fork PR code on a persistent owner-managed runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -178,6 +215,16 @@ jobs:
           python-version: '3.13'
       - name: Install root test dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Shared kiosk, attendance and staff audit isolation
+        run: |
+          node scripts/test-shared-browser-kiosk.mjs
+          npm run test:hrm-weekly-off
+          npm run test:hrm-login-geofence
+          npm run test:hrm-staff-audit
+      - name: Technician dispatch and tenant licensing foundations
+        run: |
+          node scripts/test-field-dispatch.mjs
+          node scripts/test-international-foundation.mjs
       - name: Selected customer payment form and action menu settings
         run: |
           node scripts/test-billing-pay-prefill.mjs

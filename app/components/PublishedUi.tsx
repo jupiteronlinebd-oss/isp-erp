@@ -1,6 +1,5 @@
 import {NavLink,useLocation} from "react-router";
-import {translateText} from "../locales";
-import {destinations,iconText,routeKey,type StaffUi} from "../lib/ui-catalog";
+import {destinations,iconText,label,routeKey,type StaffUi} from "../lib/ui-catalog";
 import type {UiNavItem,UiPaint,UiTheme} from "../lib/ui-types";
 type Lang="en"|"bn";
 const shadows={none:"none",soft:"0 2px 8px #14273d15",medium:"0 5px 16px #14273d24",deep:"0 10px 30px #14273d35"};
@@ -16,7 +15,7 @@ export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  const path=n.routeKey&&destinations[n.routeKey]?.path,route=path==="/settings/customizer"?path+"?tab=menu":path,name=n.label[lang]||n.label.en;
  if(path && path.startsWith("/modules/mikrotik/telemetry/"))return null;
  const text=<><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{name}</>;
- return n.children.length?<details key={n.key} className="j-nav-parent" open={containsCurrent(n)}><summary data-menu-key={n.key}>{text}</summary><div className="j-subnav">{route&&<NavLink end to={route}>{path==="/customers"?translateText("Client List",lang):path==="/billing/list"?translateText("Billing List",lang):path==="/modules/settings"?(lang==="bn"?"অ্যাডমিন ও নিরাপত্তা":"Admin & Security"):(lang==="bn"?"সারসংক্ষেপ":"Overview")}</NavLink>}<PublishedMenu items={n.children} lang={lang}/></div></details>:route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
+ return n.children.length?<details key={n.key} className="j-nav-parent" open={containsCurrent(n)}><summary data-menu-key={n.key}>{text}</summary><div className="j-subnav">{route&&<NavLink end to={route}>{path==="/customers"?label("Client List")[lang]:path==="/billing/list"?label("Billing List")[lang]:path==="/modules/settings"?(lang==="bn"?"অ্যাডমিন ও নিরাপত্তা":"Admin & Security"):(lang==="bn"?"সারসংক্ষেপ":"Overview")}</NavLink>}<PublishedMenu items={n.children} lang={lang}/></div></details>:route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
  })}</>;
 }
 export function PageWidgets({ui,path,lang}:{ui:StaffUi;path:string;lang:Lang}){

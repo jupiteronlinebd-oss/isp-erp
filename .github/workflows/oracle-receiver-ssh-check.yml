@@ -1,3 +1,4 @@
+# Cost control: self-hosted execution only; see AI_RULES.md.
 name: Verify Oracle receiver SSH (read only)
 
 on:
@@ -14,7 +15,10 @@ permissions:
 jobs:
   ssh-check:
     if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == 526)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, oracle-dnsb-log]
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 5
     steps:
       - name: Checkout reviewed main for aggregate inspection
@@ -34,18 +38,21 @@ jobs:
             echo "::error::Missing ORACLE_DEPLOY_SSH_KEY, ORACLE_SSH_KNOWN_HOSTS, or ORACLE_DEPLOY_HOST"
             exit 1
           fi
-          mkdir -m 700 -p ~/.ssh
-          printf '%s\n' "$ORACLE_DEPLOY_SSH_KEY" > ~/.ssh/oracle_deploy_key
-          printf '%s\n' "$ORACLE_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/oracle_deploy_key ~/.ssh/known_hosts
-          ssh-keygen -y -f ~/.ssh/oracle_deploy_key >/dev/null
-          ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" \
+          umask 077
+          ORACLE_SSH_DIR="$(mktemp -d "$RUNNER_TEMP/oracle-ssh.XXXXXXXX")"
+          printf 'ORACLE_SSH_DIR=%s\n' "$ORACLE_SSH_DIR" >> "$GITHUB_ENV"
+          trap 'rm -rf -- "$ORACLE_SSH_DIR"' ERR
+          printf '%s\n' "$ORACLE_DEPLOY_SSH_KEY" > "$ORACLE_SSH_DIR/oracle_deploy_key"
+          printf '%s\n' "$ORACLE_SSH_KNOWN_HOSTS" > "$ORACLE_SSH_DIR/known_hosts"
+          chmod 600 "$ORACLE_SSH_DIR/oracle_deploy_key" "$ORACLE_SSH_DIR/known_hosts"
+          ssh-keygen -y -f "$ORACLE_SSH_DIR/oracle_deploy_key" >/dev/null
+          ssh -F /dev/null -o UserKnownHostsFile="$ORACLE_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -i "$ORACLE_SSH_DIR/oracle_deploy_key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" \
             'set -eu; test "$(whoami)" = ubuntu; test -f /opt/jupiterbd-collector/config/receiver.env; test -f /opt/jupiterbd-collector/data/receiver.db; sudo -n tar --version >/dev/null; sudo -n install --version >/dev/null; sudo -n mkdir --version >/dev/null; sudo -n chmod --version >/dev/null; sudo -n docker compose -f /opt/jupiterbd-collector/compose.yaml --project-directory /opt/jupiterbd-collector ps >/dev/null; curl --fail --silent --show-error --max-time 5 http://127.0.0.1:18080/health'
           echo 'Oracle SSH, sudo preflight and read-only receiver health check succeeded'
           # Only operator-dispatched main runs may inspect the broader host.
           # No credentials, config contents, process command lines or raw logs.
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
-            ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'bash -s' <<'REMOTE'
+            ssh -F /dev/null -o UserKnownHostsFile="$ORACLE_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -i "$ORACLE_SSH_DIR/oracle_deploy_key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'bash -s' <<'REMOTE'
           set -eu
           echo '== Expected private configuration presence (no contents) =='
           for file in /etc/jupiterbd/olt-collector.json /etc/jupiterbd/olt-collector.env /etc/jupiterbd/switch-collector.json /etc/jupiterbd/mikrotik-api-ssl.json; do
@@ -61,7 +68,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 -' < tools/oracle-receiver/host_service_inventory.py
+          ssh -F /dev/null -o UserKnownHostsFile="$ORACLE_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -i "$ORACLE_SSH_DIR/oracle_deploy_key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 -' < tools/oracle-receiver/host_service_inventory.py
       - name: Inspect existing receiver with shared read-only preflight
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
@@ -71,7 +78,7 @@ jobs:
           set -euo pipefail
           # Run the existing checked-in helper via stdin; do not copy or install files.
           # A permission failure stays visible; never escalate privileges to read logs.
-          ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 - --db /opt/jupiterbd-collector/data/receiver.db --limit 20' < tools/oracle-receiver/log_report_preflight.py
+          ssh -F /dev/null -o UserKnownHostsFile="$ORACLE_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -i "$ORACLE_SSH_DIR/oracle_deploy_key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 - --db /opt/jupiterbd-collector/data/receiver.db --limit 20' < tools/oracle-receiver/log_report_preflight.py
       - name: Verify Oracle to ERP HTTPS and authentication guard (read only)
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
@@ -80,4 +87,14 @@ jobs:
         run: |
           set -euo pipefail
           # Existing pinned SSH path, one unauthenticated HTTPS GET. No ingestion.
-          ssh -i ~/.ssh/oracle_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 - --erp-connectivity' < tools/oracle-receiver/host_service_inventory.py
+          ssh -F /dev/null -o UserKnownHostsFile="$ORACLE_SSH_DIR/known_hosts" -o GlobalKnownHostsFile=/dev/null -i "$ORACLE_SSH_DIR/oracle_deploy_key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12 "ubuntu@$ORACLE_DEPLOY_HOST" 'python3 - --erp-connectivity' < tools/oracle-receiver/host_service_inventory.py
+      - name: Remove per-run SSH credentials
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${ORACLE_SSH_DIR:-}" in
+            "$RUNNER_TEMP"/oracle-ssh.*) rm -rf -- "$ORACLE_SSH_DIR" ;;
+            "") ;;
+            *) echo "::error::Refusing cleanup outside the per-run SSH directory"; exit 1 ;;
+          esac
