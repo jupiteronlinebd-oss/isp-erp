@@ -138,6 +138,20 @@ assert.equal(sectionLinks('staff',['billing.view']).length,0);
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
 assert.ok(!sectionLinks('staff',['billing.view']).includes('/network/online-clients?view=network'));
+const managerPath='/modules/mikrotik';
+const toolsNav=(pathname,allowed=()=>true,permissions=['network.mikrotik.view'])=>renderToStaticMarkup(React.createElement(
+  networkNavModule.NetworkManagementNav,{role:'staff',permissions,pathname,hash:'',lang:'en',t:value=>value,allowed}));
+const managerNav=toolsNav(managerPath);
+assert.match(managerNav,/<details><summary>Monitoring tools<\/summary>/);
+assert.doesNotMatch(managerNav,/nm-primary|Network Management|href="\/modules\/mikrotik"/);
+for(const path of [managerPath+'/telemetry/setup',managerPath+'/telemetry/live','/network/packet-loss']){
+  assert.ok(managerNav.includes('href="'+path+'"'));
+  assert.ok(toolsNav(path).includes('href="'+managerPath+'"'));
+}
+assert.equal(toolsNav(managerPath,()=>false),'');
+assert.equal(toolsNav(managerPath,()=>true,['customers.view']),'');
+assert.doesNotMatch(toolsNav(managerPath,to=>to!=='/network/packet-loss'),/Packet Loss History/);
+assert.match(toolsNav('/network/packet-loss'),/href="\/network\/packet-loss\/targets"/);
 const renderNetworkView=search=>renderToStaticMarkup(React.createElement(networkNavModule.NetworkManagementNav,{role:'staff',permissions:['customers.view'],pathname:'/network/online-clients',hash:'',search,lang:'en',t:value=>value}));
 const compactNav=renderNetworkView('?view=network&q=sample');
 assert.match(compactNav,/href="\/network\/online-clients\?view=network"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients\?view=network"/);

@@ -7,8 +7,6 @@ export const mikrotikDestinations = [
   {to:"/network/packet-loss", label:"Packet Loss History"}
 ] as const;
 
-export const mikrotikMenuItems=mikrotikDestinations.filter(link=>link.to!=="/modules/mikrotik/telemetry/setup");
-
 export const navGroups: { title: string; items: NavItem[] }[] = [
   { title: "MAIN MENU", items: [
     { to: "/", label: "Dashboard", icon: "⌂", end: true },
@@ -46,7 +44,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       { to: "/network/devices", catalogIndex:7, label: "Network & Device Management" },
       { to: "/network", catalogIndex:0, label: "Network Diagram" },
       { to: "/network/ip-management", catalogIndex:2, label: "IP Management" },
-      { to: "/modules/mikrotik", catalogIndex:4, label: "MikroTik", children: mikrotikMenuItems },
+      { to: "/modules/mikrotik", catalogIndex:4, label: "MikroTik" },
       { to: "/modules/olts", catalogIndex:5, label: "OLT Management", children: [
         { to: "/network/nms", label: "Enterprise NMS & FTTH" },
         { to: "/network/olt-dashboard", label: "OLT Dashboard" },
@@ -128,14 +126,12 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/security-geofence",label:"VPN Guard"},
       {to:"/settings",label:"Anti-Copy & Export Controls"},
       {to:"/configuration/package",label:"2-Mode Package Form"},
-      {to:"/modules/mikrotik",label:"Router Offline Queue & Dead Router Recovery"},
-      {to:"/settings/billing-grace",label:"Permission-Wise Grace Limit"}
+      {to:"/settings/billing-grace",catalogIndex:20,label:"Permission-Wise Grace Limit"}
     ] },
 
     {to:"/settings/payments",label:"Payment Gateways"},
-    {to:"/modules/mikrotik",label:"MikroTik"},
-    {to:"/modules/olts",label:"OLT & Fiber"},
-    {to:"/modules/sms",label:"SMS & Messaging"},
+    {to:"/modules/olts",catalogIndex:14,label:"OLT & Fiber"},
+    {to:"/modules/sms",catalogIndex:15,label:"SMS & Messaging"},
   ]},
 ];
 

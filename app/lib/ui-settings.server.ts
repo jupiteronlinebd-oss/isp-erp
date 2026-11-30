@@ -1,6 +1,5 @@
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
-import {mikrotikMenuItems} from "./ui-navigation";
-import {destinations,routeKey as pathKey,label,defaultMenu,defaultUi,capability,type StaffUi} from "./ui-catalog";
+import {destinations,routeKey as pathKey,defaultMenu,defaultUi,capability,type StaffUi} from "./ui-catalog";
 import {safeBillReceiveDesign} from "./bill-receive-design";
 import {validateUi} from "./ui-contract";
 import type {UiConfig,UiNavItem} from "./ui-types";
@@ -33,6 +32,25 @@ export async function requireUi(env:UiEnv,request:Request,permission:string){
  if(request.method!=="GET"&&(!isSameOrigin(request)||request.method!=="POST"))throw new Response("Invalid request",{status:403});
  return staff;
 }
+// Only retire shipped shortcuts with their original destination. User-created items retain their identity.
+function compactPublishedRouterMenu(items:UiNavItem[]):UiNavItem[]{
+ const manager=pathKey("/modules/mikrotik");
+ const canonicalKey="nav0.4.4";
+ const isManager=(item:UiNavItem)=>item.key===canonicalKey&&item.routeKey===manager;
+ const hasCanonical=(nodes:UiNavItem[]):boolean=>nodes.some(n=>isManager(n)||hasCanonical(n.children));
+ const suppressAliases=hasCanonical(items);
+ const childRoutes=[manager,pathKey("/modules/mikrotik/telemetry/live"),pathKey("/network/packet-loss")];
+ function visit(nodes:UiNavItem[],parent?:UiNavItem):UiNavItem[]{
+   return nodes.flatMap(n=>{
+     const alias=suppressAliases&&n.routeKey===manager&&(n.key==="nav0.13"||n.key==="nav0.11.19");
+     const shortcut=parent?.routeKey===manager&&childRoutes.some((route,i)=>n.routeKey===route&&n.key===parent.key+"."+i);
+     const children=visit(n.children,n);
+     if(alias||shortcut)return children.length?[{...n,routeKey:null,children}]:[];
+     return [{...n,children}];
+   });
+ }
+ return visit(items);
+}
 export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config}:Snapshot,permissionFor?:((path:string,method:string)=>string|null),controls:Record<string,string>={}):Promise<StaffUi>{
  const entries=revision?(await db.prepare("SELECT p.permission_key FROM erp_ui_capabilities c JOIN permissions p ON p.id=c.permission_id").all<{permission_key:string}>()).results:[];
  const managed=new Set(entries.map(r=>r.permission_key));
@@ -63,25 +81,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
   return allowed("menu",key)&&!["locked","default_off"].includes(controls["menu."+key]);
  }
  const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>legacyGroupAllowed(n)&&n.visible&&allowed("menu",n.key)&&controls["menu."+n.key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+n.key]!=="default_off")).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
- // Older published layouts stored the MikroTik manager as a leaf. Keep published labels,
- // explicit hidden links and capability checks when exposing its former workspace tabs.
- const configuredPaths=new Set<string>();
- function collectPaths(items:UiNavItem[]){
-   for(const n of items){if(n.routeKey){const path=destinations[n.routeKey]?.path;if(path)configuredPaths.add(path.split("#")[0]);}collectPaths(n.children);}
- }
- collectPaths(config.navigation.items);
- let expanded=false;
- function legacyRouterMenu(items:UiNavItem[]):UiNavItem[]{
-   return items.map(n=>{
-     if(n.children.length)return {...n,children:legacyRouterMenu(n.children)};
-     if(expanded||!n.visible||n.routeKey!==pathKey("/modules/mikrotik")||!allowed("menu",n.key)||!mayVisit(n.routeKey))return n;
-     const children=mikrotikMenuItems.filter(link=>!configuredPaths.has(link.to)).map(link=>({
-       key:n.key+"."+mikrotikMenuItems.indexOf(link),label:label(link.label),icon:"network",routeKey:pathKey(link.to),visible:true,children:[]
-     }));
-     expanded=true;return children.length?{...n,children}:n;
-   });
- }
- const configuredMenu=config.navigation.items.length?legacyRouterMenu(config.navigation.items):defaultMenu();
+ const configuredMenu=config.navigation.items.length?compactPublishedRouterMenu(config.navigation.items):defaultMenu();
  const navigation={...config.navigation,items:menu(configuredMenu)};
  return {revision,billReceiveDesign:safeBillReceiveDesign(config.billReceiveDesign),customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),

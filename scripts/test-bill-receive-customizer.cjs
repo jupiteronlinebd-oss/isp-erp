@@ -20,7 +20,7 @@ const catalog={destinations:{},fonts:[defaults.theme.typography.fontFamily],widg
 const staff1={staffId:1,role:'admin',permissions:['*']};
 const staff2={staffId:2,role:'staff',permissions:['ui.customize']};
 const actors={'1':staff1,'2':staff2,'3':{staffId:3,role:'staff',permissions:[]}};
-const auth={getStaffSession:(_env,req)=>actors[req.headers.get('x-test-actor')]||null,
+const auth={getStaffSession:async(_env,req)=>actors[req.headers.get('x-test-actor')]||null,
   hasPermission:(actor,key)=>actor.permissions.includes('*')||actor.permissions.includes(key),
   isSameOrigin:req=>req.headers.get('origin')===new URL(req.url).origin};
 const db=new DatabaseSync(':memory:');
@@ -43,7 +43,7 @@ DB.prepare=(sql)=>{const prepared=original(sql);return {...prepared,...prepared.
 async function main(){
   const generated=await import('../app/lib/ui-schema.generated.js');
   const contract=compile('app/lib/ui-contract.ts',{'./ui-schema.generated.js':{...generated,__esModule:true},'./ui-catalog':catalog,'./bill-receive-design':bill});
-  const service=compile('app/lib/ui-settings.server.ts',{'./auth.server':auth,'./ui-navigation':{mikrotikMenuItems:[]},'./ui-catalog':catalog,
+  const service=compile('app/lib/ui-settings.server.ts',{'./auth.server':auth,'./ui-catalog':catalog,
     './ui-contract':contract,'./bill-receive-design':bill});
   const save=(id,op,config,base=null,version=0,origin='https://erp.example',restore)=> service.persist({DB},new Request('https://erp.example/api/ui-settings',
     {method:'POST',headers:{'x-test-actor':id,'content-type':'application/json',origin},body:JSON.stringify({op,config,base,version,restore,requestId:crypto.randomUUID()})}));
