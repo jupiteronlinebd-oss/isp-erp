@@ -1,3 +1,5 @@
+import {RouterCardReadings} from "../components/RouterCardReadings";
+import {AddVendorProfile} from "../components/AddVendorProfile";
 import {useEffect,useState} from "react";
 import {useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-router";
 import {getStaffSession,type AuthEnv} from "../lib/auth.server";
@@ -23,6 +25,7 @@ export default function Devices(){
  const data=useLoaderData<typeof loader>() as Inventory,revalidate=useRevalidator();
  const [filter,setFilter]=useState<Family|"all">("all"),[selected,select]=useState(""),[tab,openTab]=useState<Tab>("setup");
  const [form,edit]=useState<Device|"new"|null>(null),[settings,configure]=useState<string[]|null>(null),[notice,report]=useState(""),[busy,pending]=useState(false);
+ const [vendorOpen,openVendor]=useState(false);
  const [batch,refresh]=useState(0),[result,records]=useState<Records|null>(null),[page,setPage]=useState(0),[link,setLink]=useState<Row|null>(null),[client,setClient]=useState("");
  const [checked,check]=useState<Row[]>([]);
  const permitted=(key:string)=>allowed(data.disabled,key);
@@ -48,19 +51,20 @@ export default function Devices(){
  const selectedRows=(r:Row)=>checked.some(x=>x.name===r.name&&x.kind===r.kind&&x.id===r.id);
  const setDone=()=>{edit(null);report("Device saved.");void revalidate.revalidate();refresh(n=>n+1)};
  return <section className="mk-workspace"><header className="mk-w-head"><h1>Network &amp; Device Management</h1><div>
- {data.canAdmin&&<button onClick={()=>configure([...data.disabled])}>Visibility settings</button>} {view==="setup"&&data.canAdd.length>0&&<button className="mk-w-primary" onClick={()=>edit("new")}>+ Add Device</button>}
+ {data.canAdmin&&view==="setup"&&permitted("action.vendor_profiles")&&data.vendors.some(v=>["switch","olt"].includes(v.family))&&<button onClick={()=>openVendor(true)}>+ Add Vendor Profile</button>} {data.canAdmin&&<button onClick={()=>configure([...data.disabled])}>Visibility settings</button>} {view==="setup"&&data.canAdd.length>0&&<button className="mk-w-primary" onClick={()=>edit("new")}>+ Add Device</button>}
  {view==="setup"&&permitted("action.sync")&&shown.some(d=>showAction("sync",d))&&<button disabled={busy} onClick={()=>void run(async()=>{const messages=[];for(const d of shown.filter(d=>showAction("sync",d)&&["pull","both"].includes(d.direction))){try{messages.push(d.name+" · "+await operation(d,"sync"))}catch(e){messages.push(d.name+" · "+(e instanceof Error?e.message:"Failed"))}}return messages.join(" / ")})}>Sync All Now</button>}</div></header>
  <div className="mk-w-split"><aside aria-label="Device filter"><h2>Devices</h2>{(["all",...Object.keys(families)] as ("all"|Family)[]).filter(k=>k==="all"||data.vendors.some(v=>v.family===k)).map(k=><button key={k} aria-pressed={filter===k} onClick={()=>{setFilter(k);select("");report("")}}>{k==="all"?"All devices":families[k]}</button>)}
  {view!=="setup"&&shown.map(d=><button key={identity(d)} aria-current={current===d?"page":undefined} onClick={()=>select(identity(d))}>{d.name}</button>)}</aside>
  <main><nav aria-label="Device workspace">{visibleTabs.map(k=><button key={k} aria-current={view===k?"page":undefined} onClick={()=>{openTab(k);report("")}}>{tabs[k]}</button>)}</nav>
  {notice&&<p role="status">{notice}</p>}
+ {vendorOpen&&<WorkspaceDialog title="Add Vendor Profile" close={()=>openVendor(false)}><AddVendorProfile vendors={data.vendors} close={()=>openVendor(false)} saved={name=>{openVendor(false);report(name+" added to the device vendor list.");void revalidate.revalidate()}}/></WorkspaceDialog>}
  {view==="setup"?<div className="mk-w-grid">{!shown.length&&<p>No devices in this scope.</p>}{shown.map(d=><article key={identity(d)}>
- <header><div><h3>{d.name}</h3><small>{[d.vendor,d.role,d.location].filter(Boolean).join(" · ")}</small></div><strong className="mk-w-pill" data-online={d.online===true}>{d.online===null?"Unverified":d.online?"Online":"Offline"}</strong></header>
- <div className="mk-w-modes">{d.modes.filter(x=>x.enabled).map((m,i)=><span key={m.key} className="mk-w-pill">{i+1}. {deviceModes[m.key]}</span>)}</div>
- <dl>{Object.entries(d.metrics).map(([k,val])=><div key={k}><dt>{k}</dt><dd>{val??"—"}</dd></div>)}<div><dt>Last observation</dt><dd>{d.seen??"—"}</dd></div><div><dt>Polling interval</dt><dd>{d.interval?d.interval+" s":"—"}</dd></div></dl>
- <footer>{showAction("probe",d)&&<button disabled={busy} onClick={()=>void run(()=>operation(d,"probe"))}>Test connection</button>}
- {d.family==="mikrotik"&&showAction("installer",d)&&d.modes.some(m=>m.enabled&&m.key==="outbound_agent")&&<a href={"/modules/mikrotik?router_id="+d.id+"&installer=1"}>2-Script setup</a>}
- {visibleTabs.includes("discovery")&&<button onClick={()=>choose(d,"discovery")}>Auto-discovery</button>}{showAction("edit",d)&&<button onClick={()=>edit(d)}>Edit</button>}{showAction("sync",d)&&<button disabled={busy} onClick={()=>void run(()=>operation(d,"sync"))}>Sync now</button>}</footer></article>)}</div>:
+ <header><div><h3>{d.name}</h3><small>{[d.vendor,d.role,d.location].filter(Boolean).join(" · ")}</small></div><strong className="device-pill" data-status={d.online===true?"Active":d.online===false?"Offline":"Standby"}>{d.online===null?"Unverified":d.online?"Online":"Offline"}</strong></header>
+ {d.card?<RouterCardReadings data={d.card} modes={d.modes.filter(m=>m.enabled).map(m=>({key:m.key,label:deviceModes[m.key]}))} interval={d.interval}/>:<><div className="mk-w-modes">{d.modes.filter(x=>x.enabled).map((m,i)=><span key={m.key} className="mk-w-pill">{i+1}. {deviceModes[m.key]}</span>)}</div>
+ <dl>{Object.entries(d.metrics).map(([k,val])=><div key={k}><dt>{k}</dt><dd>{val??"—"}</dd></div>)}<div><dt>Last observation</dt><dd>{d.seen??"—"}</dd></div><div><dt>Polling interval</dt><dd>{d.interval?d.interval+" s":"—"}</dd></div></dl></>}
+ <footer>{showAction("probe",d)&&<button disabled={busy} onClick={()=>void run(()=>operation(d,"probe"))}>Test Connection</button>}
+ {d.family==="mikrotik"&&showAction("installer",d)&&d.modes.some(m=>m.enabled&&m.key==="outbound_agent")&&<a href={"/modules/mikrotik?router_id="+d.id+"&installer=1"}>2-Script Installer</a>}
+ {visibleTabs.includes("discovery")&&<button onClick={()=>choose(d,"discovery")}>Auto-Discovery</button>}{showAction("edit",d)&&<button onClick={()=>edit(d)}>Edit</button>}{showAction("sync",d)&&<button className="mk-w-primary" disabled={busy} onClick={()=>void run(()=>operation(d,"sync"))}>Sync Now</button>}</footer></article>)}</div>:
  current&&view?<><div className="mk-w-toolbar"><h2>{tabs[view]} · {current.name}</h2>
  {view==="discovery"&&showAction("sync",current)&&<button disabled={busy} onClick={()=>void run(()=>operation(current,"sync"))}>Sync inventory</button>}
  {current.family==="mikrotik"&&view==="clients"&&showAction("export",current)&&result?.rights?.update&&result.policy?.push&&<button disabled={!checked.length||busy} onClick={()=>void run(()=>operation(current,"export",{ids:checked.map(r=>r.id)}))}>Export selected</button>}

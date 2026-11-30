@@ -1,3 +1,4 @@
+import {subscriberCounts} from "./router-card";
 import {neighborFields,parseNeighbors} from "./mikrotik-neighbors";
 import {withNativeApi} from "./mikrotik-native.server";
 import {installationTenant} from "./installation-identity.server";
@@ -90,6 +91,7 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
     const mode=routes.find(r=>r.mode_key===key);
     if(key!=="api_ssl"&&!mode?.enabled)continue;
     let objects:InventoryObject[];
+    let sessions:unknown=null;
     let neighbors:ReturnType<typeof parseNeighbors>|null=null;
     try{
       const collect=async(call:Rest)=>{
@@ -104,6 +106,9 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
               disabled:[true,"true","yes"].includes(row.disabled)?1:[false,"false","no"].includes(row.disabled)?0:null});
           }
         }
+        if(policy.metrics.includes("active")){
+          try{sessions=await call("/ppp/active?.proplist=name,service&service=pppoe")}catch{sessions=null}
+        }
         if(policy.neighbors!==false){
           try{neighbors=parseNeighbors(await call("/ip/neighbor?.proplist="+neighborFields.join(",")))}catch{neighbors=null}
         }
@@ -115,6 +120,11 @@ export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:n
     const statements=[env.DB.prepare(`INSERT INTO mikrotik_sync_snapshots(tenant_id,router_id,generation,collected_at,transport)
       VALUES(?,?,?,datetime('now'),?) ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,
       collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`).bind(tenant,id,generation,key,previous?.generation??null)];
+    const counts=subscriberCounts(objects.filter(o=>o.kind==="pppoe"),sessions);
+    statements.push(env.DB.prepare(`INSERT INTO mikrotik_pppoe_card_samples(tenant_id,router_id,generation,total,online,offline,disabled)
+      SELECT tenant_id,router_id,generation,?,?,?,? FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=? AND generation=?
+      ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,total=excluded.total,online=excluded.online,offline=excluded.offline,disabled=excluded.disabled`)
+      .bind(counts.total,counts.online,counts.offline,counts.disabled,tenant,id,generation));
     for(let offset=0;offset<objects.length;offset+=100){
       const part=JSON.stringify(objects.slice(offset,offset+100));
       statements.push(env.DB.prepare(`INSERT INTO mikrotik_sync_objects(tenant_id,router_id,generation,kind,name,profile,disabled)

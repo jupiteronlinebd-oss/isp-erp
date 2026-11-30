@@ -17,19 +17,43 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
   CREATE TABLE nms_onu_pppoe_mappings(onu_id UNIQUE,customer_id,pppoe_username,confidence);
   UPDATE branches SET name='Branch '||id;UPDATE pops SET name='POP '||id;`);
  const ddl=readFileSync("migrations/2026-12-06-network-device-workspace.sql","utf8");await base(db,ddl);await base(db,ddl);
+ const catalogDDL=readFileSync("migrations/2026-12-07-network-vendor-profiles.sql","utf8");await base(db,catalogDDL);await base(db,catalogDDL);
  const scope=await deviceContext(env,admin),key=crypto.randomUUID().replaceAll("-","").repeat(2);
  const mode=key=>({key,enabled:true,host:"device.example.test",port:"8671",username:"operator",secret:"fixture only",verify:true});
- const saved={};for(const [vendor,modeKeys] of [["huawei",["netconf","snmp3"]],["cisco",["ssh"]],["juniper",["restconf"]],["vsol_olt",["snmp2"]],["linux",["heartbeat"]]]){
+ const {vendors,addVendorProfile}=require("../app/lib/network-vendors.server.ts");
+ const profile={name:"Independent Networks",family:"switch",modes:["snmp3","ssh"]};
+ const custom=await addVendorProfile(db,scope,profile),customOlt=await addVendorProfile(db,scope,{name:"Regional OLT",family:"olt",modes:["snmp2"]});
+ assert((await vendors(db,scope.tenant)).some(v=>v.key==="generic_snmp_ssh"));
+ assert((await vendors(db,scope.tenant)).some(v=>v.key===custom.key));
+ assert(!(await vendors(db,"other")).some(v=>v.key===custom.key));
+ await assert.rejects(addVendorProfile(db,scope,{...profile,name:profile.name.toUpperCase()}),e=>e.status===409);
+ await assert.rejects(addVendorProfile(db,{...scope,access:{...scope.access,head:false}},profile),e=>e.status===403);
+ await assert.rejects(addVendorProfile(db,{...scope,disabled:["action.vendor_profiles"]},profile),e=>e.status===403);
+ await assert.rejects(addVendorProfile(db,scope,{...profile,name:"Invalid",modes:["olt_web"]}),e=>e.status===400);
+ const saved={};for(const [vendor,modeKeys] of [[custom.key,["ssh"]],[customOlt.key,["snmp2"]],["huawei",["netconf","snmp3"]],["cisco",["ssh"]],["juniper",["restconf"]],["vsol_olt",["snmp2"]],["linux",["heartbeat"]]]){
    const input={name:"Test "+vendor,vendorKey:vendor,role:"Branch",branch_id:1,pop_id:5,direction:"both",interval:43,retries:2,revision:0,modes:modeKeys.map(mode),requestId:crypto.randomUUID()};
    const result=await saveDevice(env,scope,input);assert(result.id);saved[vendor]={...input,id:result.id,revision:result.revision};
  }
+ const {readRouterCard}=require("../app/lib/router-card.server.ts");
+ const {workspacePolicy}=require("../app/lib/mikrotik-workspace.server.ts");
+ const router=await db.prepare("SELECT id FROM erp_mikrotik_routers WHERE is_active=1 ORDER BY id LIMIT 1").first("id");
+ const source=await workspacePolicy(db,scope.tenant,router);source.policy.metrics=["poll","cpu","active","ram","version","publicIp","tunnelIp","uptime"];
+ source.policy.routes.forEach(r=>r.enabled=true);source.policy.interval=60;
+ const collection={monitoring:true,discovery:true,graph:true,ping:true};
+ const reads=async(tenant=scope.tenant,rights=true)=>readRouterCard(db,tenant,router,source,collection,rights);
+ assert.equal((await reads()).counts.total,null);
+ await db.prepare("INSERT INTO mikrotik_sync_snapshots VALUES(?,?,?,CURRENT_TIMESTAMP,?)").bind(scope.tenant,router,"card","direct_rest").run();
+ await db.prepare("INSERT INTO mikrotik_pppoe_card_samples VALUES(?,?,?,?,?,?,?)").bind(scope.tenant,router,"card",45,29,16,8).run();
+ const card=await reads();assert.deepEqual(card.counts,{total:45,online:29,offline:16,disabled:8});
+ assert.equal(card.states.direct_rest,"Active");assert.equal(card.states.snmp,"Standby");assert.equal(card.online,true);
+ assert.equal((await reads("another")).counts.total,null);assert.equal((await reads(scope.tenant,false)).counts,null);
  const h=saved.huawei;await assert.rejects(saveDevice(env,scope,{...h,modes:[mode("olt_web")]}),e=>e.status===400);
  const raw=await db.prepare("SELECT config_json FROM network_workspace_devices WHERE device_id=?").bind(h.id).first("config_json");assert(!raw.includes("fixture only"));
  const actor={...admin,staffId:2,role:"staff"};assert(!(await deviceInventory(env,await deviceContext(env,actor))).devices.some(d=>d.family==="switch"&&d.id===h.id));
  await assert.rejects(saveDevice(env,await deviceContext(env,actor),h),e=>e.status===403);
  await db.prepare("INSERT INTO nms_olt_onus(olt_device_id,status,last_seen_at) VALUES(?,'online',CURRENT_TIMESTAMP),(?,'los',CURRENT_TIMESTAMP)").bind(saved.vsol_olt.id,saved.vsol_olt.id).run();
  await db.prepare("INSERT INTO nms_metric_samples(device_id,entity_kind,metric_key,metric_value,source_timestamp) VALUES(?,'device','CPU %',17,CURRENT_TIMESTAMP),(?,'device','CPU %',39,CURRENT_TIMESTAMP)").bind(h.id,saved.cisco.id).run();
- const visible=await deviceInventory(env,scope);assert.equal(visible.devices.find(d=>d.family==="olt").metrics["ONUs LOS"],1);
+ const visible=await deviceInventory(env,scope);assert.equal(visible.devices.find(d=>d.id===saved.vsol_olt.id&&d.family==="olt").metrics["ONUs LOS"],1);
  assert.equal(visible.devices.find(d=>d.family==="switch"&&d.id===h.id).metrics["CPU %"],17);
  assert.equal(visible.devices.find(d=>d.family==="switch"&&d.id===saved.cisco.id).metrics["CPU %"],39);
  const task={id:h.id,family:"switch",op:"sync",requestId:crypto.randomUUID()};await deviceOperation(env,scope,task);await deviceOperation(env,scope,task);

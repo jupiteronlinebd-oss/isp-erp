@@ -1,0 +1,65 @@
+import {agentOnline} from "./mikrotik-cascade.server";
+import type {workspacePolicy} from "./mikrotik-workspace.server";
+import type {RouterCardData,SubscriberCounts,LinkStatus} from "./router-card";
+import type {CollectionPolicy} from "./mikrotik-collection.server";
+
+type Source=Awaited<ReturnType<typeof workspacePolicy>>;
+type Health={mode:string;status:string;checked_at:string;public_ip:string|null;tunnel_ip:string|null;version:string|null};
+type Telemetry={version:string|null;cpu:number|null;total:number|null;free:number|null;uptime:string|null;seen:string};
+type Measurement=Partial<Telemetry>&{mode:string;checkedAt:string};
+const ms=(s?:string|null)=>s?Date.parse(s.includes("T")?s:s.replace(" ","T")+"Z"):NaN;
+function newest(...dates:(string|null|undefined)[]){return dates.filter((s):s is string=>Number.isFinite(ms(s))&&ms(s)<=Date.now()).sort((a,b)=>ms(b)-ms(a))[0]??null}
+export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean):Promise<RouterCardData>{
+  const {policy,legacy}=source;
+  const present=(key:string)=>policy.routes.some(r=>r.enabled&&r.key===key);
+  const row=await db.prepare(`SELECT
+    (SELECT json_object('seen',t.received_at,'version',t.routeros_version,'cpu',t.cpu_load,'total',t.total_memory,'free',t.free_memory,'uptime',t.uptime)
+      FROM network_router_telemetry t JOIN network_ingest_routers n ON n.id=t.router_id WHERE n.mikrotik_router_id=r.id AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1) telemetry,
+    (SELECT measurement FROM mikrotik_sync_monitor WHERE tenant_id=i.tenant_id AND router_id=r.id) monitor,
+    (SELECT json_group_array(json_object('mode',mode,'status',status,'checked_at',checked_at,'public_ip',public_ip,'tunnel_ip',tunnel_ip,'version',version))
+      FROM mikrotik_sync_health WHERE tenant_id=i.tenant_id AND router_id=r.id) health,
+    (SELECT json_object('total',c.total,'online',c.online,'offline',c.offline,'disabled',c.disabled)
+      FROM mikrotik_pppoe_card_samples c JOIN mikrotik_sync_snapshots s USING(tenant_id,router_id,generation) WHERE c.tenant_id=i.tenant_id AND c.router_id=r.id) counts,
+    (SELECT collected_at FROM mikrotik_sync_snapshots s WHERE s.tenant_id=i.tenant_id AND s.router_id=r.id) collected,
+    (SELECT transport FROM mikrotik_sync_snapshots s WHERE s.tenant_id=i.tenant_id AND s.router_id=r.id) transport,
+    (SELECT observed_at FROM mikrotik_sync_observations WHERE tenant_id=i.tenant_id AND router_id=r.id) observed,
+    (SELECT active_pppoe FROM mikrotik_sync_observations WHERE tenant_id=i.tenant_id AND router_id=r.id) active
+    FROM erp_mikrotik_routers r JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=? WHERE r.id=? AND r.is_active=1
+    AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id)`).bind(tenant,id)
+    .first<{telemetry:string|null;monitor:string|null;health:string;counts:string|null;collected:string|null;transport:string|null;observed:string|null;active:number|null}>();
+  const monitoring=collection.monitoring;
+  const telemetry:Telemetry|null=monitoring&&row?.telemetry?JSON.parse(row.telemetry):null;
+  const receipt:Measurement|null=monitoring&&row?.monitor?JSON.parse(row.monitor):null;
+  const monitor=receipt&&present(receipt.mode)?receipt:null;
+  const health:Health[]=JSON.parse(row?.health??"[]").filter((h:Health)=>present(h.mode)).sort((a:Health,b:Health)=>ms(b.checked_at)-ms(a.checked_at));
+  const states:Record<string,LinkStatus>={},polls:(string|null|undefined)[]=[];
+  const fresh=(s:string|null|undefined)=>!!s&&(policy.interval?Date.now()-ms(s)>=0&&Date.now()-ms(s)<=policy.interval*1000:agentOnline(s));
+  for(const r of policy.routes.filter(r=>r.enabled)){
+    const mode=legacy.find(l=>l.mode_key===r.key),h=health.find(h=>h.mode===r.key);
+    const discovery=collection.discovery&&row?.transport===r.key?row.collected:null;
+    const check=newest(discovery,h?.checked_at,monitor?.mode===r.key?monitor.checkedAt:null,mode?.last_seen_at,mode?.last_checked_at);
+    const failed=!!check&&(h?.checked_at===check?h.status==="failed":mode?.last_checked_at===check&&["unreachable","disconnected"].includes(mode.health_status));
+    const success=!!check&&!failed&&(discovery===check||h?.checked_at===check&&h.status==="verified"||monitor?.mode===r.key&&monitor.checkedAt===check||mode?.last_seen_at===check||mode?.health_status==="connected");
+    states[r.key]=failed?"Offline":success&&fresh(check)?"Active":"Standby";
+    if(success)polls.push(check);
+  }
+  const successful=health.filter(h=>h.status==="verified"),seen=newest(telemetry?.seen,monitor?.checkedAt,collection.discovery?row?.collected:null,...polls);
+  const latestMonitor=monitor&&(!telemetry||ms(monitor.checkedAt)>=ms(telemetry.seen));
+  const a=latestMonitor?monitor:telemetry,b=latestMonitor?telemetry:monitor;
+  const ram=[a,b].find(x=>x?.total!=null&&x.free!=null&&x.free>=0&&x.total>=x.free);
+  const data:Record<string,string|number|null>={};
+  if(policy.metrics.includes("version"))data.RouterOS=a?.version??b?.version??successful.find(h=>h.version)?.version??null;
+  if(policy.metrics.includes("publicIp"))data["Public IP"]=successful.find(h=>h.public_ip)?.public_ip??null;
+  if(policy.metrics.includes("tunnelIp"))data["Tunnel IP"]=successful.find(h=>h.tunnel_ip)?.tunnel_ip??null;
+  if(monitoring&&policy.metrics.includes("cpu"))data["CPU %"]=a?.cpu??b?.cpu??null;
+  if(monitoring&&policy.metrics.includes("ram"))data["RAM used / total"]=ram?Math.round((ram.total!-ram.free!)/1048576)+" / "+Math.round(ram.total!/1048576)+" MiB":null;
+  if(monitoring&&policy.metrics.includes("uptime"))data.Uptime=a?.uptime??b?.uptime??null;
+  if(policy.metrics.includes("poll"))data["Last Poll"]=seen;
+  let counts:SubscriberCounts|null=null;
+  if(mayViewCounts&&monitoring&&policy.metrics.includes("active")){
+    counts=collection.discovery&&row?.counts?JSON.parse(row.counts):{total:null,online:null,offline:null,disabled:null};
+    if(counts&&counts.total===null&&present("outbound_agent")&&fresh(row?.observed))counts.online=row?.active??null;
+  }
+  const online=Object.values(states).includes("Active")||fresh(seen)?true:seen||Object.values(states).includes("Offline")?false:null;
+  return {states,online,seen:policy.metrics.includes("poll")?seen:null,metrics:data,counts};
+}

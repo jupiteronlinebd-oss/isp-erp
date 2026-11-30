@@ -1,3 +1,7 @@
+import {readRouterCard} from "./router-card.server";
+import {routerCollection} from "./mikrotik-collection.server";
+import {effectiveRouterPolicy} from "./device-visibility.server";
+import {vendors} from "./network-vendors.server";
 import {deviceOverrides} from "./device-visibility.server";
 import {featureEnabled} from "./enterprise-controls.server";
 import {hardwareAccess} from "./hardware-permissions.server";
@@ -31,10 +35,6 @@ export async function deviceWorkspaceVisible(env:Env,actor:StaffSession){
 function viewMode({cipher,...mode}:StoredMode,edit:boolean):Mode {
   return {...mode,host:edit?mode.host:"",port:edit?mode.port:"",username:edit?mode.username:"",profile:edit?mode.profile:undefined,hasSecret:edit&&!!cipher};
 }
-async function vendors(db:D1Database):Promise<Vendor[]>{
-  const rows=await db.prepare("SELECT vendor_key,label,family,modes_json FROM network_workspace_vendors ORDER BY rowid").all<{vendor_key:string;label:string;family:Family;modes_json:string}>();
-  return rows.results.map(v=>({key:v.vendor_key,label:v.label,family:v.family,modes:JSON.parse(v.modes_json)}));
-}
 const scopedInventory=`SELECT d.id,d.name,lower(coalesce(d.device_type,d.type)) kind,coalesce(d.vendor,d.brand,'') brand,
  d.branch_id,d.pop_id,coalesce(p.name,b.name,'') location,d.firmware_version,d.last_seen,m.config_json,m.role,m.vendor_key,m.revision
  FROM network_devices d JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
@@ -52,7 +52,7 @@ async function writeScope(env:Env,s:Scope,f:Family,place:Place,edit:boolean){
   if(!s.access.head&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id IS ?) AND access_level IN ('write','full') UNION ALL SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=? AND pop_id=? AND ? IS NULL LIMIT 1").bind(s.actor.staffId,place.branch_id,place.pop_id,s.actor.staffId,place.pop_id,place.branch_id).first())return unavailable(403,"Location requires write access.");
 }
 export async function deviceInventory(env:Env,s:Scope):Promise<Inventory>{
-  const db=env.DB,catalog=await vendors(db);
+  const db=env.DB,catalog=await vendors(db,s.tenant);
   if(!s.access.head&&!Object.keys(families).some(f=>s.grant(f as Family,"view")))return unavailable(403,"Device access required.");
   const [legacy,routers,branches,pops]=await Promise.all([
     db.prepare(scopedInventory+" ORDER BY d.name").bind(s.tenant).all<InventoryRow>(),
@@ -87,19 +87,13 @@ export async function deviceInventory(env:Env,s:Scope):Promise<Inventory>{
   }
   for(const r of routers.results){
     if(!s.grant("mikrotik","view",r))continue;
-    const {policy}=await workspacePolicy(db,s.tenant,r.id);
-    const metrics:Device["metrics"]={};
-    const t=await db.prepare(`SELECT t.routeros_version,t.cpu_load,t.uptime,t.free_memory,t.total_memory FROM network_router_telemetry t JOIN network_ingest_routers n ON n.id=t.router_id WHERE n.is_active=1 AND n.mikrotik_router_id=? ORDER BY t.received_at DESC LIMIT 1`).bind(r.id).first<{routeros_version:string;cpu_load:number;uptime:string;free_memory:number;total_memory:number}>();
-    if(t){if(policy.metrics.includes("version"))metrics["RouterOS"]=t.routeros_version;if(policy.metrics.includes("cpu"))metrics["CPU %"]=t.cpu_load;if(policy.metrics.includes("uptime"))metrics.Uptime=t.uptime;if(policy.metrics.includes("ram")&&t.free_memory!=null&&t.total_memory!=null)metrics["RAM used / total (bytes)"]=(t.total_memory-t.free_memory)+" / "+t.total_memory}
-    if(policy.metrics.includes("active")&&hasPermission(s.actor,"customers.view")){
-      const counts=await db.prepare(`SELECT count(o.name) total,sum(o.disabled) disabled FROM mikrotik_sync_snapshots s LEFT JOIN mikrotik_sync_objects o ON o.tenant_id=s.tenant_id AND o.router_id=s.router_id AND o.generation=s.generation AND o.kind='pppoe' WHERE s.tenant_id=? AND s.router_id=? GROUP BY s.generation`).bind(s.tenant,r.id).first<{total:number;disabled:number|null}>();
-      const active=await db.prepare("SELECT active_pppoe FROM mikrotik_sync_observations WHERE tenant_id=? AND router_id=?").bind(s.tenant,r.id).first<number>("active_pppoe");
-      metrics["Total PPPoE"]=counts?.total??null;metrics["Active PPPoE"]=active;metrics["Disabled PPPoE"]=counts?counts.disabled??0:null;
-    }
+    const source=await workspacePolicy(db,s.tenant,r.id);
+    const policy=effectiveRouterPolicy(source.policy,s.disabled);
+    const card=await readRouterCard(db,s.tenant,r.id,{...source,policy},await routerCollection(db,"inventory",r.id),hasPermission(s.actor,"customers.view"));
     devices.push({id:r.id,name:r.name,family:"mikrotik",vendor:"MikroTik RouterOS",vendorKey:"mikrotik",role:r.role??"Router",branch_id:r.branch_id,pop_id:r.pop_id,location:r.location,
-      modes:policy.routes.filter(m=>allowed(s.disabled,"mode."+m.key)).map(m=>({...m,username:"",host:"",port:"",verify:true})),interval:policy.interval,retries:policy.retries,direction:policy.pull?(policy.push?"both":"pull"):policy.push?"push":"off",revision:0,seen:r.seen,online:null,canEdit:s.grant("mikrotik","edit",r)&&allowed(s.disabled,"action.edit"),metrics});
+      modes:policy.routes.filter(m=>allowed(s.disabled,"mode."+m.key)).map(m=>({...m,username:"",host:"",port:"",verify:true})),interval:policy.interval,retries:policy.retries,direction:policy.pull?(policy.push?"both":"pull"):policy.push?"push":"off",revision:0,seen:card.seen,online:card.online,card,canEdit:s.grant("mikrotik","edit",r)&&allowed(s.disabled,"action.edit"),metrics:card.metrics});
   }
-  for(const d of devices){const when=d.seen?Date.parse(d.seen.includes("T")?d.seen:d.seen.replace(" ","T")+"Z"):NaN;d.online=d.interval&&Number.isFinite(when)?Date.now()-when<=d.interval*1000:null}
+  for(const d of devices){if(d.card)continue;const when=d.seen?Date.parse(d.seen.includes("T")?d.seen:d.seen.replace(" ","T")+"Z"):NaN;d.online=d.interval&&Number.isFinite(when)?Date.now()-when<=d.interval*1000:null}
   const canAdd=(Object.keys(families) as Family[]).filter(f=>s.grant(f,"view")&&s.grant(f,"add")&&allowed(s.disabled,"action.add"));
   return {devices:devices.sort((a,b)=>a.name.localeCompare(b.name)),vendors:catalog.filter(v=>s.grant(v.family,"view")).map(v=>({...v,modes:v.modes.filter(m=>allowed(s.disabled,"mode."+m))})),disabled:s.disabled,canAdmin:s.access.head,canClients:hasPermission(s.actor,"customers.view"),canUpdateClients:hasPermission(s.actor,"customers.update"),canAdd,roles:["Core","Gateway","Branch","POP","OLT"],
     branches:branches.results.filter(b=>s.access.head||s.access.grants.some(g=>g.branch_id===b.id)),
@@ -107,7 +101,7 @@ export async function deviceInventory(env:Env,s:Scope):Promise<Inventory>{
 }
 export type DeviceInput={id?:number;name:string;vendorKey:string;role:string;branch_id:number|null;pop_id:number|null;revision:number;direction:string;interval:number;retries:number;modes:Mode[];requestId:string};
 export async function saveDevice(env:Env,s:Scope,v:DeviceInput){
-  const db=env.DB,catalog=await vendors(db),vendor=catalog.find(a=>a.key===v.vendorKey);
+  const db=env.DB,catalog=await vendors(db,s.tenant),vendor=catalog.find(a=>a.key===v.vendorKey);
   if(!vendor||vendor.family==="mikrotik"||!s.grant(vendor.family,"view")||!allowed(s.disabled,v.id?"action.edit":"action.add"))return unavailable(403,"Device configuration unavailable.");
   if(v.id!==undefined&&(!Number.isSafeInteger(v.id)||v.id<1))return unavailable(400,"Invalid device ID.");
   if(!v||typeof v.name!=="string"||!v.name.trim()||v.name.length>128||!["Core","Branch","POP","Gateway","OLT"].includes(v.role)||!["both","push","pull","off"].includes(v.direction)||

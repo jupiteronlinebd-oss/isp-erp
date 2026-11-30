@@ -1,3 +1,4 @@
+import {readRouterCard} from "../lib/router-card.server";
 import {deviceOverrides,effectiveRouterPolicy} from "../lib/device-visibility.server";
 import {monitorPath,snmpProfile,saveSnmpProfile} from "../lib/mikrotik-monitor.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
@@ -59,7 +60,8 @@ export async function loader({request,context}:LoaderFunctionArgs){
   const page=Number(url.searchParams.get("page")??0);
   const records=await workspaceRows(db,tenant,id,tab,access.head,page,rights.clients);
   const neighbors=tab==="discovery"&&policy.neighbors!==false?await readNeighbors(db,tenant,id,page,policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)):null;
-  return response({neighbors,policy,revision,health,snmp,monitor,collector:collector?.transport==="api"?collector:null,activeCount:observation,legacy:legacy.filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled)),rights,collection,
+  const card=tab==="routers"?await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients):null;
+  return response({card,neighbors,policy,revision,health,snmp,monitor,collector:collector?.transport==="api"?collector:null,activeCount:observation,legacy:legacy.filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled)),rights,collection,
    telemetry:telemetry?Object.fromEntries(Object.entries(telemetry).filter(([key])=>({
      routeros_version:policy.metrics.includes("version"),uptime:policy.metrics.includes("uptime"),cpu_load:policy.metrics.includes("cpu"),
      total_memory:policy.metrics.includes("ram"),free_memory:policy.metrics.includes("ram"),received_at:policy.metrics.includes("poll")

@@ -27,7 +27,7 @@ INSERT INTO erp_mikrotik_routers VALUES (1,'fixture','r.invalid',NULL,'ops','','
 INSERT INTO mikrotik_router_agent_tokens VALUES(1,1,NULL,'original');
 INSERT INTO customers VALUES(1,'local','pppoe',1,NULL,NULL,'active',1,2),(2,'outside','pppoe',1,NULL,NULL,'active',2,9);
 INSERT INTO mikrotik_agent_commands(id,router_id,customer_id,operation,status) VALUES(11,1,1,'sync','pending'),(12,1,2,'sync','failed');`);
-for(const f of ["0157_mikrotik_connection_mode_health.sql","2026-12-05-mikrotik-sync-workspace.sql","2026-12-05-mikrotik-sync-workspace.sql"])sql.exec(readFileSync("migrations/"+f,"utf8"));
+for(const f of ["0157_mikrotik_connection_mode_health.sql","2026-12-05-mikrotik-sync-workspace.sql","2026-12-05-mikrotik-sync-workspace.sql","2026-12-06-network-device-workspace.sql","2026-12-07-network-vendor-profiles.sql"])sql.exec(readFileSync("migrations/"+f,"utf8"));
 const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"ab".repeat(32)};
 (async()=>{
  const tenant=await tenantForWorkspace(env);
@@ -55,10 +55,13 @@ const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"ab".
    if(u.hostname==="tunnel.example.org")throw Error("unreachable");
    assert(!u.searchParams.get(".proplist").includes("password"));
    if(u.pathname.endsWith("/ip/neighbor")) return neighborReply===null?new Response(null,{status:403}):Response.json(neighborReply);
+   if(u.pathname.endsWith("/ppp/active"))return Response.json([{name:"unmapped-ppp",service:"pppoe"},{name:"unmapped-ppp",service:"pppoe"},{name:"radius",service:"pppoe"}]);
    const values=u.pathname.endsWith("/secret")?[{name:"unmapped-ppp",service:"pppoe",disabled:"false",profile:"Home"}]:
      u.pathname.endsWith("/user")?[{name:"guest",disabled:"true"}]:[{name:"sample"}];return Response.json(values)};
  const result=await discoverRouter(env,tenant,1,p);assert.equal(result.transport,"direct_rest");assert.equal(result.count,5);
  assert.equal(calls[0],"tunnel.example.org/rest/ppp/secret");assert.deepEqual((await workspaceRows(db,tenant,1,"unmapped",true)).map(r=>r.name),["guest","unmapped-ppp"]);
+ const counts=sql.prepare("SELECT total,online,offline,disabled FROM mikrotik_pppoe_card_samples WHERE tenant_id=? AND router_id=1").get(tenant);
+ assert.deepEqual({...counts},{total:1,online:1,offline:0,disabled:0});
  const neighbors=()=>readNeighbors(db,tenant,1,0);
  assert.deepEqual((await neighbors()).rows.map(n=>n.protocols),[["CDP","LLDP"],[]]);
  assert.equal((await readNeighbors(db,"another",1,0)).rows.length,0);
