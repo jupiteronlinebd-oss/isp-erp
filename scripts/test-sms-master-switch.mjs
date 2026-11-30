@@ -65,7 +65,7 @@ const monthly=read("app/lib/monthly-billing.server.ts");
 const auto=monthly.match(/INSERT OR IGNORE INTO invoice_notification_queue \(invoice_id, channel\)\s+SELECT i.id, 'sms'[\s\S]*?(?=`\)\.bind)/)?.[0];
 assert.ok(auto);
 const dispatch=read("workers/app.ts");
-const select=dispatch.match(/SELECT q\.id,q\.invoice_id,q\.channel,q\.attempts[\s\S]*?(?=`\)\.bind\(limit\))/)?.[0];
+const select=dispatch.match(/SELECT q\.id,q\.invoice_id,q\.channel,q\.attempts[\s\S]*?(?=`\)\.bind\(smsAllowed\?1:0,limit\))/)?.[0];
 const claim=dispatch.match(/UPDATE invoice_notification_queue SET status='sending',attempts=attempts\+1[\s\S]*?(?=`\))/)?.[0];
 assert.ok(select&&claim);
 setting(key,"0");
@@ -73,11 +73,11 @@ assert.equal(sql.prepare(auto).run("fixture",1).changes,0);
 setting(key,"1");
 assert.equal(sql.prepare(auto).run("fixture",1).changes,1);
 sql.exec("INSERT INTO invoice_notification_queue(invoice_id, channel) VALUES(1, 'email')");
-const sms=sql.prepare(select).all(25).find(r=>r.channel==="sms");
+const sms=sql.prepare(select).all(1,25).find(r=>r.channel==="sms");
 assert.ok(sms);
 setting(key,"0");
-assert.deepEqual(sql.prepare(select).all(25).map(x=>x.channel),["email"]);
-assert.equal(sql.prepare(claim).run(sms.id,sms.status,sms.attempts,sms.updated_at).changes,0);
+assert.deepEqual(sql.prepare(select).all(1,25).map(x=>x.channel),["email"]);
+assert.equal(sql.prepare(claim).run(sms.id,sms.status,sms.attempts,sms.updated_at,1).changes,0);
 assert.equal(sql.prepare("SELECT attempts FROM invoice_notification_queue WHERE channel='sms'").get().attempts,0);
 console.log("PASS: strict persisted ON, OFF/unknown/DB failure/final-check race block provider fetch, HTTPS only, masked logs, automatic queue SQL gates preserve email.");
 
@@ -94,10 +94,14 @@ sql.exec(`INSERT INTO invoice_notification_queue(id,invoice_id,channel,attempts,
  (15,1,'sms',0,'queued',datetime('now'),NULL),
  (16,1,'sms',0,'queued',datetime('now'),datetime('now','+1 hour')),
  (17,1,'sms',1,'sending',datetime('now'),NULL)`);
-let eligible=sql.prepare(select).all(25).map(r=>r.id);
+let eligible=sql.prepare(select).all(1,25).map(r=>r.id);
 for(const id of [10,11,12,16,17])assert.ok(!eligible.includes(id));
 for(const id of [13,14,15])assert.ok(eligible.includes(id));
-const claimById=id=>{const r=sql.prepare("SELECT * FROM invoice_notification_queue WHERE id=?").get(id);return sql.prepare(claim).run(r.id,r.status,r.attempts,r.updated_at).changes;};
+const claimById=(id,allowed=1)=>{const r=sql.prepare("SELECT * FROM invoice_notification_queue WHERE id=?").get(id);return sql.prepare(claim).run(r.id,r.status,r.attempts,r.updated_at,allowed).changes;};
+assert.ok(sql.prepare(select).all(0,25).every(r=>r.channel==="email"));
+assert.ok(sql.prepare(select).all(0,25).some(r=>r.id===13));
+assert.equal(claimById(15,0),0);
+assert.equal(sql.prepare("SELECT attempts FROM invoice_notification_queue WHERE id=15").get().attempts,0);
 for(const id of [10,11,12,16,17])assert.equal(claimById(id),0);
 assert.equal(sql.prepare(quarantine).run().changes,1);
 assert.deepEqual({...sql.prepare("SELECT status,last_error,next_attempt_at FROM invoice_notification_queue WHERE id=10").get()},{status:"failed",last_error:"SMS delivery uncertain; manual review required",next_attempt_at:null});
@@ -109,6 +113,35 @@ assert.equal(claimById(15),1);
 assert.equal(claimById(15),0);
 assert.match(dispatch,/const retryAt=row\.channel!=="sms"&&status==="failed"&&attempts<4/);
 console.log("PASS: ambiguous/stale/failed SMS cannot automatically replay; fresh SMS atomic claim and existing email recovery preserved.");
+
+// Execute the actual dispatch entry point against every installation policy.
+// No live provider or database is used. Managed/unknown policies must neither
+// quarantine SMS nor select/claim SMS rows, while still selecting email.
+const dispatchSource=dispatch.slice(dispatch.indexOf("async function dispatchInvoiceNotificationQueue("),dispatch.indexOf("\nexport default {",dispatch.indexOf("async function dispatchInvoiceNotificationQueue(")));
+assert.ok(dispatchSource.length>100);
+const dispatchJs=ts.transpileModule(dispatchSource+"\nexports.dispatch=dispatchInvoiceNotificationQueue;",{reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
+assert.deepEqual(dispatchJs.diagnostics,[]);
+const dispatchExports={};
+runInNewContext(dispatchJs.outputText,{exports:dispatchExports,URL,sendSms:()=>{throw Error("Unexpected SMS provider");},sendMonthlyBillingEmail:()=>{throw Error("Unexpected email provider");}});
+for(const [policy,allowed] of [
+ [{},false],
+ [{PAYMENT_POLICY_MODE:"central_managed",PAYMENT_POLICY_TENANT_ID:"tenant-b",PAYMENT_POLICY_DB:{}},false],
+ [{PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_TENANT_ID:"tenant-b"},false],
+ [{PAYMENT_POLICY_MODE:"owner_standalone",PAYMENT_POLICY_DB:{}},false],
+ [{PAYMENT_POLICY_MODE:"unknown"},false],
+ [{PAYMENT_POLICY_MODE:"owner_standalone"},true],
+]){
+ const operations=[];
+ const testDb={prepare(query){
+  const op={query,args:[]};operations.push(op);
+  return {bind(...args){op.args=args;return this;},async run(){return {meta:{changes:0}};},async all(){return {results:[]};}};
+ }};
+ await dispatchExports.dispatch({DB:testDb,...policy},25);
+ assert.equal(operations.length,allowed?2:1);
+ assert.equal(operations.some(o=>o.query.includes("SMS delivery uncertain")),allowed);
+ assert.deepEqual(operations.at(-1).args,[allowed?1:0,25]);
+}
+console.log("PASS: background SMS installation boundary: managed, missing and contradictory policies skip SMS quarantine, selection and claims; email selection preserved.");
 
 // Regression: the browser-facing template helper cannot resolve a server-only vault.
 const sharedSms=read("app/lib/sms.ts"), vaultSms=read("app/lib/sms-vault.server.ts");
