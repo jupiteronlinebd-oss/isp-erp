@@ -397,6 +397,42 @@ test('isolated ISP staging requires exact origin and matching D1, KV and every R
   a.unchangedSession();b.unchangedSession();
  }finally{a.close();b.close()}
 });
+test('transient D1 read retries recover without weakening authorization',async()=>{
+ const f=await fixture();try{
+  let attempts=0;f.failures.sql=null;
+  const original=f.env.DB.prepare;
+  f.env.DB.prepare=function(sql){const statement=original(sql);if(!sql.includes('FROM staff s'))return statement;return {...statement,bind(...args){const bound=statement.bind(...args);return {...bound,async first(){if(++attempts<=2)throw Error('D1 temporarily unavailable');return bound.first()}}}}};
+  assert.equal((await auth.getStaffSession(f.env,f.request(),false,{throwOnError:true}))?.staffId,11);assert.equal(attempts,3);
+  f.sqlite.exec('UPDATE hrm_staff_account_controls SET login_enabled=0');
+  assert.equal(await auth.getStaffSession(f.env,f.request()),null,'Revocation must remain authoritative');
+ }finally{f.close()}
+});
+test('session read retry preserves authoritative denial and never retries permanent schema faults',async()=>{
+ let n=0;
+ await assert.rejects(()=>auth.retrySessionRead(async()=>{n++;throw Error('D1_ERROR: no such table: fixture')}),/no such table/);
+ assert.equal(n,1);
+ const revoked=await auth.readSessionPair({async get(key){if(key==='revoked')return '1';throw Error('KV temporarily unavailable')}},'session','revoked');
+ assert.equal(revoked,null);
+ const absent=await auth.readSessionPair({async get(key){if(key==='session')return null;throw Error('KV temporarily unavailable')}},'session','revoked');
+ assert.equal(absent,null);
+ n=0;
+ await assert.rejects(()=>auth.retrySessionRead(async()=>{n++;throw Error('KV temporarily unavailable')}),e=>e instanceof auth.SessionReadUnavailable);
+ assert.equal(n,3);
+});
+test('staff and customer native requests cannot recover ambient cookies while session reads retry',async()=>{
+ const customer=loadTs('app/lib/client-auth.server.ts',{'./auth.server':auth});
+ const native=new Request(origin+'/',{headers:{'X-Jupiter-Mobile':'1',Cookie:'jupiter_session='+token+'; jupiter_client_session='+token}});
+ assert.equal(auth.readSessionToken(native),null);
+ assert.equal(customer.readClientSessionToken(native),null);
+ const req=new Request(origin+'/',{headers:{Cookie:'jupiter_client_session='+token}});
+ let reads=0,writes=0;
+ const env={CACHE:{async get(key){if(key.startsWith('client-auth:revoked:'))return null;return JSON.stringify({customerId:11})},async put(){writes++},async delete(){writes++}},DB:{prepare(){return {bind(){return {async first(){if(++reads<=2)throw Error('D1 temporarily unavailable');return {id:11,name:'Fixture',client_code:'fixture'}}}}}}}};
+ assert.equal((await customer.getClientSession(env,req,{throwOnError:true}))?.customerId,11);
+ assert.equal(reads,3);assert.equal(writes,0);
+ env.CACHE.get=async key=>key.startsWith('client-auth:revoked:')?'1':JSON.stringify({customerId:11});
+ assert.equal(await customer.getClientSession(env,req),null);
+ assert.equal(reads,3);assert.equal(writes,0);
+});
 let failed=0;
 for(const {name,run} of cases){try{await run();console.log('PASS '+name)}catch(error){failed++;console.error('FAIL '+name+'\n  '+error.message)}}
 console.log(`${cases.length-failed}/${cases.length} real session/location policy regressions passed`);

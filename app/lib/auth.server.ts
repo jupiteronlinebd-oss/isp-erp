@@ -4,6 +4,46 @@ export type AdminSession = StaffSession;
 // Finite, revocable session; no ten-minute inactivity expiry.
 export const SESSION_TTL_SECONDS=30*24*60*60;
 export const REMEMBER_SESSION_TTL_SECONDS=30*24*60*60;
+export class SessionReadUnavailable extends Error {}
+export function transientSessionFailure(error:unknown){
+ const message=error instanceof Error?error.message:String(error);
+ if(/no such (column|table)|syntax error|constraint|unauthorized|forbidden|permission denied/i.test(message))return false;
+ return /timeout|timed out|temporar|busy|locked|overload|network|connection (reset|lost)|internal error|D1_ERROR.*(?:reset|unavailable)|(?:KV|D1).*(?:429|503|rate limit)/i.test(message);
+}
+export async function readSessionPair(store:KVNamespace,key:string,revokedKey:string):Promise<string|null>{
+ const [raw,revoked]=await Promise.allSettled([retrySessionRead(()=>store.get(key)),retrySessionRead(()=>store.get(revokedKey))]);
+ if(raw.status==="fulfilled"&&!raw.value||revoked.status==="fulfilled"&&revoked.value==="1")return null;
+ if(raw.status==="rejected")throw raw.reason;
+ if(revoked.status==="rejected")throw revoked.reason;
+ return raw.value;
+}
+// Retry only idempotent reads on transient storage errors. Never retry mutations.
+export async function retrySessionRead<T>(read:()=>Promise<T>):Promise<T>{
+ for(let attempt=0;;attempt++){
+  try{return await read();}catch(error){
+   if(!transientSessionFailure(error))throw error;
+   if(attempt>=2)throw new SessionReadUnavailable(error instanceof Error?error.message:String(error));
+   // D1 reports overload in ten-second windows. Give the final read a fresh
+   // window and stagger callers while still checking the authoritative store.
+   const overload=sessionVerifyReason(error)==="D1_OVERLOAD";
+   const delay=overload&&attempt===1?10_000+Math.floor(Math.random()*1_000):attempt===0?200:500;
+   await new Promise<void>(resolve=>setTimeout(resolve,delay));
+  }
+ }
+}
+export function sessionVerifyReason(error:unknown):string{
+ const message=error instanceof Error?error.message:String(error);
+ if(/overload|too many resources/i.test(message))return "D1_OVERLOAD";
+ if(/LIKE or GLOB pattern too complex/i.test(message))return "D1_PATTERN_LIMIT";
+ if(/subrequest/i.test(message))return "SUBREQUEST_LIMIT";
+ if(/cpu time/i.test(message))return "CPU_LIMIT";
+ if(/KV.*(?:429|rate limit)|rate limit.*KV/i.test(message))return "KV_RATE_LIMIT";
+ if(/timeout|timed out/i.test(message))return "STORE_TIMEOUT";
+ if(/no such (?:column|table)/i.test(message))return "D1_SCHEMA";
+ if(/D1_ERROR/i.test(message))return "D1_ERROR";
+ if(/KV/i.test(message))return "KV_ERROR";
+ return "VERIFY_UNAVAILABLE";
+}
 const PASSWORD_ITERATIONS=100_000;
 function bytesToHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
 function hexToBytes(value:string):Uint8Array{if(!/^(?:[0-9a-f]{2})+$/i.test(value))throw new Error("Invalid encoded value");const bytes=new Uint8Array(value.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(value.slice(i*2,i*2+2),16);return bytes;}
@@ -20,7 +60,7 @@ export const GEO_VERIFICATION_TTL_MS=60_000;
 // The default alert-only policy records GPS without a hard session deadline.
 // Only an explicitly configured block policy can enforce GPS-based expiry.
 export async function staffGeoPolicyMode(env:AuthEnv,staffId:number):Promise<"disabled"|"alert"|"block">{
- const policy=await env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(staffId).first<{mode:string}>();
+ const policy=await retrySessionRead(()=>env.DB.prepare("SELECT mode FROM staff_geo_login_policies WHERE staff_id=?").bind(staffId).first<{mode:string}>());
  return policy?.mode==="block"?"block":policy?.mode==="disabled"?"disabled":"alert";
 }
 export async function createAdminSession(env:AuthEnv,staffId:number,rememberMe=false,geoEnforced=false):Promise<string>{
@@ -64,8 +104,8 @@ export const destroyStaffSession=destroyAdminSession;
 export async function currentStaffPermissions(db:D1Database,staffId:number,role:string):Promise<string[]>{
  if(role==="admin"||role==="super_admin")return ["*"];
  const [assigned,overrides]=await Promise.all([
-  db.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>(),
-  db.prepare("SELECT p.permission_key,o.allowed FROM hrm_staff_permission_overrides o JOIN permissions p ON p.id=o.permission_id WHERE o.staff_id=?").bind(staffId).all<{permission_key:string;allowed:number}>()
+  retrySessionRead(()=>db.prepare("SELECT DISTINCT p.permission_key FROM staff_role_assignments sra JOIN roles r ON r.id=sra.role_id JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE sra.staff_id=? AND rp.allowed=1").bind(staffId).all<{permission_key:string}>()),
+  retrySessionRead(()=>db.prepare("SELECT p.permission_key,o.allowed FROM hrm_staff_permission_overrides o JOIN permissions p ON p.id=o.permission_id WHERE o.staff_id=?").bind(staffId).all<{permission_key:string;allowed:number}>())
  ]);
  const effective=new Set((assigned.results||[]).map(p=>p.permission_key));
  for(const rule of overrides.results||[]){if(Number(rule.allowed)===1)effective.add(rule.permission_key);else effective.delete(rule.permission_key);}
@@ -74,13 +114,13 @@ export async function currentStaffPermissions(db:D1Database,staffId:number,role:
 export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=false,options:{throwOnError?:boolean}={}):Promise<StaffSession|null>{
  const token=readSessionToken(request);if(!token)return null;
  try{
-  const key="auth:session:"+token;const [stored,revoked]=await Promise.all([env.CACHE.get(key),env.CACHE.get("auth:revoked:"+token)]);if(!stored||revoked==="1")return null;
+  const key="auth:session:"+token;const stored=await readSessionPair(env.CACHE,key,"auth:revoked:"+token);if(!stored)return null;
   let parsed:{staffId?:number;createdAt?:number;geoEnforced?:boolean;lastActivityAt?:number;rememberMe?:boolean}|null;
   try{parsed=JSON.parse(stored)}catch{return null;}
   if(!parsed||typeof parsed!=="object")return null;
   const staffId=Number(parsed.staffId);
   if(!Number.isSafeInteger(staffId)||staffId<=0){await env.CACHE.delete(key);return null;}
-  const staff=await env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>();
+  const staff=await retrySessionRead(()=>env.DB.prepare("SELECT s.id,s.name,s.email,s.role,s.is_active,COALESCE(a.login_enabled,1) AS login_enabled,COALESCE(a.revoked_after_ms,0) AS revoked_after_ms FROM staff s LEFT JOIN hrm_staff_account_controls a ON a.staff_id=s.id WHERE s.id=?").bind(staffId).first<{id:number;name:string;email:string;role:string;is_active:number;login_enabled:number;revoked_after_ms:number}>());
   if(!staff||Number(staff.is_active)!==1||Number(staff.login_enabled)!==1||
    !Number.isFinite(Number(parsed.createdAt))||Number(parsed.createdAt)<=Number(staff.revoked_after_ms)){
    await env.CACHE.delete(key);return null;
@@ -91,7 +131,7 @@ export async function getStaffSession(env:AuthEnv,request:Request,touchActivity=
   const mode=parsed.geoEnforced&&!admin?await staffGeoPolicyMode(env,staffId):"disabled";
   if(mode==="block"){
    const digest=await digestHex(token);
-   const lastRecord=await env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>();
+   const lastRecord=await retrySessionRead(()=>env.DB.prepare("SELECT last_verified_ms FROM staff_geo_active_sessions WHERE session_digest=?").bind(digest).first<{last_verified_ms:number}>());
    const last=Number(lastRecord?.last_verified_ms||0);
    if(!last||Date.now()-last>GEO_VERIFICATION_TTL_MS){
     // This is a location-security expiry, not an attendance absence or payroll deduction.
