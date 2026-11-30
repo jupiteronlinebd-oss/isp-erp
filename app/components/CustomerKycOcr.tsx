@@ -592,7 +592,7 @@ export function CustomerContactCard({onBusyChange}:{onBusyChange:(busy:boolean)=
   let count=0;
   const cardPhone=fields.phone?.trim().replace(/[() .-]/g,"");
   const phoneField=cardPhone&&/^(?:\+?88)?01[3-9][0-9]{8}$/.test(cardPhone)?"mobile_number":"phone";
-  for(const [key,value] of [["name",fields.name],[phoneField,cardPhone],["email",fields.email]]){
+  for(const [key,value] of [["name",fields.name],[phoneField,cardPhone],["email",fields.email]] as const){
    const el=form?.elements.namedItem(key);
    if(!(el instanceof HTMLInputElement)||el.disabled||el.readOnly||el.value.trim()||!value)continue;
    if(key==="email"&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()))continue;
