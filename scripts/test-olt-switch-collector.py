@@ -15,6 +15,36 @@ class CollectorTests(unittest.TestCase):
                      "profile":{"onu.admin":{"oid":"1.3.6.1.4.1.99.1","values":{"1":"up","2":"down"}}}}
         self.secrets={"rw":{"user":"agent","authProtocol":"SHA-256","privProtocol":"AES","auth":"fixture-auth","priv":"fixture-priv"}}
 
+    def test_private_session_isolates_child_environment(self):
+        for version, credential, marker in (
+            ("2c", "fixture-community", 'defCommunity "fixture-community"'),
+            ("3", {"user":"fixture-user", "authProtocol":"SHA-256", "privProtocol":"AES",
+                   "auth":"fixture-auth", "priv":"fixture-priv"}, 'defAuthPassphrase "fixture-auth"'),
+        ):
+            with self.subTest(version=version), patch.dict(worker.os.environ, {
+                "ERP_TOKEN":"fixture-token", "LD_PRELOAD":"fixture-library", "PATH":"/untrusted",
+                "SNMP_PERSISTENT_DIR":"/untrusted", "HOME":"/untrusted",
+                "SNMPCONFPATH":"/untrusted"}, clear=True):
+                with worker.private_session(version, credential) as env:
+                    root = pathlib.Path(env["SNMPCONFPATH"])
+                    conf = root / "snmp.conf"
+                    self.assertEqual(set(env), {"PATH", "SNMPCONFPATH", "SNMP_PERSISTENT_DIR",
+                                                "HOME", "MIBS", "LC_ALL"})
+                    self.assertEqual(env["PATH"], worker.os.defpath)
+                    self.assertEqual(env["SNMP_PERSISTENT_DIR"], str(root))
+                    self.assertEqual(env["HOME"], str(root))
+                    self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(conf.stat().st_mode & 0o777, 0o600)
+                    self.assertIn(marker, conf.read_text())
+                    self.assertNotIn("fixture-token", repr(env))
+                    (root / "persistent-fixture").write_text("fixture")
+                self.assertFalse(root.exists())
+
+    def test_private_session_rejects_invalid_credentials_before_yield(self):
+        with self.assertRaises(ValueError):
+            with worker.private_session("2c", "invalid\ncredential"):
+                self.fail("Invalid session yielded")
+
     def test_legacy_write_jobs_never_touch_transport_or_ack(self):
         for operation in ("admin", "description", "unknown", None):
             p = {**self.policy, "job": {**self.policy["job"], "operation": operation}}

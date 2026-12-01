@@ -137,7 +137,11 @@ def private_session(version, credential):
         with open(os.open(filename, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
             for key, value in settings.items():
                 f.write(key + " " + quoted(value) + "\n")
-        yield dict(os.environ, SNMPCONFPATH=tmp, MIBS="", LC_ALL="C")
+        # Net-SNMP must not inherit ERP credentials, executable overrides or
+        # shared USM state from the collector process. Keep its state private
+        # to this read-only session, as in the existing Oracle inspector.
+        yield {"PATH": os.defpath, "SNMPCONFPATH": tmp, "SNMP_PERSISTENT_DIR": tmp,
+               "HOME": tmp, "MIBS": "", "LC_ALL": "C"}
 
 
 def target(policy, cfg):
