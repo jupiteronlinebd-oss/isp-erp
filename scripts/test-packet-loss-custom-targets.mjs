@@ -44,6 +44,43 @@ assert.ok(saveHandler.includes("const reloaded=await loadSites();"));
 assert.ok(saveHandler.includes('if(reloaded)setSiteMessage(isEdit?"Site updated.'));
 assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler.indexOf("if(reloaded)setSiteMessage("), "Show save confirmation only after successful list reload");
 
+// Exercise the actual saved-site GET function with deliberately reversed responses.
+{
+  const begin=page.indexOf(" const loadSites=");
+  const end=page.indexOf("\n useEffect(()=>{loadSites()",begin);
+  assert.ok(begin>=0&&end>begin,"Saved-site loader must be extracted from actual page");
+  assert.ok(page.includes("++siteLoadRevision.current;clearInterval(timer);"),"Cleanup invalidates outstanding reads");
+  const queued=[],siteLoadRevision={current:0};
+  let sites=[],error=false,message="";
+  const load=runInNewContext(stripTypeScriptTypes(page.slice(begin,end))+"\nloadSites;",{
+    fetch:()=>new Promise(resolve=>queued.push(resolve)),siteLoadRevision,
+    setSavedSites:value=>{sites=value;},setSiteSaveError:value=>{error=value;},
+    setSiteMessage:value=>{message=value;}
+  });
+  const success=targets=>({ok:true,json:async()=>({success:true,targets})});
+  const failure=()=>({ok:false,json:async()=>({success:false,error:"Fixture unavailable"})});
+  let older=load(),newer=load();
+  queued[1](success([{id:2,sync_status:"pending"}]));
+  assert.equal(await newer,true);
+  queued[0](success([]));
+  assert.equal(await older,false);
+  assert.equal(sites[0].sync_status,"pending","Older poll must not erase newly saved target");
+  older=load();newer=load();
+  queued[3](success([{id:2,sync_status:"synced"}]));await newer;
+  queued[2](failure());await older;
+  assert.equal(error,false);assert.equal(sites[0].sync_status,"synced");
+  older=load();newer=load();
+  queued[5](failure());assert.equal(await newer,false);
+  queued[4](success([]));await older;
+  assert.equal(error,true);assert.equal(message,"Fixture unavailable");assert.equal(sites.length,1);
+  older=load();siteLoadRevision.current++;
+  queued[6](success([]));await older;
+  assert.equal(sites.length,1);assert.equal(error,true);
+  newer=load();queued[7](success([{id:2,sync_status:"pending"}]));
+  assert.equal(await newer,true);assert.equal(error,false);
+  assert.equal(sites[0].sync_status,"pending");
+}
+
 // Isolated SQLite proof: a valid event from one router cannot mark a globally
 // configured site as synced for every active router. Confirm the raw ping
 // destination and receipt time, not a DB-side fallback or stale sample.
