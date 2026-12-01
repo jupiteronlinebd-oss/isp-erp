@@ -113,7 +113,7 @@ serial_input = oracle_form.split('name="serial"', 1)[1].split("/>", 1)[0]
 assert " required" not in serial_input and "RouterBOARD serial (optional)" in oracle_form
 assert 'oracleStatus.state==="passed"&&oracleStatus.serial_verification==="not_checked"' in oracle_form and "Serial not checked" in oracle_form
 setup_panel = Path("app/components/OracleSetupCard.tsx").read_text(encoding="utf-8")
-assert 'id="mikrotik-oracle-setup"' in setup_panel and "<OracleSetupCard/>" in page
+assert 'id="mikrotik-oracle-setup"' in setup_panel and "<OracleSetupCard/>" in Path("app/routes/network-ubuntu-collector.tsx").read_text(encoding="utf-8") and "await requireCollector(" in Path("app/routes/network-ubuntu-collector.tsx").read_text(encoding="utf-8") and "<OracleSetupCard/>" not in page
 assert 'operation: "oracle_sync_status"' in setup_panel and 'operation: "oracle_sync_installer"' in setup_panel
 assert "oracle_sync_replace_key" not in setup_panel and "device_id" not in setup_panel and "router_id" not in setup_panel
 assert "Run once on Oracle Ubuntu" in setup_panel and "Advanced setup" in oracle_form

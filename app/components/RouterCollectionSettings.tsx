@@ -12,11 +12,10 @@ const features = [
 
 export function CollectionPresetField({form}: {form?:string} = {}) {
   const { t } = useUiLanguage();
-  return <label className="router-collection-preset">{t("New router collection")}
-    <select name="collection_on" form={form} defaultValue="off">
-      <option value="off">{t("All off")}</option><option value="on">{t("All on")}</option>
-    </select>
-  </label>;
+  return <fieldset className="router-collection-preset"><legend>{t("Monitoring for this router")}</legend>
+    <input type="hidden" name="collection_fields" value="1" form={form}/>
+    {features.map(([key,title])=><label key={key}><input type="checkbox" form={form} name={"collect_"+key}/>{t(title)}</label>)}
+  </fieldset>;
 }
 
 type Saved = { policy: CollectionPolicy; version: string | null };

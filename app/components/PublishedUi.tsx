@@ -17,7 +17,7 @@ export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  }
  return <>{items.filter(n=>n.visible).map(n=>{
  const path=n.routeKey&&destinations[n.routeKey]?.path,route=path==="/settings/customizer"?path+"?tab=menu":path,name=n.label[lang]||n.label.en;
- if(route && route.split("#")[0]==="/modules/mikrotik/telemetry/setup")return null;
+ if(path && path.startsWith("/modules/mikrotik/telemetry/"))return null;
  const text=<><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{name}</>;
  if(!n.children.length)return route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
  const overview=path==="/customers"?label("Client List")[lang]

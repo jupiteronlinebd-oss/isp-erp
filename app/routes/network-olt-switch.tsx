@@ -1,17 +1,13 @@
 import {useEffect,useRef,useState} from "react";
-import {Link,useLoaderData,type LoaderFunctionArgs} from "react-router";
+import {useLoaderData,type LoaderFunctionArgs} from "react-router";
 import {inventory,staffScope,type OltEnv} from "../lib/olt-switch-inventory.server";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {categories,type Device,type Detail,type Inventory,type Reading} from "../lib/olt-switch";
-import {visibleNetworkSections} from "../components/NetworkManagementNav";
-import {hardwareAllowed,hardwareRouteRights} from "../lib/hardware-permissions";
 import {OltSwitchForm,VendorProfileForm,type MibVendor} from "../components/OltSwitchForm";
 import "./network-olt-switch.css";
 
-export async function loader({context,request}:LoaderFunctionArgs){const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request);const screens=visibleNetworkSections(s.actor.role,s.actor.permissions,path=>{
- const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>hardwareAllowed(s.access,r));
- }).map(section=>({id:section.id,label:section.label,bn:section.bn,to:section.links[0].to}));
- return {...await inventory(env,s),screens,showVendorProfiles:s.grant("olt","view")&&!s.disabled.includes("action.vendor_profiles")}}
+export async function loader({context,request}:LoaderFunctionArgs){const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request);
+ return {...await inventory(env,s),showVendorProfiles:s.grant("olt","view")&&!s.disabled.includes("action.vendor_profiles")}}
 const base="/api/olt-switches";
 async function api<T>(url:string,method="GET",body?:unknown,signal?:AbortSignal):Promise<T>{
  const res=await fetch(url,{method,credentials:"same-origin",cache:"no-store",signal,headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});
@@ -57,7 +53,6 @@ export default function OltSwitchPage(){
  {vendorForm&&initial.showVendorProfiles&&catalog.canManage&&<VendorProfileForm catalog={catalog.profiles} bn={bn} close={()=>openVendorForm(false)} save={async body=>{
    await api(base+"/vendor-profiles","POST",body);openVendorForm(false);retryCatalog(n=>n+1);notice(l("Vendor profile saved.","ভেন্ডর প্রোফাইল সংরক্ষিত হয়েছে।"));
  }}/>}
- <nav className="os-section" aria-label={l("Network sections","নেটওয়ার্ক সেকশন")}>{initial.screens.map(v=>v.id==="devices"?<strong key={v.id} aria-current="page">{bn?v.bn:v.label}</strong>:<Link key={v.id} to={v.to}>{bn?v.bn:v.label}</Link>)}{!initial.screens.some(v=>v.id==="devices")&&<strong aria-current="page">{l("OLT & Switch","OLT & Switch")}</strong>}</nav>
  <div className="os-kpis">{kpis.map(([name,n],i)=><div className={"os-kpi k"+i} key={name}><span>{name}</span><b>{n}</b></div>)}</div>
  <div className="os-split"><aside className="os-devices"><button aria-pressed={!id} onClick={()=>choose(null)}>{l("All Devices","সব ডিভাইস")} ({data.devices.length})</button>{categories.map((cat,i)=><section key={cat}><h3>{i+1}: {groupName(cat)} <small>{data.groups[cat].length}</small></h3>{data.groups[cat].map(dev=><button key={dev.id} aria-pressed={id===dev.id} onClick={()=>choose(dev)}><span aria-hidden="true">▤</span>{dev.name}<i className={"os-dot "+(dev.oper_status??"unknown")} aria-label={dev.oper_status??"unknown"}/></button>)}</section>)}</aside>
  <main className="os-inspector"><header><h2>{id?l("Live Inspector & Controls","লাইভ ইন্সপেক্টর ও কন্ট্রোল"):l("All Devices","সব ডিভাইস")}</h2><button disabled={busy} onClick={()=>void sync().catch(e=>setError(e.message))}>{l("Refresh","রিফ্রেশ")}</button></header>

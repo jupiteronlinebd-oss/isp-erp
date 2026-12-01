@@ -35,7 +35,7 @@ export async function loader({context,request}:LoaderFunctionArgs) {
   const exportSettings=head?await exportPolicy(context.cloudflare.env):null;
   const exportAlerts=exportSettings?.tenant?(await (context.cloudflare.env as AuthEnv).DB.prepare("SELECT actor_staff_id,created_at FROM erp_audit_logs WHERE action='export.owner_alert' AND entity_id=? ORDER BY id DESC LIMIT 10").bind(exportSettings.tenant).all<{actor_staff_id:number;created_at:string}>()).results:[];
   return {
-    exportSettings,exportAlerts,
+    exportSettings,exportAlerts,canManageLists:hasPermission(session,"settings.list_layout.manage"),
     enterprise:head?(await enterpriseFeatures(context.cloudflare.env)).filter(f=>!f.locked):[],
     canUseTurbo:["customers.view","customers.update","network.mikrotik.manage"].every(p=>hasPermission(session,p))&&await featureEnabled(context.cloudflare.env,"night_boost"),
     canUseRetention:hasPermission(session,"customers.retention.manage")&&await featureEnabled(context.cloudflare.env,"churn_optical"),
@@ -75,6 +75,8 @@ export default function MasterSettings(){
     {data.enterprise.length>0&&<details><summary>Enterprise features / এন্টারপ্রাইজ ফিচার</summary>
       {data.enterprise.map(f=><Form key={f.id+String(f.enabled)} method="post"><input type="hidden" name="feature" value={f.id}/>
        <label>{f.label} · {f.enabled?"ON":"OFF"} <select name="mode" defaultValue="inherit"><option value="inherit">Use ISP default</option><option value="on">ON</option><option value="off">OFF</option></select></label> <button>Save</button></Form>)}</details>}
+    {data.canManageLists && menuVisible("/settings/list-layout/clients") && <Link to="/settings/list-layout/clients" data-menu-key={token("/settings/list-layout/clients")?.key}>{t("Client List Settings")}</Link>}
+    {data.canManageLists && menuVisible("/settings/list-layout/billing") && <Link to="/settings/list-layout/billing" data-menu-key={token("/settings/list-layout/billing")?.key}>{t("Billing List Settings")}</Link>}
     {data.canPostJournal&&menuVisible("/finance/journal")&&<Link to="/finance/journal">Accounting &amp; VAT journal</Link>}
     {data.canSetShifts&&menuVisible("/settings/attendance-shifts")&&<Link to="/settings/attendance-shifts">Attendance modes</Link>}
     {data.canUseField&&menuVisible("/field/tasks")&&<Link to="/field/tasks">Field dispatch</Link>}

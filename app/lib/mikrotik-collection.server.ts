@@ -1,9 +1,8 @@
+import {collectionFeatures,collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
+export {collectionFeatures,collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 import type {StaffSession} from "./auth.server";
 
-export const collectionFeatures=["discovery","ping","graph","monitoring"] as const;
-export type CollectionPolicy=Record<typeof collectionFeatures[number],boolean>;
 export type RouterKind="inventory"|"telemetry";
-export const collectionPreset=(enabled:boolean):CollectionPolicy=>({discovery:enabled,ping:enabled,graph:enabled,monitoring:enabled});
 export const collectionKeyPrefix="network.mikrotik.collection.";
 export function validCollection(value:unknown):value is CollectionPolicy{
   return typeof value==="object" && value!==null && !Array.isArray(value)
@@ -59,4 +58,19 @@ export async function manageRouterCollection(db:D1Database,session:StaffSession,
   ]);
   return result.meta.changes===1?json({success:true,policy:change.policy,version:value})
     :json({success:false,error:"Router location or settings changed. Reload this router before saving."},409);
+}
+
+// routerAccess authorizes the inventory id before this query.
+export async function readRouterLiveReadings(db:D1Database,id:number,policy:CollectionPolicy){
+  const sender="SELECT id FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1";
+  const fresh="julianday(source_timestamp) BETWEEN julianday('now','-3 minutes') AND julianday('now') AND julianday(received_at) BETWEEN julianday('now','-3 minutes') AND julianday('now')";
+  const [pings,traffic]=await Promise.all([
+    policy.ping?db.prepare(`WITH samples AS (SELECT target_key,target_label,latency_ms,packet_loss,status,
+      row_number() OVER(PARTITION BY target_key ORDER BY julianday(source_timestamp) DESC,id DESC) AS pos
+      FROM network_router_ping_samples WHERE router_id IN (${sender}) AND ${fresh})
+      SELECT target_key,target_label,latency_ms,packet_loss,status FROM samples WHERE pos=1 ORDER BY target_key`).bind(id).all():null,
+    policy.graph?db.prepare(`SELECT rx_bps,tx_bps FROM network_traffic_samples WHERE router_id IN (${sender}) AND interface_name='aggregate' AND ${fresh}
+      ORDER BY julianday(source_timestamp) DESC,id DESC LIMIT 1`).bind(id).first():null
+  ]);
+  return {...(policy.ping&&{pings:pings?.results??[]}),...(policy.graph&&{traffic})};
 }
