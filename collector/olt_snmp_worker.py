@@ -53,12 +53,39 @@ def endpoint(config):
     return url.geturl()
 
 
+def response_json(resp, op):
+    # Poll includes a sealed grant and vendor profile; receipts are small.
+    limit = 1024 * 1024 if op == "poll" else 8192
+    raw = resp.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Oversized collector response")
+    # HTTPResponse.read(amt) may return an incomplete Content-Length body
+    # without raising. Treat that as transport loss, not a valid receipt.
+    remaining = getattr(resp, "length", None)
+    if isinstance(remaining, int) and remaining > 0:
+        raise http.client.IncompleteRead(raw, remaining)
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Ambiguous collector response")
+            result[key] = value
+        return result
+    def finite_number(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("Invalid collector response number")
+        return number
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
+                      parse_float=finite_number, parse_constant=finite_number)
+
+
 def post(config, op, **data):
     payload = json.dumps({"device_id": config["device_id"], "op": op, **data}).encode()
     req = urllib.request.Request(endpoint(config), data=payload, headers={
         "Content-Type": "application/json", "Authorization": "Bearer " + config["token"]})
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=positive(config["request_timeout_sec"])) as resp:
-        reply = json.load(resp)
+        reply = response_json(resp, op)
     if not isinstance(reply, dict):
         raise ValueError("Invalid collector response")
     if op in ("ack", "telemetry") and reply.get("accepted") is not True:

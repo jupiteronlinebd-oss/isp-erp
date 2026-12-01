@@ -362,5 +362,49 @@ class CollectorTests(unittest.TestCase):
                 else:
                     self.assertNotIn("result", receipt)
 
+    def test_strict_collector_receipt_and_poll_json(self):
+        cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector",
+               "device_id": "fixture", "token": "fixture-token"}
+        fixtures = [
+            ("ack", b'{"accepted":true}', 0, True),
+            ("telemetry", b'{"accepted":false,"accepted":true}', 0, False),
+            ("ack", b'{"accepted":true,"acce\\u0070ted":true}', 0, False),
+            ("poll", b'{"job":{"id":"first","id":"second"}}', 0, False),
+            ("ack", b'{"accepted":true,"n":NaN}', 0, False),
+            ("ack", b'{"accepted":true,"n":Infinity}', 0, False),
+            ("poll", b'{"interval":1e999}', 0, False),
+            ("ack", b'{"accepted":true}'+b' '*8192, 0, False),
+            ("ack", b'{"accepted":true}', 10, False),
+            ("ack", b'{"accepted":true,"text":"\xff"}', 0, False),
+            ("poll", b'{"revision":9,"profile":{"scale":0.1}}', 0, True),
+            ("ack", b'{"accepted":false}', 0, False),
+        ]
+        for op, raw, remaining, expected in fixtures:
+            with self.subTest(op=op, raw=repr(raw[:80]), remaining=remaining), \
+                    patch.object(worker.urllib.request, "build_opener") as opener:
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.read.return_value = raw
+                response.length = remaining
+                if expected:
+                    self.assertIsInstance(worker.post(cfg, op, revision=9), dict)
+                else:
+                    with self.assertRaises((ValueError, RuntimeError, worker.http.client.IncompleteRead)):
+                        worker.post(cfg, op, revision=9)
+
+    def test_partial_content_length_retries_identical_terminal_receipt(self):
+        cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector",
+               "device_id": "fixture", "token": "fixture-token"}
+        with patch.object(worker.urllib.request, "build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            def read(size):
+                response.length = 10 if response.read.call_count == 1 else 0
+                return b'{"accepted":true}'
+            response.read.side_effect = read
+            payload = {"revision":9, "id":"j", "lease":"l", "status":"verified", "result":"ok"}
+            self.assertEqual(worker.post_read_result(cfg, "ack", **payload), {"accepted":True})
+            calls = opener.return_value.open.call_args_list
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0].args[0].data, calls[1].args[0].data)
+
 if __name__=="__main__":
     unittest.main()
