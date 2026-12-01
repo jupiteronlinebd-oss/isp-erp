@@ -1,0 +1,78 @@
+import {decryptNmsSnmpCredential, ipv4Mode, saveControl, validIdentity, type OracleSyncEnv} from "./nms-snmp-secret.server";
+import {tenantForWorkspace, unavailable} from "./mikrotik-workspace.server";
+import type {Device} from "./olt-switch";
+
+const prefix="nms.oracle.inspector.";
+type Grant={device:string;tenant:string;generation:string;revision:number;host:string;port:number;sysName:string;sysObject:string;due:number;lease?:string;lastResult?:string;lastRead?:number};
+const keyFor=(tenant:string,id:string)=>prefix+tenant+"."+id;
+const read=(db:D1Database,key:string)=>db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first<string>("value");
+const failures=["timeout","identity_mismatch","invalid_reply","host_policy","unreachable"] as const;
+const registrationKey="nms.oracle.sync.registration.v1";
+
+export async function inspectorStatus(env:OracleSyncEnv,tenant:string,d:Device){
+  const [raw,registration]=await Promise.all([read(env.DB,keyFor(tenant,d.id)),read(env.DB,registrationKey)]);
+  const g:Grant|null=raw?JSON.parse(raw):null;
+  const current=!!g?.generation&&g.generation===JSON.parse(registration??"null")?.generation&&g.revision===d.revision;
+  return {active:current,registered:!!registration,needsReview:!!g?.generation&&!current,
+    host:g?.host??"",port:g?.port??d.snmp_port,sysName:g?.sysName??"",sysObject:g?.sysObject??"",
+    lastResult:current?g?.lastResult:null,lastRead:current?g?.lastRead:null};
+}
+export async function configureInspector(env:OracleSyncEnv,tenant:string,staffId:number,d:Device,b:Record<string,unknown>){
+  if(!d.canEdit||d.readonly)return unavailable(403,"Device management permission required.");
+  if(b.revision!==d.revision)return unavailable(409,"Device settings changed. Refresh before continuing.");
+  const key=keyFor(tenant,d.id),previous=await read(env.DB,key);
+  let next:Partial<Grant>={};
+  if(b.enabled===true){
+    const reg=JSON.parse(await read(env.DB,registrationKey)??"null");
+    if(!reg?.generation)return unavailable(409,"Register this installation's Oracle host first.");
+    if(!d.snmp_ro_enabled||d.snmp_version!=="2c"||d.enrolled)return unavailable(409,"Choose an SNMP v2c read profile without another assigned inspector collector.");
+    if(typeof b.host!=="string"||ipv4Mode(b.host)!=="private"||!Number.isInteger(b.port)||Number(b.port)<1||Number(b.port)>65535)
+      return unavailable(400,"Enter the switch or OLT's private management IPv4 and UDP port reachable from Oracle over LAN or VPN.");
+    if(!validIdentity(b.sysName,b.sysObject))return unavailable(400,"Enter the device's verified sysName and sysObjectID.");
+    next={device:d.id,tenant,generation:reg.generation,revision:d.revision,host:b.host,port:Number(b.port),sysName:String(b.sysName),sysObject:String(b.sysObject),due:0};
+  }else if(b.enabled!==false)return unavailable(400,"Choose an Oracle collection setting.");
+  if(!await saveControl(env.DB,key,previous,next,staffId,b.enabled?"inspector_snmp_enable":"inspector_snmp_disable",d.id))
+    return unavailable(409,"Collector settings changed. Refresh and try again.");
+  return {id:d.id};
+}
+export async function pollInspector(request:Request,env:OracleSyncEnv,regRaw:string,generation:string){
+  if(request.method!=="POST"||!request.headers.get("Content-Type")?.startsWith("application/json"))return unavailable(405,"JSON POST required.");
+  const body=await (await import("./network-config-backup.server")).readBackupJson(request,2048);
+  if(!body||typeof body!=="object"||Array.isArray(body))return unavailable(400,"Invalid collection request.");
+  const b=body as Record<string,unknown>,db=env.DB,tenant=await tenantForWorkspace(env),now=Math.floor(Date.now()/1000);
+  const headers={"Cache-Control":"no-store"};
+  const valid="EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)";
+  const active=`d.archived_at IS NULL AND d.collector_hash IS NULL AND d.snmp_ro_enabled=1 AND d.snmp_version='2c'
+    AND (d.id NOT LIKE 'inventory:%' OR EXISTS(SELECT 1 FROM network_devices n
+      LEFT JOIN network_workspace_devices w ON w.device_id=n.id
+      WHERE d.id='inventory:'||n.id AND lower(coalesce(n.status,''))<>'archived' AND n.branch_id IS d.branch_id AND n.pop_id IS d.pop_id
+      AND (w.tenant_id IS NULL OR w.tenant_id=d.tenant_id) AND coalesce(json_extract(w.config_json,'$.collection.monitoring'),1)=1))`;
+  if(b.op==="poll"){
+    const row=await db.prepare(`SELECT s.key,s.value,d.snmp_ro_community_enc cipher,d.polling_interval_sec interval_sec FROM network_olt_switches d
+      JOIN settings s ON s.key=?||d.id WHERE d.tenant_id=? AND ${active}
+      AND json_extract(s.value,'$.generation')=? AND json_extract(s.value,'$.revision')=d.revision AND json_extract(s.value,'$.due')<=?
+      ORDER BY json_extract(s.value,'$.due'),s.key LIMIT 1`).bind(prefix+tenant+".",tenant,generation,now).first<{key:string;value:string;cipher:string;interval_sec:number}>();
+    if(!row)return Response.json({task:null},{headers});
+    const g:Grant=JSON.parse(row.value),secret=await decryptNmsSnmpCredential(row.cipher,env.NID_ENCRYPTION_KEY);
+    if(g.tenant!==tenant||secret.tenant!==tenant||secret.device!==g.device||secret.mode!=="ro"||typeof secret.value!=="string")return unavailable(409,"Invalid read profile.");
+    const lease=crypto.randomUUID(),next={...g,lease,due:now+Math.max(30,row.interval_sec||60)};
+    const updated=await db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}
+      AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active})`)
+      .bind(JSON.stringify(next),row.key,row.value,registrationKey,regRaw,tenant,g.device,g.revision).run();
+    return Response.json({task:updated.meta.changes?{device:g.device,lease,host:g.host,port:g.port,sysName:g.sysName,sysObject:g.sysObject,community:secret.value}:null},{headers});
+  }
+  if(b.op!=="ack"||typeof b.device!=="string"||b.device.length>100||typeof b.lease!=="string"||!b.lease)return unavailable(400,"Invalid observation.");
+  const key=keyFor(tenant,b.device),raw=await read(db,key),g:Grant|null=raw?JSON.parse(raw):null;
+  if(!g||g.tenant!==tenant||g.generation!==generation||g.lease!==b.lease||g.due<=now)return unavailable(409,"Observation expired.");
+  const ok=b.result==="read";
+  if(ok?(b.sysName!==g.sysName||b.sysObject!==g.sysObject||!Number.isInteger(b.ticks)||Number(b.ticks)<0||Number(b.ticks)>4294967295):!failures.some(f=>f===b.result))return unavailable(400,"Invalid SNMP observation.");
+  const next={...g,lease:undefined,lastResult:String(b.result),...(ok?{lastRead:now}:{})};
+  const statements=[db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}
+    AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active})`)
+    .bind(JSON.stringify(next),key,raw,registrationKey,regRaw,tenant,g.device,g.revision)];
+  if(ok)statements.push(db.prepare(`UPDATE network_olt_switches AS d SET last_sample=?,uptime_text=?,oper_status='online'
+    WHERE tenant_id=? AND id=? AND revision=? AND ${active} AND changes()=1 AND (last_sample IS NULL OR last_sample<=?)`)
+    .bind(now,Math.floor(Number(b.ticks)/100)+" s",tenant,g.device,g.revision,now));
+  if(!(await db.batch(statements))[0].meta.changes)return unavailable(409,"Collection configuration changed.");
+  return Response.json({accepted:true},{headers});
+}

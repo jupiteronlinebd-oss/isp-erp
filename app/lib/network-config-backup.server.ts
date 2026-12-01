@@ -29,8 +29,8 @@ const agentFence=`EXISTS(SELECT 1 FROM nms_agent_registrations a JOIN nms_agent_
  WHERE a.id=? AND a.token_hash=? AND a.is_active=1 AND m.device_id=q.device_id)`;
 
 /** Bounded JSON bodies are also used by the existing collector endpoint. */
-export async function readBackupJson(request:Request):Promise<Record<string,unknown>>{
- const max=6*1024*1024,length=Number(request.headers.get("Content-Length")||0);
+export async function readBackupJson(request:Request,max=6*1024*1024):Promise<Record<string,unknown>>{
+ const length=Number(request.headers.get("Content-Length")||0);
  if(length>max)return unavailable(413,"Backup request is too large.");
  const reader=request.body?.getReader();if(!reader)return unavailable(400,"JSON body required.");
  const chunks:Uint8Array[]=[];let size=0;

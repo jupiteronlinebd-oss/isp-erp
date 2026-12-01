@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import type { CollectionPolicy, RouterKind } from "../lib/mikrotik-collection.server";
 import { useUiLanguage } from "../lib/use-ui-language";
+import {collectionFeatures,collectionLabels} from "../lib/mikrotik-collection";
+
+export function MonitoringFields({title,policy,change,disabled}:{disabled?:boolean;title:string;policy:CollectionPolicy;change:(p:CollectionPolicy)=>void}){
+  const {t}=useUiLanguage();
+  return <fieldset disabled={disabled} data-section-key="device-monitoring"><legend>{t(title)}</legend>{collectionFeatures.map(k=><label key={k}>
+    <input type="checkbox" checked={policy[k]} onChange={e=>change({...policy,[k]:e.target.checked})}/>{t(collectionLabels[k])}
+  </label>)}</fieldset>;
+}
 
 const features = [
   ["discovery", "Auto discovery", "Router neighbors, ARP and ONU-to-PPPoE mapping"],

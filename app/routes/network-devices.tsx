@@ -23,7 +23,10 @@ type Records={rows:Row[];hasMore:boolean;neighbors?:NeighborPage;rights?:{create
 const identity=(d:Device)=>d.family+"-"+d.id;
 const send=<T,>(url:string,body:unknown)=>routerJson<T>(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
 export default function Devices(){
- const data=useLoaderData<typeof loader>() as Inventory & {canManageProfiles:boolean},revalidate=useRevalidator();
+ return <DeviceWorkspace data={useLoaderData<typeof loader>()}/>;
+}
+export function DeviceWorkspace({data,oracle=false}:{data:Inventory & {canManageProfiles:boolean};oracle?:boolean}){
+ const revalidate=useRevalidator();
  const [filter,setFilter]=useState<Family|"all">("all"),[selected,select]=useState(""),[tab,openTab]=useState<Tab>("setup");
  const [form,edit]=useState<Device|"new"|null>(null),[settings,configure]=useState<string[]|null>(null),[notice,report]=useState(""),[busy,pending]=useState(false);
  const [vendorOpen,openVendor]=useState(false);
@@ -48,7 +51,7 @@ export default function Devices(){
    const mk=d.family==="mikrotik";return (await send<{message:string}>(mk?"/api/mikrotik/workspace":"/api/network/devices",mk?{router_id:d.id,op:({sync:"discover",probe:"test"} as Record<string,string>)[op]??op,...fields}:{id:d.id,family:d.family,requestId:crypto.randomUUID(),op,...fields})).message;
  }
  function choose(d:Device,k:Tab){select(identity(d));openTab(k);setPage(0);report("")}
- const showAction=(key:string,d:Device)=>d.canEdit&&permitted("action."+key);
+ const showAction=(key:string,d:Device)=>d.canEdit&&permitted("action."+key)&&(key!=="sync"||d.collection?.discovery!==false);
  const selectedRows=(r:Row)=>checked.some(x=>x.name===r.name&&x.kind===r.kind&&x.id===r.id);
  const setDone=()=>{edit(null);report("Device saved.");void revalidate.revalidate();refresh(n=>n+1)};
  return <section className="mk-workspace"><header className="mk-w-head"><h1>Network &amp; Device Management</h1><div>
@@ -65,6 +68,7 @@ export default function Devices(){
  {d.card?<RouterCardReadings data={d.card} modes={d.modes.filter(m=>m.enabled).map(m=>({key:m.key,label:deviceModes[m.key]}))} interval={d.interval}/>:<><div className="mk-w-modes">{d.modes.filter(x=>x.enabled).map((m,i)=><span key={m.key} className="mk-w-pill">{i+1}. {deviceModes[m.key]}</span>)}</div>
  <dl>{Object.entries(d.metrics).map(([k,val])=><div key={k}><dt>{k}</dt><dd>{val??"—"}</dd></div>)}<div><dt>Last observation</dt><dd>{d.seen??"—"}</dd></div><div><dt>Polling interval</dt><dd>{d.interval?d.interval+" s":"—"}</dd></div></dl></>}
  <footer>{showAction("probe",d)&&<button disabled={busy} onClick={()=>void run(()=>operation(d,"probe"))}>Test Connection</button>}
+ {oracle&&d.canEdit&&(d.family==="switch"||d.family==="olt")&&<a href={"/network/nms?device_id="+d.id+"#nms-devices"}>Oracle SNMP connection settings</a>}
  {d.family==="mikrotik"&&showAction("installer",d)&&d.modes.some(m=>m.enabled&&m.key==="outbound_agent")&&<a href={"/modules/mikrotik?router_id="+d.id+"&installer=1"}>2-Script Installer</a>}
  {visibleTabs.includes("discovery")&&<button onClick={()=>choose(d,"discovery")}>Auto-Discovery</button>}{showAction("edit",d)&&<button onClick={()=>edit(d)}>Edit</button>}{showAction("sync",d)&&<button className="mk-w-primary" disabled={busy} onClick={()=>void run(()=>operation(d,"sync"))}>Sync Now</button>}</footer></article>)}</div>:
  current&&view?<><div className="mk-w-toolbar"><h2>{tabs[view]} · {current.name}</h2>

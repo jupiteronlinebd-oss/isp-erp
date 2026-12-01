@@ -2,6 +2,12 @@
 
 The Ubuntu Collector page is available at `/network/collector/ubuntu`. Its collection setting comes from the router's existing collection policy or the collector registration. Missing policy on an active router defaults to ON. Saved OFF values, archived routers, unlinked inventory and disabled registrations retain their meaning. Last accepted ingest uses the receive time on committed telemetry records. The Oracle heartbeat, host counters, action receipts and router samples have separate timestamps.
 
+## Continuous SNMP reads on the installed host
+
+Open **Ubuntu Collector → Live Inspector & Controls**, select the switch or OLT, and open **Oracle Ubuntu · continuous SNMP read**. A platform Super Admin with device edit access can reuse the saved SNMP v2c read credential. Enter the device's management IPv4 and UDP port reachable through the host's permitted private LAN or CHR/VPN, plus its independently verified sysName and sysObjectID. Choose **Start Oracle polling**. A device with a separately enrolled inspector collector keeps that assignment.
+
+The installed Oracle service fetches the ERP bundle on its existing cycle. It checks device identity and reads uptime. The inspector shows the last verified reading and retries a failed read on a later cycle. **Stop Oracle polling** revokes the assignment. A changed inspector revision or replaced host registration requires review. Previously accepted data has its own timestamp. Host service and CHR operations remain under **VPS nodes**.
+
 ## Host enrollment
 
 The existing Oracle read-only connection test still reports its own test-only status. Production ingest flows through the separately authorized telemetry registrations. A successful API connection, a healthy VPS or a default-enabled profile alone does not produce an ingest timestamp.

@@ -38,7 +38,7 @@ function sessionFor(olt,credential=null) {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new Error("Invalid SNMP UDP port for OLT " + olt.device_id);
   }
-  const options = { port, retries: 1, timeout: 4000, transport: "udp4" };
+  const options = { port, retries: 1, timeout: olt.workspace_timeout_ms??4000, transport: "udp4" };
   if (olt.snmp_version === "v2c") {
     return snmp.createSession(olt.host, credential?.community ?? fromEnv(olt.community_env), { ...options, version: snmp.Version2c });
   }
@@ -126,7 +126,8 @@ async function submit(olt, rows, timestamp) {
     });
   }
 }
-async function poll(olt,credential=null) {
+async function poll(olt,credential=null,collection) {
+  if(collection&&!collection.discovery&&!collection.monitoring)return false;
   if (!Number.isSafeInteger(olt.device_id) || olt.device_id < 1 ||
       typeof olt.host !== "string" || !olt.host.trim() ||
       /[\\s/:@]/.test(olt.host)) {
@@ -135,13 +136,16 @@ async function poll(olt,credential=null) {
   if (!olt.columns || (!Array.isArray(olt.columns.pon) && !Array.isArray(olt.columns.onu))) {
     throw new Error("Vendor-specific PON/ONU MIB columns not configured for device " + olt.device_id);
   }
+  olt={...olt,workspace_timeout_ms:collection?.timeoutMs};
+  const fields=columns=>collection?.monitoring===false?(columns||[]).filter(c=>["key","pon_key"].includes(c.field)):columns||[];
   const measured=await collectSnmpPaths(olt,olt.snmp_version,
     path=>sessionFor({...olt,host:path.host,port:path.port},credential),
-    async session=>({pon:await sampleTable(session,"pon",olt.columns.pon||[]),
-      onu:await sampleTable(session,"onu",olt.columns.onu||[])}),
+    async session=>({pon:await sampleTable(session,"pon",fields(olt.columns.pon)),
+      onu:await sampleTable(session,"onu",fields(olt.columns.onu))}),
     vb=>snmp.isVarbindError(vb));
   const {pon,onu}=measured.data;
-  const rows=[...pon,...onu];
+  const known=collection?.discovery===false?new Set(collection.known??[]):null;
+  const rows=[...pon,...onu].filter(row=>!known||known.has(row.type+":"+row.key));
     if (!rows.length) {
       console.warn("OLT " + olt.device_id + ": no measured PON/ONU values; not changing ERP status");
       return;
@@ -162,8 +166,8 @@ do {
         const key=process.env.JUPITER_ORACLE_CONFIG_TOKEN||"";
         const sync=await pullOracleSnmpConfig(olt,"olt",key,{collectorEndpoint:config.endpoint});
         const ready=await verifyOracleSnmpConfig(sync,path=>sessionFor({...sync.device,host:path.host,port:path.port},sync.credential),vb=>snmp.isVarbindError(vb),key);
-        if(ready&&running)await collectWithQueue(endpoint,sync.device,()=>poll(sync.device,sync.credential));
-      }else await collectWithQueue(endpoint,olt,()=>poll(olt));
+        if(ready&&running)await collectWithQueue(endpoint,sync.device,policy=>poll(sync.device,sync.credential,policy));
+      }else await collectWithQueue(endpoint,olt,policy=>poll(olt,null,policy));
     }
     catch (error) { console.error(new Date().toISOString(), "OLT", olt.device_id, olt.oracle_sync!==undefined?"Oracle configuration/test or collection unavailable":String(error?.message || error)); }
   }

@@ -15,6 +15,13 @@ async function contextOf(args:ActionFunctionArgs|LoaderFunctionArgs){
 export async function loader(args:LoaderFunctionArgs){
  try{
   const {env,s}=await contextOf(args),data=await deviceInventory(env,s),q=new URL(args.request.url).searchParams;
+  if(q.get("workspace")==="1"&&q.has("edit_id")){
+    const family=q.get("family"),id=q.get("edit_id");
+    if(family!=="switch"&&family!=="olt")return unavailable(400,"Unknown device family.");
+    const devices=data.devices.filter(d=>d.family===family&&d.canEdit&&String(d.id)===id);
+    if(id?!devices.length:!data.canAdd.includes(family))return unavailable(403,"Device settings unavailable.");
+    return json({...data,devices,vendors:data.vendors.filter(v=>v.family===family),canAdd:data.canAdd.filter(f=>f===family)});
+  }
   if(!q.has("tab"))return json(data);
   const tab=q.get("tab") as Tab;
   if(!Object.hasOwn(tabs,tab)||!allowed(s.disabled,"tab."+tab))return unavailable(403,"Tab unavailable.");

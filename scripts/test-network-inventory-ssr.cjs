@@ -117,6 +117,7 @@ vm.runInNewContext(output, {
     };
     if (specifier.startsWith("../lib/hardware-permissions")) return loadLocalTypescript("app/lib/"+specifier.split("/").at(-1)+".ts");
     if (specifier === '../lib/mikrotik-workspace.server') return {tenantForWorkspace:async()=>"test-installation"};
+    if (specifier === '../components/DeviceForm') return loadLocalTypescript('app/components/DeviceForm.tsx');
     if (specifier === '../components/MikrotikWorkspace') return loadLocalTypescript('app/components/MikrotikWorkspace.tsx');
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
@@ -568,7 +569,7 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
  // The exact-ID API edit is separate from the old metadata / add registration path.
  assert.match(source,/name="op" value=\{dialogRouter\?"edit-api-ssl":"save-test"\}/);
  assert.match(source,/name="password" type="password" autoComplete="new-password"/);
- assert.match(source,/\/network\/nms\?device_id=/);
+ assert.match(source,/<InventoryDeviceForm key=.*?family=\{deviceType\} id=\{selected\?\.id\?\?null\}/);
  const workerSource=fs.readFileSync('workers/app.ts','utf8');
  const routerEdit=workerSource.slice(workerSource.indexOf('if(op==="edit-api-ssl")'),workerSource.indexOf('if(op==="archive"||op==="restore")'));
  assert.match(routerEdit,/networkIsAdmin\(session\)/);

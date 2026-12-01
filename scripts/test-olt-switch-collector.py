@@ -40,5 +40,67 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(onus[0]["oper_status"],"los")
             self.assertAlmostEqual(onus[0]["rx_power_dbm"],-29.4)
 
+class OracleContinuousRead(unittest.TestCase):
+    def test_private_get_and_matching_receipt(self):
+        import importlib.util
+        from unittest.mock import MagicMock, patch
+        spec = importlib.util.spec_from_file_location("oracle_snmp", pathlib.Path("scripts/mikrotik/oracle-inspector-snmp.py"))
+        agent = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(agent)
+        f = agent.field
+        community = b"synthetic-read"
+        oid = bytes([43, 6, 1, 4, 1, 99])
+        task = dict(host="10.2.3.4", port=5161, sysName="test", sysObject="1.3.6.1.4.1.99", community=community.decode())
+        bindings = b"".join(f(48, f(6, k) + f(tag, v)) for k, tag, v in zip(agent.SCALARS, (4, 6, 67), (b"test", oid, bytes([100]))))
+        reply = f(48, f(2, bytes([1])) + f(4, community) + f(162, f(2, bytes([1])) + f(2, bytes([0])) * 2 + f(48, bindings)))
+        sock = MagicMock()
+        sock.__enter__.return_value = sock
+        sock.recv.return_value = reply
+        with patch.object(agent.socket, "socket", return_value=sock) as opened, patch.object(agent.secrets, "randbelow", return_value=0):
+            self.assertEqual(agent.observe(task, ["192.168.0.0/16"]), {"result":"host_policy"})
+            opened.assert_not_called()
+            self.assertEqual(agent.observe(task, ["10.0.0.0/8"])["ticks"], 100)
+            sock.connect.assert_called_with(("10.2.3.4",5161))
+            self.assertEqual(agent.observe(dict(task,sysName="different"), ["10.0.0.0/8"])["result"], "identity_mismatch")
+            sock.recv.return_value=reply[:-1]
+            self.assertEqual(agent.observe(task, ["10.0.0.0/8"])["result"], "invalid_reply")
+            sock.recv.side_effect=TimeoutError
+            self.assertEqual(agent.observe(task, ["10.0.0.0/8"])["result"], "timeout")
+
+    def test_get_round_trip(self):
+        import concurrent.futures
+        import socket
+        spec = importlib.util.spec_from_file_location("oracle_snmp", pathlib.Path("scripts/mikrotik/oracle-inspector-snmp.py"))
+        agent = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(agent)
+        f = agent.field
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            peer.bind(("127.0.0.1",0))
+            peer.settimeout(5)
+            def respond():
+                raw, sender = peer.recvfrom(4096)
+                outer = agent.Reader(agent.Reader(raw).take(48))
+                self.assertEqual(outer.take(2), bytes([1]))
+                community = outer.take(4)
+                pdu = agent.Reader(outer.take(160))
+                outer.end()
+                rid = pdu.take(2)
+                self.assertEqual(pdu.take(2)+pdu.take(2), bytes(2))
+                bindings = agent.Reader(pdu.take(48))
+                for oid in agent.SCALARS:
+                    part = agent.Reader(bindings.take(48))
+                    self.assertEqual(part.take(6),oid)
+                    self.assertEqual(part.take(5),b"")
+                    part.end()
+                bindings.end()
+                pdu.end()
+                reply = b"".join(f(48,f(6,k)+f(tag,v)) for k,tag,v in zip(agent.SCALARS,(4,6,67),(b"test",bytes([43,6,1,4,1,99]),bytes([99]))))
+                peer.sendto(f(48,f(2,bytes([1]))+f(4,community)+f(162,f(2,rid)+f(2,bytes([0]))*2+f(48,reply))),sender)
+            responding = pool.submit(respond)
+            task = dict(host="127.0.0.1",port=peer.getsockname()[1],community="fixture read",sysName="test",sysObject="1.3.6.1.4.1.99")
+            result = agent.observe(task,["127.0.0.0/8"])
+            responding.result(timeout=5)
+            self.assertEqual(result["ticks"],99)
+
 if __name__=="__main__":
     unittest.main()

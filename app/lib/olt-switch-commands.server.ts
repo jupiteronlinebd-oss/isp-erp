@@ -76,7 +76,9 @@ export async function mutate(env:OltEnv,s:Scope,id:string|undefined,op:string,b:
  }
  if(op!=="test-snmp"&&op!=="snmp-write")return unavailable(404,"Unknown operation.");
  const probe=op==="test-snmp",operation=probe?"probe":b.operation,kind=probe?null:b.kind,key=probe?null:b.key;
- if(!old.enrolled||probe&&!old.snmp_ro_enabled||!probe&&!old.snmp_rw_enabled)return unavailable(409,"Required collector or SNMP mode is off.");
+ if(!old.enrolled)return unavailable(409,"Enroll a collector for this device in Collector & device settings.");
+ if(probe&&!old.snmp_ro_enabled)return unavailable(409,"Enable SNMP Read-Only in this device’s settings to test its connection.");
+ if(!probe&&!old.snmp_rw_enabled)return unavailable(409,"This device has no write permission for this operation.");
  if(!probe){
  if((kind!=="onu"&&kind!=="port")||!objectIndex(key)||!["description","admin"].includes(String(operation)))return fail("Invalid operation.");
  const profile=old.profile??{},binding=profile[(kind+"."+operation) as keyof Profile];
@@ -84,7 +86,7 @@ export async function mutate(env:OltEnv,s:Scope,id:string|undefined,op:string,b:
  if(operation==="description"&&(typeof b.value!=="string"||b.value.length>240||/[\x00-\x1f\x7f]/.test(b.value))||operation==="admin"&&!["up","down"].includes(String(b.value)))return fail("Invalid control value.");
  const table=kind==="onu"?"network_olt_onus":"network_olt_ports",col=kind==="onu"?"onu_key":"port_key";
  if(!await db.prepare("SELECT 1 FROM "+table+" WHERE tenant_id=? AND device_id=? AND "+col+"=?").bind(s.tenant,id,key).first())return unavailable(404,"Unknown port or ONU.");
- }else if(!old.profile?.["health.description"]||!old.profile["health.uptime"])return fail("Configure sysDescr and sysUpTime in the profile.");
+ }
  const request=b.request_id;
  if(typeof request!=="string"||!/^[-a-zA-Z0-9]{12,80}$/.test(request))return fail("A request ID is required.");
  const result=await db.prepare(`INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,target_kind,target_key,desired,requested_at)
