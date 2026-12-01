@@ -430,7 +430,7 @@ export default function App() {
           {rootData&&"contextualMenu" in rootData&&rootData.contextualMenu?<PublishedMenu items={visibleMenu(rootData.contextualMenu)} lang={uiLanguage}/>:ui?.customNav?<PublishedMenu items={visibleMenu(ui.navigation.items)} lang={uiLanguage}/>:navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
-              {group.items.filter(item=>(hardwareVisible(item.to)||(item.to==="/support"&&showNocLink))&&(item.to!=="/modules/sms"||smsEnabled)&&(item.to!=="/settings/payments"||sessionPermissions.includes("*")||sessionPermissions.includes("payments.settlement.view"))).filter(item=>item.label!=="HR & Payroll"
+              {group.items.filter(item=>(item.to==="/network"||hardwareVisible(item.to)||(item.to==="/support"&&showNocLink))&&(item.to!=="/modules/sms"||smsEnabled)&&(item.to!=="/settings/payments"||sessionPermissions.includes("*")||sessionPermissions.includes("payments.settlement.view"))).filter(item=>item.label!=="HR & Payroll"
                       ||sessionRole==="admin"||sessionRole==="super_admin"
                       ||sessionPermissions.includes("hrm.view")
                       ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.label === "Report" ? (

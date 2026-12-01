@@ -55,8 +55,18 @@ async function run() {
       assert.equal(styles.length,2);
       assert.deepEqual(styles[0],styles[1]);
       assert.equal(styles[0][0],"40px");
-      await page.locator('summary[data-menu-key="nav0.4"]').click();
-      await page.locator('summary[data-menu-key="nav0.4.4"]').click();
+      const network=page.locator('details:has(> summary[data-menu-key="nav0.4"])');
+      await network.locator(':scope > summary').click();
+      const groups=network.locator(':scope > .j-subnav > details > summary');
+      assert.deepEqual(await groups.evaluateAll(nodes=>nodes.map(n=>n.lastChild.textContent)),
+        lang==="bn"?["ডিভাইস","ডিসকভারি ও ম্যাপ","মনিটরিং","সেটিংস"]:["Devices","Discovery & Maps","Monitoring","Settings"]);
+      assert.equal(await network.locator('a').count(),19);
+      await network.locator('summary[data-menu-key="nav0.4.discovery"]').click();
+      const discovery=network.locator('a[href="/network/olt-router-discovery"]');
+      await discovery.click();
+      await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/network/olt-router-discovery");
+      assert.equal(await discovery.getAttribute("aria-current"),"page");
+      await network.locator('summary[data-menu-key="nav0.4.monitoring"]').click();
       const telemetry=page.locator('a[href="/modules/mikrotik/telemetry/live"]');
       await telemetry.click();
       await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/modules/mikrotik/telemetry/live");

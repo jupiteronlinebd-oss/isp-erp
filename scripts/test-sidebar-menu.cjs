@@ -86,10 +86,11 @@ const networkAliases = [
   ["network-olt-router-discovery-router-topology", "network-router-topology"],
   ["modules-mikrotik-telemetry-live-mikrotik-operations", "modules-mikrotik-telemetry-live"],
   ["modules-mikrotik-telemetry-setup-mikrotik-agent-setup", "modules-mikrotik-telemetry-setup"],
+  ["network-packet-loss-targets", "network-packet-loss"],
 ];
 for (const [alias, target] of networkAliases) {
   assert.equal(canonicalRoute(alias), target);
-  const saved = [item("moved", alias), item("original", target,[item("child","network-packet-loss")])];
+  const saved = [item("moved", alias), item("original", target,[item("child","my-profile")])];
   const [merged] = canonicalMenu(saved);
   assert.equal(merged.key,"moved");
   assert.equal(merged.routeKey,target);
@@ -133,6 +134,7 @@ for(const [bookmark,target] of [
   ["/modules/network?router_id=7","/network/olt-router-discovery"],
   ["/modules/network?router_id=7#router-topology","/network/router-topology"],
   ["/modules/mikrotik/telemetry/live?router_id=7#mikrotik-operations","/modules/mikrotik/telemetry/live"],
+  ["/network/packet-loss/targets","/network/packet-loss"],
   ["/network#olt-topology-details","/network#olt-topology-details"]
 ]){
   const markup=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[bookmark]},React.createElement(PublishedMenu,{items:defaults,lang:"en"})));
@@ -146,7 +148,7 @@ for(const target of ["/settings/list-layout/clients","/settings/list-layout/bill
   assert.equal(hrefs.filter(h=>h===target).length,1);
 }
 assert.equal(hrefs.filter((h) => h === destinations[route].path).length, 1);
-assert.equal((html.match(/>Settings</g) || []).length, 1);
+for(const key of ["nav0.11","nav0.4.settings"])assert.equal(html.split('data-menu-key="'+key+'"').length-1,1);
 assert.equal(hrefs.filter((href) => href === "/reports/btrc-dis").length, 1);
 const settingsPage = renderToStaticMarkup(
   React.createElement(MemoryRouter, { initialEntries: ["/settings/payments"] },
@@ -317,8 +319,8 @@ async function main() {
   );
   assert.equal(oneB.config.navigation.items[0].key, "only-b");
   assert.deepEqual([...cacheMap.keys()].sort(), [
-    "ui:sidebar:v3:isp-a:r:1",
-    "ui:sidebar:v3:isp-b:r:1",
+    "ui:sidebar:v4:isp-a:r:1",
+    "ui:sidebar:v4:isp-b:r:1",
   ]);
   await assert.rejects(
     sidebarPublication({ ...a, PAYMENT_POLICY_TENANT_ID: "isp-b" }),

@@ -1,7 +1,7 @@
 import {canonicalMenu,menuAliases} from "./sidebar-menu";
 import defaults from "../../docs/white-label/jupiter-defaults.json";
 import type { UiConfig,UiNavItem,UiLabel,UiBrand } from "./ui-types";
-import {navGroups,mikrotikDestinations,type NavItem} from "./ui-navigation";
+import {navGroups,mikrotikDestinations,networkSections,type NavItem} from "./ui-navigation";
 import {translateText} from "../locales";
 
 export const defaultLoginDesign=defaults.branding.loginDesign;
@@ -18,6 +18,7 @@ for(const tab of mikrotikDestinations.slice(1)){
   allRoutes.set(routeKey(path),{path,name:tab.label});
 }
 allRoutes.set(routeKey("/modules/network"),{path:"/modules/network",name:"Shared OLT / Switch Device Tools"});
+allRoutes.set(routeKey("/network/packet-loss/targets"),{path:"/network/packet-loss/targets",name:"Ping Targets"});
 for(const path of ["/modules/network#router-topology","/network/olt-router-discovery#router-topology"])
   allRoutes.set(routeKey(path),{path:"/network/router-topology",name:"Router Topology"});
 for(const [path,name] of [["/network/collector","Vendor MIB & device profiles"],["/network/collector/ubuntu","Ubuntu Collector"],["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
@@ -28,7 +29,6 @@ const contextualLinks = [
   ["/customer-retention", "Customer Retention & Win-Back", "clients"],
   ["/finance/reseller-wallets", "Wallet Clawback & Refund", "branch"],
   ["/finance/journal", "Accounting journal", "billing"],
-  ["/settings/upstream-failover", "Upstream failover settings", "network"],
   ["/field/tasks", "Field dispatch", "support"],
   ["/support/noc", "Smart NOC & Live Chat", "support"],
   ["/storage-governance", "Storage & Compliance", "settings"],
@@ -55,11 +55,17 @@ function seedMenu(){
   };
   const visit=(items:NavItem[],prefix:string):UiNavItem[]=>items.map((item,i)=>{
     const key=prefix+"."+(item.catalogIndex??i);
+    if(item.to==="/network"&&item.children){
+      return {key,label:label(item.label),icon:"network",routeKey:null,visible:true,children:networkSections.map(section=>({
+        key:section.key,label:label(section.label,section.bn),icon:"menu",routeKey:null,visible:true,
+        children:section.items.map(link=>({key:link.key,label:label(link.label,link.bn),icon:"link",routeKey:routeKey(link.to),visible:true,children:[]}))
+      }))};
+    }
     return {key,label:label(item.label),icon:categoryIcons[item.to] || "link",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
   });
   const roots=navGroups.flatMap((group,i)=>visit(group.items,"nav"+i));
   const parents:Record<string,string>={
-    settings:"/modules/settings",clients:"/customers",branch:"/branches",billing:"/billing/list",network:"/network",
+    settings:"/modules/settings",clients:"/customers",branch:"/branches",billing:"/billing/list",
     support:"/support",inventory:"/modules/inventory",hr:"/modules/hr-payroll",reports:"/modules/reports"
   };
   for(const [path,name,group] of contextualLinks){
@@ -72,6 +78,7 @@ function seedMenu(){
 // Stable capability keys from the former duplicate shortcuts. These are
 // policy aliases only and never create links or dictate placement.
 const retired:Record<string,string[]>={
+ "network":["nav0.4"],"network-packet-loss":["nav0.4.4.3"],
  "settings-payments":["nav0.11.14","nav0.12"],"settings-customizer":["nav0.11.15"],
  "security-geofence":["nav0.11.16"],settings:["nav0.11.17"],"configuration-package":["nav0.11.18"],
  "modules-mikrotik":["nav0.11.19","nav0.13","nav0.4.4.0"],"settings-billing-grace":["nav0.11.20"],

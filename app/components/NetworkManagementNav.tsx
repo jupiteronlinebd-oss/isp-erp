@@ -13,7 +13,7 @@ const packetLoss=[...networkView,...routerView];
 const fallbackPermissions:Record<string,readonly string[]>={
   "/network":networkView, "/network/ip-management":networkView, "/network/traffic-analytics":networkView,
   "/modules/mikrotik":routerView, "/modules/mikrotik/telemetry/live":routerView,
-  "/network/packet-loss":packetLoss, "/network/packet-loss/targets":packetLoss,
+  "/network/packet-loss":packetLoss,
   "/network/devices":[...networkView,...opticalOrSwitch,"network.mikrotik.view"],
   "/network/traffic-graphs":[...opticalOrSwitch,"network.mikrotik.view"],
   "/network/olt-switch":opticalOrSwitch, "/network/olt-router-discovery":opticalOrSwitch, "/network/router-topology":opticalOrSwitch,
@@ -28,7 +28,7 @@ export function isNetworkManagementPath(pathname:string){
 }
 export function NetworkManagementNav({allowed,role,permissions,lang}:{allowed:(path:string)=>boolean;role:string|null|undefined;permissions:readonly string[];lang:"en"|"bn"}){
   if(!role)return null;
-  const network=defaultMenu().find(item=>item.routeKey==="network");
+  const network=defaultMenu().find(item=>item.key==="nav0.4");
   if(!network)return null;
   const admin=role==="admin"||role==="super_admin"||permissions.includes("*");
   function project(item:UiNavItem):UiNavItem[] {
