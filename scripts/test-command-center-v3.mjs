@@ -316,6 +316,30 @@ assert.ok(dashboard.includes('(["active","inactive","left"] as const).map(status
  }
 }
 
+// #510: exercise the optional dark-theme contrast helper with isolated browser APIs.
+{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const source=readFileSync('app/lib/readable-ink.ts','utf8');
+ const js=stripTypeScriptTypes(source,{mode:'strip'}).replace('export function watchReadableInk','function watchReadableInk')+'\nwatchReadableInk;';
+ function fixture(native){
+  const root={},timers=new Map(),listeners=new Map();let observed=0,disconnected=0,sequence=0;
+  const target=name=>({addEventListener:(event,fn,capture)=>listeners.set(name+event,{fn,capture}),removeEventListener:(event,fn,capture)=>{const key=name+event;assert.equal(listeners.get(key)?.fn,fn);assert.equal(listeners.get(key)?.capture,capture);listeners.delete(key);}});
+  const context={window:{...target('window'),setTimeout(fn,delay){assert.equal(delay,70);timers.set(++sequence,fn);return sequence;}},document:{...target('document'),createTreeWalker(node){assert.equal(node,root);return{nextNode:()=>false};}},clearTimeout:id=>timers.delete(id),NodeFilter:{SHOW_ELEMENT:1}};
+  if(native)context.MutationObserver=class{constructor(fn){assert.equal(typeof fn,'function');}observe(node){assert.equal(node,root);observed++;}disconnect(){disconnected++;}};
+  const start=vm.runInNewContext(js,context),cleanup=start(root);
+  return {timers,listeners,cleanup,counts:()=>[observed,disconnected],flush(){for(const [id,fn] of [...timers]){timers.delete(id);fn();}}};
+ }
+ const legacy=fixture(false);
+ assert.equal(typeof legacy.cleanup,'function');
+ assert.equal(legacy.timers.size,0);assert.equal(legacy.listeners.size,0);
+ legacy.cleanup();assert.deepEqual(legacy.counts(),[0,0]);
+ const modern=fixture(true);
+ assert.equal(modern.timers.size,1);assert.equal(modern.listeners.size,2);
+ modern.flush();assert.deepEqual(modern.counts(),[1,1]);
+ modern.listeners.get('windowresize').fn();assert.equal(modern.timers.size,1);
+ modern.cleanup();assert.equal(modern.timers.size,0);assert.equal(modern.listeners.size,0);assert.deepEqual(modern.counts(),[1,2]);
+}
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
 
 
