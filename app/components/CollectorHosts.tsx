@@ -18,6 +18,7 @@ type Named = { id: number; name: string };
 type Board = {
   nodes: Host[];
   actions: { id: string; node_id: string; operation: string; status: string; result: string | null }[];
+  releases?: { node_id: string; event: string }[];
   pops: Named[];
   devices: (Named & { pop_id: number })[];
   vaultDownloads: boolean;
@@ -85,6 +86,7 @@ export default function CollectorHosts() {
     [target, setTarget] = useState("collector");
   const [name, setName] = useState(""),
     [pop, setPop] = useState("");
+  const [pairing, setPairing] = useState("");
   const [day, setDay] = useState("");
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
@@ -104,7 +106,7 @@ export default function CollectorHosts() {
       return nodeServices.filter((id) => installed.includes(id)).map((id) => ({ id, name: id }));
     if (action.startsWith("instance-"))
       return instanceProfiles.filter((id) => installed.includes(id)).map((id) => ({ id, name: id }));
-    if (action === "ping" || action === "traceroute")
+    if (["ping", "traceroute", "port-check"].includes(action))
       return (board.data?.devices ?? [])
         .filter((d) => d.pop_id === selected?.pop_id)
         .map((d) => ({ id: String(d.id), name: d.name }));
@@ -112,7 +114,7 @@ export default function CollectorHosts() {
   };
   const serviceActions = ["start", "stop", "restart"].filter((a) => caps.includes(a));
   const operations = hostOperations.filter(
-    (a) => !serviceActions.includes(a) && caps.includes(a) && targets(a).length > 0,
+    (a) => a !== "deploy-now" && !serviceActions.includes(a) && caps.includes(a) && targets(a).length > 0,
   );
   async function perform(operation: string, nodeId: string, value: string, popId = 0) {
     if (locked.current) return;
@@ -162,7 +164,14 @@ export default function CollectorHosts() {
           token: result.enrollment,
           command: `(set -eu; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl -fsS '${origin}/downloads/collector-node.py' -o "$f"; printf '%s  %s\\n' '${result.installer_sha256}' "$f" | sha256sum -c -; sudo python3 -I "$f" --install '${origin}' '${result.id}')`,
         });
-      } else setMessage(operation === "revoke" ? "Node revoked" : "Action queued");
+      } else
+        setMessage(
+          operation === "pair"
+            ? "Oracle host paired"
+            : operation === "revoke"
+              ? "Node revoked"
+              : "Action queued",
+        );
       board.refresh();
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Action failed");
@@ -221,7 +230,7 @@ export default function CollectorHosts() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void perform("enroll", "", name.trim(), Number(pop));
+                void perform(pairing ? "pair" : "enroll", pairing.trim(), name.trim(), Number(pop));
               }}
             >
               <label>
@@ -239,7 +248,18 @@ export default function CollectorHosts() {
                   ))}
                 </select>
               </label>
-              <button disabled={busy}>{t("Create enrollment token")}</button>
+              <label>
+                {t("Installed Oracle host pairing ID (optional)")}{" "}
+                <input
+                  value={pairing}
+                  maxLength={101}
+                  pattern="[a-f0-9\-]{36}\.[a-f0-9]{64}"
+                  onChange={(e) => setPairing(e.target.value)}
+                />
+              </label>
+              <button disabled={busy}>
+                {t(pairing ? "Pair installed host" : "Create enrollment token")}
+              </button>
             </form>
             {install && (
               <aside>
@@ -317,7 +337,15 @@ export default function CollectorHosts() {
                     .filter((service) => installed.includes(service))
                     .map((service) => (
                       <fieldset key={service}>
-                        <legend>{t(service === "chr" ? "MikroTik CHR" : "Ubuntu collector service")}</legend>
+                        <legend>
+                          {t(
+                            {
+                              chr: "MikroTik CHR",
+                              collector: "Ubuntu collector service",
+                              "messaging-bridge": "WhatsApp / SMS bridge",
+                            }[service],
+                          )}
+                        </legend>
                         {serviceActions.map((action) => (
                           <button
                             type="button"
@@ -330,6 +358,35 @@ export default function CollectorHosts() {
                         ))}
                       </fieldset>
                     ))}
+                {(caps.includes("deploy-now") ||
+                  board.data.releases?.some((entry) => entry.node_id === node)) && (
+                  <section data-section-key="collector-oracle-deployment">
+                    <h3>{t("Auto-Deploy")}</h3>
+                    {!!selected.online && caps.includes("deploy-now") && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void perform("deploy-now", node, "host")}
+                      >
+                        {t("Deploy Now")}
+                      </button>
+                    )}
+                    <ol aria-label={t("Release log")}>
+                      {board.data.releases
+                        ?.filter((entry) => entry.node_id === node)
+                        .map(({ event }, index) => {
+                          const [, time, sha, stage, outcome, check] = event.split(" ");
+                          return (
+                            <li key={index}>
+                              <time>{stamp(time)}</time> · <code>{sha.slice(0, 9)}</code> · {t(stage)} ·{" "}
+                              <strong>{t(outcome)}</strong>
+                              {check && <> · {check}</>}
+                            </li>
+                          );
+                        })}
+                    </ol>
+                  </section>
+                )}
                 {selected.online && operations.length > 0 ? (
                   <form
                     onSubmit={(e) => {

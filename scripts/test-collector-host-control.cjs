@@ -196,6 +196,39 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   const revoke = { op: "revoke", node: id, target: "host" };
   assert.equal((await confirm(revoke, await begin(revoke))).status, 200);
   assert.equal((await machine({ op: "identify" })).status, 401);
+  boundTenant = "owner_standalone";
+  sql
+    .prepare("INSERT INTO staff_auth_session_records VALUES(?,1,?,NULL,?)")
+    .run(boundTenant, await digest(session), Date.now() + 600000);
+  sql.prepare("INSERT INTO staff_passkey_credentials VALUES(?,1,'test',0)").run(boundTenant);
+  const bootstrapId = crypto.randomUUID(),
+    fingerprint = await digest(key);
+  const pair = { op: "pair", node: bootstrapId + "." + fingerprint, target: "Oracle fixture", pop: 1 };
+  const pairingChallenge = await begin(pair);
+  assert.equal((await confirm({ ...pair, pop: 2 }, pairingChallenge)).status, 409);
+  assert.equal((await confirm(pair, pairingChallenge)).status, 200);
+  const paired = (body) => call(hostMachine, { node: bootstrapId, ...body }, key);
+  assert.equal((await paired({ op: "identify" })).status, 200);
+  const event = {
+    op: "deploy-event",
+    id: crypto.randomUUID(),
+    event: "deploy 2026-12-01T12:00:00Z " + "a".repeat(40) + " regression failed scripts/test-fixture.py",
+  };
+  assert.equal((await paired(event)).status, 200);
+  assert.equal((await paired(event)).status, 200);
+  assert.equal(
+    sql.prepare("SELECT count(*) AS n FROM collector_host_audit WHERE action_id=?").get(event.id).n,
+    1,
+  );
+  assert.equal((await paired({ ...event, event: "unexpected raw terminal text" })).status, 400);
+  assert.equal((await paired({ op: "poll", capabilities: ["deploy-now", "port-check"] })).status, 200);
+  const deploy = { op: "deploy-now", node: bootstrapId, target: "host" };
+  assert.equal((await confirm(deploy, await begin(deploy))).status, 200);
+  assert.equal(
+    (await (await paired({ op: "poll", capabilities: ["deploy-now"] })).json()).job.operation,
+    "deploy-now",
+  );
+  boundTenant = tenant;
   assert.throws(() => sql.exec("DELETE FROM collector_host_audit"), /immutable/);
   assert.throws(() => sql.exec("UPDATE collector_host_audit SET event='edit'"), /immutable/);
   sql.exec(

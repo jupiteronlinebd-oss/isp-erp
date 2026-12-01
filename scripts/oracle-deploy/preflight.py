@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Read release prerequisites from the actual Worker and D1 before publishing."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.request import Request, urlopen
+
+def request(path, sql=None):
+    account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+    if not re.fullmatch("[0-9a-f]{32}", account):
+        raise ValueError("Invalid Cloudflare account")
+    headers = {"Authorization":"Bearer " + os.environ["CLOUDFLARE_API_TOKEN"],"Content-Type":"application/json"}
+    data = json.dumps({"sql":sql}).encode() if sql else None
+    with urlopen(Request("https://api.cloudflare.com/client/v4/accounts/"+account+path, data=data, headers=headers), timeout=30) as r:
+        payload = json.load(r)
+    if not payload.get("success"):
+        raise ValueError("Cloudflare read preflight failed")
+    return payload["result"]
+
+def main():
+    cfg = json.loads(Path(sys.argv[1]).read_text())
+    if cfg.get("name") != "isp-erp" or cfg.get("main") != "index.js" or not cfg.get("no_bundle") or cfg.get("build"):
+        raise ValueError("Expected the built isp-erp Worker")
+    live = request("/workers/scripts/isp-erp/settings")
+    bindings = {entry["name"]:entry for entry in live["bindings"]}
+    db = next(x["database_id"] for x in cfg["d1_databases"] if x["binding"]=="DB")
+    if db != bindings["DB"]["id"] or not re.fullmatch(r"[a-f0-9-]{36}",db):
+        raise ValueError("D1 binding differs from the live installation")
+    rows = request("/d1/database/"+db+"/query","SELECT name FROM d1_migrations")[0]
+    required = {"2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql"}
+    checkout=Path(sys.argv[1]).resolve().parents[2]
+    old,new=sys.argv[2:4]
+    if not all(re.fullmatch("[a-f0-9]{40}",sha) for sha in (old,new)):
+        raise ValueError("Unverified live or candidate revision")
+    git=["git","-c","safe.directory="+str(checkout),"-C",str(checkout)]
+    subprocess.run([*git,"merge-base","--is-ancestor",old,new],check=True)
+    changes=subprocess.check_output([*git,"diff","--no-ext-diff","--no-renames","--name-status",old,new,
+                                     "--","migrations/*.sql"],text=True)
+    for change in changes.splitlines():
+        status, path=change.split("\t",1)
+        if status!="A":
+            raise ValueError("Changed historical SQL requires migration review: "+path)
+        required.add(Path(path).name)
+    if not required.issubset({r["name"] for r in rows["results"]}):
+        raise ValueError("Collector and staff recovery migrations require a verified backup and schema release")
+    request("/d1/database/"+db+"/query",
+            "SELECT c.token_hash,a.seq,j.expires_ms,h.challenge_hash,v.token_hash,s.staff_passkey_required FROM collector_hosts c,collector_host_audit a,collector_host_actions j,collector_maintenance_challenges h,collector_vault_downloads v,hrm_staff_account_controls s LIMIT 0")
+    for name,value in {"STAFF_SESSION_D1_MODE":"authoritative","STAFF_WEBAUTHN_ORIGIN":"https://erp.jupiterbd.net"}.items():
+        if bindings.get(name,{}).get("text") != value and cfg.get("vars",{}).get(name) != value:
+            raise ValueError("Validate production staff login/passkey binding: "+name)
+
+if __name__ == "__main__":
+    main()

@@ -49,8 +49,13 @@ function intent(input: Record<string, unknown>): Intent {
   if (typeof op !== "string" || typeof target !== "string" || typeof node !== "string")
     return fail(400, "Invalid host action");
   if (
-    op === "enroll" &&
-    node === "" &&
+    ((op === "enroll" && node === "") ||
+      (op === "pair" &&
+        typeof node === "string" &&
+        node.length === 101 &&
+        uuid.test(node.slice(0, 36)) &&
+        node[36] === "." &&
+        hex.test(node.slice(37)))) &&
     /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u.test(target) &&
     typeof pop === "number" &&
     Number.isSafeInteger(pop) &&
@@ -69,7 +74,8 @@ async function allowed(env: Env, tenant: string, a: Intent) {
       return fail(403, "Offline vault download is unavailable");
     return;
   }
-  if (a.op === "enroll") {
+  if (a.op === "enroll" || a.op === "pair") {
+    if (a.op === "pair" && tenant !== "owner_standalone") return fail(403, "Installation owner required");
     const row = await env.DB.prepare("SELECT id FROM pops WHERE id=? AND status='active'")
       .bind(a.pop)
       .first();
@@ -90,7 +96,8 @@ async function allowed(env: Env, tenant: string, a: Intent) {
     !JSON.parse(node.targets).includes(a.target)
   )
     return fail(409, "Service or container template unavailable on this host");
-  if (["ping", "traceroute"].includes(a.op)) {
+  if (a.op === "deploy-now" && tenant !== "owner_standalone") return fail(403, "Installation owner required");
+  if (["ping", "traceroute", "port-check"].includes(a.op)) {
     const device = await env.DB.prepare(
       `SELECT id FROM network_devices WHERE id=? AND pop_id=? AND ${diagnosticDevice}`,
     )
@@ -196,43 +203,51 @@ async function adminAction(
       ? db
           .prepare("INSERT INTO collector_vault_downloads SELECT ?,?,?,?,?,? WHERE changes()=1")
           .bind(await digestHex(secret), tenant, staff.staffId, sessionBinding, a.target, now + 60000)
-      : a.op === "enroll"
+      : a.op === "pair"
         ? db
             .prepare(
-              `INSERT INTO collector_hosts(tenant_id,id,name,pop_id,enrollment_hash,enrollment_until,created_by)
+              `INSERT INTO collector_hosts(tenant_id,id,name,pop_id,token_hash,enrollment_until,created_by)
+            SELECT ?,?,?,id,?,0,? FROM pops WHERE id=? AND status='active' AND changes()=1
+            ON CONFLICT DO NOTHING`,
+            )
+            .bind(tenant, a.node.slice(0, 36), a.target, a.node.slice(37), staff.staffId, a.pop)
+        : a.op === "enroll"
+          ? db
+              .prepare(
+                `INSERT INTO collector_hosts(tenant_id,id,name,pop_id,enrollment_hash,enrollment_until,created_by)
       SELECT ?,?,?,id,?,?,? FROM pops WHERE id=? AND status='active' AND changes()=1
       ON CONFLICT(tenant_id,name) DO UPDATE SET enrollment_hash=excluded.enrollment_hash,
         enrollment_until=excluded.enrollment_until,created_by=excluded.created_by
       WHERE collector_hosts.enabled=1 AND collector_hosts.token_hash IS NULL
         AND collector_hosts.pop_id=excluded.pop_id AND collector_hosts.enrollment_until<=?
       RETURNING id`,
-            )
-            .bind(tenant, id, a.target, await digestHex(secret), now + 600000, staff.staffId, a.pop, now)
-        : a.op === "revoke"
-          ? db
-              .prepare(
-                "UPDATE collector_hosts SET enabled=0,token_hash=NULL,enrollment_hash=NULL WHERE tenant_id=? AND id=? AND enabled=1 AND changes()=1",
               )
-              .bind(tenant, a.node)
-          : db
-              .prepare(
-                `INSERT INTO collector_host_actions(tenant_id,id,node_id,operation,target,staff_id,created_ms,expires_ms)
+              .bind(tenant, id, a.target, await digestHex(secret), now + 600000, staff.staffId, a.pop, now)
+          : a.op === "revoke"
+            ? db
+                .prepare(
+                  "UPDATE collector_hosts SET enabled=0,token_hash=NULL,enrollment_hash=NULL WHERE tenant_id=? AND id=? AND enabled=1 AND changes()=1",
+                )
+                .bind(tenant, a.node)
+            : db
+                .prepare(
+                  `INSERT INTO collector_host_actions(tenant_id,id,node_id,operation,target,staff_id,created_ms,expires_ms)
       SELECT tenant_id,?,id,?,?,?,?,? FROM collector_hosts WHERE tenant_id=? AND id=? AND enabled=1 AND changes()=1
       AND NOT EXISTS(SELECT 1 FROM collector_host_actions WHERE tenant_id=? AND node_id=? AND status IN ('pending','claimed') AND expires_ms>?)`,
-              )
-              .bind(
-                id,
-                a.op,
-                a.target,
-                staff.staffId,
-                now,
-                now + (a.op.startsWith("vault-") ? 7500000 : 120000),
-                tenant,
-                a.node,
-                tenant,
-                a.node,
-                now,
-              );
+                )
+                .bind(
+                  id,
+                  a.op,
+                  a.target,
+                  staff.staffId,
+                  now,
+                  now + (a.op.startsWith("vault-") ? 7500000 : 120000),
+                  tenant,
+                  a.node,
+                  tenant,
+                  a.node,
+                  now,
+                );
   const ops = [consume, advance, write];
   if (a.op === "enroll")
     ops.push(
@@ -270,7 +285,10 @@ async function adminAction(
       installer_sha256: await digestHex(agentSource),
     });
   if (a.op === "vault-download") return reply({ download: secret });
-  return reply({ id, state: a.op === "revoke" ? "revoked" : "pending" });
+  return reply({
+    id: a.op === "pair" ? a.node.slice(0, 36) : id,
+    state: a.op === "pair" ? "paired" : a.op === "revoke" ? "revoked" : "pending",
+  });
 }
 export async function hostAdmin(request: Request, env: Env) {
   const staff = await requireCollector(env, request),
@@ -349,7 +367,7 @@ export async function hostAdmin(request: Request, env: Env) {
   }
   if (request.method !== "GET") return fail(405, "Unsupported method");
   const db = env.DB;
-  const [nodes, jobs, pops, devices] = await db.batch([
+  const [nodes, jobs, pops, devices, releases] = await db.batch([
     db
       .prepare(
         "SELECT id,name,pop_id,enabled,last_seen_at,capabilities,targets,CASE WHEN last_seen_at>=datetime('now','-3 minutes') THEN metrics END AS metrics,last_seen_at>=datetime('now','-3 minutes') AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
@@ -364,10 +382,16 @@ export async function hostAdmin(request: Request, env: Env) {
     db.prepare(
       `SELECT id,name,pop_id FROM network_devices WHERE pop_id IS NOT NULL AND ${diagnosticDevice} ORDER BY name`,
     ),
+    db
+      .prepare(
+        "SELECT node_id,event FROM collector_host_audit WHERE tenant_id=? AND event LIKE 'deploy %' ORDER BY substr(event,8,20) DESC, seq DESC LIMIT 100",
+      )
+      .bind(tenant),
   ]);
   return reply({
     nodes: nodes.results,
     actions: jobs.results,
+    releases: releases.results,
     pops: pops.results,
     devices: devices.results,
     vaultDownloads:
@@ -461,6 +485,27 @@ export async function hostMachine(request: Request, env: Env) {
     .bind(tenant, b.node, digest)
     .first<{ pop_id: number }>();
   if (!node) return fail(401, "Invalid node credential");
+  if (b.op === "deploy-event") {
+    if (tenant !== "owner_standalone") return fail(403, "Installation owner required");
+    if (
+      typeof b.id !== "string" ||
+      !uuid.test(b.id) ||
+      typeof b.event !== "string" ||
+      !/^deploy [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z (?:[a-f0-9]{40}|unknown) [a-z-]{1,32} (?:started|passed|failed|held)(?: [a-zA-Z0-9_./-]{1,120})?$/.test(
+        b.event,
+      )
+    )
+      return fail(400, "Invalid release event");
+    await db
+      .prepare(
+        `INSERT INTO collector_host_audit(tenant_id,node_id,action_id,event)
+      SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM collector_hosts WHERE tenant_id=? AND id=? AND enabled=1 AND token_hash=?)
+      AND NOT EXISTS(SELECT 1 FROM collector_host_audit WHERE tenant_id=? AND node_id=? AND action_id=? AND event LIKE 'deploy %')`,
+      )
+      .bind(tenant, b.node, b.id, b.event, tenant, b.node, digest, tenant, b.node, b.id)
+      .run();
+    return reply({ accepted: true });
+  }
   if (b.op === "identify") return reply({ active: true });
   if (b.op === "heartbeat") {
     await db
@@ -517,7 +562,7 @@ export async function hostMachine(request: Request, env: Env) {
   const offered = b.targets ?? [];
   if (
     !Array.isArray(offered) ||
-    offered.length > 5 ||
+    offered.length > instanceProfiles.length + nodeServices.length ||
     !offered.every((v) => [...instanceProfiles, ...nodeServices].some((s) => s === v))
   )
     return fail(400, "Invalid host targets");
@@ -541,14 +586,14 @@ export async function hostMachine(request: Request, env: Env) {
   ]);
   const job = claims.results[0];
   if (!job) return reply({ job: null });
-  if (job.operation === "ping" || job.operation === "traceroute") {
+  if (["ping", "traceroute", "port-check"].includes(job.operation)) {
     const device = await db
       .prepare(
-        `SELECT coalesce(management_host,ip_address) AS address FROM network_devices WHERE id=? AND pop_id=? AND ${diagnosticDevice}`,
+        `SELECT coalesce(management_host,ip_address) AS address${job.operation === "port-check" ? ",management_port AS port" : ""} FROM network_devices WHERE id=? AND pop_id=? AND ${diagnosticDevice}`,
       )
       .bind(Number(job.target), node.pop_id)
-      .first<{ address: string }>();
-    return reply({ job: { ...job, lease, address: device?.address ?? null } });
+      .first<{ address: string; port?: number }>();
+    return reply({ job: { ...job, lease, address: device?.address ?? null, port: device?.port } });
   }
   return reply({ job: { ...job, lease } });
 }

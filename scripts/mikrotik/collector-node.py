@@ -12,19 +12,22 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 ETC = Path("/etc/jupiter-collector-node")
 APP = Path("/usr/local/lib/jupiter-collector-node")
 UNIT = "jupiter-collector-node.service"
 USER = "jupiter-collector-node"
-SERVICES = {"collector": "jupiterbd-oracle-host.service", "chr": "mikrotik-chr.service"}
+SERVICES = {"collector": "jupiterbd-oracle-host.service", "chr": "mikrotik-chr.service",
+            "messaging-bridge": "jupiter-collector-bridge.service"}
 VAULT = {"vault-sync":"jupiter-collector-vault-backup.service","vault-restore-drill":"jupiter-collector-vault-restore.service"}
 PROFILES = ("syslog", "messaging", "radius")
 LIFECYCLE = ("create", "start", "stop", "remove")
@@ -153,11 +156,11 @@ def rules():
             + '  if (Object.prototype.hasOwnProperty.call(allowed,key) && allowed[key].indexOf(action.lookup("verb")) >= 0) return polkit.Result.YES;\n});\n')
 
 
-def install(cfg):
+def install(cfg, offline=False):
     if os.geteuid() != 0:
         raise ValueError("Install once as the host administrator")
     origin(cfg["origin"])
-    if str(UUID(cfg["node"])) != cfg["node"]:
+    if not offline and str(UUID(cfg["node"])) != cfg["node"]:
         raise ValueError("Invalid node identity")
     if not Path("/usr/bin/pkcheck").exists() or not POLKIT.parent.is_dir():
         raise ValueError("Ubuntu polkit is required for scoped service control")
@@ -171,20 +174,25 @@ def install(cfg):
         config = ETC / "node.json"
         if config.exists():
             saved = json.loads(config.read_text())
+            if offline:
+                cfg["node"]=saved["node"]
             if any(saved[k] != cfg[k] for k in ("origin","node")):
                 raise ValueError("This host is already bound to another node")
         else:
+            if offline:
+                cfg["node"]=str(uuid4())
             saved = {**cfg, "key": secrets.token_hex(32)}
             atomic(config, json.dumps(saved).encode(), 0o600)
-        try:
-            rpc(cfg,saved["key"],{"op":"identify"})
-        except ValueError as exc:
-            if str(exc) != "ERP request rejected: 401":
-                raise
-            ticket = getpass.getpass("One-time enrollment token: ")
-            if not HEX.fullmatch(ticket):
-                raise ValueError("Invalid enrollment token")
-            rpc(cfg,ticket,{"op":"activate","key_hash":hashlib.sha256(saved["key"].encode()).hexdigest()})
+        if not offline:
+            try:
+                rpc(cfg,saved["key"],{"op":"identify"})
+            except ValueError as exc:
+                if str(exc) != "ERP request rejected: 401":
+                    raise
+                ticket = getpass.getpass("One-time enrollment token: ")
+                if not HEX.fullmatch(ticket):
+                    raise ValueError("Invalid enrollment token")
+                rpc(cfg,ticket,{"op":"activate","key_hash":hashlib.sha256(saved["key"].encode()).hexdigest()})
         sysusers = Path("/etc/sysusers.d/jupiter-collector-node.conf")
         sysusers.parent.mkdir(parents=True,exist_ok=True)
         managed(sysusers,MARKER+'\nu '+USER+' - "ERP node management" /nonexistent /usr/sbin/nologin\n',0o644)
@@ -211,7 +219,10 @@ def install(cfg):
         managed(UNITS/UNIT,main,0o644)
         for args in (["daemon-reload"],["enable","--now",UNIT],["restart",UNIT],["is-active","--quiet",UNIT]):
             subprocess.run([SYSTEMCTL]+args,check=True)
-        print("Node enrolled. Check the Ubuntu Collector page for its heartbeat.")
+        if offline:
+            print("Oracle host pairing ID for Ubuntu Collector:",saved["node"]+"."+hashlib.sha256(saved["key"].encode()).hexdigest())
+        else:
+            print("Node enrolled. Check the Ubuntu Collector page for its heartbeat.")
 
 
 def approved_address(value, policy):
@@ -228,10 +239,13 @@ def approved_address(value, policy):
 def available(policy):
     ops=["start","stop","restart","rotate-logs","clean-cache"]
     if policy.get("diagnostic_networks"):
+        ops.append("port-check")
         ops.extend(op for op in ("ping","traceroute") if shutil.which(op))
     if policy.get("slots") and (ETC/"containers.json").is_file() and Path("/usr/bin/docker").is_file():
         ops.extend("instance-"+op for op in LIFECYCLE)
     ops.extend(op for op,unit in VAULT.items() if (UNITS/unit).is_file())
+    if (UNITS/"jupiter-oracle-deploy-now.service").is_file():
+        ops.append("deploy-now")
     return ops
 
 
@@ -258,6 +272,19 @@ def execute(job, policy, state):
             raise ValueError("Unknown template")
         result=command([SYSTEMCTL,"--no-ask-password","start",unit],timeout=50)
         return result.returncode==0,"container action "+("completed" if result.returncode==0 else "failed")
+    if op == "deploy-now" and target == "host":
+        result=command([SYSTEMCTL,"--no-ask-password","--no-block","start","jupiter-oracle-deploy-now.service"])
+        return result.returncode==0,"Deployment check queued" if result.returncode==0 else "Systemd rejected deployment check"
+    if op == "port-check":
+        address=approved_address(job.get("address"),policy)
+        port=job.get("port")
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("Device has no configured TCP management port")
+        try:
+            with socket.create_connection((address,port),timeout=3):
+                return True,"TCP management port reachable"
+        except OSError:
+            return False,"TCP management port did not accept a connection"
     if op in ("ping","traceroute"):
         address=approved_address(job.get("address"),policy)
         args=["ping","-n","-c","3","-W","2",address] if op=="ping" else ["traceroute","-n","-m","12","-q","1","-w","1",address]
@@ -298,10 +325,28 @@ def run_claim(job, policy, state, submit):
         worker.join(15)
 
 
+def forward_release_events(state, submit):
+    for producer in ("qa","publish"):
+        journal=Path("/var/lib/jupiter-oracle-"+producer)/"events.db"
+        if not journal.is_file():
+            continue
+        cursor=state/("release-cursor-"+producer)
+        seq=int(cursor.read_text()) if cursor.exists() else 0
+        with sqlite3.connect(journal.as_uri()+"?mode=ro",uri=True,timeout=1) as db:
+            rows=db.execute("SELECT seq,id,stamp,sha,stage,outcome,detail FROM events WHERE seq>? ORDER BY seq LIMIT 12",(seq,)).fetchall()
+        for seq,identity,*data in rows:
+            submit({"op":"deploy-event","id":identity,"event":"deploy "+" ".join(data).rstrip()})
+            atomic(cursor,str(seq).encode(),0o600)
+
+
 def cycle(cfg,state):
     policy=json.loads((ETC/"policy.json").read_text())
     def submit(body):
         return rpc(cfg,cfg["key"],body)
+    try:
+        forward_release_events(state,submit)
+    except (OSError,ValueError,http.client.HTTPException,sqlite3.Error):
+        print("Deployment log delivery deferred",file=sys.stderr,flush=True)
     receipt=state/RECEIPT
     if receipt.exists():
         saved=json.loads(receipt.read_text())
@@ -335,11 +380,14 @@ def main():
     args=argparse.ArgumentParser()
     choices=args.add_mutually_exclusive_group(required=True)
     choices.add_argument("--install",nargs=2,metavar=("ERP_ORIGIN","NODE_ID"))
+    choices.add_argument("--prepare",metavar="ERP_ORIGIN")
     choices.add_argument("--slot",nargs=2,metavar=("PROFILE","ACTION"))
     choices.add_argument("--run",action="store_true")
     opts=args.parse_args()
     if opts.install:
         install(dict(zip(("origin","node"),opts.install)))
+    elif opts.prepare:
+        install({"origin":opts.prepare},offline=True)
     elif opts.slot:
         docker_slot(*opts.slot)
     else:

@@ -28,6 +28,17 @@ else:
 sensors=load("oracle-host-health")
 
 class HostTests(unittest.TestCase):
+    def test_port_check_uses_registered_address_and_port(self):
+        local={"diagnostic_networks":["10.12.0.0/24"]}
+        job={"operation":"port-check","target":"1","address":"10.12.0.7","port":8443}
+        with patch.object(node.socket,"create_connection") as tcp:
+            self.assertTrue(node.execute(job,local,Path("."))[0])
+            tcp.assert_called_once_with(("10.12.0.7",8443),timeout=3)
+            for invalid in ({"port":0},{"port":True},{"port":65536},{"address":"10.13.0.7"}):
+                with self.assertRaises(ValueError):
+                    node.execute({**job,**invalid},local,Path("."))
+            self.assertEqual(tcp.call_count,1)
+
     def test_measurement_and_missing_counters(self):
         usage=namedtuple("Usage","total used")
         with tempfile.TemporaryDirectory() as tmp:

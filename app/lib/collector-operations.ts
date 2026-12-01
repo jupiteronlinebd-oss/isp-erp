@@ -1,4 +1,4 @@
-export const nodeServices = ["collector", "chr"] as const;
+export const nodeServices = ["collector", "chr", "messaging-bridge"] as const;
 export const instanceProfiles = ["radius", "syslog", "messaging"] as const;
 export const hostOperations = [
   "start",
@@ -6,6 +6,8 @@ export const hostOperations = [
   "restart",
   "ping",
   "traceroute",
+  "port-check",
+  "deploy-now",
   "instance-create",
   "instance-start",
   "instance-stop",
@@ -18,7 +20,8 @@ export const hostOperations = [
 export type HostOperation = (typeof hostOperations)[number];
 export function validAction(op: string, target: string): boolean {
   if (["start", "stop", "restart"].includes(op)) return nodeServices.some((s) => s === target);
-  if (["ping", "traceroute"].includes(op)) return /^[1-9]\d{0,9}$/.test(target);
+  if (["ping", "traceroute", "port-check"].includes(op)) return /^[1-9]\d{0,9}$/.test(target);
+  if (op === "deploy-now") return target === "host";
   if (op.startsWith("instance-"))
     return hostOperations.some((s) => s === op) && instanceProfiles.some((s) => s === target);
   return (

@@ -1,0 +1,75 @@
+"""Exercise the installed supervisor against fake Git, systemd, Wrangler and health receipts."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SCRIPTS=Path(__file__).resolve().parent
+SHA="1"*40
+
+class DeployTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.bash=shutil.which("bash") or r"C:\Program Files\Git\bin\bash.exe"
+        for d in ("repo","bin","pub","qa/source/build/server","lib/wrangler","credentials"):
+            (self.root/d).mkdir(parents=True)
+        for name in ("cloudflare-token","cloudflare-account"):
+            (self.root/"credentials"/name).write_text("fixture")
+        (self.root/"release.lock").touch()
+        script=(SCRIPTS/"oracle-auto-deploy.sh").read_text()
+        for original,target in (("/usr/local/lib/jupiter-oracle-deploy","lib"),
+            ("/var/lib/jupiter-oracle-qa","qa"),("/var/lib/jupiter-oracle-publish","pub"),
+            ("/opt/jupiterbd/isp-erp","repo"),("/run/lock/jupiter-oracle-release.lock","release.lock")):
+            script=script.replace(original,'"$FIXTURE/'+target+'"')
+        (self.root/"run.sh").write_bytes(script.encode())
+        mocks={
+            "git": 'case "$*" in *get-url*) echo https://github.com/jupiteronlinebd-oss/isp-erp.git;; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *) exit 20;; esac',
+            "systemctl": 'echo qa >> "$FIXTURE/calls"; test -z "$FAIL_QA" || exit 1; echo "$REV" > "$FIXTURE/qa/qualified"',
+            "npx": 'echo publish >> "$FIXTURE/calls"; test -z "$AMBIGUOUS" || exit 1; echo "$REV" > "$FIXTURE/live"',
+            "curl": 'echo "HTTP/2 200"; old=0000000000000000000000000000000000000000; if test -f "$FIXTURE/live"; then old=$(cat "$FIXTURE/live"); fi; echo "X-Jupiter-Release-SHA: $old"',
+            "python3": 'echo "$*" >> "$FIXTURE/events"; if [[ "$*" == *preflight.py* && -n "$NO_SCHEMA" ]]; then exit 1; fi',
+            "sleep":"true", "sync":"true",
+        }
+        if os.name=="nt":
+            mocks["flock"]="true"  # Linux contention is verified separately.
+        for name,body in mocks.items():
+            p=self.root/"bin"/name
+            p.write_bytes(("#!/usr/bin/env bash\n"+body+"\n").encode())
+            p.chmod(0o755)
+    def invoke(self,mode="timer",**extra):
+        env={**os.environ,"REV":SHA,**extra}
+        command='export FIXTURE="$PWD" STATE_DIRECTORY="$PWD/pub" CREDENTIALS_DIRECTORY="$PWD/credentials"; export PATH="$PWD/bin:$PATH"; exec bash run.sh "$1"'
+        return subprocess.run([self.bash,"-c",command,"fixture",mode],env=env,cwd=self.root,capture_output=True,timeout=30)
+    def calls(self):
+        return (self.root/"calls").read_text().splitlines()
+    def test_tests_and_schema_must_pass_before_publish(self):
+        self.assertNotEqual(self.invoke(FAIL_QA="1").returncode,0)
+        self.assertEqual(self.invoke().returncode,0)
+        self.assertEqual(self.calls(),["qa"])
+        self.assertNotEqual(self.invoke("manual",NO_SCHEMA="1").returncode,0)
+        self.assertNotIn("publish",self.calls())
+        result=self.invoke("manual")
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.invoke("manual").returncode,0)
+        self.assertEqual(self.calls().count("publish"),1)
+    def test_lost_ack_never_resubmits(self):
+        self.assertNotEqual(self.invoke(AMBIGUOUS="1").returncode,0)
+        self.assertNotEqual(self.invoke("manual").returncode,0)
+        (self.root/"live").write_text(SHA)
+        result=self.invoke()
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.calls().count("publish"),1)
+    @unittest.skipIf(os.name=="nt","Linux flock required")
+    def test_competing_trigger(self):
+        import fcntl
+        with (self.root/"release.lock").open() as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            self.assertEqual(self.invoke().returncode,0)
+            self.assertFalse((self.root/"calls").exists())
+
+if __name__=="__main__":
+    unittest.main()
