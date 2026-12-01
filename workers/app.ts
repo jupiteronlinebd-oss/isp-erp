@@ -463,7 +463,7 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
 
 async function handlePacketLossHistory(request:Request,env:Env,session:StaffSession):Promise<Response>{
  if(!networkIsAdmin(session)&&!hasPermission(session,"network.mikrotik.view"))return Response.json({success:false,error:"MikroTik view permission required"},{status:403});
- const url=new URL(request.url),limit=Math.min(200,Math.max(1,Number(url.searchParams.get("limit"))||100)),offset=Math.min(100000,Math.max(0,Number(url.searchParams.get("offset"))||0));
+ const url=new URL(request.url),limit=Math.trunc(Math.min(200,Math.max(1,Number(url.searchParams.get("limit"))||100))),offset=Math.trunc(Math.min(100000,Math.max(0,Number(url.searchParams.get("offset"))||0)));
  const routerFilter=Number(url.searchParams.get("router")||0),target=String(url.searchParams.get("target")||"");
  const from=url.searchParams.get("from")||"",to=url.searchParams.get("to")||"";
  const allowedTargets=["google","facebook","youtube","whatsapp","imo","cloudflare","gateway"];
