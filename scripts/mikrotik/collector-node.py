@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Independent collector management service for one enrolled node on Ubuntu."""
+import argparse
+import fcntl
+import getpass
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+from uuid import UUID
+
+ETC = Path("/etc/jupiter-collector-node")
+APP = Path("/usr/local/lib/jupiter-collector-node")
+UNIT = "jupiter-collector-node.service"
+USER = "jupiter-collector-node"
+SERVICES = {"collector": "jupiterbd-oracle-host.service", "chr": "mikrotik-chr.service"}
+VAULT = {"vault-sync":"jupiter-collector-vault-backup.service","vault-restore-drill":"jupiter-collector-vault-restore.service"}
+PROFILES = ("syslog", "messaging", "radius")
+LIFECYCLE = ("create", "start", "stop", "remove")
+SLOTS = {f"jupiter-slot-{profile}-{op}.service": (profile, op)
+         for profile in PROFILES for op in LIFECYCLE}
+SYSTEMCTL = "/usr/bin/systemctl"
+HEX = re.compile(r"[a-f0-9]{64}\Z")
+NETWORK = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}\Z")
+POLKIT = Path("/etc/polkit-1/rules.d/69-jupiter-collector-node.rules")
+UNITS = Path("/etc/systemd/system")
+MARKER = "# Managed by JupiterBD collector node v1"
+RECEIPT = "pending-receipt.json"
+# INSERT_SHARED_HOST_SENSORS
+
+
+def origin(value):
+    url = urlsplit(value)
+    if (url.scheme != "https" or not url.hostname or url.netloc != url.hostname
+            or url.path or url.query or url.fragment or not re.fullmatch(r"[a-z0-9.-]+", url.hostname)):
+        raise ValueError("An HTTPS ERP origin is required")
+    return url.hostname
+
+
+def rpc(cfg, key, body):
+    connection = http.client.HTTPSConnection(origin(cfg["origin"]), timeout=12)
+    try:
+        data = json.dumps({"node": cfg["node"], **body}).encode()
+        connection.request("POST", "/api/collector/node", body=data,
+                           headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("ERP request rejected: " + str(response.status))
+        raw = response.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("ERP reply too large")
+        return json.loads(raw)
+    finally:
+        connection.close()
+
+
+def atomic(path, data, mode):
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            os.fchmod(fd, mode)
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def managed(path, text, mode, marker=MARKER):
+    data = text.encode()
+    if path.is_symlink() or (path.exists() and (path.stat().st_uid != 0 or marker not in path.read_text())):
+        raise ValueError("Unmanaged file exists: " + str(path))
+    if path.exists() and path.read_bytes() == data:
+        return
+    atomic(path, data, mode)
+
+
+def command(argv, *, timeout=35):
+    return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, errors="replace", timeout=timeout, check=False)
+
+
+def docker_slot(profile, action):
+    if profile not in PROFILES or action not in LIFECYCLE:
+        raise ValueError("Unknown service template")
+    policy = json.loads((ETC / "containers.json").read_text())[profile]
+    image, network = policy["image"], policy["network"]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9./:_-]{0,180}@sha256:[a-f0-9]{64}", image) or not NETWORK.fullmatch(network):
+        raise ValueError("Pinned local image and isolated network required")
+    docker = "/usr/bin/docker"
+    name = "jupiter-slot-" + profile
+    label = "net.jupiterbd.collector.slot"
+    def inspect(kind, key):
+        result = command([docker, kind, "inspect", key])
+        if result.returncode:
+            if "no such" in result.stderr.lower():
+                return None
+            raise ValueError("Docker inspection failed")
+        return json.loads(result.stdout)[0]
+    existing = inspect("container", name)
+    if existing and (existing["Config"]["Labels"].get(label) != profile or existing["Config"]["Image"] != image):
+        raise ValueError("Unmanaged container or image mismatch")
+    if action == "create":
+        if existing:
+            return
+        net = inspect("network", network)
+        if not net or net.get("Internal") is not True or net.get("Driver") != "bridge":
+            raise ValueError("An isolated internal Docker bridge is required")
+        args = ["create", "--pull=never", "--name", name, "--label", label+"="+profile,
+                "--network", network, "--read-only", "--user", "65534:65534", "--cap-drop=ALL",
+                "--security-opt", "no-new-privileges", "--pids-limit", "64", "--cpus", "0.5",
+                "--memory", "128m", "--memory-swap", "128m", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m",
+                "--log-opt", "max-size=2m", "--log-opt", "max-file=2", image]
+    elif not existing:
+        if action == "remove":
+            return
+        raise ValueError("Create the instance first")
+    else:
+        args = [{"start":"start","stop":"stop","remove":"rm"}[action], name]
+    if command([docker]+args).returncode:
+        raise ValueError("Container operation failed")
+
+
+def system_unit(profile, op):
+    return f"{MARKER}\n[Unit]\nDescription=Collector isolated {profile} {op}\n[Service]\nType=oneshot\nTimeoutStartSec=45\nExecStart=/usr/bin/python3 -I -B {APP}/node.py --slot {profile} {op}\n"
+
+
+def rules():
+    verbs = {unit:["start","stop","restart"] for unit in SERVICES.values()}
+    verbs.update({unit:["start"] for unit in SLOTS})
+    verbs.update({unit:["start"] for unit in VAULT.values()})
+    return ('// ' + MARKER + '\npolkit.addRule(function(action, subject) {\n'
+            + '  if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== ' + json.dumps(USER) + ') return;\n'
+            + '  var allowed = ' + json.dumps(verbs, sort_keys=True) + ';\n'
+            + '  var key = action.lookup("unit");\n'
+            + '  if (Object.prototype.hasOwnProperty.call(allowed,key) && allowed[key].indexOf(action.lookup("verb")) >= 0) return polkit.Result.YES;\n});\n')
+
+
+def install(cfg):
+    if os.geteuid() != 0:
+        raise ValueError("Install once as the host administrator")
+    origin(cfg["origin"])
+    if str(UUID(cfg["node"])) != cfg["node"]:
+        raise ValueError("Invalid node identity")
+    if not Path("/usr/bin/pkcheck").exists() or not POLKIT.parent.is_dir():
+        raise ValueError("Ubuntu polkit is required for scoped service control")
+    for path in (ETC, APP):
+        path.mkdir(mode=0o755, parents=True, exist_ok=True)
+        if path.is_symlink() or path.stat().st_uid or path.stat().st_mode & 0o022:
+            raise ValueError("Unsafe installation directory")
+    # Serialize enrollment and permission installation, including retry after loss of the first reply.
+    with (ETC / "install.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        config = ETC / "node.json"
+        if config.exists():
+            saved = json.loads(config.read_text())
+            if any(saved[k] != cfg[k] for k in ("origin","node")):
+                raise ValueError("This host is already bound to another node")
+        else:
+            saved = {**cfg, "key": secrets.token_hex(32)}
+            atomic(config, json.dumps(saved).encode(), 0o600)
+        try:
+            rpc(cfg,saved["key"],{"op":"identify"})
+        except ValueError as exc:
+            if str(exc) != "ERP request rejected: 401":
+                raise
+            ticket = getpass.getpass("One-time enrollment token: ")
+            if not HEX.fullmatch(ticket):
+                raise ValueError("Invalid enrollment token")
+            rpc(cfg,ticket,{"op":"activate","key_hash":hashlib.sha256(saved["key"].encode()).hexdigest()})
+        sysusers = Path("/etc/sysusers.d/jupiter-collector-node.conf")
+        sysusers.parent.mkdir(parents=True,exist_ok=True)
+        managed(sysusers,MARKER+'\nu '+USER+' - "ERP node management" /nonexistent /usr/sbin/nologin\n',0o644)
+        subprocess.run(["/usr/bin/systemd-sysusers",str(sysusers)],check=True)
+        agent = APP / "node.py"
+        source=Path(__file__).read_text()
+        marker="# INSERT_"+"SHARED_HOST_SENSORS"
+        if marker in source:
+            source=source.replace(marker,Path(__file__).with_name("oracle-host-health.py").read_text(),1)
+        managed(agent,source,0o644,marker='"""Independent collector management')
+        managed(POLKIT,rules(),0o644)
+        for unit,(profile,op) in SLOTS.items():
+            managed(UNITS / unit,system_unit(profile,op),0o644)
+        if not (ETC/"policy.json").exists():
+            atomic(ETC/"policy.json",b'{"diagnostic_networks":[],"slots":[]}\n',0o644)
+        main = (MARKER+"\n[Unit]\nDescription=ERP node operations\nAfter=network-online.target\nWants=network-online.target\n"
+                "[Service]\nUser="+USER+"\nLoadCredential=node.json:"+str(config)+"\n"
+                "ExecStart=/usr/bin/python3 -I -B "+str(agent)+" --run\n"
+                "StateDirectory=jupiter-collector-node\nStateDirectoryMode=0700\nRestart=always\nRestartSec=15\n"
+                "PrivateDevices=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectHome=yes\nProtectKernelTunables=yes\n"
+                "ProtectKernelModules=yes\nProtectControlGroups=yes\nNoNewPrivileges=yes\nCapabilityBoundingSet=\n"
+                "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nUMask=0077\nMemoryMax=160M\nTasksMax=24\n"
+                "[Install]\nWantedBy=multi-user.target\n")
+        managed(UNITS/UNIT,main,0o644)
+        for args in (["daemon-reload"],["enable","--now",UNIT],["restart",UNIT],["is-active","--quiet",UNIT]):
+            subprocess.run([SYSTEMCTL]+args,check=True)
+        print("Node enrolled. Check the Ubuntu Collector page for its heartbeat.")
+
+
+def approved_address(value, policy):
+    addr=ipaddress.ip_address(value)
+    if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified or addr.is_reserved or not isinstance(value,str):
+        raise ValueError("Ineligible diagnostic target")
+    for prefix in policy.get("diagnostic_networks",[]):
+        net=ipaddress.ip_network(prefix,strict=True)
+        if net.prefixlen and addr.version==net.version and addr in net:
+            return str(addr)
+    raise ValueError("Target outside local diagnostic policy")
+
+
+def available(policy):
+    ops=["start","stop","restart","rotate-logs","clean-cache"]
+    if policy.get("diagnostic_networks"):
+        ops.extend(op for op in ("ping","traceroute") if shutil.which(op))
+    if policy.get("slots") and (ETC/"containers.json").is_file() and Path("/usr/bin/docker").is_file():
+        ops.extend("instance-"+op for op in LIFECYCLE)
+    ops.extend(op for op,unit in VAULT.items() if (UNITS/unit).is_file())
+    return ops
+
+
+def installed_targets(policy):
+    services=[key for key,unit in SERVICES.items() if command([SYSTEMCTL,"show","-p","LoadState","--value",unit]).stdout.strip()=="loaded"]
+    slots=[key for key in PROFILES if key in policy.get("slots",[]) and (ETC/"containers.json").is_file()]
+    return services+slots
+
+
+def execute(job, policy, state):
+    op,target=job["operation"],job["target"]
+    if op not in available(policy):
+        raise ValueError("Operation unavailable on host")
+    if op in ("start","stop","restart") and target in SERVICES:
+        unit=SERVICES[target]
+        if command([SYSTEMCTL,"show","-p","LoadState","--value",unit]).stdout.strip()!="loaded":
+            raise ValueError("Service is not installed")
+        result=command([SYSTEMCTL,"--no-ask-password",op,unit])
+        active=command([SYSTEMCTL,"is-active",unit]).stdout.strip()
+        return result.returncode==0 and active==("inactive" if op=="stop" else "active"),"service state "+active
+    if op.startswith("instance-") and target in PROFILES and target in policy.get("slots",[]):
+        unit=f"jupiter-slot-{target}-{op[9:]}.service"
+        if unit not in SLOTS:
+            raise ValueError("Unknown template")
+        result=command([SYSTEMCTL,"--no-ask-password","start",unit],timeout=50)
+        return result.returncode==0,"container action "+("completed" if result.returncode==0 else "failed")
+    if op in ("ping","traceroute"):
+        address=approved_address(job.get("address"),policy)
+        args=["ping","-n","-c","3","-W","2",address] if op=="ping" else ["traceroute","-n","-m","12","-q","1","-w","1",address]
+        result=command(args,timeout=20)
+        lines=[re.sub(r"[^ -~]","",s)[:128] for s in result.stdout.splitlines()[:15]]
+        return result.returncode==0,"\n".join(lines) or "No response"
+    if op in VAULT and target=="host":
+        result=command([SYSTEMCTL,"--no-ask-password","start",VAULT[op]],timeout=7250)
+        return result.returncode==0,"Vault verification "+("passed" if result.returncode==0 else "failed")
+    if target=="host" and op in ("rotate-logs","clean-cache"):
+        file=state/"actions.log"
+        if op=="rotate-logs" and file.is_file():
+            os.replace(file,state/"actions.previous.log")
+        if op=="clean-cache":
+            (state/"actions.previous.log").unlink(missing_ok=True)
+        return True,"Node action log rotated" if op=="rotate-logs" else "Old node action log removed"
+    raise ValueError("Unknown local action")
+
+
+def run_claim(job, policy, state, submit):
+    if job["operation"] not in VAULT:
+        return execute(job, policy, state)
+    stopped = threading.Event()
+
+    def report_health():
+        while not stopped.wait(60):
+            try:
+                submit({"op": "heartbeat", "metrics": host_health()})
+            except (OSError, ValueError, http.client.HTTPException):
+                continue
+
+    worker = threading.Thread(target=report_health, daemon=True)
+    worker.start()
+    try:
+        return execute(job, policy, state)
+    finally:
+        stopped.set()
+        worker.join(15)
+
+
+def cycle(cfg,state):
+    policy=json.loads((ETC/"policy.json").read_text())
+    def submit(body):
+        return rpc(cfg,cfg["key"],body)
+    receipt=state/RECEIPT
+    if receipt.exists():
+        saved=json.loads(receipt.read_text())
+        if saved["expires_ms"]<=int(time.time()*1000):
+            receipt.unlink()
+        else:
+            submit(saved)
+            receipt.unlink()
+    job=submit({"op":"poll","capabilities":available(policy),"targets":installed_targets(policy),"metrics":host_health()}).get("job")
+    if not job:
+        return
+    if job["expires_ms"]<=int(time.time()*1000):
+        return
+    # Claims are single-delivery. Never execute a lost or ambiguous claim a second time.
+    try:
+        ok,summary=run_claim(job,policy,state,submit)
+    except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+        ok,summary=False,"Action failed local checks or did not complete"
+    body={"op":"ack","id":job["id"],"lease":job["lease"],"expires_ms":job["expires_ms"],"ok":ok,"result":summary[:2048]}
+    atomic(receipt,json.dumps(body).encode(),0o600)
+    submit(body)
+    receipt.unlink()
+    log=state/"actions.log"
+    if log.exists() and log.stat().st_size>65536:
+        os.replace(log,state/"actions.previous.log")
+    with log.open("a") as out:
+        print(job["id"],job["operation"],"passed" if ok else "failed",file=out)
+
+
+def main():
+    args=argparse.ArgumentParser()
+    choices=args.add_mutually_exclusive_group(required=True)
+    choices.add_argument("--install",nargs=2,metavar=("ERP_ORIGIN","NODE_ID"))
+    choices.add_argument("--slot",nargs=2,metavar=("PROFILE","ACTION"))
+    choices.add_argument("--run",action="store_true")
+    opts=args.parse_args()
+    if opts.install:
+        install(dict(zip(("origin","node"),opts.install)))
+    elif opts.slot:
+        docker_slot(*opts.slot)
+    else:
+        cfg=json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"])/"node.json").read_text())
+        state=Path(os.environ["STATE_DIRECTORY"])
+        while True:
+            try:
+                cycle(cfg,state)
+            except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException,subprocess.SubprocessError):
+                print("ERP poll unavailable",file=sys.stderr,flush=True)
+            time.sleep(20)
+
+
+if __name__=="__main__":
+    main()

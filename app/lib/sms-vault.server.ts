@@ -128,7 +128,7 @@ function smsProviderAccepted(provider:SmsGatewayProvider,value:unknown):boolean{
  * Existing sendSms callers retain their legacy contract until securely wired.
  * The trusted caller owns recipient authorization and idempotency.
  */
-export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayProvider,phone:string,message:string):Promise<SmsResult>{
+export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayProvider,phone:string,message:string,notificationId?:string):Promise<SmsResult>{
   if(!await isSmsModuleEnabled(ctx.db))return SMS_DISABLED_RESULT;
   let to=String(phone||"").replace(/\D/g,"");
   if(/^01[3-9]\d{8}$/.test(to))to="88"+to;
@@ -137,6 +137,10 @@ export async function sendSmsViaVault(ctx:SmsVaultContext,provider:SmsGatewayPro
     if(provider==="telegram_bot"||provider==="viber")return {success:false,error:"Verified recipient mapping required"};
     const credentials=await openSmsGatewayCredentials(ctx,provider);
     const request=makeSmsGatewayRequest(ctx,provider,credentials,to,message);
+    if(notificationId && (provider==="android_sim_gateway"||provider==="whatsapp_qr_api")){
+      if(!/^[a-zA-Z0-9._:-]{1,128}$/.test(notificationId))return {success:false,error:"Invalid notification identity"};
+      request.init.headers.set("Idempotency-Key",notificationId);
+    }
     if(!await isSmsModuleEnabled(ctx.db))return SMS_DISABLED_RESULT;
     const response=await fetch(request.url.href,request.init);
     if(!response.ok)return {success:false,error:"Gateway HTTP "+response.status};

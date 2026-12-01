@@ -652,8 +652,11 @@ async function main() {
         await form.getByLabel('Router name',{exact:true}).waitFor();
         await form.getByRole('checkbox',{name:'API-SSL',exact:true}).check();
         const ping=form.getByRole('checkbox',{name:'Ping & packet loss',exact:true});
-        await ping.check();
-        assert.equal(await form.getByRole('checkbox',{name:'Auto discovery',exact:true}).isChecked(),false);
+        assert.equal(await ping.isChecked(),true,'New router collection starts enabled');
+        const discovery=form.getByRole('checkbox',{name:'Auto discovery',exact:true});
+        assert.equal(await discovery.isChecked(),true);
+        await discovery.uncheck();
+        assert.equal(await ping.isChecked(),true,'Changing discovery preserves the independent ping setting');
         const newPort=form.getByLabel('API-SSL port',{exact:true});
         assert.equal(await newPort.inputValue(),'');
         assert.equal(await newPort.getAttribute('min'),'1');

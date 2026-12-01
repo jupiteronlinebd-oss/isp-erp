@@ -1,4 +1,5 @@
 import controllerSource from "../../scripts/mikrotik/oracle-host-controller.py?raw";
+import healthSource from "../../scripts/mikrotik/oracle-host-health.py?raw";
 import probeSource from "../../scripts/mikrotik/oracle-api-ssl-probe.py?raw";
 
 export type OracleHostBundle = {
@@ -21,6 +22,7 @@ export function getOracleHostBundle(): Promise<OracleHostBundle> {
     const sources = [
       { name: "oracle-api-ssl-probe.py", content: probeSource },
       { name: "oracle-host-controller.py", content: controllerSource },
+      { name: "oracle-host-health.py", content: healthSource },
     ];
     const files = await Promise.all(sources.map(async (file) => ({ ...file, sha256: await sha256(file.content) })));
     const version = await sha256(files.map((file) => `${file.name}:${file.sha256}\n`).join(""));

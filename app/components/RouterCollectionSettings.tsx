@@ -14,7 +14,7 @@ export function CollectionPresetField({form}: {form?:string} = {}) {
   const { t } = useUiLanguage();
   return <fieldset className="router-collection-preset"><legend>{t("Monitoring for this router")}</legend>
     <input type="hidden" name="collection_fields" value="1" form={form}/>
-    {features.map(([key,title])=><label key={key}><input type="checkbox" form={form} name={"collect_"+key}/>{t(title)}</label>)}
+    {features.map(([key,title])=><label key={key}><input type="checkbox" defaultChecked form={form} name={"collect_"+key}/>{t(title)}</label>)}
   </fieldset>;
 }
 

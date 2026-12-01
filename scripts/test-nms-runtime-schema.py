@@ -178,7 +178,7 @@ print("PASS Oracle permission and exact-revision config sync contracts (no netwo
 # Exercise new pagination and heartbeat SQL with real SQLite, including duplicate links.
 import re
 manifest_sql=re.search(r'prepare\("(SELECT r\.id,t\.id AS telemetry_router_id,r\.branch_id,r\.pop_id,s\.value AS grant_value[^\"]+)"\)',secret_source).group(1)
-heartbeat_sql=re.search(r'prepare\("(INSERT INTO settings\(key,value,updated_at\) SELECT[^\"]+)"\)',secret_source).group(1)
+heartbeat_sql=re.search(r'prepare\(`(INSERT INTO settings\(key,value,updated_at\) SELECT[^`]+)`\)',secret_source).group(1)
 control_db=sqlite3.connect(":memory:")
 control_db.executescript("""
 CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT);
@@ -196,6 +196,17 @@ assert control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1","later-heartb
 assert control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1","stale-heartbeat","nms.oracle.sync.registration.v1","replaced-registry")).rowcount==0
 assert control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.host.v1'").fetchone()[0]=="later-heartbeat"
 assert control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.registration.v1'").fetchone()[0]=="unchanged-registry"
+import json
+def beat(record):
+    control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1",json.dumps(record),"nms.oracle.sync.registration.v1","unchanged-registry"))
+    return json.loads(control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.host.v1'").fetchone()[0])
+sample={"at":"2026-12-01T00:00:00Z","metrics":{"cpu_percent":0,"ram_percent":39.2}}
+base={"generation":"a","version":"b","last_seen_at":"2026-12-01T00:00:00Z"}
+assert beat({**base,"health":sample})["health"]==sample
+assert beat({**base,"last_seen_at":"2026-12-01T00:10:00Z"})["health"]==sample
+assert "health" not in beat({**base,"version":"new"})
+beat({**base,"health":sample})
+assert "health" not in beat({**base,"generation":"replaced"})
 print("PASS bounded active-link manifest and separate generation-guarded heartbeat SQL")
 
 # Execute actual Oracle control functions using a synthetic D1 adapter (no network).
