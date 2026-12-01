@@ -49,7 +49,7 @@ function load(file) {
 const app = (file) => load(path.resolve("app", file));
 const { defaultMenu, defaultUi, destinations, capability } =
   app("lib/ui-catalog.ts");
-const { canonicalMenu, menuNodes } = app("lib/sidebar-menu.ts");
+const { canonicalMenu, canonicalRoute, menuNodes } = app("lib/sidebar-menu.ts");
 const { PublishedMenu } = app("components/PublishedUi.tsx");
 const { UiEditor } = app("components/UiEditor.tsx");
 const { sidebarPublication, editPage, persist, staffProjection } = app(
@@ -80,6 +80,22 @@ function unique(items) {
 }
 const defaults = defaultMenu();
 unique(defaults);
+const networkAliases = [
+  ["modules-network", "network-olt-router-discovery"],
+  ["modules-network-router-topology", "network-router-topology"],
+  ["network-olt-router-discovery-router-topology", "network-router-topology"],
+  ["modules-mikrotik-telemetry-live-mikrotik-operations", "modules-mikrotik-telemetry-live"],
+  ["modules-mikrotik-telemetry-setup-mikrotik-agent-setup", "modules-mikrotik-telemetry-setup"],
+];
+for (const [alias, target] of networkAliases) {
+  assert.equal(canonicalRoute(alias), target);
+  const saved = [item("moved", alias), item("original", target,[item("child","network-packet-loss")])];
+  const [merged] = canonicalMenu(saved);
+  assert.equal(merged.key,"moved");
+  assert.equal(merged.routeKey,target);
+  assert.equal(merged.children[0].key,"child");
+  assert.equal(canonicalMenu([...saved,item("off",alias,[],false)])[0].visible,false);
+}
 const registeredRoutes = app("routes.ts").default.filter((entry) => entry.path !== "*");
 for (const { path: href } of Object.values(destinations)) {
   assert.ok(matchRoutes(registeredRoutes, href), "Unregistered menu destination: " + href);
@@ -110,6 +126,20 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
+for(const path of ["/modules/mikrotik","/modules/switches","/modules/olts","/network/olt-router-discovery","/modules/mikrotik/telemetry/live","/support/noc"])
+  assert.equal(hrefs.filter(h=>h===path).length,1,path);
+assert.equal(hrefs.includes("/modules/network"),false);
+for(const [bookmark,target] of [
+  ["/modules/network?router_id=7","/network/olt-router-discovery"],
+  ["/modules/network?router_id=7#router-topology","/network/router-topology"],
+  ["/modules/mikrotik/telemetry/live?router_id=7#mikrotik-operations","/modules/mikrotik/telemetry/live"],
+  ["/network#olt-topology-details","/network#olt-topology-details"]
+]){
+  const markup=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[bookmark]},React.createElement(PublishedMenu,{items:defaults,lang:"en"})));
+  const activeLinks=Array.from(markup.matchAll(/<a\b[^>]*aria-current="page"[^>]*>/g),m=>m[0]);
+  assert.equal(activeLinks.length,1,bookmark);
+  assert.ok(activeLinks[0].includes('href="'+target+'"'),bookmark);
+}
 assert.match(html,/<a\b[^>]*href="\/customers"[^>]*>Client List<\/a>/);
 assert.match(html,/<a\b[^>]*href="\/billing\/list"[^>]*>Billing List<\/a>/);
 for(const target of ["/settings/list-layout/clients","/settings/list-layout/billing"]){
@@ -157,6 +187,7 @@ assert.match(
   organizer,
   /<option[^>]*disabled[^>]*value="settings-payments"|<option[^>]*value="settings-payments"[^>]*disabled/,
 );
+for(const [alias] of networkAliases)assert.ok(!organizer.includes('value="'+alias+'"'));
 
 const cacheMap = new Map();
 const CACHE = {
@@ -244,6 +275,21 @@ async function main() {
   const a = installation("isp-a"),
     b = installation("isp-b");
   const cfg = defaultUi();
+  const liveKey="modules-mikrotik-telemetry-live", oldKey=networkAliases[3][0];
+  const savedUi=defaultUi();
+  savedUi.navigation.items=[item("custom-live",liveKey),item("old-live",oldKey)];
+  const snapshot={revision:1,config:savedUi};
+  const deny=await staffProjection(a.DB,a.actor,snapshot,()=>null,{"menu.old-live":"locked"});
+  assert.ok(!menuNodes(deny.navigation.items).some(n=>n.routeKey===liveKey));
+  const {readMenu,revisionNavigation}=app("lib/sidebar-store.server.ts");
+  const oldState={navigation:savedUi.navigation,aliases:{[oldKey]:["retired-live"]}};
+  a.sql.prepare("INSERT INTO settings(key,value) VALUES(?,?)")
+    .run("ui.sidebar.isp-a.revision.42",JSON.stringify(oldState));
+  const upgraded=await readMenu(a.DB,"isp-a","revision.42",savedUi.navigation);
+  assert.deepEqual(upgraded.navigation.items.map(n=>n.key),["custom-live"]);
+  assert.deepEqual(new Set(upgraded.aliases[liveKey]),new Set(["custom-live","old-live","retired-live"]));
+  const revision=revisionNavigation(upgraded.navigation,savedUi.navigation);
+  assert.deepEqual(revision.items.map(n=>n.key),["custom-live","old-live"]);
   cfg.navigation.items = duplicates;
   const other = defaultUi();
   other.navigation.items = [item("only-b", "settings", [], false)];
@@ -271,8 +317,8 @@ async function main() {
   );
   assert.equal(oneB.config.navigation.items[0].key, "only-b");
   assert.deepEqual([...cacheMap.keys()].sort(), [
-    "ui:sidebar:v2:isp-a:r:1",
-    "ui:sidebar:v2:isp-b:r:1",
+    "ui:sidebar:v3:isp-a:r:1",
+    "ui:sidebar:v3:isp-b:r:1",
   ]);
   await assert.rejects(
     sidebarPublication({ ...a, PAYMENT_POLICY_TENANT_ID: "isp-b" }),

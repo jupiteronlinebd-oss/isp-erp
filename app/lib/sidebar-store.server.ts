@@ -3,6 +3,7 @@ import type { PaymentPolicyEnv } from "./payment-tenant-policy.server";
 import type { UiNavigation } from "./ui-types";
 import {
   canonicalMenu,
+  canonicalRoute,
   menuAliases,
   menuNodes,
   type MenuAliases,
@@ -69,7 +70,9 @@ export async function readMenu(
     .prepare("SELECT value FROM settings WHERE key=?")
     .bind(storageKey(tenant, slot))
     .first<string>("value");
-  return json ? (JSON.parse(json) as MenuState) : menuState(legacy);
+  if(!json)return menuState(legacy);
+  const saved=JSON.parse(json) as MenuState;
+  return menuState(saved.navigation,saved.aliases);
 }
 
 export function draftMenuWrite(
@@ -124,7 +127,7 @@ export function revisionNavigation(
     menuNodes(navigation.items).map((n) => [n.routeKey, n]),
   );
   const retained = menuNodes(previous.items).flatMap((n) => {
-    const target = n.routeKey && byRoute.get(n.routeKey);
+    const target = n.routeKey && byRoute.get(canonicalRoute(n.routeKey));
     if (!target || keys.has(n.key)) return [];
     keys.add(n.key);
     return [{ ...n, visible: target.visible, children: [] }];

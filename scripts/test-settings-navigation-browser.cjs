@@ -55,8 +55,16 @@ async function run() {
       assert.equal(styles.length,2);
       assert.deepEqual(styles[0],styles[1]);
       assert.equal(styles[0][0],"40px");
+      await page.locator('summary[data-menu-key="nav0.4"]').click();
+      await page.locator('summary[data-menu-key="nav0.4.4"]').click();
+      const telemetry=page.locator('a[href="/modules/mikrotik/telemetry/live"]');
+      await telemetry.click();
+      await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/modules/mikrotik/telemetry/live");
+      assert.equal(await telemetry.getAttribute("aria-current"),"page");
+      const links=await page.locator(".j-nav a").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("href")));
+      assert.equal(links.length,new Set(links).size);
       await page.close();
-      console.log("PASS Settings click, keyboard, Staff Permissions and search appearance",width,lang,mode);
+      console.log("PASS Settings, keyboard, search appearance and unique network navigation",width,lang,mode);
     }
   } finally {await browser.close();}
 }

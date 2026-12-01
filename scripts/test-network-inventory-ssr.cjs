@@ -347,7 +347,7 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   const router=network.children.find(item=>item.label==='MikroTik');
-  assert.deepEqual(Array.from(router.children,item=>item.to),['/modules/mikrotik','/modules/mikrotik/telemetry/live','/network/packet-loss']);
+  assert.deepEqual(Array.from(router.children,item=>item.to),['/modules/mikrotik/telemetry/live','/network/packet-loss','/network/packet-loss/targets']);
   assert.equal(mikrotikDestinations.length,4);
   assert.ok(!JSON.stringify(network).includes('/modules/mikrotik/telemetry/setup'));
   const shell=fs.readFileSync('app/root.tsx','utf8');

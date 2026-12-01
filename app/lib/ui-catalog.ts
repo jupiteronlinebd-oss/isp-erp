@@ -17,7 +17,9 @@ for(const tab of mikrotikDestinations.slice(1)){
   const path=tab.to+("anchor" in tab?tab.anchor:"");
   allRoutes.set(routeKey(path),{path,name:tab.label});
 }
-allRoutes.set(routeKey("/network/olt-router-discovery#router-topology"),{path:"/network/router-topology",name:"Router Topology"});
+allRoutes.set(routeKey("/modules/network"),{path:"/modules/network",name:"Shared OLT / Switch Device Tools"});
+for(const path of ["/modules/network#router-topology","/network/olt-router-discovery#router-topology"])
+  allRoutes.set(routeKey(path),{path:"/network/router-topology",name:"Router Topology"});
 for(const [path,name] of [["/network/collector","Vendor MIB & device profiles"],["/network/collector/ubuntu","Ubuntu Collector"],["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
 // Route keys remain stable when administrators rename or move a menu.
 const contextualLinks = [
@@ -72,8 +74,9 @@ function seedMenu(){
 const retired:Record<string,string[]>={
  "settings-payments":["nav0.11.14","nav0.12"],"settings-customizer":["nav0.11.15"],
  "security-geofence":["nav0.11.16"],settings:["nav0.11.17"],"configuration-package":["nav0.11.18"],
- "modules-mikrotik":["nav0.11.19","nav0.13"],"settings-billing-grace":["nav0.11.20"],
- "modules-olts":["nav0.14"],"modules-sms":["nav0.15"]
+ "modules-mikrotik":["nav0.11.19","nav0.13","nav0.4.4.0"],"settings-billing-grace":["nav0.11.20"],
+ "modules-olts":["nav0.14","nav0.4.5.4"],"modules-switches":["nav0.4.6.0"],
+ "network-olt-router-discovery":["nav0.4.5.6","nav0.4.6.1"],"modules-sms":["nav0.15"]
 };
 export const defaultMenuAliases=menuAliases(seedMenu(),retired);
 export function defaultMenu(){return canonicalMenu(seedMenu());}

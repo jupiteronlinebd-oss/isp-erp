@@ -1,9 +1,15 @@
 import type { UiNavItem } from "./ui-types";
 
-function canonicalRoute(route:string){
-  if(route==="modules-network")return "network-olt-router-discovery";
-  if(route==="network-olt-router-discovery-router-topology")return "network-router-topology";
-  return route;
+// Menu identities only. Bookmarks still reach the original HTTP routes, queries and fragments.
+export function canonicalRoute(route: string): string {
+  switch (route) {
+    case "modules-network": return "network-olt-router-discovery";
+    case "modules-network-router-topology":
+    case "network-olt-router-discovery-router-topology": return "network-router-topology";
+    case "modules-mikrotik-telemetry-setup-mikrotik-agent-setup": return "modules-mikrotik-telemetry-setup";
+    case "modules-mikrotik-telemetry-live-mikrotik-operations": return "modules-mikrotik-telemetry-live";
+    default: return route;
+  }
 }
 
 export type MenuAliases = Record<string, string[]>;

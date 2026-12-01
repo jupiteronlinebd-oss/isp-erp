@@ -19,7 +19,7 @@ export async function published(db:D1Database,cache?:KVNamespace,tenant?:string)
  catch(e){if(!String(e).includes("no such table"))throw e;return {revision:0,config:defaultUi()};}
  const revision=top?.revision_id||0;
  if(!revision)return {revision:0,config:defaultUi()};
- const key=tenant?"ui:sidebar:v2:"+tenant+":r:"+revision:"";
+ const key=tenant?"ui:sidebar:v3:"+tenant+":r:"+revision:"";
  if(cache&&key){
    const cached=await cache.get<Snapshot>(key,"json").catch(()=>null);
    if(cached?.revision===revision&&cached.config)return cached;
@@ -97,7 +97,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
      if(n.children.length)return {...n,children:legacyRouterMenu(n.children)};
      if(expanded||!n.visible||n.routeKey!==pathKey("/modules/mikrotik")||!allowed("menu",n.key)||!mayVisit(n.routeKey))return n;
      const children=mikrotikMenuItems.filter(link=>!configuredPaths.has(link.to)).map(link=>({
-       key:n.key+"."+mikrotikMenuItems.indexOf(link),label:label(link.label),icon:"network",routeKey:pathKey(link.to),visible:true,children:[]
+       key:n.key+"."+link.catalogIndex,label:label(link.label),icon:"network",routeKey:pathKey(link.to),visible:true,children:[]
      }));
      expanded=true;return children.length?{...n,children}:n;
    });
