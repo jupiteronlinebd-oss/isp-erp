@@ -429,5 +429,37 @@ assert.deepEqual(nextAppearance.hiddenHelp,appearanceInput.hiddenHelp);
 assert.equal(nextAppearance.light.menu.text,"#123456");
 assert.equal((await saveAppearance({...appearanceInput,revision:appearanceRevision})).status,409);
 assert.equal(JSON.parse(storedAppearance().value).revision,nextAppearance.revision);
+
+ // #510: Support is linked directly from the Command Center. Exercise the
+ // current actual loader, retaining selected-ticket and assistant behavior.
+ {
+ const supportSource=fs.readFileSync('app/routes/support.tsx','utf8');
+ const source=supportSource.slice(supportSource.indexOf('export async function loader'),supportSource.indexOf('export async function action'));
+ let principal=null,outage=true,reads=[],calls=[],assistantReads=0;
+ const db={prepare(sql){reads.push({sql,args:[]});const record=reads.at(-1);const result={all:async()=>({results:[{id:reads.indexOf(record)+1}]})};return {...result,bind(...args){record.args=args;return result;}};}};
+ const env={DB:db};
+ const sandbox=vm.createContext({Response,URL,console,getStaffSession:async(_env,_request,touch,options)=>{
+  calls.push([touch,options?.throwOnError]);
+  if(outage){if(options?.throwOnError)throw Error('Private session dependency failure');return null;}
+  return principal;
+ }});
+ const assistant=new vm.SyntheticModule(['assistantConfig','supportTenant'],function(){
+  this.setExport('assistantConfig',async(actualDb,tenant)=>{assert.equal(actualDb,db);assert.equal(tenant,'fixture');assistantReads++;return {portal_enabled:true};});
+  this.setExport('supportTenant',async actualEnv=>{assert.equal(actualEnv,env);return 'fixture';});
+ },{context:sandbox});
+ await assistant.link(()=>{throw Error('Unexpected module');});await assistant.evaluate();
+ const loader=vm.runInContext(stripTypeScriptTypes(source,{mode:'strip'}).replace('export async function loader','async function loader')+'\nloader;',sandbox,{importModuleDynamically:async name=>{assert.equal(name,'../lib/support-assistant.server');return assistant;}});
+ const load=()=>loader({context:{cloudflare:{env}},request:new Request('https://erp.example.invalid/support?ticket=77')});
+ let failure;
+ try{await load();assert.fail('Expected retryable authentication failure');}catch(error){failure=error;}
+ assert.equal(failure.status,503);assert.equal(failure.headers.get('Cache-Control'),'private, no-store');assert.doesNotMatch(await failure.text(),/Private session dependency failure/);assert.equal(reads.length,0);assert.equal(assistantReads,0);
+ outage=false;
+ for(const actor of [null,{role:'staff'},{role:'manager'}]){principal=actor;await assert.rejects(load(),error=>error.status===403);}
+ assert.equal(reads.length,0);assert.equal(assistantReads,0);
+ for(const actor of [{role:'admin'},{role:'super_admin'}]){principal=actor;const before=reads.length;const result=await load();assert.equal(reads.length-before,4);assert.deepEqual(reads[before].args,[77]);for(const key of ['tickets','customers','staff','messages'])assert.equal(result[key].length,1);assert.equal(result.supportAvailable,true);}
+ assert.equal(assistantReads,2);assert.equal(calls.length,6);for(const call of calls)assert.deepEqual(call,[false,true]);
+ console.log('PASS support loader: outage 503/no-store, no reads before auth, genuine 403, admin and super-admin, selected ticket, optional support assistant, no activity touch');
+ }
+
 sqlite.close();
 console.log('PASS dashboard loader: Branch/POP/customer/network/staff isolation, Cash/Digital/Other, Dhaka boundary, null/error and negative RBAC');
