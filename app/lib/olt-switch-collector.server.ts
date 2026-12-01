@@ -33,7 +33,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const interval=d.polling_interval_sec,profile:Profile=JSON.parse(d.oid_profile);
  if(!interval||!d.snmp_port||!d.snmp_ro_enabled)return unavailable(409,"Device collection disabled.");
  const now=seconds(),scope=[t,id,d.revision,hash];
- const valid="EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL)";
+ const valid="EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1)";
  if(b.op==="poll"){
  const lease=crypto.randomUUID();
  const results=await db.batch<Record<string,unknown>>([
@@ -65,14 +65,28 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const stamp=b.sampled_at;if(!Number.isSafeInteger(stamp)||typeof stamp!=="number"||stamp<1||stamp>now+interval)return fail();
  const health=b.health as Input|undefined,ports=b.ports??[],onus=b.onus??[];
  if(!Array.isArray(ports)||!Array.isArray(onus)||ports.length+onus.length>100)return fail();
+ if(health!=null&&(typeof health!=="object"||Array.isArray(health)))return fail();
+ // The same freshness predicate must guard every statement in the D1
+ // transaction: a stale item must not partially update a mixed batch.
+ const keys=(rows:unknown[])=>{
+ const seen=new Set<string>();
+ for(const row of rows){
+ if(!row||typeof row!=="object"||!objectIndex((row as Input).key))return fail();
+ const key=(row as {key:string}).key;if(seen.has(key))return fail();seen.add(key);
+ }
+ return JSON.stringify([...seen]);
+ };
+ const fresh="NOT EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND ?=1 AND last_sample>?) AND NOT EXISTS(SELECT 1 FROM network_olt_ports p JOIN json_each(?) k ON p.port_key=k.value WHERE p.tenant_id=? AND p.device_id=? AND p.last_sample>?) AND NOT EXISTS(SELECT 1 FROM network_olt_onus o JOIN json_each(?) k ON o.onu_key=k.value WHERE o.tenant_id=? AND o.device_id=? AND o.last_sample>?)";
+ const freshArgs=[t,id,health?1:0,stamp,keys(ports),t,id,stamp,keys(onus),t,id,stamp];
+ const guard=valid+" AND "+fresh;
  const sql:D1PreparedStatement[]=[];
  const insert=(table:string,names:string[],values:unknown[],index:string)=>{
  const cols=["tenant_id","device_id",index,...names,"last_sample"];
- sql.push(db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+cols.map(()=>"?").join(",")+" WHERE "+valid+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,...values,stamp,...scope));
+ sql.push(db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+cols.map(()=>"?").join(",")+" WHERE "+guard+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,...values,stamp,...scope,...freshArgs));
  };
  if(health){
  const st=state(health.oper_status,["online","offline","unknown"]);
- sql.push(db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND (last_sample IS NULL OR last_sample<=?)").bind(stamp,st,str(health.uptime_text),num(health.cpu_usage_pct,0,100),num(health.ram_usage_pct,0,100),num(health.temperature_c,-273,500),...scope,stamp));
+ sql.push(db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1 AND (last_sample IS NULL OR last_sample<=?) AND "+fresh).bind(stamp,st,str(health.uptime_text),num(health.cpu_usage_pct,0,100),num(health.ram_usage_pct,0,100),num(health.temperature_c,-273,500),...scope,stamp,...freshArgs));
  }
  for(const [isOnu,rows] of [[false,ports],[true,onus]] as const)for(const row of rows){
  if(!row||typeof row!=="object"||!objectIndex(row.key))return fail();

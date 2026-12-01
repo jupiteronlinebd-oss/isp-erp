@@ -42,6 +42,17 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await assert.rejects(agent('telemetry',{sampled_at:at-1,health:{oper_status:'offline'}}),status(409));
  await assert.rejects(agent('telemetry',{sampled_at:at-1,onus:[{key:'1.2',oper_status:'offline'}]}),status(409));
  assert.equal(raw.prepare('SELECT last_sample FROM network_olt_onus WHERE device_id=? AND onu_key=?').get(id,'1.2').last_sample,at);
+ // A newer ONU in an otherwise fresh mixed batch must prevent ALL writes.
+ await agent('telemetry',{sampled_at:at+1,onus:[{key:'1.2',pppoe_username:'user',oper_status:'los',admin_status:'down',rx_power_dbm:-29}]});
+ const beforeMixed=raw.prepare('SELECT * FROM network_olt_switches WHERE id=?').get(id);
+ await assert.rejects(agent('telemetry',{sampled_at:at,health:{oper_status:'offline'},ports:[{key:'1',kind:'pon',oper_status:'down'}],onus:[{key:'1.2',oper_status:'offline'},{key:'1.3',oper_status:'online'}]}),status(409));
+ assert.deepEqual(raw.prepare('SELECT * FROM network_olt_switches WHERE id=?').get(id),beforeMixed);
+ assert.equal(raw.prepare('SELECT oper_status FROM network_olt_ports WHERE device_id=? AND port_key=?').get(id,'1').oper_status,'up');
+ assert.equal(raw.prepare('SELECT count(*) n FROM network_olt_onus WHERE device_id=? AND onu_key=?').get(id,'1.3').n,0);
+ await assert.rejects(agent('telemetry',{sampled_at:at,onus:[{key:'1.3',oper_status:'online'},{key:'1.3',oper_status:'offline'}]}),status(400));
+ assert.equal(raw.prepare('SELECT count(*) n FROM network_olt_onus WHERE device_id=? AND onu_key=?').get(id,'1.3').n,0);
+ // Preserve the earlier complete fixture for the remaining existing assertions.
+ raw.prepare('UPDATE network_olt_onus SET last_sample=? WHERE device_id=? AND onu_key=?').run(at,id,'1.2');
  const originalBatch=db.batch;
  try {
   db.batch=async items=>{raw.prepare('UPDATE network_olt_switches SET revision=3 WHERE id=?').run(id);return originalBatch.call(db,items)};
