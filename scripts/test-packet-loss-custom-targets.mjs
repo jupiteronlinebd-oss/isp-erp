@@ -15,6 +15,14 @@ for(const invalid of ["","https://example.com","not a host","example-.com","256.
   assert.equal(normalize(invalid),null,`must reject ${invalid}`);
 }
 
+// The URL parser alone accepts bracket escapes and strips embedded control characters.
+for(const [input,expected] of [[" ::1 ","::1"],["::","::"],["2001:DB8::A","2001:db8::a"]]){
+  assert.equal(normalize(input),expected);
+}
+for(const invalid of ["2001:db8::1]/foo","2001:db8::1]#frag","2001:db8::1]?q=1","2001:db8::1]:80/foo","2001:db8::1\t:2","2001:db8::1\n:2","2001:db8::1\r:2","2001:db8::1]\\foo","2001:db8::1]@example.com/path","2001:db8::1:xyz"]){
+  assert.equal(normalize(invalid),null,`must reject nonliteral IPv6 input ${JSON.stringify(invalid)}`);
+}
+
 const route=readFileSync(new URL("../workers/app.ts",import.meta.url),"utf8");
 const page=readFileSync(new URL("../app/routes/network.packet-loss.tsx",import.meta.url),"utf8");
 assert.ok(route.includes("import { normalizePingTargetAddress } from \"../app/lib/network-ping-target-address\""));
