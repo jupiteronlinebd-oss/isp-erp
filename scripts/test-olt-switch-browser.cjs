@@ -8,7 +8,7 @@ const unassigned={...d,id:"inventory:77",name:"Fixture switch",device_category:"
 const oracle={registered:true,active:false,host:"",port:5161,sysName:"",sysObject:""};
 const states={};
 const deviceFormData={vendors:[{family:"switch",key:"huawei",label:"Huawei",modes:["snmp2"]},{family:"olt",key:"vsol_olt",label:"VSOL",modes:["snmp2"]}],canAdd:["olt","switch"],roles:["Core","OLT"],branches:[],pops:[],disabled:[],devices:[]};
-const state={devices:[d,src,unassigned],groups:{SWITCH:[unassigned],ROUTER:[src],OLT:[d]},canAdd:["OLT"],branches:[],pops:[],kpis:{total_devices:2,online_ports:1,total_ports:1,offline_los_onus:0,high_temp_alerts:0},screens:[{id:"servers",label:"MikroTik Servers",bn:"MikroTik",to:"/modules/mikrotik"},{id:"devices",label:"OLT & Switch",bn:"OLT",to:"/network/olt-switch"}]};
+const state={canConfigureOracle:true,devices:[d,src,unassigned],groups:{SWITCH:[unassigned],ROUTER:[src],OLT:[d]},canAdd:["OLT"],branches:[],pops:[],kpis:{total_devices:2,online_ports:1,total_ports:1,offline_los_onus:0,high_temp_alerts:0},screens:[{id:"servers",label:"MikroTik Servers",bn:"MikroTik",to:"/modules/mikrotik"},{id:"devices",label:"OLT & Switch",bn:"OLT",to:"/network/olt-switch"}]};
 function binary(){
  const cache=process.env.PLAYWRIGHT_BROWSERS_PATH||path.join(os.homedir(),".cache","ms-playwright");
  const shells=fs.existsSync(cache)?fs.readdirSync(cache).filter(p=>p.startsWith("chromium_headless_shell-")).flatMap(p=>["chrome-headless-shell-linux64/chrome-headless-shell","chrome-linux/headless_shell","chrome-headless-shell-win64/chrome-headless-shell.exe"].map(n=>path.join(cache,p,n))):[];
@@ -24,7 +24,7 @@ function binary(){
  function Form(){const [id,save]=React.useState(null);return <div className="mk-workspace"><WorkspaceDialog title={(id?"Edit ":"Add ")+family} close={()=>{}}><InventoryDeviceForm key={id??"new"} family={family} id={id} details={{}} saved={()=>save(1)} close={()=>{}}/></WorkspaceDialog></div>}
  createRoot(document.querySelector("#root")).render(family?<Form/>:<RouterProvider router={createMemoryRouter([{path:"/",Component:Page,loader:()=>window.fixture}])}/>);
  `;
- const js=await build({stdin:{contents:fixture,resolveDir:process.cwd(),loader:"tsx"},bundle:true,preserveSymlinks:true,write:false,platform:"browser",jsx:"automatic",loader:{".css":"empty"},define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture",setup(b){b.onResolve({filter:/\.server$|\/use-ui-language$/},a=>({path:a.path,namespace:"fixture"}));b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:'export const inventory=()=>{},staffScope=()=>{},useUiLanguage=()=>({t:s=>s,language:location.search==="?bn"?"bn":"en"});'}))}}]});
+ const js=await build({stdin:{contents:fixture,resolveDir:process.cwd(),loader:"tsx"},bundle:true,preserveSymlinks:true,write:false,platform:"browser",jsx:"automatic",loader:{".css":"empty"},define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture",setup(b){b.onResolve({filter:/\.server$|\/use-ui-language$/},a=>({path:a.path,namespace:"fixture"}));b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:'export const inventory=()=>{},staffScope=()=>{},canOperateCollector=async()=>true,useUiLanguage=()=>({t:s=>s,language:location.search==="?bn"?"bn":"en"});'}))}}]});
  const server=http.createServer(async(req,res)=>{
  if(req.url==="/app.js"){res.setHeader("content-type","text/javascript");return res.end(js.outputFiles[0].text)}
  if(req.url.startsWith("/api/")){
@@ -38,13 +38,22 @@ function binary(){
    }
    const family=new URL(req.url,"http://localhost").searchParams.get("family");return res.end(JSON.stringify({...deviceFormData,devices:states[family]?[states[family]]:[]}));
  }
- if(req.url.endsWith("/oracle")&&dev===unassigned){
-   const b=JSON.parse(body);Object.assign(oracle,{active:b.enabled,host:b.host,port:b.port,sysName:b.sysName,sysObject:b.sysObject});
+ if(req.url==="/api/olt-switches"&&req.method==="POST"){
+   const b=JSON.parse(body);assert.equal(b.snmp_port,18161);assert.ok(b.ro_credential);assert.equal(b.snmp_rw_enabled,false);
+   const record={...d,...b,id:"created-"+state.devices.length,revision:1,readonly:false,enrolled:false,oracle:{...oracle,active:false,probe:null}};
+   delete record.ro_credential;state.devices.push(record);state.groups.OLT.push(record);
+   return res.end(JSON.stringify({id:record.id}));
+ }
+ if(req.url.endsWith("/oracle")&&(dev===unassigned||dev?.oracle)){
+   const target=dev.oracle||oracle;
+   const b=JSON.parse(body);
+   if(b.test){target.probe={id:b.request_id,requestedAt:1,completedAt:2,result:"read",ticks:4200};return res.end(JSON.stringify({id:b.request_id,status:"queued"}))}
+   Object.assign(target,{active:b.enabled,host:b.host,port:b.port,sysName:b.sysName,sysObject:b.sysObject});
    return res.end(JSON.stringify({id:dev.id}));
  }
  if(req.method==="PUT"&&dev){const b=JSON.parse(body);Object.assign(dev,b,{id:dev.id,snmp_ro_enabled:+b.snmp_ro_enabled,snmp_rw_enabled:+b.snmp_rw_enabled});return res.end(JSON.stringify({id:dev.id}))}
  if(req.url==="/api/olt-switches")return res.end(JSON.stringify(state));
- if(req.url.endsWith("/inspect")&&dev)return res.end(JSON.stringify({device:dev,oracle:dev===unassigned?oracle:undefined,pon_ports:[],interfaces:[],uplink_interfaces:[],connected_onus:dev===d?[{key:"1.1",serial:"synthetic",admin_status:"up",rx_power_dbm:-27}]:[],operations:[]}));
+ if(req.url.endsWith("/inspect")&&dev)return res.end(JSON.stringify({device:dev,oracle:dev===unassigned?oracle:dev.oracle,pon_ports:[],interfaces:[],uplink_interfaces:[],connected_onus:dev===d?[{key:"1.1",serial:"synthetic",admin_status:"up",rx_power_dbm:-27}]:[],operations:[]}));
  res.statusCode=404;return res.end("{}");
  }
  res.setHeader("content-type","text/html");res.end('<!doctype html><meta charset="utf-8"><style>'+fs.readFileSync("app/routes/network-olt-switch.css","utf8")+fs.readFileSync("app/components/mikrotik-workspace.css","utf8")+'</style><div id="root"></div><script>window.fixture='+JSON.stringify(state)+'</script><script src="/app.js"></script>')});
@@ -77,9 +86,22 @@ function binary(){
  oraclePanel.open=true;const f=oraclePanel.querySelector("form");
  for(const [name,value] of Object.entries({host:"10.2.3.4",port:"5161",sysName:"fixture",sysObject:"1.3.6.1.4.1.99"}))f.elements[name].value=value;
  f.requestSubmit();await wait(()=>oraclePanel.querySelector("button")?.textContent.includes(language==="bn"?"বন্ধ":"Stop"),"Oracle enrollment did not persist");
+ one('[data-menu-key="test-live-snmp"]').click();await wait(()=>one('[data-section-key="snmp-test-result"]')?.textContent.includes("42 s"),"Live SNMP did not render the matching receipt");
  oraclePanel.querySelector("button").click();await wait(()=>oraclePanel.querySelector("form"),"Oracle polling did not stop");
  all(".os-devices button").find(b=>b.textContent.includes("Fixture router")).click();await wait(()=>one(".os-health strong")?.textContent==="Fixture router","Selection failed");
  if(one(".os-health button")||one(".os-tools"))throw Error("Read-only router exposed a control");
+ one(".os-top button").click();await wait(()=>one("dialog[open]"),"Add did not open");
+ let form=one("dialog form");if(form.elements.port.value!=="161")throw Error("Missing standard port");
+ form.elements.polling.click();await wait(()=>form.elements.ro_community,"Read community missing");
+ if(language==="bn"){
+   form.elements.snmp_version.value="3";form.elements.snmp_version.dispatchEvent(new Event("change",{bubbles:true}));
+   await wait(()=>form.elements.ro_user,"USM fields missing");if(form.elements.ro_community)throw Error("Unexpected v2c credential");
+   form.elements.ro_user.value="reader";form.elements.ro_auth.value="test-auth";form.elements.ro_priv.value="test-priv";
+ }else form.elements.ro_community.value="fixture-read";
+ for(const [k,v] of Object.entries({name:"Added "+language,host:"10.2.0.9",port:"18161",sysName:"fixture",sysObject:"1.3.6.1.4.1.99"}))form.elements[k].value=v;
+ form.requestSubmit(one('[data-menu-key="save-test-live-snmp"]'));
+ await wait(()=>one(".os-health strong")?.textContent==="Added "+language&&one('[data-section-key="snmp-test-result"]')?.textContent.includes("42 s"),"New device was not saved and tested");
+ if(!one('[data-section-key="inspector-snmp-settings"]').textContent.includes("18161"))throw Error("Custom SNMP port lost");
  }.toString()+")("+JSON.stringify(lang)+")";
  const result=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
  }

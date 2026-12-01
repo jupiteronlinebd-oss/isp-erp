@@ -20,7 +20,7 @@ export type Device={
 };
 export type Reading={key:string;name?:string;kind?:string;pon_key?:string;serial?:string;mac_address?:string;pppoe_username?:string;customer_name?:string;description?:string;admin_status?:string;oper_status?:string;rx_power_dbm?:number|null;tx_power_dbm?:number|null};
 export type Operation={id:string;operation:string;status:string;result_text:string|null};
-export type InspectorOracle={active:boolean;registered:boolean;needsReview:boolean;host:string;port:number|null;sysName:string;sysObject:string;lastResult?:string|null;lastRead?:number|null};
+export type InspectorOracle={probe?:{id:string;requestedAt?:number;completedAt?:number;result?:string|null;ticks?:number|null}|null;active:boolean;registered:boolean;needsReview:boolean;host:string;port:number|null;sysName:string;sysObject:string;lastResult?:string|null;lastRead?:number|null};
 export type Detail={oracle?:InspectorOracle;device:Device;pon_ports:Reading[];interfaces:Reading[];connected_onus:Reading[];uplink_interfaces:Reading[];operations:Operation[]};
 export type Place={id:number;name:string;branch_id?:number|null};
 export type Inventory={devices:Device[];groups:Record<Category,Device[]>;kpis:{total_devices:number;online_ports:number;total_ports:number;offline_los_onus:number;high_temp_alerts:number};branches:Place[];pops:Place[];canAdd:Category[]};

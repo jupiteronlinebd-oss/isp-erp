@@ -3,6 +3,11 @@ import hmac
 import http.client
 import ipaddress
 import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
 import secrets
 import socket
 
@@ -75,6 +80,12 @@ def packet(request_id, community):
     return field(48, field(2, b"\x01") + field(4, community) + field(160, header + field(48, bindings)))
 
 
+class AgentError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
 def decode(raw, request_id, community):
     message = Reader(raw)
     frame = Reader(message.take(48))
@@ -83,8 +94,14 @@ def decode(raw, request_id, community):
         raise ValueError("Response credentials mismatch")
     pdu = Reader(frame.take(162))
     frame.end()
-    if number(pdu.take(2), 0x7fffffff) != request_id or pdu.take(2) != b"\x00" or pdu.take(2) != b"\x00":
+    if number(pdu.take(2), 0x7fffffff) != request_id:
         raise ValueError("Response mismatch")
+    status = number(pdu.take(2), 255)
+    index = number(pdu.take(2), 255)
+    if status:
+        raise AgentError({2:"unknown_oid",6:"access_denied",16:"access_denied"}.get(status,"agent_error"))
+    if index:
+        raise ValueError("Invalid response index")
     bindings = Reader(pdu.take(48))
     pdu.end()
     values = []
@@ -92,10 +109,71 @@ def decode(raw, request_id, community):
         item = Reader(bindings.take(48))
         if item.take(6) != oid:
             raise ValueError("Unexpected OID")
+        if item.value[:1] in (bytes([128]),bytes([129]),bytes([130])):
+            raise AgentError("unknown_oid")
         values.append(item.take(tag))
         item.end()
     bindings.end()
     return values[0].decode("utf-8"), object_id(values[1]), number(values[2], 0xffffffff)
+
+
+V3_ERRORS = (("unknown user", "unknown_user"), ("authentication", "authentication"),
+             ("decryption", "privacy"), ("privacy protocol", "unsupported_protocol"),
+             ("authentication protocol", "unsupported_protocol"), ("authorization", "access_denied"),
+             ("timeout", "timeout"), ("no response", "timeout"))
+
+
+def read_v3(task, address, port):
+    # Use the distribution's USM implementation. Only fixed scalar GETs are allowed.
+    user = task["usm"]
+    if (user.get("authProtocol") not in ("SHA", "SHA-256", "SHA-512")
+            or user.get("privProtocol") not in ("AES", "AES-256")
+            or not re.fullmatch(r"[-\w.@]{1,255}", user.get("user", ""))):
+        return {"result": "unsupported_protocol"}
+    settings = {"defAuthPassphrase": user.get("auth"), "defPrivPassphrase": user.get("priv")}
+    oids = ["." + object_id(oid) for oid in SCALARS]
+    with tempfile.TemporaryDirectory(prefix="collector-usm-") as tmp:
+        # Never pass secrets in argv, diagnostics, or the child's inherited environment.
+        filename = Path(tmp) / "snmp.conf"
+        with os.fdopen(os.open(filename, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o600), "w", encoding="utf-8") as fh:
+            for key, value in settings.items():
+                if not isinstance(value,str) or not 8 <= len(value) <= 128 or any(ord(c)<32 or ord(c)==127 for c in value):
+                    return {"result": "authentication"}
+                escaped = value.replace(chr(92),chr(92)*2).replace('"',chr(92)+'"')
+                fh.write(key + ' "' + escaped + '"\n')
+        args = ["/usr/bin/snmpget", "-v3", "-l", "authPriv", "-u", user["user"], "-a", user["authProtocol"],
+                "-x", user["privProtocol"], "-Onqet", "-r", "0", "-t", "2", "udp:" + str(address) + ":" + str(port), *oids]
+        try:
+            reply = subprocess.run(args, capture_output=True, timeout=6,
+                                   env={"SNMPCONFPATH":tmp,"SNMP_PERSISTENT_DIR":tmp,"HOME":tmp,"MIBS":"","LC_ALL":"C"})
+        except OSError:
+            return {"result": "v3_unavailable"}
+        except subprocess.TimeoutExpired:
+            return {"result": "timeout"}
+    if reply.returncode:
+        diagnostic = reply.stderr[:4096].decode(errors="replace").lower()
+        return {"result": next((code for pattern,code in reversed(V3_ERRORS) if pattern in diagnostic), "invalid_reply")}
+    try:
+        lines = reply.stdout.decode().strip().splitlines()
+        if len(lines)!=3:
+            raise ValueError()
+        values = []
+        for expected,line in zip(oids,lines):
+            key,value = line.split(None,1)
+            if key!=expected:
+                raise ValueError()
+            if value.startswith(("No Such","No more variables")):
+                return {"result":"unknown_oid"}
+            values.append(value.strip())
+        name = json.loads(values[0]) if values[0].startswith('"') else values[0]
+        ident,ticks = values[1].lstrip("."),int(values[2])
+        if not 0 <= ticks <= 0xffffffff:
+            raise ValueError()
+    except (ValueError,UnicodeError):
+        return {"result":"invalid_reply"}
+    if name != task["sysName"] or ident != task["sysObject"]:
+        return {"result":"identity_mismatch"}
+    return {"result":"read","sysName":name,"sysObject":ident,"ticks":ticks}
 
 
 def observe(task, networks):
@@ -103,8 +181,12 @@ def observe(task, networks):
     if not any(address in ipaddress.ip_network(n) for n in networks):
         return {"result": "host_policy"}
     port = task["port"]
+    if type(port) is not int or not 1 <= port <= 65535:
+        return {"result":"host_policy"}
+    if task.get("version") == "3":
+        return read_v3(task,address,port)
     community = task["community"].encode("utf-8")
-    if type(port) is not int or not 1 <= port <= 65535 or not 1 <= len(community) <= 255:
+    if not 1 <= len(community) <= 255:
         return {"result": "host_policy"}
     rid = secrets.randbelow(0x7fffffff) + 1
     try:
@@ -120,6 +202,8 @@ def observe(task, networks):
         return {"result": "timeout"}
     except OSError:
         return {"result": "unreachable"}
+    except AgentError as exc:
+        return {"result":exc.code}
     except (UnicodeError, ValueError):
         return {"result": "invalid_reply"}
     if name != task["sysName"] or oid != task["sysObject"]:

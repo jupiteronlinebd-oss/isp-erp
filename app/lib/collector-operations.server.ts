@@ -1,5 +1,5 @@
 import { digestHex, isSameOrigin, readSessionToken, type StaffSession } from "./auth.server";
-import { requireCollector, type CatalogEnv } from "./collector-profiles.server";
+import { requireCollectorOperator, type CatalogEnv } from "./collector-profiles.server";
 import { installationTenant } from "./installation-identity.server";
 import {
   configuredPasskeyScope,
@@ -69,6 +69,7 @@ function intent(input: Record<string, unknown>): Intent {
   return fail(400, "Unknown action or target");
 }
 async function allowed(env: Env, tenant: string, a: Intent) {
+  if (tenant!=="owner_standalone"&&["deploy-now","vault-sync","vault-restore-drill","vault-download","pair"].includes(a.op))return fail(403,"Installation owner required");
   if (a.op === "vault-download") {
     if (!env.BACKUPS || !uuid.test(env.COLLECTOR_VAULT_DATABASE_ID ?? "") || tenant !== "owner_standalone")
       return fail(403, "Offline vault download is unavailable");
@@ -291,7 +292,7 @@ async function adminAction(
   });
 }
 export async function hostAdmin(request: Request, env: Env) {
-  const staff = await requireCollector(env, request),
+  const staff = await requireCollectorOperator(env, request),
     tenant = await installationTenant(env);
   if (request.method === "POST") {
     if (!isSameOrigin(request)) return fail(403, "Origin mismatch");
@@ -370,7 +371,7 @@ export async function hostAdmin(request: Request, env: Env) {
   const [nodes, jobs, pops, devices, releases] = await db.batch([
     db
       .prepare(
-        "SELECT id,name,pop_id,enabled,last_seen_at,capabilities,targets,CASE WHEN last_seen_at>=datetime('now','-3 minutes') THEN metrics END AS metrics,last_seen_at>=datetime('now','-3 minutes') AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
+        "SELECT id,name,pop_id,enabled,last_seen_at,json_extract(metrics,'$.agent_version') AS version,capabilities,targets,CASE WHEN last_seen_at>=datetime('now','-3 minutes') THEN metrics END AS metrics,last_seen_at>=datetime('now','-3 minutes') AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
       )
       .bind(tenant),
     db
@@ -399,7 +400,7 @@ export async function hostAdmin(request: Request, env: Env) {
   });
 }
 export async function collectionEvidence(request: Request, env: Env) {
-  await requireCollector(env, request);
+  await requireCollectorOperator(env, request);
   const samples = [
     "network_ingest_events",
     "network_router_ping_samples",
@@ -460,6 +461,10 @@ export function hostInstaller() {
     },
   });
 }
+function nodeMetrics(metrics:unknown,version:unknown){
+  const sensors=readMetrics(metrics);
+  return typeof version==="string"&&/^[a-f0-9]{64}$/.test(version)?{...sensors,agent_version:version}:sensors;
+}
 export async function hostMachine(request: Request, env: Env) {
   const tenant = await installationTenant(env),
     db = env.DB,
@@ -514,7 +519,7 @@ export async function hostMachine(request: Request, env: Env) {
       WHERE tenant_id=? AND id=? AND token_hash=? AND enabled=1
       AND (last_seen_at IS NULL OR last_seen_at<=datetime('now','-1 minute'))`,
       )
-      .bind(JSON.stringify(readMetrics(b.metrics)), tenant, b.node, digest)
+      .bind(JSON.stringify(nodeMetrics(b.metrics,b.version)), tenant, b.node, digest)
       .run();
     return reply({ accepted: true });
   }
@@ -572,7 +577,7 @@ export async function hostMachine(request: Request, env: Env) {
       .prepare(
         "UPDATE collector_hosts SET capabilities=?,targets=?,metrics=?,last_seen_at=CURRENT_TIMESTAMP WHERE tenant_id=? AND id=? AND enabled=1 AND token_hash=? AND (last_seen_at IS NULL OR last_seen_at<datetime('now','-1 minute') OR capabilities<>? OR targets<>?)",
       )
-      .bind(caps, targets, JSON.stringify(readMetrics(b.metrics)), tenant, b.node, digest, caps, targets),
+      .bind(caps, targets, JSON.stringify(nodeMetrics(b.metrics,b.version)), tenant, b.node, digest, caps, targets),
     db
       .prepare(
         "UPDATE collector_host_actions SET status='expired' WHERE tenant_id=? AND node_id=? AND status IN ('pending','claimed') AND expires_ms<=?",

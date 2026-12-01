@@ -41,6 +41,29 @@ class CollectorTests(unittest.TestCase):
             self.assertAlmostEqual(onus[0]["rx_power_dbm"],-29.4)
 
 class OracleContinuousRead(unittest.TestCase):
+    def test_usm_only_reads_fixed_scalars_and_hides_credentials(self):
+        from types import SimpleNamespace
+        spec=importlib.util.spec_from_file_location("isp_snmp",pathlib.Path("scripts/mikrotik/oracle-inspector-snmp.py"))
+        snmp=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(snmp)
+        task={"host":"10.1.2.3","port":18161,"sysName":"fixture","sysObject":"1.3.6.1.4.1.22","version":"3","usm":{
+            "user":"reader","authProtocol":"SHA-256","privProtocol":"AES","auth":"fixture-auth","priv":"fixture-priv"}}
+        def run(argv,**opts):
+            self.assertEqual(argv[0],"/usr/bin/snmpget")
+            self.assertNotIn("fixture-auth",str(argv))
+            self.assertNotIn("fixture-priv",str(opts["env"]))
+            conf=pathlib.Path(opts["env"]["SNMPCONFPATH"])/"snmp.conf"
+            self.assertIn('defAuthPassphrase "fixture-auth"',conf.read_text())
+            self.assertIn("udp:10.1.2.3:18161",argv)
+            return SimpleNamespace(returncode=0,stdout=b'.1.3.6.1.2.1.1.5.0 "fixture"\n.1.3.6.1.2.1.1.2.0 .1.3.6.1.4.1.22\n.1.3.6.1.2.1.1.3.0 4200\n',stderr=b"")
+        with patch.object(snmp.subprocess,"run",side_effect=run):
+            self.assertEqual(snmp.observe(task,["10.0.0.0/8"])["ticks"],4200)
+            self.assertEqual(snmp.observe({**task,"sysName":"wrong"},["10.0.0.0/8"])["result"],"identity_mismatch")
+        with patch.object(snmp.subprocess,"run",return_value=SimpleNamespace(returncode=1,stderr=b"Authentication failure")):
+            self.assertEqual(snmp.observe(task,["10.0.0.0/8"])["result"],"authentication")
+        with patch.object(snmp.subprocess,"run",side_effect=FileNotFoundError):
+            self.assertEqual(snmp.observe(task,["10.0.0.0/8"])["result"],"v3_unavailable")
+
     def test_private_get_and_matching_receipt(self):
         import importlib.util
         from unittest.mock import MagicMock, patch

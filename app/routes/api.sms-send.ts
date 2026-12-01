@@ -11,7 +11,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
   const message = formData.get("message");
 
   if (!phone || !message) {
-    return json({ error: "Missing fields" }, { status: 400 });
+    return Response.json({ error: "Missing fields" }, { status: 400 });
   }
 
   // Placeholder for real SMS gateway integration

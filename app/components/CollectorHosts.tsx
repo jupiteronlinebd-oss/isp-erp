@@ -1,3 +1,4 @@
+import {CollectorSetupGuide} from "./CollectorSetupGuide";
 import { useEffect, useRef, useState } from "react";
 import { authenticateBrowserPasskey } from "../lib/passkey-browser";
 import { hostOperations, instanceProfiles, nodeServices, validAction } from "../lib/collector-operations";
@@ -9,6 +10,7 @@ type Host = {
   pop_id: number;
   enabled: number;
   online: number;
+  version?:string|null;
   last_seen_at: string | null;
   capabilities: string;
   targets: string;
@@ -77,6 +79,24 @@ function usePolling<T>(path: string) {
   }, [path, seq]);
   return { data, error, refresh: () => refresh((x) => x + 1) };
 }
+export async function confirmCollectorAction(action:{op:string;node:string;target:string;pop:number}){
+    const send = <T,>(body: object) =>
+      json<T>(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...action, ...body }),
+      });
+      const options = await send<{ challenge: string; rpId: string; credentialId: string }>({
+        phase: "challenge",
+      });
+      const assertion = await authenticateBrowserPasskey(options);
+      return await send<{
+        id: string;
+        enrollment?: string;
+        installer_sha256?: string;
+        download?: string;
+      }>({ phase: "confirm", challenge: options.challenge, assertion });
+}
 export default function CollectorHosts() {
   const { t } = useUiLanguage();
   const board = usePolling<Board>(endpoint),
@@ -123,23 +143,8 @@ export default function CollectorHosts() {
     setMessage("");
     setInstall(null);
     const action = { op: operation, node: nodeId, target: value, pop: popId };
-    const send = <T,>(body: object) =>
-      json<T>(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...action, ...body }),
-      });
     try {
-      const options = await send<{ challenge: string; rpId: string; credentialId: string }>({
-        phase: "challenge",
-      });
-      const assertion = await authenticateBrowserPasskey(options);
-      const result = await send<{
-        id: string;
-        enrollment?: string;
-        installer_sha256?: string;
-        download?: string;
-      }>({ phase: "confirm", challenge: options.challenge, assertion });
+      const result=await confirmCollectorAction(action);
       if (result.download && /^[a-f0-9]{64}$/.test(result.download)) {
         const form = document.createElement("form"),
           ticket = document.createElement("input");
@@ -182,6 +187,7 @@ export default function CollectorHosts() {
   }
   return (
     <>
+      <CollectorSetupGuide pops={board.data?.pops??[]} enroll={(name,pop)=>confirmCollectorAction({op:"enroll",node:"",target:name,pop})}/>
       <section data-section-key="collector-ingest-status">
         <h2>{t("Collection status")}</h2>
         {profiles.error && <p role="alert">{t(profiles.error)}</p>}
@@ -213,6 +219,8 @@ export default function CollectorHosts() {
         {board.error && <p role="alert">{t(board.error)}</p>}
         {board.data && (
           <>
+            {board.data.nodes.length>0&&<table><thead><tr>{["Node name","Status","Last heartbeat","Collector version"].map(label=><th key={label}>{t(label)}</th>)}</tr></thead>
+              <tbody>{board.data.nodes.map(n=><tr key={n.id}><td>{n.name}</td><td>{t(!n.enabled?"Revoked":n.online?"Online":n.last_seen_at?"Offline":"Awaiting heartbeat")}</td><td>{stamp(n.last_seen_at)}</td><td><code title={n.version??undefined}>{n.version?.slice(0,12)??"—"}</code></td></tr>)}</tbody></table>}
             {board.data.vaultDownloads && (
               <form
                 onSubmit={(e) => {

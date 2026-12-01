@@ -53,6 +53,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    if(!key)return false;
    const path=destinations[key]?.path;
    if(!path||hiddenRoutes.has(path))return false;
+   if(path==="/network/collector/ubuntu")return staff.role==="super_admin";
    if(staff.role==="admin"||staff.role==="super_admin")return true;
    // This page's loader authorizes any permitted graph category; the Worker
    // intentionally has no single permission for it.
@@ -117,7 +118,19 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    });
  }
  const configuredMenu=config.navigation.items.length?(groupedNetwork?config.navigation.items:legacyRouterMenu(config.navigation.items)):defaultMenu();
- const navigation={...config.navigation,items:menu(canonicalMenu(configuredMenu))};
+ // Preserve custom locations and explicit hidden nodes in published layouts.
+ const collectorPath="/network/collector/ubuntu";
+ const defaultsSettings=defaultMenu().find(item=>item.key==="nav0.4")?.children.find(item=>item.key==="nav0.4.settings");
+ const collector=defaultsSettings?.children.find(item=>item.routeKey===pathKey(collectorPath));
+ const includeCollector=(items:UiNavItem[]):UiNavItem[]=>items.map(item=>{
+   if(item.key!=="nav0.4"||!defaultsSettings||!collector)return item;
+   const hasSettings=item.children.some(child=>child.key===defaultsSettings.key);
+   const children=hasSettings?item.children.map(child=>child.key===defaultsSettings.key?{...child,children:[...child.children,collector]}:child)
+     :[...item.children,{...defaultsSettings,children:[collector]}];
+   return {...item,children};
+ });
+ const addCollector=config.navigation.items.length>0&&!configuredPaths.has(collectorPath);
+ const navigation={...config.navigation,items:menu(canonicalMenu(addCollector?includeCollector(configuredMenu):configuredMenu))};
  return {revision,billReceiveDesign:safeBillReceiveDesign(config.billReceiveDesign),customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
  helpLocations:config.helpLocations,appearanceOverrides:config.appearanceOverrides};

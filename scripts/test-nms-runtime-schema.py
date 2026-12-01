@@ -160,7 +160,7 @@ print("NMS connection editor preserves encrypted credentials and does not claim 
 secret_source=(ROOT/"app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf-8")
 agent_config=(ROOT/"app/routes/api.nms.agent-config.tsx").read_text(encoding="utf-8")
 assert 'manageOracleSync:canManageCollector(env,session)' in nms_api
-assert 'if(!canManageCollector(env,session))return json({success:false,error:"Collector Super Admin permission required."}' in nms_api
+assert 'if(!canManageCollector(env,session)&&!(["oracle_sync_installer","oracle_sync_status","oracle_sync_bootstrap"].includes(operation)&&body.device_id===undefined&&await canOperateCollector(env,session)))' in nms_api
 assert 'if(operation?.startsWith("oracle_sync_")){' in nms_api
 assert 'if(operation?.startsWith("oracle_router_")){' in nms_api
 assert '!admin(session)||!hasPermission(session,"network.mikrotik.manage")' in nms_api
@@ -495,7 +495,7 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const routeMod={exports:{}};let routeSession=null,sameOrigin=true;
  const routeAuth={...auth,getStaffSession:async()=>routeSession,hasPermission:(s,p)=>(s.permissions||[]).includes(p),isSameOrigin:()=>sameOrigin};
  new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/routes/api.nms.tsx","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{
-  if(n==="../lib/collector-profiles.server")return {canManageCollector:(_env,staff)=>staff.role==="super_admin"};
+  if(n==="../lib/collector-profiles.server")return {canOperateCollector:async (_env,staff)=>staff.role==="super_admin",canManageCollector:(_env,staff)=>staff.role==="super_admin"};
   if(n==="../lib/auth.server")return routeAuth;if(n==="../lib/nms-snmp-secret.server")return mod.exports;
   assert.ok(["../lib/customer-branch-scope.server","../lib/online-client-monitoring.server","../lib/verified-customer-onu.server","../lib/hardware-permissions","../lib/hardware-permissions.server"].includes(n));return {};
  },routeMod,routeMod.exports);

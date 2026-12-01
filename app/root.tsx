@@ -152,8 +152,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const androidDownload = runtime.MOBILE_APP_DOWNLOADS || "PAYMENT_POLICY_MODE" in runtime
     ? await import("./lib/android-download.server").then(m=>m.androidDownloadLink(runtime,request)).catch(()=>null) : null;
   const collectorManager = session.role==="super_admin" && await import("./lib/collector-profiles.server").then(m=>m.canManageCollector(env as AuthEnv,session));
+  const collectorOperator = session.role==="super_admin" && await import("./lib/collector-profiles.server").then(m=>m.canOperateCollector(env as AuthEnv,session));
   const showCollectorShortcut = !!projection && collectorManager && !menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/network/collector")||n.routeKey===routeKey("/network/collector/ubuntu"));
-  return { collectorManager,showCollectorShortcut,androidDownload,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
+  return { collectorManager,collectorOperator,showCollectorShortcut,androidDownload,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
     showMenuManager:!!projection&&hasPermission(session,"ui.customize")&&menuNodes(projection.navigation.items).some(n=>n.routeKey===routeKey("/settings/customizer")),hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
@@ -258,7 +259,7 @@ export default function App() {
     const hidden = rootData && "hiddenMenuPaths" in rootData ? rootData.hiddenMenuPaths : undefined;
     return !hidden?.includes(href) && !hidden?.includes(href.split(/[?#]/)[0]);
   };
-  const hardwareVisible=(path:string)=>{if(!menuVisible(path))return false;if(path==="/network/collector"||path==="/network/collector/ubuntu")return !!(rootData&&"collectorManager" in rootData&&rootData.collectorManager);if(["/customers/turbo-boost","/customer-retention"].includes(path))return !!(rootData&&"enterpriseRoutes" in rootData&&rootData.enterpriseRoutes?.includes(path));if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
+  const hardwareVisible=(path:string)=>{if(!menuVisible(path))return false;if(path==="/network/collector/ubuntu")return !!(rootData&&"collectorOperator" in rootData&&rootData.collectorOperator);if(path==="/network/collector")return !!(rootData&&"collectorManager" in rootData&&rootData.collectorManager);if(["/customers/turbo-boost","/customer-retention"].includes(path))return !!(rootData&&"enterpriseRoutes" in rootData&&rootData.enterpriseRoutes?.includes(path));if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
   const showNocLink=rootData&&"showNocDesk" in rootData&&rootData.showNocDesk&&menuVisible("/support/noc");
   const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.flatMap(item=>{
     const path=item.routeKey&&destinations[item.routeKey]?.path;
@@ -523,7 +524,6 @@ export default function App() {
           {rootData && "showCollectorShortcut" in rootData && rootData.showCollectorShortcut && <details className="j-nav-parent" open={location.pathname==="/network/collector"||location.pathname==="/network/collector/ubuntu"}>
             <summary data-menu-key="collector">{t("Collector")}</summary>
             <div className="j-subnav">
-              <NavLink end to="/network/collector/ubuntu" data-menu-key="ubuntu-collector">{t("Ubuntu Collector")}</NavLink>
               <NavLink end to="/network/collector" data-menu-key="collector-profiles">{t("Vendor MIB & device profiles")}</NavLink>
             </div>
           </details>}
