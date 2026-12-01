@@ -48,7 +48,9 @@ export async function dueForPortal(env:BillingPortalEnv,customer:number){
 }
 function phoneDigits(raw:string){return /^[+\d\s().-]{7,25}$/.test(raw)?raw.replace(/\D/g,""):""}
 export function maskedPhone(raw:string){
-  const digits=phoneDigits(raw);return digits.length>=8?digits.slice(0,3)+"*".repeat(Math.max(1,digits.length-7))+digits.slice(-4):"****";
+  const input=phoneDigits(raw);
+  const digits=/^(?:00)?8801\d{9}$/.test(input) ? "0"+input.slice(-10) : input;
+  return digits.length>=8?digits.slice(0,3)+"*".repeat(Math.max(1,digits.length-7))+digits.slice(-4):"****";
 }
 export async function publicBillLookup(env:BillingPortalEnv,request:Request){
   const reply=(body:unknown,status:number)=>Response.json(body,{status,headers:billingHeaders});

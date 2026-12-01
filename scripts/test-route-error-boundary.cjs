@@ -136,11 +136,11 @@ const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(r
 assert.equal(sectionLinks(null,[]).length,0);
 assert.equal(sectionLinks('staff',['billing.view']).length,0);
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
-assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
+assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
 assert.ok(!sectionLinks('staff',['billing.view']).includes('/network/online-clients?view=network'));
 const renderNetworkView=search=>renderToStaticMarkup(React.createElement(networkNavModule.NetworkManagementNav,{role:'staff',permissions:['customers.view'],pathname:'/network/online-clients',hash:'',search,lang:'en',t:value=>value}));
 const compactNav=renderNetworkView('?view=network&q=sample');
-assert.match(compactNav,/href="\/network\/online-clients\?view=network"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients\?view=network"/);
+assert.match(compactNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);
 assert.equal((compactNav.match(/aria-current="page"/g)||[]).length,1);
 const standardNav=renderNetworkView('?q=sample');
 assert.match(standardNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);
@@ -148,7 +148,7 @@ assert.equal((standardNav.match(/aria-current="page"/g)||[]).length,1);
 
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/modules/mikrotik'));
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/nms'));
-assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/olt-router-discovery#router-topology'));
+assert.ok(sectionLinks('staff',['network.olt.view']).includes('/network/router-topology'));
 assert.ok(sectionLinks('admin',['*']).includes('/modules/mikrotik'));
 assert.ok(networkNavModule.isNetworkManagementPath('/network/switch/42'));
 assert.ok(!networkNavModule.isNetworkManagementPath('/billing/list'));
@@ -202,6 +202,14 @@ for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['sta
     assert.doesNotMatch(html,/page-global-launch|page-global-dialog/);
   }
 }
+shellPath='/network/collector/ubuntu';
+for(const [role,allowed] of [['super_admin',true],['admin',false]]){
+  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorManager:allowed,showCollectorShortcut:allowed};
+  const html=renderToStaticMarkup(React.createElement(shell.default));
+  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,allowed?1:0);
+  assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,allowed?1:0);
+  if(allowed)assert.match(html,/<details[^>]+open=""[^>]*><summary data-menu-key="collector">Collector<\/summary>/);
+}
 assert.equal(apiCalls,0);
 console.log('PASS actual App/CustomerSearch: one shared GET search on every staff page; public shell excluded; local page search preserved.');
 
@@ -252,6 +260,7 @@ void (async () => {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'react-router') return {};
       if (name === './lib/language-preference') return { requestLanguage: () => 'bn' };
+      if (name === './lib/ui-catalog') return {defaultMenu:()=>[],destinations:{}};
       if (name === './lib/sidebar-menu') return {menuNodes:items=>items.flatMap(n=>[n,...n.children])};
       if (name === './lib/ui-settings.server') return {
         sidebarPublication: readPublication,
@@ -707,6 +716,8 @@ void (async () => {
       if(name==='react'||name==='react/jsx-runtime')return require(name);
       if(name==='react-router'||name==='../lib/use-ui-language')return {};
       if(name==='../lib/disaster-recovery.server')return {linked:()=>recoveryLinked};
+      if(name==='../lib/network-config-backup.server')return {networkBackupBoard:async()=>({available:false,message:'Feature off'})};
+      if(name==='../components/NetworkConfigBackups')return {default:()=>null};
       if(name==='../lib/auth.server')return {
         async getStaffSession(_env,_request,touch,options){
           assert.equal(touch,false);
@@ -723,7 +734,7 @@ void (async () => {
   const env={DB:{prepare(sql){
     assert.match(sql,/^SELECT /);
     reads++;
-    if(sql.includes('FROM staff_branch_scopes'))return {bind(staffId){
+    if(sql.includes('FROM enterprise_staff_scopes'))return {bind(staffId){
       assert.equal(staffId,session.staffId);
       return {first:async()=>branchScoped?{scope:1}:null};
     }};

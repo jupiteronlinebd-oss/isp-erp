@@ -1,3 +1,4 @@
+import {paymentBranchScope,canViewPaymentSettings,canManageMfs} from "../lib/payment-settings-access.server";
 import {PaymentProviderLogo} from "../lib/payment-provider-logo";
 import {logoSources,changePaymentLogo} from "../lib/payment-logo.server";
 import {readPaymentPolicy,permitsGateway,permitsFeature,paymentPortalTenant,parseMerchantPortalGrants,type MerchantPortalGrant} from "../lib/payment-tenant-policy.server";
@@ -19,15 +20,6 @@ const LEGACY_PAYBILL_PATHS:Readonly<Record<string,readonly string[]>>={
  BKASH_PAYBILL:["/api/bkash-billquery","/api/bkash-billpayment"],
  NAGAD_PAYBILL:["/api/nagad-billquery","/api/nagad-billpayment"],
 };
-// Standalone owner administrators have installation-wide scope when no explicit
-// assignment exists. Managed tenants and explicitly scoped admins remain restricted.
-async function paymentBranchScope(env:AuthEnv,s:import("../lib/auth.server").StaffSession){
- if(s.role==="super_admin")return null;
- const assigned=(await env.DB.prepare("SELECT branch_id,pop_id FROM staff_branch_scopes WHERE staff_id=?").bind(s.staffId).all<{branch_id:number;pop_id:number|null}>()).results||[];
- const runtime=env as import("../lib/payment-tenant-policy.server").PaymentPolicyEnv;
- if(s.role==="admin"&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&runtime.PAYMENT_POLICY_MODE==="owner_standalone"&&!runtime.PAYMENT_POLICY_TENANT_ID&&!runtime.PAYMENT_POLICY_DB&&!assigned.length)return null;
- return assigned;
-}
 function paymentScopeAllows(assigned:Awaited<ReturnType<typeof paymentBranchScope>>,branch:number,pop:number|null){
  return assigned===null||assigned.some(a=>a.branch_id===branch&&(a.pop_id===null||a.pop_id===pop));
 }
@@ -85,7 +77,7 @@ const response=(data:unknown,status=200)=>Response.json(data,{status,headers:{"C
 export async function loader({context,request}:LoaderFunctionArgs){
  const env=context.cloudflare.env as AuthEnv,s=await getStaffSession(env,request);
  if(!s)return response({success:false,error:"Staff login required"},401);
- if(!hasPermission(s,"payment.view")||(!hasPermission(s,"payments.settlement.view")&&!hasPermission(s,"payments.settlement.settings")))
+ if(!canViewPaymentSettings(s))
   return response({success:false,error:"Settlement settings permission required"},403);
  const policy=await readPaymentPolicy(env);
  const allowedProviders=PROVIDERS.filter(p=>permitsGateway(policy,p));
@@ -121,7 +113,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  return response({success:true,paymentLogos,extendedScopes,resellers,extendedScopesReady,effectiveFeatures,roleMappings,masterLink,allowedProviders,modes:modes.filter(m=>permitsGateway(policy,m.gateway)),branches:(branches.results||[]).filter(b=>assigned===null||assigned.some(a=>a.branch_id===b.id)),pops:(pops.results||[]).filter(p=>allowed(p.branch_id,p.id)),scopes:(scopes.results||[]).filter(x=>allowed(x.branch_id,x.pop_id)&&permitsGateway(policy,x.provider)),merchants:visibleMerchants.map(m=>({...m,last_verification_at:evidenceById.get(String(m.id))||null,last_callback_at:callbackById.get(m.id)||null})),
   callbackOrigin:new URL(request.url).origin,
   credentialStorageReady:/^[0-9a-f]{64}$/i.test((env as AuthEnv & {PAYMENT_CREDENTIAL_ENCRYPTION_KEY?:string}).PAYMENT_CREDENTIAL_ENCRYPTION_KEY||""),
-  canManageMfs:Boolean(scopeTenant)&&assigned===null&&permitsFeature(policy,"configure_credentials")&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
+  canManageMfs:canManageMfs(s,scopeTenant,assigned===null,policy),
   canEdit:permitsFeature(policy,"configure_credentials")&&hasPermission(s,"payment.configure")&&hasPermission(s,"payments.settlement.settings")&&(s.role==="admin"||s.role==="super_admin"),
   note:"Auto applies only after server-to-server merchant verification; it never trusts a redirect or customer-entered TrxID."});
 }

@@ -1,5 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
+import {networkBackupBoard,networkBackupAction,networkBackupDownload,networkBackupDiff,readBackupJson} from "../lib/network-config-backup.server";
 
 function allowed(session: Awaited<ReturnType<typeof getStaffSession>>, permission: string) {
   return Boolean(session && (session.role === "admin" || session.role === "super_admin" || hasPermission(session, permission)));
@@ -10,6 +11,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const session = await getStaffSession(env as AuthEnv, request);
   if (!session) return Response.json({ success:false,error:"Authentication required" }, { status:401 });
   if (!allowed(session,"backup.view")) return Response.json({ success:false,error:"Backup permission required" }, { status:403 });
+  const query=new URL(request.url).searchParams;
+  if(query.get("view")==="network-diff")return networkBackupDiff(env,session,query.get("family"),query.get("before"),query.get("after"));
+  if(query.get("view")==="network-download")return networkBackupDownload(env,session,query.get("id"));
+  if(query.get("view")==="network")return Response.json(await networkBackupBoard(env,session),{headers:{"Cache-Control":"private, no-store"}});
   const settings = await env.DB.prepare(`
     SELECT daily_enabled,weekly_enabled,monthly_enabled,recipient_email,timezone,
       daily_hour,daily_minute,weekly_day,monthly_day,retention_daily_days,
@@ -32,8 +37,11 @@ export async function action({ context, request }: ActionFunctionArgs) {
   if(!session)return Response.json({success:false,error:"Authentication required"},{status:401});
   if(!allowed(session,"backup.manage"))return Response.json({success:false,error:"Backup management permission required"},{status:403});
   let body:Record<string,unknown>;
-  try { const parsed=await request.json(); if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw new Error(); body=parsed as Record<string,unknown>; }
-  catch { return Response.json({success:false,error:"Invalid JSON body"},{status:400}); }
+  try { body=await readBackupJson(request); }
+  catch (error) { if(error instanceof Response)return error;return Response.json({success:false,error:"Invalid JSON body"},{status:400}); }
+  if(typeof body.intent==="string"&&body.intent.startsWith("network-")){
+    try{return await networkBackupAction(env,session,body)}catch(error){if(error instanceof Response)return error;throw error}
+  }
   if(body.intent==="request-router-export"){
     const {requestFrozenRouterExport}=await import("../../workers/lib/mikrotik-frozen-ingest");
     return requestFrozenRouterExport(env as import("../../workers/lib/mikrotik-frozen-ingest").FrozenIngestEnv,request,session,body);

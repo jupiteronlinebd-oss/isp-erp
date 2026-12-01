@@ -14,10 +14,10 @@ const compile=(p,imports={})=>{
  return exports;
 };
 // Render the shared tab with successive root-loader values to cover tenant changes and fallback.
-let tenantBrand;
+let tenantBrand, hiddenMenuPaths=[];
 const {SettingsWorkspaceNav} = compile('app/components/SettingsWorkspaceNav.tsx', {
   'react-router': {
-    useRouteLoaderData: () => ({brand: tenantBrand}),
+    useRouteLoaderData: () => ({brand: tenantBrand,hiddenMenuPaths}),
     useLocation: () => ({pathname: '/settings/payments', search: '?tab=permissions'}),
     Link: ({to, children, ...props}) => React.createElement('a', {...props, href: to}, children),
   },
@@ -33,13 +33,40 @@ for (const name of ['Fixture North', 'Fixture South', '  ']) {
   assert.match(html, /href="\/settings\/payments\?tab=permissions"/);
   assert.doesNotMatch(html, /MFS SMS/);
 }
+hiddenMenuPaths=["/staff-permissions"];
+assert.doesNotMatch(renderRolesTab(),/href=/);
+hiddenMenuPaths=[];
 const logo=compile('app/lib/payment-logo.server.ts');
 const component=compile('app/lib/payment-provider-logo.tsx');
 const policy=compile('app/lib/payment-tenant-policy.server.ts');
 const auth={getStaffSession:async env=>env.testSession,hasPermission:(s,p)=>s.permissions.includes(p)||s.permissions.includes('*'),isSameOrigin:r=>r.headers.get('Origin')===new URL(r.url).origin};
+const settingsAccess=compile('app/lib/payment-settings-access.server.ts',{'./auth.server':auth,'./payment-tenant-policy.server':policy});
+// Optional settings navigation may hide MFS during an outage but cannot grant
+// payment access or make the other permission-derived tabs fail to load.
+const navStaff={staffId:1,role:'admin',permissions:['payment.view','payment.configure','payments.settlement.settings','payments.settlement.view']};
+const navEnv=scope=>({PAYMENT_POLICY_MODE:'owner_standalone',DB:{prepare:()=>({bind:()=>({all:async()=>{
+ if(scope instanceof Error)throw scope;
+ return {results:scope};
+}})})}});
+const unavailable=new Error('D1_ERROR: temporarily unavailable');
+const navigation={payments:true,mfs:false,roles:true,settlements:true};
+for(const error of [unavailable,new Error('no such table: staff_branch_scopes')]){
+ assert.deepEqual(await settingsAccess.settingsTabAccess(navEnv(error),navStaff),navigation);
+}
+assert.deepEqual(await settingsAccess.settingsTabAccess(navEnv([]),navStaff),{...navigation,mfs:true});
+assert.deepEqual(await settingsAccess.settingsTabAccess(navEnv([{branch_id:1,pop_id:2}]),navStaff),navigation);
+assert.deepEqual(await settingsAccess.settingsTabAccess({...navEnv([]),PAYMENT_POLICY_MODE:'central_managed'},navStaff),navigation);
+assert.deepEqual(await settingsAccess.settingsTabAccess({...navEnv([]),PAYMENT_POLICY_MODE:'central_managed',PAYMENT_POLICY_TENANT_ID:'fixture',PAYMENT_POLICY_DB:navEnv(unavailable).DB},{...navStaff,role:'super_admin'}),navigation);
+assert.deepEqual(await settingsAccess.settingsTabAccess(navEnv(unavailable),{...navStaff,role:'super_admin'}),{...navigation,mfs:true});
+assert.deepEqual(await settingsAccess.settingsTabAccess(navEnv(unavailable),{...navStaff,role:'manager'}),{...navigation,roles:false});
+assert.deepEqual(await settingsAccess.settingsTabAccess(navEnv(unavailable),{...navStaff,permissions:['payments.settlement.view']}),{...navigation,payments:false});
+assert.deepEqual(await settingsAccess.settingsTabAccess(navEnv(unavailable),{...navStaff,permissions:['payment.view','payments.settlement.view']}),navigation);
+await assert.rejects(settingsAccess.paymentBranchScope(navEnv(unavailable),navStaff),/temporarily unavailable/);
+console.log('PASS optional MFS navigation failure isolation, verified recovery, role and tenant denial, direct scope still fails closed');
 const route=compile('app/routes/settings-payments.tsx',{
  '../components/UnifiedSearchBar':compile('app/components/UnifiedSearchBar.tsx',{react:React,'../lib/use-ui-language':{useUiLanguage:()=>({t:value=>value})}}),
  '../components/SettingsWorkspaceNav':{},
+ '../lib/payment-settings-access.server':settingsAccess,
  '../lib/payment-provider-logo':component,'../lib/payment-logo.server':logo,'../lib/payment-tenant-policy.server':policy,
  '../lib/payment-merchant-vault.server':{},'../lib/use-ui-language':{},'react-router':{},react:React,'../lib/auth.server':auth,
  '../lib/payment-settlement.constants':{SETTLEMENT_GATEWAYS:['bkash','nagad','rocket','sslcommerz','cash','manual_send_money'],SETTLEMENT_GATEWAY_LABELS:{}}

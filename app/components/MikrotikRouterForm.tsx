@@ -1,7 +1,12 @@
+import {collectionFeatures,collectionLabels} from "../lib/mikrotik-collection";
+import {CollectorPresetSelect} from "./CollectorPresetSelect";
 import {useEffect,useState} from "react";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
 import {blankEndpoint,emptyRouter,routerRoles,type EndpointKey,type EndpointDraft,type RouterDraft} from "../lib/mikrotik-router-form";
 import {transports,type Transport} from "../lib/mikrotik-workspace";
+
+// Older router records may come from an API that does not return monitoring preferences.
+type LoadedRouter = Omit<RouterDraft,"collection"|"collectionVersion"> & Partial<Pick<RouterDraft,"collection"|"collectionVersion">>;
 
 export async function routerJson<T>(url:string,init?:RequestInit):Promise<T>{
  const res=await fetch(url,{credentials:"same-origin",cache:"no-store",...init});
@@ -10,29 +15,35 @@ export async function routerJson<T>(url:string,init?:RequestInit):Promise<T>{
  return body;
 }
 export function MikrotikRouterForm({id,branches,pops,close,saved,visibleModes}:NetworkLocationOptions&{id:number|null;visibleModes?:string[];close:()=>void;saved:(id:number,enrolled:boolean)=>void}){
- const [draft,set]=useState<RouterDraft|null>(id?null:emptyRouter),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const [draft,set]=useState<LoadedRouter|null>(id?null:emptyRouter),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const [requestId]=useState(()=>crypto.randomUUID());
  useEffect(()=>{
   if(!id)return;const ctrl=new AbortController();
-  routerJson<RouterDraft>("/api/mikrotik/routers/"+id,{signal:ctrl.signal}).then(d=>{if(!ctrl.signal.aborted)set(d)}).catch(e=>{if(!ctrl.signal.aborted)setError(e.message)});
+  routerJson<LoadedRouter>("/api/mikrotik/routers/"+id,{signal:ctrl.signal}).then(d=>{if(!ctrl.signal.aborted)set(d)}).catch(e=>{if(!ctrl.signal.aborted)setError(e.message)});
   return ()=>ctrl.abort();
  },[id]);
  if(!draft)return <p role={error?"alert":"status"}>{error||"Loading router settings."}</p>;
- const d=draft,enabled=d.policy.routes.filter(r=>r.enabled&&(!visibleModes||visibleModes.includes(r.key)));
+ const d=draft;
+ const {collection,collectionVersion,...router}=d;
+ const monitoring=collection && collectionVersion!==undefined ? collection : null;
+ const enabled=d.policy.routes.filter(r=>r.enabled&&(!visibleModes||visibleModes.includes(r.key)));
  function move(key:Transport,index:number){const routes=[...d.policy.routes],i=routes.findIndex(r=>r.key===key);routes.splice(index,0,routes.splice(i,1)[0]);set({...d,policy:{...d.policy,routes}})}
  function endpoint(k:EndpointKey,patch:Partial<EndpointDraft>){set({...d,endpoints:{...d.endpoints,[k]:{...blankEndpoint(),...d.endpoints[k],...patch}}})}
  async function save(form:HTMLFormElement){
   if(busy)return;setBusy(true);setError("");
   const fields=new FormData(form),location=(key:string)=>Number(fields.get(key))||null;
   try{const out=await routerJson<{id:number;enrolled:boolean}>("/api/mikrotik/routers"+(id?"/"+id:""),{method:id?"PATCH":"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({...d,requestId,branch_id:location("branch_id"),pop_id:location("pop_id")})});saved(out.id,out.enrolled);
+    body:JSON.stringify({...router,...(monitoring?{collection:monitoring,collectionVersion}:{}),requestId,branch_id:location("branch_id"),pop_id:location("pop_id")})});saved(out.id,out.enrolled);
   }catch(e){setError(e instanceof Error?e.message:"Save failed.")}finally{setBusy(false)}
  }
  return <form onSubmit={e=>{e.preventDefault();void save(e.currentTarget)}}><fieldset disabled={busy}><legend>Router &amp; location</legend>
+  {!id&&<CollectorPresetSelect driver="mikrotik" accept={p=>!!p.transport&&(!visibleModes||visibleModes.includes(p.transport))} apply={p=>set({...d,policy:{...d.policy,interval:p.interval,routes:d.policy.routes.map(r=>({...r,enabled:r.key===p.transport}))}})}/>}
   <label>Router name<input autoFocus maxLength={80} value={d.name} onChange={e=>set({...d,name:e.target.value})} required/></label>
   <label>Router type<select value={d.role} onChange={e=>set({...d,role:e.target.value as RouterDraft["role"]})}>{routerRoles.map(role=><option key={role}>{role}</option>)}</select></label>
   <NetworkLocationFields branches={branches} pops={pops} initial={d} allowUnassigned/>
- </fieldset><fieldset disabled={busy}><legend>Connection modes &amp; failover</legend>
+ </fieldset>
+ {monitoring&&<fieldset disabled={busy}><legend>Monitoring for this router</legend>{collectionFeatures.map(k=><label key={k}><input type="checkbox" checked={monitoring[k]} onChange={e=>set({...d,collection:{...monitoring,[k]:e.target.checked}})}/>{collectionLabels[k]}</label>)}</fieldset>}
+ <fieldset disabled={busy}><legend>Connection modes &amp; failover</legend>
  {(!visibleModes||visibleModes.includes("outbound_agent"))&&<button type="button" onClick={()=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(r=>({...r,enabled:r.key==="outbound_agent"}))}})}>Agent only / Behind NAT</button>}
  <button type="button" onClick={()=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(r=>({...r,enabled:!visibleModes||visibleModes.includes(r.key)}))}})}>{visibleModes?"Enable available modes":"Enable all six"}</button>
  {d.policy.routes.map((r,i)=>visibleModes&&!visibleModes.includes(r.key)?null:<div className="mk-w-policy" key={r.key}><label><input type="checkbox" checked={r.enabled} onChange={e=>set({...d,policy:{...d.policy,routes:d.policy.routes.map(m=>m.key===r.key?{...m,enabled:e.target.checked}:m)}})}/>{transports[r.key]}</label>

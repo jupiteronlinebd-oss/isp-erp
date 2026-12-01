@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 
 os.environ["COLLECTOR_TOKEN"] = "receiver-test-token-not-a-production-secret"
 spec = importlib.util.spec_from_file_location("receiver", Path(__file__).parent / "app/receiver.py")
@@ -54,7 +55,7 @@ class ReceiverTests(unittest.TestCase):
             connection.close()
 
     def rows(self):
-        with sqlite3.connect(receiver.DB) as db:
+        with closing(sqlite3.connect(receiver.DB)) as db:
             return db.execute("SELECT event_id,source,payload FROM events ORDER BY event_id").fetchall()
 
     def test_commit_and_identical_retry_are_durable_and_idempotent(self):

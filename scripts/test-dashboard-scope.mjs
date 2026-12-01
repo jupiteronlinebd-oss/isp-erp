@@ -13,6 +13,7 @@ const context=vm.createContext({canAccessPopSection,Response,Request,URL,Headers
 context.staffProjection=async()=>({navigation:{items:[]}});
 context.centralControls=async()=>({});
 context.published=async()=>({revision:0,config:{navigation:{items:[]}}});
+context.defaultMenu=()=>[]; context.destinations={};
 context.sidebarPublication=context.published;
 const modules=new Map();
 async function load(file){

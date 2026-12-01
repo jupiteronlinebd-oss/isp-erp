@@ -42,7 +42,7 @@ export async function requireUi(env:UiEnv,request:Request,permission:string){
  if(request.method!=="GET"&&(!isSameOrigin(request)||request.method!=="POST"))throw new Response("Invalid request",{status:403});
  return staff;
 }
-export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config,aliases={}}:Snapshot,permissionFor?:((path:string,method:string)=>string|null),controls:Record<string,string>={}):Promise<StaffUi>{
+export async function staffProjection(db:D1Database,staff:StaffSession,{revision,config,aliases={}}:Snapshot,permissionFor?:((path:string,method:string)=>string|null),controls:Record<string,string>={},hiddenRoutes:ReadonlySet<string>=new Set()):Promise<StaffUi>{
  const entries=await db.prepare("SELECT p.permission_key FROM erp_ui_capabilities c JOIN permissions p ON p.id=c.permission_id").all<{permission_key:string}>().then(r=>r.results).catch(error=>{
    if(!revision && String(error).includes("no such table: erp_ui_capabilities"))return [];
    throw error;
@@ -52,10 +52,11 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
  const mayVisit=(key:string|null)=>{
    if(!key)return false;
    const path=destinations[key]?.path;
-   if(!path)return false;
+   if(!path||hiddenRoutes.has(path))return false;
    if(staff.role==="admin"||staff.role==="super_admin")return true;
    // This page's loader authorizes any permitted graph category; the Worker
    // intentionally has no single permission for it.
+   if(path==="/support/noc")return staff.role==="technician"||hasPermission(staff,"tickets.manage");
    if(path==="/network/olt-switch")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
    if(path==="/network/traffic-graphs")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
    const p=permissionFor?.(path,"GET");
@@ -66,7 +67,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
  const oldSections:Record<string,string>={
   "modules-olts":"fiber","modules-switches":"fiber","modules-sms":"sms","settings-billing-grace":"clients",
   "settings-payments":"billing","settings-invoice-brand":"billing","security-geofence":"hr","finance-reseller-wallets":"branch",
-  "finance-journal":"billing","field-tasks":"support","inventory-pos":"inventory","settings-upstream-failover":"network","settings-attendance-shifts":"hr"
+  "customers-turbo-boost":"clients","customer-retention":"clients","finance-journal":"billing","field-tasks":"support","inventory-pos":"inventory","settings-upstream-failover":"network","settings-attendance-shifts":"hr"
  };
  function legacyGroupAllowed(n:UiNavItem){
   const index=/^nav0\.(\d+)/.exec(n.key)?.[1];
@@ -75,9 +76,10 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
   const key="group."+group;
   return allowed("menu",key)&&controls["menu."+key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+key]!=="default_off");
  }
+ const publishedAliases=menuAliases([],aliases);
  const routeAliases=menuAliases(config.navigation.items,defaultMenuAliases);
  const permitsItem=(n:UiNavItem)=>{
-   const keys=n.routeKey?new Set([n.key,...(routeAliases[n.routeKey]||[]),...(aliases[n.routeKey]||[])]):[n.key];
+   const keys=n.routeKey?new Set([n.key,...(routeAliases[n.routeKey]||[]),...(publishedAliases[n.routeKey]||[])]):[n.key];
    return [...keys].every(key=>allowed("menu",key)&&controls["menu."+key]!=="locked"&&
       (config.navigation.items.length>0||controls["menu."+key]!=="default_off"));
  };

@@ -17,19 +17,27 @@ for(const tab of mikrotikDestinations.slice(1)){
   const path=tab.to+("anchor" in tab?tab.anchor:"");
   allRoutes.set(routeKey(path),{path,name:tab.label});
 }
-for(const [path,name] of [["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
+allRoutes.set(routeKey("/network/olt-router-discovery#router-topology"),{path:"/network/router-topology",name:"Router Topology"});
+for(const [path,name] of [["/network/collector","Vendor MIB & device profiles"],["/network/collector/ubuntu","Ubuntu Collector"],["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
 // Route keys remain stable when administrators rename or move a menu.
 const contextualLinks = [
   ["/customers/bulk-import", "Bulk import and migration", "clients"],
+  ["/customers/turbo-boost", "Turbo Boost", "clients"],
+  ["/customer-retention", "Customer Retention & Win-Back", "clients"],
   ["/finance/reseller-wallets", "Wallet Clawback & Refund", "branch"],
   ["/finance/journal", "Accounting journal", "billing"],
   ["/settings/upstream-failover", "Upstream failover settings", "network"],
   ["/field/tasks", "Field dispatch", "support"],
+  ["/support/noc", "Smart NOC & Live Chat", "support"],
+  ["/storage-governance", "Storage & Compliance", "settings"],
+  ["/settings/mobile-presentation", "Mobile app settings", "settings"],
+  ["/settings/network-connectors", "Network & Connectors", "settings"],
   ["/inventory/pos", "External customer POS", "inventory"],
   ["/settings/attendance-shifts", "Shift settings", "hr"],
   ["/settings/disaster-recovery", "Disaster recovery", "reports"],
   ["/btrc/settings", "BTRC settings", "reports"],
   ["/network/accounting", "BTRC accounting", "reports"],
+  ["/reports/btrc-dis", "BTRC Monthly DIS Report", "reports"],
   ["/reports/btrc-client-detail", "BTRC detailed client report", "reports"],
   ["/reports/btrc-upstream", "BTRC monthly upstream report", "reports"],
   ["/reports/btrc-ip-log", "Cloud IP log report", "reports"],
@@ -38,13 +46,18 @@ const contextualLinks = [
 for(const [path,name] of contextualLinks) allRoutes.set(routeKey(path),{path,name});
 export const destinations=Object.fromEntries(allRoutes);
 function seedMenu(){
+  const categoryIcons:Record<string,string>={
+    "/":"home","/customers":"people","/billing/list":"money","/modules/hr-payroll":"people",
+    "/network":"network","/branches":"network","/support":"support","/modules/bandwidth-buy":"chart",
+    "/modules/inventory":"menu","/modules/accounting":"money","/modules/reports":"chart","/modules/settings":"settings"
+  };
   const visit=(items:NavItem[],prefix:string):UiNavItem[]=>items.map((item,i)=>{
     const key=prefix+"."+(item.catalogIndex??i);
-    return {key,label:label(item.label),icon:"menu",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
+    return {key,label:label(item.label),icon:categoryIcons[item.to] || "link",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
   });
   const roots=navGroups.flatMap((group,i)=>visit(group.items,"nav"+i));
   const parents:Record<string,string>={
-    clients:"/customers",branch:"/branches",billing:"/billing/list",network:"/network",
+    settings:"/modules/settings",clients:"/customers",branch:"/branches",billing:"/billing/list",network:"/network",
     support:"/support",inventory:"/modules/inventory",hr:"/modules/hr-payroll",reports:"/modules/reports"
   };
   for(const [path,name,group] of contextualLinks){

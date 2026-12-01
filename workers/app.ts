@@ -4,7 +4,8 @@ import {hardwareAllowed,deviceRight,hardwareRouteRights} from "../app/lib/hardwa
 import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
-import {collectionKeyPrefix,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
+import {collectionFromForm} from "../app/lib/mikrotik-collection";
+import {collectionKeyPrefix,validCollection,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
@@ -15,6 +16,7 @@ import { runStorageGovernanceReadOnly } from "../app/lib/storage-governance.serv
 import { runHrmSecurityArchive } from "../app/lib/hrm-security-archive.server";
 import { runAutoSuspend } from "../app/lib/auto-suspend";
 import { runScheduledAutoOff } from "../app/lib/scheduled-auto-off.server";
+import { reconcileTurboBoosts } from "../app/lib/turbo-boost.server";
 import { runCustomerSchedules } from "../app/lib/customer-scheduler.server";
 import { getStaffSession, beginStaffVerification, shareStaffVerification, sessionVerifyReason, hasPermission, isSameOrigin, type AuthEnv, type StaffSession } from "../app/lib/auth.server";
 import { handleHrmDeviceIngest } from "../app/lib/hrm-device-ingest.server";
@@ -233,13 +235,15 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
   if(request.method!=="POST")return Response.json({success:false,error:"Method not allowed."},{status:405});
   let body:any;try{body=await request.json();}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
   if(!isSameOrigin(request))return Response.json({success:false,error:"Cross-origin request blocked."},{status:403});
+  if(body?.collection!==undefined&&!validCollection(body.collection))return Response.json({success:false,error:"Invalid router monitoring options."},{status:400});
+  const collection=body?.collection??collectionPreset(body?.collection_on===true);
   if(body?.operation==="register_scoped"){
     const {branch_id:branchId,pop_id:popId=null,registration_id:registrationId=null}=body;
     const name=typeof body.name==="string"?body.name.trim():"";
     const validId=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>0;
     if(!name||name.length>80||!validId(branchId)||(popId!==null&&!validId(popId))||(registrationId!==null&&!validId(registrationId)))
       return Response.json({success:false,error:"Enter a router name and a valid Branch/POP."},{status:400});
-    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId,body.collection_on===true);
+    return registerScopedHttpsRouter(env.DB,session,name,branchId,popId,registrationId,collection);
   }
   // Reversible removal only. Never deactivate a connected, mapped or credentialed HTTPS router.
   if(body?.operation==="archive"||body?.operation==="restore"){
@@ -319,7 +323,7 @@ async function handleNetworkIngestRouters(request:Request,env:Env,session:StaffS
     ON CONFLICT DO NOTHING`).bind(name,mikrotikRouterId,session.staffId,name,mikrotikRouterId,mikrotikRouterId);
   const [result]=await env.DB.batch([createRegistration,env.DB.prepare(`INSERT OR IGNORE INTO settings(key,value)
     SELECT ?||last_insert_rowid(),? WHERE changes()=1 AND ? IS NULL`)
-    .bind(collectionKeyPrefix+"telemetry.",JSON.stringify(collectionPreset(body.collection_on===true)),mikrotikRouterId)]);
+    .bind(collectionKeyPrefix+"telemetry.",JSON.stringify(collection),mikrotikRouterId)]);
   if(Number(result.meta.changes)!==1){
     const existing=mikrotikRouterId===null?await env.DB.prepare("SELECT min(id) AS id,name,is_active,last_seen_at FROM network_ingest_routers WHERE is_active=1 AND mikrotik_router_id IS NULL AND lower(trim(name))=lower(?) HAVING count(*)=1").bind(name).first():await env.DB.prepare("SELECT id,name,is_active,last_seen_at FROM network_ingest_routers WHERE mikrotik_router_id=? AND is_active=1").bind(mikrotikRouterId).first();
     if(existing)return Response.json({success:true,already_registered:true,router:existing},{headers:{"Cache-Control":"no-store"}});
@@ -341,9 +345,11 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
     if(hardwareAllowed(access,"mikrotik.view",row.branch_id,row.pop_id))visibleErp.push(row);
   }
   const visibleErpIds=new Set(visibleErp.map(r=>Number(r.id)));
-  const ingestRows=canMikrotik?await env.DB.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>():{results:[] as any[]};
+  const ingestRows=canMikrotik?await env.DB.prepare("SELECT r.id,r.name,r.is_active,r.mikrotik_router_id,COALESCE(c.last_seen_at,r.last_seen_at) AS last_seen_at, COALESCE((SELECT value FROM settings WHERE key='network.mikrotik.collection.inventory.'||r.mikrotik_router_id),(SELECT value FROM settings WHERE key='network.mikrotik.collection.telemetry.'||r.id)) AS collection_settings FROM network_ingest_routers r LEFT JOIN network_ingest_credentials c ON c.router_id=r.id ORDER BY r.name").all<any>():{results:[] as any[]};
   const visibleRouters=(ingestRows.results||[]).filter((r:any)=>admin||(r.mikrotik_router_id!=null&&visibleErpIds.has(Number(r.mikrotik_router_id))));
   const visibleRouterIds=visibleRouters.map((r:any)=>Number(r.id));
+  const policies=new Map<number, ReturnType<typeof parseCollection>>(visibleRouters.filter(r=>r.is_active===1&&(r.mikrotik_router_id==null||visibleErpIds.has(Number(r.mikrotik_router_id)))).map(r=>[Number(r.id),parseCollection(r.collection_settings)]));
+  const samplesFor=(rows:any[],feature:keyof ReturnType<typeof parseCollection>)=>rows.filter(row=>policies.get(Number(row.router_id))?.[feature]);
   const deviceRows=await env.DB.prepare("SELECT id,name,type,device_type,ip_address,status,branch_id,pop_id FROM network_devices ORDER BY type,name").all<any>();
   const visibleDevices:any[]=[];
   for(const d of deviceRows.results||[]){
@@ -378,7 +384,7 @@ async function handleNetworkIngestStatus(request:Request,env:Env,session:StaffSe
     env.DB.prepare("SELECT e.*,r.name AS router_name FROM network_router_link_events e JOIN network_ingest_routers r ON r.id=e.router_id WHERE e.router_id IN ("+routerMarks+") ORDER BY e.source_timestamp DESC LIMIT 100").bind(...visibleRouterIds).all<any>()
   ]):[{results:[]},{results:[]},{results:[]},{results:[]},{results:[]},{results:[]},{results:[]}];
   const filteredMappings=(mappings.results||[]).filter((m:any)=>visibleDeviceIds.has(Number(m.device_id)));
-  return Response.json({success:true,routers:visibleRouters,devices:visibleDevices,mappings:filteredMappings,trafficSamples:traffic.results||[],telemetry:telemetry.results||[],pingSamples:pings.results||[],pingHistory:pingHistory.results||[],linkStates:links.results||[],linkEvents:linkEvents.results||[],erpRouters:visibleErp},{headers:{"Cache-Control":"no-store"}});
+  return Response.json({success:true,routers:visibleRouters.map(({collection_settings,...router})=>router),devices:visibleDevices,mappings:filteredMappings,trafficSamples:samplesFor(traffic.results||[],"graph"),telemetry:samplesFor(telemetry.results||[],"monitoring"),pingSamples:samplesFor(pings.results||[],"ping"),pingHistory:samplesFor(pingHistory.results||[],"ping"),linkStates:samplesFor(links.results||[],"monitoring"),linkEvents:samplesFor(linkEvents.results||[],"monitoring"),erpRouters:visibleErp},{headers:{"Cache-Control":"no-store"}});
 }
 // A target is globally synced only when *each active telemetry router* has
 // actually reported the current destination after the target's last edit.
@@ -1176,7 +1182,7 @@ async function handleMikrotikRouters(request:Request,env:Env,session:StaffSessio
  if(existingRouter){const saved=await saveInventory.run();if(!saved.meta.changes)return Response.json({error:"Router ownership changed. Refresh and retry."},{status:409});}
  else {
   const saved=await db.batch([saveInventory,db.prepare("INSERT OR IGNORE INTO settings(key,value) SELECT ?||id,? FROM erp_mikrotik_routers WHERE host=? AND port=? AND changes()=1")
-   .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionPreset(form.get("collection_on")==="on")),host,port)]);
+   .bind(collectionKeyPrefix+"inventory.",JSON.stringify(collectionFromForm(form)),host,port)]);
   if(!saved[0].meta.changes)return Response.json({error:"Another request registered this router. Refresh and retry."},{status:409});
  }
 
@@ -1285,6 +1291,8 @@ function requiredPermission(path: string, method: string): string | null {
   if (path === "/btrc/settings" || path === "/api/btrc-accounting-settings") return "btrc.accounting.manage";
   const staffPage=path.replace(/\.data$/,"");
   if(staffPage==="/customers/scheduler")return method==="GET"||method==="HEAD"?"customers.view":"customers.update";
+  if(staffPage==="/customers/turbo-boost")return method==="GET"||method==="HEAD"?"customers.view":"customers.update";
+  if(staffPage==="/customer-retention")return "customers.retention.manage";
   if(staffPage==="/api/sms-send")return method==="GET"||method==="HEAD"?"customers.view":"billing.create_invoice";
   if(staffPage==="/api/billing-notifications")return "billing.create_invoice";
   if(staffPage==="/settings/customizer" || path==="/api/ui-settings" || path==="/api/ui-settings/roles")return "ui.customize";
@@ -1475,18 +1483,8 @@ export default {
       return securityHeaders(response);
     }
     if (path === "/mobile-app/android.apk") {
-      if (request.method !== "GET" && request.method !== "HEAD") return securityHeaders(new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } }));
-      const object = await env.MOBILE_APP_DOWNLOADS.get("android/jupiterbd-erp-mobile-1.0.0.apk");
-      if (!object) return securityHeaders(new Response("Android app package is not available", { status: 404, headers: { "Cache-Control": "no-store" } }));
-      const headers = new Headers({
-        "Content-Type": "application/vnd.android.package-archive",
-        "Content-Disposition": 'attachment; filename="JupiterBD-ERP-Android.apk"',
-        "Cache-Control": "public, max-age=300",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Length": String(object.size),
-        "ETag": object.httpEtag,
-      });
-      return securityHeaders(new Response(request.method === "HEAD" ? null : object.body, { headers }));
+      const {serveAndroidDownload}=await import("../app/lib/android-download.server");
+      return securityHeaders(await serveAndroidDownload(env,request));
     }
     if(page==="/client/login"&&(request.method==="GET"||request.method==="HEAD")){
       return signInRedirect(request,"/login",page!==path);
@@ -1495,6 +1493,7 @@ export default {
     // Only the exact POST evidence resource route has independent device authentication.
     const publicPaths = new Set([...(path==="/api/recovery-agent"&&request.method==="POST"?[path]:[]),...(path==="/api/upstream-agent"&&["GET","POST"].includes(request.method)?[path]:[]),...(path==="/api/mobile/presentation"&&request.method==="GET"?[path]:[]),...(page==="/billing/lookup"&&["GET","HEAD","POST"].includes(request.method)?[page]:[]),...(path==="/api/support/consent-diagnostics"&&request.method==="GET"&&(env as Env & {ERP_SUPPORT_MODE?:string}).ERP_SUPPORT_MODE==="consent-diagnostics-v1"?[path]:[]),...(page==="/install"&&["GET","HEAD"].includes(request.method)&&(env as Env & {ERP_INSTALL_MODE?:string}).ERP_INSTALL_MODE==="isolated-d1-v1"?["/install"]:[]),...(page==="/internet-expired"&&["GET","HEAD"].includes(request.method)?["/internet-expired"]:[]),"/api/session-heartbeat","/api/client/session-heartbeat","/api/portal/login","/login", "/api/login", "/api/mobile/unified-login", "/api/bootstrap-admin", "/client/login", "/client/register", "/forgot-password", "/api/client/login", "/api/password-reset/request", "/api/password-reset/complete", "/api/nms/ingest", "/api/nms/agent-config",...(path==="/api/mfs-personal-webhook"&&request.method==="POST"?["/api/mfs-personal-webhook"]:[])]);
     if(path==="/api/collector/olt-telemetry" && request.method==="POST") publicPaths.add(path); // Per-device bearer authentication in the collector route.
+    if(path==="/api/network/devices/collector" && request.method==="POST") publicPaths.add(path); // Existing mapped per-agent bearer authentication and tenant checks run inside this route.
     // Exact provider ingress for separately admitted commercial merchants.
     // The route still authenticates the existing encrypted merchant contract,
     // and cannot fall through into the legacy ISP settlement path.
@@ -1766,6 +1765,11 @@ export default {
         if(result.checked)console.info("Customer package and Internet schedules",result);
       }catch(error){
         console.error("Customer schedule runner unavailable",error);
+      }
+      try {
+        await reconcileTurboBoosts(env,prepareMikrotikAgentCommand,event.scheduledTime);
+      }catch(error){
+        console.error("Turbo Boost restoration unavailable",error);
       }
       try {
         const result=await runScheduledAutoOff(env.DB,new Date(event.scheduledTime),enqueueMikrotikAgentCommand);

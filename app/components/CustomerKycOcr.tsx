@@ -3,6 +3,7 @@ import { CustomerFieldMessage } from "./CustomerFieldIssues";
 import {useRef,useState} from "react";
 import type {ChangeEvent, CSSProperties} from "react";
 import {parseKycText,detectKycDocumentType,type KycDocType,type KycFields} from "../lib/kyc-ocr.client";
+import {releaseKycAutofill} from "../lib/kyc-autofill";
 
 const box:CSSProperties={border:"1px solid #cbd5e1",borderRadius:10,padding:9,background:"#f8fafc",display:"grid",gap:7};
 const label:CSSProperties={display:"grid",gap:4,fontSize:12,color:"#334155",fontWeight:600};
@@ -52,21 +53,36 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  const ref=useRef<HTMLInputElement>(null); // The sole named file input submitted with the form.
  const cameraRef=useRef<HTMLInputElement>(null);
  const uploadRef=useRef<HTMLInputElement>(null);
+  const autoFilled=useRef<Record<string,string>>({});
+  const field=(name:string)=>{
+    const el=ref.current?.closest("form")?.elements.namedItem(name);
+    return el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement?el:null;
+  };
+  const writeField=(name:string,value:string)=>{
+    const el=field(name);if(!el)return;
+    const prototype=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;
+    const setter=Object.getOwnPropertyDescriptor(prototype,"value")?.set;
+    if(setter)setter.call(el,value);else el.value=value;
+    el.dispatchEvent(new Event("input",{bubbles:true}));
+    el.dispatchEvent(new Event("change",{bubbles:true}));
+  };
+  const clearPreviousScan=()=>{
+    releaseKycAutofill(autoFilled.current,name=>field(name)?.value,writeField);
+    autoFilled.current={};
+  };
  const applyScannedFields=(extracted:KycFields,replaceExisting:boolean)=>{
-  const form=ref.current?.closest("form");
+   if(replaceExisting)autoFilled.current={}; // Explicitly reviewed values survive another scan.
   let count=0;
   for(const [name,value] of Object.entries(extracted)){
    if(!value||name==="kyc_document_number")continue;
-   const el=form?.elements.namedItem(name);
-   if((el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement)
+    const el=field(name);
+    if(el
      &&(!el.value.trim()||replaceExisting)&&el.value!==value){
      // Bypass React's instance value tracker so controlled inputs (including
      // Edit Client DOB/age) receive this reviewed change through onChange.
-     const prototype=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLTextAreaElement.prototype;
-     const setter=Object.getOwnPropertyDescriptor(prototype,"value")?.set;
-     if(setter)setter.call(el,value);else el.value=value;
-    el.dispatchEvent(new Event("input",{bubbles:true}));
-     el.dispatchEvent(new Event("change",{bubbles:true}));
+      writeField(name,value);
+      if(replaceExisting)delete autoFilled.current[name];
+      else autoFilled.current[name]=value;
     count++;
    }
   }
@@ -75,6 +91,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
  const changeFile=async(e:ChangeEvent<HTMLInputElement>)=>{
   const original=e.target.files?.[0];if(!original)return;
   e.target.value=""; // Selecting the same image again must still trigger processing.
+   clearPreviousScan();
   if(ref.current)ref.current.value=""; // Never submit an older image after a failed replacement.
   setPrepared(false);setFields({});setKind(null);setNumber("");setUploadedName("");setStatus("Preparing locally in your browser…");
   setBusy(true);onBusyChange?.(true);
@@ -148,7 +165,7 @@ export default function CustomerKycOcr({onBusyChange,allowUpdatingExisting=false
    {prepared?<label style={label}><span>Document Type (auto-detected; review before saving) <em className="client-required" aria-hidden="true">*</em></span>
     <select data-validation-field="kyc_document_type" aria-label="Review KYC document type" style={input} value={kind||""} required disabled={busy} onChange={e=>{
      const selected=types.find(type=>type.value===e.target.value)?.value||null;
-     setKind(selected);setFields({});setNumber("");
+     clearPreviousScan();setKind(selected);setFields({});setNumber("");
      setStatus(selected?"Document type selected manually. Review the image and enter its number and details before saving.":"Select the uploaded document's type before saving.");
     }}>
      <option value="">Select document type after reviewing the image</option>

@@ -11,7 +11,8 @@ function compiled(source, globals = {}) {
   Function('exports', ...Object.keys(globals), js)(exports, ...Object.values(globals));
   return exports;
 }
-const controls=compiled(read('app/lib/mikrotik-collection.server.ts'));
+const collectionModel=compiled(read('app/lib/mikrotik-collection.ts'));
+const controls=compiled(read('app/lib/mikrotik-collection.server.ts'),{require:key=>{assert.equal(key,'./mikrotik-collection');return collectionModel;}});
 const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`

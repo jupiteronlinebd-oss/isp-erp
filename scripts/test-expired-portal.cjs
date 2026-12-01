@@ -38,6 +38,7 @@ function database(){
 }
 (async()=>{
   const p=loadPortal(),{env,sql}=database(),request=new Request("https://portal.example.invalid/settings/expired-access");
+  for(const phone of ["01712345678","+8801712345678","008801712345678"]) assert.equal(p.maskedPhone(phone),"017****5678");
   async function save(scope,t,rev=0){const f=new FormData();Object.entries({op:"template",scope,template:JSON.stringify(t),revision:String(rev)}).forEach(([k,v])=>f.set(k,v));return p.editorWrite(env,request,f,1)}
   const project=id=>p.projectPortal(env,id,false);
   const system=await project(2);

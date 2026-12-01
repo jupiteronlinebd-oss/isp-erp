@@ -1,4 +1,8 @@
 export const bn = {
+  "Ubuntu Collector": "উবুন্টু কালেক্টর",
+  "Vendor MIB & device profiles": "ভেন্ডর MIB ও ডিভাইস প্রোফাইল",
+  "Client List Settings": "ক্লায়েন্ট তালিকার সেটিংস",
+  "Billing List Settings": "বিলিং তালিকার সেটিংস",
   "Global search": "গ্লোবাল সার্চ",
   "Search ERP": "ERP-তে খুঁজুন",
   "Search results": "সার্চের ফলাফল",

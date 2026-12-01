@@ -18,6 +18,7 @@ runInNewContext(js, {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("turbo-boost.server")) return {turboDeliveryProfile:async(_env,_customer,_router,_command,profile)=>profile,acknowledgeTurboBoost:async()=>{}};
     if (name.endsWith("/mikrotik-workspace")) return localModule("mikrotik-workspace");
     if (name.endsWith("/payment-tenant-policy.server")) return localModule("payment-tenant-policy.server");
     if (name.endsWith("ipam-router-binding.server")) return {
@@ -38,7 +39,12 @@ runInNewContext(js, {
 function localModule(name){
  const source=readFileSync(new URL("../app/lib/"+name+".ts",import.meta.url),"utf8");
  const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
- const exports={};runInNewContext(js,{exports});return exports;
+ const exports={};
+ runInNewContext(js,{exports,require(specifier){
+   assert.equal(specifier,"./mikrotik-collection");
+   return localModule("mikrotik-collection");
+ }});
+ return exports;
 }
 const token = "josmt_" + "a".repeat(64);
 const tokenHash = createHash("sha256").update(token).digest("hex");

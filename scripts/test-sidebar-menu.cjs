@@ -5,7 +5,7 @@ const { DatabaseSync } = require("node:sqlite");
 const ts = require("typescript"),
   React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
-const { MemoryRouter } = require("react-router");
+const { MemoryRouter, matchRoutes } = require("react-router");
 
 const modules = new Map();
 function load(file) {
@@ -80,6 +80,11 @@ function unique(items) {
 }
 const defaults = defaultMenu();
 unique(defaults);
+const registeredRoutes = app("routes.ts").default.filter((entry) => entry.path !== "*");
+for (const { path: href } of Object.values(destinations)) {
+  assert.ok(matchRoutes(registeredRoutes, href), "Unregistered menu destination: " + href);
+}
+console.log("Registered sidebar and customizer destinations:", Object.keys(destinations).length);
 const normalized = canonicalMenu(duplicates);
 unique(normalized);
 assert.deepEqual(
@@ -105,8 +110,33 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
+assert.match(html,/<a\b[^>]*href="\/customers"[^>]*>Client List<\/a>/);
+assert.match(html,/<a\b[^>]*href="\/billing\/list"[^>]*>Billing List<\/a>/);
+for(const target of ["/settings/list-layout/clients","/settings/list-layout/billing"]){
+  assert.equal(hrefs.filter(h=>h===target).length,1);
+}
 assert.equal(hrefs.filter((h) => h === destinations[route].path).length, 1);
 assert.equal((html.match(/>Settings</g) || []).length, 1);
+assert.equal(hrefs.filter((href) => href === "/reports/btrc-dis").length, 1);
+const settingsPage = renderToStaticMarkup(
+  React.createElement(MemoryRouter, { initialEntries: ["/settings/payments"] },
+    React.createElement(PublishedMenu, { items: defaults, lang: "en" })),
+);
+assert.match(settingsPage, /<details[^>]* open=""[^>]*><summary[^>]*>[^<]*(?:<span[^>]*>[^<]*<\/span>)Settings<\/summary>/);
+assert.doesNotMatch(settingsPage, /<summary[^>]*>(?:(?!<\/summary>)[\s\S])*?<a\b/);
+for (const [path,groupName] of [["/staff-permissions","Settings"],["/modules/reports","Report"]]) {
+  const markup=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[path]},React.createElement(PublishedMenu,{items:defaults,lang:"en"})));
+  assert.ok(markup.includes(groupName+"</summary>"));
+  assert.match(markup,new RegExp('<details[^>]* open=""[^>]*><summary[^>]*><span[^>]*>[^<]*</span>'+groupName+'</summary>'));
+}
+const settingsAtGeneral = renderToStaticMarkup(
+  React.createElement(MemoryRouter, { initialEntries: ["/settings"] },
+    React.createElement(PublishedMenu, { items: defaults, lang: "en" }))
+);
+assert.ok(!/<summary\b[^>]*>(?:(?!<\/summary>)[\s\S])*?<a\b/.test(settingsAtGeneral), "The disclosure label and arrow must have one click target");
+assert.match(settingsAtGeneral, /<details[^>]*open=""[^>]*><summary[^>]*>(?:(?!<\/summary>)[\s\S])*?>Settings</);
+assert.equal((settingsAtGeneral.match(/href="\/settings"/g) || []).length, 1);
+assert.equal((settingsAtGeneral.match(/href="\/modules\/settings"/g) || []).length, 1);
 const config = defaultUi();
 config.navigation.items = duplicates;
 const organizer = renderToStaticMarkup(

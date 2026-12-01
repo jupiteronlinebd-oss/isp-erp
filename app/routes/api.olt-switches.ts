@@ -1,3 +1,4 @@
+import {canManageCollector} from "../lib/collector-profiles.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {isSameOrigin} from "../lib/auth.server";
 import {inspect,inventory,staffScope,type OltEnv} from "../lib/olt-switch-inventory.server";
@@ -31,7 +32,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  if(!parts.length)return reply(await inventory(env,s));
  if(parts.length===1&&parts[0]==="vendor-profiles"){
    if(!canUseProfiles(s))return reply({error:"Vendor profiles unavailable."},403);
-   return reply({profiles:await profiles(env.DB,s.tenant),canManage:canCreateProfile(s)});
+   return reply({profiles:await profiles(env.DB,s.tenant),canManage:canManageCollector(env,s.actor)&&canCreateProfile(s)});
  }
  if(parts.length===2&&parts[1]==="inspect"){
    const detail=await inspect(env,s,parts[0]);
@@ -49,7 +50,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request),parts=segments(request);
  let op:string;
  if(request.method==="POST"&&parts.length===1&&parts[0]==="vendor-profiles"){
-   if(!canCreateProfile(s))return reply({error:"Vendor profile management permission required."},403);
+   if(!canManageCollector(env,s.actor)||!canCreateProfile(s))return reply({error:"Vendor profile management permission required."},403);
    const b=await request.json().catch(()=>null);
    if(!object(b)||"tenant_id" in b||typeof b.label!=="string"||!b.label.trim()||b.label.trim().length>100||
      !validProfile(b.profile)||!Object.keys(b.profile).length)return reply({error:"Enter a profile name and valid OID mappings."},400);

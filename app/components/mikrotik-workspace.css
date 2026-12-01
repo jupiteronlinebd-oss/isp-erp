@@ -36,3 +36,6 @@
 @media(max-width:440px){.mk-workspace dl.subscriber-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 @media (max-width:680px), (hover:none) and (pointer:coarse){.mk-w-grid footer button,.mk-w-grid footer a{min-height:44px}.mk-w-modal input,.mk-w-modal select{font-size:1rem}}
+
+.mk-w-split > aside nav { display:grid; gap:.3rem; margin-block-start:.75rem; }
+.mk-w-split > aside nav button { text-align:start; }

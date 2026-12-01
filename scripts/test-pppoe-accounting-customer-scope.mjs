@@ -13,7 +13,9 @@ const transpile = source => ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const collection = {};
-runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection});
+const collectionModel = {};
+runInNewContext(transpile(read("app/lib/mikrotik-collection.ts")), {exports:collectionModel});
+runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection,require:n=>{assert.equal(n,"./mikrotik-collection");return collectionModel;}});
 const grace = {};
 runInNewContext(transpile(read("app/lib/customer-grace.ts")), { exports: grace });
 const workspace = {}, tenantPolicy = {};
@@ -25,6 +27,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
   Request, Response, URL, Date, Intl,
   console: { warn() {}, error() {}, log() {} },
   require(name) {
+    if (name.endsWith("turbo-boost.server")) return {turboDeliveryProfile:()=>assert.fail("Accounting attempted to select a boost"),acknowledgeTurboBoost:()=>assert.fail("Accounting attempted to acknowledge a boost")};
     if (name.endsWith("/mikrotik-workspace")) return workspace;
     if (name.endsWith("/payment-tenant-policy.server")) return tenantPolicy;
     if (name.endsWith("ipam-router-binding.server")) return {

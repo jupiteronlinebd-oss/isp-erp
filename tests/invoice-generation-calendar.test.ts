@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { effectiveBillingDay, isInvoiceDueOnDate, dhakaCalendarParts } from "../app/lib/invoice-generation-calendar";
+import { effectiveBillingDay, isInvoiceDueOnDate, dhakaCalendarParts } from "../app/lib/invoice-generation-calendar.ts";
 
 test("31st billing day clamps to last day of short months", () => {
   assert.equal(effectiveBillingDay(2027, 2, 31), 28);

@@ -82,14 +82,16 @@ export async function writeVerifiedBackupChunk(
     sha256: digest, format: "jupiterbd-backup-chunk-v1" };
 }
 
-/** Used only by a trusted isolated restore/verifier; never expose via HTTP. */
-export async function decryptVerifiedBackupChunk(
+/** Read ciphertext for an authorized encrypted export without disclosing keys. */
+export async function readVerifiedBackupCiphertext(
   bucket: R2Bucket,
-  secret: string,
   runId: string,
   receipt: BackupObjectReceipt,
 ): Promise<Uint8Array> {
-  if (!receipt.key.startsWith("backups/" + runId + "/") || receipt.key.includes("..")) {
+  if (!/^[a-zA-Z0-9_-]{8,128}$/.test(runId) || receipt.format!=="jupiterbd-backup-chunk-v1" ||
+      !receipt.key.startsWith("backups/" + runId + "/") || receipt.key.includes("..") ||
+      !Number.isSafeInteger(receipt.plaintextBytes) || receipt.plaintextBytes<1 || receipt.plaintextBytes>4*1024*1024 ||
+      receipt.ciphertextBytes!==receipt.plaintextBytes+28 || !/^[a-f0-9]{64}$/i.test(receipt.sha256)) {
     throw new Error("Invalid backup receipt path");
   }
   const object = await bucket.get(receipt.key);
@@ -99,6 +101,17 @@ export async function decryptVerifiedBackupChunk(
     throw new Error("Backup ciphertext integrity verification failed");
   }
   if (packed.length < 29) throw new Error("Invalid encrypted backup chunk");
+  return packed;
+}
+
+/** Used only by a trusted isolated restore/verifier; never expose via HTTP. */
+export async function decryptVerifiedBackupChunk(
+  bucket: R2Bucket,
+  secret: string,
+  runId: string,
+  receipt: BackupObjectReceipt,
+): Promise<Uint8Array> {
+  const packed=await readVerifiedBackupCiphertext(bucket,runId,receipt);
   const plain = new Uint8Array(await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: packed.slice(0, 12), additionalData: aad(runId, receipt.key) },
     await objectKey(secret, runId, receipt.key, ["decrypt"]), packed.slice(12)

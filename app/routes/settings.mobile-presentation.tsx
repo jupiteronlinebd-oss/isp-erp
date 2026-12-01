@@ -5,7 +5,7 @@ import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/au
 import {readMobileProfile,normalizeMobile,mobileMenus,type MobileProfile} from "../lib/mobile-presentation.server";
 async function editor(env:AuthEnv,request:Request){
  const user=await getStaffSession(env,request,false,{throwOnError:true});
- if(!user||!["admin","super_admin"].includes(user.role)||!hasPermission(user,"ui.brand.assets")||await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? LIMIT 1").bind(user.staffId).first())throw new Response("Installation branding administrator required",{status:user?403:401});return user;
+ if(!user||!["admin","super_admin"].includes(user.role)||!hasPermission(user,"ui.brand.assets")||await env.DB.prepare("SELECT staff_id FROM staff_branch_scopes WHERE staff_id=? UNION ALL SELECT staff_id FROM enterprise_staff_scopes WHERE staff_id=? LIMIT 1").bind(user.staffId,user.staffId).first())throw new Response("Installation branding administrator required",{status:user?403:401});return user;
 }
 export async function loader({context,request}:LoaderFunctionArgs){
  await editor(context.cloudflare.env,request);
@@ -25,7 +25,7 @@ export async function action({context,request}:ActionFunctionArgs){
  const [write]=await env.DB.batch([change,env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'mobile.presentation.publish','settings','tenant',?,? WHERE changes()=1").bind(actor.staffId,tenant,json)]);
  return {message:write.meta.changes?"Mobile settings published":"Settings changed. Reload before publishing."};
 }
-const labels={name:"Application name",logo:"Logo URL",splash:"Splash image URL",primary:"Primary color",secondary:"Secondary color",minimum:"Minimum supported version",release:"Release version",android:"Android update link",ios:"iOS update link"};
+const labels={name:"Application name",logo:"Logo URL",splash:"Splash image URL",primary:"Primary color",secondary:"Secondary color",minimum:"Minimum supported version",release:"Release version",android:"Android update link",ios:"iOS update link (optional for Android-only releases)"};
 function Editor({data}:{data:ReturnType<typeof useLoaderData<typeof loader>>}){
  const [p,set]=useState<MobileProfile>(data.profile),[error,setError]=useState(""),[pending,setPending]=useState(false);const result=useActionData<typeof action>();
  async function upload(key:"logo"|"splash",file?:File){
