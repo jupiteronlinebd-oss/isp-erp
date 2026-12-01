@@ -112,6 +112,29 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(worker.target({**self.policy, "host": "OLT.Example"}, self.cfg),
                          "udp:olt.example:5161")
 
+    def test_snmp_response_oid_binding_and_conflicting_values(self):
+        root = "1.3.6.1.2.1.1.5.0"
+        fixtures = [
+            ("get", f".{root}.1 wrong", {}),
+            ("get", f".{root} right", {root: "right"}),
+            ("walk", f".{root}.1 right", {root+".1": "right"}),
+            ("walk", f".{root}.x wrong", {}),
+            ("walk", f".{root}0 wrong", {}),
+            ("walk", f".{root}.1 first\n.{root}.1 first", {root+".1": "first"}),
+            ("get", f'.{root} "fixture olt"', {root: "fixture olt"}),
+            ("walk", f".{root}.1 No Such Instance", {}),
+        ]
+        for mode, stdout, expected in fixtures:
+            with self.subTest(mode=mode, stdout=stdout), patch.object(
+                    worker.subprocess, "run", return_value=worker.subprocess.CompletedProcess([], 0, stdout, "")):
+                self.assertEqual(worker.run_snmp(mode, root, self.policy, self.cfg, {}), expected)
+        for mode, key in (("get", root), ("walk", root+".1")):
+            stdout = f".{key} first\n.{key} second"
+            with self.subTest(mode=mode), patch.object(
+                    worker.subprocess, "run", return_value=worker.subprocess.CompletedProcess([], 0, stdout, "")):
+                with self.assertRaisesRegex(RuntimeError, "Conflicting SNMP observation"):
+                    worker.run_snmp(mode, root, self.policy, self.cfg, {})
+
     def test_foreign_device(self):
         with self.assertRaises(ValueError):
             worker.target({**self.policy,"host":"another.invalid"},self.cfg)

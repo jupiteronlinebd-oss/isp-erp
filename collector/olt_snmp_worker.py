@@ -147,13 +147,17 @@ def run_snmp(mode, oid, policy, cfg, env, extra=()):
         key, value = parts[0].lstrip("."), parts[1].strip()
         if value.startswith(("No Such", "No more variables", "End of MIB")):
             continue
-        if key != root and not key.startswith(root + "."):
+        # GET is a scalar request: a descendant is not the requested value.
+        # WALK may return descendants, but never a malformed numeric OID.
+        if not OID.fullmatch(key) or (key != root and (mode == "get" or not key.startswith(root + "."))):
             continue
         if value.startswith('"') and value.endswith('"'):
             try:
                 value=json.loads(value)
             except ValueError:
                 value=value[1:-1]
+        if key in rows and rows[key] != value:
+            raise RuntimeError("Conflicting SNMP observation")
         rows[key] = value
     return rows
 
