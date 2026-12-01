@@ -34,6 +34,7 @@ export const networkSections:{key:string;label:string;bn:string;items:NetworkLin
   ]},
   {key:"nav0.4.settings",label:"Settings",bn:"সেটিংস",items:[
     {key:"nav0.4.2",to:"/network/ip-management",label:"IP management",bn:"IP ব্যবস্থাপনা"},
+    {key:"ubuntu-collector",to:"/network/collector/ubuntu",label:"Collector & Nodes",bn:"কালেক্টর ও নোড"},
     {key:"link.settings-upstream-failover",to:"/settings/upstream-failover",label:"Upstream failover",bn:"আপস্ট্রিম ফেইলওভার"}
   ]}
 ];

@@ -1,6 +1,6 @@
 import {configureInspector,inspectorStatus} from "../lib/oracle-inspector.server";
 import {ownDevice} from "../lib/olt-switch-inventory.server";
-import {canManageCollector} from "../lib/collector-profiles.server";
+import {canManageCollector,canOperateCollector} from "../lib/collector-profiles.server";
 import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {isSameOrigin} from "../lib/auth.server";
 import {inspect,inventory,staffScope,type OltEnv} from "../lib/olt-switch-inventory.server";
@@ -38,7 +38,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
  }
  if(parts.length===2&&parts[1]==="inspect"){
    const detail=await inspect(env,s,parts[0]);
-   if(detail.device.canEdit&&!detail.device.readonly&&canManageCollector(env,s.actor))
+   if(detail.device.canEdit&&!detail.device.readonly&&await canOperateCollector(env,s.actor))
      detail.oracle=await inspectorStatus(env,s.tenant,detail.device);
    if(detail.device.device_category==="OLT"&&detail.device.canEdit&&canUseProfiles(s)){
      const key=await env.DB.prepare("SELECT vendor_profile_key FROM network_olt_switches WHERE tenant_id=? AND id=?").bind(s.tenant,parts[0]).first<string>("vendor_profile_key");
@@ -54,7 +54,7 @@ export async function action({request,context}:ActionFunctionArgs){
  const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request),parts=segments(request);
  let op:string;
  if(request.method==="POST"&&parts.length===2&&parts[1]==="oracle"){
-   if(!canManageCollector(env,s.actor))return reply({error:"Collector administration permission required."},403);
+   if(!await canOperateCollector(env,s.actor))return reply({error:"Collector administration permission required."},403);
    const b=await request.json().catch(()=>null);
    if(!object(b))return reply({error:"Invalid Oracle settings."},400);
    return reply(await configureInspector(env,s.tenant,s.actor.staffId,await ownDevice(env.DB,s,parts[0]),b));

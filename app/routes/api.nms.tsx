@@ -1,4 +1,4 @@
-import {canManageCollector} from "../lib/collector-profiles.server";
+import {canManageCollector,canOperateCollector} from "../lib/collector-profiles.server";
 import {hardwareAccess} from "../lib/hardware-permissions.server";
 import {hardwareAllowed,deviceRight} from "../lib/hardware-permissions";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
@@ -100,7 +100,8 @@ export async function action({request,context}:ActionFunctionArgs){
    return oracleRouterAdmin(env as AuthEnv&{NID_ENCRYPTION_KEY?:string},session.staffId,body);
  }
  if(operation?.startsWith("oracle_sync_")){
-   if(!canManageCollector(env,session))return json({success:false,error:"Collector Super Admin permission required."},403);
+   if(!canManageCollector(env,session)&&!(["oracle_sync_installer","oracle_sync_status","oracle_sync_bootstrap"].includes(operation)&&body.device_id===undefined&&await canOperateCollector(env,session)))return json({success:false,error:"Collector Super Admin permission required."},403);
+   if(operation==="oracle_sync_bootstrap")body={...body,origin:new URL(request.url).origin};
    return oracleSyncAdmin(env as AuthEnv&{NID_ENCRYPTION_KEY?:string},session.staffId,body);
  }
  if(operation==="register_monitor_device"){

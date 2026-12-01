@@ -56,7 +56,8 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if(typeof b.id!=="string"||typeof b.lease!=="string"||!["verified","failed"].includes(String(b.status)))return fail();
  const job=await db.prepare("SELECT operation,target_kind,target_key,desired FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND lease_until>=? AND status='running' AND revision=?").bind(t,id,b.id,b.lease,now,d.revision).first<{operation:string;target_kind:string;target_key:string;desired:string}>();
  if(!job)return unavailable(409,"Lease expired.");
- const report=b.status==="failed"?"Collector could not verify operation":job.operation==="probe"?str(b.result,240):"Device readback verified";
+ const reasons=["SNMP timeout","SNMP authentication failed","SNMP decryption failed","Unknown SNMPv3 user","SNMP transport failed","Device denied SNMP access","Probe verification failed","Device endpoint differs from approved local assignment"];
+ const report=b.status==="failed"?(job.operation==="probe"&&reasons.includes(String(b.result))?String(b.result):"Collector could not verify operation"):job.operation==="probe"?str(b.result,240):"Device readback verified";
  if(b.status==="verified"&&(job.operation==="probe"?!report:b.readback!==job.desired))return fail();
  const statements:D1PreparedStatement[]=[];
  if(job.operation!=="probe"&&b.status==="verified"){

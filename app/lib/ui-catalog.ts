@@ -22,7 +22,7 @@ allRoutes.set(routeKey("/network/devices"),{path:"/network/devices",name:"All de
 allRoutes.set(routeKey("/network/packet-loss/targets"),{path:"/network/packet-loss/targets",name:"Ping Targets"});
 for(const path of ["/modules/network#router-topology","/network/olt-router-discovery#router-topology"])
   allRoutes.set(routeKey(path),{path:"/network/router-topology",name:"Router Topology"});
-for(const [path,name] of [["/network/collector","Vendor MIB & device profiles"],["/network/collector/ubuntu","Ubuntu Collector"],["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
+for(const [path,name] of [["/network/collector","Vendor MIB & device profiles"],["/network/collector/ubuntu","Collector & Nodes"],["/settings/list-layout/clients","Client list settings"],["/settings/list-layout/billing","Billing list settings"],["/my-profile","My Profile"],["/billing","Invoices"],["/backup-settings","Backup"],["/customers/new","Add New Client"]])allRoutes.set(routeKey(path),{path,name});
 // Route keys remain stable when administrators rename or move a menu.
 const contextualLinks = [
   ["/customers/bulk-import", "Bulk import and migration", "clients"],

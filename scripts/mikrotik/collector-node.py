@@ -156,7 +156,7 @@ def rules():
             + '  if (Object.prototype.hasOwnProperty.call(allowed,key) && allowed[key].indexOf(action.lookup("verb")) >= 0) return polkit.Result.YES;\n});\n')
 
 
-def install(cfg, offline=False):
+def install(cfg, offline=False, token_stdin=False):
     if os.geteuid() != 0:
         raise ValueError("Install once as the host administrator")
     origin(cfg["origin"])
@@ -189,7 +189,7 @@ def install(cfg, offline=False):
             except ValueError as exc:
                 if str(exc) != "ERP request rejected: 401":
                     raise
-                ticket = getpass.getpass("One-time enrollment token: ")
+                ticket = sys.stdin.readline(66).rstrip("\n") if token_stdin else getpass.getpass("One-time enrollment token: ")
                 if not HEX.fullmatch(ticket):
                     raise ValueError("Invalid enrollment token")
                 rpc(cfg,ticket,{"op":"activate","key_hash":hashlib.sha256(saved["key"].encode()).hexdigest()})
@@ -312,7 +312,7 @@ def run_claim(job, policy, state, submit):
     def report_health():
         while not stopped.wait(60):
             try:
-                submit({"op": "heartbeat", "metrics": host_health()})
+                submit({"op": "heartbeat", "metrics": host_health(), "version": agent_version()})
             except (OSError, ValueError, http.client.HTTPException):
                 continue
 
@@ -339,6 +339,10 @@ def forward_release_events(state, submit):
             atomic(cursor,str(seq).encode(),0o600)
 
 
+def agent_version():
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
 def cycle(cfg,state):
     policy=json.loads((ETC/"policy.json").read_text())
     def submit(body):
@@ -355,7 +359,7 @@ def cycle(cfg,state):
         else:
             submit(saved)
             receipt.unlink()
-    job=submit({"op":"poll","capabilities":available(policy),"targets":installed_targets(policy),"metrics":host_health()}).get("job")
+    job=submit({"op":"poll","capabilities":available(policy),"targets":installed_targets(policy),"metrics":host_health(),"version":agent_version()}).get("job")
     if not job:
         return
     if job["expires_ms"]<=int(time.time()*1000):
@@ -383,9 +387,12 @@ def main():
     choices.add_argument("--prepare",metavar="ERP_ORIGIN")
     choices.add_argument("--slot",nargs=2,metavar=("PROFILE","ACTION"))
     choices.add_argument("--run",action="store_true")
+    args.add_argument("--token-stdin",action="store_true")
     opts=args.parse_args()
+    if opts.token_stdin and not opts.install:
+        args.error("--token-stdin requires --install")
     if opts.install:
-        install(dict(zip(("origin","node"),opts.install)))
+        install(dict(zip(("origin","node"),opts.install)),token_stdin=opts.token_stdin)
     elif opts.prepare:
         install({"origin":opts.prepare},offline=True)
     elif opts.slot:

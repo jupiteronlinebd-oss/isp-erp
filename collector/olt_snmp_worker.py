@@ -108,6 +108,9 @@ def run_snmp(mode, oid, policy, cfg, env, extra=()):
     if result.returncode:
         if "timeout" in result.stderr.lower() or "no response" in result.stderr.lower():
             raise Unreachable("SNMP timeout")
+        for pattern, reason in (("unknown user", "Unknown SNMPv3 user"), ("authentication", "SNMP authentication failed"), ("decryption", "SNMP decryption failed"), ("authorization", "Device denied SNMP access")):
+            if pattern in result.stderr.lower():
+                raise RuntimeError(reason)
         raise RuntimeError("SNMP transport failed")
     rows = {}
     for line in result.stdout.splitlines():
@@ -203,8 +206,10 @@ def execute(policy, cfg, credentials):
                 if observed!=value:
                     raise RuntimeError("Readback mismatch")
                 result={"status":"verified","readback":desired}
-    except (KeyError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
-        pass
+    except (KeyError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        if mode=="ro":
+            allowed={"SNMP timeout","SNMP authentication failed","SNMP decryption failed","Unknown SNMPv3 user","SNMP transport failed","Device denied SNMP access","Probe verification failed","Device endpoint differs from approved local assignment"}
+            result["result"]="SNMP timeout" if isinstance(exc,subprocess.TimeoutExpired) else str(exc) if str(exc) in allowed else "Collector could not verify operation"
     post(cfg,"ack",revision=policy["revision"],id=job["id"],lease=job["lease"],**result)
 
 
