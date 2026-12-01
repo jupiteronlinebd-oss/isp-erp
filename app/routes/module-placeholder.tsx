@@ -4,11 +4,10 @@ import { isSmsModuleEnabled, SMS_MODULE_SETTING, renderSmsTemplate, SMS_GATEWAY_
 import { smsGatewayConfigured, type SmsVaultContext } from "../lib/sms-vault.server";
 import {CollectionPresetField,RouterCollectionSettings} from "../components/RouterCollectionSettings";
 import { NetworkLocationFields, type NetworkLocationOptions } from "../components/NetworkLocationFields";
-import { listTelemetryRegistrations, type TelemetryRegistration } from "../lib/mikrotik-telemetry-registrations.server";
-import {MikrotikWorkspace,WorkspaceDialog,RouterAccountingForm} from "../components/MikrotikWorkspace";
+import {MikrotikWorkspace,WorkspaceDialog,RouterAccountingForm,type RouterFormTarget} from "../components/MikrotikWorkspace";
 import {RouterFailoverSettings} from "../components/RouterFailoverSettings";
 import { useUiLanguage } from "../lib/use-ui-language";
-import MikrotikPppoeAgentSetup, { type RegistrationRequest } from "../components/MikrotikPppoeAgentSetup";
+import MikrotikPppoeAgentSetup from "../components/MikrotikPppoeAgentSetup";
 import { buildMikrotikRouterAgentInstaller } from "../lib/mikrotik-router-agent-installer";
 import type {FrozenV7PreviewData,FrozenV7PreviewEnv} from "../lib/mikrotik-v7-preview.server";
 import { getStaffSession, hasPermission, isSameOrigin, type AuthEnv } from "../lib/auth.server";
@@ -73,7 +72,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const branches=branchRead.status==="fulfilled"?branchRead.value:{results:[]};
   const pops=popRead.status==="fulfilled"?popRead.value:{results:[]};
   if(params.module==="mikrotik"){
-   try{const result=await db.prepare("SELECT COALESCE((SELECT is_hidden FROM erp_mikrotik_router_visibility v WHERE v.router_id=r.id),0) AS ui_hidden,r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id LEFT JOIN network_ingest_routers ir ON ir.id=(SELECT n.id FROM network_ingest_routers n WHERE n.mikrotik_router_id=r.id AND n.is_active=1 ORDER BY n.last_seen_at DESC,n.id LIMIT 1) LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?) AND (?=1 OR EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND sc.branch_id IS r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(mikrotikTenant,isAdmin?1:0,session.staffId).all<RouterRow>();const standaloneTelemetry=isAdmin?await listTelemetryRegistrations(db,session.role,true).catch(()=>null):null;const previewEnv=env as FrozenV7PreviewEnv;const frozenV7=!scopeLoadError&&isAdmin&&hasPermission(session,"network.mikrotik.manage")&&previewEnv.ERP_FROZEN_V7_PREVIEW_MODE==="review-only"?await import("../lib/mikrotik-v7-preview.server").then(m=>m.readFrozenV7Preview(previewEnv,session)).catch(()=>null):null;return {canAdd,routers:result.results.filter(r=>hardwareAllowed(access,"mikrotik.view",r.branch_id,r.pop_id)).map(r=>({...r,can_edit:hardwareAllowed(access,"mikrotik.edit",r.branch_id,r.pop_id)})),standaloneTelemetry,frozenV7,canEditTelemetry:isAdmin&&hasPermission(session,"network.mikrotik.manage"),routerLoadError:scopeLoadError,branches:branches.results||[],pops:pops.results||[],canManage:!scopeLoadError&&(canAdd||canEdit)&&(isAdmin||hasPermission(session,"network.mikrotik.manage"))};}
+   try{const result=await db.prepare("SELECT COALESCE((SELECT is_hidden FROM erp_mikrotik_router_visibility v WHERE v.router_id=r.id),0) AS ui_hidden,r.id,r.name,r.host,r.port,r.username,r.protocol_version,r.timeout_seconds,r.routeros_version,r.board_name,r.last_test_at,r.last_test_status,r.last_test_message,CASE WHEN r.port BETWEEN 1 AND 65535 AND length(trim(r.host))>0 AND lower(r.host) NOT LIKE '%.invalid' THEN 1 ELSE 0 END AS api_ssl_configured,r.is_active,r.branch_id,r.pop_id,b.name AS branch_name,p.name AS pop_name,r.connection_mode,rt.last_seen_at AS router_agent_last_seen_at,rt.agent_version AS router_agent_version,CASE WHEN rt.is_active=1 AND rt.last_seen_at>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS router_agent_online,ir.id AS telemetry_router_id,COALESCE(ic.last_seen_at,ir.last_seen_at) AS telemetry_last_seen_at,CASE WHEN COALESCE(ic.last_seen_at,ir.last_seen_at)>=datetime('now','-120 seconds') THEN 1 ELSE 0 END AS telemetry_online FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id LEFT JOIN network_ingest_routers ir ON ir.id=(SELECT n.id FROM network_ingest_routers n WHERE n.mikrotik_router_id=r.id AND n.is_active=1 ORDER BY n.last_seen_at DESC,n.id LIMIT 1) LEFT JOIN network_ingest_credentials ic ON ic.router_id=ir.id WHERE NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>?) AND (?=1 OR EXISTS(SELECT 1 FROM enterprise_staff_scopes sc WHERE sc.staff_id=? AND sc.branch_id IS r.branch_id AND (sc.pop_id IS NULL OR sc.pop_id=r.pop_id))) ORDER BY r.name").bind(mikrotikTenant,isAdmin?1:0,session.staffId).all<RouterRow>();const previewEnv=env as FrozenV7PreviewEnv;const frozenV7=!scopeLoadError&&isAdmin&&hasPermission(session,"network.mikrotik.manage")&&previewEnv.ERP_FROZEN_V7_PREVIEW_MODE==="review-only"?await import("../lib/mikrotik-v7-preview.server").then(m=>m.readFrozenV7Preview(previewEnv,session)).catch(()=>null):null;return {canAdd,routers:result.results.filter(r=>hardwareAllowed(access,"mikrotik.view",r.branch_id,r.pop_id)).map(r=>({...r,can_edit:hardwareAllowed(access,"mikrotik.edit",r.branch_id,r.pop_id)})),frozenV7,canEditTelemetry:isAdmin&&hasPermission(session,"network.mikrotik.manage"),routerLoadError:scopeLoadError,branches:branches.results||[],pops:pops.results||[],canManage:!scopeLoadError&&(canAdd||canEdit)&&(isAdmin||hasPermission(session,"network.mikrotik.manage"))};}
    catch{return {routers:[] as RouterRow[],routerLoadError:true,branches:branches.results||[],pops:pops.results||[],canManage:false};}
   }
   const allowedTypes=["olt","switch"].filter(type=>isAdmin||hasPermission(session,type==="olt"?"network.olt.view":"network.switch.view"));
@@ -164,19 +163,26 @@ const modules:Record<string,{title:string;description:string;status:string}>={
  release:{title:"Release Notes",description:"Application version and release history.",status:"Release history is planned"},
 };
 
-function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, routerLoadError, branches, pops, canManage: serverCanManage, frozenV7 }: { canAdd:boolean;routers: RouterRow[]; standaloneTelemetry:TelemetryRegistration[]|null; canEditTelemetry:boolean; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean; frozenV7?:FrozenV7PreviewData|null }) {
+function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branches, pops, canManage: serverCanManage, frozenV7 }: { canAdd:boolean;routers: RouterRow[]; canEditTelemetry:boolean; routerLoadError: boolean; branches:any[]; pops:any[]; canManage:boolean; frozenV7?:FrozenV7PreviewData|null }) {
   const { t } = useUiLanguage();
   // Do not render cached routers after the live list API explicitly denies access.
   const [routerAccessDenied,setRouterAccessDenied]=useState(false);
   const canManage=serverCanManage&&!routerAccessDenied;
-  const [routerRows,setRouterRows]=useState<{source:RouterRow[];rows:RouterRow[];standalone:TelemetryRegistration[]|null}>({source:routers,rows:routers,standalone:standaloneTelemetry});
+  const [routerRows,setRouterRows]=useState<{source:RouterRow[];rows:RouterRow[]}>({source:routers,rows:routers});
   const savedRouters=routerAccessDenied?[]:routerRows.source===routers?routerRows.rows:routers;
-  const [requestedRegistration,setRequestedRegistration]=useState<RegistrationRequest|null>(null);
   const [routerView,setRouterView]=useState<"active"|"archived"|"hidden">("active");
   const [registrationTransport,setRegistrationTransport]=useState<"api-ssl"|"api"|"https-agent">("api-ssl");
   const [sslRoute,setSslRoute]=useState<"direct"|"oracle">("direct");
   const [oracleSelected,setOracleSelected]=useState("");
   const [aux,setAux]=useState<"scripts"|"registration"|"radius"|"record"|null>(null);
+  const [recordForm,setRecordForm]=useState<RouterFormTarget>(null);
+  // Keep explicit bookmarks to the older registration tools usable.
+  useEffect(()=>{
+    const sync=()=>setAux(current=>window.location.hash==="#https-router-setup"?"registration":current==="registration"?null:current);
+    sync();
+    window.addEventListener("hashchange",sync);
+    return ()=>window.removeEventListener("hashchange",sync);
+  },[]);
   const [scriptRouterId,setScriptRouterId]=useState<number|null>(null);
   const [connectionDialogOpen,setConnectionDialogOpen]=useState(false);
   const [settingsRouterId,setSettingsRouterId]=useState("");
@@ -239,8 +245,6 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
       dialog.close();
     }
   },[connectionDialogOpen,canManage,routerLoadError]);
-  const [collectionTarget,setCollectionTarget]=useState<{kind:"inventory"|"telemetry";id:number}|null>(null);
-  const [modeSettingsRouter,setModeSettingsRouter]=useState<RouterRow|null>(null);
   const [result, setResult] = useState<{ success?: boolean; message?: string; error?: string }>();
   const [agentTokenResult,setAgentTokenResult]=useState<{routerId:number;routerName:string;token:string}|null>(null);
   const [agentTokenBusy,setAgentTokenBusy]=useState<number|null>(null);
@@ -258,12 +262,12 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
       // A revoked read scope is different from a temporary transport error.
       // Hide previously cached inventory and any staged installer immediately.
       if(sequence!==refreshSequence.current)return;
-      setRouterAccessDenied(true);setRouterRows({source:routers,rows:[],standalone:[]});setAgentTokenResult(null);
+      setRouterAccessDenied(true);setRouterRows({source:routers,rows:[]});setAgentTokenResult(null);
       throw new Error("Router inventory permission changed. Refresh and sign in again if needed.");
     }
-    const payload = await response.json().catch(() => ({})) as { success?: boolean; data?: RouterRow[]; standaloneTelemetry?:TelemetryRegistration[]|null; error?: string };
+    const payload = await response.json().catch(() => ({})) as { success?: boolean; data?: RouterRow[]; error?: string };
     if (!response.ok || !payload.success) throw new Error(payload.error || "Could not refresh the router list.");
-    if(sequence===refreshSequence.current)setRouterRows({source:routers,rows:Array.isArray(payload.data)?payload.data:[],standalone:payload.standaloneTelemetry??null});
+    if(sequence===refreshSequence.current)setRouterRows({source:routers,rows:Array.isArray(payload.data)?payload.data:[]});
   };
   const rotateRouterAgentToken=async(router:RouterRow)=>{
     if(!canManage||agentTokenBusy!==null)return;
@@ -376,17 +380,7 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
     finally{setPending(false);}
   };
   const inCurrentTab=(r:RouterRow)=>routerView==="archived"?r.is_active!==1:routerView==="hidden"?(r.is_active===1&&r.ui_hidden===1):(r.is_active===1&&r.ui_hidden!==1);
-  const standalone=routerAccessDenied||routerLoadError?[]:routerRows.source===routers?routerRows.standalone:standaloneTelemetry;
-  const linkedTelemetryIds=new Set(savedRouters.map(r=>r.telemetry_router_id));
-  const unlinked=(standalone??[]).filter(r=>r.mikrotik_router_id===null&&!linkedTelemetryIds.has(r.id));
-  const visibleTelemetry=unlinked.filter(r=>routerView==="active"?r.is_active===1:routerView==="archived"&&r.is_active!==1);
   const visibleInventory=savedRouters.filter(inCurrentTab);
-  const selectedCollectionRouter=collectionTarget && (collectionTarget.kind==="inventory"?visibleInventory:visibleTelemetry).find(r=>r.id===collectionTarget.id&&r.is_active===1);
-  const settingsTelemetryId=selectedCollectionRouter && collectionTarget && !routerLoadError && !routerAccessDenied
-    ? collectionTarget.kind==="telemetry"?collectionTarget.id:visibleInventory.find(r=>r.id===collectionTarget.id)?.telemetry_router_id : null;
-  const collectionButton=(kind:"inventory"|"telemetry",id:number)=><button type="button" aria-controls="router-collection-panel"
-    aria-expanded={collectionTarget?.kind===kind&&collectionTarget.id===id}
-    onClick={()=>setCollectionTarget(current=>current?.kind===kind&&current.id===id?null:{kind,id})}>{t("Collection settings")}</button>;
   const savedSettingsRouters=savedRouters.filter(r=>r.is_active===1);
   const settingsRouter=savedSettingsRouters.find(r=>String(r.id)===settingsRouterId);
   const dialogRouter=dialogEditId===null?undefined:savedSettingsRouters.find(r=>r.id===dialogEditId);
@@ -394,7 +388,6 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
   const openSavedSettings=(kind:"failover"|"collection")=>{
     if(!settingsRouter||!canManage||routerLoadError||pending)return;
     setInlineSettings(current=>({...current,[kind]:!current[kind]}));
-    setCollectionTarget(null);setModeSettingsRouter(null);
   };
   const oracleTransport=registrationTransport==="api"?"api":"api-ssl";
   const oracleEligible=savedRouters.filter(r=>r.is_active===1&&Number.isSafeInteger(r.telemetry_router_id)&&Number(r.telemetry_router_id)>0);
@@ -410,7 +403,6 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
     if(!canManage||routerLoadError||pending)return;
     setDialogEditId(router?.id??null);setDialogRevision(n=>n+1);
     setInlineSettings({failover:false,collection:false});setEditRouterId(null);
-    setCollectionTarget(null);setModeSettingsRouter(null);
     setSettingsRouterId(router?String(router.id):"");
     if(router){
       chooseOracleRouter(String(router.id));
@@ -500,10 +492,10 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
   const label: React.CSSProperties = { display:"grid",gap:6,fontSize:13,fontWeight:600,color:"#34465a" };
   const button: React.CSSProperties = { border:0,borderRadius:8,padding:"11px 16px",background:"#1e415c",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer" };
   return <div className="nm-router-setup" style={{width:"100%",minWidth:0,display:"grid",gap:12}}>
-    <MikrotikWorkspace branches={branches} pops={pops} routers={visibleInventory} registrations={visibleTelemetry} canEditTelemetry={canEditTelemetry} onCollection={id=>setCollectionTarget({kind:"telemetry",id})} canAdd={canAdd&&canManage&&!routerLoadError} canManage={canManage&&!routerLoadError}
+    <MikrotikWorkspace branches={branches} pops={pops} routers={visibleInventory} recordForm={recordForm} setRecordForm={setRecordForm} canAdd={canAdd&&canManage&&!routerLoadError} canManage={canManage&&!routerLoadError}
       onAdd={()=>openRouterConnection()} onEdit={id=>{const r=savedRouters.find(row=>row.id===id);if(r?.can_edit&&r.is_active===1)openRouterSettings(r)}}
       onScripts={id=>{setScriptRouterId(id);setAgentTokenResult(null);setAgentTokenError("");setAux("scripts")}}
-      onRecord={id=>{setScriptRouterId(id);setAux("record")}} onRadius={id=>{setScriptRouterId(id);setAux("radius")}} onRegistration={id=>{setRequestedRegistration({id});setAux("registration")}}
+      onRecord={id=>{setScriptRouterId(id);setAux("record")}} onRadius={id=>{setScriptRouterId(id);setAux("radius")}}
       onRefresh={reloadRouters}
       filter={<label>Inventory view <select value={routerView} onChange={e=>setRouterView(e.target.value as typeof routerView)}><option value="active">Active</option><option value="hidden">Hidden</option><option value="archived">Archived</option></select></label>}/>
     {(routerLoadError||routerAccessDenied)&&<p role="alert">{t("Router inventory unavailable. Refresh before making changes.")}</p>}
@@ -550,10 +542,10 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
         <label style={label}>{t("API password")}<input style={input} name="password" type="password" autoComplete="new-password" required={!dialogRouter} placeholder={dialogRouter?t("Leave blank to keep existing password at same endpoint"):undefined} maxLength={256}/></label>
         {!dialogRouter&&<label style={label}>{t("Timeout (seconds)")}<input style={input} name="timeoutSeconds" type="number" defaultValue={10} min={5} max={30} required/></label>}
         </div></fieldset>
-        <details className="nm-router-help"><summary>{t("Connection requirements")}</summary><p>{t("Direct ERP → RouterOS API over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save. If only Oracle has access to the forwarded port, select Oracle instead.")}</p><p>{t("Private IP / CGNAT MikroTik?")} <a href="#https-router-setup" onClick={e=>{e.preventDefault();setConnectionDialogOpen(false);setAux("registration")}}>{t("Open HTTPS / CGNAT Router Setup")}</a>. {t(". Previously registered HTTPS routers appear below. Never create a duplicate router or rotate its working telemetry token.")}</p></details>
+        <details className="nm-router-help"><summary>{t("Connection requirements")}</summary><p>{t("Direct ERP → RouterOS API over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save. If only Oracle has access to the forwarded port, select Oracle instead.")}</p></details>
       </form>}
       </>}
-      {registrationTransport==="https-agent"&&<div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:8,padding:12,fontSize:13}}>{t("Use the existing outbound HTTPS registration for private / CGNAT routers. Reuse a saved router and its existing token.")} <a href="#https-router-setup" onClick={e=>{e.preventDefault();setConnectionDialogOpen(false);setAux("registration")}}>{t("Open HTTPS / CGNAT Router Setup")}</a></div>}
+      {registrationTransport==="https-agent"&&<p>{t("Use the 2-Script Agent in the router connection modes for HTTPS / CGNAT.")}</p>}
       {(registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle"))&&<div style={{display:"grid",gap:10}}>
         <h2 style={{fontSize:17,margin:0}}>{t("Router connection")}</h2>
         <p style={{fontSize:13,margin:0,color:"#475569"}}>{t(oracleTransport==="api"?"Plain API does not require a certificate, but sends credentials without encryption. Use only an independently verified protected private route. Never expose plain API publicly.":"Use the external TCP port, trusted TLS certificate and source-restricted DST-NAT. Oracle verifies the certificate and checks the RouterBOARD serial when provided.")}</p>
@@ -582,7 +574,7 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
           {oracleSelected&&<div role="status" style={{gridColumn:"1/-1",fontSize:13,border:"1px solid #d8e0e8",borderRadius:8,padding:10}}>
             {oracleStatus?.router_id===Number(oracleSelected)?<><strong>{t("Oracle test")}: {t(oracleStatus.state)}</strong>{oracleStatus.host?<> · {oracleStatus.host}:{oracleStatus.port}</>:null}{oracleStatus.reason?<> · {t(oracleStatus.reason)}</>:null}{oracleStatus.state==="passed"&&oracleStatus.serial_verification==="not_checked"&&<> · {t("Serial not checked")}</>}{oracleStatus.verified_at?<> · {formatBdTimestamp(oracleStatus.verified_at)}</>:null}<div>{t("No active monitoring or ingestion is enabled by this test.")}</div></>:t("Oracle test status unavailable / loading")}
           </div>}
-        </form>:<p style={{fontSize:13}}>{t("Select or link an existing router in HTTPS setup before preparing Oracle configuration.")} <a href="#https-router-setup" onClick={e=>{e.preventDefault();setConnectionDialogOpen(false);setAux("registration")}}>{t("Open existing setup")}</a></p>}
+        </form>:<p style={{fontSize:13}}>{t("No eligible router for Oracle configuration.")}</p>}
       </div>}
       <fieldset className="nm-router-fieldset nm-router-protocol" data-section-key="mikrotik-saved-router-settings">
         <legend>{t("Primary & failover connections")}</legend>
@@ -598,20 +590,18 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
         {!dialogRouter&&registrationTransport==="api-ssl"&&sslRoute==="direct"&&<div className="nm-new-router-collection"><CollectionPresetField form="nm-direct-router-form"/></div>}
         <div className="nm-router-fields">
           <button type="button" className="nm-dialog-close" disabled={pending||!settingsRouter} aria-expanded={inlineSettings.collection} onClick={()=>openSavedSettings("collection")}>{t("Discovery / monitoring settings")} {inlineSettings.collection?"▴":"▾"}</button>
-          <a href="#https-router-setup" onClick={e=>{e.preventDefault();setConnectionDialogOpen(false);setAux("registration")}}>{t("Open existing router script setup")} ↗</a>
           <small className="nm-router-help">{t("Enable discovery, ping, traffic and monitoring in the existing collection panel. Live OLT, switch and ONU results require verified reports.")}</small>
         </div>
         {connectionDialogOpen&&settingsRouter&&inlineSettings.collection&&<RouterCollectionSettings key={"modal-collection-"+settingsRouter.id} kind="inventory" id={settingsRouter.id} name={settingsRouter.name} canManage={canManage}/>}
       </fieldset>
       </div>
       <footer className="nm-dialog-footer">
-        <a className="nm-dialog-close nm-script-link" href="#https-router-setup" aria-disabled={pending} onClick={event=>{event.preventDefault();if(!pending){setConnectionDialogOpen(false);setAux("registration");}}}>{t("Generate Router Script")}</a>
         <span role="status" className="nm-dialog-result" style={{color:result?.error?"#b42318":result?.success?"#087443":"var(--nm-form-muted)"}}>{result?.error||result?.message||(registrationTransport==="api-ssl"&&sslRoute==="direct"?t("Saving runs a read-only /system/resource/print check first."):"")}</span>
         <div className="nm-dialog-footer-actions">
           <button type="button" className="nm-dialog-close" disabled={pending} onClick={()=>setConnectionDialogOpen(false)}>{t("Close")}</button>
           {registrationTransport==="api-ssl"&&sslRoute==="direct"&&<button style={button} className="nm-dialog-save" type="submit" form="nm-direct-router-form" disabled={pending||dialogRouterMissing}>{pending?t("Testing…"):t(dialogRouter?"Test & Save Connection":"Test & Save Server")}</button>}
           {oracleView&&canEditTelemetry&&!routerAccessDenied&&oracleEligible.length>0&&(!dialogEditId||oracleEligible.some(r=>r.id===dialogEditId))&&<button type="submit" className="nm-dialog-save" form="nm-oracle-router-form" value="queue" style={button} disabled={pending}>{pending?t("Testing…"):t("Test & Save via Oracle")}</button>}
-          {registrationTransport==="https-agent"&&<a className="nm-dialog-save nm-dialog-close" href="#https-router-setup" onClick={e=>{e.preventDefault();setConnectionDialogOpen(false);setAux("registration")}}>{t("Open HTTPS / CGNAT Router Setup")}</a>}
+          {registrationTransport==="https-agent"&&!dialogRouterMissing&&(dialogRouter?.can_edit||(!dialogEditId&&canAdd))&&<button type="button" className="nm-dialog-save" disabled={pending} onClick={()=>{setConnectionDialogOpen(false);setRecordForm(dialogEditId??"add");}}>{t("Router connection settings")}</button>}
         </div>
       </footer></dialog>}
       {!canManage&&<p style={{fontSize:13,color:"#64748b"}}>{t("You have read-only access to MikroTik routers in your assigned Branch/POP scope.")}</p>}
@@ -629,9 +619,8 @@ function MikroTikPage({ canAdd,routers, standaloneTelemetry, canEditTelemetry, r
         <small style={{color:"#6b4b70"}}>{t("Hiding clears the one-time installer and token from this screen. If you lose it before the router checks in, stage a fresh key; the current key remains valid meanwhile.")}</small>
       </div>:null}
     </WorkspaceDialog>}
-    {collectionTarget?.kind==="telemetry"&&selectedCollectionRouter&&canEditTelemetry&&canManage&&!routerLoadError&&<WorkspaceDialog title="Collection settings" close={()=>setCollectionTarget(null)}><RouterCollectionSettings kind="telemetry" id={selectedCollectionRouter.id} name={selectedCollectionRouter.name} canManage={canManage}/></WorkspaceDialog>}
-    {aux==="registration"&&canEditTelemetry&&canManage&&!routerLoadError&&<WorkspaceDialog title="HTTPS registration" close={()=>{setAux(null);setRequestedRegistration(null)}}>
-    <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage} setupVisibleInSettings={Boolean(settingsTelemetryId)} branches={branches} pops={pops} requestedRegistration={requestedRegistration} onRegistrationChanged={reloadRouters}/>
+    {aux==="registration"&&canEditTelemetry&&canManage&&!routerLoadError&&<WorkspaceDialog title="HTTPS registration" close={()=>{setAux(null);window.history.replaceState(window.history.state,"",window.location.pathname+window.location.search);}}>
+    <MikrotikPppoeAgentSetup routers={savedRouters} canManage={canManage} branches={branches} pops={pops} onRegistrationChanged={reloadRouters}/>
     </WorkspaceDialog>}
     {aux==="radius"&&canManage&&<WorkspaceDialog title="RADIUS Accounting" close={()=>setAux(null)}>
        {savedRouters.filter(r=>r.id===scriptRouterId&&r.telemetry_router_id).map(r=><RouterAccountingForm key={r.id} id={r.telemetry_router_id!} name={r.name}/>)}
@@ -819,12 +808,11 @@ function NetworkDeviceInventory({canAdd,canOptical,devices,branches,pops,allowed
  if(readAccessDenied)return <main role="alert" style={{maxWidth:1100,padding:18,border:"1px solid #fed7aa",borderRadius:10,color:"#92400e"}}>{t("Device inventory access changed or expired. Previously loaded devices and edit controls are hidden; refresh and sign in again if needed.")}</main>;
  return <main style={{maxWidth:1100,display:"grid",gap:16}}>
  {loadError&&<div role="alert" style={{padding:13,borderRadius:10,background:"#fff7ed",border:"1px solid #fed7aa",color:"#92400e",fontSize:13}}>{t("Network inventory or Branch/POP data is temporarily unavailable. Changes are disabled for safety; refresh to retry. No saved records were changed.")}</div>}
- <header><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Network")}</div><h1 style={{fontSize:25,color:"#18364d",margin:"6px 0"}}>{deviceType==="switch"?"Switch Management":"OLT Management"}</h1><p style={{color:"#64748b",fontSize:13}}>{t("Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured. Router assignments are managed in")} <a href="/modules/network">{t("Router-wise Discovery & Device Mapping")}</a>.</p></header>
+ <header><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Network")}</div><h1 style={{fontSize:25,color:"#18364d",margin:"6px 0"}}>{deviceType==="switch"?"Switch Management":"OLT Management"}</h1><p style={{color:"#64748b",fontSize:13}}>{t("Register physical devices and assign each device to its Branch and POP.")}</p></header>
  {deviceType==="olt"&&<section style={{background:"#f2f8fc",border:"1px solid #cde5f2",borderRadius:12,padding:14}}>
    <strong style={{display:"block",fontSize:15,color:"#18364d",marginBottom:10}}>{t("OLT Settings & Monitoring")}</strong>
    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
     <a href="/network/olt-dashboard" style={{padding:"9px 12px",borderRadius:8,background:"#153f5b",color:"#fff",fontSize:13,fontWeight:700}}>{t("OLT Dashboard")}</a>
-     <a href="/network/olt-snmp-monitoring" style={{padding:"9px 12px",borderRadius:8,background:"#edf7ff",border:"1px solid #b3d4ed",color:"#15506b",fontSize:13,fontWeight:700}}>{t("SNMP Read-only Monitoring")}</a>
     <a href="/network/olt-router-discovery" style={{padding:"9px 12px",borderRadius:8,background:"#e6faf3",border:"1px solid #a9e4cc",color:"#0b6552",fontSize:13,fontWeight:700}}>{t("Router-wise Auto Discovery")}</a>
     <a href="/network" style={{padding:"9px 12px",borderRadius:8,background:"#fff",border:"1px solid #cbd5e1",color:"#153f5b",fontSize:13,fontWeight:700}}>{t("PON / ONU Topology")}</a>
     <a href="/network/traffic-graphs" style={{padding:"9px 12px",borderRadius:8,background:"#fff",border:"1px solid #cbd5e1",color:"#153f5b",fontSize:13,fontWeight:700}}>{t("OLT Traffic Graphs")}</a>
@@ -962,7 +950,7 @@ export default function ModulePlaceholder() {
     </Form>}{module==="settings"?<AdminSecuritySettings/>:enabled&&manage?<SmsMessagingPanel providers={"smsProviders" in data?data.smsProviders:[]} vaultAvailable={"smsVaultAvailable" in data&&data.smsVaultAvailable===true} liveEnabled={"smsLiveEnabled" in data&&data.smsLiveEnabled===true}/>:null}</>;
   }
   if (module === "staff" || module === "hr-payroll") return <StaffHrmPage/>;
-  if (module === "mikrotik") { const moduleData = data as { canAdd?:boolean;routers: RouterRow[]; standaloneTelemetry?:TelemetryRegistration[]|null; canEditTelemetry?:boolean; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean; frozenV7?:FrozenV7PreviewData|null }; return <MikroTikPage canAdd={Boolean(moduleData.canAdd)} routers={moduleData.routers || []} standaloneTelemetry={moduleData.standaloneTelemetry??null} canEditTelemetry={Boolean(moduleData.canEditTelemetry)} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)} frozenV7={moduleData.frozenV7}/>; }
+  if (module === "mikrotik") { const moduleData = data as { canAdd?:boolean;routers: RouterRow[]; canEditTelemetry?:boolean; routerLoadError?: boolean; branches:any[]; pops:any[]; canManage:boolean; frozenV7?:FrozenV7PreviewData|null }; return <MikroTikPage canAdd={Boolean(moduleData.canAdd)} routers={moduleData.routers || []} canEditTelemetry={Boolean(moduleData.canEditTelemetry)} routerLoadError={Boolean(moduleData.routerLoadError)} branches={moduleData.branches||[]} pops={moduleData.pops||[]} canManage={Boolean(moduleData.canManage)} frozenV7={moduleData.frozenV7}/>; }
   if (module === "olts" || module === "switches") { const moduleData=data as {canAdd?:boolean;canOptical?:boolean;devices:InventoryDevice[];branches:any[];pops:any[];allowedTypes:string[];manageTypes:string[];loadError?:boolean}; return <NetworkDeviceInventory key={module} canAdd={Boolean(moduleData.canAdd)} canOptical={Boolean(moduleData.canOptical)} devices={moduleData.devices||[]} branches={moduleData.branches||[]} pops={moduleData.pops||[]} allowedTypes={moduleData.allowedTypes||[]} manageTypes={moduleData.manageTypes||[]} deviceType={module==="switches"?"switch":"olt"} loadError={Boolean(moduleData.loadError)}/>; }
   const item = modules[module] || { title:"Module",description:"ERP module",status:"Not configured" };
   return <div style={{background:"#fff",border:"1px solid #e5eaf2",borderRadius:14,padding:24,maxWidth:760}}><div style={{fontSize:12,color:"#718096"}}>{t("JupiterBD ERP / Module")}</div><h1 style={{fontSize:25,margin:"8px 0"}}>{item.title}</h1><p style={{color:"#64748b"}}>{item.description}</p><div style={{padding:14,background:"#f6f8fc",borderRadius:10,color:"#475569",fontSize:13}}>{item.status}</div><p style={{fontSize:12,color:"#8792a6"}}>{t("This menu remains in navigation. No changes or live actions are available until its page and API are audited and implemented.")}</p></div>;

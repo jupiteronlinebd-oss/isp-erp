@@ -673,6 +673,7 @@ async function main() {
         await form.getByRole('button',{name:'Advanced connection settings',exact:true}).click();
         const dialog=page.locator('dialog.nm-router-dialog');
         await dialog.waitFor({state:'visible'});
+        assert.equal(await dialog.locator('a[href*="telemetry"],a[href*="https-router-setup"],a[href="/network/devices"]').count(),0);
         const box=await dialog.boundingBox(),footer=await dialog.locator('.nm-dialog-footer').boundingBox();
         assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Editor and footer stay inside viewport');
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
@@ -705,6 +706,20 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'-discovery.png')});
         const writes=await page.evaluate(()=>window.__fixtureRequests.filter(r=>!['GET','HEAD'].includes(r.method)&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
         assert.deepEqual(writes,[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        await dialog.getByLabel('Endpoint to configure').selectOption('https-agent');
+        await dialog.getByRole('button',{name:'Router connection settings',exact:true}).click();
+        await form.getByLabel('Router name',{exact:true}).waitFor();
+        assert.equal(await form.getByLabel('Router name',{exact:true}).inputValue(),'DEMO Core-PPPoE');
+        assert.equal(await form.getByRole('checkbox',{name:'2-Script Agent',exact:true}).count(),1);
+        await form.getByRole('button',{name:'Cancel',exact:true}).click();
+        if(width===1536&&theme==='light'){
+          await page.goto(origin+'/?page=router-settings#https-router-setup');
+          const legacy=page.getByRole('dialog',{name:'HTTPS registration'});
+          await legacy.waitFor();
+          await legacy.getByRole('button',{name:'Close',exact:true}).click();
+          assert.equal(new URL(page.url()).hash,'');
+          await legacy.waitFor({state:'hidden'});
+        }
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);

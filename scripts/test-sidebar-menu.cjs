@@ -127,13 +127,21 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
-for(const path of ["/modules/mikrotik","/modules/switches","/modules/olts","/network/olt-router-discovery","/modules/mikrotik/telemetry/live","/support/noc"])
+for(const path of ["/modules/mikrotik","/modules/switches","/modules/olts","/network/olt-router-discovery","/support/noc"])
   assert.equal(hrefs.filter(h=>h===path).length,1,path);
+const retiredPaths=["/network/devices","/modules/mikrotik/telemetry/live","/modules/mikrotik/telemetry/setup"];
+for(const path of retiredPaths)assert.equal(hrefs.includes(path),false);
+const savedShortcuts=[
+  item("only-hidden",null,[item("inventory","network-devices")]),
+  item("old-live","modules-mikrotik-telemetry-live-mikrotik-operations",[item("allowed-child","network-packet-loss")])
+];
+const oldMarkup=renderToStaticMarkup(React.createElement(MemoryRouter,null,React.createElement(PublishedMenu,{items:canonicalMenu(savedShortcuts),lang:"en"})));
+assert.doesNotMatch(oldMarkup,/only-hidden|href="[^"]*(?:telemetry|network\/devices)/);
+assert.match(oldMarkup,/href="\/network\/packet-loss"/);
 assert.equal(hrefs.includes("/modules/network"),false);
 for(const [bookmark,target] of [
   ["/modules/network?router_id=7","/network/olt-router-discovery"],
   ["/modules/network?router_id=7#router-topology","/network/router-topology"],
-  ["/modules/mikrotik/telemetry/live?router_id=7#mikrotik-operations","/modules/mikrotik/telemetry/live"],
   ["/network/packet-loss/targets","/network/packet-loss"],
   ["/network#olt-topology-details","/network#olt-topology-details"]
 ]){

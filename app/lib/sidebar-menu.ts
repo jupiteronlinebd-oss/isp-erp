@@ -15,6 +15,11 @@ export function canonicalRoute(route: string): string {
 
 export type MenuAliases = Record<string, string[]>;
 
+export function isRetiredSidebarRoute(route:string|null){
+  const key=route&&canonicalRoute(route);
+  return key==="network-devices"||key==="modules-mikrotik-telemetry-live"||key==="modules-mikrotik-telemetry-setup";
+}
+
 export function menuNodes(items: UiNavItem[]): UiNavItem[] {
   return items.flatMap((item) => [item, ...menuNodes(item.children)]);
 }
