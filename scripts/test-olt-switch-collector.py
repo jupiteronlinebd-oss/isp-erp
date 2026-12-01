@@ -299,5 +299,36 @@ class CollectorTests(unittest.TestCase):
                 worker.post_read_result(cfg, "poll")
             post.assert_not_called()
 
+    def test_receiver_text_and_index_bounds(self):
+        root = "1.3.6.1.4.1.42"
+        cases = [
+            ("health.uptime", "bad\nvalue", "1", False),
+            ("health.uptime", "a"*240, "1", True),
+            ("health.uptime", "a"*241, "1", False),
+            ("onu.serial", "\U0001f600"*120, "1", True),
+            ("onu.serial", "\U0001f600"*121, "1", False),
+            ("onu.serial", "bad\x7f", "1", False),
+            ("onu.serial", "\ud800", "1", False),
+            ("onu.serial", "00123", "1", True),
+            ("onu.oper", "unexpected", "1", True),
+            ("onu.serial", "normal", "1", True),
+            ("onu.serial", "normal", "1234567890."*14+"1234567890", False),
+        ]
+        for metric, value, idx, expected in cases:
+            key = root if metric.startswith("health") else root+"."+idx
+            p = {**self.policy, "profile": {metric: {"oid": root}}}
+            with self.subTest(metric=metric, index=idx, expected=expected), \
+                    patch.object(worker, "run_snmp", return_value={key: value}):
+                if expected:
+                    health, ports, onus = worker.observation(p, self.cfg, {})
+                    self.assertEqual(health["oper_status"], "online")
+                    if metric == "onu.serial":
+                        self.assertEqual(onus[0]["serial"], value)
+                    if metric == "onu.oper":
+                        self.assertEqual(onus[0]["oper_status"], "unknown")
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "No verified observations"):
+                        worker.observation(p, self.cfg, {})
+
 if __name__=="__main__":
     unittest.main()

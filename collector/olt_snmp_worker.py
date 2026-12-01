@@ -183,6 +183,17 @@ def verify_pinned_identity(policy, cfg, env):
         raise ValueError("Device identity not verified")
 
 
+def receiver_text(value):
+    # The receiver uses JavaScript string length (UTF-16 code units).
+    # Reject malformed text rather than truncate device identifiers.
+    if not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return False
+    try:
+        return len(value.encode("utf-16-le")) <= 480
+    except UnicodeEncodeError:
+        return False
+
+
 def observation(policy, cfg, env):
     health, tables, measured = {}, {"port": {}, "onu": {}}, False
     for key, field in policy["profile"].items():
@@ -199,13 +210,15 @@ def observation(policy, cfg, env):
                 lower, upper = NUMERIC_RANGES[metric]
                 if not math.isfinite(value) or not lower <= value <= upper:
                     continue
+            elif metric not in ("admin", "oper", "kind") and not receiver_text(value):
+                continue
             if kind=="health":
                 measured=True
                 if metric in HEALTH:
                     health[HEALTH[metric]]=value if metric!="uptime" else str(value)
             elif kind in tables:
                 idx=oid[len(root)+1:]
-                if not INDEX.fullmatch(idx):
+                if len(idx) > 150 or not INDEX.fullmatch(idx):
                     continue
                 if metric == "admin" and value not in ("up","down","unknown"):
                     value="unknown"
