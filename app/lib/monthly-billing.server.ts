@@ -1,5 +1,17 @@
 import {prorateActivation,activationCycleSql} from "./billing-proration.server";
-import { billingRunCustomerScope } from "./customer-branch-scope.server";
+import { STAFF_CUSTOMER_SCOPE_SQL } from "./customer-branch-scope.server";
+
+/** Evaluate installation-wide admin access and current assignments in the same query. */
+export function billingRunCustomerScope(staffId: number, role: string) {
+  if (role === "admin" || role === "super_admin") {
+    return {
+      sql: `AND (NOT EXISTS (SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=?) OR ${STAFF_CUSTOMER_SCOPE_SQL})`,
+      args: [staffId, staffId],
+    };
+  }
+  return { sql: `AND ${STAFF_CUSTOMER_SCOPE_SQL}`, args: [staffId] };
+}
+
 type MonthlyBillingInput = {
   period: string;
   dueDate: string;
