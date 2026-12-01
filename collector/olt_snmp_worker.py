@@ -24,7 +24,10 @@ INDEX = re.compile(r"(?:0|[1-9]\d{0,9})(?:\.(?:0|[1-9]\d{0,9}))*\Z")
 HEALTH = {"cpu": "cpu_usage_pct", "ram": "ram_usage_pct", "temperature": "temperature_c", "uptime": "uptime_text"}
 MAP = {"pon": "pon_key", "mac": "mac_address", "username": "pppoe_username", "oper": "oper_status",
        "admin": "admin_status", "rx": "rx_power_dbm", "tx": "tx_power_dbm"}
-NUMERIC = {"cpu", "ram", "temperature", "rx", "tx"}
+# Match the existing ERP observation receiver's domains; never clamp an
+# invalid measurement into a plausible value.
+NUMERIC_RANGES = {"cpu": (0, 100), "ram": (0, 100), "temperature": (-273, 500),
+                  "rx": (-150, 100), "tx": (-150, 100)}
 OPS = {"get": "snmpget", "walk": "snmpwalk"}
 
 
@@ -188,12 +191,13 @@ def observation(policy, cfg, env):
         rows=run_snmp("get" if kind=="health" else "walk",root,policy,cfg,env)
         for oid, raw in rows.items():
             value=field.get("values", {}).get(raw,raw)
-            if metric in NUMERIC:
+            if metric in NUMERIC_RANGES:
                 try:
                     value=float(value)*field.get("scale",1)
                 except (TypeError, ValueError):
                     continue
-                if not math.isfinite(value):
+                lower, upper = NUMERIC_RANGES[metric]
+                if not math.isfinite(value) or not lower <= value <= upper:
                     continue
             if kind=="health":
                 measured=True
@@ -203,7 +207,9 @@ def observation(policy, cfg, env):
                 idx=oid[len(root)+1:]
                 if not INDEX.fullmatch(idx):
                     continue
-                if metric in ("oper","admin") and value not in ("online","offline","los","dyinggasp","up","down","unknown"):
+                if metric == "admin" and value not in ("up","down","unknown"):
+                    value="unknown"
+                if metric == "oper" and value not in ("online","offline","los","dyinggasp","up","down","unknown"):
                     value="unknown"
                 if metric=="kind" and value not in ("pon","interface","uplink"):
                     continue

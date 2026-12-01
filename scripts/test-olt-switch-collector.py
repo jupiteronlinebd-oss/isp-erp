@@ -148,6 +148,38 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(onus[0]["oper_status"],"los")
             self.assertAlmostEqual(onus[0]["rx_power_dbm"],-29.4)
 
+    def test_observation_matches_receiver_metric_domains(self):
+        # A vendor map can contain arbitrary strings; the ERP receiver only
+        # accepts up/down/unknown for administrative state, not ONU LOS etc.
+        # Invalid numeric fields must not poison an otherwise usable batch.
+        p = {**self.policy, "profile": {
+            "health.cpu": {"oid": "1.3.6.1.4.1.1"},
+            "health.ram": {"oid": "1.3.6.1.4.1.2"},
+            "health.temperature": {"oid": "1.3.6.1.4.1.3"},
+            "port.admin": {"oid": "1.3.6.1.4.1.4"},
+            "port.oper": {"oid": "1.3.6.1.4.1.5"},
+            "onu.admin": {"oid": "1.3.6.1.4.1.6"},
+            "onu.oper": {"oid": "1.3.6.1.4.1.7"},
+            "onu.rx": {"oid": "1.3.6.1.4.1.8", "scale": 0.1},
+            "onu.tx": {"oid": "1.3.6.1.4.1.9"},
+        }}
+        rows = [{"1.3.6.1.4.1.1": "101"}, {"1.3.6.1.4.1.2": "100"},
+                {"1.3.6.1.4.1.3": "-274"}, {"1.3.6.1.4.1.4.1": "online"},
+                {"1.3.6.1.4.1.5.1": "up"}, {"1.3.6.1.4.1.6.2": "los"},
+                {"1.3.6.1.4.1.7.2": "los"}, {"1.3.6.1.4.1.8.2": "-1501"},
+                {"1.3.6.1.4.1.9.2": "100"}]
+        with patch.object(worker, "run_snmp", side_effect=rows):
+            health, ports, onus = worker.observation(p, self.cfg, {})
+        self.assertEqual(health, {"ram_usage_pct": 100.0, "oper_status": "online"})
+        self.assertEqual(ports, [{"key": "1", "admin_status": "unknown", "oper_status": "up", "kind": "interface"}])
+        self.assertEqual(onus, [{"key": "2", "admin_status": "unknown", "oper_status": "los", "tx_power_dbm": 100.0}])
+
+    def test_all_invalid_numeric_values_are_not_observations(self):
+        p = {**self.policy, "profile": {"health.cpu": {"oid": "1.3.6.1.4.1.1"}}}
+        with patch.object(worker, "run_snmp", return_value={"1.3.6.1.4.1.1": "-1"}):
+            with self.assertRaisesRegex(RuntimeError, "No verified observations"):
+                worker.observation(p, self.cfg, {})
+
     def test_probe_ack_retry_preserves_original_receipt(self):
         p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
              "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
