@@ -33,50 +33,77 @@ server = http.server.ThreadingHTTPServer(("127.0.0.1",0),functools.partial(Quiet
 threading.Thread(target=server.serve_forever,daemon=True).start()
 nic = "user,id=wan,restrict=on,ipv6=off,guestfwd=tcp:10.0.2.100:80-cmd:/usr/bin/nc 127.0.0.1 "+str(server.server_port)
 argv = machine(root/"chr-arm64.qcow2",root/"guest/uefi.fd",nic)+["-serial","stdio","-no-reboot"]
-prompt = r"\[admin@[^\]\r\n]+\]\s*(?:/[^>\r\n]*)?>\s*"
+console = runpy.run_path(str(Path(__file__).with_name("chr-console.py")))
+progress = console["ConsoleProgress"](pexpect.TIMEOUT, pexpect.EOF)
+prompt = console["PROMPT"]
 ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-def boot(password):
+print("CHR accelerator="+argv[argv.index("-accel")+1], flush=True)
+def boot(password, label):
     vm=pexpect.spawn(argv[0],argv[1:],encoding="utf-8",codec_errors="replace",echo=False,timeout=180)
-    vm.expect(r"(?i)login:"); vm.send("admin+ct\r")
-    vm.expect(r"(?i)password:"); vm.send(password+"\r")
-    changed=False
-    for _ in range(12):
-        i=vm.expect([prompt,r"(?i)\[y/n\]",r"(?i)(?:new|repeat)[^\r\n]*password\s*[:>]",r"(?i)press enter"])
-        if i==0: return vm,changed
-        if i==2: changed=True
-        vm.send(("n" if i==1 else creds["admin"] if i==2 else "")+"\r")
-    raise RuntimeError("Initial setup failed")
+    try:
+        progress.await_login(vm, label)
+        vm.send("admin+ct\r")
+        progress.move(label+"/password")
+        progress.wait(vm, r"(?i)password\s*:"); vm.send(password+"\r")
+        progress.move(label+"/first-prompt")
+        changed=False
+        for _ in range(12):
+            i=progress.wait(vm, [prompt,console["CONFIRM"],r"(?i)(?:new|repeat|retype)[^\r\n]*password\s*[:>]",r"(?i)press ['\"]?enter",r"(?i)login failed|incorrect (?:user|password)",console["LOGIN"]])
+            if i==0: return vm,changed
+            if i>=4: raise RuntimeError("CHR STOP stage="+progress.stage+" event=login-rejected")
+            if i==2: changed=True
+            vm.send(("n" if i==1 else creds["admin"] if i==2 else "")+"\r")
+        raise RuntimeError("CHR STOP stage="+progress.stage+" event=setup-prompt-limit")
+    except BaseException:
+        vm.close(force=True)
+        raise
+
 def command(cmd):
-    # Never log console buffers: commands may contain installation secrets.
-    guest.send(cmd+"\r"); guest.expect(prompt)
+    # A split marker distinguishes executed output from echoed input and stale prompts.
+    token=secrets.token_hex(8)
+    marker="CHR-DONE-"+token
+    guest.send(cmd+"\r")
+    guest.send(':put ("CHR-DONE-" . "'+token+'")\r')
+    progress.wait(guest, re.escape(marker)+r"(?=\r|\n)")
     output=ansi.sub("",guest.before).replace("\r","")
+    progress.wait(guest,prompt)
     if re.search(r"(?im)^\s*(failure:|syntax error|expected end of command|bad command name|input does not match|invalid value|error:|no such item)",output):
-        raise RuntimeError("Guest rejected "+cmd.split(" ")[0]+" operation")
+        raise RuntimeError("CHR STOP stage="+progress.stage+" event=command-rejected operation="+cmd.split(" ")[0])
     return output
+
 def power(verb):
-    guest.send("/system "+verb+"\r"); guest.expect(r"(?i)\[y/n\]"); guest.send("y\r")
-    guest.expect(pexpect.EOF,timeout=100); guest.close()
+    progress.move("guest/"+verb)
+    guest.send("/system "+verb+"\r")
+    progress.wait(guest,console["CONFIRM"])
+    guest.send("y\r")
+    progress.wait(guest,pexpect.EOF,timeout=100)
+    guest.close()
 def value(expr, rx):
     s=command(':put ("VALUE-" . '+expr+')')
     m=re.search(r"(?m)^VALUE-("+rx+r")\s*$",s)
-    if not m: raise RuntimeError("Guest result validation failed")
+    if not m: raise RuntimeError("CHR STOP stage="+progress.stage+" event=unexpected-result")
     return m[1]
 guest=None
 try:
-    guest,changed=boot("")
+    guest,changed=boot("", "first-boot")
+    progress.move("verify-guest")
     if not changed: command('/user set admin password="'+creds["admin"]+'"')
     value('[/system resource get version]',re.escape(version)+r'(?: \([^)]+\))?')
     value('[/system resource get architecture-name]',r'aarch64|arm64')
     value('[/interface ethernet print count-only]',r'16')
+    progress.move("map-ethernet")
     for n in range(1,17):
         command(f'/interface ethernet set [find where mac-address="02:52:01:00:00:{n:02X}"] name=labtmp{n}')
     for n in range(1,17): command(f'/interface ethernet set labtmp{n} name=ether{n}')
     command(':if ([:len [/ip dhcp-client find where interface=ether1]]=0) do={/ip dhcp-client add interface=ether1 disabled=no}')
+    progress.move("install-zerotier")
     if (public_files/"zerotier.npk").is_file():
         command('/tool fetch url=http://10.0.2.100/zerotier.npk dst-path=zerotier.npk')
-        power("reboot");guest,_=boot(creds["admin"])
+        power("reboot");guest,_=boot(creds["admin"], "package-reboot")
+    progress.move("verify-zerotier")
     # Fail on an absent package instead of reporting ZeroTier ready.
     value('[/system package print count-only where name="zerotier" and disabled=no]',r'1')
+    progress.move("identity-and-certificates")
     command('/system identity set name="'+cfg["name"]+'"')
     command('/certificate add name=lab-ca common-name=CHR-Lab-CA key-usage=key-cert-sign,crl-sign days-valid=3650')
     command('/certificate sign lab-ca')
@@ -87,6 +114,7 @@ try:
     cert=re.search(r'-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----',command(':put [/file get chr-lab-ca.crt contents]'))
     if not cert: raise RuntimeError("Missing public trust anchor")
     (secrets_dir/"lab-ca.crt").write_text(cert[0]+"\n")
+    progress.move("management")
     command('/user group add name=erp-lab-read policy=read,api')
     command('/user add name=erp-lab-read group=erp-lab-read password="'+creds["api"]+'"')
     command('/ip service disable [find where name~"^(ftp|telnet|www|www-ssl|api)$"]')
@@ -98,10 +126,12 @@ try:
     command('/snmp community set [find where name="public"] read-access=no write-access=no')
     command('/snmp community add name="'+creds["snmp"]+'" addresses=10.0.2.2/32 read-access=yes write-access=no')
     command('/snmp set enabled=yes')
+    progress.move("wireguard")
     command('/interface wireguard add name=lab-wg listen-port=13231')
     command('/ip address add address=172.16.88.1/24 interface=lab-wg')
     command('/interface wireguard peers add interface=lab-wg public-key="'+public+'" allowed-address=172.16.88.2/32')
     wg=value('[/interface wireguard get lab-wg public-key]',r'[A-Za-z0-9+/]{43}=')
+    progress.move("ppp-and-vpn")
     command('/ip pool add name=lab-pool ranges=172.16.89.10-172.16.89.99')
     command('/ppp profile add name=lab-ppp local-address=172.16.89.1 remote-address=lab-pool')
     for service in ('sstp','l2tp'):
@@ -111,12 +141,15 @@ try:
     for n in (1,2):
         command('/ppp secret add name=lab-sub'+str(n)+' service=pppoe profile=lab-ppp password="'+creds["subscriber"]+'"')
     command('/interface pppoe-server server add interface=ether2 service-name=lab-pppoe authentication=pap default-profile=lab-ppp disabled=no')
+    progress.move("syslog")
     command('/system logging action add name=labremote target=remote remote='+cfg["syslog_host"]+' remote-port='+str(cfg["syslog_port"]))
     command('/system logging add topics=info action=labremote')
+    progress.move("zerotier-network")
     if cfg["zt_network"]:
         command('/zerotier enable [find where name="zt1"]')
         command('/zerotier interface add instance=zt1 name=lab-zt network='+cfg["zt_network"]+' allow-default=no allow-managed=yes disabled=no')
     # Do not let VPN/overlay clients reach host administration, LANs or the Oracle metadata service.
+    progress.move("guest-firewall")
     command('/ip firewall filter add chain=input protocol=udp dst-port=1701 ipsec-policy=in,none action=drop')
     command('/ip firewall filter add chain=input protocol=tcp dst-port=22,8291,8729 src-address=!10.0.2.2 action=drop')
     command('/ip firewall filter add chain=input protocol=udp dst-port=161 src-address=!10.0.2.2 action=drop')
@@ -128,8 +161,10 @@ try:
     (secrets_dir/"registration.json").write_text(json.dumps({k:creds[k] for k in ("api","snmp")}))
     (secrets_dir/"subscribers.json").write_text(json.dumps({"password":creds["subscriber"]}))
     power("shutdown")
+except RuntimeError as exc:
+    raise SystemExit(str(exc)) from None
 except pexpect.ExceptionPexpect as exc:
-    raise SystemExit("Isolated guest console timed out or closed: "+type(exc).__name__) from None
+    raise SystemExit("CHR STOP stage="+progress.stage+" event="+type(exc).__name__) from None
 finally:
     if guest and guest.isalive():guest.close(force=True)
     server.shutdown()

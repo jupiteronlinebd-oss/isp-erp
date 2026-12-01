@@ -24,11 +24,11 @@ def machine(disk, nvram, first, permanent=False, ports=16):
             "-cpu", "host" if kvm else "max", "-m", "1024", "-smp", "1", "-display", "none", "-monitor", "none",
             "-drive", f"if=pflash,format=raw,readonly=on,file={FIRMWARE}/AAVMF_CODE.fd",
             "-drive", f"if=pflash,format=raw,file={nvram}",
-            "-drive", f"id=disk,if=none,format=qcow2,file={disk}", "-device", "virtio-blk-pci,drive=disk",
-            "-netdev", first, "-device", "virtio-net-pci,netdev=wan,mac=02:52:01:00:00:01"]
+            "-drive", f"id=disk,if=none,format=qcow2,file={disk}", "-device", "virtio-blk-pci,drive=disk,bootindex=1",
+            "-netdev", first, "-device", "virtio-net-pci,netdev=wan,romfile=,mac=02:52:01:00:00:01"]
     for n in range(2, ports+1):
         args += ["-netdev", f"hubport,id=lan{n},hubid={n}",
-                 "-device", f"virtio-net-pci,netdev=lan{n},mac=02:52:01:00:00:{n:02x}"]
+                 "-device", f"virtio-net-pci,netdev=lan{n},romfile=,mac=02:52:01:00:00:{n:02x}"]
         if permanent:
             args += ["-netdev", f"stream,id=link{n},server=on,addr.type=unix,addr.path={RUNTIME}/ether{n}.sock",
                      "-netdev", f"hubport,id=peer{n},hubid={n},netdev=link{n}"]

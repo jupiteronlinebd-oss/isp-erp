@@ -103,7 +103,7 @@ if [[ -c /dev/kvm ]] && getent group kvm >/dev/null; then usermod -a -G kvm mikr
 # Run the guest and its serial console as the unprivileged service account.
 chgrp mikrotik-chr "$work"; chmod 0710 "$work"
 install -d -m 0755 "$lib"; touch "$lib/.jupiter-chr-lab-v1"
-for f in chr-arm64.py chr-commission.py chr-lab-network.py; do install -m 0644 "$src/$f" "$lib/$f"; done
+for f in chr-arm64.py chr-console.py chr-commission.py chr-lab-network.py; do install -m 0644 "$src/$f" "$lib/$f"; done
 chown -R mikrotik-chr:mikrotik-chr "$stage"
 runuser -u mikrotik-chr -- /usr/bin/python3 "$lib/chr-commission.py" "$stage" "$version"
 qemu-img check -q "$stage/chr-arm64.qcow2"
