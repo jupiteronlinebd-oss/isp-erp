@@ -29,7 +29,11 @@ class DeployTests(unittest.TestCase):
         (self.root/"run.sh").write_bytes(script.encode())
         mocks={
             "git": 'case "$*" in *get-url*) printf "%s\\n" "${CHECKOUT_URL:-https://github.com/jupiteronlinebd-oss/isp-erp.git}";; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *) exit 20;; esac',
-            "systemctl": 'echo qa >> "$FIXTURE/calls"; test -z "$FAIL_QA" || exit 1; echo "$REV" > "$FIXTURE/qa/qualified"',
+            "systemctl": '''case "$*" in
+                *jupiter-oracle-qa.service) echo qa >> "$FIXTURE/calls"; test -z "$FAIL_QA" || exit 1; echo "$REV" > "$FIXTURE/qa/qualified";;
+                *jupiter-oracle-schema.service) echo migrations >> "$FIXTURE/calls"; test -z "$FAIL_MIGRATION";;
+                *) exit 1;;
+            esac''',
             "npx": 'echo publish >> "$FIXTURE/calls"; test -z "$AMBIGUOUS" || exit 1; echo "$REV" > "$FIXTURE/live"',
             "curl": 'echo "HTTP/2 200"; old=0000000000000000000000000000000000000000; if test -f "$FIXTURE/live"; then old=$(cat "$FIXTURE/live"); fi; echo "X-Jupiter-Release-SHA: $old"',
             "python3": 'echo "$*" >> "$FIXTURE/events"; if [[ "$*" == *preflight.py* && -n "$NO_SCHEMA" ]]; then exit 1; fi',
@@ -94,6 +98,13 @@ class DeployTests(unittest.TestCase):
         result=self.invoke()
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(self.calls().count("publish"),1)
+    def test_schema_failure_blocks_upload_and_retry_reuses_qualification(self):
+        self.assertNotEqual(self.invoke(FAIL_MIGRATION="1").returncode,0)
+        self.assertEqual(self.calls(),["qa","migrations"])
+        (self.root/"pub/recheck").write_text("0")
+        result=self.invoke()
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.calls(),["qa","migrations","migrations","publish"])
     @unittest.skipIf(os.name=="nt","Linux flock required")
     def test_competing_trigger(self):
         import fcntl

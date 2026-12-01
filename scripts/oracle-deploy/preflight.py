@@ -21,6 +21,8 @@ def request(path, sql=None):
     return payload["result"]
 
 def main():
+    if len(sys.argv) != 4 and sys.argv[4:] != ["--before-migrations"]:
+        raise ValueError("Expected built config, live SHA, candidate SHA and optional --before-migrations")
     cfg = json.loads(Path(sys.argv[1]).read_text())
     if cfg.get("name") != "isp-erp" or cfg.get("main") != "index.js" or not cfg.get("no_bundle") or cfg.get("build"):
         raise ValueError("Expected the built isp-erp Worker")
@@ -30,7 +32,8 @@ def main():
     if db != bindings["DB"]["id"] or not re.fullmatch(r"[a-f0-9-]{36}",db):
         raise ValueError("D1 binding differs from the live installation")
     rows = request("/d1/database/"+db+"/query","SELECT name FROM d1_migrations")[0]
-    required = {"2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql"}
+    reviewed = {"2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql"}
+    required = set(reviewed)
     checkout=Path(sys.argv[1]).resolve().parents[2]
     old,new=sys.argv[2:4]
     if not all(re.fullmatch("[a-f0-9]{40}",sha) for sha in (old,new)):
@@ -44,13 +47,16 @@ def main():
         if status!="A":
             raise ValueError("Changed historical SQL requires migration review: "+path)
         required.add(Path(path).name)
-    if not required.issubset({r["name"] for r in rows["results"]}):
-        raise ValueError("Collector and staff recovery migrations require a verified backup and schema release")
-    request("/d1/database/"+db+"/query",
-            "SELECT c.token_hash,a.seq,j.expires_ms,h.challenge_hash,v.token_hash,s.staff_passkey_required FROM collector_hosts c,collector_host_audit a,collector_host_actions j,collector_maintenance_challenges h,collector_vault_downloads v,hrm_staff_account_controls s LIMIT 0")
+    missing = required - {r["name"] for r in rows["results"]}
+    before = sys.argv[4:] == ["--before-migrations"]
+    if missing - reviewed or (missing and not before):
+        raise ValueError("Unapplied migrations: " + ", ".join(sorted(missing)))
     for name,value in {"STAFF_SESSION_D1_MODE":"authoritative","STAFF_WEBAUTHN_ORIGIN":"https://erp.jupiterbd.net"}.items():
-        if bindings.get(name,{}).get("text") != value and cfg.get("vars",{}).get(name) != value:
+        if cfg.get("vars",{}).get(name, bindings.get(name,{}).get("text")) != value:
             raise ValueError("Validate production staff login/passkey binding: "+name)
+    if not before:
+        request("/d1/database/"+db+"/query",
+                "SELECT c.token_hash,a.seq,j.expires_ms,h.challenge_hash,v.token_hash,s.staff_passkey_required FROM collector_hosts c,collector_host_audit a,collector_host_actions j,collector_maintenance_challenges h,collector_vault_downloads v,hrm_staff_account_controls s LIMIT 0")
 
 if __name__ == "__main__":
     main()

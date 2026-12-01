@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installed supervisor and build worker. Only the publisher can read the Cloudflare credential.
+# Installed supervisor and build worker. The QA account has no Cloudflare credentials.
 set -Eeuo pipefail
 umask 022
 lib=/usr/local/lib/jupiter-oracle-deploy
@@ -104,14 +104,23 @@ CLOUDFLARE_API_TOKEN=$(cat "$CREDENTIALS_DIRECTORY/cloudflare-token")
 CLOUDFLARE_ACCOUNT_ID=$(cat "$CREDENTIALS_DIRECTORY/cloudflare-account")
 current=$(live_sha)
 [[ $current =~ ^[0-9a-f]{40}$ ]]
+python3 -I "$lib/preflight.py" "$qa/source/build/server/wrangler.json" "$current" "$sha" --before-migrations
+stage=migrations; event started
+systemctl --no-ask-password start jupiter-oracle-schema.service
+event passed
+stage=preflight
+[[ "$(live_sha)" == "$current" && "$(remote_head)" == "$sha" ]]
 python3 -I "$lib/preflight.py" "$qa/source/build/server/wrangler.json" "$current" "$sha"
+if [[ "$current" == "$sha" ]]; then
+  stage=live; event passed; save "$pub/deployed" "$sha"; rm -f -- "$pub/recheck"; exit 0
+fi
 # Wrangler may create temporary files beside its generated configuration.
 # Stage only the compiled output into the publisher's own directory.
 [[ -z "$(find "$qa/source/build" ! -type f ! -type d -print -quit)" ]]
 package=$(mktemp -d "$pub/artifact.XXXXXXXX")
 trap 'rm -rf -- "$package"' EXIT
 cp -R "$qa/source/build" "$package/build"
-[[ "$(remote_head)" == "$sha" ]]
+[[ "$(remote_head)" == "$sha" && "$(live_sha)" == "$current" ]]
 rm -f -- "$pub/recheck"
 stage=publish; event started
 save "$pub/submitting" "$sha"

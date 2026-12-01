@@ -29,7 +29,7 @@ def statements(name):
             buffer.clear()
     if "".join(buffer).strip():
         raise ValueError("Incomplete source migration "+name)
-def plan(cx):
+def plan_statements(cx):
     output=[]
     for file in RELEASE:
         pending=[]
@@ -63,7 +63,10 @@ def plan(cx):
         if not tracked:
             pending.append("INSERT INTO d1_migrations(name) SELECT '"+file+"' WHERE NOT EXISTS(SELECT 1 FROM d1_migrations WHERE name='"+file+"');")
         output.extend(pending)
-    return "\n".join(output)
+    return output
+
+def plan(cx):
+    return "\n".join(plan_statements(cx))
 if __name__=="__main__":
     with sqlite3.connect(Path(sys.argv[1]).resolve().as_uri()+"?mode=ro",uri=True) as cx:
         print(plan(cx))

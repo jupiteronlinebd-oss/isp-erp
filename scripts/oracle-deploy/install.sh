@@ -57,6 +57,10 @@ if [[ ! -f "$etc/github-read" ]]; then
     secret github-read "GitHub repository contents read-only token" '^[a-zA-Z0-9_.-]{20,}$'
   fi
 fi
+printf 'f /run/lock/jupiter-oracle-release.lock 0644 root root -\n' | install -m 0644 /dev/stdin /etc/tmpfiles.d/jupiter-oracle-release.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/jupiter-oracle-release.conf
+exec 8</run/lock/jupiter-oracle-release.lock
+flock 8
 stage="installing release tools"
 echo "Oracle installer: installing release tools"
 # The QA account creates its own virtual environment. Ubuntu ships ensurepip
@@ -77,10 +81,35 @@ version=$(node -p 'require(process.argv[1]).packages["node_modules/wrangler"].ve
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 install -d -m 0755 "$lib/wrangler"
 (umask 022; npm install --prefix "$lib/wrangler" --ignore-scripts --no-audit --no-fund --include=optional "wrangler@$version")
-for user in jupiter-oracle-publish jupiter-oracle-qa; do
+for user in jupiter-oracle-publish jupiter-oracle-qa jupiter-oracle-schema; do
   printf 'u %s - "ERP release service" /nonexistent /usr/sbin/nologin\n' "$user" | systemd-sysusers -
 done
+stage="installing the reviewed D1 migration bundle"
+# Read the reviewed tools and SQL from the exact commit even when the bootstrap
+# archive contains only the installer. The service never imports candidate code.
+bundle="$lib/schema"
+for file in scripts/collector-release-plan.py scripts/mikrotik/collector-vault.py scripts/oracle-deploy/migrate.py \
+  migrations/2026-11-29-staff-session-d1-authority.sql migrations/2026-11-29-staff-passkey-recovery.sql migrations/2026-12-09-collector-host-control.sql; do
+  install -d -m 0755 "$bundle" "$bundle/scripts" "$bundle/$(dirname "$file")"
+  git -c safe.directory="$repo" -C "$repo" cat-file blob "$sha:$file" > "$bundle/$file.new"
+  chmod 0644 "$bundle/$file.new"
+  mv -fT "$bundle/$file.new" "$bundle/$file"
+done
+if [[ ! -e "$etc/schema-backup-key" ]]; then
+  python3 -I -c 'import secrets; print(secrets.token_hex(32))' > "$etc/schema-backup-key.new"
+  chmod 0600 "$etc/schema-backup-key.new"
+  mv -T "$etc/schema-backup-key.new" "$etc/schema-backup-key"
+fi
+[[ ! -L "$etc/schema-backup-key" && $(stat -c '%u:%a:%s' "$etc/schema-backup-key") == 0:600:65 ]]
 install -m 0644 "$src"/scripts/oracle-deploy/*.service "$src"/scripts/oracle-deploy/*.timer /etc/systemd/system/
+if [[ -e "$etc/d1-migration-token" ]]; then
+  [[ ! -L "$etc/d1-migration-token" && -s "$etc/d1-migration-token" && $(stat -c '%u:%a' "$etc/d1-migration-token") == 0:600 ]]
+  sed -i 's@^LoadCredential=token:/etc/jupiter-oracle-deploy/cloudflare-token$@LoadCredential=token:/etc/jupiter-oracle-deploy/d1-migration-token@' /etc/systemd/system/jupiter-oracle-schema.service
+fi
+if ! command -v gpg >/dev/null; then
+  apt-get -o DPkg::Lock::Timeout=120 update
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends gnupg
+fi
 install -m 0644 "$src/scripts/oracle-deploy/70-jupiter-oracle-deploy.rules" /etc/polkit-1/rules.d/
 stage="collector host permissions"
 (umask 022; python3 -I "$src/scripts/mikrotik/collector-node.py" --prepare https://erp.jupiterbd.net)
@@ -94,8 +123,6 @@ if [[ -s /etc/jupiter-collector-vault/vault.json ]]; then
   (umask 022; bash "$src/scripts/mikrotik/install-collector-vault.sh")
 fi
 systemctl daemon-reload
-printf 'f /run/lock/jupiter-oracle-release.lock 0644 root root -\n' | install -m 0644 /dev/stdin /etc/tmpfiles.d/jupiter-oracle-release.conf
-systemd-tmpfiles --create /etc/tmpfiles.d/jupiter-oracle-release.conf
 # On first installation, use the owner's existing checkout identity to fast-forward
 # main only after this precise revision passes the same isolated Linux tests.
 owner=${SUDO_USER:?Run the bootstrap with sudo from the owner checkout}
@@ -106,9 +133,6 @@ if ! owner_git merge-base --is-ancestor "$sha" FETCH_HEAD; then
   owner_git merge-base --is-ancestor FETCH_HEAD "$sha" || { echo "main diverged; merge and qualify its new head" >&2; exit 1; }
   install -d -m 0755 -o jupiter-oracle-publish -g jupiter-oracle-publish /var/lib/jupiter-oracle-publish
   pub=/var/lib/jupiter-oracle-publish
-  # Serialize with any previously installed timer or ERP button.
-  exec 8</run/lock/jupiter-oracle-release.lock
-  flock 8
   for marker in request bootstrap; do
     printf '%s\n' "$sha" | runuser -u jupiter-oracle-publish -- tee "$pub/$marker" >/dev/null
     runuser -u jupiter-oracle-publish -- chmod 0644 "$pub/$marker"
@@ -122,8 +146,8 @@ if ! owner_git merge-base --is-ancestor "$sha" FETCH_HEAD; then
   owner_git push origin "$sha:refs/heads/main"
   runuser -u jupiter-oracle-publish -- rm -f -- "$pub/bootstrap"
   trap - EXIT
-  flock -u 8
 fi
+flock -u 8
 stage="timer activation"
 systemctl enable --now jupiter-oracle-deploy.timer
 systemctl is-active --quiet jupiter-oracle-deploy.timer
