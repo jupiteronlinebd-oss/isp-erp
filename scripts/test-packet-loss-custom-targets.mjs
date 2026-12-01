@@ -200,4 +200,59 @@ for(const method of ["GET","HEAD"])assert.equal(runtime.requiredPermission("/api
 for(const method of ["POST","PATCH","PUT","DELETE"])assert.equal(runtime.requiredPermission("/api/tickets",method),null,"Ticket writes retain the default administrator boundary");
 assert.equal(runtime.requiredPermission("/api/tickets/1","GET"),null,"The ticket read exception must not expand to other routes");
 
+// Re-adding an address after a site edit must allocate a distinct key without
+// changing the old site's key, historical foreign keys, or audit evidence.
+{
+  const sitesDb=new DatabaseSync(":memory:");
+  try {
+    sitesDb.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,is_active INTEGER);
+      CREATE TABLE network_router_ping_samples(id INTEGER PRIMARY KEY);
+      CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT);
+      INSERT INTO network_ingest_routers VALUES(1,1);`);
+    sitesDb.exec(readFileSync(new URL("../migrations/0062_packet_loss_sites.sql",import.meta.url),"utf8"));
+    const env={DB:{
+      prepare(sql){
+        const stmt={sql,args:[],bind(...args){stmt.args=args;return stmt;},
+          async first(){return sitesDb.prepare(sql).get(...stmt.args)||null;},
+          async all(){return {results:sitesDb.prepare(sql).all(...stmt.args)};}};
+        return stmt;
+      },
+      async batch(stmts){sitesDb.exec("BEGIN");try{
+        for(const s of stmts)sitesDb.prepare(s.sql).run(...s.args);
+        sitesDb.exec("COMMIT");return stmts.map(()=>({success:true}));
+      }catch(error){sitesDb.exec("ROLLBACK");throw error;}}
+    }};
+    const siteRequest=(method,body)=>new Request("https://erp.example.test/api/network-ingest/ping-targets",{
+      method,headers:{Origin:"https://erp.example.test","Content-Type":"application/json"},
+      ...(body?{body:JSON.stringify(body)}:{})
+    });
+    const admin=actor("admin",["*"]);
+    const invoke=(method,body)=>runtime.handleNetworkPingTargets(siteRequest(method,body),env,admin);
+    const original=await invoke("POST",{name:"Original",address:"old.example.test"});
+    assert.equal(original.status,201);
+    const {target:first}=await original.json();
+    sitesDb.prepare("INSERT INTO network_custom_ping_samples(router_id,event_id,target_key,target_label,target_address,status,source_timestamp) VALUES(?,?,?,?,?,'online',CURRENT_TIMESTAMP)").run(1,"old-event",first.target_key,"Original","old.example.test");
+    const edited=await invoke("PATCH",{id:first.id,name:"Renamed",address:"new.example.test"});
+    assert.equal(edited.status,200);
+    assert.equal((await edited.json()).target.target_key,first.target_key);
+    const recreated=await invoke("POST",{name:"Re-added",address:"old.example.test"});
+    assert.equal(recreated.status,201,"Old address must be reusable after edit");
+    const {target:second}=await recreated.json();
+    assert.notEqual(second.target_key,first.target_key);
+    assert.match(second.target_key,/^custom_[0-9a-f]{24}$/);
+    assert.equal(second.sync_status,"pending");
+    assert.equal(sitesDb.prepare("SELECT address FROM network_ping_targets WHERE target_key=?").get(first.target_key).address,"new.example.test");
+    assert.equal(sitesDb.prepare("SELECT target_key FROM network_custom_ping_samples WHERE event_id='old-event'").get().target_key,first.target_key);
+    assert.equal((await invoke("POST",{address:"OLD.EXAMPLE.TEST"})).status,409);
+    assert.equal((await invoke("PATCH",{id:second.id,address:"new.example.test"})).status,409);
+    const list=await invoke("GET");assert.equal(list.status,200);
+    const {targets}=await list.json();assert.equal(targets.length,2);
+    assert.equal(targets.find(t=>t.id===second.id).sync_status,"pending");
+    assert.equal(sitesDb.prepare("SELECT COUNT(*) AS n FROM erp_audit_logs").get().n,3);
+    assert.equal(sitesDb.prepare("SELECT action FROM erp_audit_logs WHERE entity_id=?").get(second.target_key).action,"network_ping_target_created");
+    assert.equal(sitesDb.prepare("PRAGMA foreign_key_check").all().length,0);
+  } finally {sitesDb.close();}
+}
+
 console.log("Packet loss target normalization, ACK, administrator mutation, read access and ticket boundary regressions passed");
