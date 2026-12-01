@@ -35,16 +35,24 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const now=seconds(),scope=[t,id,d.revision,hash];
  const valid="EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1)";
  if(b.op==="poll"){
+ // Resolve and seal the scoped read credential before acquiring a job lease.
+ // A credential failure must not leave a running operation behind.
+ const credentials={ro:await readSecret(env,t,d,"ro"),rw:null};
+ const envelope=await transportEnvelope(token,id,credentials);
  const lease=crypto.randomUUID();
  const results=await db.batch<Record<string,unknown>>([
- db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND operation='probe' AND status IN ('pending','running')").bind(t,id,d.revision),
- db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running' AND lease_until<?").bind(t,id,now),
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND operation='probe' AND status IN ('pending','running') AND "+valid).bind(t,id,d.revision,...scope),
+ db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running' AND lease_until<? AND "+valid).bind(t,id,now,...scope),
  db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+valid+`
  AND id=(SELECT id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND operation='probe' AND ?=1
  ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running')
- RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...scope,t,id,d.revision,d.snmp_ro_enabled,t,id)]);
- const job=results[2].results[0];const credentials={ro:await readSecret(env,t,d,"ro"),rw:null};
- return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,envelope:await transportEnvelope(token,id,credentials),job:job?{...job,lease}:null};
+ RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...scope,t,id,d.revision,d.snmp_ro_enabled,t,id),
+ db.prepare("SELECT "+valid+" AS authorized").bind(...scope)]);
+ // Reject stale/revoked assignments even when no job was leased. Every
+ // queue mutation above uses the same current authorization predicate.
+ if(results.length!==4||results.some(r=>r.success!==true)||(results[3].results[0] as {authorized?:unknown}|undefined)?.authorized!==1)return unavailable(409,"Device settings changed.");
+ const job=results[2].results[0];
+ return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,envelope,job:job?{...job,lease}:null};
  }
  if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");
  // A legacy collector may still request authorization; never grant it.

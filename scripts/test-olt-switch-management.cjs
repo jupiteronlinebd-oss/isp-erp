@@ -69,6 +69,28 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  } finally {db.batch=originalBatch;raw.prepare('UPDATE network_olt_switches SET revision=2 WHERE id=?').run(id)}
  assert.equal(raw.prepare('SELECT oper_status FROM network_olt_switches WHERE id=?').get(id).oper_status,'online');
  const readings=await inspect(env,s,id);assert.equal(readings.connected_onus[0].customer_name,'permitted');assert.equal(readings.pon_ports.length,1);
+ // Revocation/edit between the authenticated lookup and poll batch must not
+ // cancel, expire or lease any probe, or release the cached credential.
+ const raceInsert=raw.prepare("INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,status,requested_at,lease_until) VALUES(?,?,?,?,?,'probe',?,?,?)");
+ raceInsert.run(s.tenant,id,'race-pending',s.actor.staffId,3,'pending',at,null);
+ raceInsert.run(s.tenant,id,'race-expired',s.actor.staffId,2,'running',at,at-1);
+ const raceSnapshot=()=>raw.prepare("SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? ORDER BY id").all(s.tenant,id);
+ const beforeRace=raceSnapshot();
+ for(const [column,value] of [['revision',3],['collector_hash','revoked-fixture'],['archived_at',at],['snmp_ro_enabled',0]]){
+  const original=raw.prepare('SELECT '+column+' AS v FROM network_olt_switches WHERE id=?').get(id).v;
+  try {
+   db.batch=async items=>{raw.prepare('UPDATE network_olt_switches SET '+column+'=? WHERE id=?').run(value,id);return originalBatch.call(db,items)};
+   await assert.rejects(agent('poll'),status(409));
+   assert.deepEqual(raceSnapshot(),beforeRace);
+  } finally {db.batch=originalBatch;raw.prepare('UPDATE network_olt_switches SET '+column+'=? WHERE id=?').run(original,id)}
+ }
+ const savedCredential=raw.prepare('SELECT snmp_ro_community_enc AS v FROM network_olt_switches WHERE id=?').get(id).v;
+ try {
+  raw.prepare('UPDATE network_olt_switches SET snmp_ro_community_enc=NULL WHERE id=?').run(id);
+  await assert.rejects(agent('poll'),status(409));
+  assert.deepEqual(raceSnapshot(),beforeRace);
+ } finally {raw.prepare('UPDATE network_olt_switches SET snmp_ro_community_enc=? WHERE id=?').run(savedCredential,id)}
+ raw.prepare("DELETE FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id IN ('race-pending','race-expired')").run(s.tenant,id);
  const spec={revision:2,request_id:'unique-00112233',kind:'onu',key:'1.2',operation:'admin',value:'up'};
  await assert.rejects(mutate(env,s,id,'snmp-write',spec),status(403));
  assert.equal(raw.prepare('SELECT count(*) n FROM network_olt_operations').get().n,0);
