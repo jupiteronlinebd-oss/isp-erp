@@ -9,9 +9,9 @@ const source=fs.readFileSync('app/components/SessionLocationGuard.tsx','utf8');
 const compiled=ts.transpileModule(source,{fileName:'SessionLocationGuard.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true});
 assert.equal(compiled.diagnostics?.length||0,0);
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await new Promise(resolve=>setImmediate(resolve));};
-function monitor({gps='error',permission='unsupported',required=true,getStatus=200,getBody,postStatus=200,postBody,offline=false,getMode='normal',language='en',initialWarning=false}={}){
- let now=1_800_000_000_000,gpsMode=gps,networkOffline=offline,statusMode=getMode;
- const calls=[],gpsCalls=[],redirects=[],warnings=[],effects=[],timers=new Map(),timeouts=new Map(),listeners=new Map(),pendingGets=[];
+function monitor({gps='error',permission='unsupported',required=true,getStatus=200,getBody,postStatus=200,postBody,offline=false,getMode='normal',postMode='normal',language='en',initialWarning=false}={}){
+ let now=1_800_000_000_000,gpsMode=gps,networkOffline=offline,statusMode=getMode,verificationMode=postMode;
+ const calls=[],gpsCalls=[],redirects=[],warnings=[],effects=[],timers=new Map(),timeouts=new Map(),listeners=new Map(),pendingGets=[],pendingPosts=[];
  let timerId=0;
  class Clock extends Date{static now(){return now;}}
  const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:event=>listeners.delete(event)};
@@ -37,13 +37,14 @@ function monitor({gps='error',permission='unsupported',required=true,getStatus=2
    if(networkOffline)throw Error('fixture offline');
    const post=options.method==='POST';
    if(!post&&statusMode==='hold')return new Promise(resolve=>pendingGets.push(resolve));
+   if(post&&verificationMode==='hold')return new Promise(resolve=>pendingPosts.push(resolve));
    return Response.json(post?(postBody??{success:true,required}):(getBody??{success:true,required}),{status:post?postStatus:getStatus});
   }
  });
  const rendered=exports.default();assert.equal(effects.length,1);
  const cleanup=effects[0]();
- return{calls,gpsCalls,redirects,warnings,timers,timeouts,listeners,rendered,cleanup,pendingGets,
-  setGps:mode=>{gpsMode=mode;},setOffline:value=>{networkOffline=value;},setGetMode:mode=>{statusMode=mode;},
+ return{calls,gpsCalls,redirects,warnings,timers,timeouts,listeners,rendered,cleanup,pendingGets,pendingPosts,
+  setGps:mode=>{gpsMode=mode;},setOffline:value=>{networkOffline=value;},setGetMode:mode=>{statusMode=mode;},setPostMode:mode=>{verificationMode=mode;},
   async advance(ms){now+=ms;for(const [id,{fn,due}] of [...timeouts])if(due<=now){timeouts.delete(id);fn();}for(const {fn}of [...timers.values()])fn();await flush();},
   async visibility(value){document.visibilityState=value;listeners.get('visibilitychange')?.();await flush();}
  };
@@ -156,6 +157,47 @@ await flush();
 assert.equal(m.redirects.length,0,'Superseded status response cannot log out a valid session');
 m.cleanup();
 
+// A fresh GPS fix can still be followed by a stalled verification POST.
+// Superseded HTTP responses must not end the session or unlock a newer attempt.
+m=monitor({gps:'success',postMode:'hold'});await flush();
+assert.equal(m.pendingPosts.length,1,'Initial GPS verification POST is held');
+await m.advance(20_000);
+assert.equal(m.pendingPosts.length,1,'A pending POST is not retried before the watchdog');
+await m.advance(20_000);
+assert.equal(m.pendingPosts.length,2,'The watchdog retries a stalled location POST');
+m.pendingPosts[0](Response.json({success:false,should_logout:true},{status:401}));await flush();
+assert.equal(m.redirects.length,0,'A superseded POST response cannot revoke a newer browser attempt');
+await m.advance(20_000);
+assert.equal(m.pendingPosts.length,2,'The old POST finally must not release the newer attempt');
+m.pendingPosts[1](Response.json({success:true,required:true}));await flush();
+assert.equal(m.warnings.at(-1),false,'Only the current successful POST confirms recovery');
+await m.advance(20_000);
+assert.equal(m.pendingPosts.length,3);
+m.pendingPosts[2](Response.json({success:false,should_logout:true},{status:403}));await flush();
+assert.deepEqual(m.redirects,['/login?reason=session_expired'],'Current explicit revocation remains authoritative');
+m.cleanup();
+
+// A previous foreground's response must not overwrite a current error notice.
+m=monitor({gps:'success',postMode:'hold'});await flush();
+await m.visibility('hidden');await m.visibility('visible');
+assert.equal(m.pendingPosts.length,2,'Foreground status recheck starts a fresh GPS verification POST');
+m.pendingPosts[1](Response.json({success:false,retryable:true},{status:503}));await flush();
+assert.equal(m.warnings.at(-1),true);
+m.pendingPosts[0](Response.json({success:true,required:true}));await flush();
+assert.equal(m.warnings.at(-1),true,'Late pre-background success cannot clear the current retry warning');
+assert.equal(m.redirects.length,0);
+m.setPostMode('normal');await m.advance(20_000);
+assert.equal(m.warnings.at(-1),false,'A current server-verified POST clears the retry warning');
+m.cleanup();
+
+// Unmounting also invalidates a previously submitted location POST response.
+m=monitor({gps:'success',postMode:'hold'});await flush();
+const warningCountAfterPost=m.warnings.length;
+m.cleanup();
+m.pendingPosts[0](Response.json({success:false,should_logout:true},{status:401}));await flush();
+assert.equal(m.redirects.length,0,'An unmounted guard cannot initiate login navigation');
+assert.equal(m.warnings.length,warningCountAfterPost,'Unmounted responses cannot update the old guard');
+
 // Foreground restoration must start a new GET immediately even when a
 // previous hidden-tab status request is unresolved.
 m=monitor({gps:'hold',getMode:'hold'});await flush();
@@ -234,4 +276,4 @@ for(const language of ['en','bn']){
  m=monitor({required:false,initialWarning:true,language});assert.equal(m.rendered.props.role,'status');
  assert.match(m.rendered.props.children,language==='bn'?/লোকেশন/:/Location verification/);m.cleanup();
 }
-console.log('PASS actual location guard: permission prompt/denied/rejected/stalled-preflight/synchronous-throw handling, stalled GPS watchdog, stale foreground callback rejection, bounded retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');
+console.log('PASS actual location guard: permission prompt/denied/rejected/stalled-preflight/synchronous-throw handling, stalled GPS/POST watchdog, stale POST/foreground response rejection, bounded retries, offline/background recovery, explicit revocation only, cleanup and bilingual status.');
