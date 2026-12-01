@@ -49,6 +49,10 @@ if [[ ${1:-} == qa ]]; then
   export VITE_JUPITERBD_RELEASE_SHA="$sha"
   export HOME="$qa" PLAYWRIGHT_BROWSERS_PATH="$qa/browser-cache"
   stage=dependencies; event started
+  /usr/bin/python3 -I -m venv --clear "$qa/schema-venv"
+  export ORACLE_SCHEMA_PYTHON="$qa/schema-venv/bin/python"
+  "$ORACLE_SCHEMA_PYTHON" -I -m pip --isolated --disable-pip-version-check install --only-binary=:all: -r scripts/oracle-deploy/schema-requirements.txt
+  "$ORACLE_SCHEMA_PYTHON" -I -m pip check
   npm ci --include=dev --include=optional --no-audit --no-fund
   # Match the pinned browser tool used by the repository's existing release tests.
   npm install --prefix "$qa/browser-tools" --no-save --ignore-scripts --no-audit --no-fund playwright@1.62.1

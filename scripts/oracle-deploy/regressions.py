@@ -9,8 +9,10 @@ root = Path.cwd()
 phase = sys.argv[1]
 after_build = {"test-worker-navigation.mjs", "test-portable-runtime.mjs",
                "test-client-registration.mjs", "test-client-import-browser.mjs"}
+schema_test = "test-white-label-schema.py"
 files = sorted([*root.glob("scripts/test-*"), *root.glob("tests/*.test.ts"),
-                *root.glob("apps/control-plane/test*"), root/"tools/oracle-receiver/test_receiver.py"])
+                *root.glob("apps/control-plane/test*"), root/"tools/oracle-receiver/test_receiver.py"],
+               key=lambda path: (path.name != schema_test, path))
 for f in files:
     if f.suffix not in {".mjs", ".cjs", ".ts", ".py"} or f.name == "test-settings-sidebar-resize.cjs":
         continue  # invoked by the client-roster Chromium suite
@@ -22,7 +24,9 @@ for f in files:
     if f.suffix == ".ts":
         cmd.append("--test")
     invocation = [*cmd, rel]
-    if f.name == "test-r5-monitor-import.py":
+    if f.name == schema_test:
+        invocation = [os.environ.get("ORACLE_SCHEMA_PYTHON", sys.executable), "-I", rel]
+    elif f.name == "test-r5-monitor-import.py":
         invocation = ["bash", "scripts/oracle-deploy/chr-regression.sh"]
     result = subprocess.run(invocation, timeout=1200)
     if result.returncode:

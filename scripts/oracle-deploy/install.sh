@@ -59,6 +59,15 @@ if [[ ! -f "$etc/github-read" ]]; then
 fi
 stage="installing release tools"
 echo "Oracle installer: installing release tools"
+# The QA account creates its own virtual environment. Ubuntu ships ensurepip
+# separately from the system interpreter.
+if ! /usr/bin/python3 -I -c 'import venv, ensurepip' 2>/dev/null; then
+  stage="installing Ubuntu python3-venv"
+  apt-get -o DPkg::Lock::Timeout=120 update
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends python3-venv
+  /usr/bin/python3 -I -c 'import venv, ensurepip'
+  stage="installing release tools"
+fi
 install -m 0644 "$src/scripts/oracle-auto-deploy.sh" "$lib/"
 install -m 0644 "$src/scripts/oracle-deploy/repository.sh" "$lib/"
 for file in preflight.py events.py regressions.py; do install -m 0644 "$src/scripts/oracle-deploy/$file" "$lib/"; done
