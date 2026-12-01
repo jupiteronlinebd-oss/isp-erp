@@ -1,10 +1,38 @@
 #!/usr/bin/env bash
-# Cloudflare Workers Builds: offline test/build only. No deployment or migrations.
+# ERP_DIRECT_CI_CONTRACT=1
+# Canonical offline test/build: legacy Workers Builds or provisioned direct CI.
+# ERP_CI_MODE=direct never installs dependencies, uploads or migrates anything.
 # Initial connected Workers Builds validation; version upload only (not production activation).
 # Test entrypoints reused from the reviewed github-ubuntu-deploy and fast-erp-checks workflows.
 # Keep this list aligned with the existing workflow gates.
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
+ci_mode="${ERP_CI_MODE:-legacy}"
+case "$ci_mode" in
+  legacy|direct) ;;
+  *) echo "Unsupported ERP_CI_MODE; expected legacy or direct." >&2; exit 1 ;;
+esac
+ci_stage() {
+  if [[ "$ci_mode" == direct ]]; then
+    printf 'ERP_CI_STAGE %s/%s\n' "$1" "$2"
+  fi
+}
+if [[ "$ci_mode" == direct ]]; then
+  export WRANGLER_SEND_METRICS=false
+  # The direct controller supplies an isolated, credential-free environment.
+  # Refuse common deployment credentials rather than silently carrying them
+  # into application tests. This check is not a substitute for host isolation.
+  for credential_name in CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL CF_API_TOKEN CF_API_KEY CF_EMAIL WRANGLER_API_TOKEN; do
+    if [[ -n "${!credential_name:-}" ]]; then
+      echo "Direct CI refuses Cloudflare deployment credentials." >&2
+      exit 1
+    fi
+  done
+  if compgen -G '.dev.vars*' >/dev/null || [[ -e .env || -e .env.local || -e .env.production || -e .env.production.local ]]; then
+    echo "Direct CI requires a checkout without local runtime environment files." >&2
+    exit 1
+  fi
+fi
 release_sha="$(git rev-parse HEAD)"
 if [[ ! "$release_sha" =~ ^[0-9a-f]{40}$ ]] || [[ -n "${WORKERS_CI_COMMIT_SHA:-}" && "$WORKERS_CI_COMMIT_SHA" != "$release_sha" ]]; then
   echo "Release SHA missing or mismatched; refusing to build."
@@ -15,13 +43,47 @@ echo "Checking ERP release $release_sha"
 node --version
 python3 --version
 node -e 'if(Number(process.versions.node.split(".")[0])!==22)throw Error("Node 22 required")'
+if [[ "$ci_mode" == direct ]]; then
+  # Resolve through CommonJS so the image's provisioned NODE_PATH is supported.
+  # A real launch checks both Playwright's headless browser and its OS libraries.
+  BROWSER_BIN="$(node --input-type=commonjs <<'DIRECT_CI_PREFLIGHT'
+const fs = require('node:fs');
+const { registerHooks } = require('node:module');
+const { DatabaseSync } = require('node:sqlite');
+if (typeof registerHooks !== 'function' || typeof DatabaseSync !== 'function') {
+  throw new Error('Direct CI requires Node 22 with registerHooks and node:sqlite');
+}
+const db = new DatabaseSync(':memory:');
+db.prepare('SELECT 1').get();
+db.close();
+const { chromium } = require('playwright');
+const binary = process.env.BROWSER_BIN || chromium.executablePath();
+fs.accessSync(binary, fs.constants.X_OK);
+(async () => {
+  const browser = await chromium.launch({ headless: true, timeout: 15000, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  await browser.close();
+  process.stdout.write(binary);
+})().catch(() => {
+  console.error('Provisioned Chromium could not launch; direct CI is blocked.');
+  process.exitCode = 1;
+});
+DIRECT_CI_PREFLIGHT
+)"
+  export BROWSER_BIN
+else
 npm install --include=optional --no-audit --no-fund
 npm install --no-save --package-lock=false --ignore-scripts playwright@1.62.1
 # Managed Workers Builds cannot sudo/su to install OS packages.
 # Download the pinned headless browser as the current user; keep the browser test mandatory.
 npx playwright install --only-shell chromium
+fi
 
+ci_stage typecheck start
 npm run typecheck
+ci_stage typecheck success
+ci_stage tests start
+python3 scripts/test-direct-ubuntu-ci.py
+python3 scripts/test-direct-ci-canonical.py
 node scripts/test-international-foundation.mjs
 node scripts/test-tenant-first-installation.mjs
 node scripts/test-export-clean-source.mjs
@@ -79,6 +141,10 @@ node scripts/test-global-search.mjs
 node scripts/test-support-assistant.mjs
 node scripts/test-fiber-gis.mjs
 node scripts/test-monitoring-profile.mjs
+node scripts/test-backup-isolated.mjs
+node scripts/test-backup-d1-verify.mjs
+node scripts/test-backup-d1-export.mjs
+node scripts/test-network-config-backup.mjs
 node scripts/test-expired-portal.cjs
 node --experimental-vm-modules scripts/test-record-archive-scope.mjs
 node --experimental-vm-modules scripts/test-customer-nid-documents.mjs
@@ -103,6 +169,7 @@ python3 apps/control-plane/test_registry.py
 node apps/control-plane/test-entitlements.mjs
 node apps/control-plane/test-worker.mjs
 node scripts/test-saas-paybill.mjs
+node scripts/test-phase2-business.mjs
 node scripts/test-mobile-client-optional-data.mjs
 node scripts/test-mobile-native-role-navigation.mjs
 python3 scripts/test-mikrotik-service-state-schema.py
@@ -114,6 +181,7 @@ python3 scripts/test-oracle-mikrotik-api-config.py
 python3 scripts/test-oracle-host.py
 node scripts/test-oracle-host-installer.mjs
 node scripts/test-oracle-setup-ui.cjs
+node scripts/test-turbo-boost.mjs
 node scripts/test-bill-receive-customizer.cjs
 node scripts/test-mikrotik-router-records.cjs
 node scripts/test-mikrotik-workspace.cjs
@@ -126,6 +194,7 @@ python3 scripts/test-reseller-wallets.py
 python3 scripts/test-inventory-pos.py
 node scripts/test-field-dispatch.mjs
 python3 scripts/test-accounting-journal.py
+node scripts/test-accounting-corrections.mjs
 node scripts/test-installation-recovery.mjs
 node scripts/test-router-agent-upgrade.mjs
 node scripts/test-mikrotik-frozen-v7.mjs
@@ -140,6 +209,11 @@ node scripts/test-jupiter-reference-ui.mjs
 node scripts/test-new-client-reference-fields.mjs
 node scripts/test-kyc-document-detection.mjs
 node scripts/test-month-end-inactivity.mjs
+# Direct CI uses the provisioned ARM64-compatible browser and the same tests.
+if [[ "$ci_mode" == direct ]]; then
+  node scripts/test-olt-switch-browser.cjs
+  node scripts/test-client-roster-browser.cjs
+else
 # Cloudflare Ubuntu 24.04 has no root access and omits Chromium shared libraries.
 # Fetch authenticated Ubuntu packages into a temporary user-owned directory.
 # Do not install host packages, relax APT authentication, or skip visual tests.
@@ -223,10 +297,14 @@ FONTCONFIG_EOF
   node scripts/test-olt-switch-browser.cjs
   node scripts/test-client-roster-browser.cjs
 )
+fi
+ci_stage tests success
+ci_stage build start
 npm run build
 node scripts/test-worker-navigation.mjs
 node scripts/test-portable-runtime.mjs
 node scripts/test-sidebar-menu.cjs
+ci_stage build success
 echo "All configured web ERP release checks and builds passed: $release_sha"
 # Workers Builds performs a separate version upload. Do not add wrangler deploy,
 # D1 migrations, secret rotation or device/collector operations here.
