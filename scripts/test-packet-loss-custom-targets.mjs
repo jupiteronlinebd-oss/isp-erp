@@ -89,6 +89,37 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   assert.equal(sites[0].sync_status,"pending");
 }
 
+// SQLite requires integer LIMIT/OFFSET even when the HTTP query supplies a fraction.
+// Evaluate the exact pagination declaration in the actual history handler.
+{
+  const begin=route.indexOf("async function handlePacketLossHistory(");
+  const declaration=route.slice(begin).split("\n").find(line=>line.includes("const url=new URL(request.url),limit="));
+  assert.ok(begin>=0&&declaration,"History pagination must come from the real handler");
+  const pagination=runInNewContext("(request)=>{"+declaration+"\nreturn {limit,offset};}",{URL});
+  const db=new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE samples(id INTEGER PRIMARY KEY); INSERT INTO samples VALUES(1),(2),(3),(4)");
+    const query=db.prepare("SELECT id FROM samples ORDER BY id LIMIT ? OFFSET ?");
+    for(const [q,expectedLimit,expectedOffset,ids] of [
+      ["",100,0,[1,2,3,4]],
+      ["limit=2&offset=1",2,1,[2,3]],
+      ["limit=2.5&offset=1.5",2,1,[2,3]],
+      ["limit=0.5&offset=-1.5",1,0,[1]],
+      ["limit=0&offset=0",100,0,[1,2,3,4]],
+      ["limit=bad&offset=bad",100,0,[1,2,3,4]],
+      ["limit=Infinity&offset=Infinity",200,100000,[]],
+      ["limit=-Infinity&offset=-Infinity",1,0,[1]],
+      ["limit=999&offset=999999",200,100000,[]],
+      ["limit=-3&offset=-2",1,0,[1]]
+    ]){
+      const {limit,offset}=pagination(new Request("https://erp.example.test/api/network-ingest/packet-loss?"+q));
+      assert.equal(limit,expectedLimit,q);
+      assert.equal(offset,expectedOffset,q);
+      assert.deepEqual(query.all(limit,offset).map(row=>row.id),ids,q);
+    }
+  } finally {db.close();}
+}
+
 // Isolated SQLite proof: a valid event from one router cannot mark a globally
 // configured site as synced for every active router. Confirm the raw ping
 // destination and receipt time, not a DB-side fallback or stale sample.
