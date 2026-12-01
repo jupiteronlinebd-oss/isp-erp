@@ -94,7 +94,11 @@ def private_session(version, credential):
 
 def target(policy, cfg):
     host = policy["host"].strip().lower()
-    if host != cfg["allowed_host"].strip().lower() or policy["port"] != positive(cfg["allowed_port"]):
+    local_port = positive(cfg["allowed_port"])
+    remote_port = positive(policy["port"])
+    if local_port > 65535 or remote_port > 65535:
+        raise ValueError("Device port must be between 1 and 65535")
+    if host != cfg["allowed_host"].strip().lower() or remote_port != local_port:
         raise ValueError("Device endpoint differs from approved local assignment")
     if ":" in host:
         return "udp6:[" + str(ipaddress.IPv6Address(host)) + "]:" + str(policy["port"])

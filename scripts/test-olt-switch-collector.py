@@ -91,6 +91,27 @@ class CollectorTests(unittest.TestCase):
                     worker.verify_pinned_identity(self.policy, cfg, {})
             read.assert_not_called()
 
+    def test_strict_custom_device_port(self):
+        for remote, local, expected in (
+                (1, 1, True), (5161, 5161, True), (65535, 65535, True),
+                (65536, 65536, False), (True, 1, False), (1, True, False),
+                (5161.0, 5161, False), (5161, 5161.0, False),
+                ("5161", 5161, False), (5161, "5161", False),
+                (0, 0, False), (-1, -1, False), (5162, 5161, False)):
+            with self.subTest(remote=remote, local=local):
+                policy = {**self.policy, "port": remote}
+                cfg = {**self.cfg, "allowed_port": local}
+                if expected:
+                    self.assertEqual(worker.target(policy, cfg), "udp:olt.example:" + str(remote))
+                else:
+                    with self.assertRaises(ValueError):
+                        worker.target(policy, cfg)
+        self.assertEqual(worker.target({**self.policy, "host": "2001:db8::1"},
+                                       {**self.cfg, "allowed_host": "2001:db8::1"}),
+                         "udp6:[2001:db8::1]:5161")
+        self.assertEqual(worker.target({**self.policy, "host": "OLT.Example"}, self.cfg),
+                         "udp:olt.example:5161")
+
     def test_foreign_device(self):
         with self.assertRaises(ValueError):
             worker.target({**self.policy,"host":"another.invalid"},self.cfg)
