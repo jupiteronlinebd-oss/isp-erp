@@ -447,7 +447,11 @@ async function handleNetworkPingTargets(request:Request,env:Env,session:StaffSes
  }
  const existing=await env.DB.prepare("SELECT id FROM network_ping_targets WHERE address=?").bind(address).first<any>();
  if(existing)return Response.json({success:false,error:"Site already exists"},{status:409});
- const targetKey="custom_"+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(address)))).slice(0,12).map(v=>v.toString(16).padStart(2,"0")).join("");
+ // A renamed site keeps its original key for historical samples. Reusing its old address needs a fresh key.
+ let targetKey="custom_"+Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(address)))).slice(0,12).map(v=>v.toString(16).padStart(2,"0")).join("");
+ if(await env.DB.prepare("SELECT id FROM network_ping_targets WHERE target_key=?").bind(targetKey).first<any>()){
+  targetKey="custom_"+Array.from(crypto.getRandomValues(new Uint8Array(12))).map(v=>v.toString(16).padStart(2,"0")).join("");
+ }
  await env.DB.batch([
   env.DB.prepare("INSERT INTO network_ping_targets(name,address,target_key,created_by) VALUES(?,?,?,?)").bind(name,address,targetKey,session.staffId),
   env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) VALUES(?,?,?,?,?,?)")
