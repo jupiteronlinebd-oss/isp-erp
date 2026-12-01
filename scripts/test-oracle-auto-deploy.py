@@ -17,6 +17,7 @@ class DeployTests(unittest.TestCase):
         self.bash=shutil.which("bash") or r"C:\Program Files\Git\bin\bash.exe"
         for d in ("repo","bin","pub","qa/source/build/server","lib/wrangler","credentials"):
             (self.root/d).mkdir(parents=True)
+        shutil.copyfile(SCRIPTS/"oracle-deploy/repository.sh", self.root/"lib/repository.sh")
         for name in ("cloudflare-token","cloudflare-account"):
             (self.root/"credentials"/name).write_text("fixture")
         (self.root/"release.lock").touch()
@@ -27,7 +28,7 @@ class DeployTests(unittest.TestCase):
             script=script.replace(original,'"$FIXTURE/'+target+'"')
         (self.root/"run.sh").write_bytes(script.encode())
         mocks={
-            "git": 'case "$*" in *get-url*) echo https://github.com/jupiteronlinebd-oss/isp-erp.git;; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *) exit 20;; esac',
+            "git": 'case "$*" in *get-url*) printf "%s\\n" "${CHECKOUT_URL:-https://github.com/jupiteronlinebd-oss/isp-erp.git}";; *ls-remote*) printf "%s\\trefs/heads/main\\n" "$REV";; *) exit 20;; esac',
             "systemctl": 'echo qa >> "$FIXTURE/calls"; test -z "$FAIL_QA" || exit 1; echo "$REV" > "$FIXTURE/qa/qualified"',
             "npx": 'echo publish >> "$FIXTURE/calls"; test -z "$AMBIGUOUS" || exit 1; echo "$REV" > "$FIXTURE/live"',
             "curl": 'echo "HTTP/2 200"; old=0000000000000000000000000000000000000000; if test -f "$FIXTURE/live"; then old=$(cat "$FIXTURE/live"); fi; echo "X-Jupiter-Release-SHA: $old"',
@@ -46,6 +47,19 @@ class DeployTests(unittest.TestCase):
         return subprocess.run([self.bash,"-c",command,"fixture",mode],env=env,cwd=self.root,capture_output=True,timeout=30)
     def calls(self):
         return (self.root/"calls").read_text().splitlines()
+    def test_owner_ssh_checkout(self):
+        for url in ("git@github.com:jupiteronlinebd-oss/isp-erp.git",
+                    "github.com:jupiteronlinebd-oss/isp-erp",
+                    "ssh://git@github.com:22/jupiteronlinebd-oss/isp-erp"):
+            result=self.invoke(CHECKOUT_URL=url)
+            self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.calls().count("publish"),1)
+    def test_wrong_repo_is_rejected_before_fetch(self):
+        for url in ("git@github.com:other/isp-erp.git","https://example.net/jupiteronlinebd-oss/isp-erp.git","https://github.com/jupiteronlinebd-oss/isp-erp.git\nhttps://elsewhere.invalid/repo"):
+            result=self.invoke(CHECKOUT_URL=url)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn(b"Expected one GitHub",result.stderr)
+            self.assertFalse((self.root/"calls").exists())
     def test_tests_and_schema_must_pass_before_publish(self):
         self.assertNotEqual(self.invoke(FAIL_QA="1").returncode,0)
         self.assertEqual(self.invoke().returncode,0)

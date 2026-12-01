@@ -12,9 +12,7 @@ stage=fetch
 sha=unknown
 event() { python3 -I "$lib/events.py" "$STATE_DIRECTORY" "$sha" "$stage" "$1"; }
 trap 'event failed' ERR
-verify_origin() {
-  [[ "$(git -c safe.directory="$repo" -C "$repo" remote get-url origin)" == "$origin" ]]
-}
+. "$lib/repository.sh"
 remote_head() {
   git -c credential.helper= ls-remote --exit-code "$origin" refs/heads/main | awk '$2=="refs/heads/main"{print $1}'
 }
@@ -23,7 +21,7 @@ live_sha() {
     tr -d '\r' | awk '/^HTTP\//{status=$2;sha=""} tolower($1)=="x-jupiter-release-sha:"{sha=$2} END{if(status ~ /^[23][0-9][0-9]$/ || status==401 || status==403) print sha}'
 }
 save() { printf '%s\n' "$2" > "$1.tmp"; mv -fT "$1.tmp" "$1"; }
-verify_origin
+check_erp_checkout "$repo"
 export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$lib/git-askpass.sh"
 export CI=1 WRANGLER_SEND_METRICS=false
 if [[ ${1:-} == qa ]]; then

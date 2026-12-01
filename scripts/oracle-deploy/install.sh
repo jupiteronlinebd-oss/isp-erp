@@ -2,20 +2,29 @@
 # Called from an exact, reviewed source archive by the one-time PowerShell bootstrap.
 set -Eeuo pipefail
 umask 077
+stage="bootstrap preflight"
+trap 'rc=$?; printf "Oracle installer stopped: %s (line %s, exit %s)\n" "$stage" "$LINENO" "$rc" >&2; exit "$rc"' ERR
+echo "Oracle installer: checking host and repository"
 src=$(cd "$(dirname "$0")/../.." && pwd -P)
+. "$src/scripts/oracle-deploy/repository.sh"
 sha=${1:?exact Git commit required}
 [[ $EUID == 0 && $sha =~ ^[0-9a-f]{40}$ ]]
 repo=/opt/jupiterbd/isp-erp
 lib=/usr/local/lib/jupiter-oracle-deploy
 etc=/etc/jupiter-oracle-deploy
-for tool in git node npm npx python3 flock systemctl systemd-sysusers pkcheck curl; do command -v "$tool" >/dev/null; done
-[[ -d "$repo" && -d /run/systemd/system && -d /etc/polkit-1/rules.d ]]
-node -e 'if (+process.versions.node.split(".")[0]<22) process.exit(1)'
-[[ "$(git -c safe.directory="$repo" -C "$repo" remote get-url origin)" == https://github.com/jupiteronlinebd-oss/isp-erp.git ]]
+for tool in git node npm npx python3 flock systemctl systemd-sysusers systemd-tmpfiles pkcheck curl runuser; do
+  command -v "$tool" >/dev/null || { echo "Missing in system PATH under sudo: $tool" >&2; exit 1; }
+done
+for dir in "$repo" /run/systemd/system /etc/polkit-1/rules.d; do
+  [[ -d "$dir" ]] || { echo "Required directory missing: $dir" >&2; exit 1; }
+done
+node -e 'if (+process.versions.node.split(".")[0]<22) { console.error("System Node 22+ required; found " + process.version); process.exit(1); }'
+check_erp_checkout "$repo"
 install -d -m 0755 "$lib"
 install -d -m 0700 "$etc"
 exec 9>"$etc/install.lock"
-flock -n 9
+flock -n 9 || { echo "Another Oracle installation is in progress" >&2; exit 1; }
+stage="release credentials"
 secret() {
   local name=$1 prompt=$2 pattern=$3 value
   if [[ -s "$etc/$name" ]]; then return; fi
@@ -35,7 +44,10 @@ if [[ ! -f "$etc/github-read" ]]; then
     secret github-read "GitHub repository contents read-only token" '^[a-zA-Z0-9_.-]{20,}$'
   fi
 fi
+stage="installing release tools"
+echo "Oracle installer: installing release tools"
 install -m 0644 "$src/scripts/oracle-auto-deploy.sh" "$lib/"
+install -m 0644 "$src/scripts/oracle-deploy/repository.sh" "$lib/"
 for file in preflight.py events.py regressions.py; do install -m 0644 "$src/scripts/oracle-deploy/$file" "$lib/"; done
 install -m 0755 "$src/scripts/oracle-deploy/git-askpass.sh" "$lib/"
 printf '%s\n' "$sha" | install -m 0644 /dev/stdin "$lib/baseline"
@@ -48,6 +60,7 @@ for user in jupiter-oracle-publish jupiter-oracle-qa; do
 done
 install -m 0644 "$src"/scripts/oracle-deploy/*.service "$src"/scripts/oracle-deploy/*.timer /etc/systemd/system/
 install -m 0644 "$src/scripts/oracle-deploy/70-jupiter-oracle-deploy.rules" /etc/polkit-1/rules.d/
+stage="collector host permissions"
 (umask 022; python3 -I "$src/scripts/mikrotik/collector-node.py" --prepare https://erp.jupiterbd.net)
 if [[ -s /etc/jupiter-collector-bridge/bridge.json ]]; then
   install -m 0644 "$src/scripts/mikrotik/collector-notification-bridge.mjs" /usr/local/lib/jupiter-collector-node/
@@ -65,6 +78,7 @@ systemd-tmpfiles --create /etc/tmpfiles.d/jupiter-oracle-release.conf
 # main only after this precise revision passes the same isolated Linux tests.
 owner=${SUDO_USER:?Run the bootstrap with sudo from the owner checkout}
 owner_git() { runuser -u "$owner" -- git -C "$repo" "$@"; }
+stage="checking main with the checkout owner's Git credentials"
 owner_git fetch --no-tags origin main
 if ! owner_git merge-base --is-ancestor "$sha" FETCH_HEAD; then
   owner_git merge-base --is-ancestor FETCH_HEAD "$sha" || { echo "main diverged; merge and qualify its new head" >&2; exit 1; }
@@ -78,13 +92,17 @@ if ! owner_git merge-base --is-ancestor "$sha" FETCH_HEAD; then
     runuser -u jupiter-oracle-publish -- chmod 0644 "$pub/$marker"
   done
   trap 'runuser -u jupiter-oracle-publish -- rm -f -- "$pub/bootstrap"' EXIT
+  stage="Oracle QA (jupiter-oracle-qa.service)"
+  echo "Oracle installer: running Linux QA for $sha"
   systemctl start jupiter-oracle-qa.service
   [[ "$(cat /var/lib/jupiter-oracle-qa/qualified)" == "$sha" ]]
+  stage="fast-forward push to main"
   owner_git push origin "$sha:refs/heads/main"
   runuser -u jupiter-oracle-publish -- rm -f -- "$pub/bootstrap"
   trap - EXIT
   flock -u 8
 fi
+stage="timer activation"
 systemctl enable --now jupiter-oracle-deploy.timer
 systemctl is-active --quiet jupiter-oracle-deploy.timer
 echo "Oracle timer active. Pair this host in Network > Ubuntu Collector using the printed ID."
