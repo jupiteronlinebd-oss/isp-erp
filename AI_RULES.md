@@ -279,3 +279,9 @@ Owner-approved on 2026-12-01 for Enterprise Phase-2 work. This directive takes p
 #### Owner clarification — local verification while Actions billing is locked
 
 On 2026-12-01 the owner identified the zero-job Actions failures as an organization billing lock and explicitly authorized **Oracle or local typecheck and unit tests** to finish Phase-2. Stop repeating Actions startup investigations for this known blocker. Use isolated fixtures without production data or external device/payment/SMS writes, record the actual test environment and results, and keep automatic workflow jobs pinned to the approved Oracle labels. A local pass must be reported as local verification, not as a successful GitHub Actions run. This permission does not authorize any Cloudflare Build, deployment, paid runner, paid API, live migration or change to Production Worker #1316.
+
+## Language & Communication Rule
+- Always reply to the user in clear Bangla or Banglish (Bengali written in English script) with concise, step-by-step explanations.
+
+## Language & Communication Rule
+- Always reply to the user in clear Bangla or Banglish with concise, step-by-step explanations.

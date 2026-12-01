@@ -9,6 +9,7 @@ export function canonicalRoute(route: string): string {
     case "network-olt-router-discovery-router-topology": return "network-router-topology";
     case "modules-mikrotik-telemetry-setup-mikrotik-agent-setup": return "modules-mikrotik-telemetry-setup";
     case "modules-mikrotik-telemetry-live-mikrotik-operations": return "modules-mikrotik-telemetry-live";
+    case "sms-management": return "sms-management";
     default: return route;
   }
 }
