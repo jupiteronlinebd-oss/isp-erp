@@ -37,6 +37,15 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  assert.deepEqual(JSON.parse(Buffer.from(decoded)),{ro:'fixture-read',rw:null});
  const at=Math.floor(Date.now()/1000);
  await agent('telemetry',{sampled_at:at,health:{oper_status:'online',cpu_usage_pct:22},ports:[{key:'1',kind:'pon',oper_status:'up'}],onus:[{key:'1.2',pppoe_username:'user',oper_status:'los',admin_status:'down',rx_power_dbm:-29}]});
+ // Same-timestamp divergent values must never overwrite an accepted observation.
+ const equalSample={sampled_at:at,health:{oper_status:'online',cpu_usage_pct:22},ports:[{key:'1',kind:'pon',oper_status:'up'}],onus:[{key:'1.2',pppoe_username:'user',oper_status:'los',admin_status:'down',rx_power_dbm:-29}]};
+ assert.deepEqual(await agent('telemetry',equalSample),{accepted:true});
+ const beforeEqual=()=>JSON.stringify(['network_olt_switches','network_olt_ports','network_olt_onus'].map(table=>raw.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()));
+ for(const conflicting of [{health:{oper_status:'offline'}},{ports:[{key:'1',kind:'pon',oper_status:'down'}]},{onus:[{...equalSample.onus[0],rx_power_dbm:-30}]},{health:equalSample.health,ports:[{key:'2',kind:'pon'}],onus:[{...equalSample.onus[0],rx_power_dbm:-30},{key:'1.3',oper_status:'online'}]}]){
+  const snapshot=beforeEqual();
+  await assert.rejects(agent('telemetry',{sampled_at:at,...conflicting}),status(409));
+  assert.equal(beforeEqual(),snapshot);
+ }
  // An HTTP success must not acknowledge an empty, stale, or superseded observation.
  await assert.rejects(agent('telemetry',{sampled_at:at}),status(400));
  await assert.rejects(agent('telemetry',{sampled_at:at-1,health:{oper_status:'offline'}}),status(409));
@@ -78,6 +87,12 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await mutate(env,s,id,'test-snmp',{revision:2,request_id:'probe-00112233'});const probe=(await agent('poll')).job;
  await agent('ack',{id:probe.id,lease:probe.lease,status:'verified',result:'Fixture · 12 days'});
  assert.equal(raw.prepare("SELECT status FROM network_olt_operations WHERE id=?").get(spec.request_id).status,"running");
+ const fullBatch={sampled_at:at+2,onus:Array.from({length:100},(_,i)=>({key:'9.'+i,rx_power_dbm:-20}))};
+ assert.deepEqual(await agent('telemetry',fullBatch),{accepted:true});
+ const beforeReplay=beforeEqual();
+ assert.deepEqual(await agent('telemetry',fullBatch),{accepted:true});
+ assert.equal(beforeEqual(),beforeReplay);
+ assert.equal(raw.prepare("SELECT count(*) n FROM network_olt_onus WHERE device_id=? AND onu_key LIKE '9.%'").get(id).n,100);
  await mutate(env,s,id,'save',{...input,snmp_rw_enabled:false,revision:2});
  const historical=raw.prepare("SELECT snmp_rw_enabled,snmp_rw_community_enc FROM network_olt_switches WHERE id=?").get(id);
  assert.equal(historical.snmp_rw_enabled,1);assert.equal(historical.snmp_rw_community_enc,"legacy-cipher-fixture");

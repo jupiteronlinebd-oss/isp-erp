@@ -77,16 +77,23 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  return JSON.stringify([...seen]);
  };
  const fresh="NOT EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND ?=1 AND last_sample>?) AND NOT EXISTS(SELECT 1 FROM network_olt_ports p JOIN json_each(?) k ON p.port_key=k.value WHERE p.tenant_id=? AND p.device_id=? AND p.last_sample>?) AND NOT EXISTS(SELECT 1 FROM network_olt_onus o JOIN json_each(?) k ON o.onu_key=k.value WHERE o.tenant_id=? AND o.device_id=? AND o.last_sample>?)";
- const freshArgs=[t,id,health?1:0,stamp,keys(ports),t,id,stamp,keys(onus),t,id,stamp];
- const guard=valid+" AND "+fresh;
+ const freshArgs:unknown[]=[t,id,health?1:0,stamp,keys(ports),t,id,stamp,keys(onus),t,id,stamp];
+ const normalized:Record<string,Input[]>={network_olt_ports:[],network_olt_onus:[]};
+ let guard=valid+" AND "+fresh;
  const sql:D1PreparedStatement[]=[];
- const insert=(table:string,names:string[],values:unknown[],index:string)=>{
- const cols=["tenant_id","device_id",index,...names,"last_sample"];
- sql.push(db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+cols.map(()=>"?").join(",")+" WHERE "+guard+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,...values,stamp,...scope,...freshArgs));
+ const build:(()=>D1PreparedStatement)[]=[];
+ const expectedChanges:number[]=[];
+ const insert=(table:string,names:string[],values:unknown[],_index:string)=>{
+ normalized[table].push(Object.fromEntries([["key",values[0]],...names.map((name,i)=>[name,values[i+1]])]));
  };
  if(health){
  const st=state(health.oper_status,["online","offline","unknown"]);
- sql.push(db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1 AND (last_sample IS NULL OR last_sample<=?) AND "+fresh).bind(stamp,st,str(health.uptime_text),num(health.cpu_usage_pct,0,100),num(health.ram_usage_pct,0,100),num(health.temperature_c,-273,500),...scope,stamp,...freshArgs));
+ const h=[str(health.uptime_text),num(health.cpu_usage_pct,0,100),num(health.ram_usage_pct,0,100),num(health.temperature_c,-273,500)];
+ const hcols=["uptime_text","cpu_usage_pct","ram_usage_pct","temperature_c"];
+ guard+=" AND NOT EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND last_sample=? AND (oper_status IS NOT ? OR "+hcols.map(k=>"(? IS NOT NULL AND "+k+" IS NOT ?)").join(" OR ")+"))";
+ freshArgs.push(t,id,stamp,st,...h.flatMap(v=>[v,v]));
+ expectedChanges.push(1);
+ build.push(()=>db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1 AND (last_sample IS NULL OR last_sample<=?) AND "+guard).bind(stamp,st,...h,...scope,stamp,...scope,...freshArgs));
  }
  for(const [isOnu,rows] of [[false,ports],[true,onus]] as const)for(const row of rows){
  if(!row||typeof row!=="object"||!objectIndex(row.key))return fail();
@@ -94,10 +101,25 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if(isOnu)insert("network_olt_onus",["pon_key","serial","mac_address","pppoe_username",...common],[row.key,str(row.pon_key),str(row.serial),str(row.mac_address),str(row.pppoe_username),...values],"onu_key");
  else {if(!["pon","uplink","interface"].includes(row.kind))return fail();insert("network_olt_ports",["kind","name",...common],[row.key,row.kind,str(row.name),...values],"port_key")}
  }
+ // Every mutation must also reject a conflicting value at the same timestamp.
+ for(const [table,index] of [["network_olt_ports","port_key"],["network_olt_onus","onu_key"]]){
+ const rows=normalized[table];if(!rows.length)continue;
+ const names=Object.keys(rows[0]).filter(k=>k!=="key");
+ guard+=" AND NOT EXISTS(SELECT 1 FROM "+table+" p JOIN json_each(?) r ON p."+index+"=json_extract(r.value,'$.key') WHERE p.tenant_id=? AND p.device_id=? AND p.last_sample=? AND ("+names.map(k=>"p."+k+" IS NOT json_extract(r.value,'$."+k+"')").join(" OR ")+"))";
+ const payload=JSON.stringify(rows);
+ freshArgs.push(payload,t,id,stamp);
+ // One set-based UPSERT per table avoids repeating the full batch payload
+ // in a separate D1 statement for each ONU or port.
+ const cols=["tenant_id","device_id",index,...names,"last_sample"];
+ const values=["?","?","json_extract(r.value,'$.key')",...names.map(k=>"json_extract(r.value,'$."+k+"')"),"?"];
+ expectedChanges.push(rows.length);
+ build.push(()=>db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+values.join(",")+" FROM json_each(?) r WHERE "+guard+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,stamp,payload,...scope,...freshArgs));
+ }
+ for(const prepare of build)sql.push(prepare());
  // A guarded UPDATE/UPSERT may legitimately affect zero rows after revocation
  // or a newer measurement. Never report that batch as fully accepted.
  if(!sql.length)return fail();
  const results=await db.batch(sql);
- if(results.length!==sql.length||results.some(r=>r.success!==true||r.meta?.changes!==1))return unavailable(409,"Observation not fully applied.");
+ if(results.length!==sql.length||results.some((r,i)=>r.success!==true||r.meta?.changes!==expectedChanges[i]))return unavailable(409,"Observation not fully applied.");
  return {accepted:true};
 }
