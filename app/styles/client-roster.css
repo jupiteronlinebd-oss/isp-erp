@@ -1,5 +1,9 @@
 /* One responsive roster: the same permission-filtered fields and controls are
    used at desktop and phone widths. No hidden duplicate customer controls. */
+.client-roster-table:lang(bn) {
+  /* The bundled face covers Bengali glyphs. Other scripts use the selected ERP font. */
+  font-family: "Noto Sans Bengali", var(--font-family-base, system-ui, sans-serif);
+}
 .client-roster-wrap{--roster-ink:var(--jos-ink,#142440);--roster-muted:var(--jos-muted,#68778e);--roster-paper:var(--jos-paper,#fff);--roster-edge:var(--jos-line,#e1e7f2);color:var(--roster-ink);width:100%;min-width:0}
 .j-shell .j-content .client-roster-wrap{overflow:visible;max-width:100%;border:1px solid var(--roster-edge);border-radius:12px;background:var(--roster-paper);box-shadow:none}
 /* Beat the legacy list rule's :not([style]) specificity, including its 900px

@@ -1214,7 +1214,12 @@ async function main() {
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video`);
-        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        await settleLayout(page);
+        const bengaliFontLoaded = await page.evaluate(() =>
+          [...document.fonts].some(face => face.family.replace(/['"]/g, '') === 'Noto Sans Bengali' && face.status === 'loaded'));
+        assert.ok(bengaliFontLoaded, 'The Bengali roster renders with the bundled Bengali font');
         const measured=await metrics(page),table=page.locator('table.client-roster-table');
         const state=await page.evaluate(()=>({language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right,revision:window.__fixtureSavedState.view.revision,oldActions:window.__fixtureSavedState.raw.items.filter(item=>item.enabled&&['row','row-button'].includes(item.place)&&item.id!=='receive').map(item=>item.id)}));
         all.push({name,width,theme,scenario:'video',...measured,...state,errors});
@@ -1224,7 +1229,8 @@ async function main() {
         assert.equal(measured.rowCount,13);assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.equal(measured.directorySearches,1);assert.equal(measured.headerSearches,1);assert.equal(measured.legacyReceiveCount,0);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1);
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
-        assert.ok(Math.max(...measured.rowHeights)<=95,'Bengali saved-layout rows remain compact with stale/missing observations');
+        const tallest = Math.max(...measured.rowHeights);
+        assert.ok(tallest <= 95, `Bengali saved-layout rows must fit 95px with stale/missing observations. Measured ${tallest}px. Cells: ${JSON.stringify(measured.tallestRowCells)}`);
         assert.equal(await table.locator('details[open]').count(),0,'Row diagnostics are closed initially, matching the video');
         assert.equal(await table.locator('tbody input[type="checkbox"]').count(),13,'All three list pages retain one selection control per customer');
         assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight groups appear on all three pages');
