@@ -54,8 +54,9 @@ export default function ClientSupportAssistant(){
     if(inFlight.current)return;
     inFlight.current=true;setBusy(true);
     try{
-      const r=await fetch("/api/client/support-assistant",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:hide?"hide":"edit",requestId:id,message:revision})});
-      if(!r.ok)throw Error(bn?"মেসেজটি লক করা আছে।":"Message could not be changed.");
+      const r=await fetch("/api/client/support-assistant",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:hide?"hide":"edit",requestId:id,message:revision,language})});
+      const result=await r.json() as {error?:string};
+      if(!r.ok)throw Error(result.error||(bn?"মেসেজটি পরিবর্তন করা যায়নি।":"Message could not be changed."));
       setMessages(old=>old.map(m=>m.sender==="customer"&&m.request_id===id?{...m,revision:1,edited_message:hide?null:revision}:m));
       setEditing(null);
     }catch(e){setNotice(e instanceof Error?e.message:"Request failed");}finally{inFlight.current=false;setBusy(false);}

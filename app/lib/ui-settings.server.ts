@@ -2,8 +2,8 @@ import {canonicalMenu,menuAliases,type MenuAliases} from "./sidebar-menu";
 import {sidebarTenant,menuState,readMenu,draftMenuWrite,revisionMenuWrite,revisionNavigation} from "./sidebar-store.server";
 import type {PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
-import {mikrotikMenuItems} from "./ui-navigation";
-import {destinations,routeKey as pathKey,label,defaultMenu,defaultMenuAliases,defaultUi,capability,type StaffUi} from "./ui-catalog";
+import {mikrotikMenuItems,supportMasterKey,supportWorkspacePath} from "./ui-navigation";
+import {destinations,routeKey as pathKey,label,defaultMenu,defaultMenuAliases,defaultUi,supportMasterMenu,supportMenuAliases,capability,type StaffUi} from "./ui-catalog";
 import {safeBillReceiveDesign} from "./bill-receive-design";
 import {validateUi} from "./ui-contract";
 import type {UiConfig,UiNavItem} from "./ui-types";
@@ -52,14 +52,15 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
  const mayVisit=(key:string|null)=>{
    if(!key)return false;
    const path=destinations[key]?.path;
-   if(!path||hiddenRoutes.has(path))return false;
+   if(!path||hiddenRoutes.has(path)||hiddenRoutes.has(path.split(/[?#]/)[0]))return false;
+   const pathname=path.split(/[?#]/)[0];
    if(staff.role==="admin"||staff.role==="super_admin")return true;
    // This page's loader authorizes any permitted graph category; the Worker
    // intentionally has no single permission for it.
-   if(path==="/support/noc")return staff.role==="technician"||hasPermission(staff,"tickets.manage");
+   if(pathname===supportWorkspacePath)return staff.role==="technician"||hasPermission(staff,"tickets.manage");
    if(path==="/network/olt-switch")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
    if(path==="/network/traffic-graphs")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
-   const p=permissionFor?.(path,"GET");
+   const p=permissionFor?.(pathname,"GET");
    return p?hasPermission(staff,p):path==="/my-profile"||path==="/customers/requests"&&hasPermission(staff,"customers.view");
  };
  // Keep previously published group locks effective for destinations restored to the default sidebar.
@@ -71,13 +72,13 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
  };
  function legacyGroupAllowed(n:UiNavItem){
   const index=/^nav0\.(\d+)/.exec(n.key)?.[1];
-  const group=oldSections[n.routeKey||""]||(index?rootGroups[Number(index)]:null);
+   const group=n.key===supportMasterKey?"support":oldSections[n.routeKey||""]||(index?rootGroups[Number(index)]:null);
   if(!group)return true;
   const key="group."+group;
   return allowed("menu",key)&&controls["menu."+key]!=="locked"&&(config.navigation.items.length>0||controls["menu."+key]!=="default_off");
  }
  const publishedAliases=menuAliases([],aliases);
- const routeAliases=menuAliases(config.navigation.items,defaultMenuAliases);
+ const routeAliases=supportMenuAliases(config.navigation.items,defaultMenuAliases);
  const permitsItem=(n:UiNavItem)=>{
    const keys=n.routeKey?new Set([n.key,...(routeAliases[n.routeKey]||[]),...(publishedAliases[n.routeKey]||[])]):[n.key];
    return [...keys].every(key=>allowed("menu",key)&&controls["menu."+key]!=="locked"&&
@@ -102,7 +103,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
      expanded=true;return children.length?{...n,children}:n;
    });
  }
- const configuredMenu=config.navigation.items.length?legacyRouterMenu(config.navigation.items):defaultMenu();
+ const configuredMenu=config.navigation.items.length?supportMasterMenu(legacyRouterMenu(config.navigation.items),n=>legacyGroupAllowed(n)&&permitsItem(n)):defaultMenu();
  const navigation={...config.navigation,items:menu(canonicalMenu(configuredMenu))};
  return {revision,billReceiveDesign:safeBillReceiveDesign(config.billReceiveDesign),customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
@@ -125,8 +126,9 @@ export async function editPage(env:UiEnv,staff:StaffSession){
  const [state,draft,history]=await Promise.all([configuration(env.DB,tenant),
  env.DB.prepare("SELECT config_json,base_revision,version FROM erp_ui_drafts WHERE actor_id=?").bind(staff.staffId).first<{config_json:string;base_revision:number|null;version:number}>(),
  env.DB.prepare("SELECT r.id,r.operation,r.created_at,s.name FROM erp_ui_revisions r LEFT JOIN staff s ON s.id=r.actor_id ORDER BY r.id DESC LIMIT 60").all<{id:number;operation:string;created_at:string;name:string}>()]);
- const config=draft?JSON.parse(draft.config_json) as UiConfig:state.config;
+ let config=draft?JSON.parse(draft.config_json) as UiConfig:state.config;
  if(draft)config.navigation=(await readMenu(env.DB,tenant,`draft.${staff.staffId}.${draft.version}`,config.navigation)).navigation;
+ if(config.navigation.items.length)config={...config,navigation:{...config.navigation,items:supportMasterMenu(config.navigation.items)}};
  return {config,base:draft?draft.base_revision:state.revision||null,version:draft?.version||0,
  revision:state.revision,history:history.results,permissions:staff.permissions,role:staff.role};
 }
@@ -141,17 +143,17 @@ export async function persist(env:UiEnv,request:Request){
  if(op!=="draft"&&!hasPermission(staff,"ui.publish")||op==="reset"&&!hasPermission(staff,"ui.reset")||op==="import"&&!hasPermission(staff,"ui.settings.import"))throw new Response("Permission required",{status:403});
  const live=await published(db);
  const currentMenu=live.revision?await readMenu(db,tenant,`revision.${live.revision}`,live.config.navigation):menuState(live.config.navigation);
- let config:UiConfig, inheritedAliases=currentMenu.aliases;
+ let config:UiConfig, inheritedAliases=supportMenuAliases(currentMenu.navigation.items,currentMenu.aliases);
  if(version>0){
    const draft=await db.prepare("SELECT config_json FROM erp_ui_drafts WHERE actor_id=? AND version=?").bind(staff.staffId,version).first<{config_json:string}>();
    if(draft){
      const prior=await readMenu(db,tenant,`draft.${staff.staffId}.${version}`,(JSON.parse(draft.config_json) as UiConfig).navigation);
-     inheritedAliases=menuAliases([],prior.aliases);
+     inheritedAliases=supportMenuAliases(prior.navigation.items,prior.aliases);
    }
  }
  if(op==="restore"){const old=await db.prepare("SELECT config_json FROM erp_ui_revisions WHERE id=?").bind(Number(body.restore)).first<{config_json:string}>();if(!old)throw Error("Revision not found");config=JSON.parse(old.config_json);
  const restored=await readMenu(db,tenant,`revision.${Number(body.restore)}`,config.navigation);
- config.navigation=restored.navigation;inheritedAliases=restored.aliases;}
+ config.navigation=restored.navigation;inheritedAliases=supportMenuAliases(restored.navigation.items,restored.aliases);}
  else if(op==="reset"){
   const current={...live.config,navigation:currentMenu.navigation};config=defaultUi();
   const linked=await db.prepare("SELECT DISTINCT entity,field_key FROM erp_ui_field_values UNION SELECT entity,field_key FROM erp_ui_record_links WHERE kind='option'").all<{entity:string;field_key:string}>();

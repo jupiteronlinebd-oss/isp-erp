@@ -34,6 +34,27 @@ const appearanceLibrary = {}, appearanceShell = {};
 const transpileFixture = file => ts.transpileModule(fs.readFileSync(file,'utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText;
+const navigationFixture={};
+vm.runInNewContext(transpileFixture('app/lib/ui-navigation.ts'),{exports:navigationFixture});
+// Use the actual channel and operation capability functions for root menu gates.
+// Only their database/device dependencies are isolated, and no action is invoked.
+const supportControlFixture={};
+vm.runInNewContext(transpileFixture('app/lib/support-assistant.server.ts'),{exports:supportControlFixture,Response,require(name){
+  if(name==='./installation-identity.server')return {installationTenant:async()=> 'fixture-tenant'};
+  if(name==='./customer-branch-scope.server')return {STAFF_CUSTOMER_SCOPE_SQL:'fixture-scope'};
+  if(name==='./wifi-management')return {routeWifiChange:unexpected,wifiGuide:{bn:'',en:''}};
+  throw Error('Unexpected support-control dependency: '+name);
+}});
+const supportCapabilityFixture={};
+const fixtureHasPermission=(staff,permission)=>staff.permissions.includes('*')||staff.permissions.includes(permission);
+vm.runInNewContext(transpileFixture('app/lib/smart-noc.server.ts'),{exports:supportCapabilityFixture,Response,Date,URL,require(name){
+  if(name==='./support-assistant.server')return supportControlFixture;
+  if(name==='./auth.server')return {hasPermission:fixtureHasPermission};
+  if(name==='./verified-customer-onu.server')return {VERIFIED_CUSTOMER_ONU_SQL:'fixture-optical-scope'};
+  if(name==='./customer-branch-scope.server')return {STAFF_CUSTOMER_SCOPE_SQL:'fixture-scope'};
+  if(['./daily-billing-preflight','./customer-grace','./tenant-localization.server','./traffic-graph'].includes(name))return {};
+  throw Error('Unexpected support-capability dependency: '+name);
+}});
 vm.runInNewContext(transpileFixture('app/lib/erp-appearance.ts'), {exports:appearanceLibrary});
 vm.runInNewContext(transpileFixture('app/components/ThemeAppearanceProvider.tsx'), {
   exports:appearanceShell,
@@ -167,7 +188,7 @@ vm.runInNewContext(output, {exports:shell,console,URL,Date,Response,Request,fetc
     if(name==='./components/NetworkManagementNav')return networkNavModule;
     if(name==='./lib/customer-updates')return customerUpdates;
     if(name==='./lib/use-ui-language')return {useUiLanguage:()=>({language:'en',t:value=>value,select:()=>{}})};
-    if(name==='./lib/ui-navigation')return {navGroups:[]};
+    if(name==='./lib/ui-navigation')return {...navigationFixture,navGroups:[]};
     if(name==='./lib/ui-catalog')return {defaultUi:()=>JSON.parse(fs.readFileSync('docs/white-label/jupiter-defaults.json','utf8'))};
     if(name==='./components/PublishedUi')return {PublishedRules:()=>null,PageWidgets:()=>null,themeVariables:()=>({})};
     if(name==='./lib/ui-language-context')return {UiLanguageContext:React.createContext('en')};
@@ -251,7 +272,9 @@ void (async () => {
     if (fault === 'missing-typography') return { revision: 4, config: { ...fixtureUi.config, theme: { ...fixtureUi.config.theme, typography: null } } };
     return fixtureUi;
   }
-  let sessionChecks = 0, projectionChecks = 0, authFault = 'none';
+  let sessionChecks = 0, projectionChecks = 0, authFault = 'none',supportConfigReads=0,supportFault=false;
+  let projectedHidden=new Set();
+  const supportConfig={...supportControlFixture.supportControlDefaults,portal_enabled:1,app_enabled:1};
   const rootExports = {};
   vm.runInNewContext(output, {
     exports: rootExports,
@@ -260,13 +283,21 @@ void (async () => {
       if (name === 'react' || name === 'react/jsx-runtime') return require(name);
       if (name === 'react-router') return {};
       if (name === './lib/language-preference') return { requestLanguage: () => 'bn' };
+      if (name === './lib/ui-navigation') return navigationFixture;
+      if (name === './lib/support-assistant.server')return {
+        supportChannelEnabled:supportControlFixture.supportChannelEnabled,
+        supportTenant:async()=> 'fixture-tenant',
+        assistantConfig:async()=>{supportConfigReads++;if(supportFault)throw Error('Support controls unavailable');return supportConfig;},
+      };
+      if (name === './lib/smart-noc.server')return supportCapabilityFixture;
       if (name === './lib/ui-catalog') return {defaultMenu:()=>[],destinations:{}};
       if (name === './lib/sidebar-menu') return {menuNodes:items=>items.flatMap(n=>[n,...n.children])};
       if (name === './lib/ui-settings.server') return {
         sidebarPublication: readPublication,
         published: readPublication,
-        async staffProjection() {
+        async staffProjection(_db,_staff,_snapshot,_permission,_controls,hidden) {
           projectionChecks++;
+          projectedHidden=hidden;
           if (fault === 'projection') throw new Error('Optional capabilities query failed');
           return scopedUi;
         },
@@ -294,7 +325,7 @@ void (async () => {
           if (authFault === 'store') throw new Error('Transient staff session store outage');
           return authFault === 'expired' ? null : staff;
         },
-        hasPermission: () => false,
+        hasPermission: fixtureHasPermission,
       };
       if(name==='./lib/hardware-permissions')return require('../app/lib/hardware-permissions.ts');
       if (name === './lib/hrm-staff-document-access.server') return { permittedStaffDocumentAction: () => false };
@@ -302,6 +333,7 @@ void (async () => {
       if (name === './components/FeatureFlagProvider') return featureProvider;
       if (name === './components/ThemeAppearanceProvider') return appearanceShell;
       if (name === './lib/erp-appearance') return { appearanceKey: 'erp.appearance', validAppearance: () => false };
+      if (name === './lib/software-subscription')return {readSoftwareSubscription:async()=>null};
       if (name.endsWith('.css')) return {};
       if ([
         './lib/use-ui-language', './lib/ui-catalog', './components/PublishedUi',
@@ -310,7 +342,7 @@ void (async () => {
         './lib/software-subscription', './locales', './lib/ui-language-context',
         './components/SessionLocationGuard', './components/StaffErpPageAudit',
       ].includes(name)) return {};
-      if (name === './lib/db') return { getDashboardStats: unexpected };
+      if (name === './lib/db') return { getDashboardStats: async()=>null };
       if (name === './lib/enterprise-controls.server') return {centralControls:async()=>({}),featureEnabled:async()=>false};
       throw new Error('Unexpected root loader import: ' + name);
     },
@@ -379,8 +411,33 @@ void (async () => {
   assert.equal(revoked.sessionRole, null, 'Actual absent/revoked session remains anonymous');
   assert.deepEqual(Array.from(revoked.sessionPermissions), [], 'A missing session never grants permissions');
   assert.equal(sessionChecks, 9);
+  assert.equal(supportConfigReads,0,'Staff without support access must not read assistant controls');
+  authFault='none';
+  staff.role='technician';staff.permissions=[];
+  const technician=await load('/support/noc');
+  assert.equal(technician.showNocDesk,true);
+  assert.ok(!projectedHidden.has('/support/noc'));
+  for(const view of ['reports','customers','diagnostics'])assert.ok(projectedHidden.has('/support/noc?view='+view),'Unavailable data permission must hide '+view);
+  staff.permissions=['customers.view','network.mikrotik.view'];
+  await load('/support/noc');
+  for(const view of ['reports','customers','diagnostics'])assert.ok(!projectedHidden.has('/support/noc?view='+view),'Authorized data permission enables '+view);
+  supportConfig.reports_enabled=0;
+  await load('/support/noc');
+  assert.ok(projectedHidden.has('/support/noc?view=reports'));
+  assert.ok(!projectedHidden.has('/support/noc?view=customers'),'Per-view OFF must not disable other authorized views');
+  supportConfig.master_enabled=0;staff.role='admin';staff.permissions=['*'];
+  const disabled=await load('/support/noc');
+  assert.equal(disabled.showNocDesk,false);
+  assert.ok(projectedHidden.has('/support/noc'));
+  assert.ok(!projectedHidden.has('/settings/network-connectors'),'Master OFF cannot hide administrator controls');
+  supportConfig.master_enabled=1;supportConfig.staff_enabled=0;
+  assert.equal((await load('/support/noc')).showNocDesk,false,'Staff switch is independent of enabled portal/app');
+  supportConfig.staff_enabled=1;supportFault=true;
+  const controlsUnavailable=await load('/support/noc');
+  assert.equal(controlsUnavailable.showNocDesk,false);
+  assert.equal(controlsUnavailable.sessionRole,'admin','Support settings failure cannot revoke the valid staff session');
   assert.equal(apiCalls, 0, 'Optional UI tests must never access a real service');
-  console.log('PASS actual root loader: public/staff navigation survives optional publication or scoped UI projection failures without broadening permissions.');
+  console.log('PASS actual root loader: optional UI failures preserve auth; real support channel/capability gates hide disabled or unauthorized views and retain administrator controls.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 
 

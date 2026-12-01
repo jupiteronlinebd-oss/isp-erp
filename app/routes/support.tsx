@@ -21,7 +21,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
  let messages:any[]=[];
  try{const result=await db.prepare("SELECT id,ticket_id,customer_id,sender_type,sender_name,body,created_at FROM customer_ticket_messages ORDER BY created_at DESC,id DESC LIMIT 1000").all();messages=Array.isArray(result.results)?result.results:[];}
  catch(error){console.warn("Support conversation history is unavailable until its additive migration is applied",error);}
- const supportAvailable=await import("../lib/support-assistant.server").then(async m=>{const settings=await m.assistantConfig(db,await m.supportTenant(env));return !!(settings.portal_enabled||settings.app_enabled);}).catch(()=>false);
+ const supportAvailable=await import("../lib/support-assistant.server").then(async m=>{const settings=await m.assistantConfig(db,await m.supportTenant(env));return m.supportChannelEnabled(settings,"staff");}).catch(()=>false);
  return {supportAvailable,tickets:tickets.results||[],customers:customers.results||[],staff:staff.results||[],messages};
 }
 export async function action({context,request}:ActionFunctionArgs){

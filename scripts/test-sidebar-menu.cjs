@@ -47,7 +47,7 @@ function load(file) {
   return exports;
 }
 const app = (file) => load(path.resolve("app", file));
-const { defaultMenu, defaultUi, destinations, capability } =
+const { defaultMenu, defaultUi, destinations, capability, supportMasterMenu, supportMenuAliases } =
   app("lib/ui-catalog.ts");
 const { canonicalMenu, menuNodes } = app("lib/sidebar-menu.ts");
 const { PublishedMenu } = app("components/PublishedUi.tsx");
@@ -80,6 +80,52 @@ function unique(items) {
 }
 const defaults = defaultMenu();
 unique(defaults);
+const supportMaster = defaults.find((n) => n.key === "smart-noc.master");
+assert.ok(supportMaster, "Support has one top-level master menu");
+assert.equal(supportMaster.routeKey, null, "The master must not add a generic Overview link");
+for (const key of ["support-noc", "support-noc-view-assistant", "support-noc-view-reports", "support-noc-view-customers", "support-noc-view-diagnostics", "support", "settings-network-connectors"]) {
+  assert.equal(menuNodes(supportMaster.children).filter((n) => n.routeKey === key).length, 1, key);
+}
+const oldSupportMenu = [
+  item("before", "customers"),
+  {...item("old-support", "support", [
+    {...item("old-noc", "support-noc"), label:{en:"Our support desk",bn:"আমাদের সাপোর্ট"}},
+    item("old-task", "modules-tasks"),
+  ]), label:{en:"Support & Ticketing",bn:"Support & Ticketing"}},
+  group([item("old-connectors", "settings-network-connectors"), item("keep-settings", "settings")]),
+  item("after", "billing-list"),
+];
+const adoptedSupport = supportMasterMenu(oldSupportMenu);
+unique(adoptedSupport);
+assert.deepEqual(adoptedSupport.map((n) => n.key), ["before", "smart-noc.master", "Settings", "after"]);
+const adoptedMaster = adoptedSupport.find((n) => n.key === "smart-noc.master");
+assert.equal(adoptedMaster.routeKey,null);
+assert.equal(menuNodes(adoptedMaster.children).find((n) => n.routeKey === "support-noc").label.en, "Our support desk");
+assert.deepEqual(adoptedMaster.children.slice(0,4).map((n) => n.key), ["old-support", "old-noc", "old-task", "old-connectors"]);
+assert.deepEqual(supportMasterMenu(adoptedSupport),adoptedSupport,"A saved master preserves its children and order");
+const savedHiddenSupport=structuredClone(adoptedSupport);
+const savedHiddenMaster=savedHiddenSupport.find(n=>n.key==="smart-noc.master");
+savedHiddenMaster.children.find(n=>n.routeKey==="support-noc-view-reports").visible=false;
+savedHiddenMaster.children=savedHiddenMaster.children.filter(n=>n.routeKey!=="support-noc-view-diagnostics");
+assert.deepEqual(supportMasterMenu(savedHiddenSupport),savedHiddenSupport,"A saved master preserves intentionally hidden and removed children");
+const legacyShortcut=[{...item("smart-noc","support-noc"),label:{en:"Legacy NOC",bn:"পুরোনো এনওসি"}}];
+const legacyShortcutSnapshot=structuredClone(legacyShortcut);
+const adoptedShortcut=supportMasterMenu(legacyShortcut);
+unique(adoptedShortcut);
+assert.equal(adoptedShortcut[0].key,"smart-noc.master","The old shortcut key must not collide with the new group");
+assert.equal(adoptedShortcut[0].children.find(n=>n.routeKey==="support-noc").key,"smart-noc");
+assert.equal(adoptedShortcut[0].children.find(n=>n.routeKey==="support-noc").label.bn,"পুরোনো এনওসি");
+assert.deepEqual(legacyShortcut,legacyShortcutSnapshot,"Adoption must not mutate a cached menu");
+const oldHidden = structuredClone(oldSupportMenu);
+oldHidden[1].visible=false;
+const hiddenAdopted=menuNodes(supportMasterMenu(oldHidden));
+for(const key of ["support", "support-noc", "support-noc-view-assistant", "support-noc-view-reports", "support-noc-view-customers", "support-noc-view-diagnostics"]){
+  assert.equal(hiddenAdopted.find(n=>n.routeKey===key).visible,false,"Hidden ancestor must remain effective for "+key);
+}
+const supportAliases=supportMenuAliases(oldSupportMenu);
+assert.ok(supportAliases["support-noc-view-reports"].includes("old-support"));
+assert.ok(supportAliases["support-noc-view-reports"].includes("old-noc"));
+assert.ok(supportAliases["settings-network-connectors"].includes("Settings"));
 const registeredRoutes = app("routes.ts").default.filter((entry) => entry.path !== "*");
 for (const { path: href } of Object.values(destinations)) {
   assert.ok(matchRoutes(registeredRoutes, href), "Unregistered menu destination: " + href);
@@ -118,6 +164,12 @@ for(const target of ["/settings/list-layout/clients","/settings/list-layout/bill
 assert.equal(hrefs.filter((h) => h === destinations[route].path).length, 1);
 assert.equal((html.match(/>Settings</g) || []).length, 1);
 assert.equal(hrefs.filter((href) => href === "/reports/btrc-dis").length, 1);
+const supportHtml=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:["/support/noc?view=customers"]},
+  React.createElement(PublishedMenu,{items:[supportMaster],lang:"en"})));
+assert.match(supportHtml,/<details[^>]*open=""/);
+assert.doesNotMatch(supportHtml,/>Overview</);
+assert.equal((supportHtml.match(/aria-current="page"/g)||[]).length,1,"Query views must not all appear active");
+assert.match(supportHtml,/<a[^>]*href="\/support\/noc\?view=customers"[^>]*aria-current="page"|<a[^>]*aria-current="page"[^>]*href="\/support\/noc\?view=customers"/);
 const settingsPage = renderToStaticMarkup(
   React.createElement(MemoryRouter, { initialEntries: ["/settings/payments"] },
     React.createElement(PublishedMenu, { items: defaults, lang: "en" })),
@@ -243,6 +295,42 @@ const request = (env, op, config, base = null, version = 0, extra = {}) =>
 async function main() {
   const a = installation("isp-a"),
     b = installation("isp-b");
+  const supportSnapshot={revision:0,config:{...defaultUi(),navigation:{...defaultUi().navigation,items:oldSupportMenu}}};
+  // These page paths have no single permission in the Worker map. Tickets and
+  // task management retain their existing administrator-only page boundary.
+  const supportPermission=()=>null;
+  const supportProject=(actor,snapshot=supportSnapshot,controls={},hidden=new Set())=>staffProjection(a.DB,actor,snapshot,supportPermission,controls,hidden);
+  const admin={role:"admin",permissions:["*"]};
+  const supportOn=await supportProject(admin);
+  unique(supportOn.navigation.items);
+  assert.equal(supportOn.navigation.items.filter(n=>n.key==="smart-noc.master").length,1);
+  assert.ok(menuNodes(supportOn.navigation.items).some(n=>n.routeKey==="support-noc"));
+  const engineOff=await supportProject(admin,supportSnapshot,{},new Set(["/support/noc"]));
+  assert.ok(!menuNodes(engineOff.navigation.items).some(n=>n.routeKey?.startsWith("support-noc")));
+  assert.ok(menuNodes(engineOff.navigation.items).some(n=>n.routeKey==="settings-network-connectors"),"Admin controls must remain reachable with engine OFF");
+  const reportsOff=await supportProject(admin,supportSnapshot,{},new Set(["/support/noc?view=reports"]));
+  assert.ok(!menuNodes(reportsOff.navigation.items).some(n=>n.routeKey==="support-noc-view-reports"));
+  assert.ok(menuNodes(reportsOff.navigation.items).some(n=>n.routeKey==="support-noc-view-customers"));
+  const hiddenGroup=await supportProject(admin,{...supportSnapshot,config:{...supportSnapshot.config,navigation:{...supportSnapshot.config.navigation,items:oldHidden}}});
+  assert.ok(!menuNodes(hiddenGroup.navigation.items).some(n=>n.routeKey?.startsWith("support-noc")));
+  const lockedAncestor=await supportProject(admin,supportSnapshot,{"menu.old-support":"locked"});
+  assert.ok(!menuNodes(lockedAncestor.navigation.items).some(n=>n.routeKey?.startsWith("support-noc")));
+  const lockedSection=await supportProject(admin,supportSnapshot,{"menu.group.support":"locked"});
+  assert.ok(!menuNodes(lockedSection.navigation.items).some(n=>n.key==="smart-noc.master"));
+  const defaultSupportSnapshot={revision:0,config:defaultUi()};
+  const legacyDefaultLock=await supportProject(admin,defaultSupportSnapshot,{"menu.nav0.6":"locked"});
+  assert.ok(!menuNodes(legacyDefaultLock.navigation.items).some(n=>n.routeKey?.startsWith("support-noc")),"The old default Support parent lock still covers new NOC views");
+  const legacySettingsLock=await supportProject(admin,defaultSupportSnapshot,{"menu.nav0.11":"locked"});
+  assert.ok(!menuNodes(legacySettingsLock.navigation.items).some(n=>n.routeKey==="settings-network-connectors"),"Relocated controls retain the old Settings parent lock");
+  const reader=await supportProject({role:"staff",permissions:["tickets.view"]});
+  assert.ok(!menuNodes(reader.navigation.items).some(n=>n.routeKey?.startsWith("support-noc")));
+  assert.ok(!menuNodes(reader.navigation.items).some(n=>n.routeKey==="support"),"Ticket views retain the existing administrator-only page boundary");
+  const technician=await supportProject({role:"technician",permissions:["tickets.view"]});
+  assert.ok(menuNodes(technician.navigation.items).some(n=>n.routeKey==="support-noc"));
+  assert.ok(!menuNodes(technician.navigation.items).some(n=>n.routeKey==="settings-network-connectors"));
+  const ticketManager=await supportProject({role:"staff",permissions:["tickets.manage"]});
+  assert.ok(menuNodes(ticketManager.navigation.items).some(n=>n.routeKey==="support-noc"));
+  assert.ok(!menuNodes(ticketManager.navigation.items).some(n=>n.routeKey==="support"));
   const cfg = defaultUi();
   cfg.navigation.items = duplicates;
   const other = defaultUi();
@@ -267,7 +355,7 @@ async function main() {
   assert.equal(oneB.revision, 1);
   assert.deepEqual(
     (await sidebarPublication(a)).config.navigation.items,
-    normalized,
+    supportMasterMenu(normalized),
   );
   assert.equal(oneB.config.navigation.items[0].key, "only-b");
   assert.deepEqual([...cacheMap.keys()].sort(), [
@@ -323,7 +411,7 @@ async function main() {
   await request(a, "restore", layout, 2, 0, { restore: 1 });
   assert.deepEqual(
     (await sidebarPublication(a)).config.navigation.items,
-    normalized,
+    supportMasterMenu(normalized),
   );
   const restricted = capability("menu", "nav0.11.14");
   a.sql
@@ -341,8 +429,17 @@ async function main() {
   assert.ok(
     !menuNodes(blocked.navigation.items).some((n) => n.routeKey === route),
   );
+  const oldSupportPermission=capability("menu","old-support");
+  a.sql.prepare("INSERT INTO permissions(id,permission_key) VALUES(711,?)").run(oldSupportPermission);
+  a.sql.exec("INSERT INTO erp_ui_capabilities VALUES('menu','old-support','view',711)");
+  const deniedPromotion=await supportProject({role:"technician",permissions:["tickets.manage"]});
+  assert.ok(!menuNodes(deniedPromotion.navigation.items).some(n=>n.routeKey?.startsWith("support-noc")),"Promotion cannot bypass ancestor capability denial");
+  const persistedAliases=supportMenuAliases(oldSupportMenu);
+  const adoptedSnapshot={...supportSnapshot,aliases:persistedAliases,config:{...supportSnapshot.config,navigation:{...supportSnapshot.config.navigation,items:adoptedSupport}}};
+  const deniedSaved=await supportProject({role:"technician",permissions:["tickets.manage"]},adoptedSnapshot);
+  assert.ok(!menuNodes(deniedSaved.navigation.items).some(n=>n.routeKey?.startsWith("support-noc")),"Published promotion keeps inherited capabilities");
   console.log(
-    "PASS sidebar seed, rendered links, organizer choices, subgroup merge, OFF/ON and retired-key RBAC across four roles, isolated drafts, publication, cache and restore.",
+    "PASS sidebar seed, master support menu, query selection, legacy adoption, inherited OFF/capability locks, settings while OFF, role gates, route preservation, rendered links, organizer choices, subgroup merge, isolated drafts, publication, cache and restore.",
   );
 }
 main().catch((e) => {

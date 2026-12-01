@@ -8,7 +8,7 @@ export async function deliverSupportNotifications(env:DeliveryEnv) {
   const tenant=await supportTenant(env);
   if(tenant!=="owner_standalone")return; // Current relay vault is provisioned only for isolated owner installations.
   const config=await assistantConfig(env.DB,tenant);
-  if(!config.portal_enabled&&!config.app_enabled||!config.notify_sms&&!config.notify_whatsapp)return;
+  if(config.master_enabled!==1||!config.portal_enabled&&!config.app_enabled||!config.notify_sms&&!config.notify_whatsapp)return;
   const endpoints=JSON.parse(env.SMS_APPROVED_ENDPOINTS_JSON) as SmsVaultContext["approvedEndpoints"];
   const ctx={db:env.DB,tenantId:tenant,rootSecret:env.SMS_VAULT_ROOT_KEY,approvedEndpoints:endpoints};
   const rows=await env.DB.prepare("SELECT id,recipient_phone,channel,message_text FROM notification_outbox WHERE support_tenant=? AND support_stage IS NOT NULL AND status='pending' AND ((channel='sms' AND ?=1) OR (channel='whatsapp' AND ?=1)) ORDER BY id LIMIT 12")
