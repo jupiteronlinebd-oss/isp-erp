@@ -110,8 +110,8 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
-assert.match(html,/<a\b[^>]*href="\/customers"[^>]*>Client List<\/a>/);
-assert.match(html,/<a\b[^>]*href="\/billing\/list"[^>]*>Billing List<\/a>/);
+assert.match(html,/<a\b[^>]*href="\/customers"[^>]*><span class="j-nav-icon" aria-hidden="true">[^<]+<\/span>Client List<\/a>/);
+assert.match(html,/<a\b[^>]*href="\/billing\/list"[^>]*><span class="j-nav-icon" aria-hidden="true">[^<]+<\/span>Billing List<\/a>/);
 for(const target of ["/settings/list-layout/clients","/settings/list-layout/billing"]){
   assert.equal(hrefs.filter(h=>h===target).length,1);
 }
