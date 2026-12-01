@@ -340,6 +340,44 @@ assert.ok(dashboard.includes('(["active","inactive","left"] as const).map(status
  modern.cleanup();assert.equal(modern.timers.size,0);assert.equal(modern.listeners.size,0);assert.deepEqual(modern.counts(),[1,2]);
 }
 
+// #510/#318: the shared sidebar must mount even on older MediaQueryList APIs.
+{
+ const rootSource=readFileSync("app/root.tsx","utf8");
+ const effect=rootSource.match(/  useEffect\(\(\) => \{\n    const media = window\.matchMedia[\s\S]*?\n  \}, \[\]\);/);
+ assert.ok(effect,"Expected shared drawer layout effect");
+ function fixture(mode){
+  const callbacks=new Map(),layouts=[],opens=[];
+  const register=(kind,fn)=>{assert.ok(!callbacks.has(kind));callbacks.set(kind,fn);};
+  const remove=(kind,fn)=>{assert.equal(callbacks.get(kind),fn);callbacks.delete(kind);};
+  const media={matches:false};
+  if(mode==="modern"||mode==="both"){
+   media.addEventListener=(event,fn)=>{assert.equal(event,"change");register("modern",fn);};
+   media.removeEventListener=(event,fn)=>{assert.equal(event,"change");remove("modern",fn);};
+  }
+  if(mode==="legacy"||mode==="both"){
+   media.addListener=fn=>register("legacy",fn);
+   media.removeListener=fn=>remove("legacy",fn);
+  }
+  if(mode==="partial")media.addEventListener=()=>assert.fail("Do not register without matching cleanup");
+  let cleanup;
+  const window={matchMedia:query=>{assert.equal(query,"(width < 1101px), (max-device-width: 760px)");return media;},
+   addEventListener:(event,fn)=>{assert.equal(event,"resize");register("resize",fn);},
+   removeEventListener:(event,fn)=>{assert.equal(event,"resize");remove("resize",fn);}};
+  vm.runInNewContext(effect[0],{window,useEffect:fn=>{cleanup=fn();},setDrawerLayout:v=>layouts.push(v),setDrawerOpen:v=>opens.push(v)});
+  return {callbacks,layouts,opens,cleanup,change(value){media.matches=value;for(const fn of callbacks.values())fn();}};
+ }
+ for(const [mode,expected] of [["modern","modern"],["both","modern"],["legacy","legacy"],["none","resize"],["partial","resize"]]){
+  const f=fixture(mode);
+  assert.deepEqual([...f.callbacks.keys()],[expected]);
+  assert.deepEqual(f.layouts,[false]);assert.deepEqual(f.opens,[false]);
+  f.change(true);f.change(false);
+  assert.deepEqual(f.layouts,[false,true,false]);assert.deepEqual(f.opens,[false,false,false]);
+  f.cleanup();assert.equal(f.callbacks.size,0);
+  f.change(true);assert.deepEqual(f.layouts,[false,true,false]);
+  console.log("PASS: shared drawer listener "+mode);
+ }
+}
+
 console.log("PASS: Command Center actions use registered, permission-gated routes and preserve dashboard cards");
 
 

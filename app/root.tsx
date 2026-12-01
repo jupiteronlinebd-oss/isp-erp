@@ -285,8 +285,17 @@ export default function App() {
       setDrawerOpen(false);
     };
     syncLayout();
-    media.addEventListener("change", syncLayout);
-    return () => media.removeEventListener("change", syncLayout);
+    if(typeof media.addEventListener==="function" && typeof media.removeEventListener==="function"){
+      media.addEventListener("change", syncLayout);
+      return () => media.removeEventListener("change", syncLayout);
+    }
+    // Older WebViews expose the deprecated MediaQueryList listener pair.
+    if(typeof media.addListener==="function" && typeof media.removeListener==="function"){
+      media.addListener(syncLayout);
+      return () => media.removeListener(syncLayout);
+    }
+    window.addEventListener("resize", syncLayout);
+    return () => window.removeEventListener("resize", syncLayout);
   }, []);
   useEffect(() => {
     if (!drawerLayout || !drawerOpen) return;
