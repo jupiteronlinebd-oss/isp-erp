@@ -1,8 +1,8 @@
-import {canonicalMenu,menuAliases,type MenuAliases} from "./sidebar-menu";
+import {canonicalMenu,menuAliases,menuNodes,type MenuAliases} from "./sidebar-menu";
 import {sidebarTenant,menuState,readMenu,draftMenuWrite,revisionMenuWrite,revisionNavigation} from "./sidebar-store.server";
 import type {PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
-import {mikrotikMenuItems} from "./ui-navigation";
+import {mikrotikMenuItems,networkSections} from "./ui-navigation";
 import {destinations,routeKey as pathKey,label,defaultMenu,defaultMenuAliases,defaultUi,capability,type StaffUi} from "./ui-catalog";
 import {safeBillReceiveDesign} from "./bill-receive-design";
 import {validateUi} from "./ui-contract";
@@ -19,7 +19,7 @@ export async function published(db:D1Database,cache?:KVNamespace,tenant?:string)
  catch(e){if(!String(e).includes("no such table"))throw e;return {revision:0,config:defaultUi()};}
  const revision=top?.revision_id||0;
  if(!revision)return {revision:0,config:defaultUi()};
- const key=tenant?"ui:sidebar:v3:"+tenant+":r:"+revision:"";
+ const key=tenant?"ui:sidebar:v4:"+tenant+":r:"+revision:"";
  if(cache&&key){
    const cached=await cache.get<Snapshot>(key,"json").catch(()=>null);
    if(cached?.revision===revision&&cached.config)return cached;
@@ -69,7 +69,8 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
   "settings-payments":"billing","settings-invoice-brand":"billing","security-geofence":"hr","finance-reseller-wallets":"branch",
   "customers-turbo-boost":"clients","customer-retention":"clients","finance-journal":"billing","field-tasks":"support","inventory-pos":"inventory","settings-upstream-failover":"network","settings-attendance-shifts":"hr"
  };
- function legacyGroupAllowed(n:UiNavItem){
+ type MenuIdentity=Pick<UiNavItem,"key"|"routeKey">;
+ function legacyGroupAllowed(n:MenuIdentity){
   const index=/^nav0\.(\d+)/.exec(n.key)?.[1];
   const group=oldSections[n.routeKey||""]||(index?rootGroups[Number(index)]:null);
   if(!group)return true;
@@ -78,12 +79,25 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
  }
  const publishedAliases=menuAliases([],aliases);
  const routeAliases=menuAliases(config.navigation.items,defaultMenuAliases);
- const permitsItem=(n:UiNavItem)=>{
+ const permitsItem=(n:MenuIdentity)=>{
    const keys=n.routeKey?new Set([n.key,...(routeAliases[n.routeKey]||[]),...(publishedAliases[n.routeKey]||[])]):[n.key];
    return [...keys].every(key=>allowed("menu",key)&&controls["menu."+key]!=="locked"&&
       (config.navigation.items.length>0||controls["menu."+key]!=="default_off"));
  };
- const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>legacyGroupAllowed(n)&&n.visible===true&&permitsItem(n)).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
+ const groupedNetwork=!config.navigation.items.length||menuNodes(config.navigation.items).some(n=>
+   networkSections.some(section=>section.key===n.key));
+ // Old folder capabilities still protect the same destinations after moving their links.
+ const formerFolders:MenuIdentity[]=[
+   {key:"nav0.4",routeKey:"network"},{key:"nav0.4.1",routeKey:"network-traffic-analytics"},
+   {key:"nav0.4.4",routeKey:"modules-mikrotik"},{key:"nav0.4.5",routeKey:"modules-olts"},
+   {key:"nav0.4.5.3",routeKey:"network-olt-router-discovery"}
+ ];
+ function inheritedNetworkAccess(n:UiNavItem){
+   return !groupedNetwork||formerFolders.every(parent=>
+     !(n.key.startsWith(parent.key+".")||(n.key===parent.key&&!n.routeKey))||
+     (permitsItem(parent)&&legacyGroupAllowed(parent)));
+ }
+ const menu=(items:UiNavItem[]):UiNavItem[]=>items.filter(n=>legacyGroupAllowed(n)&&n.visible===true&&permitsItem(n)&&inheritedNetworkAccess(n)).flatMap(n=>{const children=menu(n.children),routeKey=mayVisit(n.routeKey)?n.routeKey:null;return routeKey||children.length?[{...n,routeKey,children}]:[];});
  // Older published layouts stored the MikroTik manager as a leaf. Keep published labels,
  // explicit hidden links and capability checks when exposing its former workspace tabs.
  const configuredPaths=new Set<string>();
@@ -102,7 +116,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
      expanded=true;return children.length?{...n,children}:n;
    });
  }
- const configuredMenu=config.navigation.items.length?legacyRouterMenu(config.navigation.items):defaultMenu();
+ const configuredMenu=config.navigation.items.length?(groupedNetwork?config.navigation.items:legacyRouterMenu(config.navigation.items)):defaultMenu();
  const navigation={...config.navigation,items:menu(canonicalMenu(configuredMenu))};
  return {revision,billReceiveDesign:safeBillReceiveDesign(config.billReceiveDesign),customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),

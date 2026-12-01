@@ -3,6 +3,7 @@ import type { UiNavItem } from "./ui-types";
 // Menu identities only. Bookmarks still reach the original HTTP routes, queries and fragments.
 export function canonicalRoute(route: string): string {
   switch (route) {
+    case "network-packet-loss-targets": return "network-packet-loss";
     case "modules-network": return "network-olt-router-discovery";
     case "modules-network-router-topology":
     case "network-olt-router-discovery-router-topology": return "network-router-topology";

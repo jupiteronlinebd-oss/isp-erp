@@ -339,15 +339,15 @@ async function verifyNetworkInventoryLoaderFailures() {
     const links=Array.from(html.matchAll(/href="([^"]*\/modules\/mikrotik\/telemetry\/setup[^"]*)"/g),m=>m[1]);
     assert.deepEqual(links,[telemetryId?'/modules/mikrotik/telemetry/setup?router_id=1#mikrotik-agent-setup':'/modules/mikrotik/telemetry/setup#mikrotik-agent-setup']);
   }
-  const {navGroups,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
+  const {navGroups,networkSections,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
-  assert.deepEqual(Array.from(network.children,item=>item.label),['Network & Device Management','Network Diagram','IP Management','MikroTik','OLT Management','Switch Management','Network Traffic Analytics','Clients & ONU']);
-  assert.deepEqual(Array.from(network.children,item=>item.catalogIndex),[7,0,2,4,5,6,1,3]);
+  assert.deepEqual(Array.from(networkSections,section=>section.label),['Devices','Discovery & Maps','Monitoring','Settings']);
+  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[5,4,8,2]);
+  assert.equal(new Set(network.children.map(item=>item.to)).size,19);
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
-  const router=network.children.find(item=>item.label==='MikroTik');
-  assert.deepEqual(Array.from(router.children,item=>item.to),['/modules/mikrotik/telemetry/live','/network/packet-loss','/network/packet-loss/targets']);
+  assert.ok(!network.children.some(item=>item.to==='/network/packet-loss/targets'));
   assert.equal(mikrotikDestinations.length,4);
   assert.ok(!JSON.stringify(network).includes('/modules/mikrotik/telemetry/setup'));
   const shell=fs.readFileSync('app/root.tsx','utf8');
@@ -434,15 +434,21 @@ async function verifyGlobalNetworkNavigation() {
   const allNodes=flatten(defaultMenu());
   const node=key=>allNodes.find(item=>item.key===key);
   const network=node('nav0.4');
-  assert.ok(network && node('nav0.4.5')?.label.en==='OLT Management' && node('nav0.4.4')?.label.en==='MikroTik');
+  assert.equal(network.routeKey,null);
+  assert.ok(network.children.every(section=>section.routeKey===null && section.children.every(link=>link.routeKey && !link.children.length)));
   const routes=allNodes.map(item=>item.routeKey).filter(Boolean);
   assert.equal(new Set(routes).size,routes.length,'Each default sidebar destination appears once');
-  // Reconstruct the historical saved group, including its OLT and switch shortcuts.
-  const {navGroups}=loadLocalTypescript('app/lib/ui-navigation.ts');
-  const historical=(source,key)=>({key,label:label(source.label),routeKey:routeKey(source.to),icon:'menu',visible:true,
-    children:Array.from(source.children||[],(child,index)=>historical(child,key+'.'+(child.catalogIndex??index)))});
-  const raw=historical(navGroups[0].items.find(item=>item.to==='/network'),'nav0.4');
-  const builtIn={...raw,children:Array.from({length:7},(_,i)=>raw.children.find(item=>item.key==='nav0.4.'+i))};
+  // A published pre-grouping layout must keep its names and order across upgrades.
+  const prior=(suffix,name,children=[])=>({...node('nav0.4.'+suffix),label:label(name),children});
+  const builtIn={...network,routeKey:'network',children:[
+    prior('0','Network Diagram'),prior('1','Network Traffic Analytics',[prior('1.0','Traffic Graph')]),
+    prior('2','IP Management'),prior('3','Online Clients Monitoring'),
+    prior('4','MikroTik',[prior('4.1','Live Telemetry & Ping'),prior('4.2','Packet Loss History')]),
+    prior('5','OLT Management',[prior('5.0','Enterprise NMS & FTTH'),prior('5.1','OLT Dashboard'),
+      prior('5.2','OLT Optical Monitoring'),prior('5.3','OLT Router Auto Discovery',[prior('5.3.0','Router Topology')]),
+      prior('5.5','PON / Splitter / ONU Topology'),prior('5.7','OLT & Switch')]),
+    prior('6','Switch Management')
+  ]};
   assert.equal(builtIn.key,'nav0.4');
   assert.equal(allNodes.find(item=>item.routeKey==='branches').key,'nav0.5','Other main-menu identities must not move');
   const stableRoutes={
@@ -488,10 +494,10 @@ async function verifyGlobalNetworkNavigation() {
   }).outputText,{exports:workerPermissions});
   const configFor=items=>({...defaultUi(),navigation:{...defaultUi().navigation,items}});
   const staff=permissions=>({staffId:19,role:'staff',permissions});
-  const project=async(config,actor={staffId:1,role:'admin',permissions:['*']},managed=[])=>{
+  const project=async(config,actor={staffId:1,role:'admin',permissions:['*']},managed=[],controls={})=>{
     const before=JSON.stringify(config);
     const db={prepare(sql){assert.match(sql,/^SELECT p\.permission_key FROM erp_ui_capabilities /);return {all:async()=>({results:managed.map(permission_key=>({permission_key}))})};}};
-    const result=await settings.staffProjection(db,actor,{revision:1,config},workerPermissions.requiredPermission);
+    const result=await settings.staffProjection(db,actor,{revision:1,config},workerPermissions.requiredPermission,controls);
     assert.equal(JSON.stringify(config),before,'Projection must never mutate the saved layout');
     return result.navigation.items;
   };
@@ -507,6 +513,13 @@ async function verifyGlobalNetworkNavigation() {
   const graphKey='nav0.4.1.0';
   const hasRoute=(items,route)=>flatten(items).some(item=>item.routeKey===routeKey(route));
   const item=(key,to,visible=true)=>({key,routeKey:routeKey(to),visible,label:label('Saved shortcut'),icon:'link',children:[]});
+  for(const config of [configFor([]),configFor(defaultMenu())]){
+    const fiberLocked=await project(config,undefined,[],{'menu.nav0.4.5':'locked'});
+    assert.ok(!hasRoute(fiberLocked,'/network/olt-router-discovery')&&!hasRoute(fiberLocked,'/network/router-topology'));
+    assert.ok(hasRoute(fiberLocked,'/modules/switches'));
+    const pingLocked=await project(config,undefined,[],{'menu.nav0.4.4.3':'locked'});
+    assert.ok(!hasRoute(pingLocked,'/network/packet-loss')&&hasRoute(pingLocked,'/modules/mikrotik/telemetry/live'));
+  }
   for(const order of [[0,2,4,5,6,1,3],[0,1,2,3,4,5,6]]){
     const original=legacy(order),[shown]=await project(configFor([original]));
     assert.equal(shown.label.en,'Network');
