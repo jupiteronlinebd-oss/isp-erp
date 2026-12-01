@@ -1,4 +1,4 @@
-import {canonicalMenu,canonicalRoute,menuNodes} from "../lib/sidebar-menu";
+import {canonicalMenu,canonicalRoute,isRetiredSidebarRoute,menuNodes} from "../lib/sidebar-menu";
 import {useState} from "react";
 import {columnNames} from "../lib/list-layout";
 import schema from "../../docs/white-label/settings.schema.json";
@@ -118,7 +118,7 @@ function Node({bn,canUpload,config,onChange,name,spec,value,update,depth}:{name:
   return <details className="uc-group" data-setting-key={name}><summary>{title}</summary>{body}</details>;
  }
  const assigned=name==="routeKey"?new Set(menuNodes(config.navigation.items).map(n=>n.routeKey)):null;
- const choices=s.enum||(name==="routeKey"?Object.keys(destinations).filter(key=>canonicalRoute(key)===key):name==="page"||name==="commandKey"||name==="sourceKey"?Object.keys(destinations):name==="renderer"?["shortcut",...widgetKeys]:name==="icon"?Object.keys(iconText):name==="fontFamily"?fonts:name==="activePreset"?config.theme.presets.map(p=>p.key):null);
+ const choices=s.enum||(name==="routeKey"?Object.keys(destinations).filter(key=>canonicalRoute(key)===key&&(!isRetiredSidebarRoute(key)||key===value)):name==="page"||name==="commandKey"||name==="sourceKey"?Object.keys(destinations):name==="renderer"?["shortcut",...widgetKeys]:name==="icon"?Object.keys(iconText):name==="fontFamily"?fonts:name==="activePreset"?config.theme.presets.map(p=>p.key):null);
  if(choices)return field(<select value={value==null?(name==="loginTitleDisplay"||name==="loginLogoMode"?"company":""):String(value)} onChange={e=>update(e.target.value===""?null:choices.find(v=>String(v)===e.target.value)??e.target.value)}>{(name==="routeKey"||name==="sourceKey")&&<option value="">—</option>}{choices.map(v=><option key={String(v)} disabled={!!assigned&&value!==v&&assigned.has(String(v))} value={String(v)}>{(loginFields[name]&&loginOptions[String(v)]?.[bn?1:0])||(bn&&["paletteSource","backgroundStyle","alignment","logoPlacement","buttonStyle","bannerMode"].includes(name)&&designChoices[String(v)])||destinations[String(v)]?.name||String(v)}</option>)}</select>);
  if(s.type==="boolean")return field(<input type="checkbox" checked={value===true} onChange={e=>update(e.target.checked)}/>);
  const numeric=s.type==="integer"||s.type==="number"||Array.isArray(s.type)&&s.type.includes("number");

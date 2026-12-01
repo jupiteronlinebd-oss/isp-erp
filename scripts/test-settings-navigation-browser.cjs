@@ -60,17 +60,18 @@ async function run() {
       const groups=network.locator(':scope > .j-subnav > details > summary');
       assert.deepEqual(await groups.evaluateAll(nodes=>nodes.map(n=>n.lastChild.textContent)),
         lang==="bn"?["ডিভাইস","ডিসকভারি ও ম্যাপ","মনিটরিং","সেটিংস"]:["Devices","Discovery & Maps","Monitoring","Settings"]);
-      assert.equal(await network.locator('a').count(),19);
+      assert.equal(await network.locator('a').count(),17);
       await network.locator('summary[data-menu-key="nav0.4.discovery"]').click();
       const discovery=network.locator('a[href="/network/olt-router-discovery"]');
       await discovery.click();
       await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/network/olt-router-discovery");
       assert.equal(await discovery.getAttribute("aria-current"),"page");
       await network.locator('summary[data-menu-key="nav0.4.monitoring"]').click();
-      const telemetry=page.locator('a[href="/modules/mikrotik/telemetry/live"]');
-      await telemetry.click();
-      await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/modules/mikrotik/telemetry/live");
-      assert.equal(await telemetry.getAttribute("aria-current"),"page");
+      assert.equal(await network.locator('a[href="/modules/mikrotik/telemetry/live"],a[href="/network/devices"]').count(),0);
+      const ping=page.locator('a[href="/network/packet-loss"]');
+      await ping.click();
+      await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/network/packet-loss");
+      assert.equal(await ping.getAttribute("aria-current"),"page");
       const links=await page.locator(".j-nav a").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("href")));
       assert.equal(links.length,new Set(links).size);
       await page.close();

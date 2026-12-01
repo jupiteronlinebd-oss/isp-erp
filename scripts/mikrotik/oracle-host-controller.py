@@ -18,7 +18,7 @@ import struct
 import sys
 from urllib.parse import urlencode
 
-CAPABILITIES = ["router-api-test"]
+CAPABILITIES = ["router-api-test", "inspector-snmp-read"]
 MAX_ROUTERS = 1000
 ROOT_UID = 0
 
@@ -305,6 +305,14 @@ def main():
             result = cycle(config, token, args.version, probe)
         except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
             result = {"state": "erp_unavailable", "collection_active": False}
+        try:
+            module_path = Path(__file__).with_name("oracle-inspector-snmp.py")
+            spec = importlib.util.spec_from_file_location("oracle_inspector_snmp", module_path)
+            inspector = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(inspector)
+            inspector.run(config, token, probe)
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+            result["inspector"] = "unavailable"
         print(json.dumps(result, separators=(",", ":")), flush=True)
     except (OSError, ValueError, TypeError, KeyError):
         print('{"state":"invalid_host_policy","collection_active":false}', flush=True)

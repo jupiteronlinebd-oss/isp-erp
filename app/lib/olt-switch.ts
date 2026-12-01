@@ -7,6 +7,11 @@ export const fields={
 } as const;
 export type Binding={oid:string;scale?:number;values?:Record<string,string>};
 export type Profile=Partial<Record<keyof typeof fields,Binding>>;
+// SNMPv2-MIB scalars used by an explicit read-only connectivity test.
+export const probeDefaults:Profile={
+ "health.description":{oid:"1.3.6.1.2.1.1.1.0"},
+ "health.uptime":{oid:"1.3.6.1.2.1.1.3.0"},
+};
 export type Device={
  id:string;name:string;device_category:Category;branch_id:number|null;pop_id:number|null;host:string;snmp_port:number|null;snmp_version:string;polling_interval_sec:number|null;
  snmp_ro_enabled:number;snmp_rw_enabled:number;revision:number;high_temp_c:number|null;rx_warning_dbm:number|null;rx_critical_dbm:number|null;
@@ -15,7 +20,8 @@ export type Device={
 };
 export type Reading={key:string;name?:string;kind?:string;pon_key?:string;serial?:string;mac_address?:string;pppoe_username?:string;customer_name?:string;description?:string;admin_status?:string;oper_status?:string;rx_power_dbm?:number|null;tx_power_dbm?:number|null};
 export type Operation={id:string;operation:string;status:string;result_text:string|null};
-export type Detail={device:Device;pon_ports:Reading[];interfaces:Reading[];connected_onus:Reading[];uplink_interfaces:Reading[];operations:Operation[]};
+export type InspectorOracle={active:boolean;registered:boolean;needsReview:boolean;host:string;port:number|null;sysName:string;sysObject:string;lastResult?:string|null;lastRead?:number|null};
+export type Detail={oracle?:InspectorOracle;device:Device;pon_ports:Reading[];interfaces:Reading[];connected_onus:Reading[];uplink_interfaces:Reading[];operations:Operation[]};
 export type Place={id:number;name:string;branch_id?:number|null};
 export type Inventory={devices:Device[];groups:Record<Category,Device[]>;kpis:{total_devices:number;online_ports:number;total_ports:number;offline_los_onus:number;high_temp_alerts:number};branches:Place[];pops:Place[];canAdd:Category[]};
 export function validProfile(x:unknown):x is Profile {

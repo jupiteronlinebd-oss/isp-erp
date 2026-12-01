@@ -46,7 +46,7 @@ assert.equal(payload.oracle_key, key);
 assert.equal(payload.origin, input.origin);
 assert.equal(payload.policy.allow_public_api_ssl, true);
 assert.deepEqual(payload.policy.private_networks, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]);
-assert.deepEqual(payload.bundle.capabilities, ["router-api-test"]);
+assert.deepEqual(payload.bundle.capabilities, ["router-api-test","inspector-snmp-read"]);
 for (const file of payload.bundle.files) {
   assert.equal(createHash("sha256").update(file.content).digest("hex"), file.sha256);
   assert.equal(file.content, await readFile(path.join(root, "scripts/mikrotik", file.name), "utf8"));

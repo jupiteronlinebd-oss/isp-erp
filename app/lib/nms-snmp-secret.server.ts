@@ -39,10 +39,10 @@ function grant(raw:string|null){
  const g=parse<Grant>(raw);
  return g&&hashPattern.test(g.generation)&&hashPattern.test(g.authorization_nonce)&&hashPattern.test(g.revision)&&validIdentity(g.expected_sys_name,g.expected_sys_object_id)&&["pending","passed","failed"].includes(g.last_result)&&typeof g.approved==="boolean"?g:null;
 }
-function validIdentity(name:unknown,oid:unknown){
+export function validIdentity(name:unknown,oid:unknown){
  return typeof name==="string"&&name.length>0&&name.length<=255&&name.trim()===name&&!/[\u0000-\u001f\u007f]/.test(name)&&typeof oid==="string"&&oid.length<=128&&/^1(?:\.\d+){3,}$/.test(oid);
 }
-function ipv4Mode(host:string){
+export function ipv4Mode(host:string){
  const p=host.split(".");if(p.length!==4||p.some(v=>!/^(0|[1-9]\d{0,2})$/.test(v)||Number(v)>255))return null;
  const [a,b,c]=p.map(Number);
  if(a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===100&&b>=64&&b<=127))return "private";
@@ -80,7 +80,7 @@ const noStore=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Ca
 const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.now()-Date.parse(stamp)<=10*60_000;
 // The existing settings store holds hashes, encrypted secrets and bounded grants.
 // A conditional UPDATE/INSERT and audit occur in one D1 batch.
-async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null){
+export async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|string|null){
  const value=JSON.stringify(next);
  const write=previous===null?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value):
  db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?").bind(value,key,previous);
@@ -292,6 +292,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
  if(!token||!reg||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
  const url=new URL(request.url),manifest=url.searchParams.get("host_manifest")==="1",bundleRequest=url.searchParams.get("host_bundle")==="1";
+ if(url.searchParams.get("inspector_snmp")==="1")return (await import("./oracle-inspector.server")).pollInspector(request,env,regRaw!,reg.generation);
  if(manifest||bundleRequest){
    if(request.method!=="GET")return noStore({success:false,error:"Method not allowed"},405);
    if(manifest&&bundleRequest||url.searchParams.has("router_id"))return noStore({success:false,error:"Choose one Oracle host operation"},400);

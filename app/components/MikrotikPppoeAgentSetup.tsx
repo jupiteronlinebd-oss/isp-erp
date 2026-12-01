@@ -1,5 +1,5 @@
 import {collectionFromForm} from "../lib/mikrotik-collection";
-import {CollectionPresetField} from "./RouterCollectionSettings";
+import {CollectionPresetField,RouterCollectionSettings} from "./RouterCollectionSettings";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
@@ -13,9 +13,7 @@ const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px so
 const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid #b6c7d8",fontWeight:700,background:"#f6fafc",cursor:"pointer"};
 const read=async(r:Response)=>{const j=await r.json().catch(()=>({})) as Record<string,any>;if(!r.ok||!j.success)throw new Error(String(j.error||"Request failed (HTTP "+r.status+")"));return j;};
 
-export type RegistrationRequest = {id:number; editName?:string};
-
-export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops,requestedRegistration,onRegistrationChanged,setupVisibleInSettings=false}:NetworkLocationOptions & {setupVisibleInSettings?:boolean;routers:Router[];canManage:boolean;requestedRegistration:RegistrationRequest|null;onRegistrationChanged:()=>Promise<void>}){
+export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops,onRegistrationChanged}:NetworkLocationOptions & {routers:Router[];canManage:boolean;onRegistrationChanged:()=>Promise<void>}){
  const {t}=useUiLanguage();
  const [payload,setPayload]=useState<SetupResult|null>(null);
  const [selected,setSelected]=useState("");
@@ -44,11 +42,6 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
   setError("");setNotice("");
   editorRef.current?.focus();
  },[]);
- useEffect(()=>{
-  if(!requestedRegistration)return;
-  if(requestedRegistration.editName!==undefined)openEditor(requestedRegistration.id,requestedRegistration.editName);
-  else{setSelected(String(requestedRegistration.id));setHttpsEditId(null);}
- },[requestedRegistration,openEditor]);
  useEffect(()=>{if(editing)editorRef.current?.focus();},[editing?.id]);
  const refresh=useCallback(async()=>{
   const j=await read(await fetch("/api/mikrotik/pppoe-agents",{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}})) as SetupResult;
@@ -185,7 +178,6 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
       </details>
       <button type="submit" style={{...action,background:"#1e415c",color:"white"}} disabled={busy||(!addRouterName.trim()&&!addInventoryRouterId)}>{busy?"Working…":"Add HTTPS Router"}</button>
      </form>
-     {!setupVisibleInSettings&&<p style={{fontSize:12,color:"#475569",margin:"9px 0 0"}}>For a new telemetry sender token, use <a href="/modules/mikrotik/telemetry/setup#mikrotik-agent-setup" style={{color:"#0369a1"}}>{t("Router Telemetry Setup")}</a>. Existing tokens are never automatically rotated.</p>}
     </div>:null}
    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(230px,1fr))",gap:12}}>
     <label style={{display:"grid",gap:5,fontSize:13,fontWeight:700}}>Registered MikroTik
@@ -220,6 +212,9 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
      {payload.telemetry_routers.filter(t=>httpsTab==="active"?t.is_active===1:t.is_active!==1).length===0?<p style={{fontSize:12,color:"#64748b"}}>No {httpsTab} HTTPS routers.</p>:null}
 
    </div>:null}
+   {agent&&agent.is_active===1&&canManage&&payload?.can_link&&<details key={agent.router_id}><summary>{t("Collection settings")}</summary>
+     <RouterCollectionSettings kind="telemetry" id={agent.router_id} name={agent.router_name} canManage={canManage}/>
+   </details>}
    {agent?<div style={{marginTop:14,display:"grid",gap:10}}>
     <div style={{display:"flex",flexWrap:"wrap",gap:12,fontSize:12,color:"#425466"}}>
       <span><b>Agent key:</b> {agent.configured?"Stored as hash; not proof of connection":"Not provisioned"}</span>

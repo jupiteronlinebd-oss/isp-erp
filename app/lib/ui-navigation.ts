@@ -3,7 +3,7 @@ export type NavItem = { to: string; label: string; icon?: string; catalogIndex?:
 export const mikrotikDestinations = [
   {to:"/modules/mikrotik", label:"Router Agent Create / Manage"},
   {to:"/modules/mikrotik/telemetry/setup", label:"Router Telemetry Setup", anchor:"#mikrotik-agent-setup"},
-  {to:"/modules/mikrotik/telemetry/live", label:"Live Telemetry & Ping", anchor:"#mikrotik-operations", catalogIndex:1},
+  {to:"/modules/mikrotik/telemetry/live", label:"Live Telemetry & Ping", anchor:"#mikrotik-operations"},
   {to:"/network/packet-loss", label:"Packet Loss History", catalogIndex:2}
 ] as const;
 
@@ -12,7 +12,6 @@ export const mikrotikMenuItems=mikrotikDestinations.filter(link=>"catalogIndex" 
 type NetworkLink = {key:string;to:string;label:string;bn:string};
 export const networkSections:{key:string;label:string;bn:string;items:NetworkLink[]}[]=[
   {key:"nav0.4.devices",label:"Devices",bn:"ডিভাইস",items:[
-    {key:"nav0.4.7",to:"/network/devices",label:"All devices",bn:"সব ডিভাইস"},
     {key:"nav0.4.4",to:"/modules/mikrotik",label:"MikroTik routers",bn:"MikroTik রাউটার"},
     {key:"nav0.4.5",to:"/modules/olts",label:"OLT devices",bn:"OLT ডিভাইস"},
     {key:"nav0.4.6",to:"/modules/switches",label:"Switch inventory",bn:"সুইচ তালিকা"},
@@ -26,7 +25,6 @@ export const networkSections:{key:string;label:string;bn:string;items:NetworkLin
   ]},
   {key:"nav0.4.monitoring",label:"Monitoring",bn:"মনিটরিং",items:[
     {key:"nav0.4.3",to:"/network/online-clients",label:"Online clients & ONUs",bn:"অনলাইন গ্রাহক ও ONU"},
-    {key:"nav0.4.4.1",to:"/modules/mikrotik/telemetry/live",label:"Live router telemetry",bn:"রাউটারের লাইভ টেলিমেট্রি"},
     {key:"nav0.4.4.2",to:"/network/packet-loss",label:"Packet loss & ping targets",bn:"প্যাকেট লস ও পিং টার্গেট"},
     {key:"nav0.4.1",to:"/network/traffic-analytics",label:"Traffic analytics",bn:"ট্রাফিক বিশ্লেষণ"},
     {key:"nav0.4.1.0",to:"/network/traffic-graphs",label:"Traffic graphs",bn:"ট্রাফিক গ্রাফ"},

@@ -70,6 +70,19 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
  const reduced=await deviceInventory(env,limited);assert(!reduced.devices.some(d=>d.family==="switch"));assert(!reduced.devices.find(d=>d.family==="olt").modes.length);
  await assert.rejects(saveDevice(env,limited,h),e=>e.status===403);await call({op:"poll",modes:["snmp3"]},403);
  await saveVisibility(db,scope,[]);
+ for(const vendor of ["huawei","vsol_olt"]){
+   const initial=saved[vendor],choice={discovery:false,ping:true,graph:false,monitoring:true};
+   const {commonModes,commonDriver}=require("../app/lib/device-workspace.ts");
+   const profile=(await vendors(db,scope.tenant)).find(v=>v.key===vendor);
+   const modes=commonModes.map(k=>mode(commonDriver(profile,k,[])));
+   const change={...initial,layout:"common",collection:choice,modes,timeout:22,requestId:crypto.randomUUID()};
+   await saveDevice(env,scope,change);
+   const found=(await deviceInventory(env,scope)).devices.find(d=>d.id===initial.id&&d.vendorKey===vendor);
+   assert.deepEqual(found.collection,choice);assert.equal(found.timeout,22);
+   assert(modes.every(m=>found.modes.some(n=>m.key===n.key&&n.enabled)));
+   if(vendor==="huawei")assert(found.modes.some(m=>m.key==="netconf"));
+   await assert.rejects(deviceOperation(env,scope,{id:found.id,family:found.family,op:"sync",requestId:crypto.randomUUID()}),e=>e.status===409);
+ }
  const {parseNeighbors}=require("../app/lib/mikrotik-neighbors.ts");
  const {readNeighbors}=require("../app/lib/mikrotik-workspace.server.ts");
  const rows=parseNeighbors([{interface:"ether1",identity:"switch","mac-address":"02:00:00:00:00:03","discovered-by":"mndp,lldp"},{interface:"ether1",identity:"switch","mac-address":"02:00:00:00:00:03","discovered-by":"cdp"}]);

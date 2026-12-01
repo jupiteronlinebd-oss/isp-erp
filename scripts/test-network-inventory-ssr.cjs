@@ -75,7 +75,7 @@ assert.doesNotMatch(source, /useEffect\(\(\)=>\{setRows\(devices\);\},\[devices\
 
 assert.match(source, /const savedRouters=routerAccessDenied\?\[\]:routerRows\.source===routers\?routerRows\.rows:routers;/,
   'A new MikroTik loader snapshot must synchronously supersede cached API inventory');
-assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\],standalone:payload\.standaloneTelemetry\?\?null\}\)/,
+assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\]\}\)/,
   'Router refresh must be scoped to the loader snapshot that initiated it');
 assert.match(source, /\},\[routers\]\);\s*const buildStagedAgentInstaller=/,
   'Periodic router refresh must attach to the current loader snapshot');
@@ -90,7 +90,7 @@ assert.doesNotMatch(source, /\{agentTokenResult\?<div role="group"/,
 // cached rows and staged installer before the next loader revalidation.
 assert.match(source, /const canManage=serverCanManage&&!routerAccessDenied;/,
   'Router writes must be disabled after a denied list request');
-assert.match(source, /if\(response\.status===401\|\|response\.status===403\)\{[\s\S]*?setRouterAccessDenied\(true\);setRouterRows\(\{source:routers,rows:\[\],standalone:\[\]\}\);setAgentTokenResult\(null\);/,
+assert.match(source, /if\(response\.status===401\|\|response\.status===403\)\{[\s\S]*?setRouterAccessDenied\(true\);setRouterRows\(\{source:routers,rows:\[\]\}\);setAgentTokenResult\(null\);/,
   'Denied router list reads must hide both cached rows and a staged agent token');
 assert.match(source, /const rows=readAccessDenied\?\[\]:inventoryRows\.source===devices\?inventoryRows\.rows:devices;/,
   'Denied device list reads must hide cached device rows');
@@ -117,11 +117,11 @@ vm.runInNewContext(output, {
     };
     if (specifier.startsWith("../lib/hardware-permissions")) return loadLocalTypescript("app/lib/"+specifier.split("/").at(-1)+".ts");
     if (specifier === '../lib/mikrotik-workspace.server') return {tenantForWorkspace:async()=>"test-installation"};
+    if (specifier === '../components/DeviceForm') return loadLocalTypescript('app/components/DeviceForm.tsx');
     if (specifier === '../components/MikrotikWorkspace') return loadLocalTypescript('app/components/MikrotikWorkspace.tsx');
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
     if (specifier === '../components/NetworkLocationFields') return loadLocalTypescript('app/components/NetworkLocationFields.tsx');
-    if (specifier === '../lib/mikrotik-telemetry-registrations.server') return loadLocalTypescript('app/lib/mikrotik-telemetry-registrations.server.ts');
     if (specifier === '../components/RouterFailoverSettings') return {RouterFailoverSettings:()=>null};
     if (specifier === '../components/MikrotikPppoeAgentSetup') return { default: () => null };
     if (specifier === '../lib/mikrotik-router-agent-installer') return { buildMikrotikRouterAgentInstaller: unexpected };
@@ -317,34 +317,22 @@ async function verifyNetworkInventoryLoaderFailures() {
   assert.match(portInput,/\bvalue=""/,"New registrations require an operator-supplied port");
   assert.match(settingsDialog,/class="nm-dialog-footer"/);
   assert.match(settingsDialog,/form="nm-direct-router-form"/);
-  assert.match(settingsDialog,/Generate Router Script/);
+  assert.doesNotMatch(settingsDialog,/Generate Router Script|#https-router-setup|Router Telemetry Setup|Webhook|Link Exact Router/);
   assert.doesNotMatch(settingsDialog,/OLT detected: [0-9]+|ONU count: [0-9]+/,'No synthetic device counts');
-
-  assert.equal((initialHtml.match(/JOS_GW/g)||[]).length,1);
   assert.ok(initialHtml.includes('Existing physical router') && initialHtml.includes('No heartbeat'));
-  const standaloneAction = html => html.match(/<article[^>]*data-registration-type="standalone-https"[^>]*>([\s\S]*?)<\/article>/)?.[1] ?? '';
-  assert.match(standaloneAction(initialHtml), /<button[^>]*>Edit registration<\/button>/);
-  assert.match(standaloneAction(initialHtml), /Collection settings/);
+  assert.doesNotMatch(initialHtml,/data-registration-type="standalone-https"|Edit registration/);
   for(const key of ["ping","graph","monitoring","discovery"])assert.ok(initialHtml.includes('name="collect_'+key+'"'));
-  routeData = {...routeData,canEditTelemetry:false};
-  assert.doesNotMatch(standaloneAction(renderToStaticMarkup(React.createElement(exported.default))), /<button/);
-
-  const agentSetup=loadLocalTypescript('app/components/MikrotikPppoeAgentSetup.tsx').default;
-  const panel=loadLocalTypescript('app/components/RouterCollectionSettings.tsx').RouterCollectionSettings;
-  for(const telemetryId of [null,1]){
-    const extra={routers:[],canManage:true,branches:[],pops:[],requestedRegistration:null,onRegistrationChanged:unexpected};
-    const html=renderToStaticMarkup(React.createElement(require('react-router').MemoryRouter,null,
-      telemetryId&&React.createElement(panel,{id:2,kind:'inventory',name:'Router',canManage:true,telemetryId}),
-      React.createElement(agentSetup,{...extra,setupVisibleInSettings:!!telemetryId})));
-    const links=Array.from(html.matchAll(/href="([^"]*\/modules\/mikrotik\/telemetry\/setup[^"]*)"/g),m=>m[1]);
-    assert.deepEqual(links,[telemetryId?'/modules/mikrotik/telemetry/setup?router_id=1#mikrotik-agent-setup':'/modules/mikrotik/telemetry/setup#mikrotik-agent-setup']);
+  const {RouterCollectionSettings}=loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
+  for(const kind of ['inventory','telemetry']){
+    const html=renderToStaticMarkup(React.createElement(RouterCollectionSettings,{id:2,kind,name:'Router',canManage:true}));
+    assert.doesNotMatch(html,/href="[^"]*telemetry/);
   }
   const {navGroups,networkSections,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
   assert.deepEqual(Array.from(networkSections,section=>section.label),['Devices','Discovery & Maps','Monitoring','Settings']);
-  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[5,4,8,2]);
-  assert.equal(new Set(network.children.map(item=>item.to)).size,19);
+  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[4,4,7,2]);
+  assert.equal(new Set(network.children.map(item=>item.to)).size,17);
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   assert.ok(!network.children.some(item=>item.to==='/network/packet-loss/targets'));
@@ -443,7 +431,7 @@ async function verifyGlobalNetworkNavigation() {
   const builtIn={...network,routeKey:'network',children:[
     prior('0','Network Diagram'),prior('1','Network Traffic Analytics',[prior('1.0','Traffic Graph')]),
     prior('2','IP Management'),prior('3','Online Clients Monitoring'),
-    prior('4','MikroTik',[prior('4.1','Live Telemetry & Ping'),prior('4.2','Packet Loss History')]),
+    prior('4','MikroTik',[{...prior('4.2','Live Telemetry & Ping'),key:'nav0.4.4.1',routeKey:routeKey('/modules/mikrotik/telemetry/live')},prior('4.2','Packet Loss History')]),
     prior('5','OLT Management',[prior('5.0','Enterprise NMS & FTTH'),prior('5.1','OLT Dashboard'),
       prior('5.2','OLT Optical Monitoring'),prior('5.3','OLT Router Auto Discovery',[prior('5.3.0','Router Topology')]),
       prior('5.5','PON / Splitter / ONU Topology'),prior('5.7','OLT & Switch')]),
@@ -462,7 +450,8 @@ async function verifyGlobalNetworkNavigation() {
   };
   for(const [key,to] of Object.entries(stableRoutes)){
     const canonical=to==='/modules/network'?routeKey('/network/olt-router-discovery'):routeKey(to);
-    assert.ok(routes.includes(canonical),to+' remains reachable');
+    assert.ok(catalog.destinations[canonical],to+' remains reachable');
+    assert.equal(routes.includes(canonical),to!=='/modules/mikrotik/telemetry/live');
     assert.ok(catalog.defaultMenuAliases[canonical].includes(key),key+' retains its destination permission');
   }
   assert.ok(catalog.destinations[routeKey('/modules/mikrotik/telemetry/setup#mikrotik-agent-setup')],'Existing setup bookmarks remain in the catalog');
@@ -518,7 +507,7 @@ async function verifyGlobalNetworkNavigation() {
     assert.ok(!hasRoute(fiberLocked,'/network/olt-router-discovery')&&!hasRoute(fiberLocked,'/network/router-topology'));
     assert.ok(hasRoute(fiberLocked,'/modules/switches'));
     const pingLocked=await project(config,undefined,[],{'menu.nav0.4.4.3':'locked'});
-    assert.ok(!hasRoute(pingLocked,'/network/packet-loss')&&hasRoute(pingLocked,'/modules/mikrotik/telemetry/live'));
+    assert.ok(!hasRoute(pingLocked,'/network/packet-loss')&&hasRoute(pingLocked,'/modules/mikrotik'));
   }
   for(const order of [[0,2,4,5,6,1,3],[0,1,2,3,4,5,6]]){
     const original=legacy(order),[shown]=await project(configFor([original]));
@@ -580,7 +569,7 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
  // The exact-ID API edit is separate from the old metadata / add registration path.
  assert.match(source,/name="op" value=\{dialogRouter\?"edit-api-ssl":"save-test"\}/);
  assert.match(source,/name="password" type="password" autoComplete="new-password"/);
- assert.match(source,/\/network\/nms\?device_id=/);
+ assert.match(source,/<InventoryDeviceForm key=.*?family=\{deviceType\} id=\{selected\?\.id\?\?null\}/);
  const workerSource=fs.readFileSync('workers/app.ts','utf8');
  const routerEdit=workerSource.slice(workerSource.indexOf('if(op==="edit-api-ssl")'),workerSource.indexOf('if(op==="archive"||op==="restore")'));
  assert.match(routerEdit,/networkIsAdmin\(session\)/);

@@ -18,6 +18,7 @@ for(const tab of mikrotikDestinations.slice(1)){
   allRoutes.set(routeKey(path),{path,name:tab.label});
 }
 allRoutes.set(routeKey("/modules/network"),{path:"/modules/network",name:"Shared OLT / Switch Device Tools"});
+allRoutes.set(routeKey("/network/devices"),{path:"/network/devices",name:"All devices"});
 allRoutes.set(routeKey("/network/packet-loss/targets"),{path:"/network/packet-loss/targets",name:"Ping Targets"});
 for(const path of ["/modules/network#router-topology","/network/olt-router-discovery#router-topology"])
   allRoutes.set(routeKey(path),{path:"/network/router-topology",name:"Router Topology"});
@@ -79,6 +80,7 @@ function seedMenu(){
 // policy aliases only and never create links or dictate placement.
 const retired:Record<string,string[]>={
  "network":["nav0.4"],"network-packet-loss":["nav0.4.4.3"],
+ "network-devices":["nav0.4.7"],"modules-mikrotik-telemetry-live":["nav0.4.4.1"],
  "settings-payments":["nav0.11.14","nav0.12"],"settings-customizer":["nav0.11.15"],
  "security-geofence":["nav0.11.16"],settings:["nav0.11.17"],"configuration-package":["nav0.11.18"],
  "modules-mikrotik":["nav0.11.19","nav0.13","nav0.4.4.0"],"settings-billing-grace":["nav0.11.20"],

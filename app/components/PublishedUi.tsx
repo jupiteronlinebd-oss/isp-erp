@@ -1,5 +1,5 @@
 import {Link,NavLink, useLocation} from "react-router";
-import {canonicalRoute} from "../lib/sidebar-menu";
+import {canonicalRoute,isRetiredSidebarRoute} from "../lib/sidebar-menu";
 import {destinations,iconText,label,routeKey,type StaffUi} from "../lib/ui-catalog";
 import type {UiNavItem,UiPaint,UiTheme} from "../lib/ui-types";
 type Lang="en"|"bn";
@@ -18,15 +18,15 @@ export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
    if(node.routeKey==="modules-mikrotik"&&current==="modules-mikrotik-telemetry-setup")return true;
    return node.routeKey===current || node.children.some(containsCurrent);
  }
- function render(n:UiNavItem):React.ReactNode {
- if(!n.visible)return null;
+ function render(n:UiNavItem):React.ReactElement[] {
+ if(!n.visible)return [];
+ const children=n.children.flatMap(render);
+ if(isRetiredSidebarRoute(n.routeKey))return children;
  const path=n.routeKey&&destinations[n.routeKey]?.path,route=path==="/settings/customizer"?path+"?tab=menu":path,name=n.label[lang]||n.label.en;
- // Telemetry setup is reached from router settings. Preserve any separately authorized child links.
- if(path==="/modules/mikrotik/telemetry/setup")return n.children.map(render);
  const active=n.routeKey===current;
  const linkProps={className:active?"active":undefined,"aria-current":active?"page" as const:undefined};
  const text=<><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{name}</>;
- if(!n.children.length)return route?<Link key={n.key} {...linkProps} data-menu-key={n.key} to={route}>{text}</Link>:null;
+ if(!children.length)return route?[<Link key={n.key} {...linkProps} data-menu-key={n.key} to={route}>{text}</Link>]:[];
  const overview=path==="/customers"?label("Client List")[lang]
    :path==="/billing/list"?label("Billing List")[lang]
    :path==="/network"?label("Network Diagram")[lang]
@@ -34,15 +34,15 @@ export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
    :path==="/modules/olts"?label("OLT Settings & Devices")[lang]
    :path==="/modules/settings"?(lang==="bn"?"অ্যাডমিন ও নিরাপত্তা":"Admin & Security")
    :(lang==="bn"?"সারসংক্ষেপ":"Overview");
- return <details key={n.key} className="j-nav-parent" open={containsCurrent(n)}>
+ return [<details key={n.key} className="j-nav-parent" open={containsCurrent(n)}>
    <summary data-menu-key={n.key}>{text}</summary>
    <div className="j-subnav">
      {route && <Link {...linkProps} to={route}>{overview}</Link>}
-     {n.children.map(render)}
+     {children}
    </div>
- </details>;
+ </details>];
  }
- return <>{items.map(render)}</>;
+ return <>{items.flatMap(render)}</>;
 }
 export function PageWidgets({ui,path,lang}:{ui:StaffUi;path:string;lang:Lang}){
  const page=routeKey(path);
