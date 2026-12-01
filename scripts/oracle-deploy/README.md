@@ -4,6 +4,8 @@ The Oracle timer checks the repository origin configured in `/opt/jupiterbd/isp-
 
 ## First installation
 
+Pass the public Cloudflare account ID as `install.sh COMMIT --account-id ACCOUNT_ID` to skip entering it at the terminal. The installer displays the chosen account and prompts privately for any missing tokens.
+
 Run the pinned PowerShell installation command supplied with the candidate from a workstation with SSH access as the owner of the Oracle checkout and sudo. SSH is needed once. The installer accepts the Cloudflare account ID, a scoped Worker deployment token with Worker settings and D1 read access, and, for a private source repository, a separate GitHub contents-read credential. The installation checks the existing origin. If the candidate is ahead of main, the owner's existing Git identity must be allowed to fast-forward main after the isolated Oracle QA succeeds. Divergent history stops the installation. All subsequent fetches use read-only source access. The deployment credentials are systemd credentials of the publisher alone.
 
 The host needs the project's Node 22 runtime (22.23 or compatible), npm, Python 3.11+, systemd/polkit, Git, curl, flock and the system libraries for Chromium. Linux QA uses python3-jsonschema, python3-pexpect, qemu-system-x86_64, qemu-img, netcat, OpenSSL and the installation's checksum-verified, read-only x86 RouterOS 7.24.5 test image and manifest at `/usr/local/share/mikrotik-chr/chr-arm64-clean.qcow2` and its adjacent `.json`. The live CHR disk is never a fixture. The QA user needs read and traversal access to the clean image and to the owner checkout's Git configuration. Source files, caches and the browser install consume local disk.

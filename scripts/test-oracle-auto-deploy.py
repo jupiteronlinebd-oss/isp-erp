@@ -47,6 +47,23 @@ class DeployTests(unittest.TestCase):
         return subprocess.run([self.bash,"-c",command,"fixture",mode],env=env,cwd=self.root,capture_output=True,timeout=30)
     def calls(self):
         return (self.root/"calls").read_text().splitlines()
+    def test_installer_accepts_public_account_without_a_terminal(self):
+        cfg=self.root/"credentials"
+        (cfg/"cloudflare-account").unlink()
+        helper=(SCRIPTS/"oracle-deploy/account.sh").resolve().as_posix()
+        account="0123456789abcdef"*2
+        def configure(value):
+            return subprocess.run([self.bash,"-c",'. "$1"; configure_cloudflare_account "$2" "$3"',
+                                   "_",helper,cfg.as_posix(),value],
+                                  stdin=subprocess.DEVNULL,capture_output=True,timeout=5)
+        self.assertNotEqual(configure("broken").returncode,0)
+        self.assertFalse((cfg/"cloudflare-account").exists())
+        for value in (" "+account.upper()+"\r",account,""):
+            result=configure(value)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn(account.encode(),result.stdout)
+        self.assertNotEqual(configure("a"*32).returncode,0)
+        self.assertEqual((cfg/"cloudflare-account").read_text(),account)
     def test_owner_ssh_checkout(self):
         for url in ("git@github.com:jupiteronlinebd-oss/isp-erp.git",
                     "github.com:jupiteronlinebd-oss/isp-erp",

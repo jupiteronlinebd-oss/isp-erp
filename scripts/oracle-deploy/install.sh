@@ -7,7 +7,16 @@ trap 'rc=$?; printf "Oracle installer stopped: %s (line %s, exit %s)\n" "$stage"
 echo "Oracle installer: checking host and repository"
 src=$(cd "$(dirname "$0")/../.." && pwd -P)
 . "$src/scripts/oracle-deploy/repository.sh"
+. "$src/scripts/oracle-deploy/account.sh"
 sha=${1:?exact Git commit required}
+account_id=""
+if (( $# != 1 )); then
+  if [[ $# != 3 || $2 != --account-id || -z ${3-} ]]; then
+    echo "Usage: install.sh COMMIT [--account-id ACCOUNT_ID]" >&2
+    exit 2
+  fi
+  account_id=$3
+fi
 [[ $EUID == 0 && $sha =~ ^[0-9a-f]{40}$ ]]
 repo=/opt/jupiterbd/isp-erp
 lib=/usr/local/lib/jupiter-oracle-deploy
@@ -28,14 +37,18 @@ stage="release credentials"
 secret() {
   local name=$1 prompt=$2 pattern=$3 value
   if [[ -s "$etc/$name" ]]; then return; fi
-  read -rsp "$prompt: " value </dev/tty
-  echo >&2
-  [[ "$value" =~ $pattern ]] || { echo "Invalid $name" >&2; return 1; }
+  while true; do
+    read -rsp "$prompt: " value </dev/tty || return 1
+    echo >&2
+    value=${value%$'\r'}
+    [[ "$value" =~ $pattern ]] && break
+    echo "Invalid $name. Paste it again, then press Enter." >&2
+  done
   printf '%s' "$value" > "$etc/$name.new"
   chmod 0600 "$etc/$name.new"
   mv -fT "$etc/$name.new" "$etc/$name"
 }
-secret cloudflare-account "Cloudflare account ID" '^[0-9a-f]{32}$'
+configure_cloudflare_account "$etc" "$account_id"
 secret cloudflare-token "Cloudflare token (Worker publish and release preflight reads)" '^[a-zA-Z0-9_.-]{20,}$'
 if [[ ! -f "$etc/github-read" ]]; then
   if GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false git -c credential.helper= ls-remote --exit-code https://github.com/jupiteronlinebd-oss/isp-erp.git refs/heads/main >/dev/null 2>&1; then
