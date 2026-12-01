@@ -85,7 +85,25 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  // Expired historical write lease is not altered by read-only polling.
  raw.prepare("UPDATE network_olt_operations SET lease_until=? WHERE id=?").run(at-1,spec.request_id);
  await mutate(env,s,id,'test-snmp',{revision:2,request_id:'probe-00112233'});const probe=(await agent('poll')).job;
- await agent('ack',{id:probe.id,lease:probe.lease,status:'verified',result:'Fixture · 12 days'});
+ const probeAck={id:probe.id,lease:probe.lease,status:'verified',result:'Fixture · 12 days'};
+ assert.deepEqual(await agent('ack',probeAck),{accepted:true});
+ const probeRow=()=>raw.prepare("SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?").get(s.tenant,id,probe.id);
+ const firstReceipt=probeRow();
+ assert.deepEqual(await agent('ack',probeAck),{accepted:true});
+ assert.deepEqual(probeRow(),firstReceipt);
+ raw.prepare("UPDATE network_olt_operations SET lease_until=? WHERE tenant_id=? AND device_id=? AND id=?").run(at-1,s.tenant,id,probe.id);
+ const expiredReceipt=probeRow();
+ assert.deepEqual(await agent('ack',probeAck),{accepted:true});
+ for(const change of [{result:'different'},{status:'failed'},{lease:'wrong-lease'}]){
+  await assert.rejects(agent('ack',{...probeAck,...change}),status(409));
+  assert.deepEqual(probeRow(),expiredReceipt);
+ }
+ await assert.rejects(agent('ack',{...probeAck,status:['verified']}),status(400));
+ try {
+  db.batch=async items=>{raw.prepare('UPDATE network_olt_switches SET revision=3 WHERE id=?').run(id);return originalBatch.call(db,items)};
+  await assert.rejects(agent('ack',probeAck),status(409));
+ } finally {db.batch=originalBatch;raw.prepare('UPDATE network_olt_switches SET revision=2 WHERE id=?').run(id)}
+ assert.deepEqual(probeRow(),expiredReceipt);
  assert.equal(raw.prepare("SELECT status FROM network_olt_operations WHERE id=?").get(spec.request_id).status,"running");
  const fullBatch={sampled_at:at+2,onus:Array.from({length:100},(_,i)=>({key:'9.'+i,rx_power_dbm:-20}))};
  assert.deepEqual(await agent('telemetry',fullBatch),{accepted:true});

@@ -50,15 +50,21 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  // A legacy collector may still request authorization; never grant it.
  if(b.op==="authorize")return unavailable(403,"SNMP is read-only.");
  if(b.op==="ack"){
- if(typeof b.id!=="string"||typeof b.lease!=="string"||!["verified","failed"].includes(String(b.status)))return fail();
- const job=await db.prepare("SELECT operation,target_kind,target_key,desired FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND lease_until>=? AND status='running' AND revision=?").bind(t,id,b.id,b.lease,now,d.revision).first<{operation:string;target_kind:string;target_key:string;desired:string}>();
+ if(typeof b.id!=="string"||typeof b.lease!=="string"||typeof b.status!=="string"||!["verified","failed"].includes(b.status))return fail();
+ const job=await db.prepare("SELECT operation FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND revision=?").bind(t,id,b.id,b.lease,d.revision).first<{operation:string}>();
  if(!job)return unavailable(409,"Lease expired.");
  if(job.operation!=="probe")return unavailable(403,"SNMP is read-only; verify any historical write independently.");
  const report=b.status==="failed"?"Collector could not verify operation":str(b.result,240);
  if(b.status==="verified"&&!report)return fail();
- const statements:D1PreparedStatement[]=[];
- statements.push(db.prepare("UPDATE network_olt_operations SET status=?,result_text=?,lease=NULL WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status='running' AND lease_until>=? AND "+valid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...scope));
- if(!(await db.batch(statements)).at(-1)?.meta.changes)return unavailable(409,"Operation changed.");
+ // Keep the original lease on terminal read-only probes as a receipt binding.
+ // An identical normalized ACK can recover a lost reply, including after
+ // lease expiry. A running expired probe, a different result, a historical
+ // write, or a superseded/revoked device assignment cannot be acknowledged.
+ const results=await db.batch([
+ db.prepare("UPDATE network_olt_operations SET status=?,result_text=? WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status='running' AND lease_until>=? AND "+valid).bind(b.status,report,t,id,d.revision,b.id,b.lease,now,...scope),
+ db.prepare("SELECT 1 AS accepted FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND id=? AND lease=? AND operation='probe' AND status=? AND result_text=? AND "+valid).bind(t,id,d.revision,b.id,b.lease,b.status,report,...scope)
+ ]);
+ if(results.length!==2||results.some(r=>r.success!==true)||(results[1].results[0] as {accepted?:unknown}|undefined)?.accepted!==1)return unavailable(409,"Operation changed.");
  return {accepted:true};
  }
  if(b.op!=="telemetry"||!d.snmp_ro_enabled)return unavailable(403,"Telemetry disabled.");
