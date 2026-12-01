@@ -1,7 +1,7 @@
 import { UiText } from "../components/UiText";
 import {formatPingTimestamp} from "../lib/ping-timestamp";
 import {normalizePingTargetAddress} from "../lib/network-ping-target-address";
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 type RecordRow={id:number;router_id:number;router_name:string;target_key:string;target_label:string;source_ip?:string|null;destination_ip?:string|null;target_address?:string|null;wan_interface?:string|null;gateway_ip?:string|null;packet_loss:number;source_timestamp:string;received_at:string;event_id:string};
 type Summary={target_key:string;target_label:string;incidents:number;average_loss:number;maximum_loss:number;last_occurrence:string};
 const targets=["google","facebook","youtube","whatsapp","imo","cloudflare","gateway"];
@@ -11,8 +11,10 @@ type HourSlot={hour:number;samples:number;loss_events:number;average_loss:number
 type MetadataCoverage={records:number;source_ips:number;gateway_ips:number;destination_ips:number;wan_interfaces:number};
 export default function PacketLossReport(){
  const [showAdd,setShowAdd]=useState(false),[editingSiteId,setEditingSiteId]=useState<number|null>(null),[siteName,setSiteName]=useState(""),[siteAddress,setSiteAddress]=useState(""),[savedSites,setSavedSites]=useState<SavedSite[]>([]),[siteMessage,setSiteMessage]=useState(""),[siteSaveError,setSiteSaveError]=useState(false),[saving,setSaving]=useState(false);
- const loadSites=async()=>{try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json() as any;if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;}catch(error){setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;}};
- useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>clearInterval(timer)},[]);
+ // A poll started before a save or a newer refresh must not overwrite its result.
+ const siteLoadRevision=useRef(0);
+ const loadSites=async()=>{const revision=++siteLoadRevision.current;try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json() as any;if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");if(revision!==siteLoadRevision.current)return false;setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;}catch(error){if(revision!==siteLoadRevision.current)return false;setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;}};
+ useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>{++siteLoadRevision.current;clearInterval(timer);}},[]);
 
  const beginSiteEdit=(site:SavedSite)=>{setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
  const beginSiteAdd=()=>{setEditingSiteId(null);setSiteName("");setSiteAddress("");setSiteMessage("");setShowAdd(true);};
