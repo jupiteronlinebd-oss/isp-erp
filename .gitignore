@@ -15,3 +15,4 @@ tools/btrc-ha/*.env.local
 tools/btrc-ha/*.key
 tools/btrc-ha/*.agekey
 tools/btrc-ha/.secrets/
+.aider*
