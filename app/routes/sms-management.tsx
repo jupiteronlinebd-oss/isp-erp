@@ -1,9 +1,10 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { useLoaderData, Form, useNavigation } from "react-router";
 import { getStaffSession } from "../lib/auth.server";
+import type { AuthEnv } from "../lib/auth.server";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
-  const env = (context as any).cloudflare.env as any;
+  const env = (context as any).cloudflare.env as AuthEnv;
   const session = await getStaffSession(env, request);
   if (!session) throw new Response("Unauthorized", { status: 401 });
 
@@ -14,11 +15,11 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     { id: 2, recipient: "01911444546", message: "Welcome to SkyLink Billing system.", status: "Delivered", created_at: "2023-12-01 11:00 AM" },
   ];
 
-  return Response.json({ balance, logs });
+  return { balance, logs };
 }
 
 export default function SmsManagementPage() {
-  const { balance, logs } = useLoaderData<typeof loader>();
+  const { balance, logs } = useLoaderData<typeof loader>() as { balance: string; logs: any[] };
   const navigation = useNavigation();
   const busy = navigation.state !== "idle";
 
