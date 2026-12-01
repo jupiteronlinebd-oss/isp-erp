@@ -5,7 +5,7 @@ import { useUiLanguage } from "../lib/use-ui-language";
 import { getStaffSession, hasPermission, type AuthEnv } from "../lib/auth.server";
 import { dhakaCalendarParts } from "../lib/invoice-generation-calendar";
 import { billingDate } from "../lib/billing-calendar";
-import { billingRunCustomerScope } from "../lib/customer-branch-scope.server";
+import { billingRunCustomerScope } from "../lib/monthly-billing.server";
 import { headquarters } from "../lib/package-network.server";
 
 import {activationCycleSql,prorateActivation} from "../lib/billing-proration.server";

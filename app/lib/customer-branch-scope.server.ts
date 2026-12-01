@@ -20,14 +20,3 @@ export const STAFF_CUSTOMER_SCOPE_SQL = `EXISTS(
        WHERE conflicting_device.customer_id=scoped_c.id AND conflicting_device.router_id IS NOT NULL
          AND conflicting_device.status!='retired' AND conflicting_device.router_id<>scoped_router.id)
  )`;
-
-/** Evaluate installation-wide admin access and current assignments in the same query. */
-export function billingRunCustomerScope(staffId: number, role: string) {
-  if (role === "admin" || role === "super_admin") {
-    return {
-      sql: `AND (NOT EXISTS (SELECT 1 FROM enterprise_staff_scopes WHERE staff_id=?) OR ${STAFF_CUSTOMER_SCOPE_SQL})`,
-      args: [staffId, staffId],
-    };
-  }
-  return { sql: `AND ${STAFF_CUSTOMER_SCOPE_SQL}`, args: [staffId] };
-}
