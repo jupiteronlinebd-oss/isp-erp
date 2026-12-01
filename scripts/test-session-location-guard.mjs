@@ -23,7 +23,9 @@ function monitor({gps='error',permission='unsupported',required=true,getStatus=2
   if(gpsMode==='success')void Promise.resolve().then(()=>ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:now}));
   if(gpsMode==='error')void Promise.resolve().then(()=>error({code:1}));
  }};
- if(permission!=='unsupported')navigator.permissions={query:async()=>{if(permission==='error')throw Error('Permissions API unavailable');if(permission==='hold')return new Promise(()=>{});return{state:permission};}};
+ if(permission==='accessor')Object.defineProperty(navigator,'permissions',{get(){throw Error('Permissions API accessor unavailable');}});
+ else if(permission==='query-accessor')navigator.permissions=Object.defineProperty({},'query',{get(){throw Error('Permissions query accessor unavailable');}});
+ else if(permission!=='unsupported')navigator.permissions={query:async()=>{if(permission==='error')throw Error('Permissions API unavailable');if(permission==='hold')return new Promise(()=>{});return{state:permission};}};
  const exports={};
  const jsx=(type,props)=>({type,props});
  const imports={react:{useEffect:fn=>effects.push(fn),useState:()=>[initialWarning,value=>warnings.push(value)]},'../lib/use-ui-language':{useUiLanguage:()=>({language})},'react/jsx-runtime':{jsx,jsxs:jsx}};
@@ -62,7 +64,7 @@ assert.equal(m.calls.length,before);assert.equal(m.timers.size,0);assert.equal(m
 
 // A rejected Permissions API query (for example in Safari) does not mean GPS
 // is unavailable. Prompt must also allow the browser to request consent.
-for(const permission of ['granted','prompt','error']){
+for(const permission of ['granted','prompt','error','accessor','query-accessor']){
  m=monitor({gps:'success',permission});await flush();
  assert.equal(m.gpsCalls.length,1,permission+' must allow a normal location fix');
  assert.ok(m.calls.some(c=>c.options.method==='POST'),permission+' must reach server verification');
