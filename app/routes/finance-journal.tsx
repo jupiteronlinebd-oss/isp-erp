@@ -17,7 +17,9 @@ function csv(rows:(string|number|null)[][]){
  return rows.map(r=>r.map(v=>{const s=String(v??"");return '"'+(/^[\s]*[=+@-]/.test(s)&&typeof v!=="number"?"'":"")+s.replaceAll('"','""')+'"'}).join(",")).join("\r\n");
 }
 export async function loader({context,request}:LoaderFunctionArgs){
- const env=context.cloudflare.env as AuthEnv,{tenant,actor}=await access(env,request),u=new URL(request.url),month=u.searchParams.get("month")||new Date().toISOString().slice(0,7);
+ const env=context.cloudflare.env as AuthEnv,{tenant,actor}=await access(env,request),u=new URL(request.url);
+ const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Dhaka",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+ const month=u.searchParams.get("month")||today.slice(0,7);
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))throw new Response("Invalid month",{status:400});
  const bind=[tenant,month],where=" WHERE v.tenant_id=? AND substr(v.posted_on,1,7)=? ";
  const [vouchers,totals,vat,payables,cash]=await Promise.all([
@@ -32,7 +34,7 @@ export async function loader({context,request}:LoaderFunctionArgs){
    LEFT JOIN collector_cash_handovers h ON h.payment_id=p.id AND h.tenant_id=? LEFT JOIN staff a ON a.id=h.accepted_by
    WHERE p.payment_status='completed' AND lower(p.payment_method)='cash' AND substr(p.payment_date,1,7)=?
    ORDER BY p.id DESC LIMIT 300`).bind(tenant,month).all<{id:number;collector:string;expected:number;received_minor:number|null;note:string|null;accepted_at:string|null;accepted_by:string|null}>()).results:null;
- const result={month,today:new Date().toISOString().slice(0,10),canCorrect:hasPermission(actor,"finance.journal.correct"),handovers,vouchers:vouchers.results,totals:totals.results,vat:vat.results,payables:payables.results,cash:cash.results};
+ const result={month,today,canCorrect:hasPermission(actor,"finance.journal.correct"),handovers,vouchers:vouchers.results,totals:totals.results,vat:vat.results,payables:payables.results,cash:cash.results};
  if(u.searchParams.get("format")==="csv"){
  const fingerprint=await authorizeExport(env,actor,"finance.journal");
  // Keep signed amounts numeric so spreadsheet formula protection applies only

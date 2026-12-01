@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Called from an exact, reviewed source archive by the one-time PowerShell bootstrap.
+set -Eeuo pipefail
+umask 077
+stage="bootstrap preflight"
+trap 'rc=$?; printf "Oracle installer stopped: %s (line %s, exit %s)\n" "$stage" "$LINENO" "$rc" >&2; exit "$rc"' ERR
+echo "Oracle installer: checking host and repository"
+src=$(cd "$(dirname "$0")/../.." && pwd -P)
+. "$src/scripts/oracle-deploy/repository.sh"
+. "$src/scripts/oracle-deploy/account.sh"
+sha=${1:?exact Git commit required}
+account_id=""
+if (( $# != 1 )); then
+  if [[ $# != 3 || $2 != --account-id || -z ${3-} ]]; then
+    echo "Usage: install.sh COMMIT [--account-id ACCOUNT_ID]" >&2
+    exit 2
+  fi
+  account_id=$3
+fi
+[[ $EUID == 0 && $sha =~ ^[0-9a-f]{40}$ ]]
+repo=/opt/jupiterbd/isp-erp
+lib=/usr/local/lib/jupiter-oracle-deploy
+etc=/etc/jupiter-oracle-deploy
+for tool in git node npm npx python3 flock systemctl systemd-sysusers systemd-tmpfiles pkcheck curl runuser; do
+  command -v "$tool" >/dev/null || { echo "Missing in system PATH under sudo: $tool" >&2; exit 1; }
+done
+for dir in "$repo" /run/systemd/system /etc/polkit-1/rules.d; do
+  [[ -d "$dir" ]] || { echo "Required directory missing: $dir" >&2; exit 1; }
+done
+node -e 'if (+process.versions.node.split(".")[0]<22) { console.error("System Node 22+ required; found " + process.version); process.exit(1); }'
+check_erp_checkout "$repo"
+install -d -m 0755 "$lib"
+install -d -m 0700 "$etc"
+exec 9>"$etc/install.lock"
+flock -n 9 || { echo "Another Oracle installation is in progress" >&2; exit 1; }
+stage="release credentials"
+secret() {
+  local name=$1 prompt=$2 pattern=$3 value
+  if [[ -s "$etc/$name" ]]; then return; fi
+  while true; do
+    read -rsp "$prompt: " value </dev/tty || return 1
+    echo >&2
+    value=${value%$'\r'}
+    [[ "$value" =~ $pattern ]] && break
+    echo "Invalid $name. Paste it again, then press Enter." >&2
+  done
+  printf '%s' "$value" > "$etc/$name.new"
+  chmod 0600 "$etc/$name.new"
+  mv -fT "$etc/$name.new" "$etc/$name"
+}
+configure_cloudflare_account "$etc" "$account_id"
+secret cloudflare-token "Cloudflare token (Worker publish and release preflight reads)" '^[a-zA-Z0-9_.-]{20,}$'
+if [[ ! -f "$etc/github-read" ]]; then
+  if GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false git -c credential.helper= ls-remote --exit-code https://github.com/jupiteronlinebd-oss/isp-erp.git refs/heads/main >/dev/null 2>&1; then
+    install -m 0600 /dev/null "$etc/github-read"
+  else
+    secret github-read "GitHub repository contents read-only token" '^[a-zA-Z0-9_.-]{20,}$'
+  fi
+fi
+printf 'f /run/lock/jupiter-oracle-release.lock 0644 root root -\n' | install -m 0644 /dev/stdin /etc/tmpfiles.d/jupiter-oracle-release.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/jupiter-oracle-release.conf
+exec 8</run/lock/jupiter-oracle-release.lock
+flock 8
+stage="installing release tools"
+echo "Oracle installer: installing release tools"
+# The QA account creates its own virtual environment. Ubuntu ships ensurepip
+# separately from the system interpreter.
+if ! /usr/bin/python3 -I -c 'import venv, ensurepip' 2>/dev/null; then
+  stage="installing Ubuntu python3-venv"
+  apt-get -o DPkg::Lock::Timeout=120 update
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends python3-venv
+  /usr/bin/python3 -I -c 'import venv, ensurepip'
+  stage="installing release tools"
+fi
+install -m 0644 "$src/scripts/oracle-auto-deploy.sh" "$lib/"
+install -m 0644 "$src/scripts/oracle-deploy/repository.sh" "$lib/"
+for file in preflight.py events.py regressions.py; do install -m 0644 "$src/scripts/oracle-deploy/$file" "$lib/"; done
+install -m 0755 "$src/scripts/oracle-deploy/git-askpass.sh" "$lib/"
+printf '%s\n' "$sha" | install -m 0644 /dev/stdin "$lib/baseline"
+version=$(node -p 'require(process.argv[1]).packages["node_modules/wrangler"].version' "$src/package-lock.json")
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+install -d -m 0755 "$lib/wrangler"
+(umask 022; npm install --prefix "$lib/wrangler" --ignore-scripts --no-audit --no-fund --include=optional "wrangler@$version")
+for user in jupiter-oracle-publish jupiter-oracle-qa jupiter-oracle-schema; do
+  printf 'u %s - "ERP release service" /nonexistent /usr/sbin/nologin\n' "$user" | systemd-sysusers -
+done
+stage="installing the reviewed D1 migration bundle"
+# Read the reviewed tools and SQL from the exact commit even when the bootstrap
+# archive contains only the installer. The service never imports candidate code.
+bundle="$lib/schema"
+for file in scripts/collector-release-plan.py scripts/mikrotik/collector-vault.py scripts/oracle-deploy/migrate.py \
+  migrations/2026-11-29-staff-session-d1-authority.sql migrations/2026-11-29-staff-passkey-recovery.sql migrations/2026-12-09-collector-host-control.sql; do
+  install -d -m 0755 "$bundle" "$bundle/scripts" "$bundle/$(dirname "$file")"
+  git -c safe.directory="$repo" -C "$repo" cat-file blob "$sha:$file" > "$bundle/$file.new"
+  chmod 0644 "$bundle/$file.new"
+  mv -fT "$bundle/$file.new" "$bundle/$file"
+done
+if [[ ! -e "$etc/schema-backup-key" ]]; then
+  python3 -I -c 'import secrets; print(secrets.token_hex(32))' > "$etc/schema-backup-key.new"
+  chmod 0600 "$etc/schema-backup-key.new"
+  mv -T "$etc/schema-backup-key.new" "$etc/schema-backup-key"
+fi
+[[ ! -L "$etc/schema-backup-key" && $(stat -c '%u:%a:%s' "$etc/schema-backup-key") == 0:600:65 ]]
+install -m 0644 "$src"/scripts/oracle-deploy/*.service "$src"/scripts/oracle-deploy/*.timer /etc/systemd/system/
+if [[ -e "$etc/d1-migration-token" ]]; then
+  [[ ! -L "$etc/d1-migration-token" && -s "$etc/d1-migration-token" && $(stat -c '%u:%a' "$etc/d1-migration-token") == 0:600 ]]
+  sed -i 's@^LoadCredential=token:/etc/jupiter-oracle-deploy/cloudflare-token$@LoadCredential=token:/etc/jupiter-oracle-deploy/d1-migration-token@' /etc/systemd/system/jupiter-oracle-schema.service
+fi
+if ! command -v gpg >/dev/null; then
+  apt-get -o DPkg::Lock::Timeout=120 update
+  DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends gnupg
+fi
+install -m 0644 "$src/scripts/oracle-deploy/70-jupiter-oracle-deploy.rules" /etc/polkit-1/rules.d/
+stage="collector host permissions"
+(umask 022; python3 -I "$src/scripts/mikrotik/collector-node.py" --prepare https://erp.jupiterbd.net)
+if [[ -s /etc/jupiter-collector-bridge/bridge.json ]]; then
+  install -m 0644 "$src/scripts/mikrotik/collector-notification-bridge.mjs" /usr/local/lib/jupiter-collector-node/
+  install -m 0644 "$src/scripts/mikrotik/jupiter-collector-bridge.service" /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable --now jupiter-collector-bridge.service
+fi
+if [[ -s /etc/jupiter-collector-vault/vault.json ]]; then
+  (umask 022; bash "$src/scripts/mikrotik/install-collector-vault.sh")
+fi
+systemctl daemon-reload
+# On first installation, use the owner's existing checkout identity to fast-forward
+# main only after this precise revision passes the same isolated Linux tests.
+owner=${SUDO_USER:?Run the bootstrap with sudo from the owner checkout}
+owner_git() { runuser -u "$owner" -- git -C "$repo" "$@"; }
+stage="checking main with the checkout owner's Git credentials"
+owner_git fetch --no-tags origin main
+if ! owner_git merge-base --is-ancestor "$sha" FETCH_HEAD; then
+  owner_git merge-base --is-ancestor FETCH_HEAD "$sha" || { echo "main diverged; merge and qualify its new head" >&2; exit 1; }
+  install -d -m 0755 -o jupiter-oracle-publish -g jupiter-oracle-publish /var/lib/jupiter-oracle-publish
+  pub=/var/lib/jupiter-oracle-publish
+  for marker in request bootstrap; do
+    printf '%s\n' "$sha" | runuser -u jupiter-oracle-publish -- tee "$pub/$marker" >/dev/null
+    runuser -u jupiter-oracle-publish -- chmod 0644 "$pub/$marker"
+  done
+  trap 'runuser -u jupiter-oracle-publish -- rm -f -- "$pub/bootstrap"' EXIT
+  stage="Oracle QA (jupiter-oracle-qa.service)"
+  echo "Oracle installer: running Linux QA for $sha"
+  systemctl start jupiter-oracle-qa.service
+  [[ "$(cat /var/lib/jupiter-oracle-qa/qualified)" == "$sha" ]]
+  stage="fast-forward push to main"
+  owner_git push origin "$sha:refs/heads/main"
+  runuser -u jupiter-oracle-publish -- rm -f -- "$pub/bootstrap"
+  trap - EXIT
+fi
+flock -u 8
+stage="timer activation"
+systemctl enable --now jupiter-oracle-deploy.timer
+systemctl is-active --quiet jupiter-oracle-deploy.timer
+echo "Oracle timer active. Pair this host in Network > Ubuntu Collector using the printed ID."

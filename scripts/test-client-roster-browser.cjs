@@ -652,8 +652,11 @@ async function main() {
         await form.getByLabel('Router name',{exact:true}).waitFor();
         await form.getByRole('checkbox',{name:'API-SSL',exact:true}).check();
         const ping=form.getByRole('checkbox',{name:'Ping & packet loss',exact:true});
-        await ping.check();
-        assert.equal(await form.getByRole('checkbox',{name:'Auto discovery',exact:true}).isChecked(),false);
+        assert.equal(await ping.isChecked(),true,'New router collection starts enabled');
+        const discovery=form.getByRole('checkbox',{name:'Auto discovery',exact:true});
+        assert.equal(await discovery.isChecked(),true);
+        await discovery.uncheck();
+        assert.equal(await ping.isChecked(),true,'Changing discovery preserves the independent ping setting');
         const newPort=form.getByLabel('API-SSL port',{exact:true});
         assert.equal(await newPort.inputValue(),'');
         assert.equal(await newPort.getAttribute('min'),'1');
@@ -670,6 +673,7 @@ async function main() {
         await form.getByRole('button',{name:'Advanced connection settings',exact:true}).click();
         const dialog=page.locator('dialog.nm-router-dialog');
         await dialog.waitFor({state:'visible'});
+        assert.equal(await dialog.locator('a[href*="telemetry"],a[href*="https-router-setup"],a[href="/network/devices"]').count(),0);
         const box=await dialog.boundingBox(),footer=await dialog.locator('.nm-dialog-footer').boundingBox();
         assert.ok(box&&footer&&box.x>=-1&&box.x+box.width<=width+1&&footer.y+footer.height<=page.viewportSize().height+1,'Editor and footer stay inside viewport');
         await dialog.locator('[data-section-key="mikrotik-connection-settings"] fieldset').first().waitFor();
@@ -702,6 +706,20 @@ async function main() {
         await page.screenshot({path:path.join(output,label+'-discovery.png')});
         const writes=await page.evaluate(()=>window.__fixtureRequests.filter(r=>!['GET','HEAD'].includes(r.method)&&/\/api\/(?:mikrotik\/|network-ingest\/|nms(?:\?|$))/.test(r.url)));
         assert.deepEqual(writes,[],'Opening the Add/Edit settings performs no router writes or connection tests');
+        await dialog.getByLabel('Endpoint to configure').selectOption('https-agent');
+        await dialog.getByRole('button',{name:'Router connection settings',exact:true}).click();
+        await form.getByLabel('Router name',{exact:true}).waitFor();
+        assert.equal(await form.getByLabel('Router name',{exact:true}).inputValue(),'DEMO Core-PPPoE');
+        assert.equal(await form.getByRole('checkbox',{name:'2-Script Agent',exact:true}).count(),1);
+        await form.getByRole('button',{name:'Cancel',exact:true}).click();
+        if(width===1536&&theme==='light'){
+          await page.goto(origin+'/?page=router-settings#https-router-setup');
+          const legacy=page.getByRole('dialog',{name:'HTTPS registration'});
+          await legacy.waitFor();
+          await legacy.getByRole('button',{name:'Close',exact:true}).click();
+          assert.equal(new URL(page.url()).hash,'');
+          await legacy.waitFor({state:'hidden'});
+        }
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);
@@ -1211,7 +1229,12 @@ async function main() {
       await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       try{
         await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=video`);
-        await page.locator('table.client-roster-table tbody>tr').first().waitFor();await settleLayout(page);
+        await page.locator('table.client-roster-table tbody>tr').first().waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        await settleLayout(page);
+        const bengaliFontLoaded = await page.evaluate(() =>
+          [...document.fonts].some(face => face.family.replace(/['"]/g, '') === 'Noto Sans Bengali' && face.status === 'loaded'));
+        assert.ok(bengaliFontLoaded, 'The Bengali roster renders with the bundled Bengali font');
         const measured=await metrics(page),table=page.locator('table.client-roster-table');
         const state=await page.evaluate(()=>({language:document.documentElement.lang,nav:document.querySelector('.j-shell').dataset.navMode,sidebarRight:document.querySelector('.j-sidebar').getBoundingClientRect().right,revision:window.__fixtureSavedState.view.revision,oldActions:window.__fixtureSavedState.raw.items.filter(item=>item.enabled&&['row','row-button'].includes(item.place)&&item.id!=='receive').map(item=>item.id)}));
         all.push({name,width,theme,scenario:'video',...measured,...state,errors});
@@ -1221,7 +1244,8 @@ async function main() {
         assert.equal(measured.rowCount,13);assert.equal(measured.controlCount,13);assert.equal(measured.billingStatusCount,13);assert.equal(measured.directorySearches,1);assert.equal(measured.headerSearches,1);assert.equal(measured.legacyReceiveCount,0);
         assert.ok(measured.documentWidth<=width+1&&measured.bodyWidth<=width+1);
         assert.deepEqual(measured.controlOverflows,[]);assert.deepEqual(measured.wrappedSwitchLabels,[]);
-        assert.ok(Math.max(...measured.rowHeights)<=95,'Bengali saved-layout rows remain compact with stale/missing observations');
+        const tallest = Math.max(...measured.rowHeights);
+        assert.ok(tallest <= 95, `Bengali saved-layout rows must fit 95px with stale/missing observations. Measured ${tallest}px. Cells: ${JSON.stringify(measured.tallestRowCells)}`);
         assert.equal(await table.locator('details[open]').count(),0,'Row diagnostics are closed initially, matching the video');
         assert.equal(await table.locator('tbody input[type="checkbox"]').count(),13,'All three list pages retain one selection control per customer');
         assert.deepEqual(await table.locator('thead [data-roster-group]').evaluateAll(cells=>cells.map(cell=>cell.dataset.rosterGroup)),['identity','contact','package','payment','network','control','status','actions'],'The same eight groups appear on all three pages');

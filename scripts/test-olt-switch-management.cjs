@@ -18,6 +18,27 @@ const status=n=>e=>e instanceof Response&&e.status===n;
 (async()=>{
  await assert.rejects(mutate(env,s,undefined,'save',{...input,host:'protected.invalid'}),status(409));
  const {id}=await mutate(env,s,undefined,'save',input);
+ // The permanent Oracle host reuses the saved read credential. All targets here are synthetic.
+ raw.exec("CREATE TABLE network_devices(id,status,branch_id,pop_id); CREATE TABLE network_workspace_devices(device_id,tenant_id,config_json); CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT); CREATE TABLE nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json)");
+ const {configureInspector,inspectorStatus}=require("../app/lib/oracle-inspector.server.ts");
+ const {oracleRouterMachine}=require("../app/lib/nms-snmp-secret.server.ts");
+ const {digestHex}=require("../app/lib/auth.server.ts"),hostToken="b".repeat(64);
+ const reg=JSON.stringify({generation:"a".repeat(64),token_hash:await digestHex(hostToken)}),regKey="nms.oracle.sync.registration.v1";
+ raw.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run(regKey,reg);
+ const device=await ownDevice(db,s,id);
+ const enable={enabled:true,revision:1,host:"10.123.45.67",port:5161,sysName:"fixture",sysObject:"1.3.6.1.4.1.99"};
+ const setup=b=>configureInspector(env,s.tenant,1,device,b);
+ const machine=(b,token)=>oracleRouterMachine(new Request("https://erp.example/api/nms/agent-config?collector=oracle-router&inspector_snmp=1",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify(b)}),env);
+ const host=async b=>(await machine(b,hostToken)).json();
+ assert.equal((await machine({op:"poll"},"c".repeat(64))).status,401);
+ await assert.rejects(setup({...enable,host:"198.51.100.1"}),status(400));await setup(enable);
+ assert.equal((await inspectorStatus(env,s.tenant,device)).active,true);
+ const claim=(await host({op:"poll"})).task;assert.equal(claim.community,"fixture-read");assert.equal(claim.sysName,enable.sysName);
+ assert.equal((await host({op:"poll"})).task,null);
+ const ack={op:"ack",device:id,lease:claim.lease,result:"read",sysName:"fixture",sysObject:enable.sysObject,ticks:32100};
+ await assert.rejects(host({...ack,sysName:"another device"}),status(400));await host(ack);
+ assert.equal(raw.prepare("SELECT uptime_text FROM network_olt_switches WHERE id=?").get(id).uptime_text,"321 s");
+ await assert.rejects(host(ack),status(409));await setup({revision:1,enabled:false});assert.equal((await host({op:"poll"})).task,null);
  const stored=raw.prepare('SELECT * FROM network_olt_switches WHERE id=?').get(id);
  assert.match(stored.snmp_ro_community_enc,/^nms1\./);assert.ok(!JSON.stringify(stored).includes('fixture-write'));
  assert.ok(!JSON.stringify(await ownDevice(db,s,id)).includes('nms1.'));

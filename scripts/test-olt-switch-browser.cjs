@@ -4,26 +4,50 @@ const {spawn}=require("node:child_process");
 const {build}=require("esbuild");
 const d={id:"fixture",name:"Fixture OLT",device_category:"OLT",branch_id:null,pop_id:null,host:"test.invalid",snmp_port:5161,snmp_version:"2c",polling_interval_sec:null,snmp_ro_enabled:1,snmp_rw_enabled:1,revision:1,high_temp_c:60,rx_warning_dbm:-25,rx_critical_dbm:-30,uptime_text:"1d",cpu_usage_pct:23,ram_usage_pct:47,temperature_c:43,oper_status:"online",last_sample:null,canEdit:true,readonly:false,enrolled:true,profile:{}};
 const src={...d,id:"router:3",name:"Fixture router",device_category:"ROUTER",readonly:true,canEdit:false,snmp_rw_enabled:0};
-const state={devices:[d,src],groups:{SWITCH:[],ROUTER:[src],OLT:[d]},canAdd:["OLT"],branches:[],pops:[],kpis:{total_devices:2,online_ports:1,total_ports:1,offline_los_onus:0,high_temp_alerts:0},screens:[{id:"servers",label:"MikroTik Servers",bn:"MikroTik",to:"/modules/mikrotik"},{id:"devices",label:"OLT & Switch",bn:"OLT",to:"/network/olt-switch"}]};
+const unassigned={...d,id:"inventory:77",name:"Fixture switch",device_category:"SWITCH",snmp_rw_enabled:0,enrolled:false};
+const oracle={registered:true,active:false,host:"",port:5161,sysName:"",sysObject:""};
+const states={};
+const deviceFormData={vendors:[{family:"switch",key:"huawei",label:"Huawei",modes:["snmp2"]},{family:"olt",key:"vsol_olt",label:"VSOL",modes:["snmp2"]}],canAdd:["olt","switch"],roles:["Core","OLT"],branches:[],pops:[],disabled:[],devices:[]};
+const state={devices:[d,src,unassigned],groups:{SWITCH:[unassigned],ROUTER:[src],OLT:[d]},canAdd:["OLT"],branches:[],pops:[],kpis:{total_devices:2,online_ports:1,total_ports:1,offline_los_onus:0,high_temp_alerts:0},screens:[{id:"servers",label:"MikroTik Servers",bn:"MikroTik",to:"/modules/mikrotik"},{id:"devices",label:"OLT & Switch",bn:"OLT",to:"/network/olt-switch"}]};
 function binary(){
  const cache=process.env.PLAYWRIGHT_BROWSERS_PATH||path.join(os.homedir(),".cache","ms-playwright");
  const shells=fs.existsSync(cache)?fs.readdirSync(cache).filter(p=>p.startsWith("chromium_headless_shell-")).flatMap(p=>["chrome-headless-shell-linux64/chrome-headless-shell","chrome-linux/headless_shell","chrome-headless-shell-win64/chrome-headless-shell.exe"].map(n=>path.join(cache,p,n))):[];
  return [process.env.BROWSER_BIN,...shells,"/usr/bin/chromium","C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe","C:/Program Files/Google/Chrome/Application/chrome.exe"].find(p=>p&&fs.existsSync(p));
 }
 (async()=>{
- const js=await build({stdin:{contents:'import React from "react";import {createRoot} from "react-dom/client";import {RouterProvider,createMemoryRouter} from "react-router";import Page from "./app/routes/network-olt-switch";createRoot(document.querySelector("#root")).render(<RouterProvider router={createMemoryRouter([{path:"/",Component:Page,loader:()=>window.fixture}])}/>);',resolveDir:process.cwd(),loader:"tsx"},bundle:true,preserveSymlinks:true,write:false,platform:"browser",jsx:"automatic",loader:{".css":"empty"},define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture",setup(b){b.onResolve({filter:/\.server$|\/use-ui-language$/},a=>({path:a.path,namespace:"fixture"}));b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:'export const inventory=()=>{},staffScope=()=>{},useUiLanguage=()=>({language:location.search==="?bn"?"bn":"en"});'}))}}]});
+ const fixture=`
+ import {WorkspaceDialog} from "./app/components/MikrotikWorkspace";
+ import React from "react";import {createRoot} from "react-dom/client";
+ import {RouterProvider,createMemoryRouter} from "react-router";
+ import Page from "./app/routes/network-olt-switch";import {InventoryDeviceForm} from "./app/components/DeviceForm";
+ const family=new URLSearchParams(location.search).get("family");
+ function Form(){const [id,save]=React.useState(null);return <div className="mk-workspace"><WorkspaceDialog title={(id?"Edit ":"Add ")+family} close={()=>{}}><InventoryDeviceForm key={id??"new"} family={family} id={id} details={{}} saved={()=>save(1)} close={()=>{}}/></WorkspaceDialog></div>}
+ createRoot(document.querySelector("#root")).render(family?<Form/>:<RouterProvider router={createMemoryRouter([{path:"/",Component:Page,loader:()=>window.fixture}])}/>);
+ `;
+ const js=await build({stdin:{contents:fixture,resolveDir:process.cwd(),loader:"tsx"},bundle:true,preserveSymlinks:true,write:false,platform:"browser",jsx:"automatic",loader:{".css":"empty"},define:{"process.env.NODE_ENV":'"production"'},plugins:[{name:"fixture",setup(b){b.onResolve({filter:/\.server$|\/use-ui-language$/},a=>({path:a.path,namespace:"fixture"}));b.onLoad({filter:/.*/,namespace:"fixture"},()=>({contents:'export const inventory=()=>{},staffScope=()=>{},useUiLanguage=()=>({t:s=>s,language:location.search==="?bn"?"bn":"en"});'}))}}]});
  const server=http.createServer(async(req,res)=>{
  if(req.url==="/app.js"){res.setHeader("content-type","text/javascript");return res.end(js.outputFiles[0].text)}
  if(req.url.startsWith("/api/")){
  const id=req.url.split("/")[3],dev=state.devices.find(x=>x.id===decodeURIComponent(id||""));
  let body="";for await(const chunk of req)body+=chunk;
  res.setHeader("content-type","application/json");
+ if(req.url.startsWith("/api/network/devices")){
+   if(req.method==="POST"){
+     const b=JSON.parse(body),family=deviceFormData.vendors.find(v=>v.key===b.vendorKey).family;
+     states[family]={...b,id:1,family,canEdit:true,revision:1};return res.end(JSON.stringify({id:1}));
+   }
+   const family=new URL(req.url,"http://localhost").searchParams.get("family");return res.end(JSON.stringify({...deviceFormData,devices:states[family]?[states[family]]:[]}));
+ }
+ if(req.url.endsWith("/oracle")&&dev===unassigned){
+   const b=JSON.parse(body);Object.assign(oracle,{active:b.enabled,host:b.host,port:b.port,sysName:b.sysName,sysObject:b.sysObject});
+   return res.end(JSON.stringify({id:dev.id}));
+ }
  if(req.method==="PUT"&&dev){const b=JSON.parse(body);Object.assign(dev,b,{id:dev.id,snmp_ro_enabled:+b.snmp_ro_enabled,snmp_rw_enabled:+b.snmp_rw_enabled});return res.end(JSON.stringify({id:dev.id}))}
  if(req.url==="/api/olt-switches")return res.end(JSON.stringify(state));
- if(req.url.endsWith("/inspect")&&dev)return res.end(JSON.stringify({device:dev,pon_ports:[],interfaces:[],uplink_interfaces:[],connected_onus:dev===d?[{key:"1.1",serial:"synthetic",admin_status:"up",rx_power_dbm:-27}]:[],operations:[]}));
+ if(req.url.endsWith("/inspect")&&dev)return res.end(JSON.stringify({device:dev,oracle:dev===unassigned?oracle:undefined,pon_ports:[],interfaces:[],uplink_interfaces:[],connected_onus:dev===d?[{key:"1.1",serial:"synthetic",admin_status:"up",rx_power_dbm:-27}]:[],operations:[]}));
  res.statusCode=404;return res.end("{}");
  }
- res.setHeader("content-type","text/html");res.end('<!doctype html><meta charset="utf-8"><div id="root"></div><script>window.fixture='+JSON.stringify(state)+'</script><script src="/app.js"></script>')});
+ res.setHeader("content-type","text/html");res.end('<!doctype html><meta charset="utf-8"><style>'+fs.readFileSync("app/routes/network-olt-switch.css","utf8")+fs.readFileSync("app/components/mikrotik-workspace.css","utf8")+'</style><div id="root"></div><script>window.fixture='+JSON.stringify(state)+'</script><script src="/app.js"></script>')});
  await new Promise(r=>server.listen(0,"127.0.0.1",r));
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"olt-switch-test-")),bin=binary();assert.ok(bin,"Chromium required");
  const proc=spawn(bin,["--headless=new","--no-sandbox","--disable-gpu","--disable-extensions","--disable-background-networking","--remote-debugging-pipe","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","ignore","pipe","pipe"],windowsHide:true});
@@ -46,11 +70,40 @@ function binary(){
  flags[0].click();flags[1].click();await wait(()=>!one("[name=rw_community]")&&!one("[name=ro_community]"),"Credential retained");
  one("dialog footer button").click();await wait(()=>!one("dialog"),"Cancel failed");
  all(".os-perms input")[1].click();await wait(()=>!one(".os-table [name=description]")&&!one(".os-table [role=switch]"),"Write tools visible when off");
+ all(".os-devices button").find(b=>b.textContent.includes("Fixture switch")).click();
+ await wait(()=>one(".os-health strong")?.textContent==="Fixture switch","Switch did not render");
+ if(!one(".os-health button")?.disabled||!all(".os-perms input")[0].checked||one(".os-table [role=switch]"))throw Error("Unenrolled switch did not retain read settings or exposed unavailable controls");
+ const oraclePanel=one('[data-section-key="oracle-device-snmp"]');
+ oraclePanel.open=true;const f=oraclePanel.querySelector("form");
+ for(const [name,value] of Object.entries({host:"10.2.3.4",port:"5161",sysName:"fixture",sysObject:"1.3.6.1.4.1.99"}))f.elements[name].value=value;
+ f.requestSubmit();await wait(()=>oraclePanel.querySelector("button")?.textContent.includes(language==="bn"?"বন্ধ":"Stop"),"Oracle enrollment did not persist");
+ oraclePanel.querySelector("button").click();await wait(()=>oraclePanel.querySelector("form"),"Oracle polling did not stop");
  all(".os-devices button").find(b=>b.textContent.includes("Fixture router")).click();await wait(()=>one(".os-health strong")?.textContent==="Fixture router","Selection failed");
  if(one(".os-health button")||one(".os-tools"))throw Error("Read-only router exposed a control");
  }.toString()+")("+JSON.stringify(lang)+")";
  const result=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
  }
- console.log("PASS OLT & switch production React components in Chromium, EN/BN, selection, immutable ERP router, add/cancel and strict SNMP DOM visibility");
+ for(const family of ["switch","olt"]){
+   await call("Page.navigate",{url:"http://127.0.0.1:"+server.address().port+"/?family="+family});
+   const expression="("+async function(family){
+     const wait=async(fn,msg)=>{for(let i=0;i<150;i++){if(fn())return;await new Promise(r=>setTimeout(r,30))}throw Error(msg)};
+     const monitoring=()=>Array.from(document.querySelectorAll('[data-section-key="device-monitoring"] input'));
+     const modes=()=>Array.from(document.querySelectorAll(".mk-w-policy input[type=checkbox]"));
+     await wait(()=>monitoring().length===4&&modes().length===6,"Add form did not offer six modes and four monitoring options");
+     for(const index of [0,2])monitoring()[index].click();
+     Array.from(document.querySelectorAll("button")).find(b=>b.textContent.includes("Agent only")).click();
+     await wait(()=>modes().filter(i=>i.checked).length===1,"Agent mode did not enable");
+     const f=document.querySelector("form");
+     for(const [k,v] of Object.entries({name:"Preview "+family,interval:"60",retries:"1"}))f.elements[k].value=v;
+     f.requestSubmit();await wait(()=>document.querySelector("h2")?.textContent.startsWith("Edit")&&monitoring().length===4,"Edit did not reopen");
+     if(modes().length!==6||monitoring().map(i=>Number(i.checked)).join("")!=="0101"||modes().filter(i=>i.checked).length!==1)throw Error("Saved device choices lost: "+JSON.stringify([family,monitoring().map(i=>i.checked),modes().map(i=>i.checked),f.elements.name.value]));
+   }.toString()+")("+JSON.stringify(family)+")";
+   const result=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
+   if(process.env.DEVICE_PREVIEW_DIR){
+     fs.mkdirSync(process.env.DEVICE_PREVIEW_DIR,{recursive:true});const shot=await call("Page.captureScreenshot",{format:"png",captureBeyondViewport:true});
+     fs.writeFileSync(path.join(process.env.DEVICE_PREVIEW_DIR,family+"-settings.png"),Buffer.from(shot.data,"base64"));
+   }
+ }
+ console.log("PASS Chromium EN/BN inspector, missing enrollment, Oracle start/stop, switch and OLT add/edit round trips with six modes and four saved monitoring settings.");
  }finally{proc.kill();server.closeAllConnections();server.close();if(proc.exitCode===null&&proc.signalCode===null)await new Promise(r=>proc.once("exit",r));fs.rmSync(profile,{recursive:true,force:true,maxRetries:4})}
 })().catch(e=>{console.error(e);process.exitCode=1});

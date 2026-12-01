@@ -1,5 +1,5 @@
 import {centralControls} from "./lib/enterprise-controls.server";
-import {menuNodes} from "./lib/sidebar-menu";
+import {canonicalRoute,menuNodes} from "./lib/sidebar-menu";
 import type {UiNavItem} from "./lib/ui-types";
 import { isSmsModuleEnabled } from "./lib/sms";
 import {FeatureFlagProvider} from "./components/FeatureFlagProvider";
@@ -147,7 +147,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   }
   const configuredItems = [...defaultMenu(), ...(menuSource?.config.navigation.items ?? [])];
   const hiddenMenuPaths = projectedItems ? [...new Set(menuNodes(configuredItems).flatMap(item =>
-    item.routeKey && !visibleKeys.has(item.routeKey) && destinations[item.routeKey]
+    item.routeKey && !visibleKeys.has(canonicalRoute(item.routeKey)) && destinations[item.routeKey]
       ? [destinations[item.routeKey].path] : []))] : [];
   const androidDownload = runtime.MOBILE_APP_DOWNLOADS || "PAYMENT_POLICY_MODE" in runtime
     ? await import("./lib/android-download.server").then(m=>m.androidDownloadLink(runtime,request)).catch(()=>null) : null;
@@ -259,7 +259,14 @@ export default function App() {
     return !hidden?.includes(href) && !hidden?.includes(href.split(/[?#]/)[0]);
   };
   const hardwareVisible=(path:string)=>{if(!menuVisible(path))return false;if(path==="/network/collector"||path==="/network/collector/ubuntu")return !!(rootData&&"collectorManager" in rootData&&rootData.collectorManager);if(["/customers/turbo-boost","/customer-retention"].includes(path))return !!(rootData&&"enterpriseRoutes" in rootData&&rootData.enterpriseRoutes?.includes(path));if(path==="/network/devices")return !!(rootData&&"devicesVisible" in rootData&&rootData.devicesVisible);const rights=hardwareRouteRights(path);return !rights.length||rights.some(r=>rootData&&"hardware" in rootData&&rootData.hardware?.includes(r));};
-  const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.filter(item=>{const path=item.routeKey&&destinations[item.routeKey]?.path;return !path||((smsEnabled||path!=="/modules/sms")&&hardwareVisible(path));}).map(item=>({...item,children:visibleMenu(item.children)}));
+  const showNocLink=rootData&&"showNocDesk" in rootData&&rootData.showNocDesk&&menuVisible("/support/noc");
+  const visibleMenu=(items:UiNavItem[]):UiNavItem[]=>items.flatMap(item=>{
+    const path=item.routeKey&&destinations[item.routeKey]?.path;
+    if(path&&(!menuVisible(path)||(!smsEnabled&&path==="/modules/sms")))return [];
+    const children=visibleMenu(item.children);
+    const routeKey=path&&!hardwareVisible(path)?null:item.routeKey;
+    return routeKey||children.length?[{...item,routeKey,children}]:[];
+  });
   const { ui,brand,appearance,portalStudio, stats, subscription, sessionRole, sessionPermissions, assignedRoleNames, staffPhotoId, staffName } = rootData ?? { ui:null,brand:null,appearance:null,portalStudio:null, stats: null, subscription: null, sessionRole: null, assignedRoleNames:[] as string[], staffPhotoId:null, staffName:"", staffEmail:"", sessionPermissions: [] as string[] };
   const monitoring=Boolean(rootData&&"monitoring" in rootData&&rootData.monitoring);
   useCustomerUpdates(Boolean(sessionRole)&&!monitoring);
@@ -420,11 +427,10 @@ export default function App() {
           <div className="j-brand-identity"><div className="j-brand-name">{brand?.companyName||"JupiterBD ERP"}</div><div className="j-brand-sub">{brand?(brand.tagline[uiLanguage]||brand.tagline.en):"Jupiter Online Services"}</div></div>
         </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setDrawerOpen(false); }}>
-          {rootData && "showNocDesk" in rootData && rootData.showNocDesk && !rootData.contextualMenu && !ui?.customNav && <NavLink className="j-nav-item" data-menu-key="smart-noc" to="/support/noc">Smart NOC &amp; Live Chat</NavLink>}
           {rootData&&"contextualMenu" in rootData&&rootData.contextualMenu?<PublishedMenu items={visibleMenu(rootData.contextualMenu)} lang={uiLanguage}/>:ui?.customNav?<PublishedMenu items={visibleMenu(ui.navigation.items)} lang={uiLanguage}/>:navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
-              {group.items.filter(item=>hardwareVisible(item.to)&&(item.to!=="/modules/sms"||smsEnabled)&&(item.to!=="/settings/payments"||sessionPermissions.includes("*")||sessionPermissions.includes("payments.settlement.view"))).filter(item=>item.label!=="HR & Payroll"
+              {group.items.filter(item=>(item.to==="/network"||hardwareVisible(item.to)||(item.to==="/support"&&showNocLink))&&(item.to!=="/modules/sms"||smsEnabled)&&(item.to!=="/settings/payments"||sessionPermissions.includes("*")||sessionPermissions.includes("payments.settlement.view"))).filter(item=>item.label!=="HR & Payroll"
                       ||sessionRole==="admin"||sessionRole==="super_admin"
                       ||sessionPermissions.includes("hrm.view")
                       ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.label === "Report" ? (
@@ -447,7 +453,7 @@ export default function App() {
                   </div>
                 </details>
               ) : item.label === "Network" ? (
-          <NetworkManagementNav key={item.to} menuToken={menuToken} allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} pathname={location.pathname} hash={location.hash} search={location.search} lang={uiLanguage} t={t}/>
+          <NetworkManagementNav key={item.to} allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}/>
               ) : item.children ? (
                 <details
                   key={item.to}
@@ -458,21 +464,17 @@ export default function App() {
                       ? location.pathname.startsWith("/billing") || location.pathname.startsWith("/payments/") || ["/finance-controls", "/demo-finance"].includes(location.pathname)
                       : item.label === "Settings"
                         ? location.pathname === item.to || item.children.some(child => location.pathname === child.to || child.children?.some(nested => location.pathname === nested.to)) || location.pathname.startsWith("/settings/") || location.pathname.startsWith("/configuration/")
-                        : item.label === "Network"
-                          ? location.pathname.startsWith("/network") || location.pathname.startsWith("/modules/mikrotik") || ["/modules/olts", "/modules/switches", "/modules/network"].includes(location.pathname)
-                          : undefined}
+                        : item.to==="/support"?location.pathname.startsWith("/support"):undefined}
                 >
                   <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t(item.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">{item.children.filter(child=>{
+                      if(item.to==="/support"&&(!menuVisible(item.to)||!menuVisible(child.to)))return false;
                       if(child.to==="/modules/sms"&&!smsEnabled)return false;
                       if(child.to.startsWith("/settings/list-layout/"))return sessionPermissions.includes("*")||sessionPermissions.includes("settings.list_layout.manage");
                       if(child.to==="/settings/customizer")return sessionPermissions.includes("*")||sessionPermissions.includes("ui.customize");
                       if(child.to==="/settings/invoice-brand")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.invoice_brand.manage");
                       if(child.to==="/settings/billing-grace")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.billing_grace.manage");
                       if(child.to==="/settings/software-subscription")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.subscription.manage");
-                      if(item.label==="Network"&&child.to==="/network/online-clients")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("customers.view")||sessionPermissions.includes("customers.list");
-                      if(item.label==="Network"&&child.to==="/network/nms")return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.nms.view");if(item.label==="Network"&&(child.to==="/network/olt-dashboard"||child.to==="/network/olt-router-discovery"))return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view");
-                      if(item.label==="Network"&&child.to==="/modules/olts"&&!child.children)return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("*")||sessionPermissions.includes("network.olt.view")||sessionPermissions.includes("network.olt.manage");
                       if(item.label==="Settings"&&child.to==="/settings/payments")
                         return sessionRole==="admin"||sessionRole==="super_admin"||sessionPermissions.includes("payments.settlement.view");
                       if(item.label==="Billing"&&child.to==="/billing/payment-settlements")
@@ -496,24 +498,14 @@ export default function App() {
 
                       return false;
                     }).map((child) => child.children ? (
-                    <details key={child.label} className="j-nav-parent" open={location.pathname === child.to || (child.to==="/modules/mikrotik" && location.pathname.startsWith("/modules/mikrotik/")) || Boolean(child.children?.some((nested) => {
-                      const hashIndex = nested.to.indexOf("#");
-                      const nestedPath = hashIndex >= 0 ? nested.to.slice(0, hashIndex) : nested.to;
-                      const nestedHash = hashIndex >= 0 ? nested.to.slice(hashIndex) : "";
-                      return location.pathname === nestedPath && (!nestedHash || location.hash === nestedHash);
-                    })) || (child.to === "/network/traffic-analytics" && location.pathname.startsWith("/network/traffic-graphs")) || location.pathname.startsWith("/configuration/")}>
+                    <details key={child.label} className="j-nav-parent" open={location.pathname===child.to || child.children.some(nested=>location.pathname===nested.to) || location.pathname.startsWith("/configuration/")}>
                       <summary data-menu-key={child.to}><span className="j-nav-icon">◦</span>{t(child.label)}<span style={{marginLeft:"auto"}}>⌄</span></summary>
-                      <div className="j-subnav">{child.children.filter((nested) => {
-                        if (item.label !== "Network") return true;
-                        const isAdmin = sessionRole === "admin" || sessionRole === "super_admin";
-                        const can = (permission: string) => sessionPermissions.includes(permission) || sessionPermissions.includes("*");
-                        if (nested.to === "/network/nms") return isAdmin || can("network.nms.view");
-                        if (nested.to === "/network/olt-dashboard" || nested.to === "/network/olt-router-discovery") return isAdmin || can("network.olt.view");
-                        if (nested.to === "/modules/olts") return isAdmin || can("network.olt.view") || can("network.olt.manage");
-                        return true;
-                      }).map((nested) => <NavLink key={nested.to} to={nested.to} end={child.to==="/modules/mikrotik"}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
+                      <div className="j-subnav">{child.children.map((nested) => <NavLink key={nested.to} to={nested.to}><span className="j-nav-icon">◦</span>{t(nested.label)}</NavLink>)}</div>
                     </details>
-                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}</div>
+                  ) : <NavLink key={child.label} to={child.to} end={child.to==="/network"}><span className="j-nav-icon">◦</span>{t(child.label)}</NavLink>)}
+                    {item.to==="/support" && showNocLink &&
+                      <NavLink data-menu-key="smart-noc" to="/support/noc">{t("Smart NOC & Live Chat")}</NavLink>}
+                  </div>
                 </details>
               ) : (
                 item.to === "/" ? (

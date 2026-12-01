@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
 import buildOracleHostInstaller from "../lib/oracle-host-installer";
 
-type OracleHostStatus = { registered: boolean; host: { connected: boolean; last_seen_at: string | null; version: string | null } };
+type HostHealth = { at: string; metrics: Partial<Record<"cpu_percent" | "ram_percent" | "disk_percent" | "uptime_seconds", number>> };
+type OracleHostStatus = { registered: boolean; host: { connected: boolean; last_seen_at: string | null; version: string | null; health?: HostHealth } };
 
 export default function OracleSetupCard() {
   const { t } = useUiLanguage();
@@ -34,6 +35,7 @@ export default function OracleSetupCard() {
         connected: payload.host.connected,
         last_seen_at: typeof payload.host.last_seen_at === "string" ? payload.host.last_seen_at : null,
         version: typeof payload.host.version === "string" ? payload.host.version : null,
+        health: payload.host.connected && typeof payload.host.health?.at === "string" && Number.isFinite(Date.parse(payload.host.health.at)) && payload.host.health.metrics ? payload.host.health : undefined,
       } });
       setNotice(currentNotice => currentNotice === "Could not check the Oracle connection. Try again." ? "" : currentNotice);
     } catch {
@@ -108,13 +110,23 @@ export default function OracleSetupCard() {
 
   const lastSeen = status?.host.last_seen_at;
   const lastSeenDate = lastSeen ? new Date(/Z$|[+-]\d{2}:\d{2}$/.test(lastSeen) ? lastSeen : lastSeen.replace(" ", "T") + "Z") : null;
-  const lastSeenLabel = lastSeenDate && !Number.isNaN(lastSeenDate.getTime()) ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", dateStyle: "medium", timeStyle: "short" }).format(lastSeenDate) : null;
+  const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const lastSeenLabel = lastSeenDate && !Number.isNaN(lastSeenDate.getTime()) ? dateFormat.format(lastSeenDate) : null;
+  const health = status?.host.health;
+  const percent = new Intl.NumberFormat(undefined, {style:"percent",maximumFractionDigits:1});
   const button: React.CSSProperties = { padding: "9px 14px", border: 0, borderRadius: 8, background: "#1e415c", color: "#fff", fontWeight: 700, cursor: "pointer" };
 
   return <section id="mikrotik-oracle-setup" data-section-key="mikrotik-oracle-setup" style={{ display: "grid", gap: 9, padding: 14, border: "1px solid #cbd5e1", borderRadius: 10, scrollMarginTop: 20 }}>
     <h2 style={{ margin: 0, fontSize: 17 }}>{t("Oracle setup (one time)")}</h2>
     <p style={{ margin: 0, fontSize: 13 }}>{t("Run one setup script on Oracle Ubuntu for this ERP. Afterwards, saved router connections and IP or port changes sync automatically.")}</p>
     <div role="status" style={{ fontSize: 13 }}><strong>{t(status === null ? notice ? "Oracle status unavailable" : "Checking Oracle connection…" : !status.registered ? "Oracle setup not started" : status.host.connected ? "Oracle config sync connected" : "Waiting for Oracle config sync")}</strong>{lastSeenLabel && <div>{t("Last Oracle config sync")}: {lastSeenLabel}</div>}</div>
+    {health && <div aria-label={t("Host health")}>
+      <strong>{t("Host health")}</strong> <time dateTime={health.at}>{dateFormat.format(new Date(health.at))}</time>
+      <dl style={{display:"flex",gap:16,flexWrap:"wrap"}}>
+        {([["CPU","cpu_percent"],["RAM","ram_percent"],["Root disk","disk_percent"]] as const).map(([label,key])=>
+          <div key={key}><dt>{t(label)}</dt><dd>{typeof health.metrics[key] === "number" ? percent.format(health.metrics[key] / 100) : t("Unavailable")}</dd></div>)}
+        <div><dt>{t("Uptime")}</dt><dd>{typeof health.metrics.uptime_seconds === "number" ? new Intl.NumberFormat(undefined,{style:"unit",unit:"minute"}).format(Math.floor(health.metrics.uptime_seconds / 60)) : t("Unavailable")}</dd></div>
+      </dl></div>}
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
       <button name="oracle-setup-download" type="button" disabled={busy} style={button} onClick={() => void downloadInstaller()}>{t(busy ? "Preparing setup…" : "Download Oracle setup")}</button>
       <button name="oracle-setup-status" type="button" disabled={busy} onClick={() => void readStatus()}>{t("Refresh status")}</button>

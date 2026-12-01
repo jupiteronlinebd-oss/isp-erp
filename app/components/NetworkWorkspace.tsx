@@ -309,7 +309,7 @@ const [data, setData] = useState<Payload | null>(null);
     {view==="setup"&&<section id="mikrotik-agent-setup" style={{ ...card, marginTop: 16, scrollMarginTop: 18 }}>
       <h2 style={{fontSize:18,margin:"0 0 5px"}}>{t("Cloudflare HTTPS Telemetry Setup")}</h2>
       <p style={{fontSize:12,color:"#78869d",margin:"0 0 12px"}}>{t("CGNAT/Private IP support: The router sends heartbeat and device status to Cloudflare over HTTPS. No inbound UDP or public router port is required.")}</p>
-      <p><a href="/modules/mikrotik#https-router-setup">{t("Add or edit a MikroTik router")}</a></p>
+      <p><a href="/modules/mikrotik">{t("Add or edit a MikroTik router")}</a></p>
       <label style={{fontSize:12,fontWeight:650}}>{t("MikroTik Router")}
         <select disabled={ingestBusy} value={ingestRouter} onChange={e=>selectIngestRouter(e.target.value)} style={{display:"block",width:"100%",padding:10,marginTop:5,border:"1px solid #dce4ef",borderRadius:8}}>
           <option value="">{t("Select router")}</option>

@@ -1,7 +1,7 @@
 import {digestHex} from "./auth.server";
 import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
-import {objectIndex,type Device,type Profile} from "./olt-switch";
+import {objectIndex,probeDefaults,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
 type Input=Record<string,unknown>;
 type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
@@ -44,7 +44,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND status='running')
  RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...scope,t,id,d.revision,d.snmp_ro_enabled,d.snmp_rw_enabled,t,id)]);
  const job=results[2].results[0];const credentials={ro:d.snmp_ro_enabled?await readSecret(env,t,d,"ro"):null,rw:job&&job.operation!=="probe"&&d.snmp_rw_enabled?await readSecret(env,t,d,"rw"):null};
- return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,envelope:await transportEnvelope(token,id,credentials),job:job?{...job,lease}:null};
+ return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile:job?.operation==="probe"?{...probeDefaults,...profile}:profile,envelope:await transportEnvelope(token,id,credentials),job:job?{...job,lease}:null};
  }
  if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");
  if(b.op==="authorize"){

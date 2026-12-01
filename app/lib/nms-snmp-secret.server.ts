@@ -39,10 +39,10 @@ function grant(raw:string|null){
  const g=parse<Grant>(raw);
  return g&&hashPattern.test(g.generation)&&hashPattern.test(g.authorization_nonce)&&hashPattern.test(g.revision)&&validIdentity(g.expected_sys_name,g.expected_sys_object_id)&&["pending","passed","failed"].includes(g.last_result)&&typeof g.approved==="boolean"?g:null;
 }
-function validIdentity(name:unknown,oid:unknown){
+export function validIdentity(name:unknown,oid:unknown){
  return typeof name==="string"&&name.length>0&&name.length<=255&&name.trim()===name&&!/[\u0000-\u001f\u007f]/.test(name)&&typeof oid==="string"&&oid.length<=128&&/^1(?:\.\d+){3,}$/.test(oid);
 }
-function ipv4Mode(host:string){
+export function ipv4Mode(host:string){
  const p=host.split(".");if(p.length!==4||p.some(v=>!/^(0|[1-9]\d{0,2})$/.test(v)||Number(v)>255))return null;
  const [a,b,c]=p.map(Number);
  if(a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===100&&b>=64&&b<=127))return "private";
@@ -80,7 +80,7 @@ const noStore=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Ca
 const fresh=(stamp:string|null)=>!!stamp&&Date.now()-Date.parse(stamp)>=0&&Date.now()-Date.parse(stamp)<=10*60_000;
 // The existing settings store holds hashes, encrypted secrets and bounded grants.
 // A conditional UPDATE/INSERT and audit occur in one D1 batch.
-async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|null){
+export async function saveControl(db:D1Database,key:string,previous:string|null,next:unknown,staffId:number,action:string,id:number|string|null){
  const value=JSON.stringify(next);
  const write=previous===null?db.prepare("INSERT OR IGNORE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))").bind(key,value):
  db.prepare("UPDATE settings SET value=?,updated_at=datetime('now') WHERE key=? AND value=?").bind(value,key,previous);
@@ -103,10 +103,23 @@ async function installerKey(env:OracleSyncEnv,reg:Registration):Promise<string|n
  if(typeof value!=="string"||!hashPattern.test(value)||!safeSecretEqual(await digestHex(value),reg.token_hash))throw Error("Invalid stored key");
  return value;
 }
+type HostMetrics = Partial<Record<"cpu_percent"|"ram_percent"|"disk_percent"|"uptime_seconds",number>>;
+export function readMetrics(value: unknown): HostMetrics | null {
+ if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+ const result: HostMetrics = {};
+ for (const [key, n] of Object.entries(value)) {
+   if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return null;
+   if (key === "uptime_seconds" && Number.isInteger(n) && n <= 0xffffffff) result[key] = n;
+   else if ((key === "cpu_percent" || key === "ram_percent" || key === "disk_percent") && n <= 100) result[key] = n;
+   else return null;
+ }
+ return Object.keys(result).length ? result : null;
+}
 async function oracleHostStatus(env:OracleSyncEnv,reg:Registration|null){
- const host=parse<{generation:string;last_seen_at:string;version:string|null}>(await setting(env.DB,oracleHostKey));
+ const host=parse<{generation:string;last_seen_at:string;version:string|null;health?:{at:string;metrics:unknown}}>(await setting(env.DB,oracleHostKey));
  const current=!!reg&&host?.generation===reg.generation&&typeof host.last_seen_at==="string"&&Number.isFinite(Date.parse(host.last_seen_at));
- return {connected:current&&fresh(host.last_seen_at),last_seen_at:current?host.last_seen_at:null,version:current&&typeof host.version==="string"&&hashPattern.test(host.version)?host.version:null};
+ const health=current&&fresh(host.last_seen_at)&&host.health&&fresh(host.health.at)?readMetrics(host.health.metrics):null;
+ return {connected:current&&fresh(host.last_seen_at),last_seen_at:current?host.last_seen_at:null,version:current&&typeof host.version==="string"&&hashPattern.test(host.version)?host.version:null,...(health?{health:{at:host!.health!.at,metrics:health}}:{})};
 }
 // Called only after the existing NMS staff authentication, same-origin and admin checks.
 export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any){
@@ -279,6 +292,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const regRaw=await setting(env.DB,oracleKey),reg=registration(regRaw);
  if(!token||!reg||!safeSecretEqual(await digestHex(token),reg.token_hash))return noStore({success:false,error:"Invalid Oracle configuration key"},401);
  const url=new URL(request.url),manifest=url.searchParams.get("host_manifest")==="1",bundleRequest=url.searchParams.get("host_bundle")==="1";
+ if(url.searchParams.get("inspector_snmp")==="1")return (await import("./oracle-inspector.server")).pollInspector(request,env,regRaw!,reg.generation);
  if(manifest||bundleRequest){
    if(request.method!=="GET")return noStore({success:false,error:"Method not allowed"},405);
    if(manifest&&bundleRequest||url.searchParams.has("router_id"))return noStore({success:false,error:"Choose one Oracle host operation"},400);
@@ -295,8 +309,19 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
    });
    if(await setting(env.DB,oracleKey)!==regRaw)return noStore({success:false,error:"Oracle registration changed; retry the manifest"},409);
    if(cursor===0){
-     const heartbeat=JSON.stringify({generation:reg.generation,last_seen_at:new Date().toISOString(),version:reportedVersion});
-     const updated=await env.DB.prepare("INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
+     const stamp=new Date().toISOString();
+     const rawMetrics=request.headers.get("X-Collector-Health");
+     const metrics=rawMetrics&&rawMetrics.length<=256&&reportedVersion===bundle.version?readMetrics(parse(rawMetrics)):null;
+     const heartbeat=JSON.stringify({generation:reg.generation,last_seen_at:stamp,version:reportedVersion,...(metrics?{health:{at:stamp,metrics}}:{})});
+     // The launcher and the controller both check in. Keep only a same-version,
+     // same-registration sample at its original measurement time across polls.
+     const updated=await env.DB.prepare(`INSERT INTO settings(key,value,updated_at) SELECT ?,?,datetime('now') WHERE EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)
+       ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_valid(settings.value) THEN
+         CASE WHEN json_extract(settings.value,'$.generation')=json_extract(excluded.value,'$.generation')
+           AND json_extract(settings.value,'$.version')=json_extract(excluded.value,'$.version')
+           AND json_type(excluded.value,'$.health') IS NULL AND json_type(settings.value,'$.health')='object'
+         THEN json_set(excluded.value,'$.health',json_extract(settings.value,'$.health')) ELSE excluded.value END
+         ELSE excluded.value END,updated_at=excluded.updated_at`)
        .bind(oracleHostKey,heartbeat,oracleKey,regRaw).run();
      if(Number(updated.meta?.changes)!==1)return noStore({success:false,error:"Oracle registration changed; retry the manifest"},409);
    }

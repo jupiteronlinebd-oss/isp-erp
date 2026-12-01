@@ -46,8 +46,8 @@ export function VendorProfileForm({catalog,bn,close,save}:{catalog:MibVendor[];b
    {error&&<p role="alert">{error}</p>}<footer><button type="button" disabled={busy} onClick={close}>{bn?"বাতিল":"Cancel"}</button>
    <button className="os-primary" disabled={busy}>{bn?"প্রোফাইল সংরক্ষণ":"Save Profile"}</button></footer></form></dialog>;
 }
-type Props={data:Inventory;device:ManagedDevice|null;catalog?:MibVendor[];enable?:"ro"|"rw";bn:boolean;close:()=>void;save:(body:Record<string,unknown>)=>Promise<void>};
-export function OltSwitchForm({data,device:d,enable,bn,close,save,catalog=[]}:Props){
+type Props={readOnlySnmp?:boolean;data:Inventory;device:ManagedDevice|null;catalog?:MibVendor[];enable?:"ro"|"rw";bn:boolean;close:()=>void;save:(body:Record<string,unknown>)=>Promise<void>};
+export function OltSwitchForm({readOnlySnmp=false,data,device:d,enable,bn,close,save,catalog=[]}:Props){
  const L=(en:string,b:string)=>bn?b:en,dialog=useRef<HTMLDialogElement>(null);
  const [category,setCategory]=useState<Category>(d?.device_category??data.canAdd[0]),[profileKey,setProfileKey]=useState(d?.vendor_profile_key??"");
  const [ready,applyReady]=useState<CollectorPreset|null>(null);
@@ -85,10 +85,10 @@ export function OltSwitchForm({data,device:d,enable,bn,close,save,catalog=[]}:Pr
  {selected?.notes&&<p className="os-wide">{selected.notes}</p>}
  <label>{L("Branch","ব্রাঞ্চ")}<select name="branch" value={branch} onChange={e=>setBranch(e.target.value)}><option value="">—</option>{data.branches.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
  <label>POP<select key={branch} name="pop" defaultValue={String(d?.branch_id??"")===branch?d?.pop_id??"":""}><option value="">—</option>{data.pops.filter(x=>String(x.branch_id??"")===branch).map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
- <label>{L("Host / IP","হোস্ট / আইপি")}<input name="host" defaultValue={d?.host} required/></label><label>SNMP<select value={version} onChange={e=>setVersion(e.target.value)}><option value="2c">v2c</option><option value="3">v3 authPriv</option></select></label>
+ <label>{L("Host / IP","হোস্ট / আইপি")}<input name="host" defaultValue={d?.host} required/></label><label>SNMP<select disabled={readOnlySnmp&&!!d?.snmp_rw_enabled} value={version} onChange={e=>setVersion(e.target.value)}><option value="2c">v2c</option><option value="3">v3 authPriv</option></select></label>
  {numeric("port",L("SNMP port","SNMP পোর্ট"),d?.snmp_port??ready?.port,ro||rw)}{numeric("interval",L("Polling interval (seconds)","পোলিং বিরতি (সেকেন্ড)"),d?.polling_interval_sec??ready?.interval,ro||rw)}
- <label className="os-check"><input type="checkbox" checked={ro} onChange={e=>setRo(e.target.checked)}/>SNMP Read-Only</label><label className="os-check"><input type="checkbox" checked={rw} onChange={e=>setRw(e.target.checked)}/>SNMP Read-Write</label>
- {credentials("ro",ro)}{credentials("rw",rw)}
+ <label className="os-check"><input type="checkbox" checked={ro} onChange={e=>setRo(e.target.checked)}/>SNMP Read-Only</label>{!readOnlySnmp&&<label className="os-check"><input type="checkbox" checked={rw} onChange={e=>setRw(e.target.checked)}/>SNMP Read-Write</label>}
+ {credentials("ro",ro)}{!readOnlySnmp&&credentials("rw",rw)}
  {numeric("temperature",L("High temperature (°C)","উচ্চ তাপমাত্রা (°C)"),d?.high_temp_c,false,"any")}{numeric("warn",L("Warning Rx (dBm)","সতর্কতা Rx (dBm)"),d?.rx_warning_dbm,false,"any")}{numeric("critical",L("Critical Rx (dBm)","সংকটজনক Rx (dBm)"),d?.rx_critical_dbm,false,"any")}
  <details className="os-wide"><summary>{L("Vendor OID mappings","ভেন্ডর OID ম্যাপিং")}</summary><p>{L("Enter numeric OIDs. For tables, use the column OID without an instance. Map device codes to up/down, online/offline/los/dyinggasp or pon/interface/uplink.","সংখ্যায় OID দিন। টেবিলের জন্য ইনস্ট্যান্স ছাড়া কলাম OID দিন। স্ট্যাটাস বা পোর্টের ধরন ম্যাপ করুন।")}</p>
  <MappingFields key={ready?JSON.stringify(ready.mappings):selected?.profile_key??"manual"} bn={bn} profile={ready?.mappings??selected?.profile??d?.profile} locked={!!ready||!!selected}/></details></fieldset>

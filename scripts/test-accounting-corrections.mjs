@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {DatabaseSync} from "node:sqlite";
+import {mock} from "node:test";
 import ts from "typescript";
 
 const db=new DatabaseSync(":memory:");
@@ -73,6 +74,13 @@ const request=(fields,origin="https://erp.example.invalid")=>new Request("https:
 const change=fields=>action({context,request:request(fields)});
 const denied=(fields,status)=>assert.rejects(change(fields),e=>e instanceof Response&&e.status===status);
 const view=(month="2026-11",suffix="")=>loader({context,request:new Request("https://erp.example.invalid/finance-journal?month="+month+suffix)});
+mock.timers.enable({apis:["Date"],now:new Date("2026-11-30T18:00:00Z")});
+try {
+ const journal=await loader({context,request:new Request("https://erp.example.invalid/finance-journal")});
+ assert.equal(journal.today,"2026-12-01");
+ assert.equal(journal.month,"2026-12");
+ assert.equal((await view("2026-11")).month,"2026-11");
+} finally { mock.timers.reset(); }
 const row=ref=>db.prepare("SELECT * FROM accounting_journal_documents WHERE tenant_id=? AND reference=?").get(tenant,ref);
 const auditCount=()=>db.prepare("SELECT count(*) n FROM erp_audit_logs").get().n;
 const count=()=>db.prepare("SELECT count(*) n FROM accounting_vouchers").get().n;

@@ -18,7 +18,7 @@ import struct
 import sys
 from urllib.parse import urlencode
 
-CAPABILITIES = ["router-api-test"]
+CAPABILITIES = ["router-api-test", "inspector-snmp-read"]
 MAX_ROUTERS = 1000
 ROOT_UID = 0
 
@@ -99,14 +99,25 @@ def policy(value, probe):
     return value
 
 
+def host_health():
+    spec = importlib.util.spec_from_file_location("oracle_host_health", Path(__file__).with_name("oracle-host-health.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.host_health()
+
+
 def host_request(endpoint, token, query, probe, connect=http.client.HTTPSConnection):
     url = probe.sync_endpoint(endpoint)
     if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
         raise ValueError("protected Oracle key required")
     conn = connect(url.hostname, port=url.port or 443, timeout=12)
     try:
-        conn.request("GET", url.path + "?" + urlencode({"collector": "oracle-router", **query}),
-                     headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+        headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
+        if query.get("host_manifest") == 1 and query.get("cursor") == 0:
+            sample = host_health()
+            if sample:
+                headers["X-Collector-Health"] = json.dumps(sample, separators=(",", ":"))
+        conn.request("GET", url.path + "?" + urlencode({"collector": "oracle-router", **query}), headers=headers)
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError("host manifest unavailable")
@@ -294,6 +305,14 @@ def main():
             result = cycle(config, token, args.version, probe)
         except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
             result = {"state": "erp_unavailable", "collection_active": False}
+        try:
+            module_path = Path(__file__).with_name("oracle-inspector-snmp.py")
+            spec = importlib.util.spec_from_file_location("oracle_inspector_snmp", module_path)
+            inspector = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(inspector)
+            inspector.run(config, token, probe)
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+            result["inspector"] = "unavailable"
         print(json.dumps(result, separators=(",", ":")), flush=True)
     except (OSError, ValueError, TypeError, KeyError):
         print('{"state":"invalid_host_policy","collection_active":false}', flush=True)

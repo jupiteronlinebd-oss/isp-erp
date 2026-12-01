@@ -46,7 +46,7 @@ assert.equal(payload.oracle_key, key);
 assert.equal(payload.origin, input.origin);
 assert.equal(payload.policy.allow_public_api_ssl, true);
 assert.deepEqual(payload.policy.private_networks, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"]);
-assert.deepEqual(payload.bundle.capabilities, ["router-api-test"]);
+assert.deepEqual(payload.bundle.capabilities, ["router-api-test","inspector-snmp-read"]);
 for (const file of payload.bundle.files) {
   assert.equal(createHash("sha256").update(file.content).digest("hex"), file.sha256);
   assert.equal(file.content, await readFile(path.join(root, "scripts/mikrotik", file.name), "utf8"));
@@ -81,7 +81,7 @@ try {
   const pythonBody = result.script.split("python3 -I - <<'JUPITER_ORACLE_INSTALL_PY'\n")[1].split("\nJUPITER_ORACLE_INSTALL_PY\n")[0];
   await writeFile(python, pythonBody, { mode: 0o600 });
   assert.equal(spawnSync("bash", ["-n", shell], { encoding: "utf8" }).status, 0);
-  const checked = spawnSync("python3", ["-c", "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text())", python], { encoding: "utf8" });
+  const checked = spawnSync(process.platform === "win32" ? "python" : "python3", ["-c", "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))", python], { encoding: "utf8" });
   assert.equal(checked.status, 0, "Generated embedded Python must parse");
   assert(!checked.stdout.includes(key) && !checked.stderr.includes(key));
 } finally {
