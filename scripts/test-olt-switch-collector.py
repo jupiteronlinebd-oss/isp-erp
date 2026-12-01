@@ -330,5 +330,37 @@ class CollectorTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "No verified observations"):
                         worker.observation(p, self.cfg, {})
 
+    def test_probe_receipt_matches_utf16_and_control_character_contract(self):
+        p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
+             "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
+                         "health.uptime": {"oid": "1.3.6.1.2.1.1.3.0"}}}
+        cases = [
+            ("Fixture OLT", "12 days", "verified"),
+            ("a"*240, "12 days", "verified"),
+            ("\U0001f600"*120, "12 days", "verified"),
+            ("a"+"\U0001f600"*120, "12 days", "verified"),
+            ("bad\nvalue", "12 days", "failed"),
+            ("bad\x7f", "12 days", "failed"),
+            ("\ud800", "12 days", "failed"),
+            (None, "12 days", "failed"),
+            ("OLT", "bad\rtime", "failed"),
+        ]
+        for desc, uptime, status in cases:
+            with self.subTest(status=status, desc=repr(desc)[:30]), \
+                    patch.object(worker, "verify_pinned_identity"), \
+                    patch.object(worker, "read_oid", side_effect=[desc, uptime]), \
+                    patch.object(worker, "post_read_result") as post:
+                self.assertTrue(worker.execute(p, self.cfg, {"ro": self.secrets["rw"]}))
+                post.assert_called_once()
+                receipt = post.call_args.kwargs
+                self.assertEqual(receipt["status"], status)
+                self.assertEqual((receipt["revision"], receipt["id"], receipt["lease"]), (9, "j", "l"))
+                if status == "verified":
+                    expected = (desc + " · " + uptime).encode("utf-16-le")[:480].decode("utf-16-le", errors="ignore")
+                    self.assertEqual(receipt["result"], expected)
+                    self.assertTrue(worker.receiver_text(receipt["result"]))
+                else:
+                    self.assertNotIn("result", receipt)
+
 if __name__=="__main__":
     unittest.main()

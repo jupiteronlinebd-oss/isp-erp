@@ -251,7 +251,14 @@ def execute(policy, cfg, credentials):
             if desc is None or uptime is None:
                 raise RuntimeError("Probe verification failed")
             verify_pinned_identity(policy, cfg, env)
-            result = {"status": "verified", "result": (desc + " · " + uptime)[:240]}
+            # ERP limits receipt text by UTF-16 code units, not Python characters.
+            summary = desc + " · " + uptime
+            if any(ord(c) < 32 or ord(c) == 127 for c in summary):
+                raise ValueError("Invalid probe result text")
+            # Strictly encode first; only a trailing split surrogate from the
+            # length cap may be discarded, never malformed input.
+            summary = summary.encode("utf-16-le")[:480].decode("utf-16-le", errors="ignore")
+            result = {"status": "verified", "result": summary}
     except (KeyError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
         pass
     # Retry only a transport failure, once, with the original terminal
