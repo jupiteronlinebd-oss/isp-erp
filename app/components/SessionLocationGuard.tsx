@@ -73,13 +73,15 @@ export default function SessionLocationGuard(){
    const attempt=++gpsAttempt;
    const current=()=>mounted&&!expired&&gpsAttempt===attempt&&document.visibilityState!=="hidden";
    const release=()=>{if(gpsAttempt===attempt)inFlight=false;};
-   if(navigator.permissions?.query){
-    let timeout:number|undefined;
-    try{
+   let timeout:number|undefined;
+   try{
+    // Optional browser API property access may itself throw in a WebView.
+    const permissions=navigator.permissions;
+    if(permissions?.query){
      // Some embedded Android browsers never settle permissions.query(); do not
      // let that optional preflight prevent a fresh, server-verified GPS sample.
      const permission=await Promise.race([
-      navigator.permissions.query({name:"geolocation"}),
+      permissions.query({name:"geolocation"}),
       new Promise<null>(resolve=>{
        timeout=window.setTimeout(()=>resolve(null),3_000);
        permissionTimers.add(timeout);
@@ -87,13 +89,13 @@ export default function SessionLocationGuard(){
      ]);
      if(!current()){release();return;}
      if(permission?.state==="denied"){release();notice(true);void probe();return;}
-    }catch{
-     // A rejected Permissions API request is not session revocation.
-    }finally{
-     if(timeout!==undefined){
-      window.clearTimeout(timeout);
-      permissionTimers.delete(timeout);
-     }
+    }
+   }catch{
+    // A failed optional Permissions API preflight is not session revocation.
+   }finally{
+    if(timeout!==undefined){
+     window.clearTimeout(timeout);
+     permissionTimers.delete(timeout);
     }
    }
    if(!current()){release();return;}
