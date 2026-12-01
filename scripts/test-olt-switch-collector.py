@@ -125,6 +125,40 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(onus[0]["oper_status"],"los")
             self.assertAlmostEqual(onus[0]["rx_power_dbm"],-29.4)
 
+    def test_probe_ack_retry_preserves_original_receipt(self):
+        p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
+             "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
+                         "health.uptime": {"oid": "1.3.6.1.2.1.1.3.0"}}}
+        secrets = {"ro": self.secrets["rw"]}
+        for error in (worker.urllib.error.URLError("lost"), TimeoutError(),
+                      ConnectionResetError(), worker.http.client.IncompleteRead(b"")):
+            for values, status in ((["fixture olt", "Fixture OLT", "12 days", "fixture olt"], "verified"),
+                                   (["fixture olt", None, "12 days"], "failed")):
+                with self.subTest(error=type(error).__name__, status=status), \
+                        patch.object(worker, "read_oid", side_effect=values) as read, \
+                        patch.object(worker, "post", side_effect=[error, {"accepted": True}]) as post:
+                    self.assertTrue(worker.execute(p, self.cfg, secrets))
+                    self.assertEqual(post.call_count, 2)
+                    self.assertEqual(post.call_args_list[0], post.call_args_list[1])
+                    self.assertEqual(post.call_args.kwargs["status"], status)
+                    self.assertEqual(read.call_count, len(values))
+
+    def test_probe_ack_retry_is_bounded_and_never_retries_rejection(self):
+        p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
+             "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
+                         "health.uptime": {"oid": "1.3.6.1.2.1.1.3.0"}}}
+        secrets = {"ro": self.secrets["rw"]}
+        for error, attempts in ((TimeoutError(), 2),
+                                (worker.urllib.error.HTTPError("https://example.invalid", 409, "conflict", {}, None), 1),
+                                (RuntimeError("not accepted"), 1), (ValueError("invalid reply"), 1)):
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(worker, "read_oid", side_effect=["fixture olt", "Fixture OLT", "12 days", "fixture olt"]) as read, \
+                    patch.object(worker, "post", side_effect=error) as post:
+                with self.assertRaises(type(error)):
+                    worker.execute(p, self.cfg, secrets)
+                self.assertEqual(post.call_count, attempts)
+                self.assertEqual(read.call_count, 4)
+
     def test_post_rejects_unaccepted_receipt(self):
         cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector", "device_id": "fixture", "token": "fixture-token"}
         for op in ("ack", "telemetry"):

@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import hashlib
+import http.client
 import ipaddress
 import json
 import math
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -213,7 +215,16 @@ def execute(policy, cfg, credentials):
             result = {"status": "verified", "result": (desc + " · " + uptime)[:240]}
     except (KeyError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
         pass
-    post(cfg, "ack", revision=policy["revision"], id=job["id"], lease=job["lease"], **result)
+    # Retry only a transport failure, once, with the original terminal
+    # probe result. Never re-run SNMP to reconstruct the receipt.
+    receipt = {"revision": policy["revision"], "id": job["id"], "lease": job["lease"], **result}
+    try:
+        post(cfg, "ack", **receipt)
+    except urllib.error.HTTPError:
+        # An explicit HTTP rejection is not a lost response.
+        raise
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
+        post(cfg, "ack", **receipt)
     return True
 
 
