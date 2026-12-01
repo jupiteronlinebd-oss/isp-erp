@@ -67,7 +67,11 @@ export default function SessionLocationGuard(){
     notice(true);
     void probe();
    }
-   if(!navigator.geolocation){notice(true);void probe();return;}
+   let geolocation:Geolocation|undefined;
+   try{geolocation=navigator.geolocation;}catch{
+    notice(true);void probe();return;
+   }
+   if(!geolocation){notice(true);void probe();return;}
    inFlight=true;
    gpsStartedAt=Date.now();
    const attempt=++gpsAttempt;
@@ -100,7 +104,7 @@ export default function SessionLocationGuard(){
    }
    if(!current()){release();return;}
    try{
-    navigator.geolocation.getCurrentPosition(async position=>{
+    geolocation.getCurrentPosition(async position=>{
      if(!current())return;
      try{
       const response=await fetch("/api/session-location",{
