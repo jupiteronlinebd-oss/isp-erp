@@ -1,4 +1,5 @@
-import {NavLink, useLocation} from "react-router";
+import {Link,NavLink, useLocation} from "react-router";
+import {canonicalRoute} from "../lib/sidebar-menu";
 import {destinations,iconText,label,routeKey,type StaffUi} from "../lib/ui-catalog";
 import type {UiNavItem,UiPaint,UiTheme} from "../lib/ui-types";
 type Lang="en"|"bn";
@@ -10,28 +11,38 @@ export function themeVariables(theme:UiTheme,mode:"light"|"dark"){
 }
 export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  const location=useLocation();
+ const fragment=routeKey(location.pathname+location.hash);
+ const current=canonicalRoute(destinations[fragment]?fragment:routeKey(location.pathname.replace(/\/$/,"")||"/"));
  function containsCurrent(node:UiNavItem):boolean {
    if(!node.visible)return false;
-   const target=node.routeKey && destinations[node.routeKey]?.path;
-   return target===location.pathname || target===location.pathname+location.hash || node.children.some(containsCurrent);
+   if(node.routeKey==="modules-mikrotik"&&current==="modules-mikrotik-telemetry-setup")return true;
+   return node.routeKey===current || node.children.some(containsCurrent);
  }
- return <>{items.filter(n=>n.visible).map(n=>{
+ function render(n:UiNavItem):React.ReactNode {
+ if(!n.visible)return null;
  const path=n.routeKey&&destinations[n.routeKey]?.path,route=path==="/settings/customizer"?path+"?tab=menu":path,name=n.label[lang]||n.label.en;
- if(path && path.startsWith("/modules/mikrotik/telemetry/"))return null;
+ // Telemetry setup is reached from router settings. Preserve any separately authorized child links.
+ if(path==="/modules/mikrotik/telemetry/setup")return n.children.map(render);
+ const active=n.routeKey===current;
+ const linkProps={className:active?"active":undefined,"aria-current":active?"page" as const:undefined};
  const text=<><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{name}</>;
- if(!n.children.length)return route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
+ if(!n.children.length)return route?<Link key={n.key} {...linkProps} data-menu-key={n.key} to={route}>{text}</Link>:null;
  const overview=path==="/customers"?label("Client List")[lang]
    :path==="/billing/list"?label("Billing List")[lang]
+   :path==="/network"?label("Network Diagram")[lang]
+   :path==="/modules/mikrotik"?label("Router Agent Create / Manage")[lang]
+   :path==="/modules/olts"?label("OLT Settings & Devices")[lang]
    :path==="/modules/settings"?(lang==="bn"?"অ্যাডমিন ও নিরাপত্তা":"Admin & Security")
    :(lang==="bn"?"সারসংক্ষেপ":"Overview");
  return <details key={n.key} className="j-nav-parent" open={containsCurrent(n)}>
    <summary data-menu-key={n.key}>{text}</summary>
    <div className="j-subnav">
-     {route && <NavLink end to={route}>{overview}</NavLink>}
-     <PublishedMenu items={n.children} lang={lang}/>
+     {route && <Link {...linkProps} to={route}>{overview}</Link>}
+     {n.children.map(render)}
    </div>
  </details>;
- })}</>;
+ }
+ return <>{items.map(render)}</>;
 }
 export function PageWidgets({ui,path,lang}:{ui:StaffUi;path:string;lang:Lang}){
  const page=routeKey(path);
