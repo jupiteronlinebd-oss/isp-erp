@@ -178,5 +178,71 @@ class CollectorTests(unittest.TestCase):
             response.read.return_value = b'{"revision":9}'
             self.assertEqual(worker.post(cfg, "poll"), {"revision": 9})
 
+
+    def test_telemetry_retry_replays_each_original_chunk(self):
+        p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
+        cfg = {**self.cfg, "batch_rows": 2}
+        health = {"oper_status": "online"}
+        ports = [{"key": str(i)} for i in range(3)]
+        onus = [{"key": str(i)} for i in range(5)]
+        errors = (worker.urllib.error.URLError("lost"), TimeoutError(),
+                  ConnectionResetError(), worker.http.client.IncompleteRead(b""))
+        for i in range(6):
+            for error in errors:
+                replies = [p] + [{"accepted": True}] * i + [error, {"accepted": True}] + [{"accepted": True}] * (5-i)
+                with self.subTest(chunk=i, error=type(error).__name__), \
+                        patch.object(worker, "post", side_effect=replies) as post, \
+                        patch.object(worker, "unseal", return_value={"ro": self.secrets["rw"]}), \
+                        patch.object(worker, "verify_pinned_identity") as verify, \
+                        patch.object(worker, "observation", return_value=(health, ports, onus)) as observation:
+                    self.assertEqual(worker.cycle(cfg), 30)
+                    self.assertEqual(post.call_count, 8)
+                    self.assertEqual(post.call_args_list[i+1], post.call_args_list[i+2])
+                    observation.assert_called_once()
+                    self.assertEqual(verify.call_count, 2)
+
+    def test_telemetry_retry_stops_on_rejection_or_second_transport_failure(self):
+        p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
+        cfg = {**self.cfg, "batch_rows": 2}
+        errors = (worker.urllib.error.HTTPError("https://example.invalid", 409, "conflict", {}, None),
+                  RuntimeError("not accepted"), ValueError("invalid reply"), TimeoutError())
+        for error in errors:
+            count = 2 if isinstance(error, TimeoutError) else 1
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(worker, "post", side_effect=[p] + [error] * count) as post, \
+                    patch.object(worker, "unseal", return_value={"ro": self.secrets["rw"]}), \
+                    patch.object(worker, "verify_pinned_identity"), \
+                    patch.object(worker, "observation", return_value=({"oper_status": "online"}, [], [{"key": "1"}])) as observation:
+                with self.assertRaises(type(error)):
+                    worker.cycle(cfg)
+                self.assertEqual(post.call_count, 1 + count)
+                if count == 2:
+                    self.assertEqual(post.call_args_list[1], post.call_args_list[2])
+                observation.assert_called_once()
+
+    def test_failed_observation_retry_preserves_status_and_poll_is_not_retried(self):
+        p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
+        cfg = {**self.cfg, "batch_rows": 2}
+        for error, status in ((worker.Unreachable(), "offline"), (RuntimeError(), "unknown")):
+            with self.subTest(status=status), \
+                    patch.object(worker, "post", side_effect=[p, TimeoutError(), {"accepted": True}]) as post, \
+                    patch.object(worker, "unseal", return_value={"ro": self.secrets["rw"]}), \
+                    patch.object(worker, "verify_pinned_identity"), \
+                    patch.object(worker, "observation", side_effect=error) as observation:
+                with self.assertRaises(type(error)):
+                    worker.cycle(cfg)
+                self.assertEqual(post.call_count, 3)
+                self.assertEqual(post.call_args_list[1], post.call_args_list[2])
+                self.assertEqual(post.call_args.kwargs["health"], {"oper_status": status})
+                observation.assert_called_once()
+        with patch.object(worker, "post", side_effect=TimeoutError()) as post:
+            with self.assertRaises(TimeoutError):
+                worker.cycle(cfg)
+            post.assert_called_once_with(cfg, "poll")
+            post.reset_mock()
+            with self.assertRaises(ValueError):
+                worker.post_read_result(cfg, "poll")
+            post.assert_not_called()
+
 if __name__=="__main__":
     unittest.main()

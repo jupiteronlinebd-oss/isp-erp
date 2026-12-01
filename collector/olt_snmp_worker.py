@@ -63,6 +63,22 @@ def post(config, op, **data):
     return reply
 
 
+def post_read_result(cfg, op, **payload):
+    # Only already observed read-only results may be replayed. Poll can lease
+    # a new job and must never use this helper.
+    if op not in ("ack", "telemetry"):
+        raise ValueError("Only read-only results may be retried")
+    try:
+        return post(cfg, op, **payload)
+    except urllib.error.HTTPError:
+        # An explicit HTTP rejection is not a lost response.
+        raise
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
+        # The receiver rechecks device scope/revision and sample freshness.
+        # Never reconstruct the observation or refresh its timestamp.
+        return post(cfg, op, **payload)
+
+
 def unseal(config, envelope):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     key = hashlib.sha256(("olt-collector/v1:" + config["token"]).encode()).digest()
@@ -218,13 +234,7 @@ def execute(policy, cfg, credentials):
     # Retry only a transport failure, once, with the original terminal
     # probe result. Never re-run SNMP to reconstruct the receipt.
     receipt = {"revision": policy["revision"], "id": job["id"], "lease": job["lease"], **result}
-    try:
-        post(cfg, "ack", **receipt)
-    except urllib.error.HTTPError:
-        # An explicit HTTP rejection is not a lost response.
-        raise
-    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
-        post(cfg, "ack", **receipt)
+    post_read_result(cfg, "ack", **receipt)
     return True
 
 
@@ -241,17 +251,17 @@ def cycle(cfg):
             try:
                 health,ports,onus=observation(policy,cfg,env)
             except (Unreachable,subprocess.TimeoutExpired):
-                post(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health={"oper_status":"offline"})
+                post_read_result(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health={"oper_status":"offline"})
                 raise
             except (OSError,RuntimeError):
-                post(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health={"oper_status":"unknown"})
+                post_read_result(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health={"oper_status":"unknown"})
                 raise
             verify_pinned_identity(policy, cfg, env)
-        post(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health=health)
+        post_read_result(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health=health)
         chunk=min(100,positive(cfg["batch_rows"]))
         for key,rows in (("ports",ports),("onus",onus)):
             for i in range(0,len(rows),chunk):
-                post(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,**{key:rows[i:i+chunk]})
+                post_read_result(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,**{key:rows[i:i+chunk]})
     return positive(policy["interval"])
 
 
