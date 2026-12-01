@@ -1,4 +1,4 @@
-import {NavLink, useLocation} from "react-router";
+import {Link,NavLink, useLocation} from "react-router";
 import {destinations,iconText,label,routeKey,type StaffUi} from "../lib/ui-catalog";
 import type {UiNavItem,UiPaint,UiTheme} from "../lib/ui-types";
 type Lang="en"|"bn";
@@ -10,16 +10,23 @@ export function themeVariables(theme:UiTheme,mode:"light"|"dark"){
 }
 export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  const location=useLocation();
+ function currentRoute(target:string):boolean{
+   const [withoutHash,hash]=target.split("#"),[pathname,query]=withoutHash.split("?");
+   if(pathname!==location.pathname||hash&&location.hash!=="#"+hash)return false;
+   const current=new URLSearchParams(location.search);
+   if(query)return [...new URLSearchParams(query)].every(([key,value])=>current.get(key)===value);
+   return pathname!=="/support/noc"||!current.get("view")||current.get("view")==="desk";
+ }
  function containsCurrent(node:UiNavItem):boolean {
    if(!node.visible)return false;
    const target=node.routeKey && destinations[node.routeKey]?.path;
-   return target===location.pathname || target===location.pathname+location.hash || node.children.some(containsCurrent);
+   return !!target&&currentRoute(target) || node.children.some(containsCurrent);
  }
  return <>{items.filter(n=>n.visible).map(n=>{
  const path=n.routeKey&&destinations[n.routeKey]?.path,route=path==="/settings/customizer"?path+"?tab=menu":path,name=n.label[lang]||n.label.en;
  if(path && path.startsWith("/modules/mikrotik/telemetry/"))return null;
  const text=<><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{name}</>;
- if(!n.children.length)return route?<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>:null;
+ if(!n.children.length)return route?(route.startsWith("/support/noc")?<Link key={n.key} data-menu-key={n.key} to={route} className={currentRoute(route)?"active":undefined} aria-current={currentRoute(route)?"page":undefined}>{text}</Link>:<NavLink key={n.key} end data-menu-key={n.key} to={route}>{text}</NavLink>):null;
  const overview=path==="/customers"?label("Client List")[lang]
    :path==="/billing/list"?label("Billing List")[lang]
    :path==="/modules/settings"?(lang==="bn"?"অ্যাডমিন ও নিরাপত্তা":"Admin & Security")

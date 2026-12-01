@@ -1,6 +1,6 @@
 import { getClientSession } from "./client-auth.server";
 import { isSameOrigin } from "./auth.server";
-import { assistantConfig, handleServiceRequest, supportError, supportHeaders, supportTenant, ticketSubjects, type SupportEnv } from "./support-assistant.server";
+import { assistantConfig, handleServiceRequest, supportChannelEnabled, supportError, supportHeaders, supportTenant, ticketSubjects, type SupportEnv } from "./support-assistant.server";
 import { nearestSplitter, verifiedOpticalSource } from "./smart-noc.server";
 
 export type SupportChannel="portal"|"app";
@@ -9,7 +9,7 @@ const intentRules=[
   ["move",/ঠিকানা|বাসা বদল|বাসা পরিবর্তন|address|home shift|basha bodol|basa shift/i],
   ["room",/রুম|ঘর বদল|room|ghor/i],["wifi",/wifi|wi-fi|ওয়াইফাই|ওয়াইফাই|ওয়াই-ফাই/i],
   ["bill",/বিল|মেয়াদ|মেয়াদ|bill|expir|meyad|balance/i],
-  ["network",/সিগনাল|অফলাইন|সংযোগ|আউটেজ|optical|pon|onu|internet|pppoe|offline|rx|net nai|নেট/i]
+  ["network",/সিগনাল|অফলাইন|সংযোগ|আউটেজ|\bnetwork\b|\bconnection\b|optical|pon|onu|internet|pppoe|offline|rx|net nai|নেট/i]
 ] as const;
 const abusive=/(?:\b(?:fuck|motherfucker|bastard|khanki|madarchod)\b|খানকি|মাদারচোদ|বোকাচোদ)/iu;
 const secret=/(?:password|passphrase|otp|pin|পাসওয়ার্ড|পাসওয়ার্ড|ওটিপি)\s*[:=]\s*\S+/iu;
@@ -19,7 +19,7 @@ export async function assistantAccess(env:SupportEnv,request:Request,channel:Sup
   if(!session)return supportError(401,"Customer login required");
   const tenant=await supportTenant(env);
   const config=await assistantConfig(env.DB,tenant);
-  if(!config[channel==="app"?"app_enabled":"portal_enabled"])return supportError(404,"Unavailable");
+  if(!supportChannelEnabled(config,channel))return supportError(404,"Unavailable");
   return {session,tenant,config};
 }
 export async function supportHistory(env:SupportEnv,request:Request,channel:SupportChannel){
@@ -33,13 +33,33 @@ export async function supportPost(env:SupportEnv,request:Request,channel:Support
   if(!request.headers.get("Content-Type")?.startsWith("application/json"))return supportError(415,"JSON required");
   const {session,tenant,config}=await assistantAccess(env,request,channel),customer=session.customerId,db=env.DB;
   const input=await request.json().catch(()=>null) as Record<string,unknown>|null;
+  const bangla=input?.language==="bn";
   if(input?.op==="edit" || input?.op==="hide"){
     if(typeof input.requestId!=="string" || !uuid.test(input.requestId))return supportError(400,"Invalid original");
-    const body=input.op==="hide"?null:input.message;
+    const body=input.op==="hide"?null:typeof input.message==="string"?input.message.trim():input.message;
     if(body!==null&&(typeof body!=="string"||!body.trim()||body.length>1600||secret.test(body)||abusive.test(body)))return supportError(400,"Invalid revision");
-    const result=await db.prepare("INSERT INTO support_assistant_revisions(tenant_id,customer_id,request_id,body,ip_address) SELECT tenant_id,customer_id,request_id,?,? FROM support_assistant_messages WHERE tenant_id=? AND customer_id=? AND request_id=? AND sender='customer' AND flagged=0")
-      .bind(body,request.headers.get("CF-Connecting-IP"),tenant,customer,input.requestId).run();
-    if(!result.meta.changes)return supportError(403,"Message locked");
+    const revisionSource="FROM support_assistant_revisions r WHERE r.tenant_id=m.tenant_id AND r.customer_id=m.customer_id AND r.request_id=m.request_id";
+    const currentBody=`CASE WHEN EXISTS(SELECT 1 ${revisionSource}) THEN (SELECT r.body ${revisionSource} ORDER BY r.id DESC LIMIT 1) ELSE m.original_message END`;
+    const current=()=>db.prepare(`SELECT m.flagged,${currentBody} AS body,(SELECT COUNT(*) ${revisionSource}) AS revisions
+      FROM support_assistant_messages m WHERE m.tenant_id=? AND m.customer_id=? AND m.request_id=? AND m.sender='customer'`)
+      .bind(tenant,customer,input.requestId).first<{flagged:number;body:string|null;revisions:number}>();
+    const before=await current();
+    if(!before||before.flagged)return supportError(403,bangla?"মেসেজটি লক করা আছে।":"Message locked");
+    if(before.body===body)return Response.json({success:true,unchanged:true},{headers:supportHeaders});
+    // Limits and latest-body deduplication share the write, including concurrent requests.
+    const result=await db.prepare(`INSERT INTO support_assistant_revisions(tenant_id,customer_id,request_id,body,ip_address)
+      SELECT m.tenant_id,m.customer_id,m.request_id,?,? FROM support_assistant_messages m
+      WHERE m.tenant_id=? AND m.customer_id=? AND m.request_id=? AND m.sender='customer' AND m.flagged=0
+      AND (SELECT COUNT(*) FROM support_assistant_revisions recent WHERE recent.tenant_id=m.tenant_id AND recent.customer_id=m.customer_id AND recent.created_at>=datetime('now','-1 minute'))<?
+      AND (SELECT COUNT(*) ${revisionSource})<? AND (${currentBody}) IS NOT ?`)
+      .bind(body,request.headers.get("CF-Connecting-IP"),tenant,customer,input.requestId,config.revision_rate_per_minute,config.max_revisions_per_message,body).run();
+    if(!result.meta.changes){
+      const after=await current();
+      if(!after||after.flagged)return supportError(403,bangla?"মেসেজটি লক করা আছে।":"Message locked");
+      if(after.body===body)return Response.json({success:true,unchanged:true},{headers:supportHeaders});
+      if(after.revisions>=config.max_revisions_per_message)return supportError(409,bangla?"এই মেসেজের এডিট বা সরানোর সীমা শেষ হয়েছে। আসল মেসেজ সংরক্ষিত আছে।":"This message has reached its edit/remove limit. The original remains preserved.");
+      return supportError(429,bangla?"অনেকবার এডিট বা সরানো হয়েছে। এক মিনিট অপেক্ষা করে আবার চেষ্টা করুন।":"Too many edits or removals. Please wait one minute before trying again.",{"Retry-After":"60"});
+    }
     return Response.json({success:true},{headers:supportHeaders});
   }
   if(!input || typeof input.message!=="string" || !input.message.trim() || input.message.length>1600 || typeof input.requestId!=="string" || !uuid.test(input.requestId))return supportError(400,"Invalid message");
@@ -54,9 +74,9 @@ export async function supportPost(env:SupportEnv,request:Request,channel:Support
   const reply=same.results.find(r=>r.sender==="system");
   if(reply)return Response.json({success:true,flagged,answer:reply.original_message},{headers:supportHeaders});
   // The rate limit and deduplication operate in the same SQLite write statement.
-  const save=await db.prepare("INSERT OR IGNORE INTO support_assistant_messages(tenant_id,customer_id,request_id,sender,original_message,ip_address,flagged) SELECT ?,?,?,'customer',?,?,? WHERE (SELECT COUNT(*) FROM support_assistant_messages WHERE tenant_id=? AND customer_id=? AND sender='customer' AND created_at>=datetime('now','-1 minute'))<10")
-    .bind(...keys,message,ip,flagged?1:0,tenant,customer).run();
-  if(!save.meta.changes && !(await pair()).results.some(r=>r.sender==="customer"&&r.original_message===message))return supportError(429,"Please wait before sending another message");
+  const save=await db.prepare("INSERT OR IGNORE INTO support_assistant_messages(tenant_id,customer_id,request_id,sender,original_message,ip_address,flagged) SELECT ?,?,?,'customer',?,?,? WHERE (SELECT COUNT(*) FROM support_assistant_messages WHERE tenant_id=? AND customer_id=? AND sender='customer' AND created_at>=datetime('now','-1 minute'))<?")
+    .bind(...keys,message,ip,flagged?1:0,tenant,customer,config.message_rate_per_minute).run();
+  if(!save.meta.changes && !(await pair()).results.some(r=>r.sender==="customer"&&r.original_message===message))return supportError(429,bangla?"অনেকগুলো মেসেজ পাঠানো হয়েছে। নতুন মেসেজ পাঠানোর আগে এক মিনিট অপেক্ষা করুন।":"Too many messages. Please wait one minute before sending another message.",{"Retry-After":"60"});
   const bn=lang==="bn";
   const operator=await db.prepare("SELECT operator_id FROM support_assistant_conversations WHERE tenant_id=? AND customer_id=?").bind(tenant,customer).first<{operator_id:number|null}>();
   const detected=intentRules.find(([,rule])=>rule.test(message))?.[0];
@@ -68,12 +88,13 @@ export async function supportPost(env:SupportEnv,request:Request,channel:Support
     const c=await db.prepare("SELECT monthly_bill,expire_date FROM customers WHERE id=? AND archived_at IS NULL").bind(customer).first<{monthly_bill:number|null;expire_date:string|null}>();
     answer=bn?`মাসিক বিল: ${c?.monthly_bill??"—"}। মেয়াদ: ${c?.expire_date??"—"}।`:`Monthly bill: ${c?.monthly_bill??"Unavailable"}. Expires: ${c?.expire_date??"Unavailable"}.`;
   } else if(intent==="network"){
+    const freshness="-"+config.telemetry_max_age_seconds+" seconds";
     const [status,onu]=await Promise.all([
-      db.prepare("SELECT connection_status FROM customer_connection_state WHERE customer_id=? AND datetime(last_checked_at) BETWEEN datetime('now','-5 minutes') AND datetime('now')").bind(customer).first<{connection_status:string}>(),
-      db.prepare("SELECT o.rx_power_dbm,o.status,(SELECT clients FROM support_pon_incidents i WHERE i.tenant_id=? AND i.olt_id=d.id AND i.pon_key=o.pon_port_key AND datetime(i.last_seen)>=datetime('now','-15 minutes') AND o.status IN ('offline','los')) AS outage "+verifiedOpticalSource+" AND c.id=? AND datetime(o.last_seen_at) BETWEEN datetime('now','-5 minutes') AND datetime('now')").bind(tenant,1,0,customer).first<{rx_power_dbm:number|null;status:string;outage:number|null}>()
+      db.prepare("SELECT connection_status FROM customer_connection_state WHERE customer_id=? AND datetime(last_checked_at) BETWEEN datetime('now',?) AND datetime('now')").bind(customer,freshness).first<{connection_status:string}>(),
+      db.prepare("SELECT o.rx_power_dbm,o.status,(SELECT clients FROM support_pon_incidents i WHERE i.tenant_id=? AND i.olt_id=d.id AND i.pon_key=o.pon_port_key AND datetime(i.last_seen)>=datetime('now','-15 minutes') AND o.status IN ('offline','los')) AS outage "+verifiedOpticalSource+" AND c.id=? AND datetime(o.last_seen_at) BETWEEN datetime('now',?) AND datetime('now')").bind(tenant,1,0,customer,freshness).first<{rx_power_dbm:number|null;status:string;outage:number|null}>()
     ]);
     const unknown=bn?"তথ্য নেই":"Unavailable";
-    answer=`PPPoE: ${status?.connection_status??unknown}. ONU: ${onu?.status??unknown}. Rx: ${onu?.rx_power_dbm==null?unknown:onu.rx_power_dbm+" dBm"}.`;
+    answer=`${bn?"সংযোগের অবস্থা":"Connection status"}: ${status?.connection_status??unknown}. ONU: ${onu?.status??unknown}. Rx: ${onu?.rx_power_dbm==null?unknown:onu.rx_power_dbm+" dBm"}.`;
     if(onu?.outage)answer+=bn?" এই PON-এ বিভ্রাট শনাক্ত হয়েছে। রক্ষণাবেক্ষণ চলছে।":" An outage was detected on your PON. Maintenance assistance is in progress.";
   } else if(intent){
     let description=message;

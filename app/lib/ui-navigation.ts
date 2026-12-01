@@ -1,4 +1,4 @@
-export type NavItem = { to: string; label: string; icon?: string; catalogIndex?:number; end?: boolean; children?: NavItem[] };
+export type NavItem = { to: string; label: string; icon?: string; catalogIndex?:number; menuKey?:string; end?: boolean; children?: NavItem[] };
 
 export const mikrotikDestinations = [
   {to:"/modules/mikrotik", label:"Router Agent Create / Manage"},
@@ -8,6 +8,19 @@ export const mikrotikDestinations = [
 ] as const;
 
 export const mikrotikMenuItems=mikrotikDestinations.filter(link=>link.to!=="/modules/mikrotik/telemetry/setup");
+
+export const supportMasterKey = "smart-noc.master";
+export const supportWorkspacePath = "/support/noc";
+export const supportMenuItems:NavItem[] = [
+  {to:"/support/noc?view=assistant",label:"ERP Assistant",menuKey:"smart-noc.assistant"},
+  {to:"/support/noc?view=reports",label:"Reports",menuKey:"smart-noc.reports"},
+  {to:"/support/noc?view=customers",label:"Customer Lookup",menuKey:"smart-noc.customers"},
+  {to:"/support/noc?view=diagnostics",label:"Connection Diagnostics",menuKey:"smart-noc.diagnostics"},
+  {to:"/support/noc",label:"Live Chat & NOC",menuKey:"link.support-noc"},
+  {to:"/support",label:"Support Tickets",menuKey:"nav0.6"},
+  {to:"/modules/tasks",label:"Task Management",menuKey:"nav0.6.0"},
+  {to:"/settings/network-connectors",label:"Settings & Controls",menuKey:"link.settings-network-connectors"}
+];
 
 export const navGroups: { title: string; items: NavItem[] }[] = [
   { title: "MAIN MENU", items: [
@@ -78,9 +91,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/pop/notice",label:"Branch Notice"},
       {to:"/finance/reseller-wallets",label:"Prepaid/Postpaid Minus Balance"}
     ] },
-    { to: "/support", label: "Support & Ticketing", icon: "✉", children: [
-      { to: "/modules/tasks", label: "Task Management" }
-    ] },
+    { to: supportWorkspacePath, label: "Smart NOC & Support", icon: "✉", menuKey:supportMasterKey, children:supportMenuItems },
     { to: "/modules/bandwidth-buy", label: "Bandwidth Management", icon: "⇅", children: [
       { to: "/modules/bandwidth-buy", label: "Bandwidth Buy" },
       { to: "/modules/bandwidth-sale", label: "Bandwidth Sale" }

@@ -11,7 +11,7 @@ import {imageUrl,routeKey,loginIdentity,defaultUi,defaultMenu,destinations,iconT
 import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} from "./lib/hardware-permissions";
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
-import {navGroups} from "./lib/ui-navigation";
+import {navGroups,supportMasterKey,supportWorkspacePath,supportMenuItems} from "./lib/ui-navigation";
 import { NetworkManagementNav, isNetworkManagementPath } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
@@ -114,11 +114,18 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   // The shared layout renders two badges, not a complete business dashboard.
   // Serialize only their authorized scoped values, including on public routes.
   let showNocDesk=false;
+  let supportViews:string[]=[];
   if(isAdmin||session.role==="technician"||hasPermission(session,"tickets.manage")){
-    showNocDesk=await import("./lib/support-assistant.server").then(async support=>{
+    supportViews=await import("./lib/support-assistant.server").then(async support=>{
       const config=await support.assistantConfig(env.DB,await support.supportTenant(env));
-      return !!(config.portal_enabled||config.app_enabled);
-    }).catch(()=>false);
+      if(!support.supportChannelEnabled(config,"staff"))return [];
+      const capabilities=(await import("./lib/smart-noc.server")).nocOperationCapabilities(session,config);
+      return [supportWorkspacePath,supportWorkspacePath+"?view=assistant",
+        ...(capabilities.summary?[supportWorkspacePath+"?view=reports"]:[]),
+        ...(capabilities.customers?[supportWorkspacePath+"?view=customers"]:[]),
+        ...(capabilities.diagnosis?[supportWorkspacePath+"?view=diagnostics"]:[])];
+    }).catch(()=>[]);
+    showNocDesk=supportViews.includes(supportWorkspacePath);
   }
   const devicesVisible=await import("./lib/device-workspace.server").then(m=>m.deviceWorkspaceVisible(env,session)).catch(()=>false);
   const mikrotikVisible=await import("./lib/enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace"));
@@ -129,11 +136,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ...(enterpriseFlags.some(f=>f.id==="churn_optical"&&f.enabled)&&hasPermission(session,"customers.retention.manage")?["/customer-retention"]:[])
   ];
   const hiddenEnterpriseRoutes=new Set(["/customers/turbo-boost","/customer-retention"].filter(p=>!enterpriseRoutes.includes(p)));
-  if(!showNocDesk) hiddenEnterpriseRoutes.add("/support/noc");
+  for(const item of supportMenuItems)if(item.to.startsWith(supportWorkspacePath)&&!supportViews.includes(item.to))hiddenEnterpriseRoutes.add(item.to);
   const routePermission=(context as {routePermission?:(p:string,m:string)=>string|null}).routePermission;
   const menuSource=uiSnapshot||(snapshot?.revision===0?snapshot:null);
   const centralMenu=await centralControls(env).catch(()=>null);
   const projection=menuSource&&centralMenu?await staffProjection(env.DB,session,menuSource,routePermission,centralMenu,hiddenEnterpriseRoutes).catch(()=>null):null;
+  const supportFallbackMenu=projection?.navigation.items.filter(item=>item.key===supportMasterKey)??[];
   const contextualMenu = centralMenu === null || (!projection && (menuSource || Object.keys(centralMenu).some(k => k.startsWith("menu."))))
     ? [] : routePermission ? projection?.navigation.items : null;
   // Contextual shortcuts share the same published visibility as the sidebar.
@@ -153,7 +161,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ? await import("./lib/android-download.server").then(m=>m.androidDownloadLink(runtime,request)).catch(()=>null) : null;
   const collectorManager = session.role==="super_admin" && await import("./lib/collector-profiles.server").then(m=>m.canManageCollector(env as AuthEnv,session));
   const showCollectorShortcut = !!projection && collectorManager && !menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/network/collector")||n.routeKey===routeKey("/network/collector/ubuntu"));
-  return { collectorManager,showCollectorShortcut,androidDownload,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
+  return { collectorManager,showCollectorShortcut,androidDownload,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,supportFallbackMenu,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
     showMenuManager:!!projection&&hasPermission(session,"ui.customize")&&menuNodes(projection.navigation.items).some(n=>n.routeKey===routeKey("/settings/customizer")),hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
@@ -420,14 +428,15 @@ export default function App() {
           <div className="j-brand-identity"><div className="j-brand-name">{brand?.companyName||"JupiterBD ERP"}</div><div className="j-brand-sub">{brand?(brand.tagline[uiLanguage]||brand.tagline.en):"Jupiter Online Services"}</div></div>
         </a>
         <nav className="j-nav" onClick={(event) => { if ((event.target as HTMLElement).closest("a")) setDrawerOpen(false); }}>
-          {rootData && "showNocDesk" in rootData && rootData.showNocDesk && !rootData.contextualMenu && !ui?.customNav && <NavLink className="j-nav-item" data-menu-key="smart-noc" to="/support/noc">Smart NOC &amp; Live Chat</NavLink>}
           {rootData&&"contextualMenu" in rootData&&rootData.contextualMenu?<PublishedMenu items={visibleMenu(rootData.contextualMenu)} lang={uiLanguage}/>:ui?.customNav?<PublishedMenu items={visibleMenu(ui.navigation.items)} lang={uiLanguage}/>:navGroups.map((group) => (
             <section className="j-nav-group" key={group.title}>
               <div className="j-nav-label">{t(group.title)}</div>
-              {group.items.filter(item=>hardwareVisible(item.to)&&(item.to!=="/modules/sms"||smsEnabled)&&(item.to!=="/settings/payments"||sessionPermissions.includes("*")||sessionPermissions.includes("payments.settlement.view"))).filter(item=>item.label!=="HR & Payroll"
+              {group.items.filter(item=>(item.menuKey===supportMasterKey||hardwareVisible(item.to))&&(item.to!=="/modules/sms"||smsEnabled)&&(item.to!=="/settings/payments"||sessionPermissions.includes("*")||sessionPermissions.includes("payments.settlement.view"))).filter(item=>item.label!=="HR & Payroll"
                       ||sessionRole==="admin"||sessionRole==="super_admin"
                       ||sessionPermissions.includes("hrm.view")
-                      ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.label === "Report" ? (
+                      ||sessionPermissions.includes("hrm.attendance.self")).map((item) => item.menuKey===supportMasterKey ? (
+                <PublishedMenu key={supportMasterKey} items={rootData&&"supportFallbackMenu" in rootData?rootData.supportFallbackMenu??[]:[]} lang={uiLanguage}/>
+              ) : item.label === "Report" ? (
                 <details key={item.to} className="j-nav-parent" open={location.pathname.startsWith("/modules/reports") || location.pathname.startsWith("/reports/btrc") || location.pathname.startsWith("/network/accounting") || location.pathname.startsWith("/btrc/settings")}>
                   <summary data-menu-key={item.label}><span className="j-nav-icon">{item.icon}</span>{t("Report")}<span style={{marginLeft:"auto"}}>⌄</span></summary>
                   <div className="j-subnav">
