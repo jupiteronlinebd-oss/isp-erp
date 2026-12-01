@@ -21,6 +21,7 @@
 
 ## 4. Deployment & Client Applications
 - **CI/CD Pipeline:** **Cloudflare** (Pages/Workers/Tunnels) must be used as the primary ERP Build and Deployment Pipeline.
+- **React Router v7 Imports:** Always import from 'react-router' and use standard Response.json(); never import '@remix-run/cloudflare' or '@remix-run/react'.
 - **Dynamic Mobile Control:** The Android App's navigation **Menu, UI themes, and Branding** must be dynamically controllable from the central ERP without requiring app store updates for basic changes.
 
 ## 5. Zero-Touch Portable Deployment & Auto-Discovery

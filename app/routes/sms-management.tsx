@@ -1,9 +1,9 @@
-import { json, type LoaderFunctionArgs } from "@remix-run/cloudflare";
-import { useLoaderData, Form, useNavigation } from "@remix-run/react";
+import type { LoaderFunctionArgs } from "react-router";
+import { useLoaderData, Form, useNavigation } from "react-router";
 import { getStaffSession } from "../lib/auth.server";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
-  const env = context.cloudflare.env as any;
+  const env = (context as any).cloudflare.env as any;
   const session = await getStaffSession(env, request);
   if (!session) throw new Response("Unauthorized", { status: 401 });
 
@@ -14,7 +14,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     { id: 2, recipient: "01911444546", message: "Welcome to SkyLink Billing system.", status: "Delivered", created_at: "2023-12-01 11:00 AM" },
   ];
 
-  return json({ balance, logs });
+  return Response.json({ balance, logs });
 }
 
 export default function SmsManagementPage() {
@@ -69,7 +69,7 @@ export default function SmsManagementPage() {
                 </tr>
               </thead>
               <tbody>
-                {logs.map((log) => (
+                {logs.map((log: any) => (
                   <tr key={log.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                     <td style={{ padding: "16px 24px", fontWeight: 500 }}>{log.recipient}</td>
                     <td style={{ padding: "16px 24px", color: "#475569" }}>{log.message}</td>

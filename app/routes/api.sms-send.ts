@@ -1,10 +1,10 @@
-import { json, type ActionFunctionArgs } from "@remix-run/cloudflare";
+import type { ActionFunctionArgs } from "react-router";
 import { getStaffSession } from "../lib/auth.server";
 
 export async function action({ context, request }: ActionFunctionArgs) {
-  const env = context.cloudflare.env as any;
+  const env = (context as any).cloudflare.env as any;
   const session = await getStaffSession(env, request);
-  if (!session) return json({ error: "Unauthorized" }, { status: 401 });
+  if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const formData = await request.formData();
   const phone = formData.get("phone");
@@ -17,5 +17,5 @@ export async function action({ context, request }: ActionFunctionArgs) {
   // Placeholder for real SMS gateway integration
   console.log(`[SMS-API] Sending to: ${phone}, Content: ${message}`);
 
-  return json({ success: true, status: "queued" });
+  return Response.json({ success: true, status: "queued" });
 }

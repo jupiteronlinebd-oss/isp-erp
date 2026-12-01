@@ -279,6 +279,7 @@ export default [
   route("api/profile", "routes/api.profile.tsx"),
   route("api/sms-logs", "routes/api.sms-logs.tsx"),
   route("api/sms-send", "routes/api.sms-send.tsx"),
+  route("settings/sms-management", "routes/sms-management.tsx"),
   route("api/tickets-new", "routes/api.tickets-new.tsx"),
   route("api/tickets-update", "routes/api.tickets-update.tsx"),
   route("api/tickets", "routes/api.tickets.tsx"),
