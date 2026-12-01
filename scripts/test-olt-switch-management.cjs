@@ -15,7 +15,7 @@ const raw=new DatabaseSync(':memory:');
 const db={prepare(q){const st=raw.prepare(q);let params=[];return {bind(...p){params=p;return this},first(k){const r=st.get(...params);return k?r?.[k]??null:r??null},all(){return {results:st.all(...params)}},run(){return {meta:{changes:Number(st.run(...params).changes)}}},batchRun(){if(st.columns().length)return {...this.all(),meta:{changes:0}};return {...this.run(),results:[]}}}},async batch(items){raw.exec('BEGIN');try{const out=items.map(i=>i.batchRun());raw.exec('COMMIT');return out}catch(e){raw.exec('ROLLBACK');throw e}}};
 raw.exec("CREATE TABLE reseller_wallet_installation(singleton,tenant_id);INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');CREATE TABLE erp_mikrotik_routers(id,name,host);INSERT INTO erp_mikrotik_routers VALUES(12,'protected','protected.invalid');CREATE TABLE customers(id,name,pppoe_username,username,mac_address,branch_id,pop_id);INSERT INTO customers VALUES(1,'permitted','user',NULL,NULL,NULL,NULL),(2,'outside','user',NULL,NULL,8,9);");
 const migrate=fs.readFileSync('migrations/0035_olt_switch_management.sql','utf8');
-raw.exec(migrate);raw.exec(migrate);
+raw.exec(migrate);raw.exec(migrate);raw.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT)");
 const env={DB:db,PAYMENT_POLICY_MODE:'owner_standalone',NID_ENCRYPTION_KEY:'bc'.repeat(32)},s={tenant:'owner_standalone',access:{head:true},grant:()=>true,disabled:[],actor:{staffId:1,role:'admin',permissions:['*']}};
 const profile={'health.description':{oid:'1.3.6.1.2.1.1.1.0'},'health.uptime':{oid:'1.3.6.1.2.1.1.3.0'},'onu.admin':{oid:'1.3.6.1.4.1.99.2',values:{1:'up',2:'down'}}};
 const input={name:'Fixture',host:'fixture.invalid',device_category:'OLT',snmp_version:'2c',snmp_port:5161,polling_interval_sec:40,snmp_ro_enabled:true,snmp_rw_enabled:true,ro_credential:'fixture-read',rw_credential:'fixture-write',profile};
@@ -24,7 +24,7 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await assert.rejects(mutate(env,s,undefined,'save',{...input,host:'protected.invalid'}),status(409));
  const {id}=await mutate(env,s,undefined,'save',input);
  // The permanent Oracle host reuses the saved read credential. All targets here are synthetic.
- raw.exec("CREATE TABLE network_devices(id,status,branch_id,pop_id); CREATE TABLE network_workspace_devices(device_id,tenant_id,config_json); CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT); CREATE TABLE nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json)");
+ raw.exec("CREATE TABLE network_devices(id,status,branch_id,pop_id); CREATE TABLE network_workspace_devices(device_id,tenant_id,config_json); CREATE TABLE nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json)");
  const {configureInspector,inspectorStatus,activeInspectorCount}=require("../app/lib/oracle-inspector.server.ts");
  const {oracleRouterMachine,oracleSyncAdmin,collectorBootstrap}=require("../app/lib/nms-snmp-secret.server.ts");
  const {canOperateCollector}=require("../app/lib/collector-profiles.server.ts");
@@ -78,6 +78,23 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await host({op:"ack",device:v3.id,lease:v3task.lease,result:"authentication"});
  assert.equal((await inspectorStatus(env,s.tenant,v3device)).lastResult,"authentication");
  await configureInspector(env,s.tenant,1,v3device,{enabled:false,revision:1});
+ const pub={...input,name:"Public SNMP switch",host:"11.12.13.14",device_category:"SWITCH",snmp_access:"dst_nat",snmp_version:"3",snmp_port:18161,snmp_rw_enabled:false,rw_credential:undefined,ro_credential:{...usm,authProtocol:"MD5",privProtocol:"DES"}};
+ for(const invalid of [{snmp_version:"2c"},{host:"127.0.0.1"},{host:"10.0.0.1"},{snmp_rw_enabled:true},{snmp_port:0}]){
+   await assert.rejects(mutate(env,s,undefined,"save",{...pub,...invalid}),status(400));
+ }
+ const nat=await mutate(env,s,undefined,"save",pub),publicDevice=await ownDevice(db,s,nat.id);
+ assert.equal(publicDevice.snmp_access,"dst_nat");
+ const natGrant={...enable,access:"dst_nat",host:pub.host,port:pub.snmp_port};
+ for(const invalid of [{port:161},{host:"11.12.13.15"},{access:"private"}]){
+   await assert.rejects(configureInspector(env,s.tenant,1,publicDevice,{...natGrant,...invalid}),status(400));
+ }
+ await configureInspector(env,s.tenant,1,publicDevice,natGrant);
+ const natTask=(await host({op:"poll"})).task;
+ assert.equal(natTask.access,"dst_nat");assert.equal(natTask.host,pub.host);assert.equal(natTask.port,18161);
+ assert.equal(natTask.usm.privProtocol,"DES");assert.equal(natTask.usm.authProtocol,"MD5");assert.equal(natTask.community,undefined);
+ await host({op:"ack",device:nat.id,lease:natTask.lease,result:"timeout"});
+ assert.equal((await inspectorStatus(env,s.tenant,publicDevice)).lastResult,"timeout");
+ await configureInspector(env,s.tenant,1,publicDevice,{enabled:false,revision:1});
  const stored=raw.prepare('SELECT * FROM network_olt_switches WHERE id=?').get(id);
  assert.match(stored.snmp_ro_community_enc,/^nms1\./);assert.ok(!JSON.stringify(stored).includes('fixture-write'));
  assert.ok(!JSON.stringify(await ownDevice(db,s,id)).includes('nms1.'));
@@ -109,7 +126,13 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await agent('ack',{id:probe.id,lease:probe.lease,status:'verified',result:'Fixture · 12 days'});
  await mutate(env,s,id,'save',{...input,snmp_rw_enabled:false,revision:2});
  await assert.rejects(mutate(env,s,id,'snmp-write',{...spec,revision:3}),status(409));
- await assert.rejects(mutate(env,s,id,'delete',{revision:2}),status(409));await mutate(env,s,id,'delete',{revision:3});
+ await assert.rejects(mutate(env,s,id,'delete',{revision:2}),status(409));
+ await mutate(env,s,id,'test-snmp',{revision:3,request_id:'probe-release-001'});
+ await assert.rejects(mutate(env,s,id,'release-collector',{revision:3}),status(400));
+ await mutate(env,s,id,'release-collector',{revision:3,confirm:true});
+ assert.equal(raw.prepare("SELECT status FROM network_olt_operations WHERE id='probe-release-001'").get().status,"cancelled");
+ assert.equal((await ownDevice(db,s,id)).enrolled,false);
+ await mutate(env,s,id,'delete',{revision:4});
  await assert.rejects(agent('poll'),status(403));
  assert.equal(raw.prepare('SELECT name FROM erp_mikrotik_routers WHERE id=12').get().name,'protected');
  console.log('PASS additive migration replay, scoped CRUD, immutable ERP router, encrypted credentials, collector enrollment and stale leases, idempotent readback and fail-closed SNMP mode');

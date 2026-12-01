@@ -17,7 +17,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     try{
       const scope=await deviceContext(env,staff);
       if(panel==="devices")return {canViewCatalog,panel,devices:{...await deviceInventory(env,scope),canManageProfiles:canViewCatalog}};
-      return {canViewCatalog,panel,inspector:{...await inventory(env,scope),showVendorProfiles:canViewCatalog&&scope.grant("olt","view")&&!scope.disabled.includes("action.vendor_profiles")}};
+      return {canViewCatalog,panel,inspector:{...await inventory(env,scope),showVendorProfiles:scope.grant("olt","view")&&!scope.disabled.includes("action.vendor_profiles")}};
     }catch(e){
       if(e instanceof Response&&e.status>=500)throw e;
       if(!(e instanceof Response))throw e;

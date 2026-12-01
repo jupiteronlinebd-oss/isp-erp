@@ -126,8 +126,8 @@ V3_ERRORS = (("unknown user", "unknown_user"), ("authentication", "authenticatio
 def read_v3(task, address, port):
     # Use the distribution's USM implementation. Only fixed scalar GETs are allowed.
     user = task["usm"]
-    if (user.get("authProtocol") not in ("SHA", "SHA-256", "SHA-512")
-            or user.get("privProtocol") not in ("AES", "AES-256")
+    if (user.get("authProtocol") not in ("SHA", "SHA-256", "SHA-512", "MD5")
+            or user.get("privProtocol") not in ("AES", "AES-256", "DES")
             or not re.fullmatch(r"[-\w.@]{1,255}", user.get("user", ""))):
         return {"result": "unsupported_protocol"}
     settings = {"defAuthPassphrase": user.get("auth"), "defPrivPassphrase": user.get("priv")}
@@ -176,9 +176,14 @@ def read_v3(task, address, port):
     return {"result":"read","sysName":name,"sysObject":ident,"ticks":ticks}
 
 
-def observe(task, networks):
+def observe(task, networks, public_enabled=False):
     address = ipaddress.IPv4Address(task["host"])
-    if not any(address in ipaddress.ip_network(n) for n in networks):
+    access = task.get("access", "private")
+    if access == "dst_nat":
+        if (not public_enabled or task.get("version") != "3" or not address.is_global
+                or address.is_multicast or address.is_reserved or "community" in task):
+            return {"result": "host_policy"}
+    elif access != "private" or not any(address in ipaddress.ip_network(n) for n in networks):
         return {"result": "host_policy"}
     port = task["port"]
     if type(port) is not int or not 1 <= port <= 65535:
@@ -232,5 +237,8 @@ def run(config, token, probe):
         task = post({"op": "poll"})["task"]
         if task is None:
             break
-        result = observe(task, config["private_networks"])
+        # A private-only host can veto public transport. Each public task also
+        # requires a new device-specific authPriv grant from this installation.
+        public_enabled = config.get("allow_public_snmp_v3", config.get("allow_public_api_ssl", False)) is True
+        result = observe(task, config["private_networks"], public_enabled)
         post({"op": "ack", "device": task["device"], "lease": task["lease"], **result})
