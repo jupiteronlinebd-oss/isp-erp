@@ -61,6 +61,15 @@ class OracleContinuousRead(unittest.TestCase):
             self.assertEqual(snmp.observe({**task,"sysName":"wrong"},["10.0.0.0/8"])["result"],"identity_mismatch")
         with patch.object(snmp.subprocess,"run",return_value=SimpleNamespace(returncode=1,stderr=b"Authentication failure")):
             self.assertEqual(snmp.observe(task,["10.0.0.0/8"])["result"],"authentication")
+        public = {**task, "host":"11.12.13.14", "access":"dst_nat", "usm":{**task["usm"], "authProtocol":"MD5", "privProtocol":"DES"}}
+        with patch.object(snmp.subprocess,"run",return_value=SimpleNamespace(returncode=1,stderr=b"Timeout: No Response")) as client:
+            for invalid, enabled in [(public,False),({**public,"version":"2c"},True),({**public,"community":"unused"},True),({**public,"host":"127.0.0.1"},True),({**public,"host":"224.0.0.1"},True)]:
+                self.assertEqual(snmp.observe(invalid,[],enabled)["result"],"host_policy")
+            client.assert_not_called()
+            self.assertEqual(snmp.observe(public,[],True)["result"],"timeout")
+            args=client.call_args.args[0]
+            self.assertIn("udp:11.12.13.14:18161",args)
+            self.assertIn("MD5",args); self.assertIn("DES",args)
         with patch.object(snmp.subprocess,"run",side_effect=FileNotFoundError):
             self.assertEqual(snmp.observe(task,["10.0.0.0/8"])["result"],"v3_unavailable")
 

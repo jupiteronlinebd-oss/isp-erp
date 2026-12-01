@@ -3,7 +3,7 @@ import {tenantForWorkspace, unavailable} from "./mikrotik-workspace.server";
 import type {Device} from "./olt-switch";
 
 const prefix="nms.oracle.inspector.";
-type Grant={device:string;tenant:string;generation:string;revision:number;host:string;port:number;sysName:string;sysObject:string;due:number;lease?:string;lastResult?:string;lastRead?:number;lastAttempt?:number;probeId?:string;requestedAt?:number;completedAt?:number;probeResult?:string;probeTicks?:number};
+type Grant={access?:"private"|"dst_nat";device:string;tenant:string;generation:string;revision:number;host:string;port:number;sysName:string;sysObject:string;due:number;lease?:string;lastResult?:string;lastRead?:number;lastAttempt?:number;probeId?:string;requestedAt?:number;completedAt?:number;probeResult?:string;probeTicks?:number};
 const keyFor=(tenant:string,id:string)=>prefix+tenant+"."+id;
 const read=(db:D1Database,key:string)=>db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first<string>("value");
 const failures=["timeout","identity_mismatch","invalid_reply","host_policy","unreachable","v3_unavailable","authentication","privacy","unknown_user","unsupported_protocol","access_denied","unknown_oid","agent_error"] as const;
@@ -27,7 +27,7 @@ export async function inspectorStatus(env:OracleSyncEnv,tenant:string,d:Device){
   const g:Grant|null=raw?JSON.parse(raw):null;
   const current=!!g?.generation&&g.generation===JSON.parse(registration??"null")?.generation&&g.revision===d.revision;
   return {active:current,registered:!!registration,needsReview:!!g?.generation&&!current,
-    host:g?.host??"",port:g?.port??d.snmp_port,sysName:g?.sysName??"",sysObject:g?.sysObject??"",
+    access:g?.access??"private",host:g?.host??"",port:g?.port??d.snmp_port,sysName:g?.sysName??"",sysObject:g?.sysObject??"",
     probe:current&&g?.probeId?{id:g.probeId,requestedAt:g.requestedAt,completedAt:g.completedAt,result:g.completedAt?g.probeResult:null,ticks:g.completedAt?g.probeTicks:null}:null,
     lastResult:current?g?.lastResult:null,lastRead:current?g?.lastRead:null};
 }
@@ -51,10 +51,14 @@ export async function configureInspector(env:OracleSyncEnv,tenant:string,staffId
     const reg=JSON.parse(await read(env.DB,registrationKey)??"null");
     if(!reg?.generation)return unavailable(409,"Register this installation's Oracle host first.");
     if(!d.snmp_ro_enabled||!(d.snmp_version==="2c"||d.snmp_version==="3"&&d.device_category!=="ROUTER")||d.enrolled)return unavailable(409,"Choose a supported read-only SNMP profile without another assigned inspector collector.");
-    if(typeof b.host!=="string"||ipv4Mode(b.host)!=="private"||!Number.isInteger(b.port)||Number(b.port)<1||Number(b.port)>65535)
-      return unavailable(400,"Enter the switch or OLT's private management IPv4 and UDP port reachable from Oracle over LAN or VPN.");
+    const access=b.access??"private";
+    if(d.snmp_access==="dst_nat"&&access!=="dst_nat")return unavailable(400,"Use the saved public SNMPv3 connection path.");
+    if(typeof b.host!=="string"||!Number.isInteger(b.port)||Number(b.port)<1||Number(b.port)>65535||!["private","dst_nat"].includes(String(access))||ipv4Mode(b.host)!==access)
+      return unavailable(400,"Enter the management IPv4 and UDP port for the selected connection path.");
+    if(access==="dst_nat"&&(d.snmp_access!=="dst_nat"||d.snmp_version!=="3"||!["OLT","SWITCH"].includes(d.device_category)||b.host!==d.host||b.port!==d.snmp_port))
+      return unavailable(400,"Public DST NAT requires SNMPv3 authPriv and this device’s saved public IP and UDP port.");
     if(!validIdentity(b.sysName,b.sysObject))return unavailable(400,"Enter the device's verified sysName and sysObjectID.");
-    next={device:d.id,tenant,generation:reg.generation,revision:d.revision,host:b.host,port:Number(b.port),sysName:String(b.sysName),sysObject:String(b.sysObject),due:0};
+    next={access:access==="dst_nat"?"dst_nat":"private",device:d.id,tenant,generation:reg.generation,revision:d.revision,host:b.host,port:Number(b.port),sysName:String(b.sysName),sysObject:String(b.sysObject),due:0};
   }else if(b.enabled!==false)return unavailable(400,"Choose an Oracle collection setting.");
   if(!await saveControl(env.DB,key,previous,next,staffId,b.enabled?"inspector_snmp_enable":"inspector_snmp_disable",d.id))
     return unavailable(409,"Collector settings changed. Refresh and try again.");
@@ -69,18 +73,19 @@ export async function pollInspector(request:Request,env:OracleSyncEnv,regRaw:str
   const valid="EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)";
   const active=eligibleDevice;
   if(b.op==="poll"){
-    const row=await db.prepare(`SELECT s.key,s.value,d.snmp_version version,d.snmp_ro_community_enc cipher,d.polling_interval_sec interval_sec FROM network_olt_switches d
+    const row=await db.prepare(`SELECT s.key,s.value,d.host AS saved_host,d.snmp_port AS saved_port,d.snmp_version version,d.snmp_ro_community_enc cipher,d.polling_interval_sec interval_sec FROM network_olt_switches d
       JOIN settings s ON s.key=?||d.id WHERE d.tenant_id=? AND ${active}
       AND json_extract(s.value,'$.generation')=? AND json_extract(s.value,'$.revision')=d.revision AND json_extract(s.value,'$.due')<=?
-      ORDER BY json_extract(s.value,'$.due'),s.key LIMIT 1`).bind(prefix+tenant+".",tenant,generation,now).first<{key:string;value:string;version:string;cipher:string;interval_sec:number}>();
+      ORDER BY json_extract(s.value,'$.due'),s.key LIMIT 1`).bind(prefix+tenant+".",tenant,generation,now).first<{key:string;value:string;saved_host:string;saved_port:number;version:string;cipher:string;interval_sec:number}>();
     if(!row)return Response.json({task:null},{headers});
     const g:Grant=JSON.parse(row.value),secret=await decryptNmsSnmpCredential(row.cipher,env.NID_ENCRYPTION_KEY);
     if(g.tenant!==tenant||secret.tenant!==tenant||secret.device!==g.device||secret.mode!=="ro"||(row.version==="3"?(!secret.value||typeof secret.value!=="object"):typeof secret.value!=="string"))return unavailable(409,"Invalid read profile.");
+    if(g.access==="dst_nat"&&(row.version!=="3"||g.host!==row.saved_host||g.port!==row.saved_port||ipv4Mode(g.host)!=="dst_nat"))return unavailable(409,"The saved NAT endpoint changed.");
     const lease=crypto.randomUUID(),next={...g,lease,due:now+Math.max(30,row.interval_sec||60)};
     const updated=await db.prepare(`UPDATE settings SET value=? WHERE key=? AND value=? AND ${valid}
       AND EXISTS(SELECT 1 FROM network_olt_switches d WHERE d.tenant_id=? AND d.id=? AND d.revision=? AND ${active})`)
       .bind(JSON.stringify(next),row.key,row.value,registrationKey,regRaw,tenant,g.device,g.revision).run();
-    return Response.json({task:updated.meta.changes?{device:g.device,lease,host:g.host,port:g.port,sysName:g.sysName,sysObject:g.sysObject,...(row.version==="3"?{version:"3",usm:secret.value}:{community:secret.value})}:null},{headers});
+    return Response.json({task:updated.meta.changes?{device:g.device,lease,...(g.access==="dst_nat"?{access:"dst_nat"}:{}),host:g.host,port:g.port,sysName:g.sysName,sysObject:g.sysObject,...(row.version==="3"?{version:"3",usm:secret.value}:{community:secret.value})}:null},{headers});
   }
   if(b.op!=="ack"||typeof b.device!=="string"||b.device.length>100||typeof b.lease!=="string"||!b.lease)return unavailable(400,"Invalid observation.");
   const key=keyFor(tenant,b.device),raw=await read(db,key),g:Grant|null=raw?JSON.parse(raw):null;

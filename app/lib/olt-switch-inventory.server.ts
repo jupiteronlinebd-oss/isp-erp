@@ -1,7 +1,7 @@
 import {getStaffSession,hasPermission,type AuthEnv} from "./auth.server";
 import {deviceContext,deviceInventory} from "./device-workspace.server";
 import {unavailable} from "./mikrotik-workspace.server";
-import {categories,stale,type Category,type Device,type Detail,type Inventory,type Operation,type Profile,type Reading} from "./olt-switch";
+import {categories,snmpAccessKey,stale,type Category,type Device,type Detail,type Inventory,type Operation,type Profile,type Reading} from "./olt-switch";
 
 export type OltEnv=AuthEnv&{NID_ENCRYPTION_KEY?:string};
 export type Scope=Awaited<ReturnType<typeof deviceContext>>;
@@ -24,8 +24,9 @@ export async function writable(db:D1Database,s:Scope,cat:Category,op:"edit"|"add
 export async function ownDevice(db:D1Database,s:Scope,id:string){
  const d=await db.prepare("SELECT "+cols+",oid_profile,(collector_hash IS NOT NULL) enrolled FROM network_olt_switches WHERE tenant_id=? AND id=? AND archived_at IS NULL").bind(s.tenant,id).first<Omit<Device,"enrolled">&{oid_profile:string;enrolled:number}>();
  if(!d||!s.grant(family(d.device_category),"view",d))return unavailable(404,"Device unavailable.");
+ const path=await db.prepare("SELECT value FROM settings WHERE key=?").bind(snmpAccessKey(s.tenant,id)).first<string>("value");
  const {oid_profile,...safe}=d,canEdit=await writable(db,s,d.device_category,"edit",d.branch_id,d.pop_id);
- return {...safe,readonly:false,canEdit,enrolled:!!d.enrolled,profile:canEdit?JSON.parse(oid_profile) as Profile:undefined,oper_status:stale(d)} as Device;
+ return {...safe,snmp_access:path==="dst_nat"?"dst_nat":"private",readonly:false,canEdit,enrolled:!!d.enrolled,profile:canEdit?JSON.parse(oid_profile) as Profile:undefined,oper_status:stale(d)} as Device;
 }
 export async function legacyInventory(env:OltEnv,s:Scope){
  const old=await deviceInventory(env,s);

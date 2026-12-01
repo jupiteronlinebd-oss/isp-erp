@@ -8,7 +8,7 @@ const unassigned={...d,id:"inventory:77",name:"Fixture switch",device_category:"
 const oracle={registered:true,active:false,host:"",port:5161,sysName:"",sysObject:""};
 const states={};
 const deviceFormData={vendors:[{family:"switch",key:"huawei",label:"Huawei",modes:["snmp2"]},{family:"olt",key:"vsol_olt",label:"VSOL",modes:["snmp2"]}],canAdd:["olt","switch"],roles:["Core","OLT"],branches:[],pops:[],disabled:[],devices:[]};
-const state={canConfigureOracle:true,devices:[d,src,unassigned],groups:{SWITCH:[unassigned],ROUTER:[src],OLT:[d]},canAdd:["OLT"],branches:[],pops:[],kpis:{total_devices:2,online_ports:1,total_ports:1,offline_los_onus:0,high_temp_alerts:0},screens:[{id:"servers",label:"MikroTik Servers",bn:"MikroTik",to:"/modules/mikrotik"},{id:"devices",label:"OLT & Switch",bn:"OLT",to:"/network/olt-switch"}]};
+const state={showVendorProfiles:true,canConfigureOracle:true,devices:[d,src,unassigned],groups:{SWITCH:[unassigned],ROUTER:[src],OLT:[d]},canAdd:["OLT"],branches:[],pops:[],kpis:{total_devices:2,online_ports:1,total_ports:1,offline_los_onus:0,high_temp_alerts:0},screens:[{id:"servers",label:"MikroTik Servers",bn:"MikroTik",to:"/modules/mikrotik"},{id:"devices",label:"OLT & Switch",bn:"OLT",to:"/network/olt-switch"}]};
 function binary(){
  const cache=process.env.PLAYWRIGHT_BROWSERS_PATH||path.join(os.homedir(),".cache","ms-playwright");
  const shells=fs.existsSync(cache)?fs.readdirSync(cache).filter(p=>p.startsWith("chromium_headless_shell-")).flatMap(p=>["chrome-headless-shell-linux64/chrome-headless-shell","chrome-linux/headless_shell","chrome-headless-shell-win64/chrome-headless-shell.exe"].map(n=>path.join(cache,p,n))):[];
@@ -31,6 +31,7 @@ function binary(){
  const id=req.url.split("/")[3],dev=state.devices.find(x=>x.id===decodeURIComponent(id||""));
  let body="";for await(const chunk of req)body+=chunk;
  res.setHeader("content-type","application/json");
+ if(req.url==="/api/olt-switches/vendor-profiles")return res.end(JSON.stringify({canManage:false,profiles:["HUAWEI_GPON","ECOM_EPON","CoreLink_EPON"].map(key=>({profile_key:key,label:key,preset:0,profile:{},template_key:null}))}));
  if(req.url.startsWith("/api/network/devices")){
    if(req.method==="POST"){
      const b=JSON.parse(body),family=deviceFormData.vendors.find(v=>v.key===b.vendorKey).family;
@@ -39,7 +40,8 @@ function binary(){
    const family=new URL(req.url,"http://localhost").searchParams.get("family");return res.end(JSON.stringify({...deviceFormData,devices:states[family]?[states[family]]:[]}));
  }
  if(req.url==="/api/olt-switches"&&req.method==="POST"){
-   const b=JSON.parse(body);assert.equal(b.snmp_port,18161);assert.ok(b.ro_credential);assert.equal(b.snmp_rw_enabled,false);
+   const b=JSON.parse(body);assert.equal(b.snmp_port,18161);assert.ok(b.ro_credential);assert.equal(b.snmp_rw_enabled,false);assert.equal(b.vendor_profile_key,"CoreLink_EPON");
+   if(b.snmp_access==="dst_nat"){assert.equal(b.host,"11.12.13.14");assert.equal(b.snmp_version,"3");assert.equal(b.ro_credential.authProtocol,"MD5");assert.equal(b.ro_credential.privProtocol,"DES")}
    const record={...d,...b,id:"created-"+state.devices.length,revision:1,readonly:false,enrolled:false,oracle:{...oracle,active:false,probe:null}};
    delete record.ro_credential;state.devices.push(record);state.groups.OLT.push(record);
    return res.end(JSON.stringify({id:record.id}));
@@ -74,14 +76,14 @@ function binary(){
  if(all(".os-kpi").length!==4||all(".os-table nav button").length!==3)throw Error("Summary or subtabs missing");
  if(language==="bn"&&!one(".os-top h1").textContent.includes("নেটওয়ার্ক"))throw Error("Bengali heading missing");
  one(".os-top button").click();await wait(()=>one("dialog[open]"),"Add did not open");
- if(one("input[name=ro_community]")||one("input[name=rw_community]"))throw Error("Inactive credential in DOM");
- const flags=all(".os-dialog .os-check input");flags[0].click();flags[1].click();await wait(()=>one("[name=rw_community]")&&one("[name=ro_community]"),"Credential field missing");
- flags[0].click();flags[1].click();await wait(()=>!one("[name=rw_community]")&&!one("[name=ro_community]"),"Credential retained");
+ if(!one("input[name=ro_community]")||one("input[name=rw_community]")||one("input[name=ro_user]"))throw Error("Incorrect default OLT credentials");
+ const flags=all(".os-dialog .os-check input");flags[1].click();await wait(()=>one("[name=rw_community]")&&one("[name=ro_community]"),"Credential field missing");
+ flags[1].click();await wait(()=>!one("[name=rw_community]")&&!one("[name=ro_user]"),"Credential retained");
  one("dialog footer button").click();await wait(()=>!one("dialog"),"Cancel failed");
  all(".os-perms input")[1].click();await wait(()=>!one(".os-table [name=description]")&&!one(".os-table [role=switch]"),"Write tools visible when off");
  all(".os-devices button").find(b=>b.textContent.includes("Fixture switch")).click();
  await wait(()=>one(".os-health strong")?.textContent==="Fixture switch","Switch did not render");
- if(!one(".os-health button")?.disabled||!all(".os-perms input")[0].checked||one(".os-table [role=switch]"))throw Error("Unenrolled switch did not retain read settings or exposed unavailable controls");
+ if(one(".os-health button")?.disabled||!all(".os-perms input")[0].checked||one(".os-table [role=switch]"))throw Error("Unenrolled switch did not retain read settings or exposed unavailable controls");
  const oraclePanel=one('[data-section-key="oracle-device-snmp"]');
  oraclePanel.open=true;const f=oraclePanel.querySelector("form");
  for(const [name,value] of Object.entries({host:"10.2.3.4",port:"5161",sysName:"fixture",sysObject:"1.3.6.1.4.1.99"}))f.elements[name].value=value;
@@ -92,18 +94,38 @@ function binary(){
  if(one(".os-health button")||one(".os-tools"))throw Error("Read-only router exposed a control");
  one(".os-top button").click();await wait(()=>one("dialog[open]"),"Add did not open");
  let form=one("dialog form");if(form.elements.port.value!=="161")throw Error("Missing standard port");
- form.elements.polling.click();await wait(()=>form.elements.ro_community,"Read community missing");
+ if(!form.elements.polling.checked||form.querySelector("details").open||form.elements.ro_user)throw Error("Expected compact active OLT form");
+ await wait(()=>form.elements.olt_type,"Missing type selector");
+ form.elements.olt_type.value="CoreLink_EPON";form.elements.olt_type.dispatchEvent(new Event("change",{bubbles:true}));
+ form.querySelector("[data-section-key=snmp-device-advanced]").open=true;
  if(language==="bn"){
-   form.elements.snmp_version.value="3";form.elements.snmp_version.dispatchEvent(new Event("change",{bubbles:true}));
-   await wait(()=>form.elements.ro_user,"USM fields missing");if(form.elements.ro_community)throw Error("Unexpected v2c credential");
+   form.elements.snmp_access.value="dst_nat";form.elements.snmp_access.dispatchEvent(new Event("change",{bubbles:true}));
+   await wait(()=>form.elements.ro_user,"USM fields missing");
+   form.elements.snmp_access.value="private";form.elements.snmp_access.dispatchEvent(new Event("change",{bubbles:true}));
+   await wait(()=>!form.elements.ro_user&&!form.elements.ro_auth&&!form.elements.ro_priv&&form.elements.ro_community,"Public-only credentials remained on LAN");
+   form.elements.snmp_access.value="dst_nat";form.elements.snmp_access.dispatchEvent(new Event("change",{bubbles:true}));await wait(()=>form.elements.ro_user,"USM fields did not reopen");if(form.elements.ro_community)throw Error("Unexpected v2c credential");
+   form.elements.ro_ap.value="MD5";form.elements.ro_pp.value="DES";
    form.elements.ro_user.value="reader";form.elements.ro_auth.value="test-auth";form.elements.ro_priv.value="test-priv";
  }else form.elements.ro_community.value="fixture-read";
- for(const [k,v] of Object.entries({name:"Added "+language,host:"10.2.0.9",port:"18161",sysName:"fixture",sysObject:"1.3.6.1.4.1.99"}))form.elements[k].value=v;
+ for(const [k,v] of Object.entries({name:"Added "+language,host:language==="bn"?"11.12.13.14":"10.2.0.9",port:"18161",sysName:"fixture",sysObject:"1.3.6.1.4.1.99"}))form.elements[k].value=v;
  form.requestSubmit(one('[data-menu-key="save-test-live-snmp"]'));
  await wait(()=>one(".os-health strong")?.textContent==="Added "+language&&one('[data-section-key="snmp-test-result"]')?.textContent.includes("42 s"),"New device was not saved and tested");
  if(!one('[data-section-key="inspector-snmp-settings"]').textContent.includes("18161"))throw Error("Custom SNMP port lost");
  }.toString()+")("+JSON.stringify(lang)+")";
  const result=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);
+ }
+ if(process.env.DEVICE_PREVIEW_DIR){
+   const preview=await call("Runtime.evaluate",{expression:"("+async function(){
+     document.querySelector(".os-top button").click();
+     for(let i=0;i<100&&!document.querySelector("dialog [name=olt_type]");i++)await new Promise(r=>setTimeout(r,30));
+     const form=document.querySelector("dialog form");
+     form.elements.olt_type.value="CoreLink_EPON";form.elements.olt_type.dispatchEvent(new Event("change",{bubbles:true}));
+     return form.querySelector("[name=ro_community]")!==null;
+   }.toString()+")()",awaitPromise:true,returnByValue:true});
+   assert.equal(preview.result.value,true);
+   const shot=await call("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
+   fs.mkdirSync(process.env.DEVICE_PREVIEW_DIR,{recursive:true});
+   fs.writeFileSync(path.join(process.env.DEVICE_PREVIEW_DIR,"olt-snmp-form.png"),Buffer.from(shot.data,"base64"));
  }
  for(const family of ["switch","olt"]){
    await call("Page.navigate",{url:"http://127.0.0.1:"+server.address().port+"/?family="+family});

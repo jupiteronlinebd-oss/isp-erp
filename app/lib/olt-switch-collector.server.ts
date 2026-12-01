@@ -1,7 +1,7 @@
 import {digestHex} from "./auth.server";
 import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
-import {objectIndex,probeDefaults,type Device,type Profile} from "./olt-switch";
+import {objectIndex,probeDefaults,snmpTestWaitSeconds,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
 type Input=Record<string,unknown>;
 type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
@@ -39,11 +39,12 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const results=await db.batch<Record<string,unknown>>([
  db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND status IN ('pending','running')").bind(t,id,d.revision),
  db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND status='running' AND lease_until<?").bind(t,id,now),
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Device collector did not pick up the test before its deadline' WHERE tenant_id=? AND device_id=? AND revision=? AND operation='probe' AND status='pending' AND requested_at<=?").bind(t,id,d.revision,now-snmpTestWaitSeconds),
  db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+valid+`
  AND id=(SELECT id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND ((operation='probe' AND ?=1) OR (operation<>'probe' AND ?=1))
  ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND status='running')
  RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...scope,t,id,d.revision,d.snmp_ro_enabled,d.snmp_rw_enabled,t,id)]);
- const job=results[2].results[0];const credentials={ro:d.snmp_ro_enabled?await readSecret(env,t,d,"ro"):null,rw:job&&job.operation!=="probe"&&d.snmp_rw_enabled?await readSecret(env,t,d,"rw"):null};
+ const job=results[3].results[0];const credentials={ro:d.snmp_ro_enabled?await readSecret(env,t,d,"ro"):null,rw:job&&job.operation!=="probe"&&d.snmp_rw_enabled?await readSecret(env,t,d,"rw"):null};
  return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile:job?.operation==="probe"?{...probeDefaults,...profile}:profile,envelope:await transportEnvelope(token,id,credentials),job:job?{...job,lease}:null};
  }
  if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");
