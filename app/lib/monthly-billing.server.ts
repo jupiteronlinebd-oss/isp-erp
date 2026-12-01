@@ -1,11 +1,10 @@
 import {prorateActivation,activationCycleSql} from "./billing-proration.server";
+import { billingRunCustomerScope } from "./customer-branch-scope.server";
 type MonthlyBillingInput = {
   period: string;
   dueDate: string;
-  initiatedBy: number | null;
   initiatedByName: string;
   initiatedByEmail: string;
-  source: "manual" | "scheduled";
   notifySms: boolean;
   notifyEmail: boolean;
   generationMode: "monthly_fixed_date" | "client_billing_date";
@@ -13,7 +12,10 @@ type MonthlyBillingInput = {
   dueDay: number;
   asOfDate: string;
   activationCatchUp?:boolean;
-};
+} & (
+  | { source: "manual"; initiatedBy: number; initiatedByRole: string }
+  | { source: "scheduled"; initiatedBy: null }
+);
 
 export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBillingInput) {
   // The fixed-date mode must stamp the configured billing date, not the first
@@ -23,6 +25,9 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
   const fixedIssueDay = Math.min(Math.max(1, Math.trunc(input.fixedBillingDay)), monthLastDay);
   const issueDate = `${input.period}-${String(fixedIssueDay).padStart(2, "0")}`;
   const runId = crypto.randomUUID();
+  const scope = input.source === "manual"
+    ? billingRunCustomerScope(input.initiatedBy, input.initiatedByRole)
+    : { sql: "", args: [] };
   const effectiveCustomerBillingDay = "min(coalesce(c.billing_day, cycle.fixed_billing_day), CAST(strftime('%d', date(cycle.period || '-01', '+1 month', '-1 day')) AS INTEGER))";
   const clientIssueDate = `cycle.period || '-' || printf('%02d', ${effectiveCustomerBillingDay})`;
   const clientDuePeriod = `CASE WHEN cycle.due_day >= ${effectiveCustomerBillingDay} THEN cycle.period ELSE strftime('%Y-%m', date(cycle.period || '-01', '+1 month')) END`;
@@ -57,6 +62,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
         AND round(coalesce(c.monthly_bill, 0), 2) > 0
         ${activationFilter}
         ${clientDueFilter}
+        ${scope.sql}
         AND NOT EXISTS (
           SELECT 1 FROM invoices existing
           WHERE existing.customer_id = c.id
@@ -64,7 +70,7 @@ export async function generateMonthlyInvoices(db: D1Database, input: MonthlyBill
               OR (existing.billing_period IS NULL AND substr(existing.issue_date, 1, 7) = cycle.period))
         )
     `).bind(input.period, issueDate, input.dueDate, runId, input.dueDay, input.fixedBillingDay,
-      ...(input.generationMode === "client_billing_date" ? [input.asOfDate] : [])),
+      ...(input.generationMode === "client_billing_date" ? [input.asOfDate] : []), ...scope.args),
     db.prepare(`
       INSERT OR IGNORE INTO invoice_notification_queue (invoice_id, channel)
       SELECT i.id, 'sms' FROM invoices i JOIN customers c ON c.id=i.customer_id

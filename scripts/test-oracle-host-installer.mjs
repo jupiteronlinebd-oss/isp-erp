@@ -81,7 +81,7 @@ try {
   const pythonBody = result.script.split("python3 -I - <<'JUPITER_ORACLE_INSTALL_PY'\n")[1].split("\nJUPITER_ORACLE_INSTALL_PY\n")[0];
   await writeFile(python, pythonBody, { mode: 0o600 });
   assert.equal(spawnSync("bash", ["-n", shell], { encoding: "utf8" }).status, 0);
-  const checked = spawnSync("python3", ["-c", "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text())", python], { encoding: "utf8" });
+  const checked = spawnSync(process.platform === "win32" ? "python" : "python3", ["-c", "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))", python], { encoding: "utf8" });
   assert.equal(checked.status, 0, "Generated embedded Python must parse");
   assert(!checked.stdout.includes(key) && !checked.stderr.includes(key));
 } finally {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const worker = readFileSync("workers/app.ts", "utf8");
-const workflow = readFileSync(".github/workflows/github-ubuntu-deploy.yml", "utf8");
+const workflow = readFileSync(".github/workflows/github-ubuntu-deploy.yml", "utf8").replaceAll("\r\n", "\n");
 
 const headerStart = worker.indexOf("function securityHeaders(response: Response): Response {");
 const headerEnd = worker.indexOf("function requiredPermission(", headerStart);
