@@ -17,12 +17,14 @@ function monitor({gps='error',permission='unsupported',required=true,getStatus=2
  const document={visibilityState:'visible',addEventListener:(event,fn)=>listeners.set(event,fn),removeEventListener:event=>listeners.delete(event)};
  const window={location:{assign:url=>redirects.push(url)},setInterval:(fn,ms)=>{timers.set(++timerId,{fn,ms});return timerId;},clearInterval:id=>timers.delete(id),setTimeout:(fn,ms)=>{const id=++timerId;timeouts.set(id,{fn,due:now+ms});return id;},clearTimeout:id=>timeouts.delete(id)};
  const navigator={};
- if(gps!=='unsupported')navigator.geolocation={getCurrentPosition(ok,error,options){
+ const geolocation={getCurrentPosition(ok,error,options){
   gpsCalls.push({ok,error,options});
   if(gpsMode==='throw')throw Error('Geolocation provider unavailable');
   if(gpsMode==='success')void Promise.resolve().then(()=>ok({coords:{latitude:23,longitude:90,accuracy:25},timestamp:now}));
   if(gpsMode==='error')void Promise.resolve().then(()=>error({code:1}));
  }};
+ if(gps==='accessor')Object.defineProperty(navigator,'geolocation',{get(){if(gpsMode==='accessor')throw Error('Geolocation accessor unavailable');return geolocation;}});
+ else if(gps!=='unsupported')navigator.geolocation=geolocation;
  if(permission==='accessor')Object.defineProperty(navigator,'permissions',{get(){throw Error('Permissions API accessor unavailable');}});
  else if(permission==='query-accessor')navigator.permissions=Object.defineProperty({},'query',{get(){throw Error('Permissions query accessor unavailable');}});
  else if(permission!=='unsupported')navigator.permissions={query:async()=>{if(permission==='error')throw Error('Permissions API unavailable');if(permission==='hold')return new Promise(()=>{});return{state:permission};}};
@@ -91,6 +93,22 @@ m.cleanup();
 assert.equal(m.timeouts.size,0,'Unmount clears even a pending permission watchdog');
 await m.advance(5_000);
 assert.equal(m.gpsCalls.length,0,'Unmounted permission preflight cannot request GPS');
+
+// A throwing geolocation accessor must recover on a later interval without
+// revoking the session or submitting an unverified location.
+m=monitor({gps:'accessor'});await flush();
+assert.equal(m.warnings.at(-1),true,'Throwing GPS accessor is a retryable warning');
+assert.equal(m.gpsCalls.length,0);
+assert.equal(m.redirects.length,0);
+await m.advance(20_000);
+assert.ok(m.calls.filter(c=>c.options.method==='GET').length>=2,'Retry confirms server session status');
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,0);
+m.setGps('success');await m.advance(20_000);
+assert.equal(m.gpsCalls.length,1);
+assert.equal(m.calls.filter(c=>c.options.method==='POST').length,1);
+assert.equal(m.warnings.at(-1),false);
+assert.equal(m.redirects.length,0);
+m.cleanup();
 
 // A synchronous browser geolocation exception must never pin inFlight forever.
 m=monitor({gps:'throw'});await flush();
