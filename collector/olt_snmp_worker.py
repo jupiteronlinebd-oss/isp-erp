@@ -141,6 +141,19 @@ def read_oid(policy, cfg, env, oid):
     return run_snmp("get",key,policy,cfg,env).get(key)
 
 
+def verify_pinned_identity(policy, cfg, env):
+    # Legacy read-only configurations without a pin keep their existing
+    # contract; a configured pin must never be silently ignored or rebound.
+    if "identity_oid" not in cfg and "expected_identity" not in cfg:
+        return
+    oid, expected = cfg.get("identity_oid"), cfg.get("expected_identity")
+    if (not isinstance(oid, str) or not OID.fullmatch(oid.lstrip("."))
+            or not isinstance(expected, str) or not expected.strip()):
+        raise ValueError("Incomplete device identity pin")
+    if read_oid(policy, cfg, env, oid) != expected:
+        raise ValueError("Device identity not verified")
+
+
 def observation(policy, cfg, env):
     health, tables, measured = {}, {"port": {}, "onu": {}}, False
     for key, field in policy["profile"].items():
@@ -187,10 +200,12 @@ def execute(policy, cfg, credentials):
     result = {"status": "failed"}
     try:
         with private_session(policy["version"], credentials["ro"]) as env:
+            verify_pinned_identity(policy, cfg, env)
             desc, uptime = (read_oid(policy, cfg, env, policy["profile"]["health." + k]["oid"])
                             for k in ("description", "uptime"))
             if desc is None or uptime is None:
                 raise RuntimeError("Probe verification failed")
+            verify_pinned_identity(policy, cfg, env)
             result = {"status": "verified", "result": (desc + " · " + uptime)[:240]}
     except (KeyError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
         pass
@@ -207,6 +222,7 @@ def cycle(cfg):
     if credentials.get("ro") is not None and policy["profile"]:
         stamp=int(time.time())
         with private_session(policy["version"],credentials["ro"]) as env:
+            verify_pinned_identity(policy, cfg, env)
             try:
                 health,ports,onus=observation(policy,cfg,env)
             except (Unreachable,subprocess.TimeoutExpired):
@@ -215,6 +231,7 @@ def cycle(cfg):
             except (OSError,RuntimeError):
                 post(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health={"oper_status":"unknown"})
                 raise
+            verify_pinned_identity(policy, cfg, env)
         post(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health=health)
         chunk=min(100,positive(cfg["batch_rows"]))
         for key,rows in (("ports",ports),("onus",onus)):

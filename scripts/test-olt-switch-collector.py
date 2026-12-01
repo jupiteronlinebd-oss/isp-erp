@@ -36,7 +36,10 @@ class CollectorTests(unittest.TestCase):
              "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
                          "health.uptime": {"oid": "1.3.6.1.2.1.1.3.0"}}}
         secrets = {"ro": self.secrets["rw"], "rw": None}
-        for values, status in [(["Fixture OLT", "12 days"], "verified"), ([None, "12 days"], "failed")]:
+        for values, status in [(["fixture olt", "Fixture OLT", "12 days", "fixture olt"], "verified"),
+                               (["fixture olt", None, "12 days"], "failed"),
+                               (["wrong device"], "failed"),
+                               (["fixture olt", "Fixture OLT", "12 days", "wrong device"], "failed")]:
             with patch.object(worker, "read_oid", side_effect=values), patch.object(worker, "post") as post:
                 self.assertTrue(worker.execute(p, self.cfg, secrets))
                 post.assert_called_once()
@@ -45,6 +48,48 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual(post.call_args.kwargs["id"], "j")
                 self.assertEqual(post.call_args.kwargs["lease"], "l")
                 self.assertEqual(post.call_args.kwargs["revision"], 9)
+
+    def test_pinned_identity_blocks_unverified_observations(self):
+        p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
+        cfg = {**self.cfg, "batch_rows": 100}
+        secrets = {"ro": self.secrets["rw"]}
+        for identity in ("different device", None, ""):
+            with self.subTest(identity=identity), patch.object(worker, "post", return_value=p) as post, \
+                    patch.object(worker, "unseal", return_value=secrets), \
+                    patch.object(worker, "read_oid", return_value=identity), \
+                    patch.object(worker, "observation", return_value=({"oper_status": "online"}, [], [])) as observation:
+                with self.assertRaisesRegex(ValueError, "identity"):
+                    worker.cycle(cfg)
+                observation.assert_not_called()
+                post.assert_called_once_with(cfg, "poll")
+
+    def test_pinned_identity_rechecked_before_upload(self):
+        p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
+        cfg = {**self.cfg, "batch_rows": 100}
+        secrets = {"ro": self.secrets["rw"]}
+        for identities, accepted in ((["fixture olt", "fixture olt"], True), (["fixture olt", "wrong device"], False)):
+            with self.subTest(identities=identities), patch.object(worker, "post", return_value=p) as post, \
+                    patch.object(worker, "unseal", return_value=secrets), \
+                    patch.object(worker, "read_oid", side_effect=identities) as read, \
+                    patch.object(worker, "observation", return_value=({"oper_status": "online"}, [], [])):
+                if accepted:
+                    self.assertEqual(worker.cycle(cfg), 30)
+                    self.assertEqual(post.call_count, 2)
+                    self.assertEqual(post.call_args.args[1], "telemetry")
+                else:
+                    with self.assertRaisesRegex(ValueError, "identity"):
+                        worker.cycle(cfg)
+                    post.assert_called_once_with(cfg, "poll")
+                self.assertEqual(read.call_count, 2)
+
+    def test_pin_configuration_is_optional_only_when_entirely_absent(self):
+        with patch.object(worker, "read_oid") as read:
+            worker.verify_pinned_identity(self.policy, {}, {})
+            for cfg in ({"identity_oid": self.cfg["identity_oid"]}, {"expected_identity": "fixture olt"},
+                        {**self.cfg, "expected_identity": ""}, {**self.cfg, "identity_oid": "invalid"}):
+                with self.subTest(cfg=cfg), self.assertRaisesRegex(ValueError, "identity"):
+                    worker.verify_pinned_identity(self.policy, cfg, {})
+            read.assert_not_called()
 
     def test_foreign_device(self):
         with self.assertRaises(ValueError):
