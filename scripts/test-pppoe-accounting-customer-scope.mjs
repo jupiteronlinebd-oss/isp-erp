@@ -14,8 +14,10 @@ const transpile = source => ts.transpileModule(source, {
 }).outputText;
 const collection = {};
 const collectionModel = {};
+const collectorPolicy = {};
 runInNewContext(transpile(read("app/lib/mikrotik-collection.ts")), {exports:collectionModel});
-runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection,require:n=>{assert.equal(n,"./mikrotik-collection");return collectionModel;}});
+runInNewContext(transpile(read("app/lib/collector-policy.server.ts")), {exports:collectorPolicy,Response});
+runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection,require:n=>{if(n==="./collector-policy.server")return collectorPolicy;assert.equal(n,"./mikrotik-collection");return collectionModel;}});
 const grace = {};
 runInNewContext(transpile(read("app/lib/customer-grace.ts")), { exports: grace });
 const workspace = {}, tenantPolicy = {};
@@ -35,6 +37,7 @@ runInNewContext(transpile(read("workers/lib/mikrotik-agent.ts")), {
       acknowledgeAddressBinding:()=>assert.fail("Accounting attempted to acknowledge an IP binding"),
     };
     if (name.endsWith("mikrotik-collection.server")) return collection;
+    if (name.endsWith("mikrotik-agent-operations-schema.server")) return {mikrotikOperationSchema:()=>assert.fail("Accounting must not change PPPoE operations"),mikrotikOperationMetadataSchema:()=>assert.fail("Accounting must not query operation receipts")};
     if (name.endsWith("customer-grace")) return grace;
     if (name.endsWith("pppoe-secret.server")) return { decryptPppoeSecret: async () => { throw new Error("Accounting must not decrypt secrets"); } };
     if (name.endsWith("olt-router-discovery.server")) return { recordRouterOltNeighbors: async () => { throw new Error("Accounting must not change discovery"); } };

@@ -41,6 +41,21 @@ UNITS = Path("/etc/systemd/system")
 MARKER = "# Managed by JupiterBD collector node v1"
 RECEIPT = "pending-receipt.json"
 # INSERT_SHARED_HOST_SENSORS
+# INSERT_SHARED_SNMP_OBSERVER
+
+
+class ERPRequestError(ValueError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__("ERP request rejected: " + str(status))
+
+
+def poll_delay(error=None, failures=0):
+    # A missing/revoked enrollment needs authenticated operator repair. Back off;
+    # never replace a credential or repeatedly hammer the installation's D1.
+    if isinstance(error, ERPRequestError) and error.status in (401, 403, 429, 500, 502, 503, 504):
+        return min(300, 30 * (2 ** min(max(0, failures - 1), 4)))
+    return 20
 
 
 def origin(value):
@@ -59,7 +74,7 @@ def rpc(cfg, key, body):
                            headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
         response = connection.getresponse()
         if response.status != 200:
-            raise ValueError("ERP request rejected: " + str(response.status))
+            raise ERPRequestError(response.status)
         raw = response.read(16385)
         if len(raw) > 16384:
             raise ValueError("ERP reply too large")
@@ -202,6 +217,9 @@ def install(cfg, offline=False, token_stdin=False):
         marker="# INSERT_"+"SHARED_HOST_SENSORS"
         if marker in source:
             source=source.replace(marker,Path(__file__).with_name("oracle-host-health.py").read_text(),1)
+        marker="# INSERT_"+"SHARED_SNMP_OBSERVER"
+        if marker in source:
+            source=source.replace(marker,Path(__file__).with_name("oracle-inspector-snmp.py").read_text(),1)
         managed(agent,source,0o644,marker='"""Independent collector management')
         managed(POLKIT,rules(),0o644)
         for unit,(profile,op) in SLOTS.items():
@@ -246,7 +264,61 @@ def available(policy):
     ops.extend(op for op,unit in VAULT.items() if (UNITS/unit).is_file())
     if (UNITS/"jupiter-oracle-deploy-now.service").is_file():
         ops.append("deploy-now")
+    if read_ready(policy):
+        ops.append("inspector-snmp-read")
     return ops
+
+
+def read_ready(policy):
+    # The listener remains running when the separately controlled polling worker
+    # is stopped. Its capability then disappears, allowing a configured backup.
+    if not callable(globals().get("observe")) or not (
+            policy.get("diagnostic_networks") or policy.get("allow_public_snmp_v3") is True):
+        return False
+    return command([SYSTEMCTL,"is-active",SERVICES["collector"]]).stdout.strip()=="active"
+
+
+def read_cycle(policy, submit):
+    if not read_ready(policy):
+        return
+    # Reuse the canonical fixed-scalar GET implementation; no operation queue,
+    # RW credentials, arbitrary OIDs or command replay enters this path.
+    for _ in range(4):
+        if not read_ready(policy):
+            return
+        task=submit({"op":"inspector-poll"}).get("task")
+        if not task:
+            return
+        if task.get("expires_ms",0)<=int(time.time()*1000):
+            return
+        try:
+            result=observe(task,policy.get("diagnostic_networks",[]),policy.get("allow_public_snmp_v3") is True)
+        except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+            result={"result":"invalid_reply"}
+        # Persist neither the task's credentials nor an ambiguous read receipt.
+        # The server fences this lease and will issue a new read only when due.
+        try:
+            submit({"op":"inspector-ack","device":task["device"],"lease":task["lease"],
+                    **{key:result[key] for key in ("result","sysName","sysObject","ticks") if key in result}})
+        except ERPRequestError as error:
+            if error.status==409:
+                return
+            raise
+
+
+def read_worker(cfg):
+    failures=0
+    while True:
+        delay=30
+        try:
+            policy=json.loads((ETC/"policy.json").read_text())
+            read_cycle(policy,lambda body:rpc(cfg,cfg["key"],body))
+            failures=0
+        except (OSError,ValueError,TypeError,KeyError,http.client.HTTPException,subprocess.SubprocessError) as error:
+            failures+=1
+            delay=max(30,poll_delay(error,failures))
+            print("Assigned read polling deferred",file=sys.stderr,flush=True)
+        time.sleep(delay)
 
 
 def installed_targets(policy):
@@ -400,12 +472,22 @@ def main():
     else:
         cfg=json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"])/"node.json").read_text())
         state=Path(os.environ["STATE_DIRECTORY"])
+        # Slow device reads never block management commands or health reporting.
+        threading.Thread(target=read_worker,args=(cfg,),daemon=True).start()
+        failures=0
         while True:
+            delay=poll_delay()
             try:
                 cycle(cfg,state)
-            except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException,subprocess.SubprocessError):
-                print("ERP poll unavailable",file=sys.stderr,flush=True)
-            time.sleep(20)
+                failures=0
+            except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException,subprocess.SubprocessError) as error:
+                failures+=1
+                delay=poll_delay(error,failures)
+                if isinstance(error,ERPRequestError) and error.status in (401,403):
+                    print("ERP enrollment unavailable. Verify this node in Collector & Nodes; retry backed off.",file=sys.stderr,flush=True)
+                else:
+                    print("ERP poll unavailable",file=sys.stderr,flush=True)
+            time.sleep(delay)
 
 
 if __name__=="__main__":

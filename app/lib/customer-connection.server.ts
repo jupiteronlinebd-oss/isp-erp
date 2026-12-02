@@ -128,9 +128,13 @@ export async function pullConnectionCommands(db:D1Database,routerId:number):Prom
  return json({success:true,commands:rows.results||[]});
 }
 export async function acknowledgeConnectionCommand(db:D1Database,routerId:number,body:any):Promise<Response>{
- if(!validPositive(body?.customer_id)||!validPositive(body?.version)||!validState(body?.desired_state)||
-    typeof body?.applied!=="boolean"||!["on","off",null].includes(body?.observed_state??null))
-  return json({success:false,error:"Invalid acknowledgement"},400);
+ const invalidFields:string[]=[];
+ if(!validPositive(body?.customer_id))invalidFields.push("customer_id");
+ if(!validPositive(body?.version))invalidFields.push("version");
+ if(!validState(body?.desired_state))invalidFields.push("desired_state");
+ if(typeof body?.applied!=="boolean")invalidFields.push("applied");
+ if(!["on","off",null].includes(body?.observed_state??null))invalidFields.push("observed_state");
+ if(invalidFields.length)return json({success:false,error:"Invalid acknowledgement",error_code:"invalid_acknowledgement",invalid_fields:invalidFields},400);
  const customerId=body.customer_id;
  const mapping=await linkedCustomerRouter(db,customerId);
  const router=await db.prepare("SELECT mikrotik_router_id FROM network_ingest_routers WHERE id=? AND is_active=1").bind(routerId).first<{mikrotik_router_id:number|null}>();
@@ -143,9 +147,11 @@ export async function acknowledgeConnectionCommand(db:D1Database,routerId:number
  const applied=body.applied===true&&body.observed_state===current.desired_state;
  const detail=applied?null:(typeof body.error==="string"&&/^[a-z0-9_ -]{1,100}$/i.test(body.error)?body.error:"Router state not verified");
  const newState=applied?"synced":"failed";
+ // Recheck the exact username and active, unambiguous router assignment in
+ // the final write: a concurrent rename/remap must not inherit an earlier ACK.
  const write=db.prepare(
-  "UPDATE customer_connection_control SET sync_state=?,last_attempt_at=datetime('now'),last_attempt_router_id=?,last_error=?,last_synced_at=CASE WHEN ?=1 THEN datetime('now') ELSE last_synced_at END,last_synced_state=CASE WHEN ?=1 THEN desired_state ELSE last_synced_state END,retry_count=CASE WHEN ?=1 THEN 0 ELSE retry_count+1 END,next_retry_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now','+60 seconds') END WHERE customer_id=? AND version=? AND desired_state=? AND sync_state IN ('pending','failed')"
- ).bind(newState,routerId,detail,applied?1:0,applied?1:0,applied?1:0,applied?1:0,customerId,current.version,current.desired_state);
+  "UPDATE customer_connection_control SET sync_state=?,last_attempt_at=datetime('now'),last_attempt_router_id=?,last_error=?,last_synced_at=CASE WHEN ?=1 THEN datetime('now') ELSE last_synced_at END,last_synced_state=CASE WHEN ?=1 THEN desired_state ELSE last_synced_state END,retry_count=CASE WHEN ?=1 THEN 0 ELSE retry_count+1 END,next_retry_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now','+60 seconds') END WHERE customer_id=? AND version=? AND desired_state=? AND sync_state IN ('pending','failed') AND EXISTS(SELECT 1 FROM customers c LEFT JOIN packages p ON p.id=c.package_id JOIN erp_mikrotik_routers mr ON mr.id=COALESCE(NULLIF(c.mikrotik_router_id,0),NULLIF(p.mikrotik_router_id,0),(SELECT MIN(d.router_id) FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired')) AND mr.is_active=1 JOIN network_ingest_routers ir ON ir.mikrotik_router_id=mr.id AND ir.is_active=1 AND ir.id=? WHERE c.id=customer_connection_control.customer_id AND c.archived_at IS NULL AND trim(c.username)=customer_connection_control.requested_pppoe_username AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>mr.id))"
+ ).bind(newState,routerId,detail,applied?1:0,applied?1:0,applied?1:0,applied?1:0,customerId,current.version,current.desired_state,routerId);
  const result=await write.run();
  if(Number(result.meta?.changes)!==1)return json({success:false,error:"Concurrent command replaced"},409);
  // Sync/failure audit is transactionally inserted by the update trigger.

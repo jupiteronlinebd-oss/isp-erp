@@ -8,7 +8,8 @@ import {hardwareAllowed} from "./hardware-permissions";
 import {legacyPolicy,orderedPaths,validPolicy,type SyncPolicy,type WorkspaceTab} from "./mikrotik-workspace";
 import {exposedModes,modesFor,routerFor,withRest,type Rest,type CascadeEnv} from "./mikrotik-cascade.server";
 import {routerMaintenance} from "./router-maintenance.server";
-import {routerCollection} from "./mikrotik-collection.server";
+import {routerCollection,parseCollection,effectiveInventoryCollectionSql} from "./mikrotik-collection.server";
+import {mikrotikOperationSchema} from "./mikrotik-agent-operations-schema.server";
 
 export const unavailable=(status:number,message:string):never=>{throw Response.json({error:message},{status,headers:{"Cache-Control":"private, no-store"}})};
 export async function tenantForWorkspace(env: AuthEnv) {
@@ -82,6 +83,50 @@ const records:Record<InventoryKind,string>={
   profile:"/ppp/profile?.proplist=name",pool:"/ip/pool?.proplist=name",queue:"/queue/simple?.proplist=name",
 };
 type InventoryObject={kind:InventoryKind;name:string;profile:string|null;disabled:number|null};
+/** A complete, bounded agent inventory shares the existing discovery snapshot.
+ * Omitted, failed or partial kinds must never advance its shared generation. */
+export async function recordMikrotikAgentInventory(db:D1Database,tenant:string,id:number,input:unknown){
+  if(!input||typeof input!=="object"||Array.isArray(input))return {accepted:false};
+  if(new TextEncoder().encode(JSON.stringify(input)).byteLength>60000)return {accepted:false};
+  const value=input as Record<string,unknown>;
+  if(value.version!==1||value.complete!==true)return {accepted:false};
+  const objects:InventoryObject[]=[],seen=new Set<string>();
+  for(const kind of Object.keys(records) as InventoryKind[]){
+    const rows=value[kind];if(!Array.isArray(rows)||rows.length>500)return {accepted:false};
+    for(const raw of rows){
+      if(!raw||typeof raw!=="object"||Array.isArray(raw))return {accepted:false};
+      const row=raw as Record<string,unknown>;
+      if(typeof row.name!=="string"||!row.name.trim()||row.name.length>255||/[\u0000-\u001f]/.test(row.name))return {accepted:false};
+      if(kind==="pppoe"&&row.service!=="pppoe"&&row.service!=="any")return {accepted:false};
+      if((kind==="pppoe"||kind==="hotspot")&&(typeof row.disabled!=="boolean"||typeof row.profile!=="string"||row.profile.length>128))return {accepted:false};
+      const key=kind+"\0"+row.name;if(seen.has(key))return {accepted:false};seen.add(key);
+      objects.push({kind,name:row.name,profile:kind==="pppoe"||kind==="hotspot"?String(row.profile):null,disabled:typeof row.disabled==="boolean"?Number(row.disabled):null});
+    }
+  }
+  if(objects.length>2500)return {accepted:false};
+  const collection=await db.prepare(`SELECT ${effectiveInventoryCollectionSql} AS value FROM erp_mikrotik_routers r WHERE r.id=? AND r.is_active=1`)
+    .bind(id).first<{value:string|null}>();
+  if(!collection||!parseCollection(collection.value).discovery)return {accepted:false,reason:"paused"};
+  const previous=await db.prepare("SELECT generation,collected_at FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=?")
+    .bind(tenant,id).first<{generation:string;collected_at:string}>();
+  if(previous&&Date.parse(previous.collected_at.replace(" ","T")+"Z")>Date.now()-5*60*1000)return {accepted:false,reason:"not_due"};
+  const generation=crypto.randomUUID();
+  const statements=[db.prepare(`INSERT INTO mikrotik_sync_snapshots(tenant_id,router_id,generation,collected_at,transport)
+    SELECT ?,?,?,datetime('now'),'outbound_agent' WHERE EXISTS(SELECT 1 FROM reseller_wallet_installation i JOIN erp_mikrotik_routers r ON r.id=?
+      WHERE i.singleton=1 AND i.tenant_id=? AND r.is_active=1 AND (${effectiveInventoryCollectionSql}) IS ?
+      AND NOT EXISTS(SELECT 1 FROM mikrotik_managed_routers m WHERE m.router_id=r.id AND m.tenant_id<>i.tenant_id))
+    ON CONFLICT(tenant_id,router_id) DO UPDATE SET generation=excluded.generation,collected_at=excluded.collected_at,transport=excluded.transport WHERE generation=?`)
+    .bind(tenant,id,generation,id,tenant,collection.value,previous?.generation??null)];
+  for(let offset=0;offset<objects.length;offset+=100){
+    statements.push(db.prepare(`INSERT INTO mikrotik_sync_objects(tenant_id,router_id,generation,kind,name,profile,disabled)
+      SELECT s.tenant_id,s.router_id,s.generation,j.value->>'kind',j.value->>'name',j.value->>'profile',j.value->>'disabled'
+      FROM mikrotik_sync_snapshots s,json_each(?) j WHERE s.tenant_id=? AND s.router_id=? AND s.generation=?
+      ON CONFLICT(tenant_id,router_id,kind,name) DO UPDATE SET generation=excluded.generation,profile=excluded.profile,disabled=excluded.disabled`)
+      .bind(JSON.stringify(objects.slice(offset,offset+100)),tenant,id,generation));
+  }
+  const [claim]=await db.batch(statements);
+  return {accepted:Number(claim.meta.changes)===1,count:Number(claim.meta.changes)===1?objects.length:0};
+}
 export async function discoverRouter(env:AuthEnv & CascadeEnv,tenant:string,id:number,policy:SyncPolicy) {
   if(!policy.pull||!policy.tabs.includes("discovery")||!(await routerCollection(env.DB,"inventory",id)).discovery)return unavailable(403,"Router discovery is off.");
   if((await routerMaintenance(env.DB,id)).paused)return unavailable(409,"Router maintenance is enabled.");
@@ -182,8 +227,24 @@ export async function workspaceRows(db:D1Database,tenant:string,id:number,tab:Wo
   if(tab==="queue")return (await db.prepare(`SELECT q.id,q.operation AS name,q.status,q.attempt_count,q.requested_at,q.last_error
     FROM mikrotik_task_queue q JOIN customers c ON c.id=q.customer_id ${owners}
     WHERE q.tenant_id=i.tenant_id AND q.router_id=r.id AND ${scoped} ORDER BY q.id DESC LIMIT 251 OFFSET ?`).bind(id,tenant,Number(head),page*250).all()).results;
-  if(tab==="clients")return (await db.prepare(`SELECT c.id,c.username AS name,c.protocol_type AS kind,c.status
-    FROM customers c LEFT JOIN packages p ON p.id=c.package_id ${owners} WHERE ${clientRouter}=r.id AND c.archived_at IS NULL AND ${scoped} ORDER BY c.username,c.id LIMIT 251 OFFSET ?`).bind(id,tenant,Number(head),page*250).all()).results;
+  if(tab==="clients"){
+    const operations=await mikrotikOperationSchema(db);
+    const session=`FROM customer_connection_state observed JOIN mikrotik_agent_session_observations session ON session.customer_id=observed.customer_id
+      WHERE observed.customer_id=c.id AND observed.connection_status='online' AND observed.last_checked_at>=datetime('now','-120 seconds')
+      AND session.tenant_id=i.tenant_id AND session.router_id=r.id AND session.username=lower(trim(c.username)) AND session.session_id=observed.last_session_id
+      AND session.active=1 AND session.uptime_seconds>=3 AND session.observed_at_ms>=unixepoch()*1000-120000`;
+    const extra=operations?`,coalesce((SELECT version FROM customer_connection_control WHERE customer_id=c.id),0) control_version,
+      (SELECT session.session_id ${session}) session_id,
+      (SELECT session.incarnation ${session}) session_incarnation,
+      (SELECT observed.last_checked_at ${session}) session_seen_at,
+      (SELECT m.caller_id FROM mikrotik_agent_command_metadata m JOIN mikrotik_agent_commands q ON q.id=m.command_id
+        WHERE m.tenant_id=i.tenant_id AND m.router_id=r.id AND m.customer_id=c.id AND m.username=trim(c.username) AND m.kind='caller_id' AND m.outcome='verified' AND q.status='completed' ORDER BY m.command_id DESC LIMIT 1) caller_id,
+      (SELECT json_object('kind',m.kind,'status',q.status,'outcome',m.outcome,'requested_at',q.requested_at,'last_error',q.last_error)
+        FROM mikrotik_agent_command_metadata m JOIN mikrotik_agent_commands q ON q.id=m.command_id WHERE m.tenant_id=i.tenant_id AND m.router_id=r.id AND m.customer_id=c.id ORDER BY m.command_id DESC LIMIT 1) agent_operation_json`:"";
+    const rows=(await db.prepare(`SELECT c.id,c.username AS name,lower(trim(c.protocol_type)) AS kind,c.status${extra}
+      FROM customers c LEFT JOIN packages p ON p.id=c.package_id ${owners} WHERE ${clientRouter}=r.id AND c.archived_at IS NULL AND ${scoped} ORDER BY c.username,c.id LIMIT 251 OFFSET ?`).bind(id,tenant,Number(head),page*250).all<Record<string,unknown>>()).results;
+    return rows.map(({agent_operation_json,...row})=>({...row,...(agent_operation_json?{agent_operation:JSON.parse(String(agent_operation_json))}:{})}));
+  }
   if(tab==="unmapped")return (await db.prepare(`SELECT o.kind,o.name,o.profile,o.disabled FROM ${currentObjects}
     WHERE o.tenant_id=? AND o.router_id=? AND o.kind IN ('pppoe','hotspot') AND NOT EXISTS
     (SELECT 1 FROM customers c WHERE c.archived_at IS NULL AND lower(trim(c.username))=lower(trim(o.name)))

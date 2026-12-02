@@ -1,15 +1,56 @@
 import type {configLineDiff} from "../lib/config-line-diff";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 import {useRevalidator} from "react-router";
+import {useUiLanguage} from "../lib/use-ui-language";
+import NetworkBackupSchedules from "./NetworkBackupSchedules";
 import type {networkBackupBoard} from "../lib/network-config-backup.server";
 import "./network-config-backup.css";
 
 type Board=Awaited<ReturnType<typeof networkBackupBoard>>;
 type Ready=Extract<Board,{available:true}>;
 const mib=1024*1024;
-export default function NetworkConfigBackups({data}:{data:Board}){
+async function backupRequest(body:Record<string,unknown>){
+ const response=await fetch("/api/backup-settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ const text=await response.text();let result:{error?:string;message?:string;success?:boolean;id?:string;request_id?:string;status?:string};
+ try{result=JSON.parse(text)}catch{throw Error("Backup request could not be completed.")}
+ if(!response.ok||!result.success)throw Error(result.error||"Backup request failed.");
+ return result;
+}
+
+/** A device-scoped entry into the existing capture flow; no second backup engine. */
+export function NetworkBackupRequest({data,device,canRouterExport=false,onRequested}:{data:Board|null;device:{id:number;name:string;family:string};canRouterExport?:boolean;onRequested:()=>void}){
+ const {language}=useUiLanguage(),tr=(en:string,bn:string)=>language==="bn"?bn:en;
+ const [busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[accepted,setAccepted]=useState(false);
+ const sending=useRef(false),requestId=useRef<string|null>(null);
+ const router=device.family==="mikrotik",ready=data?.available?data:null;
+ const inventory=ready?.devices.find(d=>d.id===device.id&&d.family===device.family);
+ const profile=ready?.profiles.find(p=>p.vendor_key===inventory?.vendor_key);
+ const canRequest=router?canRouterExport:!!(ready?.enabled&&ready.storageReady&&inventory?.canCapture&&profile?.enabled);
+ async function submit(event:FormEvent){
+  event.preventDefault();if(sending.current||accepted||!canRequest)return;
+  sending.current=true;setBusy(true);setNotice("");
+  try{
+   requestId.current??=crypto.randomUUID();
+   const result=await backupRequest(router?{intent:"request-router-export",router_id:device.id,confirm:true}:{intent:"network-request",device_id:device.id,request_id:requestId.current});
+   setAccepted(true);setNotice(result.message||tr("Backup requested. Waiting for the device export and verification.","ব্যাকআপ অনুরোধ করা হয়েছে। ডিভাইসের এক্সপোর্ট ও যাচাইয়ের অপেক্ষায়।"));onRequested();
+  }catch(error){setNotice(error instanceof Error?error.message:tr("Backup request failed.","ব্যাকআপ অনুরোধ ব্যর্থ হয়েছে।"));}
+  finally{sending.current=false;setBusy(false);}
+ }
+ return <form className="network-backup-quick" data-erp-style="network.quick-backup" onSubmit={submit}>
+  <p><strong>{device.name}</strong></p>
+  <p>{router?tr("Request an export through this router's approved agent. The server checks its enrollment before accepting the request.","এই রাউটারের অনুমোদিত এজেন্টে এক্সপোর্ট অনুরোধ পাঠান। সার্ভার গ্রহণের আগে নিবন্ধন যাচাই করবে।"):
+   profile?.source_kind==="collector"?tr("The assigned collector will capture the configuration with the saved vendor adapter.","নির্ধারিত কালেক্টর সংরক্ষিত ভেন্ডর অ্যাডাপ্টার দিয়ে কনফিগারেশন সংগ্রহ করবে।"):
+   tr("Reserve a capture, then upload the device's exported configuration from Backup & Recovery.","ক্যাপচার সংরক্ষণ করে Backup & Recovery থেকে ডিভাইসের এক্সপোর্ট করা কনফিগারেশন আপলোড করুন।")}</p>
+  {!canRequest&&<p role="status">{tr("Backup is unavailable for this device. Check its capture permission, vendor profile and private storage in Backup & Recovery.","এই ডিভাইসে ব্যাকআপ প্রস্তুত নেই। Backup & Recovery-তে অনুমতি, ভেন্ডর প্রোফাইল ও ব্যক্তিগত স্টোরেজ যাচাই করুন।")}</p>}
+  <p>{tr("Requested does not mean stored. A completed capture and verified receipt confirm the backup.","অনুরোধ করা মানেই ব্যাকআপ সংরক্ষিত নয়। সম্পন্ন ক্যাপচার ও যাচাইকৃত রসিদ ব্যাকআপ নিশ্চিত করে।")}</p>
+  {notice&&<p role="status">{notice}</p>}
+  <div className="network-backup-quick-actions"><button data-menu-key="backup.network.quick.request" disabled={busy||accepted||!canRequest}>{busy?tr("Requesting…","অনুরোধ পাঠানো হচ্ছে…"):accepted?tr("Requested","অনুরোধ করা হয়েছে"):tr("Request backup","ব্যাকআপ অনুরোধ করুন")}</button>
+   <a data-menu-key="backup.network.quick.history" href="/backup-settings">{tr("Backup history & settings","ব্যাকআপ ইতিহাস ও সেটিংস")}</a></div>
+ </form>;
+}
+export default function NetworkConfigBackups({data,autoSchedules=false}:{data:Board;autoSchedules?:boolean}){
  if(!data.available)return null;
- return <BackupControls data={data}/>;
+  return <>{autoSchedules&&<NetworkBackupSchedules/>}<BackupControls data={data}/></>;
 }
 function CompareVersions({data}:{data:Ready}) {
  const versions = [
@@ -59,10 +100,7 @@ function BackupControls({data}:{data:Ready}){
  async function send(body:Record<string,unknown>){
   if(inFlight.current)return;inFlight.current=true;setBusy(true);setNotice("");
   try{
-   const response=await fetch("/api/backup-settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-   const text=await response.text();let result:{error?:string;message?:string;success?:boolean};
-   try{result=JSON.parse(text)}catch{throw Error("Backup request could not be completed.")}
-   if(!response.ok||!result.success)throw Error(result.error||"Backup request failed.");
+   const result=await backupRequest(body);
    setNotice(result.message||"Backup request saved.");void r.revalidate();
   }catch(error){setNotice(error instanceof Error?error.message:"Backup request failed.")}
   finally{inFlight.current=false;setBusy(false)}

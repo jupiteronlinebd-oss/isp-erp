@@ -1,4 +1,4 @@
-import {canonicalMenu,menuAliases,menuNodes,type MenuAliases} from "./sidebar-menu";
+import {networkMenu,menuAliases,menuNodes,type MenuAliases} from "./sidebar-menu";
 import {sidebarTenant,menuState,readMenu,draftMenuWrite,revisionMenuWrite,revisionNavigation} from "./sidebar-store.server";
 import type {PaymentPolicyEnv} from "./payment-tenant-policy.server";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv,type StaffSession} from "./auth.server";
@@ -19,7 +19,7 @@ export async function published(db:D1Database,cache?:KVNamespace,tenant?:string)
  catch(e){if(!String(e).includes("no such table"))throw e;return {revision:0,config:defaultUi()};}
  const revision=top?.revision_id||0;
  if(!revision)return {revision:0,config:defaultUi()};
- const key=tenant?"ui:sidebar:v4:"+tenant+":r:"+revision:"";
+ const key=tenant?"ui:sidebar:v5:"+tenant+":r:"+revision:"";
  if(cache&&key){
    const cached=await cache.get<Snapshot>(key,"json").catch(()=>null);
    if(cached?.revision===revision&&cached.config)return cached;
@@ -66,6 +66,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
  // Keep previously published group locks effective for destinations restored to the default sidebar.
  const rootGroups=["dashboard","clients","billing","hr","network","branch","support","network","inventory","billing","reports","reports","billing","network","fiber","sms"];
  const oldSections:Record<string,string>={
+  "network-collector":"network","network-collector-ubuntu":"network",
   "modules-olts":"fiber","modules-switches":"fiber","modules-sms":"sms","settings-billing-grace":"clients",
   "settings-payments":"billing","settings-invoice-brand":"billing","security-geofence":"hr","finance-reseller-wallets":"branch",
   "customers-turbo-boost":"clients","customer-retention":"clients","finance-journal":"billing","field-tasks":"support","inventory-pos":"inventory","settings-upstream-failover":"network","settings-attendance-shifts":"hr"
@@ -118,19 +119,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    });
  }
  const configuredMenu=config.navigation.items.length?(groupedNetwork?config.navigation.items:legacyRouterMenu(config.navigation.items)):defaultMenu();
- // Preserve custom locations and explicit hidden nodes in published layouts.
- const collectorPath="/network/collector/ubuntu";
- const defaultsSettings=defaultMenu().find(item=>item.key==="nav0.4")?.children.find(item=>item.key==="nav0.4.settings");
- const collector=defaultsSettings?.children.find(item=>item.routeKey===pathKey(collectorPath));
- const includeCollector=(items:UiNavItem[]):UiNavItem[]=>items.map(item=>{
-   if(item.key!=="nav0.4"||!defaultsSettings||!collector)return item;
-   const hasSettings=item.children.some(child=>child.key===defaultsSettings.key);
-   const children=hasSettings?item.children.map(child=>child.key===defaultsSettings.key?{...child,children:[...child.children,collector]}:child)
-     :[...item.children,{...defaultsSettings,children:[collector]}];
-   return {...item,children};
- });
- const addCollector=config.navigation.items.length>0&&!configuredPaths.has(collectorPath);
- const navigation={...config.navigation,items:menu(canonicalMenu(addCollector?includeCollector(configuredMenu):configuredMenu))};
+ const navigation={...config.navigation,items:menu(networkMenu(configuredMenu,defaultMenu()))};
  return {revision,billReceiveDesign:safeBillReceiveDesign(config.billReceiveDesign),customNav:config.navigation.items.length>0,branding:config.branding,theme:config.theme,navigation,actions:config.actions.filter(a=>a.visible&&allowed("action",a.key)&&mayVisit(a.commandKey)),
  widgets:config.widgets.map(w=>({...w,visible:w.visible&&allowed("widget",w.key)&&(w.renderer!=="shortcut"||mayVisit(w.sourceKey))})),tables:config.tables.map(t=>({...t,columns:t.columns.filter(c=>allowed("column",t.key+"."+c.key))})),
  helpLocations:config.helpLocations,appearanceOverrides:config.appearanceOverrides};

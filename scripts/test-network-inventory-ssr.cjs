@@ -327,12 +327,14 @@ async function verifyNetworkInventoryLoaderFailures() {
     const html=renderToStaticMarkup(React.createElement(RouterCollectionSettings,{id:2,kind,name:'Router',canManage:true}));
     assert.doesNotMatch(html,/href="[^"]*telemetry/);
   }
-  const {navGroups,networkSections,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
+  const {navGroups,networkSections,networkEngineSettings,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
-  assert.deepEqual(Array.from(networkSections,section=>section.label),['Devices','Discovery & Maps','Monitoring','Settings']);
-  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[4,4,7,3]);
-  assert.equal(new Set(network.children.map(item=>item.to)).size,18);
+  assert.deepEqual(Array.from(networkSections,section=>section.label),['Graphs','Ping','Monitoring','FTTH GIS Map','All Devices']);
+  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[3,1,3,3,6]);
+  assert.equal(new Set(network.children.map(item=>item.to)).size,16);
+  assert.deepEqual(Array.from(networkEngineSettings,item=>item.label),['Collector','Vendor MIB']);
+  assert.ok(networkEngineSettings.every(engine=>navGroups[0].items.find(item=>item.label==='Settings').children.some(item=>item.to===engine.to)));
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   assert.ok(!network.children.some(item=>item.to==='/network/packet-loss/targets'));
@@ -426,7 +428,7 @@ async function verifyGlobalNetworkNavigation() {
   assert.ok(network.children.every(section=>section.routeKey===null && section.children.every(link=>link.routeKey && !link.children.length)));
   const routes=allNodes.map(item=>item.routeKey).filter(Boolean);
   assert.equal(new Set(routes).size,routes.length,'Each default sidebar destination appears once');
-  // A published pre-grouping layout must keep its names and order across upgrades.
+  // Owner-requested regrouping preserves published names, identities and access.
   const prior=(suffix,name,children=[])=>({...node('nav0.4.'+suffix),label:label(name),children});
   const builtIn={...network,routeKey:'network',children:[
     prior('0','Network Diagram'),prior('1','Network Traffic Analytics',[prior('1.0','Traffic Graph')]),
@@ -510,17 +512,17 @@ async function verifyGlobalNetworkNavigation() {
     assert.ok(!hasRoute(pingLocked,'/network/packet-loss')&&hasRoute(pingLocked,'/modules/mikrotik'));
   }
   for(const order of [[0,2,4,5,6,1,3],[0,1,2,3,4,5,6]]){
-    const original=legacy(order),[shown]=await project(configFor([original]));
+    const original=legacy(order),shownTree=await project(configFor([original])),[shown]=shownTree;
     assert.equal(shown.label.en,'Network');
     assert.equal(shown.label.bn,label('Network').bn);
-    assert.deepEqual(childKeys(shown),expectedKeys(original),'Unique destinations keep their saved ordering');
-    for(const saved of uniqueChildren(original))assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
+    assert.deepEqual(childKeys(shown),Array.from(network.children,section=>section.key),'Exactly five operating workspaces');
+    for(const saved of uniqueChildren(original))assert.equal(JSON.stringify(flatten(shownTree).find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
     assert.ok(!hasRoute([shown],'/network/accounting'),'Published layouts do not gain a Usage & Sessions link');
   }
   const withExtra=legacy();
   withExtra.children.splice(2,0,item('saved-extra','/my-profile'));
   const [withExtraShown]=await project(configFor([withExtra]));
-  assert.deepEqual(childKeys(withExtraShown),expectedKeys(withExtra),'Custom children keep their position among retained destinations');
+  assert.ok(flatten([withExtraShown]).some(n=>n.key==='saved-extra'&&n.routeKey==='my-profile'),'Custom children remain available inside the workspace');
   for(const customize of [
     group=>{group.label=label('Our operations');},
     group=>{group.children.reverse();},
@@ -528,17 +530,18 @@ async function verifyGlobalNetworkNavigation() {
   ]){
     const original=legacy();customize(original);
     const [shown]=await project(configFor([original]));
-    assert.deepEqual(childKeys(shown),expectedKeys(original),'Customized ordering must be preserved');
+    assert.deepEqual(childKeys(shown),Array.from(network.children,section=>section.key),'The requested workspace structure applies to customized menu order');
     assert.equal(JSON.stringify(shown.label),JSON.stringify(original.label));
   }
   const unfamiliar=legacy();unfamiliar.key='saved-network';
   const [unfamiliarShown]=await project(configFor([unfamiliar]));
   assert.equal(unfamiliarShown.label.en,'Network');
-  assert.deepEqual(childKeys(unfamiliarShown),expectedKeys(unfamiliar),'Unrecognized published groups retain their order');
+  assert.equal(unfamiliarShown.key,'saved-network','A customized root retains its identity');
+  assert.deepEqual(childKeys(unfamiliarShown),Array.from(network.children,section=>section.key));
 
   assert.equal((await project(configFor([legacy()]),staff(['network.view']),[capability('menu','nav0.4')])).length,0);
   const hiddenGroup=legacy();hiddenGroup.visible=false;
-  assert.equal((await project(configFor([hiddenGroup]))).length,0);
+  const hiddenProjection=await project(configFor([hiddenGroup]));assert.equal(hiddenProjection.length,0,JSON.stringify(hiddenProjection));
 
   for(const permissions of [[],['network.view'],['network.olt.manage'],['customers.view'],['network.mikrotik.view'],['network.olt.view'],['network.switch.view'],['*']]){
     loaderSession=staff(permissions);
@@ -558,7 +561,7 @@ async function verifyGlobalNetworkNavigation() {
   assert.ok(html.includes('data-menu-key="nav0.4"')&&html.includes('Network'));
   assert.ok(!html.includes('href="/network/accounting"'));
   assert.ok(!html.includes('href="/modules/mikrotik/telemetry/setup"'));
-  console.log('PASS global Network navigation: original menu and identities, unchanged saved ordering and labels, hidden entries, graph permissions, immutable published config and actual published-menu SSR.');
+  console.log('PASS global Network navigation: five workspaces, preserved destination identities and labels, custom entries, hidden entries, graph permissions, immutable published config and actual published-menu SSR.');
 }
 
 async function verifySwitchDetailsSession() {

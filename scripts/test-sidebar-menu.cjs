@@ -22,6 +22,7 @@ function load(file) {
   const exports = {};
   modules.set(file, exports);
   const resolve = (id) => {
+    if(id.endsWith(".css"))return {};
     if (!id.startsWith(".")) return require(id);
     if (id.endsWith("/auth.server"))
       return {
@@ -49,8 +50,9 @@ function load(file) {
 const app = (file) => load(path.resolve("app", file));
 const { defaultMenu, defaultUi, destinations, capability } =
   app("lib/ui-catalog.ts");
-const { canonicalMenu, canonicalRoute, menuNodes } = app("lib/sidebar-menu.ts");
+const { canonicalMenu, canonicalRoute, menuNodes,networkMenu } = app("lib/sidebar-menu.ts");
 const { PublishedMenu } = app("components/PublishedUi.tsx");
+const { NetworkWorkspaceNav } = app("components/NetworkManagementNav.tsx");
 const { UiEditor } = app("components/UiEditor.tsx");
 const { sidebarPublication, editPage, persist, staffProjection } = app(
   "lib/ui-settings.server.ts",
@@ -127,12 +129,20 @@ const html = renderToStaticMarkup(
 );
 const hrefs = Array.from(html.matchAll(/href="([^"]+)"/g), (m) => m[1]);
 assert.equal(hrefs.length, new Set(hrefs).size);
-for(const path of ["/modules/mikrotik","/modules/switches","/modules/olts","/network/olt-router-discovery","/support/noc"])
+for(const path of ["/network/traffic-graphs","/network/packet-loss","/network/olt-dashboard","/network#olt-topology-details","/network/devices","/support/noc","/network/collector/ubuntu","/network/collector"])
   assert.equal(hrefs.filter(h=>h===path).length,1,path);
-const retiredPaths=["/network/devices","/modules/mikrotik/telemetry/live","/modules/mikrotik/telemetry/setup"];
+assert.equal((html.match(/data-network-section=/g)||[]).length,5,"Only five Network sidebar entries");
+for(const section of ["Graphs","Ping","Monitoring","FTTH GIS Map","All Devices"])assert.ok(html.includes(section+"</a>"));
+for(const route of ["/modules/mikrotik","/modules/switches","/modules/olts","/network/olt-router-discovery"])
+  assert.equal(hrefs.includes(route),false,"Device tools are workspace tabs: "+route);
+const retiredPaths=["/modules/mikrotik/telemetry/live","/modules/mikrotik/telemetry/setup"];
 for(const path of retiredPaths)assert.equal(hrefs.includes(path),false);
+for(const path of ["/network/ip-management","/settings/upstream-failover"]){
+  assert.equal(hrefs.includes(path),false,"Collector contextual destinations do not add Settings sidebar entries");
+  assert.ok(menuNodes(defaults).some(n=>destinations[n.routeKey]?.path===path),"Contextual visibility and policy metadata survives");
+}
 const savedShortcuts=[
-  item("only-hidden",null,[item("inventory","network-devices")]),
+  item("only-hidden",null,[item("setup","modules-mikrotik-telemetry-setup")]),
   item("old-live","modules-mikrotik-telemetry-live-mikrotik-operations",[item("allowed-child","network-packet-loss")])
 ];
 const oldMarkup=renderToStaticMarkup(React.createElement(MemoryRouter,null,React.createElement(PublishedMenu,{items:canonicalMenu(savedShortcuts),lang:"en"})));
@@ -140,8 +150,8 @@ assert.doesNotMatch(oldMarkup,/only-hidden|href="[^"]*(?:telemetry|network\/devi
 assert.match(oldMarkup,/href="\/network\/packet-loss"/);
 assert.equal(hrefs.includes("/modules/network"),false);
 for(const [bookmark,target] of [
-  ["/modules/network?router_id=7","/network/olt-router-discovery"],
-  ["/modules/network?router_id=7#router-topology","/network/router-topology"],
+  ["/modules/network?router_id=7","/network/devices"],
+  ["/modules/network?router_id=7#router-topology","/network#olt-topology-details"],
   ["/network/packet-loss/targets","/network/packet-loss"],
   ["/network#olt-topology-details","/network#olt-topology-details"]
 ]){
@@ -150,13 +160,33 @@ for(const [bookmark,target] of [
   assert.equal(activeLinks.length,1,bookmark);
   assert.ok(activeLinks[0].includes('href="'+target+'"'),bookmark);
 }
+for(const [bookmark,active,targetCount] of [
+  ["/network/traffic-analytics","/network/traffic-analytics",3],
+  ["/network/online-clients?q=abc","/network/online-clients",3],
+  ["/modules/network?router_id=7","/network/olt-router-discovery",6],
+  ["/network/olt-snmp-monitoring","/network/olt-snmp-monitoring",3],
+  ["/network#olt-topology-details","/network#olt-topology-details",3],
+  ["/modules/mikrotik/telemetry/setup","/modules/mikrotik",6],
+]){
+  for(const lang of ["en","bn"]){
+    const tabs=renderToStaticMarkup(React.createElement(MemoryRouter,{initialEntries:[bookmark]},React.createElement(NetworkWorkspaceNav,{items:defaults,allowed:()=>true,role:"super_admin",permissions:["*"],lang})));
+    assert.equal((tabs.match(/href=/g)||[]).length,targetCount,bookmark);
+    const selected=Array.from(tabs.matchAll(/<a\b[^>]*aria-current="page"[^>]*>/g),m=>m[0]);
+    assert.equal(selected.length,1,bookmark);
+    assert.ok(selected[0].includes('href="'+active+'"'),bookmark);
+    assert.match(tabs,/data-erp-style="network.workspace"/);
+  }
+}
 assert.match(html,/<a\b[^>]*href="\/customers"[^>]*>Client List<\/a>/);
 assert.match(html,/<a\b[^>]*href="\/billing\/list"[^>]*>Billing List<\/a>/);
 for(const target of ["/settings/list-layout/clients","/settings/list-layout/billing"]){
   assert.equal(hrefs.filter(h=>h===target).length,1);
 }
 assert.equal(hrefs.filter((h) => h === destinations[route].path).length, 1);
-for(const key of ["nav0.11","nav0.4.settings"])assert.equal(html.split('data-menu-key="'+key+'"').length-1,1);
+assert.equal(html.split('data-menu-key="nav0.11"').length-1,1);
+assert.equal(html.includes('data-menu-key="nav0.4.settings"'),false,"Network has no Settings subgroup");
+const settings=defaults.find(n=>n.routeKey==="modules-settings");
+assert.deepEqual(settings.children.filter(n=>["network-collector","network-collector-ubuntu"].includes(n.routeKey)).map(n=>n.label.en),["Collector","Vendor MIB"]);
 assert.equal(hrefs.filter((href) => href === "/reports/btrc-dis").length, 1);
 const settingsPage = renderToStaticMarkup(
   React.createElement(MemoryRouter, { initialEntries: ["/settings/payments"] },
@@ -285,6 +315,27 @@ async function main() {
   const a = installation("isp-a"),
     b = installation("isp-b");
   const cfg = defaultUi();
+  const legacyNetwork=[item("nav0.4","network",[
+    item("nav0.4.monitoring",null,[item("saved-graph","network-traffic-graphs"),item("saved-optical","network-olt-snmp-monitoring")]),
+    item("nav0.4.devices",null,[item("saved-router","modules-mikrotik")]),
+    item("nav0.4.settings",null,[item("saved-collector","network-collector-ubuntu")],false),
+    item("saved-extra","my-profile")
+  ]),group([item("unchanged-general","settings")])];
+  const reshaped=networkMenu(legacyNetwork,defaults);
+  unique(reshaped);
+  assert.deepEqual(networkMenu(reshaped,defaults),reshaped,"Network migration is idempotent");
+  assert.equal(reshaped.find(n=>n.key==="nav0.4").children.length,5);
+  assert.ok(menuNodes(reshaped).some(n=>n.key==="saved-graph"&&n.routeKey==="network-traffic-graphs"));
+  assert.ok(menuNodes(reshaped).some(n=>n.key==="saved-extra"&&n.routeKey==="my-profile"));
+  assert.equal(menuNodes(reshaped).find(n=>n.key==="saved-collector").visible,false);
+  assert.equal(menuNodes(reshaped).find(n=>n.routeKey==="network-collector").visible,false,"New vendor entry respects the old hidden engine folder");
+  assert.ok(menuNodes(reshaped).some(n=>n.key==="unchanged-general"));
+  assert.equal(menuNodes(reshaped).filter(n=>n.routeKey==="network").length,1,"Legacy Network route becomes its original diagram tab");
+  const legacyConfig=defaultUi();legacyConfig.navigation.items=legacyNetwork;
+  const guarded=await staffProjection(a.DB,{role:"super_admin",permissions:["*"]},{revision:1,config:legacyConfig},()=>null,{"menu.nav0.4.monitoring":"locked"});
+  assert.ok(!menuNodes(guarded.navigation.items).some(n=>["network-traffic-graphs","network-olt-snmp-monitoring"].includes(n.routeKey)),"Moving tabs cannot bypass an old folder policy");
+  const readOnly=await staffProjection(a.DB,{role:"staff",permissions:["network.olt.view"]},{revision:0,config:defaultUi()},path=>path.includes("olt")?"network.olt.view":"settings.manage");
+  assert.ok(!menuNodes(readOnly.navigation.items).some(n=>["network-collector","network-collector-ubuntu"].includes(n.routeKey)),"ISP staff cannot acquire engine controls from regrouping");
   const liveKey="modules-mikrotik-telemetry-live", oldKey=networkAliases[3][0];
   const savedUi=defaultUi();
   savedUi.navigation.items=[item("custom-live",liveKey),item("old-live",oldKey)];
@@ -327,8 +378,8 @@ async function main() {
   );
   assert.equal(oneB.config.navigation.items[0].key, "only-b");
   assert.deepEqual([...cacheMap.keys()].sort(), [
-    "ui:sidebar:v4:isp-a:r:1",
-    "ui:sidebar:v4:isp-b:r:1",
+    "ui:sidebar:v5:isp-a:r:1",
+    "ui:sidebar:v5:isp-b:r:1",
   ]);
   await assert.rejects(
     sidebarPublication({ ...a, PAYMENT_POLICY_TENANT_ID: "isp-b" }),

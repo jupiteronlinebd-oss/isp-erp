@@ -4,6 +4,8 @@ import {paymentPortalTenant,type PaymentPolicyEnv} from "../../app/lib/payment-t
 import {bindV7RouterIdentity,parseV7IdentityEvidence} from "../../app/lib/mikrotik-v7-identity.server";
 import {authenticateMikrotikAgentRequest,hashMikrotikToken,handleMikrotikAgentAck} from "./mikrotik-agent";
 import {writeVerifiedBackupChunk} from "./backup-crypto";
+import {collectionAllowedSql,collectionPermitted} from "../../app/lib/collector-policy.server";
+import {automaticBackupGuard,scheduleExecutionSql} from "../../app/lib/network-backup-schedule-policy.server";
 export type FrozenIngestEnv=PaymentPolicyEnv & {ERP_FROZEN_V7_INGEST_MODE?:string;ERP_FROZEN_V7_INGEST_ORIGIN?:string;BACKUPS?:R2Bucket;BACKUP_ENCRYPTION_KEY?:string;PPPOE_ENCRYPTION_KEY?:string};
 const headers={"Cache-Control":"no-store"};
 const reply=(body:object,status=200)=>Response.json(body,{status,headers});
@@ -76,6 +78,21 @@ async function readBytes(request:Request,max:number){
  if(!size)return null;
  const result=new Uint8Array(size);let at=0;for(const part of parts){result.set(part,at);at+=part.length;}return result;
 }
+// Only scheduled jobs re-evaluate the current workspace/export capability.
+// Keep existing manual requests and already-receiving uploads independent.
+async function automaticFrozenExportAllowed(env:FrozenIngestEnv,e:Enrollment,requestId:string,automaticGuard:string){
+ if(automaticGuard==="1")return true;
+ const origin=await env.DB.prepare(`SELECT s.role FROM network_config_backup_schedule_runs r
+  LEFT JOIN network_config_backup_schedules schedule ON schedule.tenant_id=r.tenant_id AND schedule.family=r.family AND schedule.device_id=r.device_id
+  LEFT JOIN staff s ON s.id=schedule.requested_by WHERE r.id=?`).bind(requestId).first<{role:string|null}>();
+ if(!origin)return true;
+ if(!origin.role||!["admin","super_admin"].includes(origin.role))return false;
+ const {featureEnabled}=await import("../../app/lib/enterprise-controls.server");
+ if(!(await Promise.all([featureEnabled(env,"network_config_backup"),featureEnabled(env,"network_device_workspace"),featureEnabled(env,"mikrotik_workspace")])).every(Boolean))return false;
+ const {deviceOverrides}=await import("../../app/lib/device-visibility.server");
+ const disabled=await deviceOverrides(env.DB,e.tenantId,origin.role);
+ return !disabled.includes("action.export")&&!disabled.includes("family.mikrotik");
+}
 export async function normalizeFrozenHeartbeat(env:FrozenIngestEnv,request:Request,telemetryId:number,body:unknown){
  if(!record(body)||!exact(body,["event_type","serial","timestamp","identity","board_name","version","uptime","cpu_load","free_memory","total_memory"])||body.event_type!=="heartbeat")return null;
  const e=await enrollment(env,request,telemetryId);
@@ -104,12 +121,14 @@ export async function handleFrozenPppoeIngress(request:Request,env:FrozenIngestE
    if(!["application/octet-stream","text/plain"].includes(type))return reply({success:false,error:"A raw export body is required."},415);
    // Only one pending, unexpired owner-authorized request. Never accept
    // unsolicited exports or a repeat after an ambiguous storage outcome.
-   const now=Date.now(),job=await env.DB.prepare("SELECT request_id FROM mikrotik_v7_export_requests WHERE tenant_id=? AND router_id=? AND status='pending' AND expires_at_ms>?").bind(e.tenantId,e.routerId,now).first<{request_id:string}>();
-   if(!job)return reply({success:false,error:"No authorized export request."},409);
+   const automatic=await automaticBackupGuard(env.DB,"mikrotik","q.request_id","q.tenant_id","q.router_id");
+   const now=Date.now(),job=await env.DB.prepare("SELECT request_id FROM mikrotik_v7_export_requests q WHERE tenant_id=? AND router_id=? AND status='pending' AND expires_at_ms>? AND ("+automatic+")").bind(e.tenantId,e.routerId,now).first<{request_id:string}>();
+   if(!job||!await automaticFrozenExportAllowed(env,e,job.request_id,automatic))return reply({success:false,error:"No authorized export request."},409);
    const bytes=await readBytes(request,4*1024*1024);
    if(!bytes)return reply({success:false,error:"Invalid or oversized export."},413);
    try{const text=new TextDecoder("utf-8",{fatal:true}).decode(bytes);if(!text.trim()||text.includes("\0")||!/(?:^|\n)\/[a-z]/i.test(text))return reply({success:false,error:"Router text export required."},400);}catch{return reply({success:false,error:"Router text export required."},400);}
-   const claimed=await env.DB.prepare("UPDATE mikrotik_v7_export_requests SET status='receiving' WHERE tenant_id=? AND router_id=? AND request_id=? AND status='pending' AND expires_at_ms>? AND "+fence).bind(e.tenantId,e.routerId,job.request_id,Date.now(),e.routerId,e.credentialHash,e.mode).run();
+   if(!await automaticFrozenExportAllowed(env,e,job.request_id,automatic))return reply({success:false,error:"Export capability changed."},409);
+   const claimed=await env.DB.prepare("UPDATE mikrotik_v7_export_requests AS q SET status='receiving' WHERE tenant_id=? AND router_id=? AND request_id=? AND status='pending' AND expires_at_ms>? AND "+fence+" AND ("+automatic+")").bind(e.tenantId,e.routerId,job.request_id,Date.now(),e.routerId,e.credentialHash,e.mode).run();
    if(Number(claimed.meta.changes)!==1)return reply({success:false,error:"Export request changed."},409);
    try{
     const runId=job.request_id,key="backups/"+runId+"/routers/"+e.tenantId+"/"+e.routerId+"/export.rsc.enc";
@@ -150,30 +169,63 @@ export async function handleFrozenPppoeIngress(request:Request,env:FrozenIngestE
   if(!timestamp||Math.abs(Date.now()-Date.parse(timestamp))>300000||typeof body.identity!=="string"||!body.identity.trim()||body.identity.length>64||
     typeof active!=="number"||!Number.isSafeInteger(active)||active<0||typeof total!=="number"||!Number.isSafeInteger(total)||total<0)return reply({success:false},400);
   const id=await eventId([e.tenantId,e.routerId,"pppoe_sync",timestamp,e.serial_value,body.identity,active,total]);
-  const updated=await env.DB.prepare("UPDATE mikrotik_v7_identity_locks SET pppoe_event_id=?,pppoe_observed_at=?,pppoe_active_count=?,pppoe_total_count=? WHERE tenant_id=? AND router_id=? AND serial_value=? AND (pppoe_observed_at IS NULL OR pppoe_observed_at<?) AND "+fence).bind(id,timestamp,active,total,e.tenantId,e.routerId,e.serial_value,timestamp,e.routerId,e.credentialHash,e.mode).run();
+  const permitted=await collectionPermitted(env.DB,[["inventory",e.routerId]]);
+  const updated=permitted?await env.DB.prepare("UPDATE mikrotik_v7_identity_locks SET pppoe_event_id=?,pppoe_observed_at=?,pppoe_active_count=?,pppoe_total_count=? WHERE tenant_id=? AND router_id=? AND serial_value=? AND (pppoe_observed_at IS NULL OR pppoe_observed_at<?) AND "+fence+" AND ("+collectionAllowedSql("inventory","mikrotik_v7_identity_locks.router_id")+")").bind(id,timestamp,active,total,e.tenantId,e.routerId,e.serial_value,timestamp,e.routerId,e.credentialHash,e.mode).run():{meta:{changes:0}};
   const accepted=Number(updated.meta.changes)===1;
-  // Report only counts; no invented sessions, command receipts or auto writes.
-  const job=accepted&&env.BACKUPS&&env.BACKUP_ENCRYPTION_KEY&&/^[0-9a-f]{64}$/i.test(env.BACKUP_ENCRYPTION_KEY)?await env.DB.prepare("SELECT request_id FROM mikrotik_v7_export_requests WHERE tenant_id=? AND router_id=? AND status='pending' AND expires_at_ms>?").bind(e.tenantId,e.routerId,Date.now()).first():null;
-  return reply({success:true,accepted,event_id:id,backup_now:!!job,commands:[],command_acknowledged:false});
+  const paused=!permitted||(!accepted&&!await collectionPermitted(env.DB,[["inventory",e.routerId]]));
+  // A collection pause does not revoke an existing owner-authorized export.
+  // The export queue still fences expiry, serial, upload and unknown outcomes.
+  let job:{request_id:string}|null=null;
+  if((accepted||paused)&&env.BACKUPS&&env.BACKUP_ENCRYPTION_KEY&&/^[0-9a-f]{64}$/i.test(env.BACKUP_ENCRYPTION_KEY)){
+   const automatic=await automaticBackupGuard(env.DB,"mikrotik","q.request_id","q.tenant_id","q.router_id");
+   job=await env.DB.prepare("SELECT request_id FROM mikrotik_v7_export_requests q WHERE tenant_id=? AND router_id=? AND status='pending' AND expires_at_ms>? AND ("+automatic+")").bind(e.tenantId,e.routerId,Date.now()).first<{request_id:string}>();
+   if(job&&!await automaticFrozenExportAllowed(env,e,job.request_id,automatic))job=null;
+  }
+  return reply({success:true,accepted,...(paused?{paused:true}:{}),event_id:id,backup_now:!!job,commands:[],command_acknowledged:false});
  }catch{return reply({success:false,error:"Frozen v7 compatibility unavailable."},503);}
 }
 
 /** Explicit one-shot owner request via the existing backup settings action.
  * No schedules, automatic enrollment, arbitrary files or production enabling. */
 export async function requestFrozenRouterExport(env:FrozenIngestEnv,request:Request,actor:StaffSession,input:unknown){
+ return frozenRouterExport(env,request,actor,input);
+}
+// Scheduled exports share the existing queue and verified R2 upload contract.
+// This server-only entry point cannot accept a client-supplied request ID through
+// the unchanged public HTTP action. Unknown/receiving outcomes are never revived.
+export async function enqueueScheduledFrozenRouterExport(env:FrozenIngestEnv,request:Request,actor:StaffSession,routerId:number,requestId:string,authorizedMs:number){
+ if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId))return reply({success:false,error:"Invalid scheduled request identifier."},400);
+ const {automationActor}=await import("../../app/lib/collector-automation-auth.server");
+ const current=await automationActor(env.DB,actor.staffId,authorizedMs);
+ if(!current||!["admin","super_admin"].includes(current.role))return deny();
+ const {deviceContext}=await import("../../app/lib/device-workspace.server");
+ const scope=await deviceContext(env as import("../../app/lib/auth.server").AuthEnv,current);
+ const router=await env.DB.prepare("SELECT branch_id,pop_id FROM erp_mikrotik_routers WHERE id=? AND is_active=1").bind(routerId).first<{branch_id:number|null;pop_id:number|null}>();
+ if(!scope.access.head||scope.tenant!==paymentPortalTenant(env)||scope.disabled.includes("action.export")||!router||!scope.grant("mikrotik","view",router)||!scope.grant("mikrotik","edit",router))return deny();
+ return frozenRouterExport(env,request,current,{intent:"request-router-export",router_id:routerId,confirm:true},requestId);
+}
+async function frozenRouterExport(env:FrozenIngestEnv,request:Request,actor:StaffSession,input:unknown,scheduledRequestId?:string){
  if(!frozenIngressEnabled(env,request)||!["admin","super_admin"].includes(actor.role)||
     !hasPermission(actor,"backup.manage")||!hasPermission(actor,"network.mikrotik.manage")||
     !env.BACKUPS||!env.BACKUP_ENCRYPTION_KEY||!/^[0-9a-f]{64}$/i.test(env.BACKUP_ENCRYPTION_KEY))return deny();
  if(!record(input)||!exact(input,["intent","router_id","confirm"])||input.intent!=="request-router-export"||input.confirm!==true||typeof input.router_id!=="number"||!validId(input.router_id))return reply({success:false,error:"Explicit router export authorization required."},400);
  const tenant=paymentPortalTenant(env);
  if(!tenant)return deny();
- const routerId=input.router_id,requestId=crypto.randomUUID(),now=Date.now();
+ const routerId=input.router_id,requestId=scheduledRequestId??crypto.randomUUID(),now=Date.now();
  try{
   const enrolled=await env.DB.prepare("SELECT 1 AS ok FROM mikrotik_v7_identity_locks l JOIN erp_mikrotik_routers r ON r.id=l.router_id AND r.is_active=1 JOIN mikrotik_router_agent_tokens t ON t.router_id=r.id AND t.is_active=1 WHERE l.tenant_id=? AND l.router_id=? AND l.bound_at_ms IS NOT NULL AND l.serial_kind=l.expected_serial_kind AND (r.connection_mode='router_agent' OR (l.mode='hybrid' AND EXISTS(SELECT 1 FROM mikrotik_router_connection_modes m WHERE m.router_id=r.id AND m.mode_key='outbound_agent' AND m.enabled=1)))").bind(tenant,routerId).first<{ok:number}>();
   if(!enrolled)return deny();
+  if(scheduledRequestId){
+   if(!await env.DB.prepare("SELECT 1 WHERE "+scheduleExecutionSql("mikrotik","?","?","?")).bind(requestId,tenant,routerId).first())return reply({success:false,error:"Scheduled export is paused or its authorization changed."},409);
+   const existing=await env.DB.prepare("SELECT tenant_id,router_id,requested_by,status,expires_at_ms FROM mikrotik_v7_export_requests WHERE request_id=?").bind(requestId).first<{tenant_id:string;router_id:number;requested_by:number;status:string;expires_at_ms:number}>();
+   if(existing){
+    if(existing.tenant_id!==tenant||existing.router_id!==routerId||existing.requested_by!==actor.staffId||!["pending","stored"].includes(existing.status))return reply({success:false,error:"Scheduled export requires review; it will not be replayed."},409);
+    return reply({success:true,request_id:requestId,expires_at_ms:existing.expires_at_ms},201);
+   }
+  }
   const result=await env.DB.batch([
    env.DB.prepare("UPDATE mikrotik_v7_export_requests SET status='cancelled',completed_at_ms=? WHERE tenant_id=? AND router_id=? AND status='pending' AND expires_at_ms<=?").bind(now,tenant,routerId,now),
-   env.DB.prepare("INSERT INTO mikrotik_v7_export_requests(tenant_id,router_id,request_id,requested_by,requested_at_ms,expires_at_ms) SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM mikrotik_v7_export_requests WHERE tenant_id=? AND router_id=? AND status IN ('pending','receiving','uncertain'))").bind(tenant,routerId,requestId,actor.staffId,now,now+300000,tenant,routerId),
+   env.DB.prepare("INSERT INTO mikrotik_v7_export_requests(tenant_id,router_id,request_id,requested_by,requested_at_ms,expires_at_ms) SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM mikrotik_v7_export_requests WHERE tenant_id=? AND router_id=? AND status IN ('pending','receiving','uncertain'))"+(scheduledRequestId?" AND "+scheduleExecutionSql("mikrotik","?","?","?"):"")).bind(tenant,routerId,requestId,actor.staffId,now,now+300000,tenant,routerId,...(scheduledRequestId?[requestId,tenant,routerId]:[])),
    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT ?,'router.export.request','backup','mikrotik_router',?,? WHERE EXISTS(SELECT 1 FROM mikrotik_v7_export_requests WHERE tenant_id=? AND router_id=? AND request_id=? AND status='pending')").bind(actor.staffId,String(routerId),JSON.stringify({request_id:requestId,expires_at_ms:now+300000}),tenant,routerId,requestId)
   ]);
   if(result.length!==3||!result.every(r=>r.success)||Number(result[1].meta.changes)!==1||Number(result[2].meta.changes)!==1)return reply({success:false,error:"Another export is pending or needs recovery review."},409);

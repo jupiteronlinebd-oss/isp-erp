@@ -12,7 +12,7 @@ import {hardwareRouteRights,hardwareRights,hardwareAllowed,type HardwareRight} f
 import {PageWidgets,PublishedMenu,PublishedRules,themeVariables} from "./components/PublishedUi";
 import "./styles/ui-customizer.css";
 import {navGroups} from "./lib/ui-navigation";
-import { NetworkManagementNav, isNetworkManagementPath } from "./components/NetworkManagementNav";
+import { NetworkManagementNav, NetworkWorkspaceNav, isNetworkManagementPath } from "./components/NetworkManagementNav";
 import { AppearanceShortcut, UnifiedAppShell } from "./components/ThemeAppearanceProvider";
 import "./styles/theme-tokens.css";
 import {AppearanceModeToggle, ErpAppearance} from "./components/ErpAppearance";
@@ -153,8 +153,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     ? await import("./lib/android-download.server").then(m=>m.androidDownloadLink(runtime,request)).catch(()=>null) : null;
   const collectorManager = session.role==="super_admin" && await import("./lib/collector-profiles.server").then(m=>m.canManageCollector(env as AuthEnv,session));
   const collectorOperator = session.role==="super_admin" && await import("./lib/collector-profiles.server").then(m=>m.canOperateCollector(env as AuthEnv,session));
-  const showCollectorShortcut = !!projection && collectorManager && !menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/network/collector")||n.routeKey===routeKey("/network/collector/ubuntu"));
-  return { collectorManager,collectorOperator,showCollectorShortcut,androidDownload,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
+  return { collectorManager,collectorOperator,androidDownload,enterpriseRoutes,contextualMenu,hiddenMenuPaths,menuTokens,devicesVisible,showBackupShortcut:!!projection&&!menuNodes(menuSource?.config.navigation.items??[]).some(n=>n.routeKey===routeKey("/backup-settings")),
     showMenuManager:!!projection&&hasPermission(session,"ui.customize")&&menuNodes(projection.navigation.items).some(n=>n.routeKey===routeKey("/settings/customizer")),hardware,showNocDesk,smsModuleEnabled:await isSmsModuleEnabled(env.DB),language,ui:uiSnapshot?projection:null,brand,portalStudio:null,appearance, stats:{openTickets:readSupport?stats?.openTickets??null:null,
     unpaidInvoices:readBilling?stats?.unpaidInvoices??null:null},
     subscription:subscription?.enabled ? subscription : null,sessionRole:session.role,assignedRoleNames:assignedRoles,staffPhotoId:photo?.id??null,staffName:session.name,staffEmail:session.email,sessionPermissions:session.permissions };
@@ -486,6 +485,7 @@ export default function App() {
                   <div className="j-subnav">{item.children.filter(child=>{
                       if(item.to==="/support"&&(!menuVisible(item.to)||!menuVisible(child.to)))return false;
                       if(child.to==="/modules/sms"&&!smsEnabled)return false;
+                      if(child.to==="/network/collector"||child.to==="/network/collector/ubuntu")return hardwareVisible(child.to);
                       if(child.to.startsWith("/settings/list-layout/"))return sessionPermissions.includes("*")||sessionPermissions.includes("settings.list_layout.manage");
                       if(child.to==="/settings/customizer")return sessionPermissions.includes("*")||sessionPermissions.includes("ui.customize");
                       if(child.to==="/settings/invoice-brand")return sessionPermissions.includes("*")||sessionPermissions.includes("settings.invoice_brand.manage");
@@ -536,12 +536,6 @@ export default function App() {
               ))}
             </section>
           ))}
-          {rootData && "showCollectorShortcut" in rootData && rootData.showCollectorShortcut && <details className="j-nav-parent" open={location.pathname==="/network/collector"||location.pathname==="/network/collector/ubuntu"}>
-            <summary data-menu-key="collector">{t("Collector")}</summary>
-            <div className="j-subnav">
-              <NavLink end to="/network/collector" data-menu-key="collector-profiles">{t("Vendor MIB & device profiles")}</NavLink>
-            </div>
-          </details>}
           {rootData && "showBackupShortcut" in rootData && rootData.showBackupShortcut && (sessionRole === "admin" || sessionRole === "super_admin" || sessionPermissions.includes("backup.view")) && <section className="j-nav-group">
             <div className="j-nav-label">SYSTEM</div>
             <NavLink to="/backup-settings"><span className="j-nav-icon">▣</span>{t("Backup & Recovery")}</NavLink>
@@ -583,6 +577,8 @@ export default function App() {
           : <NavLink className="j-account-button" to="/login">{t("Sign in")} →</NavLink>}</div>
         </header>
         <main className="j-content" data-network-page={networkWorkspaceActive||undefined}><UiLanguageContext.Provider value={uiLanguage}>
+          {networkWorkspaceActive&&sessionRole&&<NetworkWorkspaceNav allowed={hardwareVisible} role={sessionRole} permissions={sessionPermissions} lang={uiLanguage}
+            items={rootData&&"contextualMenu" in rootData&&rootData.contextualMenu?visibleMenu(rootData.contextualMenu):ui?.customNav?visibleMenu(ui.navigation.items):undefined}/>}
           {location.pathname === "/modules/settings" && canEditAppearance && <section id="appearance-display" className="appearance-settings-entry">
             <AppearanceShortcut label={appearanceLabel} description={appearanceHint}/>
           </section>}

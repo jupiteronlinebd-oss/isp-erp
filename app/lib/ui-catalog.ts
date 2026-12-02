@@ -1,7 +1,7 @@
 import {canonicalMenu,menuAliases} from "./sidebar-menu";
 import defaults from "../../docs/white-label/jupiter-defaults.json";
 import type { UiConfig,UiNavItem,UiLabel,UiBrand } from "./ui-types";
-import {navGroups,mikrotikDestinations,networkSections,type NavItem} from "./ui-navigation";
+import {navGroups,mikrotikDestinations,networkSections,networkContextualLinks,type NavItem} from "./ui-navigation";
 import {translateText} from "../locales";
 
 export const defaultLoginDesign=defaults.branding.loginDesign;
@@ -11,6 +11,7 @@ export const routeKey=(path:string)=>path==="/"?"dashboard":path.replace(/^\//,"
 const allRoutes=new Map<string,{path:string;name:string}>();
 function catalog(items:NavItem[]){for(const item of items){allRoutes.set(routeKey(item.to),{path:item.to,name:item.label});if(item.children)catalog(item.children);}}
 navGroups.forEach(group=>catalog(group.items));
+catalog(networkContextualLinks);
 // Preserve published widget destinations and existing bookmarks for the existing telemetry URLs.
 for(const tab of mikrotikDestinations.slice(1)){
   allRoutes.set(routeKey(tab.to),{path:tab.to,name:tab.label});
@@ -55,14 +56,14 @@ function seedMenu(){
     "/modules/inventory":"menu","/modules/accounting":"money","/modules/reports":"chart","/modules/settings":"settings"
   };
   const visit=(items:NavItem[],prefix:string):UiNavItem[]=>items.map((item,i)=>{
-    const key=prefix+"."+(item.catalogIndex??i);
+    const key=item.menuKey??prefix+"."+(item.catalogIndex??i);
     if(item.to==="/network"&&item.children){
       return {key,label:label(item.label),icon:"network",routeKey:null,visible:true,children:networkSections.map(section=>({
         key:section.key,label:label(section.label,section.bn),icon:"menu",routeKey:null,visible:true,
         children:section.items.map(link=>({key:link.key,label:label(link.label,link.bn),icon:"link",routeKey:routeKey(link.to),visible:true,children:[]}))
       }))};
     }
-    return {key,label:label(item.label),icon:categoryIcons[item.to] || "link",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
+    return {key,label:label(item.label,item.bn),icon:categoryIcons[item.to] || "link",routeKey:routeKey(item.to),visible:true,children:visit(item.children||[],key)};
   });
   const roots=navGroups.flatMap((group,i)=>visit(group.items,"nav"+i));
   const parents:Record<string,string>={
@@ -74,6 +75,10 @@ function seedMenu(){
     const key=routeKey(path);
     parent?.children.push({key:"link."+key,label:label(name),icon:"link",routeKey:key,visible:true,children:[]});
   }
+  // These nodes are visibility/capability metadata for Collector context links.
+  // PublishedMenu deliberately omits their routes from the sidebar.
+  const settings=roots.find(item=>item.routeKey==="modules-settings");
+  for(const link of networkContextualLinks)settings?.children.push({key:link.key,label:label(link.label,link.bn),icon:"link",routeKey:routeKey(link.to),visible:true,children:[]});
   return roots;
 }
 // Stable capability keys from the former duplicate shortcuts. These are
@@ -81,6 +86,8 @@ function seedMenu(){
 const retired:Record<string,string[]>={
  "network":["nav0.4"],"network-packet-loss":["nav0.4.4.3"],
  "network-devices":["nav0.4.7"],"modules-mikrotik-telemetry-live":["nav0.4.4.1"],
+ "network-collector":["nav0.4.settings","nav0.4"],"network-collector-ubuntu":["nav0.4.settings","nav0.4"],
+ "network-ip-management":["nav0.4.settings","nav0.4"],"settings-upstream-failover":["nav0.4.settings","nav0.4"],
  "settings-payments":["nav0.11.14","nav0.12"],"settings-customizer":["nav0.11.15"],
  "security-geofence":["nav0.11.16"],settings:["nav0.11.17"],"configuration-package":["nav0.11.18"],
  "modules-mikrotik":["nav0.11.19","nav0.13","nav0.4.4.0"],"settings-billing-grace":["nav0.11.20"],

@@ -58,6 +58,14 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  assert.equal((await setup({revision:1,test:true,request_id:requestId})).id,requestId);
  assert.equal((await setup({revision:1,test:true,request_id:crypto.randomUUID()})).id,requestId);
  assert.deepEqual({...await activeInspectorCount(db,s.tenant,"a".repeat(64))},{assigned:1,active:0});
+ const {collectorControlKey,collectorControlDefaults,collectorDevicePrefix}=require("../app/lib/collector-policy.server.ts");
+ raw.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run(collectorControlKey,JSON.stringify({...collectorControlDefaults(),enabled:false}));
+ assert.equal((await host({op:"poll"})).task,null);
+ assert.deepEqual({...await activeInspectorCount(db,s.tenant,"a".repeat(64))},{assigned:0,active:0});
+ raw.prepare("UPDATE settings SET value=? WHERE key=?").run(JSON.stringify(collectorControlDefaults()),collectorControlKey);
+ raw.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run(collectorDevicePrefix+"inspector."+id,"0");
+ assert.equal((await host({op:"poll"})).task,null);
+ raw.prepare("UPDATE settings SET value='1' WHERE key=?").run(collectorDevicePrefix+"inspector."+id);
  const claim=(await host({op:"poll"})).task;assert.equal(claim.community,"fixture-read");assert.equal(claim.sysName,enable.sysName);
  assert.equal((await host({op:"poll"})).task,null);
  const ack={op:"ack",device:id,lease:claim.lease,result:"read",sysName:"fixture",sysObject:enable.sysObject,ticks:32100};
@@ -95,6 +103,103 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await host({op:"ack",device:nat.id,lease:natTask.lease,result:"timeout"});
  assert.equal((await inspectorStatus(env,s.tenant,publicDevice)).lastResult,"timeout");
  await configureInspector(env,s.tenant,1,publicDevice,{enabled:false,revision:1});
+ // The enrolled host protocol takes over only its POP's approved read grants.
+ // Execute real route auth, selection and final SQL fences against SQLite.
+ const {hostMachine}=require("../app/lib/collector-operations.server.ts");
+ const {collectorNodeSelection}=require("../app/lib/collector-policy.server.ts");
+ raw.exec("CREATE TABLE collector_hosts(tenant_id TEXT,id TEXT,pop_id INTEGER,enabled INTEGER,token_hash TEXT,last_seen_at TEXT,capabilities TEXT,PRIMARY KEY(tenant_id,id))");
+ const primary=crypto.randomUUID(),backup=crypto.randomUUID(),foreign=crypto.randomUUID();
+ const primaryKey="5".repeat(64),backupKey="6".repeat(64),foreignKey="7".repeat(64),caps=JSON.stringify(["inspector-snmp-read"]);
+ for(const [owner,node,pop,key] of [[s.tenant,primary,1,primaryKey],[s.tenant,backup,1,backupKey],["other",foreign,1,foreignKey]])
+   raw.prepare("INSERT INTO collector_hosts VALUES(?,?,?,1,?,CURRENT_TIMESTAMP,?)").run(owner,node,pop,await digestHex(key),caps);
+ const managed={...collectorControlDefaults(),primary_node_id:primary,backup_node_id:backup,failover_enabled:true};
+ const saveManaged=value=>raw.prepare("UPDATE settings SET value=? WHERE key=?").run(JSON.stringify(value),collectorControlKey);
+ const nodeCall=(node,key,b,installation=env)=>hostMachine(new Request("https://erp.example/api/collector/node",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+key},body:JSON.stringify({node,...b})}),installation);
+ const from=async(node,key,b)=>(await nodeCall(node,key,b)).json();
+ const primaryPoll=()=>from(primary,primaryKey,{op:"inspector-poll"}),backupPoll=()=>from(backup,backupKey,{op:"inspector-poll"});
+ const grantKey="nms.oracle.inspector."+s.tenant+"."+id;
+ const due=()=>raw.prepare("UPDATE settings SET value=json_set(value,'$.due',0) WHERE key=?").run(grantKey);
+ const readAck=task=>({op:"inspector-ack",device:task.device,lease:task.lease,result:"read",sysName:task.sysName,sysObject:task.sysObject,ticks:43210});
+ raw.prepare("UPDATE network_olt_switches SET pop_id=1 WHERE id=?").run(id);
+ await configureInspector(env,s.tenant,1,await ownDevice(db,s,id),enable);
+ saveManaged(managed);
+ await assert.rejects(nodeCall(primary,backupKey,{op:"inspector-poll"}),status(401));
+ await assert.rejects(nodeCall(foreign,foreignKey,{op:"inspector-poll"}),status(401));
+ assert.equal((await backupPoll()).task,null);
+ assert.equal((await host({op:"poll"})).task,null);
+ const primaryTask=(await primaryPoll()).task;
+ assert.equal(primaryTask.device,id);assert.equal(primaryTask.community,"fixture-read");
+ assert.ok(!JSON.stringify(primaryTask).includes("fixture-write"));assert.ok(primaryTask.expires_ms>Date.now());
+ assert.equal((await primaryPoll()).task,null);
+ raw.prepare("UPDATE collector_hosts SET last_seen_at=datetime('now','-4 minutes') WHERE id=?").run(primary);
+ assert.equal((await backupPoll()).task,null); // an unknown active lease is never replayed
+ await assert.rejects(from(primary,primaryKey,readAck(primaryTask)),status(409));
+ due();
+ const backupTask=(await backupPoll()).task;assert.equal(backupTask.device,id);
+ await assert.rejects(from(primary,primaryKey,readAck(primaryTask)),status(409));
+ assert.equal((await from(backup,backupKey,readAck(backupTask))).accepted,true);
+ await assert.rejects(from(backup,backupKey,readAck(backupTask)),status(409));
+ // A recovered primary fences an outstanding backup receipt and wins the next due read.
+ due();const returningTask=(await backupPoll()).task;
+ raw.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").run(primary);
+ await assert.rejects(from(backup,backupKey,readAck(returningTask)),status(409));
+ assert.equal((await primaryPoll()).task,null);
+ due();const recoveredTask=(await primaryPoll()).task;assert.equal(recoveredTask.device,id);
+ assert.equal((await from(primary,primaryKey,readAck(recoveredTask))).accepted,true);
+ // Stopping only the polling service removes its capability, not its enrollment.
+ raw.prepare("UPDATE collector_hosts SET capabilities='[]' WHERE id=?").run(primary);
+ const stopped=await collectorNodeSelection(db,s.tenant,managed);
+ assert.equal(stopped.selected_node_id,backup);assert.equal(stopped.automatic_handover_available,true);
+ due();const stoppedTask=(await backupPoll()).task;assert.equal(stoppedTask.device,id);
+ assert.equal((await from(backup,backupKey,readAck(stoppedTask))).accepted,true);
+ raw.prepare("UPDATE collector_hosts SET capabilities=? WHERE id=?").run(caps,primary);
+ assert.equal((await collectorNodeSelection(db,s.tenant,managed)).selected_node_id,primary);
+ // Master and device OFF prevent both new grants and a late managed-node ACK.
+ due();const pausedTask=(await primaryPoll()).task;
+ raw.prepare("UPDATE settings SET value='0' WHERE key=?").run(collectorDevicePrefix+"inspector."+id);
+ await assert.rejects(from(primary,primaryKey,readAck(pausedTask)),status(409));
+ assert.equal((await primaryPoll()).task,null);
+ raw.prepare("UPDATE settings SET value='1' WHERE key=?").run(collectorDevicePrefix+"inspector."+id);
+ saveManaged({...managed,enabled:false});assert.equal((await primaryPoll()).task,null);
+ await assert.rejects(from(primary,primaryKey,readAck(pausedTask)),status(409));saveManaged(managed);
+ // Neither a different POP nor a different installation can become the backup.
+ raw.prepare("UPDATE collector_hosts SET last_seen_at=datetime('now','-4 minutes') WHERE id=?").run(primary);
+ raw.prepare("UPDATE collector_hosts SET pop_id=2 WHERE id=?").run(backup);
+ assert.equal((await collectorNodeSelection(db,s.tenant,managed)).selected_node_id,null);assert.equal((await backupPoll()).task,null);
+ raw.prepare("UPDATE collector_hosts SET pop_id=1 WHERE id=?").run(backup);
+ saveManaged({...managed,backup_node_id:foreign});assert.equal((await backupPoll()).task,null);saveManaged(managed);
+ // Simulate the primary recovering after selection but before the atomic claim/ACK.
+ const recoveringDb={...db,prepare(query){
+   const statement=db.prepare(query);
+   if(query.startsWith("SELECT id,pop_id,enabled,token_hash IS NOT NULL AS enrolled")){
+     const all=statement.all.bind(statement);
+     statement.all=()=>{const result=all();raw.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").run(primary);return result};
+   }
+   return statement;
+ }};
+ due();const beforeRace=raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value;
+ assert.equal((await (await nodeCall(backup,backupKey,{op:"inspector-poll"},{...env,DB:recoveringDb})).json()).task,null);
+ assert.equal(raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value,beforeRace);
+ raw.prepare("UPDATE collector_hosts SET last_seen_at=datetime('now','-4 minutes') WHERE id=?").run(primary);
+ const raceAck=(await backupPoll()).task;
+ const beforeAckRace=raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value;
+ await assert.rejects(nodeCall(backup,backupKey,readAck(raceAck),{...env,DB:recoveringDb}),status(409));
+ assert.equal(raw.prepare("SELECT value FROM settings WHERE key=?").get(grantKey).value,beforeAckRace);
+ raw.prepare("UPDATE collector_hosts SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?").run(primary);
+ // Other POPs keep their existing Oracle path; public DST NAT keeps v3 + pinned identity.
+ await configureInspector(env,s.tenant,1,await ownDevice(db,s,id),{enabled:false,revision:1});
+ await configureInspector(env,s.tenant,1,publicDevice,natGrant);
+ const otherPopTask=(await host({op:"poll"})).task;assert.equal(otherPopTask.device,nat.id);
+ await host({op:"ack",device:nat.id,lease:otherPopTask.lease,result:"timeout"});
+ raw.prepare("UPDATE network_olt_switches SET pop_id=1 WHERE id=?").run(nat.id);
+ await configureInspector(env,s.tenant,1,await ownDevice(db,s,nat.id),natGrant);
+ const managedNat=(await primaryPoll()).task;
+ assert.equal(managedNat.device,nat.id);assert.equal(managedNat.access,"dst_nat");assert.equal(managedNat.port,18161);
+ assert.equal(managedNat.version,"3");assert.equal(managedNat.usm.privProtocol,"DES");assert.equal(managedNat.community,undefined);
+ assert.equal((await from(primary,primaryKey,{...readAck(managedNat),result:"timeout"})).accepted,true);
+ await configureInspector(env,s.tenant,1,await ownDevice(db,s,nat.id),{enabled:false,revision:1});
+ saveManaged(collectorControlDefaults());
+ raw.prepare("UPDATE network_olt_switches SET pop_id=NULL WHERE id=?").run(id);
  const stored=raw.prepare('SELECT * FROM network_olt_switches WHERE id=?').get(id);
  assert.match(stored.snmp_ro_community_enc,/^nms1\./);assert.ok(!JSON.stringify(stored).includes('fixture-write'));
  assert.ok(!JSON.stringify(await ownDevice(db,s,id)).includes('nms1.'));
@@ -135,5 +240,5 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await mutate(env,s,id,'delete',{revision:4});
  await assert.rejects(agent('poll'),status(403));
  assert.equal(raw.prepare('SELECT name FROM erp_mikrotik_routers WHERE id=12').get().name,'protected');
- console.log('PASS additive migration replay, scoped CRUD, immutable ERP router, encrypted credentials, collector enrollment and stale leases, idempotent readback and fail-closed SNMP mode');
+ console.log('PASS scoped CRUD and existing protocol compatibility; managed read auth, same-POP failover/failback, lease/selection races, pause gates, fixed read credentials and public SNMPv3 path.');
 })().catch(e=>{console.error(e);process.exitCode=1});

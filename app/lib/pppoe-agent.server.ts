@@ -72,14 +72,22 @@ export async function handlePppoeAgentSetup(request:Request,env:DbEnv,session:St
  return json({success:true,router_id:id,webhook_name:name,token,warning:"Copy this one-time agent key now. Rotating an existing agent stops its old key until the router script is updated."});
 }
 
+/** Read-only credential check, shared by the command and installer transports. */
+export async function authenticatePppoeAgentRequest(request:Request,env:DbEnv,id:number){
+ if(!Number.isSafeInteger(id)||id<=0)return null;
+ const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
+ if(!match)return null;
+ const row=await env.DB.prepare("SELECT a.token_hash,a.webhook_name,ir.id AS telemetry_router_id,ir.mikrotik_router_id AS linked_inventory_router_id FROM mikrotik_pppoe_agents a JOIN network_ingest_routers ir ON ir.id=a.router_id AND ir.is_active=1 WHERE a.router_id=?").bind(id).first<{token_hash:string;webhook_name:string;telemetry_router_id:number;linked_inventory_router_id:number|null}>();
+ if(!row||!safeEqual(await hash(match[1]),row.token_hash))return null;
+ return row;
+}
+
 /** Outbound HTTPS RouterOS control pull/ACK; independent of telemetry bearer. */
 export async function handlePppoeAgentWebhook(request:Request,env:DbEnv,id:number):Promise<Response>{
  if(!Number.isSafeInteger(id)||id<=0)return json({success:false,error:"Invalid router"},400);
  if(request.method!=="GET"&&request.method!=="POST")return json({success:false,error:"Method not allowed"},405);
- const match=(request.headers.get("Authorization")||"").match(/^Bearer ([0-9a-f]{64})$/i);
- if(!match)return json({success:false,error:"Unauthorized"},401);
- const row=await env.DB.prepare("SELECT a.token_hash,ir.id AS telemetry_router_id,ir.mikrotik_router_id AS linked_inventory_router_id FROM mikrotik_pppoe_agents a JOIN network_ingest_routers ir ON ir.id=a.router_id AND ir.is_active=1 WHERE a.router_id=?").bind(id).first<{token_hash:string;telemetry_router_id:number;linked_inventory_router_id:number|null}>();
- if(!row||!safeEqual(await hash(match[1]),row.token_hash))return json({success:false,error:"Unauthorized"},401);
+ const row=await authenticatePppoeAgentRequest(request,env,id);
+ if(!row)return json({success:false,error:"Unauthorized"},401);
  await env.DB.prepare("UPDATE mikrotik_pppoe_agents SET last_seen_at=datetime('now') WHERE router_id=?").bind(id).run();
  // A CGNAT-only router can check in before exact customer-to-router mapping.
  // Return an empty queue rather than generating RouterOS retries or applying changes.
@@ -91,6 +99,6 @@ export async function handlePppoeAgentWebhook(request:Request,env:DbEnv,id:numbe
  if(!(request.headers.get("Content-Type")||"").toLowerCase().includes("application/json"))return json({success:false,error:"JSON required"},415);
  const raw=await request.text();
  if(raw.length>4096)return json({success:false,error:"ACK too large"},413);
- let body:unknown;try{body=JSON.parse(raw);}catch{return json({success:false,error:"Malformed JSON"},400);}
+ let body:unknown;try{body=JSON.parse(raw);}catch{return json({success:false,error:"Malformed JSON",error_code:"malformed_json"},400);}
  return acknowledgeConnectionCommand(env.DB,Number(row.telemetry_router_id),body);
 }
