@@ -625,12 +625,19 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
   // router failures, overwrite current desired states, or touch credentials.
   // Each restored command is still validated against current customer mapping
   // and its current desired ON/OFF state before being sent to RouterOS.
+  // Recover only the latest command for a customer and only if no work is open.
+  // Updating every failed historical row collides with the one-open-command
+  // index; reviving older rows after completion would also replay superseded work.
   if (supportsProfileWarning) {
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
       WHERE router_id=? AND status='failed' AND
         (instr(lower(last_error), 'selected pppoe profile is not in the latest profile sync')=1
          OR instr(lower(last_error), 'no mikrotik pppoe profile is mapped to this client')=1)
+        AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands newer
+          WHERE newer.router_id=mikrotik_agent_commands.router_id
+            AND newer.customer_id=mikrotik_agent_commands.customer_id
+            AND (newer.id>mikrotik_agent_commands.id OR newer.status IN ('pending','claimed')))
         ${operationMetadata?"AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id)":""}`)
       .bind(identity.routerId).run();
   }

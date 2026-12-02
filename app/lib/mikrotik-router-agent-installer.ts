@@ -788,7 +788,43 @@ function canonicalMonitorSource(endpoint:string,token:string):string {
 :if ([:len $gmtMinutes]=1) do={ :set gmtMinutes ("0" . $gmtMinutes) }
 :local stamp ($isoDate . "T" . $t . $gmtSign . $gmtHours . ":" . $gmtMinutes)`;
  const snapshot=String.raw`:local meta [:serialize to=json value={"event_id"=("meta-" . $eventBase);"event_type"="router_snapshot";timestamp=[:tostr $stamp];identity=[:tostr $identity];"board_name"=[:tostr $board];"routeros_version"=[:tostr $version];uptime=[:tostr $uptime];"cpu_load"=$cpu;"free_memory"=$free;"total_memory"=$total} options=json.no-string-conversion]`;
- let canonical=lines.map(line=>line===stamp?clock:line===snapshots[0]?snapshot:line).join("\n");
+ const oldTraffic=String.raw`:global jupiterTrafficRx 0
+:global jupiterTrafficTx 0
+/interface monitor-traffic aggregate once do={ :global jupiterTrafficRx; :global jupiterTrafficTx; :set jupiterTrafficRx $"received-bits-per-second"; :set jupiterTrafficTx $"sent-bits-per-second" }
+:local trafficRx [:tonum $jupiterTrafficRx]
+:local trafficTx [:tonum $jupiterTrafficTx]
+:local trafficEvent ("{\"event_id\":\"traffic-" . $eventBase . "\",\"event_type\":\"traffic_sample\",\"timestamp\":\"" . $stamp . "\",\"interface_name\":\"aggregate\",\"rx_bps\":" . $trafficRx . ",\"tx_bps\":" . $trafficTx . "}")
+/tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$trafficEvent check-certificate=yes output=none`;
+ if(base.split(oldTraffic).length!==2)throw Error("Canonical traffic source boundary changed.");
+ // Current RouterOS uses rx/tx callback names. Keep a typed pair fallback for
+ // older v7 output, but never turn an absent sample into zero or invalid JSON.
+ const traffic=String.raw`:global jupiterTrafficRx ""
+:global jupiterTrafficTx ""
+:onerror trafficReadError in={
+ /interface monitor-traffic aggregate once do={
+  :global jupiterTrafficRx
+  :global jupiterTrafficTx
+  :local sampleRx $"rx-bits-per-second"
+  :local sampleTx $"tx-bits-per-second"
+  :if (([:typeof $sampleRx]!="num") || ([:typeof $sampleTx]!="num")) do={
+   :set sampleRx $"received-bits-per-second"
+   :set sampleTx $"sent-bits-per-second"
+  }
+  :set jupiterTrafficRx $sampleRx
+  :set jupiterTrafficTx $sampleTx
+ }
+} do={ :set jupiterTrafficRx ""; :set jupiterTrafficTx "" }
+:local trafficRx $jupiterTrafficRx
+:local trafficTx $jupiterTrafficTx
+:local trafficValid false
+:if (([:typeof $trafficRx]="num") && ([:typeof $trafficTx]="num")) do={
+ :if (($trafficRx>=0) && ($trafficTx>=0) && ($trafficRx<=1000000000000) && ($trafficTx<=1000000000000)) do={ :set trafficValid true }
+}
+:if ($trafficValid=true) do={
+ :local trafficEvent [:serialize to=json value={"event_id"=("traffic-" . $eventBase);"event_type"="traffic_sample";timestamp=[:tostr $stamp];"interface_name"="aggregate";"rx_bps"=$trafficRx;"tx_bps"=$trafficTx} options=json.no-string-conversion]
+ :onerror trafficPostError in={ /tool fetch url=$endpoint mode=https http-method=post http-header-field=("Authorization: Bearer " . $token . ",Content-Type: application/json,User-Agent: Mozilla/5.0 (MikroTik-RouterOS-7)") http-data=$trafficEvent check-certificate=yes output=none } do={ :log warning "JOS ERP traffic_upload_unavailable" }
+} else={ :log warning "JOS ERP traffic_sample_unavailable" }`;
+ let canonical=lines.map(line=>line===stamp?clock:line===snapshots[0]?snapshot:line).join("\n").replace(oldTraffic,traffic);
  // The shared v6/reference source stays unchanged. Only the canonical v7
  // monitor inserts each IPAM row as an array element rather than merging keys.
  for(const [name,expected] of Object.entries({peers:1,leases:1,sessions:1,nets:2,queues:1,rules:1})){

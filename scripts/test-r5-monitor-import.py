@@ -3,6 +3,7 @@ import functools
 import hashlib
 import http.server
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -24,6 +25,32 @@ fixture_origin = "https://10.0.2.100"
 control_token = "josmt_" + "c" * 64
 monitor_token = "d" * 64
 fixture_username = "fixture-canonical-client"
+checkpoint_phases = frozenset({"legacy-monitor", "canonical-install", "canonical-create-default",
+                               "canonical-disable", "canonical-enable", "inventory-601",
+                               "sessions-5000", "canonical-overlap", "canonical-monitor-graph"})
+active_checkpoint = None
+
+
+def checkpoint(phase, outcome):
+    """Only bounded check IDs may enter the existing Oracle QA release audit."""
+    global active_checkpoint
+    if phase not in checkpoint_phases or outcome not in {"started", "passed", "failed"}:
+        return
+    if outcome == "started":
+        active_checkpoint = phase
+    elif active_checkpoint == phase:
+        active_checkpoint = None
+    directory = os.environ.get("STATE_DIRECTORY", "")
+    revision = os.environ.get("VITE_JUPITERBD_RELEASE_SHA", "")
+    if directory != "/var/lib/jupiter-oracle-qa" or not re.fullmatch(r"[a-f0-9]{40}", revision):
+        return
+    try:
+        subprocess.run(["/usr/bin/python3", "-I", "/usr/local/lib/jupiter-oracle-deploy/events.py",
+                        directory, revision, "chr-check", outcome, phase],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=3, check=True)
+    except (OSError, subprocess.SubprocessError):
+        print("Warning: CHR checkpoint reporting unavailable", file=sys.stderr, flush=True)
 
 
 def generate_canonical_fixture(directory):
@@ -128,6 +155,7 @@ class CanonicalFixture:
         self.batches = {}
         self.completed = []
         self.monitor_events = []
+        self.graph_enabled = False
         self.hold_next_poll = False
         self.poll_entered = threading.Event()
         self.poll_release = threading.Event()
@@ -295,7 +323,7 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
             try:
                 self.fixture_auth(monitor_token)
                 self.fixture_response({"success": True, "targets": [], "ipam": False,
-                    "collection": {"monitoring": False, "ping": False, "graph": False, "discovery": False}})
+                    "collection": {"monitoring": False, "ping": False, "graph": canonical_fixture.graph_enabled, "discovery": False}})
             except AssertionError as error:
                 self.fixture_failure(error)
             return
@@ -338,6 +366,12 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
                         response = canonical_fixture.ack(body)
                 elif self.path == "/api/network-ingest/7":
                     assert isinstance(body.get("event_type"), str), "Typed telemetry envelope"
+                    if body["event_type"] == "traffic_sample":
+                        assert body.get("interface_name") == "aggregate", "Canonical aggregate series identity"
+                        assert isinstance(body.get("event_id"), str) and body["event_id"].startswith("traffic-"), "Typed traffic event ID"
+                        assert isinstance(body.get("timestamp"), str) and len(body["timestamp"]) > 15, "Typed traffic timestamp"
+                        assert all(type(body.get(key)) is int and 0 <= body[key] <= 1000000000000
+                                   for key in ("rx_bps", "tx_bps")), "Traffic requires real bounded numbers, never missing/quoted/null rates"
                     canonical_fixture.monitor_events.append(body)
                     response = {"success": True}
                 else:
@@ -395,6 +429,7 @@ def require_output(line, expected, timeout=90):
 
 
 try:
+    checkpoint("legacy-monitor", "started")
     guest.expect(r"(?i)login:")
     guest.send("admin+ct\r")
     guest.expect(r"(?i)password:")
@@ -497,10 +532,12 @@ try:
     require_output(digest, "true")
     verify_intervals("15s", "30s")
     print("Install, repeat import, and restoration of source and both original intervals passed")
+    checkpoint("legacy-monitor", "passed")
 
     # The names below were created above in this disposable guest. Its original
     # fake agent (:put 1) intentionally is not an upgradeable canonical writer.
     # Remove only these owned fixtures after their restoration assertions pass.
+    checkpoint("canonical-install", "started")
     for name in (agent_name, monitor_name, "r5-test"):
         command(f'/system scheduler remove [find where name="{name}"]')
     for name in (agent_name, monitor_name, "r5-fixture"):
@@ -525,11 +562,14 @@ try:
     verify_intervals("15s", "30s")
     require_output(':put ("fixture-setup-files=" . [:len [/file find where name~"^jupiter-setup-7-"]])', "fixture-setup-files=0")
     print("Canonical1.24 real one-line TLS fetch/import/reinstall, source hashes and scheduler preservation passed", flush=True)
+    checkpoint("canonical-install", "passed")
 
     # Native /ppp secret mutations are restricted to the synthetic name. There
     # is no active PPP session in this guest, so these checks make no Kick claim.
     command(':global josPppoeInventoryUptime; :set josPppoeInventoryUptime "fixture-recapture"; :global josPppoeInventoryAttempt; :set josPppoeInventoryAttempt "fixture-recapture"')
     for version, enabled, profile in ((1, True, "fixture-missing-profile"), (2, False, "default"), (3, True, "default")):
+        phase = {1: "canonical-create-default", 2: "canonical-disable", 3: "canonical-enable"}[version]
+        checkpoint(phase, "started")
         canonical_fixture.queue(version, enabled, profile)
         command(f"/system script run {agent_name}", timeout=150)
         with canonical_fixture.lock:
@@ -538,6 +578,8 @@ try:
             assert canonical_fixture.acks[-1]["control_version"] == version, "Ordered fixture ACK versions"
         require_output(f':put [/ppp secret get [find where name="{fixture_username}"] disabled]', "false" if enabled else "true")
         require_output(f':put [/ppp secret get [find where name="{fixture_username}"] profile]', "default")
+        checkpoint(phase, "passed")
+    checkpoint("inventory-601", "started")
     with canonical_fixture.lock:
         inventory = [batch for batch in canonical_fixture.completed if batch["stream"] == "inventory"]
         assert inventory, "Real >500-secret inventory must commit through bounded native pages"
@@ -552,10 +594,12 @@ try:
     verified_logs = command('/log print without-paging where message="JOS ERP pppoe_ack_verified"')
     assert verified_logs.count("JOS ERP pppoe_ack_verified") >= 3, "Router must verify all three ACK receipts"
     print("Canonical new-secret verified default, Disable, Enable, typed ACKs and complete 601-secret inventory passed", flush=True)
+    checkpoint("inventory-601", "passed")
 
     # Reuse the exact helper prefix from the installed generator for a bounded
     # 5,000-row native session upload. These are synthetic protocol rows only;
     # the fixture returns no operations and cannot certify real session/Kick state.
+    checkpoint("sessions-5000", "started")
     require_output(':put ([/tool fetch url=http://10.0.2.100/canonical-native-probe.txt dst-path=canonical-native-probe.txt as-value]->"status")', "finished")
     command('/system script add name=r5-canonical-native-fixture policy=ftp,read,test source=[/file get canonical-native-probe.txt contents]')
     require_output('/system script run r5-canonical-native-fixture', "CANONICAL-NATIVE-5000-PASSED", timeout=240)
@@ -568,7 +612,9 @@ try:
         assert sessions[0]["summary"] == {"version": 1, "complete": True, "total": 5000, "online": 5000, "disabled": 0}, "Session begin preserves typed synthetic summary"
         assert any(row.get("name") == "default" for row in sessions[0]["profiles"]), "Session commit preserves real profile details"
     print("Native byte/function/array parsing and 5,000 synthetic session rows with adaptive verified pages passed; no live session/Kick claim", flush=True)
+    checkpoint("sessions-5000", "passed")
 
+    checkpoint("canonical-overlap", "started")
     with canonical_fixture.lock:
         prior_polls = canonical_fixture.poll_calls
         canonical_fixture.hold_next_poll = True
@@ -587,13 +633,29 @@ try:
         time.sleep(0.25)
     else:
         raise AssertionError("Owned canonical fixture job did not finish")
+    checkpoint("canonical-overlap", "passed")
+    checkpoint("canonical-monitor-graph", "started")
+    with canonical_fixture.lock:
+        canonical_fixture.graph_enabled = True
+        earlier_traffic = sum(event["event_type"] == "traffic_sample" for event in canonical_fixture.monitor_events)
+    stream_started.clear()
+    command(':execute { /tool fetch url=http://10.0.2.100/traffic-stream output=none }')
+    assert stream_started.wait(8), "Canonical graph fixture traffic did not start"
     command(f"/system script run {monitor_name}", timeout=60)
     with canonical_fixture.lock:
         assert not canonical_fixture.errors, canonical_fixture.errors
         assert canonical_fixture.monitor_events, "The installed monitoring script must reach its authenticated fixture"
-    print("Canonical overlap return and independently authenticated monitoring execution passed", flush=True)
+        traffic = [event for event in canonical_fixture.monitor_events if event["event_type"] == "traffic_sample"]
+        assert len(traffic) > earlier_traffic, "The actual canonical graph:true callback must emit a typed traffic sample"
+        assert traffic[-1]["rx_bps"] > 0 or traffic[-1]["tx_bps"] > 0, "Known fixture traffic must not be replaced by fabricated all-zero rates"
+    print("Canonical overlap return and independently authenticated graph:true monitoring with real typed Ethernet rates passed", flush=True)
+    checkpoint("canonical-monitor-graph", "passed")
 except pexpect.ExceptionPexpect:
+    checkpoint(active_checkpoint, "failed")
     print("Last guest output:", ansi.sub("", guest.before or "")[-700:], file=sys.stderr)
+    raise
+except BaseException:
+    checkpoint(active_checkpoint, "failed")
     raise
 finally:
     canonical_fixture.poll_release.set()
