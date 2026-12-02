@@ -3,6 +3,7 @@ import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
 import {objectIndex,probeDefaults,snmpTestWaitSeconds,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
+import {collectionAllowedSql,collectionDeviceSql,collectionPermitted,type CollectionKind} from "./collector-policy.server";
 type Input=Record<string,unknown>;
 type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
 const seconds=()=>Math.floor(Date.now()/1000);
@@ -34,6 +35,14 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if(!interval||!d.snmp_port||!d.snmp_ro_enabled)return unavailable(409,"Device collection disabled.");
  const now=seconds(),scope=[t,id,d.revision,hash];
  const valid="EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1)";
+ // Reuse the main branch's collection policy at the final SQL boundary as
+ // well as before credential resolution. Never lease or ingest after pause.
+ const inventoryId=/^inventory:[1-9]\d*$/.test(id)?Number(id.slice(10)):null;
+ const identities:[CollectionKind,string|number][]=[["inspector",id]];
+ if(inventoryId!==null)identities.push(["device",inventoryId]);
+ const pollValid=valid+" AND "+collectionAllowedSql("inspector","?")+(inventoryId===null?"":" AND "+collectionDeviceSql("device","?"));
+ const pollScope=[...scope,id,...(inventoryId===null?[]:[inventoryId])];
+ if((b.op==="poll"||b.op==="telemetry")&&!await collectionPermitted(db,identities))return unavailable(409,"Collection is paused for this ISP or device.");
  if(b.op==="poll"){
  // Resolve and seal the scoped read credential before acquiring a job lease.
  // A credential failure must not leave a running operation behind.
@@ -41,14 +50,14 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const envelope=await transportEnvelope(token,id,credentials);
  const lease=crypto.randomUUID();
  const results=await db.batch<Record<string,unknown>>([
- db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND operation='probe' AND status IN ('pending','running') AND "+valid).bind(t,id,d.revision,...scope),
- db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running' AND lease_until<? AND "+valid).bind(t,id,now,...scope),
- db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Device collector did not pick up the test before its deadline' WHERE tenant_id=? AND device_id=? AND revision=? AND operation='probe' AND status='pending' AND requested_at<=? AND "+valid).bind(t,id,d.revision,now-snmpTestWaitSeconds,...scope),
- db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+valid+`
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND operation='probe' AND status IN ('pending','running') AND "+pollValid).bind(t,id,d.revision,...pollScope),
+ db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running' AND lease_until<? AND "+pollValid).bind(t,id,now,...pollScope),
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Device collector did not pick up the test before its deadline' WHERE tenant_id=? AND device_id=? AND revision=? AND operation='probe' AND status='pending' AND requested_at<=? AND "+pollValid).bind(t,id,d.revision,now-snmpTestWaitSeconds,...pollScope),
+ db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+pollValid+`
  AND id=(SELECT id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND operation='probe' AND ?=1
  ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running')
- RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...scope,t,id,d.revision,d.snmp_ro_enabled,t,id),
- db.prepare("SELECT "+valid+" AS authorized").bind(...scope)]);
+ RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...pollScope,t,id,d.revision,d.snmp_ro_enabled,t,id),
+ db.prepare("SELECT "+pollValid+" AS authorized").bind(...pollScope)]);
  // Reject stale/revoked assignments even when no job was leased. Every
  // queue mutation above uses the same current authorization predicate.
  if(results.length!==5||results.some(r=>r.success!==true)||(results[4].results[0] as {authorized?:unknown}|undefined)?.authorized!==1)return unavailable(409,"Device settings changed.");
@@ -95,7 +104,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const fresh="NOT EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND ?=1 AND last_sample>?) AND NOT EXISTS(SELECT 1 FROM network_olt_ports p JOIN json_each(?) k ON p.port_key=k.value WHERE p.tenant_id=? AND p.device_id=? AND p.last_sample>?) AND NOT EXISTS(SELECT 1 FROM network_olt_onus o JOIN json_each(?) k ON o.onu_key=k.value WHERE o.tenant_id=? AND o.device_id=? AND o.last_sample>?)";
  const freshArgs:unknown[]=[t,id,health?1:0,stamp,keys(ports),t,id,stamp,keys(onus),t,id,stamp];
  const normalized:Record<string,Input[]>={network_olt_ports:[],network_olt_onus:[]};
- let guard=valid+" AND "+fresh;
+ let guard=pollValid+" AND "+fresh;
  const sql:D1PreparedStatement[]=[];
  const build:(()=>D1PreparedStatement)[]=[];
  const expectedChanges:number[]=[];
@@ -109,7 +118,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  guard+=" AND NOT EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND last_sample=? AND (oper_status IS NOT ? OR "+hcols.map(k=>"(? IS NOT NULL AND "+k+" IS NOT ?)").join(" OR ")+"))";
  freshArgs.push(t,id,stamp,st,...h.flatMap(v=>[v,v]));
  expectedChanges.push(1);
- build.push(()=>db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1 AND (last_sample IS NULL OR last_sample<=?) AND "+guard).bind(stamp,st,...h,...scope,stamp,...scope,...freshArgs));
+ build.push(()=>db.prepare("UPDATE network_olt_switches SET last_sample=?,oper_status=?,uptime_text=coalesce(?,uptime_text),cpu_usage_pct=coalesce(?,cpu_usage_pct),ram_usage_pct=coalesce(?,ram_usage_pct),temperature_c=coalesce(?,temperature_c) WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL AND snmp_ro_enabled=1 AND (last_sample IS NULL OR last_sample<=?) AND "+guard).bind(stamp,st,...h,...scope,stamp,...pollScope,...freshArgs));
  }
  for(const [isOnu,rows] of [[false,ports],[true,onus]] as const)for(const row of rows){
  if(!row||typeof row!=="object"||!objectIndex(row.key))return fail();
@@ -129,7 +138,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const cols=["tenant_id","device_id",index,...names,"last_sample"];
  const values=["?","?","json_extract(r.value,'$.key')",...names.map(k=>"json_extract(r.value,'$."+k+"')"),"?"];
  expectedChanges.push(rows.length);
- build.push(()=>db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+values.join(",")+" FROM json_each(?) r WHERE "+guard+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,stamp,payload,...scope,...freshArgs));
+ build.push(()=>db.prepare("INSERT INTO "+table+"("+cols.join(",")+") SELECT "+values.join(",")+" FROM json_each(?) r WHERE "+guard+" ON CONFLICT(tenant_id,device_id,"+index+") DO UPDATE SET "+[...names,"last_sample"].map(k=>k+"=excluded."+k).join(",")+" WHERE excluded.last_sample>="+table+".last_sample").bind(t,id,stamp,payload,...pollScope,...freshArgs));
  }
  for(const prepare of build)sql.push(prepare());
  // A guarded UPDATE/UPSERT may legitimately affect zero rows after revocation

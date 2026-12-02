@@ -6,12 +6,13 @@ require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f
 const {mutate}=require('../app/lib/olt-switch-commands.server.ts');
 const {collector}=require('../app/lib/olt-switch-collector.server.ts');
 const {snmpTestWaitSeconds,probeDefaults}=require('../app/lib/olt-switch.ts');
+const {collectorControlKey,collectorControlDefaults,collectorDevicePrefix,collectionDeviceSql}=require('../app/lib/collector-policy.server.ts');
 const {ownDevice,inspect}=require('../app/lib/olt-switch-inventory.server.ts');
 const raw=new DatabaseSync(':memory:');
 const db={prepare(q){const st=raw.prepare(q);let params=[];return {bind(...p){params=p;return this},first(k){const r=st.get(...params);return k?r?.[k]??null:r??null},all(){return {results:st.all(...params)}},run(){return {meta:{changes:Number(st.run(...params).changes)}}},batchRun(){if(st.columns().length)return {success:true,...this.all(),meta:{changes:0}};return {success:true,...this.run(),results:[]}}}},async batch(items){raw.exec('BEGIN');try{const out=items.map(i=>i.batchRun());raw.exec('COMMIT');return out}catch(e){raw.exec('ROLLBACK');throw e}}};
 raw.exec("CREATE TABLE reseller_wallet_installation(singleton,tenant_id);INSERT INTO reseller_wallet_installation VALUES(1,'owner_standalone');CREATE TABLE erp_mikrotik_routers(id,name,host);INSERT INTO erp_mikrotik_routers VALUES(12,'protected','protected.invalid');CREATE TABLE customers(id,name,pppoe_username,username,mac_address,branch_id,pop_id);INSERT INTO customers VALUES(1,'permitted','user',NULL,NULL,NULL,NULL),(2,'outside','user',NULL,NULL,8,9);");
 const migrate=fs.readFileSync('migrations/0035_olt_switch_management.sql','utf8');
-raw.exec(migrate);raw.exec(migrate);
+raw.exec(migrate);raw.exec(migrate);raw.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT)");
 const env={DB:db,PAYMENT_POLICY_MODE:'owner_standalone',NID_ENCRYPTION_KEY:'bc'.repeat(32)},s={tenant:'owner_standalone',access:{head:true},grant:()=>true,disabled:[],actor:{staffId:1,role:'admin',permissions:['*']}};
 const profile={'health.description':{oid:'1.3.6.1.2.1.1.1.0'},'health.uptime':{oid:'1.3.6.1.2.1.1.3.0'},'onu.admin':{oid:'1.3.6.1.4.1.99.2',values:{1:'up',2:'down'}}};
 const input={name:'Fixture',host:'fixture.invalid',device_category:'OLT',snmp_version:'2c',snmp_port:5161,polling_interval_sec:40,snmp_ro_enabled:true,snmp_rw_enabled:false,ro_credential:'fixture-read',profile};
@@ -78,6 +79,38 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  raceInsert.run(s.tenant,id,'race-overdue',s.actor.staffId,2,'pending',at-snmpTestWaitSeconds-10,null);
  const raceSnapshot=()=>raw.prepare("SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? ORDER BY id").all(s.tenant,id);
  const beforeRace=raceSnapshot();
+ // Collection pause is checked again within every mutating SQL statement,
+ // not only before the authenticated device lookup.
+ const pausedPolicies=[
+  [collectorControlKey,JSON.stringify({...collectorControlDefaults(),enabled:false})],
+  [collectorControlKey,"malformed-policy"],
+  [collectorDevicePrefix+"inspector."+id,"0"],
+ ];
+ const pausePut=raw.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+ const pauseRemove=raw.prepare("DELETE FROM settings WHERE key=?");
+ const beforePause=beforeEqual();
+ for(const [policyKey,policyValue] of pausedPolicies){
+  try{
+   pausePut.run(policyKey,policyValue);
+   await assert.rejects(agent('poll'),status(409));
+   await assert.rejects(agent('telemetry',{sampled_at:at+2,health:{oper_status:'offline'}}),status(409));
+   pauseRemove.run(policyKey);
+   for(const op of ['poll','telemetry']){
+    db.batch=async items=>{pausePut.run(policyKey,policyValue);return originalBatch.call(db,items)};
+    await assert.rejects(agent(op,op==='telemetry'?{sampled_at:at+2,health:{oper_status:'offline'},ports:[{key:'3',kind:'pon'}]}:{}),status(409));
+    assert.deepEqual(raceSnapshot(),beforeRace);
+    assert.equal(beforeEqual(),beforePause);
+    pauseRemove.run(policyKey);
+   }
+  }finally{db.batch=originalBatch;pauseRemove.run(policyKey)}
+ }
+ // An inventory-backed inspector also honors its canonical device switch.
+ const deviceKey=collectorDevicePrefix+"device.44";
+ try{
+  pausePut.run(deviceKey,"0");
+  assert.equal(raw.prepare("SELECT "+collectionDeviceSql("device","?")+" AS allowed").get(44).allowed,0);
+  assert.equal(raw.prepare("SELECT "+collectionDeviceSql("device","?")+" AS allowed").get(45).allowed,1);
+ }finally{pauseRemove.run(deviceKey)}
  for(const [column,value] of [['revision',3],['collector_hash','revoked-fixture'],['archived_at',at],['snmp_ro_enabled',0]]){
   const original=raw.prepare('SELECT '+column+' AS v FROM network_olt_switches WHERE id=?').get(id).v;
   try {
