@@ -21,6 +21,7 @@
 
 ## 4. Deployment & Client Applications
 - **CI/CD Pipeline:** **Cloudflare** (Pages/Workers/Tunnels) must be used as the primary ERP Build and Deployment Pipeline.
+- **React Router v7 Imports:** Always import from 'react-router' and use standard Response.json(); never import '@remix-run/cloudflare' or '@remix-run/react'.
 - **Dynamic Mobile Control:** The Android App's navigation **Menu, UI themes, and Branding** must be dynamically controllable from the central ERP without requiring app store updates for basic changes.
 
 ## 5. Zero-Touch Portable Deployment & Auto-Discovery
@@ -62,7 +63,7 @@ Any AI agent (ChatGPT, Cline, Lovable, Bolt.new, Copilot, Cursor, Windsurf) modi
   1. pppoe-manager (Create user, Enable/Disable, Change profile, Auto-kick active session).
   2. network-monitor (System health, Active connections, Live interface traffic, Ping telemetry).
 - Preserve existing MikroTik connection modes: cloudflare_rest (Tunnel URL), direct_api (conventional default port 8728), and direct_api_ssl (conventional default port 8729). Defaults are not forced bindings; support the selectable protocols and configured ports in the permanent policy.
-- All SNMP polling for Routers, OLTs, and Switches MUST strictly remain Read-Only (SNMP v2c). Never execute SNMP write/set commands.
+- All SNMP polling for Routers, OLTs, and Switches MUST strictly remain Read-Only. Routers use SNMP v2c. Switches and OLTs support SNMP v2c and SNMP v3 authPriv for read-only polling. Never execute SNMP write/set commands.
 
 ## 5. CCTV-Style FIFO Ring-Buffer Storage Protection
 - Preserve the CCTV-style FIFO auto-overwrite triggers (AFTER INSERT) and the 80% (400 MB) storage guard.

@@ -51,7 +51,7 @@ const mocks = {
     readSessionToken: () => session,
   },
   "./collector-profiles.server": {
-    requireCollector: () => {
+    requireCollectorOperator: () => {
       if (actor.role !== "super_admin") throw new Response(null, { status: 403 });
       return actor;
     },

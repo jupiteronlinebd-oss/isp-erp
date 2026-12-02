@@ -209,9 +209,10 @@ for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['sta
 }
 shellPath='/network/collector/ubuntu';
 for(const [role,allowed] of [['super_admin',true],['admin',false]]){
-  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorManager:allowed,showCollectorShortcut:allowed};
+  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorOperator:allowed,collectorManager:allowed,showCollectorShortcut:allowed};
   const html=renderToStaticMarkup(React.createElement(shell.default));
-  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,allowed?1:0);
+  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,0,"No duplicate standalone shortcut");
+  assert.equal(sectionLinks(role,["*"]).filter(path=>path==="/network/collector/ubuntu").length,allowed?1:0);
   assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,allowed?1:0);
   if(allowed)assert.match(html,/<details[^>]+open=""[^>]*><summary data-menu-key="collector">Collector<\/summary>/);
 }

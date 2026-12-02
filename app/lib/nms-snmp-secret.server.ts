@@ -121,11 +121,59 @@ async function oracleHostStatus(env:OracleSyncEnv,reg:Registration|null){
  const health=current&&fresh(host.last_seen_at)&&host.health&&fresh(host.health.at)?readMetrics(host.health.metrics):null;
  return {connected:current&&fresh(host.last_seen_at),last_seen_at:current?host.last_seen_at:null,version:current&&typeof host.version==="string"&&hashPattern.test(host.version)?host.version:null,...(health?{health:{at:host!.health!.at,metrics:health}}:{})};
 }
+type BootGrant={tenant:string;origin:string;hash:string;generation:string;expires:number;sha:string;networks:string[]};
+const bootKey=(tenant:string)=>"nms.oracle.boot.v1."+tenant;
+async function bootScript(env:OracleSyncEnv,reg:Registration,origin:string,networks:string[]){
+ const key=await installerKey(env,reg);
+ if(!key)throw new Error("Existing installation key is host-bound.");
+ const installer=await import("./oracle-host-installer");
+ return (await installer.buildOracleHostInstaller({origin,private_networks:networks,allow_public_api_ssl:false,
+   payload:{oracle_key:key,key_from_existing_host_required:false}})).script;
+}
+export async function collectorBootstrap(request:Request,env:OracleSyncEnv){
+ const token=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization")??"")?.[1];
+ if(request.method!=="POST"||!token)return noStore({error:"Valid setup ticket required"},401);
+ const tenant=await (await import("./installation-identity.server")).installationTenant(env);
+ const key=bootKey(tenant),raw=await setting(env.DB,key),g=parse<BootGrant>(raw);
+ if(!g||g.tenant!==tenant||g.origin!==new URL(request.url).origin||g.expires<=Date.now()||!safeSecretEqual(g.hash,await digestHex(token)))return noStore({error:"Setup ticket expired or consumed"},403);
+ const registered=await setting(env.DB,oracleKey),reg=registration(registered);
+ if(!reg||reg.generation!==g.generation)return noStore({error:"Installation registration changed"},409);
+ const script=await bootScript(env,reg,g.origin,g.networks);
+ if(await digestHex(script)!==g.sha)return noStore({error:"Setup version changed; generate another guide"},409);
+ const consume=await env.DB.prepare("DELETE FROM settings WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM settings WHERE key=? AND value=?)").bind(key,raw,oracleKey,registered).run();
+ if(!consume.meta.changes)return noStore({error:"Setup ticket consumed"},409);
+ return new Response(script,{headers:{"Content-Type":"text/x-shellscript","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+}
 // Called only after the existing NMS staff authentication, same-origin and admin checks.
 export async function oracleSyncAdmin(env:OracleSyncEnv,staffId:number,body:any){
  const op=body.operation;
  const raw=await setting(env.DB,oracleKey),reg=registration(raw);
- if(op==="oracle_sync_status"&&body.device_id===undefined)return noStore({success:true,registered:!!reg,host:await oracleHostStatus(env,reg)});
+ if(op==="oracle_sync_status"&&body.device_id===undefined){
+   const host=await oracleHostStatus(env,reg);
+   if(body.include_poll_count===true){
+     const tenant=await (await import("./installation-identity.server")).installationTenant(env);
+     const count=reg?await (await import("./oracle-inspector.server")).activeInspectorCount(env.DB,tenant,reg.generation):{assigned:0,active:0};
+     return noStore({success:true,registered:!!reg,host,active_polling:host.connected?count.active:0,assigned_polling:count.assigned});
+   }
+   return noStore({success:true,registered:!!reg,host});
+ }
+ if(op==="oracle_sync_bootstrap"){
+   const tenant=await (await import("./installation-identity.server")).installationTenant(env);
+   const networks=body.private_networks;
+   try{
+     if(!Array.isArray(networks)||networks.length!==1)throw Error();
+     (await import("./oracle-host-installer")).validateCollectorNetworks(networks);
+   }catch{return noStore({error:"Enter one canonical private management CIDR."},400)}
+   const current=await setupRegistration(env,staffId,raw,reg);
+   if(current instanceof Response)return current;
+   if((await oracleHostStatus(env,current.reg)).connected)return noStore({error:"This installation already has a connected Oracle collector."},409);
+   let script:string;
+   try{script=await bootScript(env,current.reg,body.origin,networks)}catch{return noStore({error:"Check the private network and installation key."},400)}
+   const key=bootKey(tenant),previous=await setting(env.DB,key),ticket=hexToken(),sha=await digestHex(script);
+   const grant:BootGrant={origin:body.origin,networks,tenant,hash:await digestHex(ticket),generation:current.reg.generation,expires:Date.now()+30*60000,sha};
+   if(!await saveControl(env.DB,key,previous,grant,staffId,"oracle_bootstrap_issue",null))return noStore({error:"Another setup was issued. Try again."},409);
+   return noStore({success:true,ticket,sha,expires:grant.expires,tenant});
+ }
  if(op==="oracle_sync_installer"){
    const current=await setupRegistration(env,staffId,raw,reg);
    if(current instanceof Response)return current;

@@ -27,6 +27,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
 }
 
 export async function action({request,context}:ActionFunctionArgs){
+ if(new URL(request.url).searchParams.get("collector")==="bootstrap")return (await import("../lib/nms-snmp-secret.server")).collectorBootstrap(request,context.cloudflare.env as AuthEnv);
  if(request.method==="POST"&&new URL(request.url).searchParams.get("collector")==="oracle-router")return oracleRouterMachine(request,context.cloudflare.env as AuthEnv&{NID_ENCRYPTION_KEY?:string});
  if(request.method!=="POST"||new URL(request.url).searchParams.get("collector")!=="oracle")return json({success:false,error:"Method not allowed"},405);
  return oracleSyncMachine(request,context.cloudflare.env as AuthEnv&{NID_ENCRYPTION_KEY?:string});

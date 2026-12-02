@@ -331,8 +331,8 @@ async function verifyNetworkInventoryLoaderFailures() {
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
   assert.deepEqual(Array.from(networkSections,section=>section.label),['Devices','Discovery & Maps','Monitoring','Settings']);
-  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[4,4,7,2]);
-  assert.equal(new Set(network.children.map(item=>item.to)).size,17);
+  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[4,4,7,3]);
+  assert.equal(new Set(network.children.map(item=>item.to)).size,18);
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   assert.ok(!network.children.some(item=>item.to==='/network/packet-loss/targets'));

@@ -21,7 +21,7 @@ export function DeviceForm({data,device,family,details,close,saved}:{data:Invent
   function move(key:string,pos:number){const next=[...modes],old=next.findIndex(m=>m.key===key);next.splice(pos,0,next.splice(old,1)[0]);setModes(next)}
   const shown=shared?modes.filter(m=>connectionMode(m.key)):modes;
   const order=[...new Set(shown.map(m=>connectionMode(m.key)!))];
-  const newMode=(key:string):Mode=>({key,enabled:true,host:"",port:"",username:"",secret:"",verify:true});
+  const newMode=(key:string):Mode=>({key,enabled:true,host:"",port:connectionMode(key)==="snmp"?"161":"",username:"",secret:"",verify:true});
   function enableOrder(keys:Transport[]){
     if(!v)return;
     const next=keys.flatMap(k=>{
@@ -37,12 +37,13 @@ export function DeviceForm({data,device,family,details,close,saved}:{data:Invent
   return <><fieldset disabled={busy}><legend>Device vendor / type</legend><select aria-label="Device vendor" value={key} onChange={e=>{vendor(e.target.value);setModes([])}}>{choices.map(v=><option key={v.key} value={v.key}>{v.label}</option>)}</select></fieldset>
   {v?.family==="mikrotik"?<MikrotikRouterForm id={device?.id??null} branches={data.branches} pops={data.pops} close={close} saved={saved} visibleModes={v.modes}/>:
   v&&<form onSubmit={async e=>{e.preventDefault();if(busy)return;const form=new FormData(e.currentTarget);pending(true);fail("");
-    try{await routerJson("/api/network/devices",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"save",id:device?.id,vendorKey:key,requestId,
+    const inspect=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="snmp";
+    try{const result=await routerJson<{id:number}>("/api/network/devices",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({op:"save",id:device?.id,vendorKey:key,requestId,
       revision:device?.revision??0,name:form.get("name"),role:form.get("role"),branch_id:Number(form.get("branch_id"))||null,pop_id:Number(form.get("pop_id"))||null,
       direction:form.get("direction"),interval:Number(form.get("interval")),retries:Number(form.get("retries")),modes:shown,
       ...(shared?{layout:"common",collection,timeout:form.get("timeout")?Number(form.get("timeout")):null}:{}),
       ...(details?{inventory:{vendor:String(form.get("vendor")||v.label),model:String(form.get("model")||""),serial_number:String(form.get("serial_number")||""),
-        management_host:String(form.get("management_host")||""),management_port:Number(form.get("management_port"))||null,pon_port_count:Number(form.get("pon_port_count"))||0,notes:String(form.get("notes")||"")}}:{})})});saved()}catch(err){fail(err instanceof Error?err.message:"Save failed.")}finally{pending(false)}
+        management_host:String(form.get("management_host")||""),management_port:Number(form.get("management_port"))||null,pon_port_count:Number(form.get("pon_port_count"))||0,notes:String(form.get("notes")||"")}}:{})})});if(inspect&&result?.id){window.location.assign("/network/olt-switch?edit=snmp&device=inventory%3A"+result.id);return}saved()}catch(err){fail(err instanceof Error?err.message:"Save failed.")}finally{pending(false)}
   }}><fieldset disabled={busy}><legend>Device &amp; location</legend><label>Device name<input name="name" required maxLength={128} defaultValue={device?.name}/></label>
     <label>Role<select name="role" defaultValue={device&&data.roles.includes(device.role)?device.role:v.family==="olt"?"OLT":"Core"}>{data.roles.map(r=><option key={r}>{r}</option>)}</select></label>
     <NetworkLocationFields branches={data.branches} pops={data.pops} initial={device??undefined} allowUnassigned/></fieldset>
@@ -74,7 +75,7 @@ export function DeviceForm({data,device,family,details,close,saved}:{data:Invent
     <label>Polling interval (seconds)<input name="interval" type="number" min="1" required defaultValue={device?.interval??(details?60:"")}/></label>
     {shared&&<label>Connection timeout (seconds)<input name="timeout" type="number" min="1" max="300" defaultValue={device?.timeout??""}/></label>}
     <label>Retry limit<input name="retries" type="number" min="0" required defaultValue={device?.retries??(details?0:"")}/></label></fieldset>
-    {error&&<p role="alert">{error}</p>}<footer><button type="button" disabled={busy} onClick={close}>Cancel</button><button disabled={busy||(!details&&!shown.length&&!device?.modes.some(m=>shared&&!connectionMode(m.key)))}>Save Device</button></footer></form>}</>;
+    {shared&&device&&<a href={"/network/olt-switch?edit=snmp&device=inventory%3A"+device.id}>SNMP polling settings &amp; live test</a>}{error&&<p role="alert">{error}</p>}<footer><button type="button" disabled={busy} onClick={close}>Cancel</button><button disabled={busy||(!details&&!shown.length&&!device?.modes.some(m=>shared&&!connectionMode(m.key)))}>Save Device</button>{shared&&!device&&<button type="submit" value="snmp" disabled={busy}>Save and configure SNMP polling</button>}</footer></form>}</>;
 }
 
 
