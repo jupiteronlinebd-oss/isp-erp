@@ -55,7 +55,7 @@ export default function Collector() {
     }catch(e){report(e instanceof Error?e.message:"Could not save the profile.");}finally{setSaving(false);}
   }
   return <main data-section-key="collector" className="os-page"><h1>Collector</h1>
-    <Link to="/network/collector/ubuntu">Ubuntu Collector</Link>
+    <Link to="/network/collector/ubuntu">Collector &amp; Nodes</Link>
     <section data-section-key="collector-profiles"><h2>Vendor MIB &amp; device profiles</h2><p>{shared?"Published profiles are available to connected ISPs.":"Profiles are available on this installation."}</p>
     {!templatesAvailable&&<p role="status">Vendor templates are unavailable on this installation. You can still enter numeric OID mappings.</p>}
     {driver==="attendance"&&!adaptersAvailable&&<p role="status">Attendance adapters are unavailable on this installation.</p>}

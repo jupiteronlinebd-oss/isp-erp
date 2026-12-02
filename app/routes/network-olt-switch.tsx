@@ -1,13 +1,14 @@
 import {useEffect,useRef,useState} from "react";
-import {useLoaderData,type LoaderFunctionArgs} from "react-router";
+import {useLoaderData,useLocation,type LoaderFunctionArgs} from "react-router";
+import {canOperateCollector} from "../lib/collector-profiles.server";
 import {inventory,staffScope,type OltEnv} from "../lib/olt-switch-inventory.server";
 import {useUiLanguage} from "../lib/use-ui-language";
-import {categories,type Device,type Detail,type Inventory,type Reading} from "../lib/olt-switch";
+import {categories,snmpTestWaitSeconds,type Device,type Detail,type Inventory,type Reading} from "../lib/olt-switch";
 import {OltSwitchForm,VendorProfileForm,type MibVendor} from "../components/OltSwitchForm";
 import "./network-olt-switch.css";
 
 export async function loader({context,request}:LoaderFunctionArgs){const env=context.cloudflare.env as OltEnv,s=await staffScope(env,request);
- return {...await inventory(env,s),showVendorProfiles:s.grant("olt","view")&&!s.disabled.includes("action.vendor_profiles")}}
+ return {...await inventory(env,s),canConfigureOracle:await canOperateCollector(env,s.actor),showVendorProfiles:s.grant("olt","view")&&!s.disabled.includes("action.vendor_profiles")}}
 const base="/api/olt-switches";
 async function api<T>(url:string,method="GET",body?:unknown,signal?:AbortSignal):Promise<T>{
  const res=await fetch(url,{method,credentials:"same-origin",cache:"no-store",signal,headers:body?{"Content-Type":"application/json"}:undefined,body:body?JSON.stringify(body):undefined});
@@ -15,10 +16,15 @@ async function api<T>(url:string,method="GET",body?:unknown,signal?:AbortSignal)
 }
 type Tab="ports"|"onus"|"uplinks";
 export default function OltSwitchPage(){
- const initial=useLoaderData<typeof loader>(),bn=useUiLanguage().language==="bn",l=(en:string,b:string)=>bn?b:en;
- const [data,setData]=useState<Inventory>(initial),[id,select]=useState<string|null>(initial.groups.OLT[0]?.id??initial.devices[0]?.id??null);
- const [detail,setDetail]=useState<Detail|null>(null),[tab,setTab]=useState<Tab>("onus"),[page,setPage]=useState(0),[reload,refresh]=useState(0),[error,setError]=useState(""),[message,notice]=useState(""),[busy,setBusy]=useState(false);
- const [form,setForm]=useState<"add"|"edit"|"ro"|"rw"|null>(null),[token,setToken]=useState(""),[confirm,setConfirm]=useState<"archive"|"enroll"|null>(null);
+ return <OltSwitchInspector initial={useLoaderData<typeof loader>()}/>;
+}
+export function OltSwitchInspector({initial,oracleHost=false}:{oracleHost?:boolean;initial:Inventory&{showVendorProfiles:boolean;canConfigureOracle?:boolean}}){
+ const bn=useUiLanguage().language==="bn",l=(en:string,b:string)=>bn?b:en;
+ const query=new URLSearchParams(useLocation().search),requested=query.get("device");
+ const [data,setData]=useState<Inventory>(initial),[id,select]=useState<string|null>(requested?(initial.devices.some(dev=>dev.id===requested)?requested:null):initial.groups.OLT[0]?.id??initial.devices[0]?.id??null);
+ const [detail,setDetail]=useState<Detail|null>(null),[tab,setTab]=useState<Tab>(initial.devices.find(device=>device.id===id)?.device_category==="OLT"?"onus":"ports"),[page,setPage]=useState(0),[reload,refresh]=useState(0),[error,setError]=useState(""),[message,notice]=useState(""),[busy,setBusy]=useState(false);
+ const [test,setTest]=useState<{device:string;id:string;until:number}|null>(null);
+ const [form,setForm]=useState<"add"|"edit"|"ro"|"rw"|null>(requested&&query.get("edit")==="snmp"?"edit":query.get("add")==="olt"&&initial.canAdd.includes("OLT")?"add":null),[token,setToken]=useState(""),[confirm,setConfirm]=useState<"archive"|"enroll"|"release"|null>(null);
  const [catalog,setCatalog]=useState<{profiles:MibVendor[];canManage:boolean}>({profiles:[],canManage:false});
  const [vendorForm,openVendorForm]=useState(false),[catalogError,setCatalogError]=useState(""),[catalogRetry,retryCatalog]=useState(0);
  useEffect(()=>{const c=new AbortController();
@@ -31,15 +37,39 @@ export default function OltSwitchPage(){
  useEffect(()=>{setData(initial)},[initial]);
  useEffect(()=>{if(!id){setDetail(null);return}const controller=new AbortController();let timer:ReturnType<typeof setTimeout>;
  async function read(){try{const got=await api<Detail>(base+"/"+encodeURIComponent(id!)+"/inspect","GET",undefined,controller.signal);
- if(controller.signal.aborted)return;setDetail(got);setError("");const sec=got.device.polling_interval_sec;if(sec&&sec>0)timer=setTimeout(read,Math.min(sec*1000,2147483647));
- }catch(e){if(!controller.signal.aborted){setDetail(null);setError(e instanceof Error?e.message:"Unavailable")}}}void read();return ()=>{controller.abort();clearTimeout(timer)}},[id,reload]);
- function choose(d:Device|null){if(d?.id===id)refresh(n=>n+1);select(d?.id??null);setTab(d?.device_category==="OLT"?"onus":"ports");setPage(0);setDetail(null);setToken("");notice("");setError("");setConfirm(null)}
+ if(controller.signal.aborted)return;setDetail(got);setError("");const pending=test?.device===id&&Date.now()<test.until&&!(got.oracle?.probe?.id===test.id&&got.oracle.probe.completedAt)&&!got.operations.some(o=>o.id===test.id&&["verified","failed","expired","cancelled"].includes(o.status));const sec=pending?4:got.device.polling_interval_sec;if(sec&&sec>0)timer=setTimeout(read,Math.min(sec*1000,2147483647));
+ }catch(e){if(!controller.signal.aborted){setDetail(null);setError(e instanceof Error?e.message:"Unavailable")}}}void read();return ()=>{controller.abort();clearTimeout(timer)}},[id,reload,test]);
+ function choose(d:Device|null){setTest(null);setForm(null);if(d?.id===id)refresh(n=>n+1);select(d?.id??null);setTab(d?.device_category==="OLT"?"onus":"ports");setPage(0);setDetail(null);setToken("");notice("");setError("");setConfirm(null)}
  async function sync(){setData(await api<Inventory>(base));refresh(n=>n+1)}
  async function execute(path:string,method:string,body:unknown,after?:(v:{id:string;status?:string;token?:string})=>void){
- if(busy)return;setBusy(true);setError("");const before=id;
+ if(busy)return;setBusy(true);setError("");notice("");const before=id;
  try{const v=await api<{id:string;status?:string;token?:string}>(base+path,method,body);if(target.current===before){after?.(v);if(v.status)notice(l("Queued for collector verification","কালেক্টর যাচাইয়ের জন্য কিউতে যোগ হয়েছে"))}await sync()}
- catch(e){setError(e instanceof Error?e.message:"Unavailable")}finally{setBusy(false)}}
- const write=!!(d?.canEdit&&d.snmp_rw_enabled&&selected),rows=selected?(tab==="ports"?[...selected.pon_ports,...selected.interfaces]:tab==="onus"?selected.connected_onus:selected.uplink_interfaces):[];
+ catch(e){if(target.current===before)setError(e instanceof Error?e.message:"Unavailable")}finally{setBusy(false)}}
+ const oracle=selected?.oracle;
+ const setupPanel=useRef<HTMLDetailsElement>(null);
+ const waitingForSetup=!!d&&!d.enrolled&&!oracle?.active;
+
+ const oracleResults:Record<string,string>={
+   read:l("Read verified","রিডিং যাচাই হয়েছে"),timeout:l("Device timed out","ডিভাইস থেকে সময়মতো উত্তর আসেনি"),
+   identity_mismatch:l("SNMP identity differs from the saved device","SNMP পরিচয় সেভ করা ডিভাইসের সঙ্গে মেলেনি"),
+   invalid_reply:l("Invalid SNMP reply","সঠিক SNMP উত্তর পাওয়া যায়নি"),unreachable:l("Device unreachable","ডিভাইসে পৌঁছানো যায়নি"),
+   unknown_oid:l("Device does not expose the requested OID","ডিভাইসে চাওয়া OID পাওয়া যায়নি"),agent_error:l("Device returned an SNMP error","ডিভাইস SNMP ত্রুটি পাঠিয়েছে"),
+   v3_unavailable:l("SNMPv3 client is missing on the collector","কালেক্টরে SNMPv3 ক্লায়েন্ট নেই"),authentication:l("SNMPv3 authentication failed","SNMPv3 অথেনটিকেশন ব্যর্থ"),privacy:l("SNMPv3 decryption failed","SNMPv3 ডিক্রিপশন ব্যর্থ"),unknown_user:l("Unknown SNMPv3 user","SNMPv3 ব্যবহারকারীর নাম মেলেনি"),unsupported_protocol:l("Collector does not support the selected security protocol","কালেক্টরে নির্বাচিত সুরক্ষা প্রোটোকল নেই"),access_denied:l("Device denied SNMP access","ডিভাইস SNMP রিড প্রত্যাখ্যান করেছে"),
+   host_policy:l("Address outside the Oracle host’s allowed networks","ঠিকানাটি Oracle হোস্টের অনুমোদিত নেটওয়ার্কের বাইরে"),
+ };
+ const probe=oracle?.probe?.id===test?.id?oracle?.probe:null;
+ const operation=selected?.operations.find(o=>o.id===test?.id);
+ const testAt=test?.device===d?.id&&test;
+ const testLive=()=>{if(!d||busy)return;
+   if(waitingForSetup){
+     const panel=setupPanel.current;
+     if(panel){panel.open=true;panel.scrollIntoView({block:"nearest"});panel.querySelector<HTMLInputElement>("input:not(:disabled)")?.focus()}
+     return;
+   }
+   const request_id=crypto.randomUUID();
+   void execute("/"+d.id+"/"+(oracle?.active?"oracle":"test-snmp"),"POST",{test:true,revision:d.revision,request_id},v=>setTest({device:d.id,id:v.id,until:Date.now()+snmpTestWaitSeconds*1000}))};
+ const resultLabel=testAt?(probe?.completedAt?(probe.result==="read"?oracle!.sysName+" · sysUpTime "+Math.floor((probe.ticks??0)/100)+" s":oracleResults[probe.result??""]):operation&&["verified","failed","expired","cancelled"].includes(operation.status)?(operation.result_text||operation.status):Date.now()>=testAt.until?(operation?.status==="pending"?l("The device collector has not picked up this test. Check that its polling service is running with the issued token.","ডিভাইস কালেক্টর টেস্টটি নেয়নি। ইস্যু করা টোকেন দিয়ে তার পোলিং সার্ভিস চলছে কি না দেখুন।"):l("Collector did not return a result before the deadline","সময়ের মধ্যে কালেক্টর ফল পাঠায়নি")):l("Waiting for the collector","কালেক্টরের উত্তরের অপেক্ষায়")):null;
+ const write=!oracleHost&&!!(d?.canEdit&&d.enrolled&&d.snmp_rw_enabled&&selected),rows=selected?(tab==="ports"?[...selected.pon_ports,...selected.interfaces]:tab==="onus"?selected.connected_onus:selected.uplink_interfaces):[];
  const pageSize=25,currentPage=Math.min(page,Math.max(0,Math.ceil(rows.length/pageSize)-1));
  function post(op:string,body:Record<string,unknown>={}){if(!d)return;void execute("/"+d.id+"/"+op,"POST",{request_id:crypto.randomUUID(),revision:d.revision,...body})}
  function toggle(mode:"ro"|"rw",on:boolean){if(!d?.canEdit)return;if(on){setForm(mode);return}
@@ -58,9 +88,32 @@ export default function OltSwitchPage(){
  <main className="os-inspector"><header><h2>{id?l("Live Inspector & Controls","লাইভ ইন্সপেক্টর ও কন্ট্রোল"):l("All Devices","সব ডিভাইস")}</h2><button disabled={busy} onClick={()=>void sync().catch(e=>setError(e.message))}>{l("Refresh","রিফ্রেশ")}</button></header>
  {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
  {!id?<div className="os-box os-list">{data.devices.map(dev=><button key={dev.id} onClick={()=>choose(dev)}>{groupName(dev.device_category)} · {dev.name}</button>)}</div>:!d||!selected?(!error&&<p role="status">{l("Loading device…","ডিভাইস লোড হচ্ছে…")}</p>):<>
- <div className="os-box os-health"><div><b className="os-pill category">{groupName(d.device_category)}</b> <strong>{d.name}</strong> <span>{d.host||"—"}</span></div><div className="os-actions"><span className={"os-pill "+(d.snmp_ro_enabled||d.snmp_rw_enabled?"good":"")}>{d.snmp_ro_enabled&&d.snmp_rw_enabled?"SNMP RO + RW":d.snmp_rw_enabled?"SNMP RW":d.snmp_ro_enabled?"SNMP RO":"SNMP Off"}</span>{d.canEdit&&!d.readonly&&!!d.snmp_ro_enabled&&<button disabled={busy} onClick={()=>post("test-snmp")}>Test SNMP</button>}{d.canEdit&&<button onClick={()=>setForm("edit")}>{l("Edit","এডিট")}</button>}</div>
+ <div className="os-box os-health"><div><b className="os-pill category">{groupName(d.device_category)}</b> <strong>{d.name}</strong> <span>{d.host||"—"}</span></div><div className="os-actions"><span className={"os-pill "+(d.snmp_ro_enabled||d.snmp_rw_enabled?"good":"")}>{d.snmp_ro_enabled&&d.snmp_rw_enabled?"SNMP RO + RW":d.snmp_rw_enabled?"SNMP RW":d.snmp_ro_enabled?"SNMP RO":"SNMP Off"}</span>{d.canEdit&&!d.readonly&&!!d.snmp_ro_enabled&&<button data-menu-key="test-live-snmp" disabled={busy||(waitingForSetup&&!oracle?.registered)} onClick={testLive}>{l("Test Live SNMP","লাইভ SNMP পরীক্ষা")}</button>}{d.canEdit&&<button onClick={()=>setForm("edit")}>{l("Edit","এডিট")}</button>}</div>
  <div className="os-metrics">{[[l("Uptime","আপটাইম"),d.uptime_text],["CPU",d.cpu_usage_pct==null?null:d.cpu_usage_pct+"%"],["RAM",d.ram_usage_pct==null?null:d.ram_usage_pct+"%"],[l("Temp","তাপমাত্রা"),d.temperature_c==null?null:d.temperature_c+"°C"]].map(([a,b])=><span key={a}>{a}: <b>{b??"—"}</b></span>)}</div></div>
- <div className="os-perms">{(["ro","rw"] as const).map(mode=><label key={mode}><input type="checkbox" checked={!!d[mode==="ro"?"snmp_ro_enabled":"snmp_rw_enabled"]} disabled={!d.canEdit||busy} onChange={e=>toggle(mode,e.target.checked)}/> SNMP {mode==="ro"?"Read-Only":"Read-Write"}</label>)}</div>
+ {d.device_category!=="ROUTER"&&<p data-section-key="inspector-snmp-settings">SNMP {d.snmp_version==="3"?"v3 authPriv":"v2c"} · {d.host||"—"} · UDP {d.snmp_port??"—"} · {l("SNMP read setting","SNMP রিড সেটিং")} {d.snmp_ro_enabled?l("On","চালু"):l("Off","বন্ধ")}</p>}
+ {resultLabel&&<p role="status" data-section-key="snmp-test-result">{resultLabel}</p>}
+ {d.canEdit&&!d.readonly&&!d.enrolled&&!oracle?.active&&<p role="status">{l("Choose Oracle continuous SNMP read or enroll a collector in Collector & device settings.", "এই ডিভাইসের জন্য Oracle পোলিং চালু করুন অথবা ‘কালেক্টর ও ডিভাইস সেটিংস’ থেকে কালেক্টর যুক্ত করুন।")}</p>}
+ {d.enrolled&&!oracle?.active&&!d.last_sample&&<p role="status">{l("Device collector token issued. Waiting for its first SNMP reading.","ডিভাইস কালেক্টর টোকেন ইস্যু হয়েছে। প্রথম SNMP রিডিংয়ের অপেক্ষায়।")}</p>}
+ {oracle?.registered&&d.enrolled&&<div className="os-box">
+ {confirm==="release"?<><p>{l("Release the assigned device collector? Its token will expire and pending SNMP tests will be cancelled.","বর্তমান ডিভাইস কালেক্টর বাদ দেবেন? তার টোকেন বাতিল হবে এবং অপেক্ষমাণ রিড টেস্ট বন্ধ হবে।")}</p>
+ <button disabled={busy} onClick={()=>setConfirm(null)}>{l("Cancel","বাতিল")}</button>
+ <button disabled={busy} onClick={()=>void execute("/"+d.id+"/oracle","POST",{release_collector:true,confirm:true,revision:d.revision},()=>{setConfirm(null);setTest(null)})}>{l("Release device collector","ডিভাইস কালেক্টর বাদ দিন")}</button></>:<button disabled={busy} onClick={()=>setConfirm("release")}>{l("Use Oracle instead","Oracle কালেক্টর ব্যবহার করুন")}</button>}</div>}
+ {oracle&&!d.enrolled&&<details ref={setupPanel} className="os-box" data-section-key="oracle-device-snmp" open={oracle.active||!d.enrolled||undefined}>
+   <summary>{l("Oracle Ubuntu · continuous SNMP read","Oracle Ubuntu · নিয়মিত SNMP রিড")}</summary>
+   {oracle.active?<><p role="status">{l("Oracle polling enabled","Oracle পোলিং চালু")} · {oracleResults[oracle.lastResult??""]??l("Awaiting first read","প্রথম রিডিংয়ের অপেক্ষায়")}{oracle.lastRead?" · "+new Date(oracle.lastRead*1000).toLocaleString():""}</p>
+     <button disabled={busy} onClick={()=>void execute("/"+d.id+"/oracle","POST",{enabled:false,revision:d.revision})}>{l("Stop Oracle polling","Oracle পোলিং বন্ধ করুন")}</button></>:
+   <form key={d.id+"-"+d.revision} onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);
+     void execute("/"+d.id+"/oracle","POST",{enabled:true,access:d.snmp_access??"private",revision:d.revision,host:String(f.get("host")).trim(),port:Number(f.get("port")),sysName:String(f.get("sysName")).trim(),sysObject:String(f.get("sysObject")).trim()})}}>
+     <p>{oracle.needsReview?l("Device settings changed. Verify the connection again.","ডিভাইসের সেটিং বদলেছে। সংযোগটি আবার যাচাই করুন।"):d.snmp_access==="dst_nat"?l("Oracle uses read-only SNMPv3 authPriv to the saved public IP and forwarded UDP port.","Oracle সেভ করা পাবলিক আইপি ও ফরওয়ার্ড করা UDP পোর্টে SNMPv3 authPriv দিয়ে পড়ে।"):l("Use the saved read credential over the management LAN or CHR/VPN. Oracle checks device identity on every read.","ম্যানেজমেন্ট LAN বা CHR/VPN দিয়ে সেভ করা রিড ক্রেডেনশিয়াল ব্যবহার হবে। Oracle প্রতিবার ডিভাইসের পরিচয় মিলিয়ে নেবে।")}</p>
+     <fieldset disabled={busy||!oracle.registered||!d.snmp_ro_enabled||(d.snmp_version!=="2c"&&(d.snmp_version!=="3"||d.device_category==="ROUTER"))||d.enrolled}>
+       <label>{d.snmp_access==="dst_nat"?l("Saved public DST NAT IPv4","সেভ করা পাবলিক DST NAT IPv4"):l("Management IPv4 over LAN/VPN","LAN/VPN দিয়ে ম্যানেজমেন্ট IPv4")}<input required name="host" readOnly={d.snmp_access==="dst_nat"} defaultValue={d.snmp_access==="dst_nat"?d.host:oracle.host||d.host}/></label>
+       <label>UDP port<input type="number" min={1} max={65535} name="port" required readOnly={d.snmp_access==="dst_nat"} defaultValue={d.snmp_access==="dst_nat"?d.snmp_port??161:oracle.port??d.snmp_port??161}/></label>
+       <label>sysName<input required name="sysName" maxLength={255} defaultValue={oracle.sysName}/></label>
+       <label>sysObjectID<input required name="sysObject" maxLength={128} defaultValue={oracle.sysObject}/></label>
+       <button>{l("Start Oracle polling","Oracle পোলিং চালু করুন")}</button>
+     </fieldset>
+   </form>}</details>}
+ <div className="os-perms">{(["ro","rw"] as const).filter(mode=>!oracleHost||mode==="ro").map(mode=><label key={mode}><input type="checkbox" checked={!!d[mode==="ro"?"snmp_ro_enabled":"snmp_rw_enabled"]} disabled={!d.canEdit||busy} onChange={e=>toggle(mode,e.target.checked)}/> SNMP {mode==="ro"?"Read-Only":"Read-Write"}</label>)}</div>
  <div className="os-box os-table"><nav>{([["ports",portLabel,selected.pon_ports.length+selected.interfaces.length],...(d.device_category==="OLT"?[["onus",l("Connected ONUs","সংযুক্ত ONU"),selected.connected_onus.length]]:[]),["uplinks",l("Uplink Interfaces","আপলিংক ইন্টারফেস"),selected.uplink_interfaces.length]] as const).map(([key,label,n])=><button key={key} aria-pressed={tab===key} onClick={()=>{setTab(key as Tab);setPage(0)}}>{label} ({n})</button>)}</nav>
  <div className="os-scroll"><table><thead><tr><th>{tab==="onus"?"ONU ID":portLabel}</th><th>{tab==="onus"?l("Customer / PPPoE Name","গ্রাহক / PPPoE নাম"):l("Interface","ইন্টারফেস")}</th>{tab==="onus"&&<th>Serial / MAC</th>}<th>{l("Status","অবস্থা")}</th><th>Optical Rx Power</th>{write&&<><th>{l("Port/ONU Description","পোর্ট/ONU বিবরণ")}</th><th>{l("Enable/Disable","চালু/বন্ধ")}</th></>}</tr></thead>
  <tbody>{rows.slice(currentPage*pageSize,(currentPage+1)*pageSize).map(r=><tr key={(r.pon_key??"")+"."+r.key}><td>{r.key}</td><td>{r.customer_name||r.name||r.pppoe_username||"—"}{r.customer_name&&r.pppoe_username&&<small>{r.pppoe_username}</small>}</td>{tab==="onus"&&<td>{r.serial||r.mac_address||"—"}</td>}<td><span className={"os-pill "+(["up","online"].includes(r.oper_status??"")?"good":["down","los","offline","dyinggasp"].includes(r.oper_status??"")?"bad":"")}>{r.oper_status??"—"}</span></td>
@@ -69,8 +122,18 @@ export default function OltSwitchPage(){
  {rows.length>pageSize&&<footer><button disabled={!currentPage} onClick={()=>setPage(currentPage-1)}>‹</button> {currentPage+1} / {Math.ceil(rows.length/pageSize)} <button disabled={(currentPage+1)*pageSize>=rows.length} onClick={()=>setPage(currentPage+1)}>›</button></footer>}</div>
  {selected.operations.length>0&&<details className="os-box"><summary>{l("Collector operations","কালেক্টর অপারেশন")} · {selected.operations[0].status}</summary>{selected.operations.map(o=><p key={o.id}>{o.operation} · {o.status} {o.result_text}</p>)}</details>}
  {d.canEdit&&!d.readonly&&<details className="os-tools"><summary>{l("Collector & device settings","কালেক্টর ও ডিভাইস সেটিংস")}</summary><button onClick={()=>setConfirm("enroll")}>{d.enrolled?l("Rotate collector token","কালেক্টর টোকেন বদলান"):l("Enroll collector","কালেক্টর যুক্ত করুন")}</button> {!d.id.startsWith("inventory:")&&<button onClick={()=>setConfirm("archive")}>{l("Archive device","ডিভাইস আর্কাইভ")}</button>}
- {confirm&&<div><p>{confirm==="archive"?l("Archive this device and revoke its collector?","এই ডিভাইস আর্কাইভ ও কালেক্টরের অনুমতি বাতিল করবেন?"):l("Issue a new token for this device? Any previous token will expire.","এই ডিভাইসের নতুন টোকেন তৈরি করবেন? আগেরটি বাতিল হবে।")}</p><button disabled={busy} onClick={()=>setConfirm(null)}>{l("Cancel","বাতিল")}</button> <button disabled={busy} onClick={()=>confirm==="archive"?void execute("/"+d.id,"DELETE",{revision:d.revision},()=>choose(null)):void execute("/"+d.id+"/enroll","POST",{revision:d.revision},v=>{setToken(v.token??"");setConfirm(null)})}>{l("Confirm","নিশ্চিত করুন")}</button></div>}
+ {confirm&&confirm!=="release"&&<div><p>{confirm==="archive"?l("Archive this device and revoke its collector?","এই ডিভাইস আর্কাইভ ও কালেক্টরের অনুমতি বাতিল করবেন?"):l("Issue a new token for this device? Any previous token will expire.","এই ডিভাইসের নতুন টোকেন তৈরি করবেন? আগেরটি বাতিল হবে।")}</p><button disabled={busy} onClick={()=>setConfirm(null)}>{l("Cancel","বাতিল")}</button> <button disabled={busy} onClick={()=>confirm==="archive"?void execute("/"+d.id,"DELETE",{revision:d.revision},()=>choose(null)):void execute("/"+d.id+"/enroll","POST",{revision:d.revision},v=>{setToken(v.token??"");setConfirm(null)})}>{l("Confirm","নিশ্চিত করুন")}</button></div>}
  {token&&<label>{l("One-time collector token","একবার প্রদর্শিত কালেক্টর টোকেন")}<input readOnly value={token} onFocus={e=>e.target.select()}/><button onClick={()=>setToken("")}>{l("Hide","লুকান")}</button></label>}</details>}
- </>}</main></div>{form&&(form==="add"||d?.canEdit)&&<OltSwitchForm catalog={initial.showVendorProfiles?catalog.profiles:[]} data={data} bn={bn} device={form==="add"?null:d!} enable={form==="ro"||form==="rw"?form:undefined} close={()=>setForm(null)} save={async body=>{
- const saved=await api<{id:string}>(base+(form!=="add"&&d?"/"+d.id:""),form==="add"?"POST":"PUT",body);setForm(null);setData(await api<Inventory>(base));select(saved.id);setTab(body.device_category==="OLT"?"onus":"ports");refresh(n=>n+1);notice(l("Device saved.","ডিভাইস সেভ হয়েছে।"))}}/>}</section>;
+ </>}</main></div>{form&&(form==="add"||d?.canEdit)&&<OltSwitchForm fixedCategory={query.get("add")==="olt"&&data.canAdd.includes("OLT")} initialCategory={query.get("add")==="olt"&&data.canAdd.includes("OLT")?"OLT":d&&data.canAdd.includes(d.device_category)?d.device_category:undefined} catalogEnabled={initial.showVendorProfiles} oracle={form==="add"?undefined:oracle} canConfigureOracle={initial.canConfigureOracle||oracleHost} testLive={d&&form!=="add"&&d.snmp_ro_enabled&&(d.enrolled||oracle?.active)?testLive:undefined} testResult={resultLabel} readOnlySnmp={oracleHost} catalog={initial.showVendorProfiles?catalog.profiles:[]} data={data} bn={bn} device={form==="add"?null:d!} enable={form==="ro"||form==="rw"?form:undefined} close={()=>setForm(null)} save={async (body,testSettings)=>{
+ const saved=await api<{id:string}>(base+(form!=="add"&&d?"/"+d.id:""),form==="add"?"POST":"PUT",body);setForm(null);setError("");setToken("");setConfirm(null);setDetail(null);setTest(null);select(saved.id);setTab(body.device_category==="OLT"?"onus":"ports");notice(l("Device saved.","ডিভাইস সেভ হয়েছে।"));
+ try{
+   setData(await api<Inventory>(base));
+   if(testSettings){
+     const savedDetail=await api<Detail>(base+"/"+saved.id+"/inspect");
+     const revision=savedDetail.device.revision,standalone=savedDetail.device.enrolled;
+     if(!standalone)await api(base+"/"+saved.id+"/oracle","POST",{...testSettings,enabled:true,revision});
+     const queued=await api<{id:string}>(base+"/"+saved.id+"/"+(standalone?"test-snmp":"oracle"),"POST",{revision,test:true,request_id:crypto.randomUUID()});
+     setTest({device:saved.id,id:queued.id,until:Date.now()+snmpTestWaitSeconds*1000});
+   }
+ }catch(e){notice(l("Device saved.","ডিভাইস সেভ হয়েছে।")+" "+(e instanceof Error?e.message:"Collector unavailable"))}finally{refresh(n=>n+1)}}}/>}</section>;
 }

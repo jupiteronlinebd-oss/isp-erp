@@ -30,7 +30,7 @@ def load(name):
 
 def bundle(extra=""):
     files = []
-    for name in ("oracle-api-ssl-probe.py", "oracle-host-controller.py"):
+    for name in ("oracle-api-ssl-probe.py", "oracle-host-controller.py", "oracle-host-health.py"):
         source = (SCRIPTS / name).read_text() + (extra if name == "oracle-host-controller.py" else "")
         files.append({"name": name, "content": source, "sha256": hashlib.sha256(source.encode()).hexdigest()})
     version = hashlib.sha256("".join(f["name"] + ":" + f["sha256"] + "\n" for f in files).encode()).hexdigest()

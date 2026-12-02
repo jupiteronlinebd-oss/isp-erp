@@ -75,6 +75,7 @@ export async function action({ context, request }: ActionFunctionArgs) {
       period: body.period,
       dueDate: body.due_date,
       initiatedBy: session.staffId,
+      initiatedByRole: session.role,
       initiatedByName: session.name,
       initiatedByEmail: session.email,
       source: "manual",

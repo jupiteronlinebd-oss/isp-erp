@@ -23,7 +23,7 @@ export async function listTelemetryRegistrations(db: D1Database, role: string, s
 // Create both identities in one D1 transaction. An older unassigned registration
 // can only be placed by an administrator who selects that registration explicitly.
 export async function registerScopedHttpsRouter(db: D1Database, session: {staffId: number; role: string},
-  name: string, branchId: number, popId: number | null, registrationId: number | null, collect: boolean | CollectionPolicy = false): Promise<Response> {
+  name: string, branchId: number, popId: number | null, registrationId: number | null, collect: boolean | CollectionPolicy = true): Promise<Response> {
   const admin = session.role === "admin" || session.role === "super_admin";
   if (registrationId !== null && !admin) return Response.json({success:false,error:"Administrator permission required."},{status:403});
   const host = "router-agent-" + crypto.randomUUID() + ".invalid";

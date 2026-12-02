@@ -1,7 +1,14 @@
-import { Link } from "react-router";
 import { useEffect, useState } from "react";
 import type { CollectionPolicy, RouterKind } from "../lib/mikrotik-collection.server";
 import { useUiLanguage } from "../lib/use-ui-language";
+import {collectionFeatures,collectionLabels} from "../lib/mikrotik-collection";
+
+export function MonitoringFields({title,policy,change,disabled}:{disabled?:boolean;title:string;policy:CollectionPolicy;change:(p:CollectionPolicy)=>void}){
+  const {t}=useUiLanguage();
+  return <fieldset disabled={disabled} data-section-key="device-monitoring"><legend>{t(title)}</legend>{collectionFeatures.map(k=><label key={k}>
+    <input type="checkbox" checked={policy[k]} onChange={e=>change({...policy,[k]:e.target.checked})}/>{t(collectionLabels[k])}
+  </label>)}</fieldset>;
+}
 
 const features = [
   ["discovery", "Auto discovery", "Router neighbors, ARP and ONU-to-PPPoE mapping"],
@@ -14,7 +21,7 @@ export function CollectionPresetField({form}: {form?:string} = {}) {
   const { t } = useUiLanguage();
   return <fieldset className="router-collection-preset"><legend>{t("Monitoring for this router")}</legend>
     <input type="hidden" name="collection_fields" value="1" form={form}/>
-    {features.map(([key,title])=><label key={key}><input type="checkbox" form={form} name={"collect_"+key}/>{t(title)}</label>)}
+    {features.map(([key,title])=><label key={key}><input type="checkbox" defaultChecked form={form} name={"collect_"+key}/>{t(title)}</label>)}
   </fieldset>;
 }
 
@@ -22,8 +29,8 @@ type Saved = { policy: CollectionPolicy; version: string | null };
 
 type CollectionReply = (Saved & { success: true; error?: never }) | { success: false; error?: string };
 
-export function RouterCollectionSettings({ kind, id, name, canManage, telemetryId }: {
-  kind: RouterKind; id: number; name: string; canManage: boolean; telemetryId?:number|null;
+export function RouterCollectionSettings({ kind, id, name, canManage }: {
+  kind: RouterKind; id: number; name: string; canManage: boolean;
 }) {
   const { t } = useUiLanguage();
   const url = "/api/mikrotik/collection?kind=" + kind + "&id=" + id;
@@ -67,7 +74,6 @@ export function RouterCollectionSettings({ kind, id, name, canManage, telemetryI
   const dirty = draft && saved && features.some(([key]) => draft[key] !== saved.policy[key]);
   return <section className="router-collection-panel" id="router-collection-panel">
     <h3>{t("Collection settings")} · {name} <small>{kind === "telemetry" ? "HTTPS" : t("Inventory")} #{id}</small></h3>
-    {telemetryId&&<p><Link data-menu-key="router-telemetry-setup" to={"/modules/mikrotik/telemetry/setup?router_id="+telemetryId+"#mikrotik-agent-setup"}>{t("Router Telemetry Setup")}</Link></p>}
     {error && <p role="alert">{error} <button type="button" onClick={() => setReload(n => n + 1)}>{t("Reload")}</button></p>}
     {!error && !draft && <p role="status">{t("Loading settings")}</p>}
     {draft && <><div className="router-collection-grid">

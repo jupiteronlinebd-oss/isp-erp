@@ -160,7 +160,7 @@ print("NMS connection editor preserves encrypted credentials and does not claim 
 secret_source=(ROOT/"app/lib/nms-snmp-secret.server.ts").read_text(encoding="utf-8")
 agent_config=(ROOT/"app/routes/api.nms.agent-config.tsx").read_text(encoding="utf-8")
 assert 'manageOracleSync:canManageCollector(env,session)' in nms_api
-assert 'if(!canManageCollector(env,session))return json({success:false,error:"Collector Super Admin permission required."}' in nms_api
+assert 'if(!canManageCollector(env,session)&&!(["oracle_sync_installer","oracle_sync_status","oracle_sync_bootstrap"].includes(operation)&&body.device_id===undefined&&await canOperateCollector(env,session)))' in nms_api
 assert 'if(operation?.startsWith("oracle_sync_")){' in nms_api
 assert 'if(operation?.startsWith("oracle_router_")){' in nms_api
 assert '!admin(session)||!hasPermission(session,"network.mikrotik.manage")' in nms_api
@@ -178,7 +178,7 @@ print("PASS Oracle permission and exact-revision config sync contracts (no netwo
 # Exercise new pagination and heartbeat SQL with real SQLite, including duplicate links.
 import re
 manifest_sql=re.search(r'prepare\("(SELECT r\.id,t\.id AS telemetry_router_id,r\.branch_id,r\.pop_id,s\.value AS grant_value[^\"]+)"\)',secret_source).group(1)
-heartbeat_sql=re.search(r'prepare\("(INSERT INTO settings\(key,value,updated_at\) SELECT[^\"]+)"\)',secret_source).group(1)
+heartbeat_sql=re.search(r'prepare\(`(INSERT INTO settings\(key,value,updated_at\) SELECT[^`]+)`\)',secret_source).group(1)
 control_db=sqlite3.connect(":memory:")
 control_db.executescript("""
 CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT);
@@ -196,6 +196,17 @@ assert control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1","later-heartb
 assert control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1","stale-heartbeat","nms.oracle.sync.registration.v1","replaced-registry")).rowcount==0
 assert control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.host.v1'").fetchone()[0]=="later-heartbeat"
 assert control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.registration.v1'").fetchone()[0]=="unchanged-registry"
+import json
+def beat(record):
+    control_db.execute(heartbeat_sql,("nms.oracle.sync.host.v1",json.dumps(record),"nms.oracle.sync.registration.v1","unchanged-registry"))
+    return json.loads(control_db.execute("SELECT value FROM settings WHERE key='nms.oracle.sync.host.v1'").fetchone()[0])
+sample={"at":"2026-12-01T00:00:00Z","metrics":{"cpu_percent":0,"ram_percent":39.2}}
+base={"generation":"a","version":"b","last_seen_at":"2026-12-01T00:00:00Z"}
+assert beat({**base,"health":sample})["health"]==sample
+assert beat({**base,"last_seen_at":"2026-12-01T00:10:00Z"})["health"]==sample
+assert "health" not in beat({**base,"version":"new"})
+beat({**base,"health":sample})
+assert "health" not in beat({**base,"generation":"replaced"})
 print("PASS bounded active-link manifest and separate generation-guarded heartbeat SQL")
 
 # Execute actual Oracle control functions using a synthetic D1 adapter (no network).
@@ -484,7 +495,7 @@ const db={prepare:sql=>statement(sql),batch:xs=>{const result=batchQueue.then(as
  const routeMod={exports:{}};let routeSession=null,sameOrigin=true;
  const routeAuth={...auth,getStaffSession:async()=>routeSession,hasPermission:(s,p)=>(s.permissions||[]).includes(p),isSameOrigin:()=>sameOrigin};
  new Function("require","module","exports",ts.transpileModule(fs.readFileSync("app/routes/api.nms.tsx","utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>{
-  if(n==="../lib/collector-profiles.server")return {canManageCollector:(_env,staff)=>staff.role==="super_admin"};
+  if(n==="../lib/collector-profiles.server")return {canOperateCollector:async (_env,staff)=>staff.role==="super_admin",canManageCollector:(_env,staff)=>staff.role==="super_admin"};
   if(n==="../lib/auth.server")return routeAuth;if(n==="../lib/nms-snmp-secret.server")return mod.exports;
   assert.ok(["../lib/customer-branch-scope.server","../lib/online-client-monitoring.server","../lib/verified-customer-onu.server","../lib/hardware-permissions","../lib/hardware-permissions.server"].includes(n));return {};
  },routeMod,routeMod.exports);

@@ -16,6 +16,16 @@ export function canManageCollector(env: CatalogEnv, staff: StaffSession) {
   if (env.COLLECTOR_CATALOG_DB===env.DB || env.COLLECTOR_CATALOG_DB===env.PAYMENT_POLICY_DB) return false;
   return env.COLLECTOR_CATALOG_PUBLISHER === "1" && identity === env.COLLECTOR_CATALOG_ISSUER;
 }
+// Each hosted ISP has its own authenticated installation and local D1.
+export async function canOperateCollector(env: CatalogEnv, staff: StaffSession) {
+  if (staff.role !== "super_admin" || env.COLLECTOR_CATALOG_DB===env.DB) return false;
+  try { return !!await installationTenant(env); } catch { return false; }
+}
+export async function requireCollectorOperator(env: CatalogEnv, request: Request) {
+  const staff = await getStaffSession(env,request,false,{throwOnError:true});
+  if (!staff || !await canOperateCollector(env,staff)) throw new Response("Installation Super Admin required.",{status:403});
+  return staff;
+}
 export async function requireCollector(env: CatalogEnv, request: Request) {
   const staff = await getStaffSession(env,request,false,{throwOnError:true});
   if (!staff || !canManageCollector(env,staff)) throw new Response("Collector administration requires the platform Super Admin.",{status:403});

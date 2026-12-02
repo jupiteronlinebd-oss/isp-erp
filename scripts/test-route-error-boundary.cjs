@@ -127,18 +127,23 @@ const searchModule = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/CustomerSearch.tsx','utf8'), {
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
 }).outputText, {exports:searchModule,require:name=>name==='react-router'?{Link:link,useNavigate:()=>unexpected}:name==='./UnifiedSearchBar'?sharedSearch:require(name)});
-const networkNavModule = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/NetworkManagementNav.tsx','utf8'), {
-  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
-}).outputText,{exports:networkNavModule,URLSearchParams,require:name=>name==='react-router'?{Link:link}:name.endsWith('.css')?{}:require(name)});
-// Test the actual shared network workspace visibility, not a copied menu.
-const sectionLinks=(role,permissions)=>networkNavModule.visibleNetworkSections(role,permissions).flatMap(section=>section.links.map(link=>link.to));
+const networkFixtureModule = {exports:{}};
+const networkFixture=require("esbuild").buildSync({
+  entryPoints:["app/components/NetworkManagementNav.tsx"],bundle:true,platform:"node",format:"cjs",
+  packages:"external",jsx:"automatic",loader:{".css":"empty"},write:false
+}).outputFiles[0].text;
+Function("module","exports","require",networkFixture)(networkFixtureModule,networkFixtureModule.exports,require);
+const networkNavModule=networkFixtureModule.exports;
+const renderNetwork=(role,permissions,url="/",allowed=()=>true)=>renderToStaticMarkup(
+  React.createElement(require("react-router").MemoryRouter,{initialEntries:[url]},
+    React.createElement(networkNavModule.NetworkManagementNav,{role,permissions,allowed,lang:"en"})));
+const sectionLinks=(role,permissions)=>[...renderNetwork(role,permissions).matchAll(/href="([^"]+)"/g)].map(match=>match[1]);
 assert.equal(sectionLinks(null,[]).length,0);
 assert.equal(sectionLinks('staff',['billing.view']).length,0);
 assert.ok(sectionLinks('staff',['customers.view']).includes('/network/online-clients'));
 assert.ok(!sectionLinks('staff',['customers.view']).includes('/network/online-clients?view=network'));
 assert.ok(!sectionLinks('staff',['billing.view']).includes('/network/online-clients?view=network'));
-const renderNetworkView=search=>renderToStaticMarkup(React.createElement(networkNavModule.NetworkManagementNav,{role:'staff',permissions:['customers.view'],pathname:'/network/online-clients',hash:'',search,lang:'en',t:value=>value}));
+const renderNetworkView=search=>renderNetwork("staff",["customers.view"],"/network/online-clients"+search);
 const compactNav=renderNetworkView('?view=network&q=sample');
 assert.match(compactNav,/href="\/network\/online-clients"[^>]*aria-current="page"|aria-current="page"[^>]*href="\/network\/online-clients"/);
 assert.equal((compactNav.match(/aria-current="page"/g)||[]).length,1);
@@ -204,9 +209,10 @@ for(const [role,permissions] of [['admin',[],true],['super_admin',[],true],['sta
 }
 shellPath='/network/collector/ubuntu';
 for(const [role,allowed] of [['super_admin',true],['admin',false]]){
-  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorManager:allowed,showCollectorShortcut:allowed};
+  shellData={...shellData,sessionRole:role,sessionPermissions:['*'],collectorOperator:allowed,collectorManager:allowed,showCollectorShortcut:allowed};
   const html=renderToStaticMarkup(React.createElement(shell.default));
-  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,allowed?1:0);
+  assert.equal((html.match(/href="\/network\/collector\/ubuntu"/g)||[]).length,0,"No duplicate standalone shortcut");
+  assert.equal(sectionLinks(role,["*"]).filter(path=>path==="/network/collector/ubuntu").length,allowed?1:0);
   assert.equal((html.match(/href="\/network\/collector"/g)||[]).length,allowed?1:0);
   if(allowed)assert.match(html,/<details[^>]+open=""[^>]*><summary data-menu-key="collector">Collector<\/summary>/);
 }

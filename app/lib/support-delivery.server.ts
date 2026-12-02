@@ -18,7 +18,7 @@ export async function deliverSupportNotifications(env:DeliveryEnv) {
     if(!endpoints[provider])continue;
     const claimed=await env.DB.prepare("UPDATE notification_outbox SET status='processing',attempts=attempts+1 WHERE id=? AND support_tenant=? AND status='pending'").bind(row.id,tenant).run();
     if(!claimed.meta.changes)continue;
-    const sent=await sendSmsViaVault(ctx,provider,row.recipient_phone,row.message_text);
+    const sent=await sendSmsViaVault(ctx,provider,row.recipient_phone,row.message_text,"support:"+row.id);
     await env.DB.prepare("UPDATE notification_outbox SET status=?,sent_at=CASE WHEN ?=1 THEN datetime('now') ELSE NULL END,error_message=? WHERE id=? AND support_tenant=? AND status='processing'")
       .bind(sent.success?"sent":sent.skipped?"skipped":"failed",sent.success?1:0,sent.error??null,row.id,tenant).run();
   }

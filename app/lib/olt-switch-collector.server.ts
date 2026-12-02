@@ -1,7 +1,7 @@
 import {digestHex} from "./auth.server";
 import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
-import {objectIndex,type Device,type Profile} from "./olt-switch";
+import {objectIndex,probeDefaults,snmpTestWaitSeconds,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
 type Input=Record<string,unknown>;
 type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
@@ -39,12 +39,13 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const results=await db.batch<Record<string,unknown>>([
  db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND status IN ('pending','running')").bind(t,id,d.revision),
  db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND status='running' AND lease_until<?").bind(t,id,now),
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Device collector did not pick up the test before its deadline' WHERE tenant_id=? AND device_id=? AND revision=? AND operation='probe' AND status='pending' AND requested_at<=?").bind(t,id,d.revision,now-snmpTestWaitSeconds),
  db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+valid+`
  AND id=(SELECT id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND ((operation='probe' AND ?=1) OR (operation<>'probe' AND ?=1))
  ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND status='running')
  RETURNING id,operation,target_kind,target_key,desired`).bind(lease,now+interval,t,id,d.revision,...scope,t,id,d.revision,d.snmp_ro_enabled,d.snmp_rw_enabled,t,id)]);
- const job=results[2].results[0];const credentials={ro:d.snmp_ro_enabled?await readSecret(env,t,d,"ro"):null,rw:job&&job.operation!=="probe"&&d.snmp_rw_enabled?await readSecret(env,t,d,"rw"):null};
- return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,envelope:await transportEnvelope(token,id,credentials),job:job?{...job,lease}:null};
+ const job=results[3].results[0];const credentials={ro:d.snmp_ro_enabled?await readSecret(env,t,d,"ro"):null,rw:job&&job.operation!=="probe"&&d.snmp_rw_enabled?await readSecret(env,t,d,"rw"):null};
+ return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile:job?.operation==="probe"?{...probeDefaults,...profile}:profile,envelope:await transportEnvelope(token,id,credentials),job:job?{...job,lease}:null};
  }
  if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");
  if(b.op==="authorize"){
@@ -56,7 +57,8 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if(typeof b.id!=="string"||typeof b.lease!=="string"||!["verified","failed"].includes(String(b.status)))return fail();
  const job=await db.prepare("SELECT operation,target_kind,target_key,desired FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND lease_until>=? AND status='running' AND revision=?").bind(t,id,b.id,b.lease,now,d.revision).first<{operation:string;target_kind:string;target_key:string;desired:string}>();
  if(!job)return unavailable(409,"Lease expired.");
- const report=b.status==="failed"?"Collector could not verify operation":job.operation==="probe"?str(b.result,240):"Device readback verified";
+ const reasons=["SNMP timeout","SNMP authentication failed","SNMP decryption failed","Unknown SNMPv3 user","SNMP transport failed","Device denied SNMP access","Probe verification failed","Device endpoint differs from approved local assignment"];
+ const report=b.status==="failed"?(job.operation==="probe"&&reasons.includes(String(b.result))?String(b.result):"Collector could not verify operation"):job.operation==="probe"?str(b.result,240):"Device readback verified";
  if(b.status==="verified"&&(job.operation==="probe"?!report:b.readback!==job.desired))return fail();
  const statements:D1PreparedStatement[]=[];
  if(job.operation!=="probe"&&b.status==="verified"){
