@@ -32,11 +32,11 @@ assert "NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands WHERE router_id=?" in a
 
 # RouterOS must actually drop active PPPoE sessions before saying OFF succeeded.
 assert ':local controlVersion ($command->"control_version")' in installer
-assert "control_version=$controlVersion;success=true" in installer
+assert '"control_version"=$controlVersion;success=true' in installer
 assert '[/ppp active get $liveId service]="pppoe"' in installer
 assert "PPPoE session still active after disable" in installer
 assert "Router PPPoE enabled state does not match requested state" in installer
-assert 'agent_version' in installer and "1.22" in installer
+assert 'agent_version' in installer and "1.23" in installer
 assert "(resultEnabled || !resultOnline)" in agent
 
 # Saving an edited PPP profile is followed by an outbound agent command.

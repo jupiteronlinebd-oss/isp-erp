@@ -323,6 +323,7 @@ snapshotDb.exec(`
  CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER,last_seen_at TEXT);
  CREATE TABLE network_ingest_credentials(router_id INTEGER PRIMARY KEY,token_hash TEXT,last_seen_at TEXT,updated_at TEXT);
  CREATE TABLE network_ingest_rate_limits(router_id INTEGER PRIMARY KEY,window_started_at INTEGER,request_count INTEGER);
+ CREATE TABLE network_ingest_events(router_id INTEGER,event_id TEXT,event_type TEXT,device_id INTEGER,status TEXT,latency_ms REAL,packet_loss REAL,source_timestamp TEXT,UNIQUE(router_id,event_id));
  CREATE TABLE network_router_telemetry(router_id INTEGER PRIMARY KEY,event_id TEXT,identity TEXT,board_name TEXT,routeros_version TEXT,uptime TEXT,cpu_load REAL,free_memory INTEGER,total_memory INTEGER,source_timestamp TEXT,received_at TEXT);
  INSERT INTO network_ingest_routers VALUES(7,17,1,NULL),(8,18,1,NULL);
 `);
@@ -353,21 +354,25 @@ async function sendSnapshot(changes={},options={}){
  const {method="POST",token=telemetryToken,id=7,headers={},raw}=options;
  const request=new Request("https://fixture.invalid/api/network-ingest/"+id,{method,
   headers:{...(token?{Authorization:"Bearer "+token}:{}),"Content-Type":"application/json",...headers},
-  ...(method==="POST"?{body:raw===undefined?JSON.stringify({...snapshotBase,...changes}):raw}:{})});
+  ...(method==="POST"?{body:raw===undefined?JSON.stringify({...snapshotBase,...changes}):raw}:{}),
+  ...(raw instanceof ReadableStream?{duplex:"half"}:{})});
  return handleSnapshot(request,{DB:snapshotStorage},id);
 }
-async function rejectSnapshot(changes,status=400,fields,options){
+const payloadDiagnostic=(code,error,fields=["body"])=>({message:"Router telemetry payload rejected",code,error,fields});
+const envelopeDiagnostic=fields=>payloadDiagnostic("invalid_event_envelope","Invalid event_id, event_type, or timestamp.",fields);
+async function rejectSnapshot(changes,status=400,diagnostic,options){
  const before=snapshotState(),writes=snapshotWrites.length,warnings=snapshotWarnings.length;
  const response=await sendSnapshot(changes,options);
  assert.equal(response.status,status);
  assert.deepEqual(snapshotState(),before,"Rejected telemetry cannot change stored observations or liveness");
  assert.equal(snapshotWrites.length,writes,"Rejection cannot write snapshot/liveness state");
  const body=await response.json();
- if(fields){
-  assert.deepEqual(body,{success:false,error:"router_snapshot contains invalid metadata.",error_code:"invalid_router_snapshot_metadata",invalid_fields:fields});
+ if(diagnostic){
+  const expected=Array.isArray(diagnostic)?{message:"Router telemetry snapshot rejected",code:"invalid_router_snapshot_metadata",error:"router_snapshot contains invalid metadata.",fields:diagnostic}:diagnostic;
+  assert.deepEqual(body,{success:false,error:expected.error,error_code:expected.code,invalid_fields:expected.fields});
   assert.equal(snapshotWarnings.length,warnings+1);
-  assert.deepEqual(snapshotWarnings.at(-1),{message:"Router telemetry snapshot rejected",details:{routerId:7,code:"invalid_router_snapshot_metadata",fields}});
- }else assert.equal(snapshotWarnings.length,warnings,"Non-metadata failures retain their existing boundary");
+  assert.deepEqual(snapshotWarnings.at(-1),{message:expected.message,details:{routerId:7,code:expected.code,fields:expected.fields}});
+ }else assert.equal(snapshotWarnings.length,warnings,"Auth, method, media, size and rate failures do not emit payload warnings");
  return body;
 }
 try{
@@ -397,8 +402,23 @@ try{
  await rejectSnapshot({free_memory:1024000001},400,["free_memory","total_memory"]);
  assert.equal((await sendSnapshot({cpu_load:0,free_memory:0,total_memory:0})).status,200,"Measured zero remains valid");
  assert.equal((await sendSnapshot({free_memory:"800000000",total_memory:"1024000000"})).status,200,"Existing numeric string compatibility is retained");
- for(const timestamp of ["not-a-date",new Date(Date.now()-360000).toISOString(),new Date(Date.now()+360000).toISOString()])await rejectSnapshot({timestamp});
- await rejectSnapshot({event_id:"bad event id"});
+ for(const timestamp of ["not-a-date",123456,new Date(Date.now()-360000).toISOString(),new Date(Date.now()+360000).toISOString()])await rejectSnapshot({timestamp},400,envelopeDiagnostic(["timestamp"]));
+ await rejectSnapshot({event_id:"bad event id"},400,envelopeDiagnostic(["event_id"]));
+ const privateEnvelopeValue="envelope-value-never-logged";
+ await rejectSnapshot({event_type:privateEnvelopeValue},400,envelopeDiagnostic(["event_type"]));
+ await rejectSnapshot({event_id:null,event_type:null,timestamp:null},400,envelopeDiagnostic(["event_id","event_type","timestamp"]));
+ for(const raw of ["null","[]",'"scalar"'])await rejectSnapshot({},400,envelopeDiagnostic(["event_id","event_type","timestamp"]),{raw});
+ // Actual RouterOS probe output for unquoted event_id/event_type/cpu_load keys.
+ // Valid JSON can still lack the event envelope and fail before metadata checks.
+ await rejectSnapshot({},400,envelopeDiagnostic(["event_id","event_type","timestamp"]),{raw:"[false,false,false]"});
+ // Keep all otherwise valid CHR resource values and timestamp: absent envelope
+ // keys alone must reproduce the earlier rejection without storing a snapshot.
+ await rejectSnapshot({event_id:undefined,event_type:undefined},400,envelopeDiagnostic(["event_id","event_type"]));
+ const warningsBeforeQuotedFixture=snapshotWarnings.length;
+ assert.deepEqual(await (await sendSnapshot()).json(),{success:true,accepted:true},"The correctly keyed scalar snapshot remains accepted");
+ assert.equal(snapshotWarnings.length,warningsBeforeQuotedFixture);
+ const scalarSnapshot=snapshotDb.prepare("SELECT * FROM network_router_telemetry WHERE router_id=7").get();
+ for(const field of ["event_id","identity","board_name","routeros_version","uptime","cpu_load","free_memory","total_memory"])assert.equal(scalarSnapshot[field],snapshotBase[field]);
  await rejectSnapshot({},401,undefined,{token:null});
  await rejectSnapshot({},401,undefined,{token:"e".repeat(64)});
  await rejectSnapshot({},401,undefined,{token:agentToken,id:8});
@@ -408,11 +428,18 @@ try{
  assert.equal((await sendSnapshot({}, {token:agentToken})).status,200,"Correct inventory-to-telemetry linkage remains accepted");
  await rejectSnapshot({},405,undefined,{method:"GET"});
  await rejectSnapshot({},415,undefined,{headers:{"Content-Type":"text/plain"}});
- await rejectSnapshot({},400,undefined,{raw:"{malformed"});
- await rejectSnapshot({},400,undefined,{raw:new Uint8Array([0xff])});
- await rejectSnapshot({},400,undefined,{raw:null});
+ const privateBodyValue="body-value-never-logged",privateReadError="read-error-never-logged";
+ await rejectSnapshot({},400,payloadDiagnostic("invalid_request_json","Invalid JSON."),{raw:"{"+privateBodyValue+agentToken});
+ await rejectSnapshot({},400,payloadDiagnostic("invalid_request_utf8","Request body must be valid UTF-8."),{raw:new Uint8Array([...encoder.encode(privateBodyValue),0xff])});
+ await rejectSnapshot({},400,payloadDiagnostic("missing_request_body","Request body is required."),{raw:null});
+ await rejectSnapshot({},400,payloadDiagnostic("empty_request_body","Invalid JSON."),{raw:""});
+ const unreadable=new ReadableStream({start(controller){controller.error(new Error(privateReadError+telemetryToken));}});
+ await rejectSnapshot({},400,payloadDiagnostic("request_body_read_failed","Unable to read request body."),{raw:unreadable});
  await rejectSnapshot({},413,undefined,{headers:{"Content-Length":"8193"}});
  await rejectSnapshot({padding:"x".repeat(8192)},413);
+ const warningsBeforeHeartbeat=snapshotWarnings.length;
+ assert.equal((await sendSnapshot({event_id:"hb-diagnostics-fixture",event_type:"heartbeat"})).status,200,"Valid heartbeats retain their existing successful path");
+ assert.equal(snapshotWarnings.length,warningsBeforeHeartbeat);
  const before=snapshotState(),writes=snapshotWrites.length;
  snapshotsEnabled=false;
  assert.deepEqual(await (await sendSnapshot()).json(),{success:true,accepted:false,paused:true});
@@ -420,7 +447,9 @@ try{
  snapshotsEnabled=true;
  const sensitive="metadata-value-never-logged";
  await rejectSnapshot({identity:sensitive+"\u0000",cpu_load:101},400,["identity","cpu_load"]);
+ snapshotDb.exec("UPDATE network_ingest_rate_limits SET request_count=180,window_started_at=unixepoch() WHERE router_id=7");
+ await rejectSnapshot({},429,undefined,{raw:"{"+privateBodyValue});
  const diagnostics=JSON.stringify(snapshotWarnings);
- for(const value of [sensitive,telemetryToken,agentToken,"Oracle-CHR","CHR "]){assert.ok(!diagnostics.includes(value),"Diagnostics contain fixed field names, never payload values or credentials");}
+ for(const value of [sensitive,privateEnvelopeValue,privateBodyValue,privateReadError,telemetryToken,agentToken,"Oracle-CHR","CHR "]){assert.ok(!diagnostics.includes(value),"Diagnostics contain fixed field names, never payload values, read errors or credentials");}
 }finally{snapshotDb.close();}
-console.log("PASS: real RouterOS snapshot ingest accepts bounded printable metadata and preserves control/type/length, auth, linkage, numeric, timestamp, body-size and pause checks with value-free diagnostics");
+console.log("PASS: real RouterOS snapshot ingest accepts bounded printable metadata; fixed body/UTF-8/JSON/envelope diagnostics omit values and credentials; auth/linkage/method/size/rate gates, numeric checks, successful heartbeat and collection pause remain enforced");

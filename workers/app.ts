@@ -624,12 +624,27 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   // Per-router abuse protection: supports the normal heartbeat cadence plus bounded device events.
   const rate=await env.DB.prepare("INSERT INTO network_ingest_rate_limits (router_id,window_started_at,request_count) VALUES (?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END RETURNING request_count").bind(routerId).first<{request_count:number}>();
   if(Number(rate?.request_count||0)>180)return Response.json({success:false,error:"Router telemetry rate limit exceeded. Retry shortly."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
+  // Diagnostics remain behind authentication and the existing per-router rate
+  // limit. Only fixed reason codes and field names may enter a warning/response.
+  const payloadErrors={
+    missing_request_body:"Request body is required.",
+    empty_request_body:"Invalid JSON.",
+    request_body_read_failed:"Unable to read request body.",
+    invalid_request_utf8:"Request body must be valid UTF-8.",
+    invalid_request_json:"Invalid JSON.",
+    invalid_event_envelope:"Invalid event_id, event_type, or timestamp."
+  } as const;
+  type PayloadField="body"|"event_id"|"event_type"|"timestamp";
+  const rejectPayload=(code:keyof typeof payloadErrors,fields:PayloadField[])=>{
+    console.warn("Router telemetry payload rejected",{routerId,code,fields});
+    return Response.json({success:false,error:payloadErrors[code],error_code:code,invalid_fields:fields},{status:400});
+  };
   const contentType=request.headers.get("Content-Type")||"";
   if(contentType.split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
   const maxBytes=ipamOnly?49152:8192;
   const declaredLength=Number(request.headers.get("Content-Length")||0);
   if(declaredLength>maxBytes)return Response.json({success:false,error:"Payload too large."},{status:413});
-  if(!request.body)return Response.json({success:false,error:"Request body is required."},{status:400});
+  if(!request.body)return rejectPayload("missing_request_body",["body"]);
   const reader=request.body.getReader();
   const chunks:Uint8Array[]=[];let totalBytes=0;
   try{
@@ -639,11 +654,12 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
       if(totalBytes>maxBytes){await reader.cancel();return Response.json({success:false,error:"Payload too large."},{status:413});}
       chunks.push(part.value);
     }
-  }catch{return Response.json({success:false,error:"Unable to read request body."},{status:400});}
+  }catch{return rejectPayload("request_body_read_failed",["body"]);}
+  if(totalBytes===0)return rejectPayload("empty_request_body",["body"]);
   const bytes=new Uint8Array(totalBytes);let offset=0;
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-  let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return Response.json({success:false,error:"Request body must be valid UTF-8."},{status:400});}
-  let body:any;try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return rejectPayload("invalid_request_utf8",["body"]);}
+  let body:any;try{body=JSON.parse(raw);}catch{return rejectPayload("invalid_request_json",["body"]);}
   let frozenSnapshot=false;
   if(!ipamOnly&&agent&&frozenIngressEnabled(env as FrozenIngestEnv,request)&&body?.event_type==="heartbeat"&&!Object.hasOwn(body,"event_id")){
     const normalized=await normalizeFrozenHeartbeat(env as FrozenIngestEnv,request,routerId,body);
@@ -654,8 +670,11 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   const eventType=String(body?.event_type||"");
   const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
   const parsedTimestamp=Date.parse(sourceTimestamp);
-  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!(ipamOnly?["ipam"]:["heartbeat","device_status","traffic_sample","router_snapshot","ping_sample","link_status"]).includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
-    return Response.json({success:false,error:"Invalid event_id, event_type, or timestamp."},{status:400});
+  const envelopeFields:PayloadField[]=[];
+  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId))envelopeFields.push("event_id");
+  if(!(ipamOnly?["ipam"]:["heartbeat","device_status","traffic_sample","router_snapshot","ping_sample","link_status"]).includes(eventType))envelopeFields.push("event_type");
+  if(!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)envelopeFields.push("timestamp");
+  if(envelopeFields.length)return rejectPayload("invalid_event_envelope",envelopeFields);
   if(ipamOnly){
     const result=await recordIpam(env.DB,routerId,body,parsedTimestamp,eventId,new Date(parsedTimestamp).toISOString());
     return result?Response.json({success:true,accepted:result.meta.changes>0,changed:result.changed}):Response.json({error:"IPAM is disabled or the sample is invalid."},{status:422});

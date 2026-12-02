@@ -12,8 +12,9 @@ type AgentStatus = {router_name:string;connection_mode:string;agent_version:stri
 type Read = {success:boolean; data:Control|null; router_mapped:boolean; pppoe_unique:boolean; agent?:AgentStatus|null; error?:string};
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
-export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false,details}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean;details?:ReactNode}){
+export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false,presentation="default",details}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean;presentation?:"default"|"list";details?:ReactNode}){
  const {t}=useUiLanguage();
+ const minimal=presentation==="list";
  const [control,setControl]=useState<Control|null>(null);
  const [loaded,setLoaded]=useState(false);
  const [mapped,setMapped]=useState(false);
@@ -189,6 +190,11 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
  const detailsColor=error||blockedMessage||control?.sync_state==="failed"||agent?.command_status==="failed"
    ?"var(--connection-negative, #b42318)":control?.sync_state==="pending"?"var(--jos-due, #865025)":"var(--jos-muted, #64748b)";
  const hasDiagnostics=Boolean(stateDescription||blockedMessage||agent||error||details);
+ const failureMessage=error||(control?.sync_state==="failed"?(control.last_error||agent?.command_error||agent?.agent_error||t("Sync failed")):
+  agent?.command_status==="failed"?(agent.command_error||agent.agent_error||t("Router command failed")):control?.sync_state!=="synced"?agent?.agent_error||"":"");
+ const operationDescription=[blockedMessage,failureMessage,stateDescription,commandStatusMessage,agent&&agent.agent_online!==1?t("Agent offline"):""].filter(Boolean).join(" · ");
+ const awaiting=busy||control?.sync_state==="pending";
+ const needsRecovery=control?.sync_state==="pending"&&agent&&(!agent.command_status||agent.command_status==="completed");
  const diagnostics=<>
   {compact&&stateDescription&&<small aria-live="polite">{stateDescription}</small>}
   {blockedMessage&&<small role="status" style={{color:"var(--connection-negative, #b42318)"}}>{blockedMessage}</small>}
@@ -203,21 +209,27 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
   {error&&<small role="alert" style={{color:"var(--connection-negative, #b91c1c)"}}>{error}</small>}
   {details}
  </>;
- return <div ref={root} className={"connection-control"+(compact?" connection-control-compact":"")} aria-label="Internet connection ON/OFF" style={{display:"inline-flex",alignItems:"flex-start",flexDirection:"column",gap:compact?3:4,maxWidth:compact?144:235,lineHeight:1.25}}>
-  <button type="button" role="switch" data-menu-key="internet-onoff" data-connection-state={connectionState} aria-label={`${customerIdentity} · ${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}`}
-   aria-checked={displayed===null?"mixed":displayed==="on"} disabled={!switchable}
-   title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"} · ${t("Actual connection")}: ${t(actualStatus)}`}
+ return <div ref={root} className={"connection-control"+(compact?" connection-control-compact":"")+(minimal?" connection-list-control":"")} aria-label="Internet connection ON/OFF" style={minimal?undefined:{display:"inline-flex",alignItems:"flex-start",flexDirection:"column",gap:compact?3:4,maxWidth:compact?144:235,lineHeight:1.25}}>
+  <button type="button" role="switch" className={minimal?"connection-pill":undefined} data-menu-key="internet-onoff" data-connection-state={connectionState} data-desired-state={minimal?displayed||"unknown":undefined} aria-label={`${customerIdentity} · ${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"}; ${t("Actual connection")}: ${t(actualStatus)}; ${t("click to request")} ${displayed==="on"?"OFF":"ON"}${minimal&&operationDescription?"; "+operationDescription:""}`}
+   aria-checked={displayed===null?"mixed":displayed==="on"} aria-busy={minimal?awaiting:undefined} disabled={!switchable}
+   title={`${t("PPPoE desired state")}: ${displayed==="on"?"ON":displayed==="off"?"OFF":"Unknown"} · ${t("Actual connection")}: ${t(actualStatus)}${minimal&&operationDescription?" · "+operationDescription:""}`}
    onClick={()=>void requestState(displayed==="on"?"off":"on")}
-   style={{display:"inline-flex",alignItems:"center",gap:2,minWidth:88,height:compact?30:32,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:18,padding:3,
+   style={minimal?undefined:{display:"inline-flex",alignItems:"center",gap:2,minWidth:88,height:compact?30:32,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:18,padding:3,
     background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",fontSize:12,fontWeight:800,cursor:switchable?"pointer":"not-allowed",opacity:switchable?1:.72}}>
-   <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="on"?(confirmed?"#15803d":"#64748b"):"transparent",color:displayed==="on"?"white":"var(--jos-muted, #64748b)"}}>ON</span>
-   <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="off"?(confirmed?"#dc2626":"#64748b"):"transparent",color:displayed==="off"?"white":"var(--jos-muted, #64748b)"}}>OFF</span>
+   {minimal?<><span className="connection-pill-label">{displayed==="on"?"ON":displayed==="off"?"OFF":"…"}</span><span className="connection-pill-knob" aria-hidden="true"/></>:<>
+    <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="on"?(confirmed?"#15803d":"#64748b"):"transparent",color:displayed==="on"?"white":"var(--jos-muted, #64748b)"}}>ON</span>
+    <span style={{flex:1,textAlign:"center",padding:"4px 8px",borderRadius:14,background:displayed==="off"?(confirmed?"#dc2626":"#64748b"):"transparent",color:displayed==="off"?"white":"var(--jos-muted, #64748b)"}}>OFF</span>
+   </>}
+   {minimal&&awaiting&&<span className="connection-pill-progress" aria-hidden="true"/>}
   </button>
+  {minimal&&awaiting&&<span className="connection-list-pending" role="status" aria-live="polite">{busy?t("Saving…"):stateDescription}</span>}
   {syncComplete&&<div className="connection-sync-toast" role="status" aria-live="polite"><span>{t("MikroTik Sync Completed!")}</span><button type="button" data-menu-key="dismiss-sync-notice" aria-label={t("Close")} onClick={()=>setSyncComplete(false)}>×</button></div>}
-  {displayed===null&&<small className="connection-config-unknown" role="status" style={{fontSize:10,color:"var(--jos-muted, #64748b)"}}>{t("PPPoE desired state")}: {t("Unknown")}</small>}
-  <small className="connection-actual-status" role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>
-  {busy&&<small aria-live="polite" style={{fontSize:11,color:"var(--jos-due, #865025)"}}>{t("Saving…")}</small>}
-  {compact?hasDiagnostics&&<details className="connection-sync-details" style={{maxWidth:"100%",fontSize:11}}>
+  {!minimal&&displayed===null&&<small className="connection-config-unknown" role="status" style={{fontSize:10,color:"var(--jos-muted, #64748b)"}}>{t("PPPoE desired state")}: {t("Unknown")}</small>}
+  <small className="connection-actual-status" data-connection-status={actualStatus.toLowerCase()} role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={minimal?undefined:{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact||minimal?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>
+  {!minimal&&busy&&<small aria-live="polite" style={{fontSize:11,color:"var(--jos-due, #865025)"}}>{t("Saving…")}</small>}
+  {minimal?(failureMessage||needsRecovery)&&<div className="connection-operation-error" role={failureMessage?"alert":"status"}><span title={failureMessage||commandStatusMessage}>{failureMessage||commandStatusMessage}</span>
+   {allowed&&control&&control.sync_state!=="synced"&&mapped&&unique&&<button type="button" data-menu-key="internet-retry-sync" onClick={()=>void requestState(control.desired_state)} disabled={busy}>{t("Retry Sync")}</button>}
+  </div>:compact?hasDiagnostics&&<details className="connection-sync-details" style={{maxWidth:"100%",fontSize:11}}>
    <summary data-menu-key="internet-sync-details" style={{cursor:"pointer",color:detailsColor,fontSize:10,fontWeight:650}} title={stateDescription||blockedMessage||error||t("Internet connection ON/OFF")}><span aria-live="polite">{detailsLabel}</span></summary>
    <div style={{display:"grid",gap:6,marginTop:6,padding:8,border:"1px solid var(--jos-line, #cbd5e1)",borderRadius:7,background:"var(--jos-paper, #fff)",color:"var(--jos-ink, #334155)",overflowWrap:"anywhere"}}>{diagnostics}</div>
   </details>:<>
