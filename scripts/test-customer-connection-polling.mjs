@@ -10,6 +10,13 @@ const compiled=ts.transpileModule(fs.readFileSync("app/components/customer-conne
  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true
 });
 assert.equal(compiled.diagnostics?.length||0,0);
+const durationCompiled=ts.transpileModule(fs.readFileSync("app/components/connection-duration.tsx","utf8"),{
+ fileName:"connection-duration.tsx",compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}
+}).outputText;
+const durationLibrary={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync("app/lib/connection-duration.ts","utf8"),{
+ compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+}).outputText,{exports:durationLibrary});
 
 function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,component="CustomerConnectionControl",confirm=true,desired="off",readPayloads={}}={}){
  const instances=[],calls=[],observers=new Set(),timers=new Map(),listeners=new Map(),saved=new Map();
@@ -27,7 +34,25 @@ function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,
    const slot=owner.hooks[index]=previous||{};if(changed){slot.deps=deps;owner.effects.push(()=>{slot.cleanup?.();slot.cleanup=effect();});}
   }
  };
- const jsx=(type,props)=>({type,props});
+ const durationExports={},nowMs=Date.now();
+ class SnapshotDate extends Date{static now(){return nowMs;}}
+ // Render the actual child status JSX with isolated hooks. Its clock effects
+ // are covered by test-connection-duration-clock; they must not count as the
+ // parent control's network polling intervals in this retained-hook harness.
+ const jsx=(type,props)=>{
+  if(type!==durationExports.ConnectionDuration)return{type,props};
+  const parent=current,child={hooks:[],cursor:0,effects:[],mounted:true};
+  current=child;
+  try{return type(props);}finally{current=parent;}
+ };
+ vm.runInNewContext(durationCompiled,{exports:durationExports,Date:SnapshotDate,
+  require:name=>{
+   if(name==="react")return react;
+   if(name==="react/jsx-runtime")return{jsx,jsxs:jsx};
+   if(name==="../lib/connection-duration")return durationLibrary;
+   throw Error("Unexpected duration rendering import "+name);
+  }
+ });
  class Observer{
   constructor(callback){this.callback=callback;observers.add(this);}
   observe(target){this.target=target;}
@@ -55,6 +80,7 @@ function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,
    if(name==="react")return react;
    if(name==="react/jsx-runtime")return{jsx,jsxs:jsx};
    if(name==="../lib/use-ui-language")return{useUiLanguage:()=>({t:x=>x})};
+   if(name==="./connection-duration")return durationExports;
    if(name.endsWith(".css"))return{};
    throw Error("Unexpected import "+name);
   }
@@ -65,7 +91,7 @@ function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,
   if(owner.tree?.props?.ref)owner.tree.props.ref.current=owner.node;
   for(const effect of owner.effects)effect();current=null;
  }
- const api={calls,timers,listeners,observers,instances,confirmations,
+ const api={calls,timers,listeners,observers,instances,confirmations,nowMs,
   confirm(value){confirmation=value;},
   mount(props={},name=component){const owner={component:name,props:{customerId:instances.length+1,lazy:true,allowed:true,observedStatus:"online",...props},hooks:[],mounted:true,dirty:true,node:{}};instances.push(owner);render(owner);return owner;},
   update(owner,props){owner.props={...owner.props,...props};render(owner);},
@@ -258,15 +284,42 @@ const listPayload=(desired_state="on",sync_state="synced",extra={})=>({success:t
 // List presentation changes appearance only: selected desired state remains
 // independent of the observed session and exact-version mutation guards.
 for(const desired of ["on","off"]){
- f=fixture({readPayloads:{1:listPayload(desired)}});row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:desired==="on"?"offline":"online"});await f.flush();
+ f=fixture({readPayloads:{1:listPayload(desired)}});
+ const history={state:"connected",lastConnectedAt:new Date(f.nowMs-7200000).toISOString(),lastDisconnectedAt:new Date(f.nowMs-3600000).toISOString()};
+ row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:desired==="on"?"offline":"online",connectionHistory:history,offlineSince:history.lastDisconnectedAt});await f.flush();
  assert.equal(control(row).props["data-desired-state"],desired);
  assert.equal(control(row).props["data-connection-state"],desired);
  assert.equal(control(row).props["aria-checked"],desired==="on");
  assert.equal(segment(row,desired.toUpperCase()).props.className,"connection-pill-label");
  assert.ok(find(control(row),node=>node.props?.className==="connection-pill-knob"),"List pill retains the physical white knob");
- assert.equal(listVisibleText(row.tree),desired.toUpperCase()+(desired==="on"?" ○ Offline":" ● Online"),"Routine list rows contain only desired state and actual session badge");
+ assert.equal(listVisibleText(row.tree),desired.toUpperCase()+(desired==="on"?" ● 00.01.00.00":" ● Online"),"Routine list rows contain only desired state and the actual compact presence/timer");
  assert.equal(find(row.tree,node=>node.type==="details"),null,"List presentation has no diagnostic subtext disclosure");
  assert.match(control(row).props["aria-label"],/Requested .* Synced/,"Router acknowledgement remains available to assistive technology");
+ f.dispose();
+}
+// Uptime follows the observed current session, even when the desired switch
+// state differs. A prior disconnect or historical login cannot fill a missing
+// current-session start.
+f=fixture({readPayloads:{1:listPayload("off")}});
+const currentSessionStart=new Date(f.nowMs-11050000).toISOString();
+const priorSessionEnd=new Date(f.nowMs-3600000).toISOString();
+row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:"online",onlineSince:currentSessionStart,offlineSince:priorSessionEnd,
+ connectionHistory:{state:"connected",lastConnectedAt:new Date(f.nowMs-86400000).toISOString(),lastDisconnectedAt:priorSessionEnd}});await f.flush();
+assert.equal(listVisibleText(row.tree),"OFF ● 00.03.04.10","Known current-session uptime is independent of desired OFF and prior disconnect time");
+assert.match(find(row.tree,node=>node.props?.["data-connection-status"]==="online").props["aria-label"],/^Online uptime: 00\.03\.04\.10 \(DD\.HH\.MM\.SS\)$/);
+f.update(row,{observedStatus:"offline"});await f.flush();
+assert.equal(listVisibleText(row.tree),"OFF ● 00.01.00.00","Offline uses the real disconnect time rather than the prior online start");
+f.update(row,{observedStatus:"online",onlineSince:null});await f.flush();
+assert.equal(listVisibleText(row.tree),"OFF ● Online","Missing current-session start stays Online without borrowing connection history");
+assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0,"Displaying uptime never sends a router command");
+f.dispose();
+for(const [history,label] of [[{state:"never",lastConnectedAt:null,lastDisconnectedAt:null},"Never"],[undefined,"Unknown"]]){
+ f=fixture({readPayloads:{1:listPayload("off")}});row=f.mount({lazy:false,presentation:"list",observedStatus:"offline",connectionHistory:history,offlineSince:new Date(f.nowMs-3600000).toISOString()});await f.flush();
+ assert.equal(listVisibleText(row.tree),"OFF ○ "+label,"An offline observation alone never starts a false elapsed timer");
+ assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0,"Presence rendering never issues a command");
+ f.update(row,{statusVisible:false});await f.flush();
+ assert.equal(listVisibleText(row.tree),"OFF","A denied observation is removed from the list without replacing its requested state");
+ assert.equal(find(row.tree,node=>node.props?.["data-connection-status"]),null);
  f.dispose();
 }
 f=fixture({hold:true});row=f.mount({lazy:false,compact:true,presentation:"list",observedStatus:null});await f.flush();
@@ -304,7 +357,7 @@ for(const target of ["on","off"]){
  assert.equal(control(row).props["data-desired-state"],target);
  f.tick();await f.flush();
  f.calls.at(-1).resolve(listPayload(target,"pending",{data:{desired_state:target,sync_state:"pending",version:8},agent:{router_name:"Synthetic router",agent_online:1,command_status:"claimed"}}));await f.flush();
- assert.equal(listVisibleText(row.tree),target.toUpperCase()+" ○ Offline","Routine pending is only the pill/spinner plus observed badge");
+ assert.equal(listVisibleText(row.tree),target.toUpperCase()+" ○ Unknown","Routine pending is only the pill/spinner plus truthful unknown history");
  assert.ok(spinner());assert.equal(control(row).props["aria-busy"],true);
  f.tick();await f.flush();
  f.calls.at(-1).resolve(listPayload(target,"synced",{data:{desired_state:target,sync_state:"synced",version:8}}));await f.flush();
@@ -344,7 +397,7 @@ assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-label\{l
 assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-knob\{left:calc\(100% - var\(--connection-pill-knob\) - 4px\)\}/);
 assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)\{[^}]*\.connection-pill-knob\{transition:none\}/);
 assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)[^\n]*\.connection-pill-progress\{animation:none\}/,"Reduced motion keeps the pending ring while stopping its animation");
-assert.match(customerCss,/@media\(max-width:760px\)\{\.connection-list-control \.connection-pill\{[^}]*--connection-pill-height:44px/);
+assert.match(customerCss,/@media\(max-width:760px\)\{[^\n]*\.connection-list-control \.connection-pill\{[^}]*--connection-pill-height:44px/);
 assert.doesNotMatch(customerCss,/\.customers-page/,"The shared pill and badge must work without a Customer List-only ancestor");
 assert.match(customerCss,/\.j-shell\[data-theme="dark"\] \.connection-status-badge/);
 // Compact Monitoring's secondary-text rule must leave the shared badge to its
