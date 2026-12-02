@@ -1,25 +1,23 @@
 import {useEffect,useMemo,useState} from "react";
-import {buildMikrotikFetchInstaller,type MikrotikInstallPart} from "../lib/mikrotik-fetch-installer";
+import {buildMikrotikFetchInstaller} from "../lib/mikrotik-fetch-installer";
 import RouterSnmpInstallSettings from "./RouterSnmpInstallSettings";
 
 export default function MikrotikOneLineInstaller({routerId,token,legacy=false}:{routerId:number;token:string;legacy?:boolean}){
-  const [origin,setOrigin]=useState(""),[part,setPart]=useState<MikrotikInstallPart>(legacy?"legacy":"both");
+  const [origin,setOrigin]=useState("");
   const [snmp,setSnmp]=useState(!legacy),[notice,setNotice]=useState("");
   const [snmpReady,setSnmpReady]=useState(false);
   useEffect(()=>{setOrigin(window.location.origin)},[]);
   const generated=useMemo(()=>{
     if(!origin)return {command:"",error:""};
-    try{return {command:buildMikrotikFetchInstaller(routerId,token,origin,legacy?"legacy":part,snmp),error:""}}
+    try{return {command:buildMikrotikFetchInstaller(routerId,token,origin,legacy?"legacy":"both",snmp),error:""}}
     catch(error){return {command:"",error:error instanceof Error?error.message:"Installer is unavailable."}}
-  },[routerId,token,origin,part,snmp,legacy]);
+  },[routerId,token,origin,snmp,legacy]);
   return <section className="mk-w-one-line" data-menu-key="mikrotik-one-line-installer" aria-label="One-line MikroTik installer">
     <h3>{legacy?"Legacy PPPoE ON/OFF installer":"One-line MikroTik setup"}</h3>
-    {!legacy&&<><label>Install <select value={part} onChange={event=>{setPart(event.target.value as MikrotikInstallPart);setNotice("")}}>
-      <option value="both">PPPoE + Monitoring</option><option value="pppoe">PPPoE only</option><option value="monitor">Monitoring only</option>
-    </select></label>
+    {!legacy&&<><p data-menu-key="mikrotik-installer-scope"><strong>PPPoE + Monitoring</strong></p>
     <label><input type="checkbox" checked={snmp} onChange={event=>{setSnmp(event.target.checked);setSnmpReady(false);setNotice("")}}/> Apply saved read-only SNMP settings</label>
     {snmp&&<RouterSnmpInstallSettings routerId={routerId} onAvailabilityChange={setSnmpReady}/>}</>}
-    <p>{legacy?"This compatibility agent controls existing PPPoE secrets only. It keeps the existing sender hook and refuses to replace an installed script. Use the full Router Agent installer for create, profile, password and session operations.":"Copy one line into the router terminal. The selected agents and saved SNMP settings are checked before installation; existing owned scheduler intervals are preserved."}</p>
+    <p>{legacy?"This compatibility agent controls existing PPPoE secrets only. It keeps the existing sender hook and refuses to replace an installed script. Use the full Router Agent installer for create, profile, password and session operations.":"Copy one line into the router terminal to set up PPPoE and monitoring. Saved SNMP settings are checked when included, and existing scheduler intervals are preserved."}</p>
     <label>RouterOS v7 terminal command
       <textarea aria-label="One-line MikroTik terminal command" readOnly autoComplete="off" spellCheck={false} rows={3}
         value={!legacy&&snmp&&!snmpReady?"":generated.command} onFocus={event=>event.currentTarget.select()}/>

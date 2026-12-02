@@ -1,13 +1,14 @@
 # MikroTik one-line installer and PPPoE command qualification
 
-This candidate adds an authenticated download/import installer to the existing
-Collector/Network work. It has not been deployed or qualified on a live router.
-The previous Worker release and production configuration remain in place.
+The authenticated download/import installer was first deployed in Worker release
+`bab612ad40ebceaa78ce75a2d4a1b72c7c09e590` on 2 December 2026 (Asia/Dhaka).
+This revision documents the consolidated installer interface. Oracle CHR acceptance
+is in progress, and target-router hardware qualification remains pending.
 
 ## User flow
 
-Open the router's **1-Line Installer** in MikroTik Management. The default is
-**PPPoE + Monitoring**, with **Apply saved read-only SNMP settings** selected.
+Open the router's **1-Line Installer** in MikroTik Management. It installs
+**PPPoE + Monitoring** together, with **Apply saved read-only SNMP settings** selected.
 The form shows the saved device profile and the collector source CIDRs. Save
 that restriction before copying the generated command.
 
@@ -22,9 +23,12 @@ rotates credentials nor proves that the router has executed it. The generated
 file exceeds RouterOS's `output=user` response limit, so the wrapper deliberately
 uses `output=file`.
 
-Advanced individual downloads use the same canonical installer generator. The
-separate legacy ON/OFF setup remains explicitly labelled as compatibility mode;
-it does not advertise full create/profile/session capabilities.
+Use the single terminal command and **Copy one-line installer** action. The
+individual PPPoE/Monitoring download controls and full-source installer panels
+have been removed from the setup interface. The existing legacy ON/OFF setup
+uses the same one-line component and remains explicitly labelled as compatibility
+mode; it does not advertise full create/profile/session capabilities. Its existing
+sender-hook guidance remains available for that transport.
 
 ## PPPoE behavior
 

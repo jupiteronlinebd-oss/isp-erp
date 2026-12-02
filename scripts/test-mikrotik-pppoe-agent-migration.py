@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Isolated schema and record-preservation test for the separate PPPoE agent registry."""
 import pathlib
+import re
 import sqlite3
 import subprocess
 
@@ -78,7 +79,9 @@ assert '/system scheduler add' not in installer, "Agent installer must not add a
 assert '/system script set' not in installer, "Agent installer must not overwrite script"
 assert 'PPPOE_AGENT_SCHEDULER_HOOK' in panel
 assert 'Generate Agent Key' in panel and 'Rotate Agent Key' in panel
-assert 'Copy Terminal Installer' in panel
+assert re.search(r'<MikrotikOneLineInstaller\b[^>]*\blegacy\s*/>', panel)
+assert 'Copy Terminal Installer' not in panel
+assert 'buildPppoeAgentTerminalInstaller' not in panel
 assert 'existing_ingest_router_id:agent.router_id' in panel
 assert 'mikrotik_router_id:Number(inventoryId)' in panel
 assert '/api/mikrotik/pppoe-agents' in worker
@@ -153,7 +156,7 @@ assert "rt.last_seen_at>=datetime('now','-120 seconds')" in handler
 assert "LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id" in handler
 assert 'r.router_agent_version' in workspace and 'r.router_agent_last_seen_at' in workspace
 assert 'r.router_agent_online' in workspace
-assert 'onScripts={id=>{setScriptRouterId(id);setAgentTokenResult(null)' in page
+assert 'onScripts={id=>{clearStagedInstaller();setScriptRouterId(id);setAux("scripts")}' in page
 assert "telemetry_last_seen_at" in handler
 assert "n.mikrotik_router_id=r.id AND n.is_active=1" in handler
 assert "datetime('now','-120 seconds')" in handler
@@ -207,7 +210,7 @@ assert "agent_online" in panel
 assert "Never checked in" in panel and "Offline / last check-in stale" in panel
 assert "Authenticated heartbeat online" in panel and "Last authenticated agent check-in" in panel
 assert "HTTPS Telemetry:" in panel and "PPPoE customer mapping still required for automatic ON/OFF" in panel and "PPPoE commands remain Pending" in panel
-assert "Copy Terminal Installer" in panel
+assert "Existing sender hook (legacy compatibility)" in panel
 assert "No router script is installed automatically." in panel
 assert "Rotating invalidates" in panel
 assert "UPDATE network_ingest_credentials" not in agent
@@ -267,7 +270,7 @@ print("PASS: legacy API-SSL placeholder and PPPoE Agent status independently dia
 
 
 # Router setup remains user-controlled and preserves existing scripts and schedulers.
-assert "Copy Terminal Installer" in panel
+assert 'token={stagedLegacyKey} legacy' in panel
 assert "verify script execution on a test PPPoE account" in panel
 assert "No new Scheduler." in panel
 assert "Do not add a second scheduler." in panel
