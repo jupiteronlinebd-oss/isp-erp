@@ -259,6 +259,108 @@ class CollectorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "No verified observations"):
                 worker.observation(p, self.cfg, {})
 
+    def test_durable_probe_receipt_recovers_before_new_poll(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/api","device_id":"fixture","token":"fixture-token"}
+        p={**self.policy,"job":{**self.policy["job"],"operation":"probe"},
+           "profile":{},"probe_profile":{"health.description":{"oid":"1.3.6.1.2.1.1.1.0"},
+                                         "health.uptime":{"oid":"1.3.6.1.2.1.1.3.0"}}}
+        receipt={"revision":9,"id":"j","lease":"l","status":"verified","result":"Fixture · 12 days"}
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal, \
+                    patch.object(worker,"read_oid",side_effect=["fixture olt","Fixture","12 days","fixture olt"]) as read, \
+                    patch.object(worker,"post_read_result",side_effect=TimeoutError):
+                with self.assertRaises(TimeoutError):
+                    worker.execute(p,cfg,{"ro":self.secrets["rw"]},journal)
+                self.assertEqual(journal.pending(),receipt)
+                self.assertEqual(read.call_count,4)
+                self.assertNotIn(cfg["token"],(pathlib.Path(state)/"probe.json").read_text())
+                self.assertEqual((pathlib.Path(state)/"probe.json").stat().st_mode & 0o777,0o600)
+                with self.assertRaises(BlockingIOError):
+                    with worker.ProbeReceiptJournal(state,cfg):
+                        self.fail("Concurrent writer accepted")
+            with worker.ProbeReceiptJournal(state,cfg) as journal, \
+                    patch.object(worker,"post_read_result",side_effect=TimeoutError), \
+                    patch.object(worker,"post") as poll:
+                with self.assertRaises(TimeoutError):
+                    worker.cycle(cfg,journal)
+                poll.assert_not_called()
+            with worker.ProbeReceiptJournal(state,cfg) as journal, \
+                    patch.object(worker,"post_read_result",return_value={"accepted":True}) as send, \
+                    patch.object(worker,"post") as poll, patch.object(worker,"unseal",return_value={"ro":None}), \
+                    patch.object(worker,"run_snmp") as transport:
+                def next_poll(*args,**kwargs):
+                    send.assert_called_once_with(cfg,"ack",**receipt)
+                    self.assertIsNone(journal.pending())
+                    return {**p,"job":None,"envelope":{},"interval":30}
+                poll.side_effect=next_poll
+                self.assertEqual(worker.cycle(cfg,journal),30)
+                transport.assert_not_called()
+
+    def test_durable_probe_receipt_denial_and_assignment_change(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/api","device_id":"fixture","token":"fixture-token"}
+        receipt={"revision":9,"id":"j","lease":"l","status":"failed","result":"SNMP timeout"}
+        for code in (401,403,409):
+            with self.subTest(code=code), worker.tempfile.TemporaryDirectory() as state:
+                with worker.ProbeReceiptJournal(state,cfg) as journal:
+                    journal.save(receipt)
+                    with patch.object(worker,"post_read_result",side_effect=worker.urllib.error.HTTPError(cfg["telemetry_url"],code,"",{},None)):
+                        with self.assertRaises(worker.urllib.error.HTTPError):
+                            journal.recover(cfg)
+                with worker.ProbeReceiptJournal(state,cfg) as journal, patch.object(worker,"post_read_result") as send:
+                    with self.assertRaisesRegex(RuntimeError,"review required"):
+                        journal.recover(cfg)
+                    send.assert_not_called()
+                    self.assertEqual(journal.pending(),receipt)
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal:
+                journal.save(receipt)
+            for key,value in (("token","different-token"),("device_id","different-device"),("allowed_port",161),
+                              ("telemetry_url","https://other.example/api"),("expected_identity","different")):
+                changed={**cfg,key:value}
+                with worker.ProbeReceiptJournal(state,changed) as journal, patch.object(worker,"post_read_result") as send:
+                    with self.assertRaisesRegex(ValueError,"assignment changed"):
+                        journal.recover(changed)
+                    send.assert_not_called()
+
+    def test_durable_probe_receipt_transient_and_invalid_ack(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/api","device_id":"fixture","token":"fixture-token"}
+        receipt={"revision":9,"id":"j","lease":"l","status":"verified","result":"Fixture"}
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal:
+                journal.save(receipt)
+                journal.save(receipt)
+                with self.assertRaisesRegex(RuntimeError,"Unresolved"):
+                    journal.save({**receipt,"result":"conflict"})
+                for code in (429,503):
+                    with patch.object(worker,"post_read_result",side_effect=worker.urllib.error.HTTPError(cfg["telemetry_url"],code,"",{},None)):
+                        with self.assertRaises(worker.urllib.error.HTTPError):
+                            journal.recover(cfg)
+                    self.assertEqual(journal.pending(),receipt)
+                for ack in ({"accepted":False},{"accepted":1},{},None):
+                    with patch.object(worker,"post_read_result",return_value=ack):
+                        with self.assertRaises(RuntimeError):
+                            journal.recover(cfg)
+                    self.assertEqual(journal.pending(),receipt)
+                path=pathlib.Path(state)/"probe.json"
+                path.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    journal.pending()
+
+    def test_durable_probe_receipt_unsafe_or_corrupt_state_fails_closed(self):
+        cfg={**self.cfg,"telemetry_url":"https://erp.example/api","device_id":"fixture","token":"fixture-token"}
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal, patch.object(worker,"post_read_result") as send:
+                path=pathlib.Path(state)/"probe.json"
+                path.symlink_to(pathlib.Path(state)/"not-a-receipt")
+                with self.assertRaises(OSError):
+                    journal.recover(cfg)
+                path.unlink()
+                path.write_text("{")
+                path.chmod(0o600)
+                with self.assertRaises(ValueError):
+                    journal.recover(cfg)
+                send.assert_not_called()
+
     def test_probe_ack_retry_preserves_original_receipt(self):
         p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
              "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},

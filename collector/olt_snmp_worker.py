@@ -1,6 +1,7 @@
 """Outbound OLT/switch collector. Run with a private JSON configuration file on Ubuntu."""
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -9,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -107,6 +109,124 @@ def post_read_result(cfg, op, **payload):
         # The receiver rechecks device scope/revision and sample freshness.
         # Never reconstruct the observation or refresh its timestamp.
         return post(cfg, op, **payload)
+
+
+class ProbeReceiptJournal:
+    """One outstanding read-only receipt, scoped to the existing device grant."""
+    def __init__(self, directory, cfg):
+        self.directory = Path(directory)
+        self.scope = self.assignment(cfg)
+        self.dirfd = None
+        self.lockfd = None
+
+    @staticmethod
+    def assignment(cfg):
+        return hashlib.sha256(json.dumps([
+            endpoint(cfg), cfg["device_id"], cfg["token"], cfg["allowed_host"],
+            cfg["allowed_port"], cfg.get("identity_oid"), cfg.get("expected_identity")
+        ], separators=(",", ":")).encode()).hexdigest()
+
+    def __enter__(self):
+        try:
+            self.dirfd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            info = os.fstat(self.dirfd)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise ValueError("Probe receipt directory must be owner-only")
+            self.lockfd = os.open("probe.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=self.dirfd)
+            self._private_file(self.lockfd)
+            fcntl.flock(self.lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return self
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+
+    def __exit__(self, *exc):
+        for name in ("lockfd", "dirfd"):
+            fd = getattr(self, name)
+            if fd is not None:
+                os.close(fd)
+                setattr(self, name, None)
+
+    @staticmethod
+    def _private_file(fd):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+            raise ValueError("Unsafe probe receipt file")
+
+    def _record(self):
+        try:
+            fd = os.open("probe.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.dirfd)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            self._private_file(handle.fileno())
+            raw = handle.read(8193)
+        if len(raw) > 8192:
+            raise ValueError("Oversized probe receipt")
+        record = json.loads(raw)
+        if not isinstance(record, dict) or record.get("scope") != self.scope:
+            raise ValueError("Probe receipt assignment changed; review required")
+        receipt = record.get("receipt")
+        if (not isinstance(receipt, dict) or set(receipt) != {"revision", "id", "lease", "status", "result"}
+                or type(receipt["revision"]) is not int or receipt["revision"] < 0
+                or not all(isinstance(receipt[k], str) and receipt[k] for k in ("id", "lease", "result"))
+                or receipt["status"] not in ("verified", "failed")):
+            raise ValueError("Invalid saved probe receipt")
+        if "blocked" in record and record["blocked"] is not True:
+            raise ValueError("Invalid saved probe receipt state")
+        return record
+
+    def pending(self):
+        record = self._record()
+        return None if record is None else record["receipt"]
+
+    def save(self, receipt):
+        current = self.pending()
+        if current is not None:
+            if current != receipt:
+                raise RuntimeError("Unresolved probe receipt")
+            return
+        self._write({"scope": self.scope, "receipt": receipt})
+
+    def _write(self, record):
+        raw = json.dumps(record, separators=(",", ":")).encode()
+        if len(raw) > 8192:
+            raise ValueError("Oversized probe receipt")
+        # Use the already opened private directory, not a re-resolved path.
+        name = ".probe-" + os.urandom(16).hex()
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.dirfd)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(name, "probe.json", src_dir_fd=self.dirfd, dst_dir_fd=self.dirfd)
+            os.fsync(self.dirfd)
+        finally:
+            try:
+                os.unlink(name, dir_fd=self.dirfd)
+            except FileNotFoundError:
+                pass
+
+    def recover(self, cfg):
+        if self.assignment(cfg) != self.scope:
+            raise ValueError("Probe receipt assignment changed; review required")
+        record = self._record()
+        if record is None:
+            return
+        if record.get("blocked"):
+            raise RuntimeError("Probe receipt rejected; review required")
+        try:
+            reply = post_read_result(cfg, "ack", **record["receipt"])
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403, 409):
+                # Preserve the original receipt, but never replay a definitive denial.
+                self._write({**record, "blocked": True})
+            raise
+        if not isinstance(reply, dict) or reply.get("accepted") is not True:
+            raise RuntimeError("Probe receipt not accepted")
+        os.unlink("probe.json", dir_fd=self.dirfd)
+        os.fsync(self.dirfd)
 
 
 def unseal(config, envelope):
@@ -270,7 +390,7 @@ def observation(policy, cfg, env):
     return health,list(tables["port"].values()),list(tables["onu"].values())
 
 
-def execute(policy, cfg, credentials):
+def execute(policy, cfg, credentials, journal=None):
     job = policy["job"]
     # A stale ERP may offer a write job. Never authorize, execute or ACK
     # it: a previous attempt may have an unknown outcome.
@@ -300,16 +420,22 @@ def execute(policy, cfg, credentials):
     # Retry only a transport failure, once, with the original terminal
     # probe result. Never re-run SNMP to reconstruct the receipt.
     receipt = {"revision": policy["revision"], "id": job["id"], "lease": job["lease"], **result}
-    post_read_result(cfg, "ack", **receipt)
+    if journal is not None:
+        journal.save(receipt)
+        journal.recover(cfg)
+    else:
+        post_read_result(cfg, "ack", **receipt)
     return True
 
 
-def cycle(cfg):
+def cycle(cfg, journal=None):
+    if journal is not None:
+        journal.recover(cfg)
     policy=post(cfg,"poll")
     target(policy,cfg)
     credentials=unseal(cfg,policy["envelope"])
     if policy.get("job"):
-        execute(policy,cfg,credentials)
+        execute(policy,cfg,credentials,journal)
     if credentials.get("ro") is not None and policy["profile"]:
         stamp=int(time.time())
         with private_session(policy["version"],credentials["ro"]) as env:
@@ -340,17 +466,20 @@ def main():
         parser.error("Collector configuration must be readable only by its owner")
     cfg=json.loads(args.config.read_text())
     endpoint(cfg)
-    while True:
-        try:
-            delay=cycle(cfg)
-        except Exception as error:
-            print("Collector cycle failed ("+type(error).__name__+")",file=sys.stderr)
+    # Keep legacy installations unchanged until a private persistent state directory
+    # is provisioned through the approved host setup.
+    with (ProbeReceiptJournal(cfg["state_dir"],cfg) if "state_dir" in cfg else contextlib.nullcontext()) as journal:
+        while True:
+            try:
+                delay=cycle(cfg,journal)
+            except Exception as error:
+                print("Collector cycle failed ("+type(error).__name__+")",file=sys.stderr)
+                if args.once:
+                    return 1
+                delay=positive(cfg["failure_retry_sec"])
             if args.once:
-                return 1
-            delay=positive(cfg["failure_retry_sec"])
-        if args.once:
-            return 0
-        time.sleep(delay)
+                return 0
+            time.sleep(delay)
 
 
 if __name__=="__main__":
