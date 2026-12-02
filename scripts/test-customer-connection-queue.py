@@ -221,7 +221,7 @@ def verify_single_onoff_control():
     assert "const displayed:State|null=optimistic??desired;" in component, "Do not infer configured PPPoE state from observed connectivity"
     assert 'aria-checked={displayed===null?"mixed":displayed==="on"}' in component, "Unknown configured state must be accessible and indeterminate"
     pages = {
-        "customers._index.tsx": "observedStatus={customer.connection_status}",
+        "customers._index.tsx": "observedStatus={canShowPresence?customer.connection_status:undefined}",
         "billing-list.tsx": "observedStatus={observedPresence(r)}",
         "customers.$customerId.tsx": "observedStatus={c.connection_status}",
         "customers.$customerId.edit.tsx": "observedStatus={c.connection_status}",
@@ -231,6 +231,12 @@ def verify_single_onoff_control():
         source = file.read_text(encoding="utf-8")
         assert source.count("<CustomerConnectionControl ") == 1, f"Duplicate controls in {filename}"
         assert expected in source, f"Missing live status binding in {filename}"
+        # A relocated list summary must still obey its original field visibility.
+        if filename in ("customers._index.tsx", "billing-list.tsx"):
+            assert 'statusVisible={canShowPresence}' in source, f"List summary bypasses status field visibility in {filename}"
+        if filename == "customers._index.tsx":
+            assert 'connectionHistory={canShowPresence?customer.connection_history:undefined}' in source, "Hidden Client status must not receive connection history"
+            assert 'statusSourceColumns={["c19","c20"]}' in source, "Relocated Client summary must preserve both source column guards"
         assert 'aria-label={`MikroTik connection' not in source, f"Legacy duplicate slider found in {filename}"
     print("PASS: single V4 segmented ON/OFF switch, accessible requested state, separate observed state, queue indication, four pages")
 

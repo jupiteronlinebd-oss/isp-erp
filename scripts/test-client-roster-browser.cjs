@@ -13,7 +13,7 @@ const referenceActions=['profile','extend-date','message','package-scheduler','s
 
 // Oracle's qualification audit receives only bounded, predetermined checkpoint
 // IDs. Never send assertion text, browser output, page contents or request data.
-const browserCheckIds=new Set(['suite','build','launch','network-reference','sidebar-resize','client-form-parity','roster','billing-stamped','saved-layout','daily-collection','receive-entry-parity','receive-method-month','invoice-paper-owner-settings','invoice-print','custom-v4','video-roster','published-palette','monitoring-permissions','customer-workflows','customer-update-channels','scheduler']);
+const browserCheckIds=new Set(['suite','build','launch','connection-status','network-reference','sidebar-resize','client-form-parity','roster','billing-stamped','saved-layout','daily-collection','receive-entry-parity','receive-method-month','invoice-paper-owner-settings','invoice-print','custom-v4','video-roster','published-palette','monitoring-permissions','customer-workflows','customer-update-channels','scheduler']);
 for(const width of [1536,390,980])for(const theme of ['light','dark'])browserCheckIds.add(`network-reference-${width}-${theme}`);
 for(const name of ['customers','billing','monitoring'])for(const width of [1536,1440,390,360])for(const theme of ['light','dark'])browserCheckIds.add(`${name}-${width}-${theme}`);
 for(const width of [1912,390])for(const theme of ['light','dark'])for(const suffix of ['','-denied'])browserCheckIds.add(`billing-${width}-${theme}-stamped${suffix}`);
@@ -1686,4 +1686,10 @@ async function main() {
   assert.deepEqual(failures, [], 'Browser visual regressions; inspect artifacts/client-roster');
   reportBrowserCheck('passed','suite');
 }
-(process.argv.includes('--connection-status-only')?connectionStatusOnly:main)().catch(error => { reportBrowserCheck('failed','suite');console.error(error); process.exitCode = 1; });
+async function run(){
+  reportBrowserCheck('started','connection-status');
+  try{await connectionStatusOnly();reportBrowserCheck('passed','connection-status');}
+  catch(error){reportBrowserCheck('failed','connection-status');throw error;}
+  if(!process.argv.includes('--connection-status-only'))await main();
+}
+run().catch(error => { reportBrowserCheck('failed','suite');console.error(error); process.exitCode = 1; });
