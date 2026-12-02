@@ -1,6 +1,6 @@
 export type LinkStatus="Active"|"Standby"|"Offline";
 export type SubscriberCounts={total:number|null;online:number|null;offline:number|null;disabled:number|null};
-export type RouterCardData={counts:SubscriberCounts|null;states:Record<string,LinkStatus>;metrics:Record<string,string|number|null>;online:boolean|null;seen:string|null};
+export type RouterCardData={counts:SubscriberCounts|null;countsBasis?:"accounts"|"sessions";states:Record<string,LinkStatus>;metrics:Record<string,string|number|null>;online:boolean|null;seen:string|null};
 export function subscriberCounts(secrets:{name:string;disabled:number|null}[],sessions:unknown):SubscriberCounts {
   const names=new Set(secrets.map(s=>s.name));
   const disabled=secrets.every(s=>s.disabled!==null)?new Set(secrets.filter(s=>s.disabled===1).map(s=>s.name)).size:null;

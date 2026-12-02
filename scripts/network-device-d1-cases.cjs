@@ -18,6 +18,8 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
   UPDATE branches SET name='Branch '||id;UPDATE pops SET name='POP '||id;`);
  const ddl=readFileSync("migrations/2026-12-06-network-device-workspace.sql","utf8");await base(db,ddl);await base(db,ddl);
  const catalogDDL=readFileSync("migrations/2026-12-07-network-vendor-profiles.sql","utf8");await base(db,catalogDDL);await base(db,catalogDDL);
+ await base(db,readFileSync("migrations/2026-12-02-mikrotik-agent-batch-sync.sql","utf8"));
+ await db.prepare("ALTER TABLE mikrotik_router_agent_tokens ADD COLUMN pending_token_hash TEXT").run();
  const scope=await deviceContext(env,admin),key=crypto.randomUUID().replaceAll("-","").repeat(2);
  const mode=key=>({key,enabled:true,host:"device.example.test",port:"8671",username:"operator",secret:"fixture only",verify:true});
  const {vendors,addVendorProfile}=require("../app/lib/network-vendors.server.ts");
@@ -48,14 +50,15 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
   .bind(scope.tenant,router,new Date(Date.now()-age).toISOString(),count).run();
  const agentHeartbeat=async(age=0,enabled=1)=>db.prepare("UPDATE mikrotik_router_agent_tokens SET last_seen_at=?,is_active=? WHERE router_id=?")
   .bind(new Date(Date.now()-age).toISOString(),enabled,router).run();
- const observedCard=async({route=true,metric=true,monitoring=true,rights=true,tenant=scope.tenant}={})=>{
+ const observedCard=async({route=true,metric=true,monitoring=true,discovery=true,rights=true,tenant=scope.tenant}={})=>{
   const current=await workspacePolicy(db,scope.tenant,router);
   current.policy.interval=10;current.policy.metrics=metric?["active"]:[];
   current.policy.routes.forEach(r=>r.enabled=route&&r.key==="outbound_agent");
-  return readRouterCard(db,tenant,router,current,{...collection,monitoring},rights);
+  return readRouterCard(db,tenant,router,current,{...collection,monitoring,discovery},rights);
  };
  await agentHeartbeat();await observation(80000);
  assert.deepEqual((await observedCard()).counts,{total:null,online:5,offline:null,disabled:null},"Fresh authenticated polling must retain its deduplicated active count beyond the selected interval");
+ assert.equal((await observedCard()).countsBasis,"sessions","Legacy raw sessions must not be labeled distinct local accounts");
  await observation(330000);assert.equal((await observedCard()).counts.online,5,"Allow the next authenticated poll to refresh a five-minute observation");
  await observation(360000);assert.equal((await observedCard()).counts.online,null,"Expired observations cannot be revived by a fresh heartbeat");
  await observation(-60000);assert.equal((await observedCard()).counts.online,null,"Future observations are not fresh");
@@ -66,10 +69,36 @@ module.exports=async function networkDeviceCases(db,env,admin,base){
  for(const options of [{metric:false},{monitoring:false},{rights:false}])assert.equal((await observedCard(options)).counts,null);
  await observation(80000,0);assert.equal((await observedCard()).counts.online,0,"A measured empty active list remains zero");
  await db.prepare("DELETE FROM mikrotik_sync_observations WHERE tenant_id=? AND router_id=?").bind(scope.tenant,router).run();
+ const tokenHash=await db.prepare("SELECT token_hash FROM mikrotik_router_agent_tokens WHERE router_id=?").bind(router).first("token_hash");
+ const summary=async(age=0,values={total:5000,online:3100,disabled:400},hash=tokenHash,owner=scope.tenant)=>db.prepare(`INSERT INTO mikrotik_agent_pppoe_summaries(tenant_id,router_id,token_hash,total_pppoe,active_pppoe,disabled_pppoe,observed_at)
+  VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id,router_id) DO UPDATE SET token_hash=excluded.token_hash,total_pppoe=excluded.total_pppoe,active_pppoe=excluded.active_pppoe,disabled_pppoe=excluded.disabled_pppoe,observed_at=excluded.observed_at`)
+  .bind(owner,router,hash,values.total,values.online,values.disabled,new Date(Date.now()-age).toISOString()).run();
+ const expectedSummary={total:5000,online:3100,offline:1900,disabled:400};
+ await summary();assert.deepEqual((await observedCard()).counts,expectedSummary,"A complete small summary supplies counts without any inventory pages");
+ assert.equal((await observedCard()).countsBasis,"accounts");
+ assert.deepEqual((await observedCard({discovery:false})).counts,expectedSummary,"Counts-only monitoring does not claim or require detailed discovery");
+ for(const options of [{metric:false},{monitoring:false},{rights:false}])assert.equal((await observedCard(options)).counts,null);
+ for(const options of [{route:false},{tenant:"another"}])assert.equal((await observedCard(options)).counts.total,null);
+ await summary(119000);assert.deepEqual((await observedCard()).counts,expectedSummary);
+ for(const age of [121000,-60000]){await summary(age);assert.equal((await observedCard()).counts.total,null,"Stale/future summary cannot become live counts");}
+ await summary();await agentHeartbeat(46000);assert.equal((await observedCard()).counts.total,null);
+ await agentHeartbeat(0,0);assert.equal((await observedCard()).counts.total,null);await agentHeartbeat();
+ await summary(0,undefined,"replaced-token");assert.equal((await observedCard()).counts.total,null,"Revoked receipt credentials cannot certify current counts");
+ await db.prepare("UPDATE mikrotik_router_agent_tokens SET pending_token_hash='replaced-token' WHERE router_id=?").bind(router).run();
+ assert.deepEqual((await observedCard()).counts,expectedSummary,"The currently staged credential remains an authorized observation source");
+ await db.prepare("UPDATE mikrotik_router_agent_tokens SET pending_token_hash=NULL WHERE router_id=?").bind(router).run();
+ await summary(0,{total:0,online:0,disabled:0});assert.deepEqual((await observedCard()).counts,{total:0,online:0,offline:0,disabled:0});
+ await db.prepare("DELETE FROM mikrotik_agent_pppoe_summaries WHERE tenant_id=? AND router_id=?").bind(scope.tenant,router).run();
  await db.prepare("UPDATE mikrotik_router_agent_tokens SET last_seen_at=NULL WHERE router_id=?").bind(router).run();
  await db.prepare("INSERT INTO mikrotik_sync_snapshots VALUES(?,?,?,CURRENT_TIMESTAMP,?)").bind(scope.tenant,router,"card","direct_rest").run();
  await db.prepare("INSERT INTO mikrotik_pppoe_card_samples VALUES(?,?,?,?,?,?,?)").bind(scope.tenant,router,"card",45,29,16,8).run();
  const card=await reads();assert.deepEqual(card.counts,{total:45,online:29,offline:16,disabled:8});
+ await agentHeartbeat();await summary(10000);assert.deepEqual((await observedCard()).counts,card.counts,"A newer completed inventory wins over an older summary");
+ await summary(1000);await db.prepare("UPDATE mikrotik_pppoe_card_samples SET online=NULL,offline=NULL WHERE tenant_id=? AND router_id=?").bind(scope.tenant,router).run();
+ assert.deepEqual((await observedCard()).counts,expectedSummary,"A fresh complete summary remains usable when a newer inventory lacks complete session counts");
+ await db.prepare("UPDATE mikrotik_pppoe_card_samples SET online=29,offline=16 WHERE tenant_id=? AND router_id=?").bind(scope.tenant,router).run();
+ await summary();assert.deepEqual((await observedCard()).counts,expectedSummary,"A newer fresh summary updates complete-inventory account counts");
+ await db.prepare("DELETE FROM mikrotik_agent_pppoe_summaries WHERE tenant_id=? AND router_id=?").bind(scope.tenant,router).run();
  assert.equal(card.states.direct_rest,"Active");assert.equal(card.states.snmp,"Standby");assert.equal(card.online,true);
  assert.equal((await reads("another")).counts.total,null);assert.equal((await reads(scope.tenant,false)).counts,null);
  const h=saved.huawei;await assert.rejects(saveDevice(env,scope,{...h,modes:[mode("olt_web")]}),e=>e.status===400);

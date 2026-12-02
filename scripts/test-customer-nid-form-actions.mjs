@@ -141,6 +141,7 @@ const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
 
+// BEGIN owner-freeze: customer-zone-roundtrip-test
 // Zone-only onboarding already retains exact configuration IDs in its creation
 // audit. Editing must recover that saved hierarchy without guessing or writing.
 {
@@ -222,6 +223,7 @@ principal=actor();
   assert.equal(reopened.selectedZoneId,'','An invalid latest snapshot cannot silently revive an older saved location');
   state.sqlite.close();
 }
+// END owner-freeze: customer-zone-roundtrip-test
 
 {
   const state=fixture();
@@ -556,6 +558,7 @@ for(const invalid of [new File(['fixture'],'bad.svg',{type:'image/svg+xml'}),new
   state.sqlite.close();
 }
 
+// BEGIN owner-freeze: customer-zone-scope-test
 // Missing permissions and out-of-scope customers cannot expose or mutate images.
 for(const [who,id] of [[actor(100,[]),1],[null,1],[actor(),2]]) {
   principal=who;
@@ -574,6 +577,7 @@ for(const [who,id] of [[actor(100,[]),1],[null,1],[actor(),2]]) {
 }
 principal=actor();
 
+// END owner-freeze: customer-zone-scope-test
 // Fail the append after the UPDATE has run: D1 batch rollback keeps both prior sides.
 {
   const state=fixture();
@@ -630,6 +634,7 @@ principal=actor();
   state.sqlite.close();
 }
 
+// BEGIN owner-freeze: customer-zone-component-test
 // Run the actual edit component with retained hooks. Only transport and child
 // components are stubbed; the location value/option/callback logic is unchanged.
 {
@@ -700,4 +705,5 @@ principal=actor();
   render(loaded);assert.equal(selected('zone'),'90','Returning after identity change must not revive an old unsaved draft');
 }
 
+// END owner-freeze: customer-zone-component-test
 console.log('PASS: exact authorized saved Zone preselection, active hierarchy validation, async option hydration and identity-safe draft preservation; customer form actions retain NID versions, validate before writes and preserve committed images on failure');

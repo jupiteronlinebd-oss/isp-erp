@@ -17,7 +17,9 @@ const customerRemainingDays = (value: string | null | undefined): string => {
 };
 
 import { ConnectionDuration } from "../components/connection-duration";
-import { CustomerConnectionControl } from "../components/customer-connection-control";
+// BEGIN owner-freeze: client-list-control-import
+import { CustomerConnectionControl, connectionStatusBadge } from "../components/customer-connection-control";
+// END owner-freeze: client-list-control-import
 import { ClientNetworkDetails, ClientRemoteIpLink, ClientTrafficSparkline } from "../components/ClientNetworkDetails";
 import { BrandIcon } from "../components/BrandIcon";
 import { BillingStatusAction } from "../components/BillingStatusAction";
@@ -566,10 +568,10 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <td>{customer.last_payment||"—"}</td>
                     <td><span className="roster-package">◉ {customer.server_name||t("Not assigned")}</span></td>
                     <td><ConnectionDuration status={customer.observed_connection_status} since={customer.observed_connection_status==="online"?customer.online_since:customer.offline_since}/></td>
-                    <td><span className={"roster-presence "+String(customer.connection_status||"unknown")}>{localizedKnownStatus(customer.connection_status||"unknown")}</span></td>
+                    <td>{/* BEGIN owner-freeze: client-list-observed-badge */}{connectionStatusBadge(customer.connection_status,t)}{/* END owner-freeze: client-list-observed-badge */}</td>
                     <td>{customerRemainingDays(customer.expire_date)}</td>
                     <td><div title={t("Billing status")+": "+localizedKnownStatus(customer.billing_status)}>{filterPayments?<BillingStatusAction customerId={Number(customer.id)} customerCode={customer.client_code||customer.username||""} customerName={customer.name||""} phone={customer.mobile_number||customer.phone||undefined} due={customer.due} received={customer.received} expiry={customer.expire_date} status={customer.list_payment_status||"no-invoice"} style={{color:receiveAction?.text||undefined,background:receiveAction?.background||undefined}} allowed={mayCollect} canViewPayments={canViewPayments} canEditPayment={canEditPayment}/>:<span className={"customer-status "+String(customer.billing_status||"pending")}>{localizedKnownStatus(customer.billing_status||"pending")}</span>}</div></td>
-                    <td><CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact presentation="list"/></td>
+                    <td>{/* BEGIN owner-freeze: client-list-internet-control */}<CustomerConnectionControl customerId={Number(customer.id)} customerName={customer.name||""} customerCode={customer.client_code||customer.username||""} observedStatus={customer.connection_status} allowed={canBulk&&canSync} lazy compact presentation="list"/>{/* END owner-freeze: client-list-internet-control */}</td>
                     <td><ListActions list="clients" mode="row" view={listView} row={customer} exclude={["receive"]} commands={{status:canBulk&&<CustomerStatusToggle id={Number(customer.id)} status={String(customer.status||"")} allowed={canBulk}/>}}/></td>
                     </GroupedListCells>
                   </tr>

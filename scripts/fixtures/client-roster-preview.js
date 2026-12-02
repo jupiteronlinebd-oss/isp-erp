@@ -148,10 +148,12 @@ window.fetch=async(url,options={})=>{
   if(u.pathname==='/api/mikrotik/workspace'||u.pathname==='/api/mikrotik/routers/'+fixtureRouter.id){
     const modes=['api','api_ssl','direct_rest','outbound_agent','snmp','tunnel_rest'];
     const policy={routes:modes.map(key=>({key,enabled:true})),tabs:['routers','queue','discovery','clients','unmapped'],metrics:['version','publicIp','tunnelIp','cpu','ram','uptime','active','poll'],push:true,pull:true,interval:30,retries:2};
+    const card={counts:{total:24,online:17,offline:7,disabled:3},countsBasis:'accounts',online:true,seen:'2026-01-02T10:30:00Z',states:{api:'Offline',api_ssl:'Active',direct_rest:'Standby',outbound_agent:'Active',snmp:'Standby',tunnel_rest:'Standby'},
+      metrics:{RouterOS:fixtureRouter.routeros_version,'Public IP':null,'Tunnel IP':null,'CPU %':12,'RAM used / total':'128 / 512 MiB',Uptime:'1d','Last Poll':'2026-01-02T10:30:00Z'}};
+    if(u.pathname.endsWith('/workspace')&&u.searchParams.get('card')==='1')return Response.json(card);
     if(u.pathname.endsWith('/workspace'))return Response.json({policy,revision:1,rows:[],packages:[],hasMore:false,health:[],legacy:[],monitor:null,snmp:null,
       collection:{discovery:true,monitoring:true,ping:false,graph:true},rights:{clients:true,edit:true,profiles:true,assign:true,create:true,update:true,accounting:true},
-      card:{counts:{total:24,online:17,offline:7,disabled:3},online:true,seen:'2026-01-02T10:30:00Z',states:{api:'Offline',api_ssl:'Active',direct_rest:'Standby',outbound_agent:'Active',snmp:'Standby',tunnel_rest:'Standby'},
-      metrics:{RouterOS:fixtureRouter.routeros_version,'Public IP':null,'Tunnel IP':null,'CPU %':12,'RAM used / total':'128 / 512 MiB',Uptime:'1d','Last Poll':'2026-01-02T10:30:00Z'}}});
+      card});
     return Response.json({name:fixtureRouter.name,role:'Core',branch_id:1,pop_id:11,revision:1,policyRevision:1,timeout:10,policy,
       endpoints:{api_ssl:{host:fixtureRouter.host,port:String(fixtureRouter.port),username:fixtureRouter.username,password:'',community:'',tlsVerify:true,hasSecret:true}}});
   }

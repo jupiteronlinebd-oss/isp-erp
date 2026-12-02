@@ -366,6 +366,15 @@ principal=actor(100);
 const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
 let pageData=await call('?'+params);
 const require=createRequire(import.meta.url),pageExports={};
+const connectionComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/customer-connection-control.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:connectionComponents,require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
+    if(name.endsWith('.css'))return {};
+    throw Error('Unexpected connection rendering dependency: '+name);
+  },
+});
 let renderActualGroups=false;
 const brandComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/BrandIcon.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
@@ -418,7 +427,7 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
-    if(name.endsWith('/customer-connection-control'))return {CustomerConnectionControl:({observedStatus,details})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown'},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
+    if(name.endsWith('/customer-connection-control'))return {connectionStatusBadge:connectionComponents.connectionStatusBadge,CustomerConnectionControl:({observedStatus,details,presentation})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown','data-control-presentation':presentation},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
     if(name.endsWith('/UnifiedSearchBar'))return require('./unified-search-fixture.cjs');
     throw Error('Unexpected billing view dependency: '+name);
@@ -500,7 +509,10 @@ const presenceHtml=(row={},items=presenceFields,allowed=true)=>{
 };
 const onlineHtml=presenceHtml();
 assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18"/);
-assert.match(onlineHtml,/<small class="bl-observed-status is-online" data-list-col="c18">Online<\/small>/);
+// BEGIN owner-freeze: billing-online-control-test
+assert.match(onlineHtml,/<span data-list-col="c18"><small class="connection-actual-status connection-status-badge" data-connection-status="online"[^>]*><span aria-hidden="true">● <\/span>Online<\/small>/);
+assert.match(onlineHtml,/data-control-presentation="list"/,'The Billing row opts into the same clean pill as Client List');
+// END owner-freeze: billing-online-control-test
 assert.match(onlineHtml,/data-observed-control="online"/);assert.match(onlineHtml,/data-observed-duration="online"/);
 assert.equal((onlineHtml.match(/data-network-mode="optical"/g)||[]).length,1,'Optical detail trigger is rendered once');
 assert.match(onlineHtml,/<div data-list-col="c17"><div data-list-col="c18"><div class="bl-live-rates">/,'Traffic under Package retains both original source-field visibility hooks');
@@ -513,17 +525,23 @@ assert.doesNotMatch(staleIpHtml,/192\.0\.2\.199|198\.51\.100\.199|data-menu-key=
 assert.match(staleIpHtml,/data-ip-state="stale"[^>]*>client1<\/span>/,'Unavailable Remote IP retains the plain PPPoE username');
 const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01'});
 assert.match(offlineHtml,/<span class="roster-presence-dot offline"/);
-assert.match(offlineHtml,/<small class="bl-observed-status is-offline" data-list-col="c18">Offline<\/small>/);
+// BEGIN owner-freeze: billing-offline-badge-test
+assert.match(offlineHtml,/<span data-list-col="c18"><small class="connection-actual-status connection-status-badge" data-connection-status="offline"[^>]*><span aria-hidden="true">○ <\/span>Offline<\/small>/);
+// END owner-freeze: billing-offline-badge-test
 assert.match(offlineHtml,/data-observed-control="offline"/);assert.match(offlineHtml,/data-observed-duration="offline"/);
 assert.match(offlineHtml,/<span class="bl-expiry is-expired">2000-01-01 · Expired/);
 for(const last_checked_at of ['',new Date(Date.now()-360_000).toISOString(),new Date(Date.now()+60_000).toISOString()]){
   const unknownHtml=presenceHtml({last_checked_at});
-  assert.match(unknownHtml,/<small class="bl-observed-status is-unknown" data-list-col="c18">Unknown<\/small>/);
+// BEGIN owner-freeze: billing-unknown-badge-test
+  assert.match(unknownHtml,/<span data-list-col="c18"><small class="connection-actual-status connection-status-badge" data-connection-status="unknown"[^>]*><span aria-hidden="true">○ <\/span>Unknown<\/small>/);
+// END owner-freeze: billing-unknown-badge-test
   assert.doesNotMatch(unknownHtml,/<span class="roster-presence-dot online"/);
   assert.match(unknownHtml,/data-observed-control="unknown"/);assert.match(unknownHtml,/data-observed-duration="unknown"/);
 }
 const redactedPresenceHtml=presenceHtml({},presenceFields.filter(field=>field.id!=='c18'));
-assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|bl-observed-status)/,'Denied M.Status prevents duplicated state disclosure');
+// BEGIN owner-freeze: billing-observed-privacy-test
+assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|connection-actual-status connection-status-badge)/,'Denied M.Status prevents duplicated state disclosure');
+// END owner-freeze: billing-observed-privacy-test
 assert.doesNotMatch(redactedPresenceHtml,/data-network-mode=/,'Denied M.Status also prevents moved network triggers');
 assert.doesNotMatch(redactedPresenceHtml,/data-menu-key="client-remote-ip"/,'Denied M.Status suppresses the duplicate Remote IP presentation');
 assert.match(redactedPresenceHtml,/<span class="bl-pppoe">PPP: client1<\/span>/,'Denied network fields preserve the permitted plain PPPoE username');

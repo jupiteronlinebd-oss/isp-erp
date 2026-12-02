@@ -325,6 +325,7 @@ snapshotDb.exec(`
  CREATE TABLE network_ingest_rate_limits(router_id INTEGER PRIMARY KEY,window_started_at INTEGER,request_count INTEGER);
  CREATE TABLE network_ingest_events(router_id INTEGER,event_id TEXT,event_type TEXT,device_id INTEGER,status TEXT,latency_ms REAL,packet_loss REAL,source_timestamp TEXT,UNIQUE(router_id,event_id));
  CREATE TABLE network_router_telemetry(router_id INTEGER PRIMARY KEY,event_id TEXT,identity TEXT,board_name TEXT,routeros_version TEXT,uptime TEXT,cpu_load REAL,free_memory INTEGER,total_memory INTEGER,source_timestamp TEXT,received_at TEXT);
+ CREATE TABLE network_traffic_samples(router_id INTEGER,event_id TEXT,interface_name TEXT,rx_bps REAL,tx_bps REAL,source_timestamp TEXT,UNIQUE(router_id,event_id));
  INSERT INTO network_ingest_routers VALUES(7,17,1,NULL),(8,18,1,NULL);
 `);
 const telemetryToken="c".repeat(64),agentToken="josmt_"+"d".repeat(64);
@@ -347,6 +348,7 @@ const snapshotBase={event_id:"meta-fixture-2026-12-02",event_type:"router_snapsh
  identity:"Oracle-CHR",board_name:"CHR",routeros_version:"7.20.4 (stable)",uptime:"2w3d04:05:06",cpu_load:2,free_memory:800000000,total_memory:1024000000};
 const snapshotState=()=>({
  telemetry:snapshotDb.prepare("SELECT * FROM network_router_telemetry ORDER BY router_id").all(),
+ traffic:snapshotDb.prepare("SELECT * FROM network_traffic_samples ORDER BY router_id,event_id").all(),
  credentials:snapshotDb.prepare("SELECT last_seen_at,updated_at FROM network_ingest_credentials").all(),
  routers:snapshotDb.prepare("SELECT id,last_seen_at FROM network_ingest_routers ORDER BY id").all(),
 });
@@ -376,6 +378,18 @@ async function rejectSnapshot(changes,status=400,diagnostic,options){
  return body;
 }
 try{
+ // A missing RouterOS callback value previously left an empty numeric literal.
+ // Exercise that exact bad-body shape and the corrected typed traffic through
+ // the real authenticated handler and isolated SQLite, without weakening 400s.
+ const traffic={event_id:"traffic-fixture-typed",event_type:"traffic_sample",interface_name:"aggregate",rx_bps:123456,tx_bps:654321};
+ const oldTraffic=JSON.stringify({...snapshotBase,...traffic,rx_bps:0}).replace('"rx_bps":0','"rx_bps":');
+ await rejectSnapshot({},400,payloadDiagnostic("invalid_request_json","Invalid JSON."),{raw:oldTraffic});
+ assert.deepEqual(await (await sendSnapshot(traffic,{token:agentToken})).json(),{success:true,accepted:true});
+ const trafficRow=snapshotDb.prepare("SELECT interface_name,rx_bps,tx_bps FROM network_traffic_samples WHERE router_id=7 AND event_id=?").get(traffic.event_id);
+ assert.deepEqual({...trafficRow},{interface_name:"aggregate",rx_bps:123456,tx_bps:654321});
+ assert.deepEqual(await (await sendSnapshot(traffic,{token:agentToken})).json(),{success:true,duplicate:true},"A repeated traffic receipt cannot create another measurement");
+ assert.equal((await sendSnapshot({...traffic,event_id:"traffic-fixture-zero",rx_bps:0,tx_bps:0})).status,200,"An actually measured zero pair remains valid");
+ for(const rates of [{rx_bps:-1},{tx_bps:1000000000001},{rx_bps:undefined}])await rejectSnapshot({...traffic,...rates},400);
  for(const identity of ["Oracle-CHR","Oracle-CHR [Jupiter]","Oracle-CHR | Jupiter",'Oracle-CHR "Jupiter"',"জুপিটার-CHR 🌐",String.raw`CHR \\ path; <label> 'quoted'`]){
   assert.equal((await sendSnapshot({identity})).status,200);
   assert.equal(snapshotDb.prepare("SELECT identity FROM network_router_telemetry WHERE router_id=7").get().identity,identity,"Display metadata is preserved as bound text");
@@ -453,3 +467,4 @@ try{
  for(const value of [sensitive,privateEnvelopeValue,privateBodyValue,privateReadError,telemetryToken,agentToken,"Oracle-CHR","CHR "]){assert.ok(!diagnostics.includes(value),"Diagnostics contain fixed field names, never payload values, read errors or credentials");}
 }finally{snapshotDb.close();}
 console.log("PASS: real RouterOS snapshot ingest accepts bounded printable metadata; fixed body/UTF-8/JSON/envelope diagnostics omit values and credentials; auth/linkage/method/size/rate gates, numeric checks, successful heartbeat and collection pause remain enforced");
+console.log("PASS: real traffic ingest rejects the former empty numeric JSON literal with400, accepts authenticated typed rates and measured zeros with200, preserves numeric storage and deduplicates retries");

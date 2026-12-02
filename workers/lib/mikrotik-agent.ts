@@ -11,6 +11,7 @@ import { decryptPppoeSecret } from "../../app/lib/pppoe-secret.server";
 import { recordRouterOltNeighbors } from "../../app/lib/olt-router-discovery.server";
 import { recordNetworkDiscovery } from "../../app/lib/network-discovery.server";
 import {mikrotikOperationSchema,mikrotikOperationMetadataSchema} from "../../app/lib/mikrotik-agent-operations-schema.server";
+import type {AgentBatchReceipt} from "./mikrotik-agent-batch";
 export {mikrotikOperationSchema,mikrotikOperationMetadataSchema} from "../../app/lib/mikrotik-agent-operations-schema.server";
 
 type AgentIdentity = {
@@ -242,14 +243,14 @@ async function endAgentOperation(db:D1Database,operation:AgentOperation,outcome:
   ]);
   await reconcileAfterAgentOperation(db,operation);
 }
-async function claimAgentOperation(env:{DB:D1Database},routerId:number,requestHash:string,allowDispatch:boolean):Promise<(AgentOperation&{force_password:number;extended:true})|null>{
+async function claimAgentOperation(env:{DB:D1Database},routerId:number,requestHash:string,allowDispatch:boolean,allowKick=true):Promise<(AgentOperation&{force_password:number;extended:true})|null>{
   const db=env.DB;
   const stale=(await db.prepare(`SELECT m.* FROM mikrotik_agent_command_metadata m JOIN mikrotik_agent_commands q ON q.id=m.command_id
     WHERE q.router_id=? AND q.status='claimed' AND m.outcome IS NULL AND q.claimed_at<=datetime('now','-2 minutes') ORDER BY q.id LIMIT 5`).bind(routerId).all<AgentOperation>()).results;
   for(const operation of stale)await endAgentOperation(db,operation,"unknown","Operation receipt timed out. Verify the router; this operation will not be replayed.");
   if(!allowDispatch)return null;
   const operation=await db.prepare(`SELECT m.*,q.force_password FROM mikrotik_agent_command_metadata m JOIN mikrotik_agent_commands q ON q.id=m.command_id
-    WHERE q.router_id=? AND q.status='pending' AND m.claim_token IS NULL AND m.outcome IS NULL ORDER BY q.id LIMIT 1`).bind(routerId).first<AgentOperation&{force_password:number}>();
+    WHERE q.router_id=? AND q.status='pending' AND m.claim_token IS NULL AND m.outcome IS NULL AND (?=1 OR m.kind<>'kick') ORDER BY q.id LIMIT 1`).bind(routerId,Number(allowKick)).first<AgentOperation&{force_password:number}>();
   if(!operation)return null;
   if(!await operationEnvironment(env,operation.tenant_id)){
     await endAgentOperation(db,operation,"cancelled","Operation installation or feature authorization changed.");return null;
@@ -439,14 +440,20 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
   }
   const identity = await authenticateMikrotikAgentRequest(request, env);
   if (!identity) return Response.json({ success: false, error: "Invalid or disabled router agent token." }, { status: 401, headers: routerAgentUnauthorizedHeaders });
-  let body: any;
-  try { body = await request.json(); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
+  let body: any,requestBytes=0;
+  try { const raw=await request.text();requestBytes=new TextEncoder().encode(raw).byteLength;body=JSON.parse(raw); } catch { return Response.json({ success: false, error: "Invalid JSON." }, { status: 400 }); }
+  if(body?.sync_batch!==undefined&&requestBytes>=48000)return Response.json({success:false,error:"Sync batch request must be smaller than 48000 UTF-8 bytes."},{status:413});
+  const batchTools=body?.sync_batch!==undefined||body?.pppoe_summary!==undefined?await import("./mikrotik-agent-batch"):null;
+  if(body?.pppoe_summary!==undefined&&!batchTools!.validPppoeSummary(body.pppoe_summary))return Response.json({success:false,error:"Invalid complete PPPoE summary."},{status:400});
+  if(body?.defer_operations!==undefined&&typeof body.defer_operations!=="boolean")return Response.json({success:false,error:"Invalid operation deferral flag."},{status:400});
   const version = String(body?.agent_version || "").slice(0, 40) || "unknown";
   // RouterOS 1.17 can keep an existing PPPoE profile while applying
   // ON/OFF; unsupported old agents must still fail closed on a warning.
   const agentVersion = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(version);
   const supportsProfileWarning = agentVersion !== null &&
     (Number(agentVersion[1]) > 1 || (Number(agentVersion[1]) === 1 && Number(agentVersion[2]) >= 4));
+  const supportsDefaultProfile = agentVersion !== null &&
+    (Number(agentVersion[1]) > 1 || (Number(agentVersion[1]) === 1 && Number(agentVersion[2]) >= 24));
   const requestToken = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   const requestHash = await hashMikrotikToken(requestToken);
   if (String((identity as any).pendingTokenHash || "") === requestHash) {
@@ -473,6 +480,21 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
     console.warn("Router Agent optional online_since_at missing; heartbeat persisted without uptime metadata", { routerId: identity.routerId });
   }
 
+  // New pages never enter the legacy complete-list handlers below. Their
+  // independently authenticated summary is display-only, even before commit.
+  let summaryAccepted:boolean|undefined,batchReceipt:AgentBatchReceipt|undefined;
+  if(body?.pppoe_summary!==undefined){
+    try{summaryAccepted=await batchTools!.recordMikrotikAgentSummary(env,identity.routerId,requestHash,body.pppoe_summary);}
+    catch(error){if(!missingOptionalAgentSchema(error,"mikrotik_agent_pppoe_summaries"))throw error;summaryAccepted=false;}
+  }
+  if(body?.sync_batch!==undefined){
+    if(body.active_sessions!==undefined||body.active_sessions_complete!==undefined||body.inventory!==undefined)
+      return Response.json({success:false,error:"Batch pages cannot include legacy complete snapshots."},{status:400});
+    const result=await batchTools!.handleMikrotikAgentBatch(env,identity.routerId,requestHash,body.sync_batch,requestBytes,parseAgentSessionUptime);
+    if(result.response)return result.response;
+    batchReceipt=result.receipt;
+    if(!result.sessionCommitted)return Response.json({success:true,sync_batch:batchReceipt,...(summaryAccepted===undefined?{}:{pppoe_summary_accepted:summaryAccepted})},{headers:{"Cache-Control":"no-store"}});
+  }
 
   // Read-only RouterOS neighbor discovery. Optional to preserve legacy agent
   // behavior: absence of a new migration or invalid neighbor inventory never
@@ -603,12 +625,19 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
   // router failures, overwrite current desired states, or touch credentials.
   // Each restored command is still validated against current customer mapping
   // and its current desired ON/OFF state before being sent to RouterOS.
+  // Recover only the latest command for a customer and only if no work is open.
+  // Updating every failed historical row collides with the one-open-command
+  // index; reviving older rows after completion would also replay superseded work.
   if (supportsProfileWarning) {
     await env.DB.prepare(`UPDATE mikrotik_agent_commands
       SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL
       WHERE router_id=? AND status='failed' AND
         (instr(lower(last_error), 'selected pppoe profile is not in the latest profile sync')=1
          OR instr(lower(last_error), 'no mikrotik pppoe profile is mapped to this client')=1)
+        AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_commands newer
+          WHERE newer.router_id=mikrotik_agent_commands.router_id
+            AND newer.customer_id=mikrotik_agent_commands.customer_id
+            AND (newer.id>mikrotik_agent_commands.id OR newer.status IN ('pending','claimed')))
         ${operationMetadata?"AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id)":""}`)
       .bind(identity.routerId).run();
   }
@@ -644,7 +673,7 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
       WHERE router_id=? AND status='claimed' AND claimed_at<=datetime('now','-2 minutes') AND attempt_count>?
       ${operationMetadata?"AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id)":""}`).bind(identity.routerId,retryLimit).run();
   }
-  const operation=operationsAvailable?await claimAgentOperation(env,identity.routerId,requestHash,deliver&&supportsOperations):null;
+  const operation=operationsAvailable?await claimAgentOperation(env,identity.routerId,requestHash,deliver&&supportsOperations,body?.defer_operations!==true):null;
   const pending = operation?{results:[{...operation,id:operation.command_id}]}:!deliver?{results:[]}:await env.DB.prepare(`SELECT id,customer_id,force_password FROM mikrotik_agent_commands
     WHERE router_id=? AND (status='pending' OR (status='claimed' AND claimed_at<=datetime('now','-2 minutes')))
     ${operationMetadata?"AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id)":""}
@@ -734,15 +763,18 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
       continue;
     }
     let profileWarning = "";
+    const unavailableProfileAction=supportsDefaultProfile
+      ? "; an existing valid router profile will be retained, and a new secret may use the verified default profile."
+      : "; service state will be applied while keeping the current router profile.";
     if (profile) {
       const syncedProfile = await env.DB.prepare("SELECT 1 AS ok FROM mikrotik_ppp_profiles WHERE router_id=? AND profile_name=?")
         .bind(identity.routerId, profile).first();
       if (!syncedProfile) {
         profile = "";
-        profileWarning = "Selected PPPoE profile is not in the latest profile sync from this router; service state will be applied while keeping the current router profile.";
+        profileWarning = "Selected PPPoE profile is not in the latest profile sync from this router"+unavailableProfileAction;
       }
     } else {
-      profileWarning = "No MikroTik PPPoE profile is mapped to this client or its package; service state will be applied while keeping the current router profile.";
+      profileWarning = "No MikroTik PPPoE profile is mapped to this client or its package"+unavailableProfileAction;
     }
     if (profileWarning && !supportsProfileWarning) {
       await env.DB.prepare("UPDATE mikrotik_agent_commands SET status='failed',completed_at=datetime('now'),last_error=? WHERE id=?")
@@ -872,7 +904,8 @@ export async function handleMikrotikAgentPoll(request: Request, env: { DB:D1Data
     accounting_usage_enabled: Number(accountingRow?.usage_enabled) === 1,
     telemetry_endpoint: telemetryRouter ? new URL(`/api/network-ingest/${telemetryRouter.id}`, request.url).toString() : null,
     telemetry_enabled: telemetryRouter ? "true" : "false", ping_due: pingDue ? "true" : "false",
-    collection, telemetry_targets: collection.ping ? telemetryTargets : []
+    collection, telemetry_targets: collection.ping ? telemetryTargets : [],
+    ...(batchReceipt?{sync_batch:batchReceipt}:{}),...(summaryAccepted===undefined?{}:{pppoe_summary_accepted:summaryAccepted})
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -1213,6 +1246,10 @@ export async function handleMikrotikAgentAck(request: Request, env: { DB:D1Datab
   for (const result of results) {
     const id = Number(result?.id);
     if (!Number.isSafeInteger(id) || id <= 0) continue;
+    // The new fallback marker certifies only the actual default profile, never
+    // successful application of an unavailable requested package/profile.
+    if(result?.profile_warning==="pppoe_profile_default_fallback"&&String(result?.success).toLowerCase()==="true"&&
+      (result.success!==true||result.profile!=="default"||result.profile_synced!==false)){failed++;continue;}
     const operation=operationMetadata?await env.DB.prepare("SELECT * FROM mikrotik_agent_command_metadata WHERE command_id=? AND router_id=?")
       .bind(id,identity.routerId).first<AgentOperation>():null;
     if(operation&&!operationsAvailable){failed++;continue;}

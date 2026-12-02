@@ -20,7 +20,7 @@ type SnmpFields={endpoint:string;target:string;port:number;module:string;auth:st
 type Snapshot={card?:import("../lib/router-card").RouterCardData;neighbors?:import("../lib/mikrotik-neighbors").NeighborPage|null;snmp:SnmpFields|null;monitor:{mode:string;checkedAt:string;version?:string;uptime?:string;cpu?:number;free?:number;total?:number}|null;policy:SyncPolicy;revision:number;rights:{assign:boolean;accounting:boolean;edit:boolean;profiles:boolean;clients:boolean;create:boolean;update:boolean};
   collection:import("../lib/mikrotik-collection").CollectionPolicy;telemetry:Record<string,number|string|null>|null;
   collector:{state:string;checked_at:string|null}|null;activeCount:number|null;health:{mode:string;status:string;checked_at:string;version:string|null;public_ip:string|null;tunnel_ip:string|null}[];legacy:{mode_key:string;health_status:string;is_active_route:number;latency_ms:number|null}[];
-  rows:ResultRow[];hasMore:boolean;packages:{id:number;name:string}[];agentOperations?:{available:boolean;reason:string}};
+  rows:ResultRow[];hasMore:boolean;inventoryGeneration?:string|null;inventoryChanged?:boolean;packages:{id:number;name:string}[];agentOperations?:{available:boolean;reason:string}};
 export type RouterFormTarget="add"|number|null;
 type Props=NetworkLocationOptions & {routers:Router[];recordForm:RouterFormTarget;setRecordForm:(target:RouterFormTarget)=>void;
   canAdd:boolean;canManage:boolean;onAdd:()=>void;onEdit:(id:number)=>void;onScripts:(id:number)=>void;onRadius:(routerId:number)=>void;onRecord:(id:number)=>void;
@@ -32,8 +32,8 @@ async function fetchResult<T>(url:string,init?:RequestInit):Promise<T>{
   if(!res.ok)throw Error(data.error||"Router workspace unavailable ("+res.status+").");
   return data;
 }
-async function read(id:number,tab:WorkspaceTab,signal?:AbortSignal,page=0):Promise<Snapshot>{
-  const data=await fetchResult<Snapshot>(api+"?router_id="+id+"&tab="+tab+"&page="+page,{signal});
+async function read(id:number,tab:WorkspaceTab,signal?:AbortSignal,page=0,generation?:string|null):Promise<Snapshot>{
+  const data=await fetchResult<Snapshot>(api+"?router_id="+id+"&tab="+tab+"&page="+page+(generation!==undefined?"&generation="+encodeURIComponent(generation??""):""),{signal});
   if(!data?.rights||!data.collection||!Array.isArray(data.policy?.routes)||!Array.isArray(data.policy.tabs)||
     !Array.isArray(data.policy.metrics)||!Array.isArray(data.rows)||!Array.isArray(data.health)||!Array.isArray(data.legacy)||!Array.isArray(data.packages)){
     throw Error("Router details unavailable. Refresh to try again.");
@@ -134,7 +134,8 @@ export function MikrotikWorkspace(props:Props){
   const [macBinding,editMacBinding]=useState<{routerId:number;row:ResultRow}|null>(null);
   const [moving,move]=useState(false),[page,setPage]=useState(0);
   const [routerId,choose]=useState<number|null>(null),[tab,setTab]=useState<WorkspaceTab>("routers"),[snapshot,cache]=useState<Record<number,Snapshot>>({});
-  const [active,setActive]=useState<Snapshot|null>(null),[selected,select]=useState<string[]>([]),[editor,edit]=useState<number|null>(null);
+  const [activePage,setActive]=useState<{scope:string;page:number;data:Snapshot}|null>(null),[selected,select]=useState<string[]>([]),[editor,edit]=useState<number|null>(null);
+  const inventoryGeneration=useRef<{scope:string;generation:string|null|undefined}|null>(null);
   const [revision,refresh]=useState(0),[busy,pending]=useState(false),[notice,report]=useState(""),[loadError,loadFail]=useState("");
   const ids=props.routers.filter(r=>r.is_active===1).map(r=>r.id).join(",");
   const handledDeepLink=useRef(false);
@@ -147,6 +148,7 @@ export function MikrotikWorkspace(props:Props){
     if(q.get("installer")==="1"&&props.canManage&&router.can_edit)void openInstaller(id);
   },[ids,props.canManage]);
   const current=props.routers.find(r=>r.id===routerId&&r.is_active===1)?.id??props.routers.find(r=>r.is_active===1)?.id;
+  const pageScope=current+":"+tab,active=activePage?.scope===pageScope&&activePage.page===page?activePage.data:null;
   const visible=routerId==null?props.routers:props.routers.filter(r=>r.id===routerId);
   const settings=current?snapshot[current]:null;
   const collectionRouter=props.canManage?props.routers.find(r=>r.id===collectionId&&r.can_edit&&r.is_active===1):undefined;
@@ -160,7 +162,20 @@ export function MikrotikWorkspace(props:Props){
     const ctrl=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
     setActive(null);select([]);if(!current||!settings||tab==="routers")return;
     if(!shown(settings,tab)){setTab("routers");return}
-    const update=async()=>{try{const s=await read(current,tab,ctrl.signal,page);if(!ctrl.signal.aborted)setActive(s)}
+    const paged=tab==="discovery"||tab==="unmapped",scope=current+":"+tab;
+    if(inventoryGeneration.current?.scope!==scope){inventoryGeneration.current={scope,generation:undefined};if(page){setPage(0);return;}}
+    const update=async()=>{try{
+      let s=await read(current,tab,ctrl.signal,page,paged?inventoryGeneration.current?.generation:undefined);
+      if(ctrl.signal.aborted)return;
+      if(s.inventoryChanged){
+        inventoryGeneration.current={scope,generation:undefined};setActive(null);select([]);report("Inventory refreshed. Showing the first page.");
+        if(page){setPage(0);return;}
+        s=await read(current,tab,ctrl.signal,0);
+        if(ctrl.signal.aborted)return;
+        if(s.inventoryChanged)throw Error("Inventory is updating. Please retry shortly.");
+      }
+      inventoryGeneration.current={scope,generation:s.inventoryGeneration};setActive({scope,page,data:s});
+    }
       catch(e){if(!ctrl.signal.aborted){setActive(null);loadFail(e instanceof Error?e.message:"Workspace unavailable.")}}
       finally{if(!ctrl.signal.aborted&&settings.policy.interval)timer=setTimeout(update,settings.policy.interval*1000)}};
     void update();return()=>{ctrl.abort();clearTimeout(timer)};
@@ -192,7 +207,7 @@ export function MikrotikWorkspace(props:Props){
       const online=s?.card?s.card.online===true:!!(r.telemetry_online||agentEnabled&&r.router_agent_online||freshTest),seen=s?.card?s.card.online!==null:!!(r.telemetry_last_seen_at||agentEnabled&&r.router_agent_last_seen_at||s?.health.length);
       return <article key={r.id} data-section-key="mikrotik-router-card"><header><div><h3>{r.name}</h3><small>{[r.branch_name,r.pop_name].filter(Boolean).join(" / ")||"Main ISP"}</small></div><strong className="mk-w-pill" data-status={online?"Active":seen?"Offline":"Standby"}>{r.is_active?(online?"Online":seen?"Offline":"No heartbeat"):"Archived"}</strong></header>
       {routerId===r.id&&s&&(s.collection.ping||s.collection.graph)&&<RouterLiveReadings key={r.id} id={r.id} interval={s.policy.interval}/>}
-      {s?.card?<RouterCardReadings data={s.card} modes={s.policy.routes.filter(m=>m.enabled).map(m=>({key:m.key,label:transports[m.key]}))} interval={s.policy.interval}/>:s&&<><div className="mk-w-pills">{s.policy.routes.filter(m=>m.enabled).map(m=>{const state=s.legacy.find(l=>l.mode_key===m.key),probe=s.health.find(h=>h.mode===m.key);
+      {s?.card?<RouterCardReadings routerId={r.id} data={s.card} modes={s.policy.routes.filter(m=>m.enabled).map(m=>({key:m.key,label:transports[m.key]}))} interval={s.policy.interval}/>:s&&<><div className="mk-w-pills">{s.policy.routes.filter(m=>m.enabled).map(m=>{const state=s.legacy.find(l=>l.mode_key===m.key),probe=s.health.find(h=>h.mode===m.key);
         return <span className="mk-w-pill" key={m.key}>{transports[m.key]} · {m.key==="api"&&s.collector?s.collector.state+" · "+localTime(s.collector.checked_at):probe?probe.status+" · "+localTime(probe.checked_at):state?.health_status?.replaceAll("_"," ")??"Unverified"}{m.key==="outbound_agent"&&r.router_agent_version?" · v"+r.router_agent_version:""}{state?.is_active_route?" · Active path":""}</span>})}</div>{details(r,s)}</>}
       {props.canManage&&r.can_edit&&r.is_active===1&&<footer><button onClick={()=>setRecordForm(r.id)}>Edit router</button><button data-menu-key="mikrotik-discovery-settings" onClick={()=>editCollection(r.id)}>Discovery &amp; Monitoring</button>{s?.rights.edit&&<><button onClick={()=>edit(r.id)}>Modes &amp; priorities</button>
         {s.rights.assign&&s.collection.monitoring&&s.policy.routes.some(m=>m.key==="snmp"&&m.enabled)&&<button onClick={()=>editSnmp(r.id)}>SNMP settings</button>}
