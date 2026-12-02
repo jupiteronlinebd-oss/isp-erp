@@ -13,7 +13,7 @@ const referenceActions=['profile','extend-date','message','package-scheduler','s
 
 // Oracle's qualification audit receives only bounded, predetermined checkpoint
 // IDs. Never send assertion text, browser output, page contents or request data.
-const browserCheckIds=new Set(['suite','build','launch','network-reference','sidebar-resize','client-form-parity','roster','billing-stamped','saved-layout','daily-collection','receive-entry-parity','receive-method-month','invoice-paper-owner-settings','invoice-print','custom-v4','video-roster','published-palette','monitoring-permissions','customer-workflows','customer-update-channels','scheduler']);
+const browserCheckIds=new Set(['suite','build','launch','connection-status','network-reference','sidebar-resize','client-form-parity','roster','billing-stamped','saved-layout','daily-collection','receive-entry-parity','receive-method-month','invoice-paper-owner-settings','invoice-print','custom-v4','video-roster','published-palette','monitoring-permissions','customer-workflows','customer-update-channels','scheduler']);
 for(const width of [1536,390,980])for(const theme of ['light','dark'])browserCheckIds.add(`network-reference-${width}-${theme}`);
 for(const name of ['customers','billing','monitoring'])for(const width of [1536,1440,390,360])for(const theme of ['light','dark'])browserCheckIds.add(`${name}-${width}-${theme}`);
 for(const width of [1912,390])for(const theme of ['light','dark'])for(const suffix of ['','-denied'])browserCheckIds.add(`billing-${width}-${theme}-stamped${suffix}`);
@@ -160,15 +160,17 @@ async function checkMenus(page, name, label) {
 async function checkMonitoringDetails(page) {
   const table=page.locator('table.client-roster-table');
   assert.equal(await table.locator('a[data-menu-key="client-monitoring-profile"]').count(),5);
-  assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge[data-connection-status="online"]').count(),3);
-  assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge[data-connection-status="offline"]').count(),1);
-  assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge[data-connection-status="unknown"]').count(),1);
+  assert.equal(await table.locator('[data-roster-group="control"] .connection-status-line[data-connection-status="online"]').count(),3);
+  assert.equal(await table.locator('[data-roster-group="control"] .connection-status-line[data-connection-status="offline"]').count(),1);
+  assert.equal(await table.locator('[data-roster-group="control"] .connection-status-line[data-connection-status="unknown"]').count(),1);
+  assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge').count(),0,'Payment status does not repeat the connection observation');
   const row=table.locator('tbody>tr').first();
   assert.equal(await row.locator('a[data-menu-key="client-monitoring-profile"]').getAttribute('href'),'/customers/1?tab=monitoring#customer-profile-monitoring');
   const details=row.locator('.ocm-details');
   await details.locator('summary').click();
   await details.getByText('Last Checked',{exact:true}).waitFor();
-  await details.getByText('Online duration',{exact:true}).waitFor();
+  assert.equal(await details.getByText('Online duration',{exact:true}).count(),0,'Connection information has one display below the switch');
+  assert.equal(await details.getByText('Last Seen',{exact:true}).count(),0);
   // The desktop panel deliberately overlays a wider area than its summary.
   // Measure the displayed panel and its fields, not the summary's scroll area.
   const panel=details.locator(':scope>div');
@@ -304,14 +306,22 @@ async function assertConnectionBadges(rows){
       font:style.fontSize,weight:style.fontWeight,display:style.display,whiteSpace:style.whiteSpace,color:style.color,
       width:node.clientWidth,scrollWidth:node.scrollWidth,mobile:matchMedia('(max-width:760px)').matches,dark:node.closest('.j-shell').dataset.theme==='dark'};
   }));
-  assert.ok(badges.length>=3,'The actual route renders the shared observed-state badges');
+  assert.ok(badges.length>=3,'The actual route renders the shared observed-state lines');
   for(const badge of badges){
-    const text={online:'Online',offline:'Offline',unknown:'Unknown'}[badge.status];assert.ok(text);
-    assert.equal(badge.text,(badge.status==='online'?'● ':'○ ')+text);assert.equal(badge.role,'status');assert.equal(badge.label,'Actual connection: '+text);
+    const text={online:'Online',never:'Never',unknown:'Unknown'}[badge.status];
+    const normalized=badge.text.replace(/^([●○])\s*/,'$1 ');
+    if(badge.status==='offline'||badge.status==='online'&&normalized!=='● Online'){
+      assert.match(normalized,/^● \d{2,}\.\d{2}\.\d{2}\.\d{2}$/);
+      assert.match(badge.label,badge.status==='online'?/^Online uptime: \d{2,}\.\d{2}\.\d{2}\.\d{2} \(DD\.HH\.MM\.SS\)$/:/^Offline duration: \d{2,}\.\d{2}\.\d{2}\.\d{2} \(DD\.HH\.MM\.SS\)$/);
+    }else{
+      assert.ok(text);assert.equal(normalized,(badge.status==='online'?'● ':'○ ')+text);
+      assert.equal(badge.label,{online:'Online',never:'Never connected',unknown:'Connection history or current status unavailable'}[badge.status]);
+    }
+    assert.equal(badge.role,'status');
     assert.equal(badge.font,badge.mobile?'11px':'10px','Shared badge font must survive the actual route CSS cascade');assert.equal(badge.weight,'650');assert.equal(badge.whiteSpace,'nowrap');
     assert.ok(['inline-flex','flex'].includes(badge.display),'A standalone or flex-item badge retains its shared flex layout');
     assert.ok(badge.scrollWidth<=badge.width+1,'Observed-state text stays inside its badge');
-    const palette=badge.dark?{online:'rgb(134, 239, 172)',offline:'rgb(252, 165, 165)',unknown:'rgb(203, 213, 225)'}:{online:'rgb(22, 101, 52)',offline:'rgb(180, 35, 44)',unknown:'rgb(100, 116, 139)'};
+    const palette=badge.dark?{online:'rgb(134, 239, 172)',offline:'rgb(252, 165, 165)',never:'rgb(203, 213, 225)',unknown:'rgb(203, 213, 225)'}:{online:'rgb(22, 101, 52)',offline:'rgb(180, 35, 44)',never:'rgb(100, 116, 139)',unknown:'rgb(100, 116, 139)'};
     assert.equal(badge.color,palette[badge.status],'The same readable status palette applies in all three route wrappers');
   }
 }
@@ -714,6 +724,143 @@ async function verifyClientFormParity(browser) {
     assert.equal(snapshots.edit.published,'Existing note');
     console.log('PASS actual Add/Edit form parity '+width+' '+theme);
   }
+}
+
+// Focused actual-route acceptance for the owner's single-place status display.
+// Reuses the canonical fixture/HTTP boundary and never talks to a live ERP.
+async function connectionStatusOnly(){
+  const built=await buildPreview(output),{server,origin}=await serve();
+  const captures=[],failures=[];
+  let browser;
+  const capture=async(name,width,theme,permission='')=>{
+    const label=`connection-status-${name}-${width}-${theme}${permission?'-'+permission:''}`;
+    const page=await browser.newPage({viewport:{width,height:width>1000?960:844},deviceScaleFactor:1});
+    const errors=[],blockedExternal=[],executedExternal=[];
+    page.setDefaultTimeout(10000);
+    page.on('pageerror',error=>errors.push(error.message));
+    page.on('response',response=>{if(new URL(response.url()).origin!==origin)executedExternal.push(response.url());});
+    await page.route('**/*',route=>{
+      if(new URL(route.request().url()).origin===origin)return route.continue();
+      blockedExternal.push(route.request().url());return route.abort();
+    });
+    const started=Date.now(),readonly=permission==='read-only',compact=name==='network-control';
+    const rowSelector=compact?'.ocm-compact-scroll tbody>tr':'table.client-roster-table tbody>tr';
+    try{
+      await page.goto(`${origin}/?page=${name}&theme=${theme}&scenario=connection-status${permission?'&permissions='+permission:''}`);
+      const rows=page.locator(rowSelector);
+      await rows.first().waitFor();await page.locator(`.j-shell[data-theme="${theme}"]`).waitFor();await settleLayout(page);
+      assert.equal(await rows.count(),6,'All six independent evidence cases render');
+      assert.equal(await rows.locator('.connection-status-line').count(),6,'Exactly one compact status per customer');
+      assert.equal(await rows.locator('.connection-status-badge').count(),6,'There is no second status badge');
+      assert.equal(await rows.locator('.roster-presence-dot').count(),0,'Avatar status copies are removed');
+      assert.equal(await rows.locator('button.connection-pill').count(),readonly?0:6,'Read-only monitoring does not create a router control');
+      if(!readonly)await checkConnectionPills(page,rowSelector);
+      else await assertConnectionBadges(rows);
+      const measured=[];
+      for(let index=0;index<6;index++){
+        const row=rows.nth(index),line=row.locator('.connection-status-line');
+        await line.scrollIntoViewIfNeeded();await settleLayout(page);
+        const detail=await row.evaluate(element=>{
+          const line=element.querySelector('.connection-status-line'),pill=element.querySelector('.connection-pill'),box=line.getBoundingClientRect(),p=pill?.getBoundingClientRect(),style=getComputedStyle(line);
+          const glyphs=[...line.children].flatMap(span=>{const range=document.createRange();range.selectNodeContents(span);return [...range.getClientRects()].map(rect=>({left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom}));});
+          const action=element.querySelector('.billing-status-action'),trigger=action?.querySelector('.billing-status-button');
+          return {status:line.dataset.connectionStatus,text:line.textContent.trim().replace(/^([●○])\s*/,'$1 '),font:style.fontSize,color:style.color,
+            line:{left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width,client:line.clientWidth,scroll:line.scrollWidth},
+            pill:p?{left:p.left,right:p.right,top:p.top,bottom:p.bottom,width:p.width}:null,glyphs,
+            otherText:element.innerText.replace(line.innerText,''),statusParent:line.closest('[data-roster-group]')?.dataset.rosterGroup,
+            payment:action?{text:action.innerText.trim(),trigger:trigger?.innerText.trim(),dateNodes:action.querySelectorAll('time,.bl-payment-meta,.roster-expiry,.bl-expiry,.ocm-expiry').length}:null,
+            expiryCount:element.querySelectorAll('[data-roster-group="payment"] .roster-expiry,[data-roster-group="payment"] .bl-expiry,[data-roster-group="payment"] .ocm-expiry').length};
+        });
+        measured.push(detail);
+        const expected=readonly?([0,5].includes(index)?'online':'unknown'):['online','offline','never','unknown','offline','online'][index];
+        assert.equal(detail.status,expected,`Row ${index+1} uses verified evidence`);
+        assert.equal(detail.statusParent,'control','The single observation belongs to the control column');
+        if(expected==='offline'||expected==='online'&&index===5&&!readonly){
+          const match=/^● (\d{2,})\.(\d{2})\.(\d{2})\.(\d{2})$/.exec(detail.text);
+          assert.ok(match,'Known online/offline starts use DD.HH.MM.SS with no day suffix');
+          const seconds=Number(match[1])*86400+Number(match[2])*3600+Number(match[3])*60+Number(match[4]);
+          const base=11050+(index===4?125*86400:0);
+          assert.ok(seconds>=base&&seconds<=base+Math.ceil((Date.now()-started)/1000)+2,'The counter uses the current-session start or real disconnection, including 125-day history');
+        }else assert.equal(detail.text,{online:'● Online',never:'○ Never',unknown:'○ Unknown'}[expected]);
+        assert.ok(Number.parseFloat(detail.font)>=10&&Number.parseFloat(detail.font)<=11,'Status font is 10–11px');
+        assert.ok(detail.line.scroll<=detail.line.client+1,'The status never overflows its own width');
+        assert.doesNotMatch(detail.otherText,/\bOffline\b|Last Seen|Never connected/,'No Offline/Last Seen copy appears elsewhere in the row');
+        if(detail.pill){
+          assert.ok(detail.line.top>=detail.pill.bottom,'Status appears below the pill');
+          assert.ok(detail.line.left>=detail.pill.left-1&&detail.line.right<=detail.pill.right+1,'Status bounds stay within the pill width');
+          assert.ok(detail.glyphs.every(glyph=>glyph.left>=detail.pill.left-1&&glyph.right<=detail.pill.right+1),'Every status glyph stays inside the pill width');
+        }
+        if(detail.payment){
+          assert.equal(detail.payment.text,detail.payment.trigger,'The payment action has only its visible button text');
+          assert.equal(detail.payment.dateNodes,0,'Receipt/expiry dates are not nested below Due/Pay');
+        }
+        if(!compact&&!readonly)assert.equal(detail.expiryCount,1,'The designated expiry column remains intact');
+      }
+      let uptimeTick=null;
+      if(!readonly){
+        const currentLine=rows.nth(5).locator('.connection-status-line');
+        await currentLine.scrollIntoViewIfNeeded();await settleLayout(page);
+        const before=await currentLine.textContent();
+        await page.waitForFunction(({selector,before})=>document.querySelectorAll(selector)[5]?.textContent!==before,{selector:rowSelector+' .connection-status-line',before},{timeout:3500});
+        const after=await currentLine.textContent();
+        const elapsed=text=>{const match=/([0-9]{2,})\.([0-9]{2})\.([0-9]{2})\.([0-9]{2})/.exec(text);assert.ok(match);return Number(match[1])*86400+Number(match[2])*3600+Number(match[3])*60+Number(match[4]);};
+        const advancedSeconds=elapsed(after)-elapsed(before);
+        assert.ok(advancedSeconds>=1&&advancedSeconds<=3,'A visible online current-session clock ticks without a loader refresh');
+        uptimeTick={before,after,advancedSeconds};
+      }
+      if(!compact&&!readonly){
+        assert.equal(await rows.locator('.billing-status-button').count(),6,'All payment actions remain available');
+        const dateField=name==='customers'?'[data-list-col="c17"]':name==='billing'?'.bl-payment-meta':'.ocm-payment-date';
+        assert.ok(await rows.first().locator(`[data-roster-group="payment"] ${dateField}`).count()>0,'The designated payment-date field remains available');
+      }
+      await page.screenshot({path:path.join(output,label+'.png'),fullPage:true});
+      // Saved field visibility continues to control the relocated status.
+      if(!permission&&width===1440&&theme==='light'&&['customers','billing'].includes(name)){
+        const columns=page.locator('.list-columns');
+        await columns.locator('summary').click();await columns.getByLabel('M.Status / Last Seen',{exact:true}).uncheck();await settleLayout(page);
+        assert.equal(await rows.locator('.connection-status-line:visible').count(),0,'Hiding the original status field hides the relocated line');
+        await page.reload();await page.locator(rowSelector).first().waitFor();await settleLayout(page);
+        assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),0,'Saved status visibility survives a reload');
+        await page.locator('.list-columns>summary').click();await page.locator('.list-columns').getByLabel('M.Status / Last Seen',{exact:true}).check();await settleLayout(page);
+        assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),6);
+        if(name==='customers'){
+          for(const field of ['C.Status','Internet ON/OFF']){
+            await page.locator('.list-columns').getByLabel(field,{exact:true}).uncheck();await settleLayout(page);
+            assert.equal(await page.locator(rowSelector+' .connection-status-line:visible').count(),0,field+' keeps its visibility contract');
+            await page.locator('.list-columns').getByLabel(field,{exact:true}).check();await settleLayout(page);
+          }
+        }
+      }
+      const requests=await page.evaluate(()=>window.__fixtureRequests);
+      const forbidden=requests.filter(request=>{
+        const url=new URL(request.url,origin),method=request.method.toUpperCase();
+        const shellWrite=method==='POST'&&['/api/hrm/erp-page-view','/api/session-heartbeat'].includes(url.pathname);
+        return !['GET','HEAD','LOADER'].includes(method)&&!shellWrite||['/api/payments','/api/pay','/billing/collections'].includes(url.pathname)||readonly&&url.pathname==='/api/customer-connection-control';
+      });
+      assert.deepEqual(forbidden,[],'Visual checks issue no payment/router writes or unauthorized control reads');
+      assert.deepEqual(errors,[],'The real routes render without page errors');
+      assert.deepEqual(executedExternal,[],'Every external request is blocked before execution');
+      captures.push({name,width,theme,permission,rows:measured,uptimeTick,errors,blockedExternal,executedExternal,requestCount:requests.length,screenshot:label+'.png'});
+      console.log('PASS '+label);
+    }catch(error){
+      failures.push({label,error:error.message,errors});
+      await page.screenshot({path:path.join(output,label+'-failure.png'),fullPage:true}).catch(()=>{});
+      console.error('FAIL '+label+': '+error.message);
+    }finally{await page.close();}
+  };
+  try{
+    browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});
+    for(const name of ['customers','billing','monitoring','network-control'])for(const width of [1440,390,360])for(const theme of ['light','dark'])await capture(name,width,theme);
+    for(const width of [1440,390])for(const theme of ['light','dark'])await capture('monitoring',width,theme,'read-only');
+  }catch(error){
+    failures.push({label:browser?'focused-suite':'browser-launch',error:error.message});
+    throw error;
+  }finally{
+    fs.writeFileSync(path.join(output,'connection-status-results.json'),JSON.stringify({status:!browser?'blocked':failures.length?'failed':'passed',environment:{node:process.version,platform:process.platform,arch:process.arch,browserExecutable:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||'playwright-managed'},built,captures,failures},null,2));
+    await browser?.close();await new Promise(resolve=>server.close(resolve));
+  }
+  assert.deepEqual(failures,[],'Focused connection-status regressions; inspect artifacts/client-roster/connection-status-results.json');
+  console.log(`PASS connection-status-only: ${captures.length} route/viewport/theme cases`);
 }
 
 async function main() {
@@ -1444,7 +1591,8 @@ async function main() {
         assert.equal(measured.controlCount,permission==='read-only'?0:5,'Router controls follow their independent write permission');
         assert.equal(measured.billingStatusCount,0,'Hidden billing permission removes every collection and receipt control');
         assert.equal(measured.legacyReceiveCount,0);
-        assert.equal(await page.locator('.client-roster-table [data-roster-group="status"] .connection-status-badge').count(),5,'Connection observations remain independent of payment access');
+        assert.equal(await page.locator('.client-roster-table [data-roster-group="control"] .connection-status-line').count(),5,'Connection observations remain independent of payment access');
+        assert.equal(await page.locator('.client-roster-table [data-roster-group="status"] .connection-status-badge').count(),0,'The payment column never repeats connection status');
         assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
         assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
         assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);
@@ -1538,4 +1686,10 @@ async function main() {
   assert.deepEqual(failures, [], 'Browser visual regressions; inspect artifacts/client-roster');
   reportBrowserCheck('passed','suite');
 }
-main().catch(error => { reportBrowserCheck('failed','suite');console.error(error); process.exitCode = 1; });
+async function run(){
+  reportBrowserCheck('started','connection-status');
+  try{await connectionStatusOnly();reportBrowserCheck('passed','connection-status');}
+  catch(error){reportBrowserCheck('failed','connection-status');throw error;}
+  if(!process.argv.includes('--connection-status-only'))await main();
+}
+run().catch(error => { reportBrowserCheck('failed','suite');console.error(error); process.exitCode = 1; });

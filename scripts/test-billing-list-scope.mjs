@@ -32,6 +32,13 @@ context.manageLists='settings.list_layout.manage';
 const layoutSource=fs.readFileSync('app/lib/list-layout.server.ts','utf8');
 const projectionSource=layoutSource.slice(layoutSource.indexOf('const actionRights'),layoutSource.indexOf('export async function saveList'));
 vm.runInContext(stripTypeScriptTypes(projectionSource,{mode:'strip'}).replace('export async function listForStaff','async function listForStaff')+'\nglobalThis.listForStaff=listForStaff;',context);
+const historyCalls=[];
+let historySamples=new Map();
+context.loadClientConnectionHistory=async(db,ids,scope)=>{
+  assert.equal(db,env.DB,'History uses the same authenticated tenant D1 binding as the scoped loader');
+  historyCalls.push({ids:Array.from(ids),scope:{...scope}});
+  return new Map(ids.map(id=>[id,historySamples.get(id)||{state:'unknown',lastConnectedAt:null,lastDisconnectedAt:null}]));
+};
 let networkReads=0,networkSamples=new Map();
 context.loadClientNetworkObservations=async(db,ids)=>{networkReads++;return {observations:new Map(ids.map(id=>[id,networkSamples.get(id)||{live_pppoe_ip:null,ip_state:'waiting',download_bps:null,upload_bps:null,rate_sampled_at:null,rate_history:[]}]))};};
 context.getSmsConfig = async () => { smsReads++; return { apiUrl: 'https://sms.example.invalid/' }; };
@@ -133,7 +140,10 @@ sqlite.exec("UPDATE payments SET payment_method=CASE WHEN id=3 THEN 'bkash' WHEN
 const north = [1, 3, 9, 12, 13, 14];
 for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 14]], [101, [...north, 4].sort((a, b) => a - b), [100, 101, 110, 111], [1, 4, 14]], [200, [2], [200], [2]], [900, [], [], []]]) {
   principal = actor(staffId);
+  const beforeHistory=historyCalls.length;
   const data = await call('?limit=all');
+  assert.equal(historyCalls.length-beforeHistory,ids.length?1:0,'Only a nonempty already-scoped page requests connection history');
+  if(ids.length){assert.deepEqual(historyCalls.at(-1).ids.slice().sort((a,b)=>a-b),ids);assert.deepEqual(historyCalls.at(-1).scope,{staffId,allBranches:false},'Wildcard capability never grants all-branch history scope');}
   assert.deepEqual(sortedIds(data.rows), ids, 'Row scope includes package/device fallbacks and rejects archived, inactive, unassigned and conflicting mappings');
   assert.equal(data.rows.find(row=>row.id===3)?.advance ?? 0,ids.includes(3)?100:0);
   assert.equal(data.total, ids.length, 'Pagination/count follows exactly the row scope');
@@ -261,15 +271,41 @@ assert.ok(hiddenServer.rows.every(row=>!('server_name' in row)));
 assert.ok(executed.slice(serverReads).every(sql=>!sql.includes('SELECT DISTINCT c.server_name')),'Denied Server options are not fetched');
 await assert.rejects(call('?server=server-1'),error=>error.status===403);
 context.readListLayout=denyField('c18','resourcePermission');
+const beforeHiddenHistory=historyCalls.length;
 const hiddenConnection=await call();
+assert.equal(historyCalls.length,beforeHiddenHistory,'Denied M.Status never requests lifetime history');
 assert.equal(hiddenConnection.canFilterConnection,false);
-for(const field of ['connection_status','observed_connection_status','last_checked_at','last_online_at','online_since','offline_since','status_source','live_traffic'])assert.ok(hiddenConnection.rows.every(row=>!(field in row)),'Denied M.Status does not return '+field);
+for(const field of ['connection_status','observed_connection_status','last_checked_at','last_online_at','online_since','offline_since','connection_history','status_source','live_traffic'])assert.ok(hiddenConnection.rows.every(row=>!(field in row)),'Denied M.Status does not return '+field);
 for(const state of ['online','offline','unknown'])await assert.rejects(call('?connection_status='+state),error=>error.status===403);
 context.readListLayout=normalLayout;
 const restored=await call();
 assert.deepEqual(plain(restored.summary),expectedSummary(north),'Allowed financial totals are unchanged');
 assert.equal(restored.servers.length,north.length);assert.equal(restored.canFilterServer,true);assert.equal(restored.canFilterConnection,true);
 console.log('PASS Billing field permissions: real row projection, financial aliases and legacy summaries, server options, and blind filter/sort rejection.');
+
+// History is only an enrichment of the already authorized row IDs and remains
+// tied to the same actor, tenant D1 binding and source column as observed status.
+const neverHistory={state:'never',lastConnectedAt:null,lastDisconnectedAt:null};
+const verifiedSessionStart=new Date(Date.now()-11_050_000).toISOString();
+const connectedHistory={state:'connected',lastConnectedAt:'2026-01-01T01:00:00Z',lastDisconnectedAt:'2026-01-01T02:00:00Z',currentSessionStartedAt:verifiedSessionStart};
+historySamples=new Map([[1,neverHistory],[3,connectedHistory],[2,{state:'connected',lastConnectedAt:'foreign-customer-proof',lastDisconnectedAt:null}]]);
+const withHistory=await call('?limit=all');
+assert.deepEqual(plain(withHistory.rows.find(row=>row.id===1).connection_history),neverHistory);
+assert.deepEqual(plain(withHistory.rows.find(row=>row.id===3).connection_history),connectedHistory);
+assert.equal(withHistory.rows.find(row=>row.id===3).online_since,verifiedSessionStart,'Status-only permission receives the verified current start from the scoped helper');
+assert.equal(withHistory.rows.find(row=>row.id===1).online_since,null,'A missing current-session start never falls back to first-observed cache time');
+assert.deepEqual(historyCalls.at(-1).ids.slice().sort((a,b)=>a-b),north);
+assert.deepEqual(historyCalls.at(-1).scope,{staffId:100,allBranches:false});
+assert.doesNotMatch(JSON.stringify(withHistory.rows),/foreign-customer-proof/,'A foreign history record cannot enter a scoped roster');
+for(const key of ['permission','resourcePermission']){
+ context.readListLayout=denyField('c18',key);
+ const before=historyCalls.length,denied=await call();
+ assert.equal(historyCalls.length,before,'Denied '+key+' prevents the history read');
+ assert.ok(denied.rows.every(row=>!('connection_history' in row)),'Denied source field never serializes connection history');
+}
+context.readListLayout=normalLayout;historySamples=new Map();
+console.log('PASS Billing history projection: same tenant binding, scoped page IDs/actor, positive or empty evidence and source permission redaction.');
+
 
 // The existing scoped observation batch is the sole Remote IP source. Neither a
 // stale sample nor a saved allocation may masquerade as the current remote IP.
@@ -354,6 +390,8 @@ for (const role of ['admin', 'super_admin']) {
   principal = actor(1, ['*'], role);
   const data = await call('?limit=all');
   assert.deepEqual(sortedIds(data.rows), allUnarchived, 'Admin preserves visibility of unmapped or conflicting legacy customers');
+  assert.deepEqual(historyCalls.at(-1).scope,{staffId:1,allBranches:true},'Only an admin role grants all-branch history reads');
+  assert.deepEqual(historyCalls.at(-1).ids.slice().sort((a,b)=>a-b),allUnarchived);
   assert.equal(data.summary.received, [...ledger.values()].reduce((sum, row) => sum + row.received, 0) + 7000, 'Admin historical financial summary preserves archived/orphan records');
   assert.equal(data.auditRows.length, auditTargets.length, 'Admin keeps legacy audit history visible without changing it');
   assert.equal(data.packages.length, 15); assert.equal(data.zones.length, 15); assert.equal(data.staff.length, 7);
@@ -366,11 +404,22 @@ principal=actor(100);
 const params=new URLSearchParams({q:'Client 1',limit:'25',server:'server-1',payment_status:'due',sort:'username',dir:'desc',page:'3'});
 let pageData=await call('?'+params);
 const require=createRequire(import.meta.url),pageExports={};
+const durationLibrary=await import('../app/lib/connection-duration.ts');
+const durationComponents={};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/connection-duration.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
+  exports:durationComponents,Date,
+  require(name){
+    if(name==='react'||name==='react/jsx-runtime')return require(name);
+    if(name.endsWith('/connection-duration'))return durationLibrary;
+    throw Error('Unexpected duration rendering dependency: '+name);
+  },
+});
 const connectionComponents={};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/customer-connection-control.tsx','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText,{
   exports:connectionComponents,require(name){
     if(name==='react'||name==='react/jsx-runtime')return require(name);
     if(name.endsWith('/use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
+    if(name==='./connection-duration')return durationComponents;
     if(name.endsWith('.css'))return {};
     throw Error('Unexpected connection rendering dependency: '+name);
   },
@@ -422,12 +471,12 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
     if(name.endsWith('use-ui-language'))return {useUiLanguage:()=>({t:value=>value})};
     if(name.endsWith('/list-layout'))return {bulkActions:{},columnNames:{billing:[]}};
     if(name.endsWith('/ListColumns'))return {...listComponents,ListColumns:props=>renderActualGroups?React.createElement(listComponents.ListColumns,props):null,ListCells:({children})=>children,GroupedListCells:props=>renderActualGroups?React.createElement(listComponents.GroupedListCells,props):props.children};
-    if(name.endsWith('/connection-duration'))return {ConnectionDuration:({status})=>React.createElement('span',{'data-observed-duration':status||'unknown'})};
+    if(name.endsWith('/connection-duration'))return durationComponents;
     if(name.endsWith('/ClientNetworkDetails'))return {...networkComponents,ClientNetworkDetails:({mode})=>React.createElement('button',{'data-network-mode':mode},mode),ClientTrafficSparkline:()=>null};
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/BillingStatusAction'))return {BillingStatusAction:()=>null};
-    if(name.endsWith('/customer-connection-control'))return {connectionStatusBadge:connectionComponents.connectionStatusBadge,CustomerConnectionControl:({observedStatus,details,presentation})=>React.createElement('span',{'data-observed-control':observedStatus||'unknown','data-control-presentation':presentation},React.createElement('details',{'data-control-details':true},details)),CustomerConnectionBulkControl:()=>null};
+    if(name.endsWith('/customer-connection-control'))return {...connectionComponents,CustomerConnectionControl:props=>React.createElement('span',{'data-observed-control':props.observedStatus||'unknown','data-control-presentation':props.presentation},React.createElement(connectionComponents.CustomerConnectionControl,props)),CustomerConnectionBulkControl:()=>null};
     if(name.startsWith('../lib/')||name.endsWith('.css'))return {};
     if(name.endsWith('/UnifiedSearchBar'))return require('./unified-search-fixture.cjs');
     throw Error('Unexpected billing view dependency: '+name);
@@ -504,16 +553,21 @@ console.log('PASS Billing invoice coverage labels: all customers versus billed/m
 const originalPageData=pageData;
 const presenceFields=[{id:'c17',place:'column',label:'Server'},{id:'c18',place:'column',label:'M.Status / Last Seen'}];
 const presenceHtml=(row={},items=presenceFields,allowed=true)=>{
-  pageData={...originalPageData,canNetworkDetails:allowed,listView:{...originalPageData.listView,items},rows:[{...originalPageData.rows[0],connection_status:'online',last_checked_at:new Date().toISOString(),billing_status:'active',expire_date:'2099-01-01',live_traffic:{live_pppoe_ip:'192.0.2.1',ip_state:'live'},...row}]};
+  pageData={...originalPageData,canNetworkDetails:allowed,listView:{...originalPageData.listView,items},rows:[{...originalPageData.rows[0],connection_status:'online',online_since:null,last_checked_at:new Date().toISOString(),billing_status:'active',expire_date:'2099-01-01',live_traffic:{live_pppoe_ip:'192.0.2.1',ip_state:'live'},...row}]};
   return renderToStaticMarkup(React.createElement(pageExports.default));
 };
 const onlineHtml=presenceHtml();
-assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18"/);
+assert.doesNotMatch(onlineHtml,/<span class="roster-presence-dot/);
 // BEGIN owner-freeze: billing-online-control-test
-assert.match(onlineHtml,/<span data-list-col="c18"><small class="connection-actual-status connection-status-badge" data-connection-status="online"[^>]*><span aria-hidden="true">● <\/span>Online<\/small>/);
+assert.match(onlineHtml,/<span class="connection-actual-status connection-status-badge connection-status-line" data-connection-status="online"[^>]*><span aria-hidden="true">●<\/span><span>Online<\/span><\/span>/);
+assert.equal((onlineHtml.match(/data-connection-status="online"/g)||[]).length,1,'Actual Online appears once below the shared control');
 assert.match(onlineHtml,/data-control-presentation="list"/,'The Billing row opts into the same clean pill as Client List');
 // END owner-freeze: billing-online-control-test
-assert.match(onlineHtml,/data-observed-control="online"/);assert.match(onlineHtml,/data-observed-duration="online"/);
+const knownOnlineHtml=presenceHtml({online_since:verifiedSessionStart,offline_since:new Date(Date.now()-3_600_000).toISOString(),connection_history:connectedHistory});
+assert.match(knownOnlineHtml,/data-connection-status="online"[^>]*aria-label="Online uptime: 00\.03\.04\.\d{2} \(DD\.HH\.MM\.SS\)"[^>]*><span aria-hidden="true">●<\/span><span>00\.03\.04\.\d{2}<\/span>/,'The known current-session start renders an online clock, not the old disconnect or historical login');
+assert.equal((knownOnlineHtml.match(/data-connection-status="online"/g)||[]).length,1,'Known online uptime also has one display');
+assert.match(presenceHtml({online_since:null,connection_history:connectedHistory}),/data-connection-status="online"[^>]*><span aria-hidden="true">●<\/span><span>Online<\/span>/,'Historical connections never replace a missing current-session start');
+assert.match(onlineHtml,/data-observed-control="online"/);assert.doesNotMatch(onlineHtml,/data-observed-duration=|bl-control-duration/);
 assert.equal((onlineHtml.match(/data-network-mode="optical"/g)||[]).length,1,'Optical detail trigger is rendered once');
 assert.match(onlineHtml,/<div data-list-col="c17"><div data-list-col="c18"><div class="bl-live-rates">/,'Traffic under Package retains both original source-field visibility hooks');
 assert.match(onlineHtml,/<span class="bl-expiry is-future">2099-01-01/);
@@ -523,21 +577,28 @@ assert.match(onlineHtml,/<\/span><button[^>]*aria-label="Copy PPPoE username"/,'
 const staleIpHtml=presenceHtml({live_traffic:{live_pppoe_ip:'192.0.2.199',ip_state:'stale',allocated_ip:'198.51.100.199'}});
 assert.doesNotMatch(staleIpHtml,/192\.0\.2\.199|198\.51\.100\.199|data-menu-key="client-remote-ip"/,'Stale and allocated addresses never replace a live remote IP');
 assert.match(staleIpHtml,/data-ip-state="stale"[^>]*>client1<\/span>/,'Unavailable Remote IP retains the plain PPPoE username');
-const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01'});
-assert.match(offlineHtml,/<span class="roster-presence-dot offline"/);
+const endedAt=new Date(Date.now()-3600000).toISOString();
+const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01',offline_since:endedAt,connection_history:{state:'connected',lastConnectedAt:new Date(Date.now()-7200000).toISOString(),lastDisconnectedAt:endedAt}});
+assert.doesNotMatch(offlineHtml,/<span class="roster-presence-dot/);
 // BEGIN owner-freeze: billing-offline-badge-test
-assert.match(offlineHtml,/<span data-list-col="c18"><small class="connection-actual-status connection-status-badge" data-connection-status="offline"[^>]*><span aria-hidden="true">○ <\/span>Offline<\/small>/);
+assert.match(offlineHtml,/<span class="connection-actual-status connection-status-badge connection-status-line" data-connection-status="offline"[^>]*><span aria-hidden="true">●<\/span><span>00\.01\.00\.\d{2}<\/span><\/span>/);
+assert.equal((offlineHtml.match(/data-connection-status="offline"/g)||[]).length,1,'Known offline duration appears once below the shared control');
 // END owner-freeze: billing-offline-badge-test
-assert.match(offlineHtml,/data-observed-control="offline"/);assert.match(offlineHtml,/data-observed-duration="offline"/);
+assert.match(offlineHtml,/data-observed-control="offline"/);assert.doesNotMatch(offlineHtml,/data-observed-duration=|bl-control-duration/);
 assert.match(offlineHtml,/<span class="bl-expiry is-expired">2000-01-01 · Expired/);
 for(const last_checked_at of ['',new Date(Date.now()-360_000).toISOString(),new Date(Date.now()+60_000).toISOString()]){
   const unknownHtml=presenceHtml({last_checked_at});
 // BEGIN owner-freeze: billing-unknown-badge-test
-  assert.match(unknownHtml,/<span data-list-col="c18"><small class="connection-actual-status connection-status-badge" data-connection-status="unknown"[^>]*><span aria-hidden="true">○ <\/span>Unknown<\/small>/);
+  assert.match(unknownHtml,/<span class="connection-actual-status connection-status-badge connection-status-line" data-connection-status="unknown"[^>]*><span aria-hidden="true">○<\/span><span>Unknown<\/span><\/span>/);
+  assert.equal((unknownHtml.match(/data-connection-status="unknown"/g)||[]).length,1);
 // END owner-freeze: billing-unknown-badge-test
   assert.doesNotMatch(unknownHtml,/<span class="roster-presence-dot online"/);
-  assert.match(unknownHtml,/data-observed-control="unknown"/);assert.match(unknownHtml,/data-observed-duration="unknown"/);
+  assert.match(unknownHtml,/data-observed-control="unknown"/);assert.doesNotMatch(unknownHtml,/data-observed-duration=|bl-control-duration/);
 }
+const neverHtml=presenceHtml({connection_status:'offline',offline_since:endedAt,connection_history:neverHistory});
+assert.match(neverHtml,/data-connection-status="never"[^>]*><span aria-hidden="true">○<\/span><span>Never<\/span>/);
+assert.equal((neverHtml.match(/data-connection-status="never"/g)||[]).length,1);
+assert.doesNotMatch(neverHtml,/Offline duration:|data-observed-duration=/,'A default offline timestamp cannot create a timer without connection proof');
 const redactedPresenceHtml=presenceHtml({},presenceFields.filter(field=>field.id!=='c18'));
 // BEGIN owner-freeze: billing-observed-privacy-test
 assert.doesNotMatch(redactedPresenceHtml,/<(?:span|small) class="(?:roster-presence-dot|connection-actual-status connection-status-badge)/,'Denied M.Status prevents duplicated state disclosure');
@@ -571,11 +632,17 @@ const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[
 assert.equal(groupedRows.length,pageData.rows.length);
 for(const row of groupedRows){
  assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');
- assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row),'Duration is available inside the control disclosure, not another default row line');
+ const controlCell=row.match(/<td\b[^>]*data-roster-group="control"[\s\S]*?<\/td>/)?.[0];
+ const statusCell=row.match(/<td\b[^>]*data-roster-group="status"[\s\S]*?<\/td>/)?.[0];
+ assert.ok(controlCell,'The single observation belongs to the control column');
+ assert.equal((controlCell.match(/data-connection-status=/g)||[]).length,1);
+ assert.equal((row.match(/data-connection-status=/g)||[]).length,1,'One status/timer for the whole Billing row');
+ assert.doesNotMatch(statusCell||'',/connection-status-line|Last Seen|Offline duration/,'Payment action has no duplicate observed status');
+ assert.doesNotMatch(row,/data-control-details=|bl-control-duration/,'No separate duration disclosure duplicates the under-pill status');
  assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
 }
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
-console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
+console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and one under-pill observation without duplicate markup.');
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);

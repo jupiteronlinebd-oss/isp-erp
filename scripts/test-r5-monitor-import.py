@@ -118,8 +118,9 @@ process.stdout.write(JSON.stringify({
         ':if ([:len $fixtureRows]!=5000) do={ :error "fixture_row_nesting" }',
         ':local fixtureProfiles [/ppp profile print as-value proplist=name,rate-limit,local-address,remote-address]',
         ':local fixtureSummary {version=1;complete=true;total=5000;online=5000;disabled=0}',
+        ':local fixtureExpected {sessions=5000}',
         f':local fixtureHeaders "Authorization: Bearer {control_token},Content-Type: application/json"',
-        f':local fixtureReceipt [$josUploadBatch "{fixture_origin}/api/mikrotik/agent" $fixtureHeaders $fixtureRows {{sessions=5000}} "sessions" $josByteLength $fixtureSummary $fixtureProfiles]',
+        f':local fixtureReceipt [$josUploadBatch "{fixture_origin}/api/mikrotik/agent" $fixtureHeaders $fixtureRows $fixtureExpected "sessions" $josByteLength $fixtureSummary $fixtureProfiles]',
         ':if ((($fixtureReceipt->"success")!=true) || ([:len ($fixtureReceipt->"commands")]!=0)) do={ :error "fixture_session_commit" }',
         ':put "CANONICAL-NATIVE-5000-PASSED"',
     ])

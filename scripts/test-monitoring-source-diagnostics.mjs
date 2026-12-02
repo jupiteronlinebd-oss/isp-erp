@@ -30,27 +30,59 @@ assert.equal((generated.match(/source=\$newSource/g)||[]).length,2,"install and 
 const declaration=generated.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0];
 const program=declaration.split(" . "+String.fromCharCode(92,10)+"    ")
   .map(line=>JSON.parse(line.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
-// Inventory can extend an otherwise complete poll. Only literal replacement
-// bodies below are the three snapshot fallback levels.
-const fallback=program.split(/\r?\n/).filter(line=>/:set pollBody (?:\(|")/.test(line));
-assert.equal(fallback.length,3,"the shared program retains all three snapshot fallbacks");
-assert.ok(fallback[0].includes('"profiles"') === false, "RouterOS should have escaped JSON keys, not nested bare quotes");
-assert.ok(fallback[0].includes('profiles') && fallback[0].includes('active_sessions'),
-  "first fallback must drop OLT neighbor metadata while retaining active PPPoE snapshot");
-assert.ok(fallback[1].includes("active_sessions") && !fallback[1].includes("profiles"),
-  "second fallback must keep active sessions before optional profiles");
-assert.ok(!fallback[2].includes("active_sessions") && !fallback[2].includes("profiles"),
-  "final heartbeat-only fallback must not send incomplete active session lists");
-assert.ok(fallback[0].includes("active_sessions_complete")&&fallback[1].includes("active_sessions_complete"),
-  "Full active-list fallback levels retain explicit completeness evidence");
-assert.ok(!fallback[2].includes("active_sessions_complete"),
-  "Heartbeat-only fallback cannot prove session absence or authorize a reused-ID kick");
-assert.ok(generated.includes("active session list exceeds safe request size"),
-  "oversize snapshot must be explicitly logged on RouterOS");
-assert.ok(!fallback.some(x => x.includes("profiles") && !x.includes("active_sessions")),
-  "no profiles-only fallback may silently suppress live PPPoE status");
-const escapedKey = String.fromCharCode(92) + '"agent_version' + String.fromCharCode(92) + '"';
-assert.ok(fallback.every(x => x.includes(escapedKey)), "each RouterOS fallback must escape embedded JSON quotes");
+// Agent 1.24 serializes typed RouterOS dictionaries instead of concatenating
+// literal JSON. Inspect the actual decoded program's degradation stages and
+// completed-batch receipt gates; this is source verification, not a ROS emulator.
+function verifySnapshotSafety(source) {
+  const start=source.indexOf(':local basePoll '),end=source.indexOf(':if (($response->"success")!=true)',start);
+  assert.ok(start>=0&&end>start,"locate the real session poll program");
+  const poll=source.slice(start,end);
+  const serialized=[...poll.matchAll(/:set pollBody \[:serialize to=json value=\$pollPayload options=json\.no-string-conversion\]/g)];
+  assert.equal(serialized.length,4,"full, no-neighbor, sessions-only and deferred-heartbeat bodies all use native JSON serialization");
+  const stages=serialized.map((match,index)=>poll.slice(index?serialized[index-1].index+serialized[index-1][0].length:0,match.index));
+  assert.match(stages[0],/:if \(\$activeComplete=true\)/,"only a complete source read can publish an active snapshot");
+  assert.match(stages[0],/:if \(\[:len \$activeRows\]<=200\)/,"large session lists use the bounded batch path");
+  assert.ok(stages[0].includes(':set ($pollPayload->"olt_neighbors") $oltNeighbors'),"initial legacy poll retains optional neighbors");
+  assert.ok(stages[0].includes(':set ($pollPayload->"profiles") $profileRows'),"initial poll retains optional profiles");
+  for(const stage of stages.slice(0,3)) {
+    assert.ok(stage.includes(':set ($pollPayload->"active_sessions_complete") true'),"each inline snapshot retains explicit completeness evidence");
+    assert.ok(stage.includes(':set ($pollPayload->"active_sessions") $activeRows'),"no profiles-only inline fallback may suppress active PPPoE status");
+  }
+  for(const stage of stages.slice(1,3)) {
+    assert.match(stage,/:if \(\[\$josByteLength \$pollBody\]>=48000\)/,"fallback decisions use the UTF-8 byte guard");
+    assert.ok(stage.includes(':set pollPayload $basePoll'),"fallback starts with clean base metadata");
+    assert.ok(!stage.includes('olt_neighbors'),"first degradation removes optional neighbor metadata");
+  }
+  assert.ok(stages[1].includes(':set ($pollPayload->"profiles") $profileRows'),"first fallback preserves profiles with complete sessions");
+  assert.ok(!stages[2].includes('profiles'),"second fallback drops optional profiles before sessions");
+  assert.ok(poll.includes(':if ([$josByteLength $pollBody]>=48000) do={ :set useSessionBatch true }'),"oversize complete sessions switch to batching rather than a partial inline list");
+  assert.ok(poll.includes(':local sessionExpected {sessions=[:len $activeRows]}'),"batch expected count comes from the actual full session list");
+  assert.ok(poll.includes(':set response [$josUploadBatch $api $headers $activeRows $sessionExpected "sessions" $josByteLength $pppoeSummary $profileRows]'),"batch path passes the typed count map through a RouterOS-valid function argument");
+  assert.ok(poll.includes(':if (($activeComplete=false) || ($useSessionBatch=true))'),"incomplete or uncompleted batched reads enter the deferred heartbeat path");
+  const heartbeatStart=stages[3].indexOf(':set pollPayload {');
+  assert.ok(heartbeatStart>=0);
+  const heartbeat=stages[3].slice(heartbeatStart);
+  assert.match(heartbeat,/"defer_operations"=true/,"heartbeat-only fallback defers exact-session operations");
+  assert.doesNotMatch(heartbeat,/active_sessions|profiles|olt_neighbors/,"heartbeat cannot assert an empty or incomplete session list");
+  assert.ok(poll.includes(':if ([$josByteLength $pollBody]>=48000) do={ :log warning "JOS ERP pppoe_poll_request_limit"; :return "" }'),"oversize final requests are logged and never sent");
+  assert.ok(poll.includes('pppoe_sessions_batch_unavailable'),"failed session batches remain explicit diagnostics");
+  assert.match(stages[0],/"agent_version"="1\.24";"ipam_binding_version"=1;"pppoe_operations_version"=1/,"native JSON preserves typed protocol metadata and quoted underscore keys");
+  assert.match(heartbeat,/"agent_version"="1\.24";"ipam_binding_version"=1;"pppoe_operations_version"=1/,"deferred heartbeat retains typed agent capabilities");
+  assert.doesNotMatch(poll,/:set pollBody (?:\(|")/,"native serializer owns JSON escaping rather than hand-built embedded quotes");
+
+  const batchStart=source.indexOf(':local josUploadBatch do={'),batchEnd=source.indexOf(':return $reply',batchStart);
+  assert.ok(batchStart>=0&&batchEnd>batchStart);
+  const batch=source.slice(batchStart,batchEnd);
+  for(const expected of ['(($receipt->"phase")!="commit")','(($receipt->"generation")!=$generation)','(($receipt->"next_offset")!=$rowCount)','(($receipt->"complete")!=true)'])
+    assert.ok(batch.includes(expected),"completed batch must verify receipt before the poll becomes successful: "+expected);
+  assert.ok(batch.includes('pppoe_batch_commit_unverified'),"unverified commit receipt is rejected");
+}
+verifySnapshotSafety(program);
+assert.throws(()=>verifySnapshotSafety(program.replaceAll(':set ($pollPayload->"active_sessions_complete") true',':set ($pollPayload->"active_sessions_complete") false')),/completeness evidence/);
+assert.throws(()=>verifySnapshotSafety(program.replace('"defer_operations"=true','"defer_operations"=false')),/defers exact-session operations/);
+assert.throws(()=>verifySnapshotSafety(program.replace(':local sessionExpected {sessions=[:len $activeRows]}',':local sessionExpected {sessions=0}')),/actual full session list/);
+assert.throws(()=>verifySnapshotSafety(program.replace('$activeRows $sessionExpected "sessions"','$activeRows {sessions=[:len $activeRows]} "sessions"')),/RouterOS-valid function argument/);
+assert.throws(()=>verifySnapshotSafety(program.replace('(($receipt->"complete")!=true)','(($receipt->"complete")!=false)')),/completed batch must verify receipt/);
 
 const page = readFileSync(new URL("../app/routes/customers.$customerId.tsx", import.meta.url), "utf8");
 for (const field of [

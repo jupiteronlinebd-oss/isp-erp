@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useUiLanguage } from "../lib/use-ui-language";
+import { ConnectionDuration } from "./connection-duration";
+import type { ConnectionHistory } from "../lib/connection-duration";
 // BEGIN owner-freeze: connection-control-style-import
 import "./customer-connection-control.css";
 // END owner-freeze: connection-control-style-import
@@ -21,7 +23,7 @@ export function connectionStatusBadge(status:string|null|undefined,t:(value:stri
 }
 
 /** Internet control: never calls the customer Active/Inactive billing lifecycle API. */
-export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,compact=false,presentation="default",details}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;compact?:boolean;presentation?:"default"|"list";details?:ReactNode}){
+export function CustomerConnectionControl({customerId,customerName,customerCode,lazy=false,allowed=true,observedStatus,connectionHistory,onlineSince,offlineSince,statusVisible=true,statusSourceColumns=[],compact=false,presentation="default",details}:{customerId:number;customerName?:string;customerCode?:string;lazy?:boolean;allowed?:boolean;observedStatus?:string|null;connectionHistory?:ConnectionHistory|null;onlineSince?:string|null;offlineSince?:string|null;statusVisible?:boolean;statusSourceColumns?:string[];compact?:boolean;presentation?:"default"|"list";details?:ReactNode}){
  const {t}=useUiLanguage();
  const minimal=presentation==="list";
  const [control,setControl]=useState<Control|null>(null);
@@ -232,7 +234,7 @@ export function CustomerConnectionControl({customerId,customerName,customerCode,
   </button>
   {syncComplete&&<div className="connection-sync-toast" role="status" aria-live="polite"><span>{t("MikroTik Sync Completed!")}</span><button type="button" data-menu-key="dismiss-sync-notice" aria-label={t("Close")} onClick={()=>setSyncComplete(false)}>×</button></div>}
   {!minimal&&displayed===null&&<small className="connection-config-unknown" role="status" style={{fontSize:10,color:"var(--jos-muted, #64748b)"}}>{t("PPPoE desired state")}: {t("Unknown")}</small>}
-  {minimal?connectionStatusBadge(observedStatus,t):<small className="connection-actual-status" data-connection-status={actualStatus.toLowerCase()} role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>}
+  {statusVisible&&(minimal?statusSourceColumns.reduceRight<ReactNode>((content,column)=><span key={column} data-list-col={column} style={{display:"contents"}}>{content}</span>,<ConnectionDuration status={observedStatus} since={observedStatus==="online"?onlineSince:observedStatus==="offline"?offlineSince:undefined} history={connectionHistory} neverLabel={t("Never connected")} presentation="status"/>):<small className="connection-actual-status" data-connection-status={actualStatus.toLowerCase()} role="status" aria-label={`${t("Actual connection")}: ${t(actualStatus)}`} title={`${t("Actual connection")}: ${t(actualStatus)}`} style={{fontSize:compact?10:11,fontWeight:700,color:actualColor}}>{compact?<><span aria-hidden="true">● </span>{t(actualStatus)}</>:<>{t("Actual connection")}: {t(actualStatus)}</>}</small>)}
   {!minimal&&busy&&<small aria-live="polite" style={{fontSize:11,color:"var(--jos-due, #865025)"}}>{t("Saving…")}</small>}
   {minimal?(failureMessage||needsRecovery)&&<div className="connection-operation-error" role={failureMessage?"alert":"status"}><span title={failureMessage||commandStatusMessage}>{failureMessage||commandStatusMessage}</span>
    {allowed&&control&&control.sync_state!=="synced"&&mapped&&unique&&<button type="button" data-menu-key="internet-retry-sync" onClick={()=>void requestState(control.desired_state)} disabled={busy}>{t("Retry Sync")}</button>}

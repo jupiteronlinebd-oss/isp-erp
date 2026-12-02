@@ -4,8 +4,74 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import {spawn,spawnSync} from "node:child_process";
+import {spawn,spawnSync,execFileSync} from "node:child_process";
 import {build} from "esbuild";
+// BEGIN isolated collector navigation readiness helper
+function createCollectorNavigationReadiness(send,sessionId,{setTimer=setTimeout,clearTimer=clearTimeout}={}){
+ let active=null,closed=false;
+ const finish=(state,error)=>{
+  if(state.settled)return;
+  state.settled=true;clearTimer(state.timer);
+  if(active===state)active=null;
+  error?state.reject(error):state.resolve(state.navigation);
+ };
+ const ready=state=>{
+  const result=state.navigation;
+  if(result&&state.seen.has(JSON.stringify([result.frameId,result.loaderId])))finish(state);
+ };
+ return {
+  onEvent(message){
+   const state=active,event=message.params;
+   if(!state||message.sessionId!==sessionId||message.method!=="Page.lifecycleEvent"||!event||
+      !["DOMContentLoaded","load"].includes(event.name)||typeof event.frameId!=="string"||!event.frameId||
+      typeof event.loaderId!=="string"||!event.loaderId)return;
+   state.seen.add(JSON.stringify([event.frameId,event.loaderId]));
+   if(state.seen.size>64)state.seen.delete(state.seen.values().next().value);
+   ready(state);
+  },
+  navigate(url){
+   if(closed||active)return Promise.reject(Error("Collector navigation is unavailable"));
+   return new Promise((resolve,reject)=>{
+    const state={resolve,reject,navigation:null,seen:new Set(),settled:false,timer:null};
+    active=state;
+    // One existing 20-second CDP budget covers the response and its lifecycle.
+    state.timer=setTimer(()=>finish(state,Error("Collector navigation readiness timed out")),20000);
+    Promise.resolve().then(()=>send("Page.navigate",{url})).then(result=>{
+     if(state.settled)return;
+     if(!result||result.errorText||result.isDownload||typeof result.frameId!=="string"||!result.frameId||
+        typeof result.loaderId!=="string"||!result.loaderId){
+      finish(state,Error("Collector navigation did not commit a fixture document"));return;
+     }
+     state.navigation=result;ready(state);
+    }).catch(error=>finish(state,error||Error("Collector navigation command failed")));
+   });
+  },
+  dispose(){closed=true;if(active)finish(active,Error("Collector navigation was disposed"))}
+ };
+}
+// END isolated collector navigation readiness helper
+
+// BEGIN bounded collector checkpoint reporter
+const collectorCases=["1440-normal","1440-dark","390-normal","390-dark","empty","foreign"];
+const collectorPhases=new Set(["navigation","scenario","matrix","master","device","nodes","onboarding","backups","alerts","tabs","matrix-return","empty","foreign","capture"]);
+const collectorCheckIds=new Set(["setup","suite",...collectorCases.flatMap(id=>[...collectorPhases].map(phase=>id+"-"+phase))]);
+const collectorChecksSent=new Set();let collectorCheckFailures=0,collectorCheckWarning=false;
+function reportCollectorCheck(outcome,detail){
+ const directory=process.env.STATE_DIRECTORY,sha=process.env.VITE_JUPITERBD_RELEASE_SHA;
+ if(directory!=="/var/lib/jupiter-oracle-qa"||!/^[a-f0-9]{40}$/.test(sha||""))return;
+ if(!["started","passed","failed"].includes(outcome)||!collectorCheckIds.has(detail)||
+    detail.length>120||!/^[A-Za-z0-9_./-]+$/.test(detail))return;
+ const key=outcome+":"+detail;
+ if(collectorChecksSent.has(key)||collectorChecksSent.size>=48||outcome==="failed"&&collectorCheckFailures>=6)return;
+ collectorChecksSent.add(key);if(outcome==="failed")collectorCheckFailures++;
+ try{
+  execFileSync("/usr/bin/python3",["-I","/usr/local/lib/jupiter-oracle-deploy/events.py",directory,sha,"collector-check",outcome,detail],{timeout:2500,stdio:"ignore"});
+ }catch{
+  if(!collectorCheckWarning){collectorCheckWarning=true;console.warn("Oracle collector checkpoint unavailable.")}
+ }
+}
+// END bounded collector checkpoint reporter
+
 const fixture=String.raw`
 import React from "react";import {createRoot} from "react-dom/client";
 import {createMemoryRouter,RouterProvider} from "react-router";
@@ -76,23 +142,30 @@ const browser=[process.env.BROWSER_BIN,"/usr/bin/chromium","/usr/bin/chromium-br
 assert.ok(browser,"Set BROWSER_BIN to an installed Chromium browser.");
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),"collector-workspace-"));
 const proc=spawn(browser,["--headless=new","--no-sandbox","--disable-gpu","--disable-extensions","--disable-background-networking","--remote-debugging-pipe","--user-data-dir="+profile,"about:blank"],{stdio:["ignore","ignore","ignore","pipe","pipe"]});
-let seq=0,session,buffer="";const pending=new Map();
-proc.stdio[4].on("data",chunk=>{buffer+=chunk.toString();let end;while((end=buffer.indexOf("\0"))!==-1){const msg=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);pending.get(msg.id)?.(msg)}});
-function call(method,params={}){return new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error(method+" timed out"))},20000);pending.set(id,msg=>{clearTimeout(timer);pending.delete(id);msg.error?reject(Error(msg.error.message)):resolve(msg.result)});proc.stdio[3].write(JSON.stringify({id,method,params,sessionId:session})+"\0")})}
+let seq=0,session,buffer="",navigation;const pending=new Map();
+proc.stdio[4].on("data",chunk=>{buffer+=chunk.toString();let end;while((end=buffer.indexOf("\0"))!==-1){const msg=JSON.parse(buffer.slice(0,end));buffer=buffer.slice(end+1);if(msg.method==="Page.lifecycleEvent")navigation?.onEvent(msg);pending.get(msg.id)?.(msg)}});
+function call(method,params={},timeout=20000){return new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error(method+" timed out"))},timeout);pending.set(id,msg=>{clearTimeout(timer);pending.delete(id);msg.error?reject(Error(msg.error.message)):resolve(msg.result)});proc.stdio[3].write(JSON.stringify({id,method,params,sessionId:session})+"\0")})}
 async function evaluate(fn,arg){const result=await call("Runtime.evaluate",{expression:"("+fn.toString()+")("+JSON.stringify(arg)+")",returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);return result.result.value}
-let cases=0;
+let cases=0,activeCase="setup",activePhase="setup";
 try{
+ reportCollectorCheck("started","setup");
  const {targetId}=await call("Target.createTarget",{url:"about:blank"});session=(await call("Target.attachToTarget",{targetId,flatten:true})).sessionId;
- await call("Page.enable");await call("Network.enable");
+ navigation=createCollectorNavigationReadiness((method,params)=>call(method,params),session);
+ await call("Page.enable");await call("Page.setLifecycleEventsEnabled",{enabled:true});await call("Network.enable");
  await call("Network.setBlockedURLs",{urls:["https://*"]});
+ reportCollectorCheck("passed","setup");
  for(const width of [1440,390])for(const theme of ["normal","dark"]){
   await call("Emulation.setDeviceMetricsOverride",{width,height:1000,deviceScaleFactor:1,mobile:width<500});
-  await call("Page.navigate",{url:origin+"/network/collector/ubuntu?isp=fixture-a&theme="+theme});
+  activeCase=width+"-"+theme;activePhase="navigation";reportCollectorCheck("started",activeCase+"-navigation");
+  await navigation.navigate(origin+"/network/collector/ubuntu?isp=fixture-a&theme="+theme);
+  reportCollectorCheck("passed",activeCase+"-navigation");
+  activePhase="scenario";reportCollectorCheck("started",activeCase+"-scenario");
   await evaluate(async({width,theme})=>{
+   globalThis.__collectorFixturePhase="matrix";
    const one=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)];
    const wait=async(fn,label)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(resolve=>setTimeout(resolve,25))}throw Error(label)};
    const check=(ok,label)=>{if(!ok)throw Error(label)};
-   await wait(()=>one('[data-menu-key="collector-master-polling"]'),"Matrix did not load");
+   await wait(()=>one('[data-menu-key="collector-master-polling"]')&&one("[data-device-key]")&&one('[data-menu-key="collector-device-toggle-inventory"]'),"Matrix did not load");
    check(all(".cw-stat").length===4,"Four summary cards missing");
    check(all(".cw-rail nav a").length===7,"Expected seven workspace menus");
    check(all("[data-device-key]").length===1,"Verified duplicate source row was not deduplicated");
@@ -103,53 +176,77 @@ try{
    check(document.documentElement.scrollWidth<=window.innerWidth+1,"Viewport horizontal overflow");
    if(width>1000)check(Math.round(one(".cw-rail").getBoundingClientRect().width)===220,"Desktop rail is not 220px");
    const paper=getComputedStyle(one(".cw-panel")).backgroundColor;check(theme==="dark"?paper!=="rgb(255, 255, 255)":paper==="rgb(255, 255, 255)","Theme surface not applied");
-   one('[data-menu-key="collector-master-polling"]').click();await wait(()=>one('[data-menu-key="collector-master-polling"]')?.getAttribute("aria-checked")==="false","Master polling did not pause");
+   globalThis.__collectorFixturePhase="master";
+   one('[data-menu-key="collector-master-polling"]').click();await wait(()=>one('[data-menu-key="collector-master-polling"]')?.getAttribute("aria-checked")==="false"&&one('[data-menu-key="collector-device-toggle-inventory"]')&&!one('[data-menu-key="collector-device-toggle-inventory"]').disabled,"Master polling did not pause");
    const master=window.requests.filter(r=>r.body?.op==="collection-settings").at(-1);
    check(master.body.expected==="v1"&&master.body.isp==="fixture-a"&&master.body.settings.primary_node_id==="node-a","Master update lost CAS, scope or node preferences");
    check(one('[data-menu-key="collector-device-toggle-inventory"]').getAttribute("aria-checked")==="true","ISP pause erased device preference");
+   globalThis.__collectorFixturePhase="device";
    one('[data-menu-key="collector-device-toggle-inventory"]').click();await wait(()=>one('[data-menu-key="collector-device-toggle-inventory"]')?.getAttribute("aria-checked")==="false","Device pause did not save");
    const device=window.requests.filter(r=>r.body?.op==="collection-device").at(-1);
    check(device.body.id===4&&device.body.kind==="inventory"&&device.body.enabled===false&&device.body.expected===null&&!('policy'in device.body),"Device toggle rewrote feature policy or lost identity");
+   globalThis.__collectorFixturePhase="nodes";
    one('[data-menu-key="collector-view-nodes"]').click();await wait(()=>one('[data-section-key="collector-failover"]'),"Nodes tab failed");
    check(all('.cw-table-scroll tbody tr').length===2,"Node list missing");
    one('[data-field-key="collector-selected-node"] select').value="node-a";one('[data-field-key="collector-selected-node"] select').dispatchEvent(new Event("change",{bubbles:true}));
    await wait(()=>one(".cw-health dd"),"Host metrics missing");check(one(".cw-health dd").textContent==="12.5%","Host metric was fabricated or lost");
    all(".cw-service button").find(b=>b.textContent==="Restart").click();await wait(()=>window.requests.some(r=>r.body?.op==="restart"&&r.body.phase==="confirm"),"Existing passkey host action did not run");
+   globalThis.__collectorFixturePhase="onboarding";
    one('[data-menu-key="collector-view-onboarding"]').click();await wait(()=>one('[data-section-key="collector-enrollment"]'),"Onboarding tab failed");
    check(one('[data-section-key="collector-enrollment"]').textContent.includes("pending until"),"Enrollment falsely implies connected host");
    check(one('[name="pairing"]')&&one('[name="pop"]'),"Pairing/POP workflow lost");
+   globalThis.__collectorFixturePhase="backups";
    one('[data-menu-key="collector-view-backups"]').click();await wait(()=>one('[data-menu-key="backup.schedule.device"]'),"Automatic backup settings did not load");
    one('[data-menu-key="backup.schedule.device"]').value="device:9";one('[data-menu-key="backup.schedule.device"]').dispatchEvent(new Event("change",{bubbles:true}));
    await wait(()=>one('[data-menu-key="backup.schedule.interval"]'),"Schedule fields did not render");
    check(!one('[data-section-key="collector-backup-schedules"] input[name="enabled"]').checked,"New schedule must start OFF");
    check(one('[data-menu-key="backup.schedule.interval"]').value==="1440","Daily schedule default lost");
    check(document.documentElement.scrollWidth<=window.innerWidth+1,"Overflow in backups");
+   globalThis.__collectorFixturePhase="alerts";
    one('[data-menu-key="collector-view-alerts"]').click();await wait(()=>one('[data-menu-key="collector.host-alert.enabled"]'),"Host offline settings did not load");
    check(!one('[data-menu-key="collector.host-alert.enabled"]').checked,"Host alerts must start OFF");
    check(window.requests.some(r=>r.path==="/api/collector/automation"&&r.search.includes("view=alerts")&&r.search.includes("isp=fixture-a")),"Host alert request dropped authorized ISP scope");
    check(!window.requests.some(r=>r.body?.operation==="host-alert-settings"||r.body?.operation==="backup-schedule"),"Reading settings caused automation mutation");
+   globalThis.__collectorFixturePhase="tabs";
    for(const view of ["retention","inspector"]){one('[data-menu-key="collector-view-'+view+'"]').click();await wait(()=>one('[data-menu-key="collector-view-'+view+'"]').getAttribute("aria-current")==="page","Tab navigation failed: "+view);check(document.documentElement.scrollWidth<=window.innerWidth+1,"Overflow in "+view)}
    check(one('[data-section-key="collector-action-log"]').textContent.includes("No recorded host actions"),"Empty action evidence was fabricated");
    check(one('[data-section-key="collector-report-links"] a[href^="/api/v1/billing/export-btrc-csv"]'),"DIS export missing");
    check(!window.requests.some(r=>r.path.includes("/deploy")||r.path.includes("/payment")),"Unrelated remote action");
+   globalThis.__collectorFixturePhase="matrix-return";
    one('[data-menu-key="collector-view-matrix"]').click();await wait(()=>one('[data-device-key]'),"Matrix return failed");
    return true;
   },{width,theme});
-  cases++;
+  reportCollectorCheck("passed",activeCase+"-scenario");cases++;
+  activePhase="capture";
   if(process.env.COLLECTOR_PREVIEW_DIR){fs.mkdirSync(process.env.COLLECTOR_PREVIEW_DIR,{recursive:true});const screenshot=await call("Page.captureScreenshot",{format:"png",captureBeyondViewport:true});fs.writeFileSync(path.join(process.env.COLLECTOR_PREVIEW_DIR,`collector-${width}-${theme}.png`),Buffer.from(screenshot.data,"base64"))}
  }
  for(const [query,label] of [["?empty=1&view=nodes","empty"],["?isp=foreign","foreign"]]){
-  await call("Page.navigate",{url:origin+"/network/collector/ubuntu"+query});
-  await evaluate(async(label)=>{const wait=async(fn)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,25))}throw Error("Scenario did not load: "+label)};
+  activeCase=label;activePhase="navigation";reportCollectorCheck("started",activeCase+"-navigation");
+  await navigation.navigate(origin+"/network/collector/ubuntu"+query);
+  reportCollectorCheck("passed",activeCase+"-navigation");
+  activePhase="scenario";reportCollectorCheck("started",activeCase+"-scenario");
+  await evaluate(async(label)=>{globalThis.__collectorFixturePhase=label;const wait=async(fn)=>{for(let i=0;i<200;i++){if(fn())return;await new Promise(r=>setTimeout(r,25))}throw Error("Scenario did not load: "+label)};
    if(label==="empty"){await wait(()=>document.body.textContent.includes("No collector node is enrolled"));if(!document.querySelector('.cw-empty a[href*="view=onboarding"]'))throw Error("Missing actionable enrollment link");if(document.querySelector('[data-section-key="collector-summary-nodes"] strong').textContent!=="0")throw Error("Empty node count not zero")}
    else{await wait(()=>document.querySelector('[role="alert"]'));if(document.querySelector('[data-device-key]')||document.querySelector('[data-menu-key="collector-master-polling"]'))throw Error("Foreign ISP exposed controls");if(!document.querySelector('[role="alert"]').textContent.includes("outside"))throw Error("Wrong foreign-scope error")}
-  },label);cases++;
+  },label);reportCollectorCheck("passed",activeCase+"-scenario");cases++;
  }
  console.log(`PASS Collector browser: ${cases} scenarios; desktop/mobile Normal/Dark, 220px rail, seven tabs, scoped totals, identity dedup, CAS master/device toggles, passkey service action, automation OFF defaults/scope, pending enrollment, empty/foreign scope and exports.`);
  console.log("Synthetic preview: "+origin+"/network/collector/ubuntu");
-}finally{
+ }catch(error){
+  if(activePhase==="scenario"){
+   // Read only a fixed test phase on failure; never forward exceptions or DOM.
+   try{
+    const marker=await call("Runtime.evaluate",{expression:"globalThis.__collectorFixturePhase",returnByValue:true},1000);
+    if(!marker.exceptionDetails&&collectorPhases.has(marker.result?.value))activePhase=marker.result.value;
+   }catch{}
+  }
+  reportCollectorCheck("failed",activeCase==="setup"?"setup":activeCase+"-"+activePhase);
+  throw error;
+ }finally{
+ navigation?.dispose();
  proc.kill();if(proc.exitCode===null&&proc.signalCode===null)await new Promise(resolve=>proc.once("exit",resolve));fs.rmSync(profile,{recursive:true,force:true,maxRetries:4});
  if(!process.env.COLLECTOR_PREVIEW_PORT){server.closeAllConnections();server.close()}
 }
+reportCollectorCheck("passed","suite");
 
 }

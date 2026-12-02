@@ -1,13 +1,31 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
 const source=fs.readFileSync("app/lib/connection-duration.ts","utf8");
 assert.match(source,/seconds % 86400/);
 assert.match(source,/padStart\(2, "0"\)/);
-const format=(seconds)=>{const d=Math.floor(seconds/86400),h=Math.floor(seconds%86400/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return `${d}d.${String(h).padStart(2,"0")}.${String(m).padStart(2,"0")}.${String(s).padStart(2,"0")}`;};
-assert.equal(format(5*3600+30*60+15),"0d.05.30.15");
-assert.equal(format(86400+2*3600+45*60+20),"1d.02.45.20");
-assert.equal(format(172800),"2d.00.00.00");
+const compiled=ts.transpileModule(source,{fileName:"connection-duration.ts",compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});
+assert.equal(compiled.diagnostics?.length||0,0);
+const exported={};vm.runInNewContext(compiled.outputText,{exports:exported,Date});
+const {formatConnectionDuration:format,connectionDurationDisplay:display}=exported;
+const now=Date.parse("2026-12-03T06:00:00Z"),time=seconds=>new Date(now+seconds*1000).toISOString();
+for(const [seconds,legacy,clock] of [[19815,"0d.05.30.15","00.05.30.15"],[96320,"1d.02.45.20","01.02.45.20"],[172800,"2d.00.00.00","02.00.00.00"],[8640000,"100d.00.00.00","100.00.00.00"]]){
+ assert.equal(format(time(-seconds),now),legacy,"Actual legacy formatter remains compatible");
+ assert.equal(format(time(-seconds),now,"clock"),clock,"Actual compact formatter keeps days and seconds");
+}
+assert.equal(format("2026-12-03 05:00:00",now,"clock"),"00.01.00.00","SQLite timestamps are UTC");
+assert.equal(format("2026-12-03T11:00:00+06:00",now,"clock"),"00.01.00.00","Explicit timezone offsets agree");
+for(const invalid of [null,undefined,"","bad date",time(1)])assert.equal(format(invalid,now,"clock"),null);
+const history={state:"connected",lastConnectedAt:time(-30),lastDisconnectedAt:time(-3600)};
+assert.equal(display("online",time(-600),history,now).since,time(-600),"Online uptime uses the supplied current session start, not a recent observation");
+for(const missing of [null,undefined,"","bad date",time(1)])assert.equal(display("online",missing,history,now).kind,"unknown","History cannot fabricate a missing current-session start");
+assert.equal(display("online",time(-5),history,now).since,time(-5),"A reconnect resets uptime to the new session start");
+assert.equal(display("offline",time(-10),history,now).since,time(-10),"Old session ends cannot override newer connection proof");
+assert.equal(display("offline",time(-60),history,now).kind,"unknown","An offline endpoint before the latest connection is invalid");
+assert.equal(display("offline",time(-600),{state:"never",lastConnectedAt:null,lastDisconnectedAt:null},now).kind,"never","A default logout is never connection proof");
+assert.equal(display("offline",time(-600),undefined,now).kind,"unknown","Unavailable history is not empty history");
 const worker=fs.readFileSync("workers/app.ts","utf8");
 assert.match(worker,/customer_connection_state\.online_since/);
 assert.match(worker,/customer_connection_state\.connection_status='online'/);
-console.log("Connection duration and transition regression checks passed");
+console.log("Connection duration and transition regression checks passed: real formatter, current-session uptime, reconnect reset, no observation fallback, downtime chronology and conservative absence.");

@@ -215,7 +215,14 @@ for(const id of ['c19','c20']){
     await assert.rejects(customerPage.loader(args('/customers?connection_status='+state)),error=>error.status===403);
   }
   assert.ok(denied.data.every(row=>!('connection_status' in row)));
-  if(id==='c19')assert.ok(denied.data.every(row=>!('last_online_at' in row)));
+  if(id==='c19'){
+    assert.ok(denied.data.every(row=>!('last_online_at' in row)&&!('connection_history' in row)), 'Last Seen redaction includes derived historical evidence');
+    const layoutServer=await load('app/lib/list-layout.server.ts');
+    if(layoutServer.status!=='evaluated')await layoutServer.evaluate();
+    const populated=[{id:1,last_online_at:'2026-12-01 00:00:00',connection_history:{state:'connected',lastConnectedAt:'2026-12-01 00:00:00',lastDisconnectedAt:null}}];
+    await layoutServer.namespace.listForStaff(db,principal,'clients',populated);
+    assert.ok(!('last_online_at' in populated[0])&&!('connection_history' in populated[0]),'Actual shared redactor removes already-populated history, not just the UI');
+  }
 }
 sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
 assert.equal((await customerPage.loader(args('/customers'))).filterPayments,true,'Restoring source permission restores the authorized status action');

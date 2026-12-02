@@ -4313,6 +4313,7 @@ export const en = {
   "No current traffic sample": "No current traffic sample",
   "Online duration": "Online duration",
   "Offline duration": "Offline duration",
+  "Never connected": "Never connected",
   "Server / Package": "Server / Package",
   "About monitoring data": "About monitoring data",
   "Status uses checks received within the last 5 minutes. Older checks appear as Unknown.": "Status uses checks received within the last 5 minutes. Older checks appear as Unknown.",
