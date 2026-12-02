@@ -53,6 +53,7 @@ export default [
   route("finance-controls", "routes/finance-controls.tsx"),
   route("demo-finance", "routes/demo-finance.tsx"),
   route("support/noc","routes/support.noc.tsx"),
+  route("api/customer-router-support","routes/api.customer-router-support.ts"),
   route("support", "routes/support.tsx"),
   route("portal-notices", "routes/portal-notices.tsx"),
   route("backup-settings", "routes/backup-settings.tsx"),

@@ -1337,6 +1337,7 @@ function requiredPermission(path: string, method: string): string | null {
   if (path.startsWith("/modules/staff") || path.startsWith("/modules/hr-payroll")) return "hrm.view";
   if (path === "/api/client-portal/credentials") return "customers.portal.manage";
   if (path === "/api/ip-management" || path === "/api/ip-management/allocations") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
+  if (path === "/api/customer-router-support") return method === "GET" || method === "HEAD" ? "network.view" : "network.manage";
   if (path === "/api/network-ingest/status" || path === "/api/network-monitoring") return null;
   // Graph API enforces per-category view permission and branch/POP scope itself.
   if (path === "/network/traffic-graphs" || path === "/api/network-traffic-graphs") return null;
@@ -1605,7 +1606,8 @@ export default {
         return securityHeaders(Response.json({ success: false, error: "Cross-origin request blocked" }, { status: 403 }));
       }
       const permission = requiredPermission(page, request.method);
-      if (permission && !hasPermission(session, permission)) {
+      const routerSupportRead = path === "/api/customer-router-support" && (request.method === "GET" || request.method === "HEAD") && hasPermission(session, "network.manage");
+      if (permission && !hasPermission(session, permission) && !routerSupportRead) {
         return securityHeaders(Response.json({ success: false, error: "You do not have permission to perform this action", required_permission: permission }, { status: 403 }));
       }
       const reportReader = page === "/modules/reports" && ["customers.view","billing.view","payments.view","audit.view","network.view"].some(key => hasPermission(session, key));

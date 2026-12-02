@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Independent collector management service for one enrolled node on Ubuntu."""
 import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import fcntl
 import getpass
 import hashlib
@@ -13,13 +16,14 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID, uuid4
 
 ETC = Path("/etc/jupiter-collector-node")
@@ -40,6 +44,8 @@ POLKIT = Path("/etc/polkit-1/rules.d/69-jupiter-collector-node.rules")
 UNITS = Path("/etc/systemd/system")
 MARKER = "# Managed by JupiterBD collector node v1"
 RECEIPT = "pending-receipt.json"
+CPE_OPERATIONS = ("cpe-inspect", "cpe-reboot", "cpe-wifi")
+CPE_RECEIPT_PREFIX = "pending-cpe-receipt-"
 # INSERT_SHARED_HOST_SENSORS
 
 
@@ -236,6 +242,434 @@ def approved_address(value, policy):
     raise ValueError("Target outside local diagnostic policy")
 
 
+def cpe_base_url(value):
+    if not isinstance(value, str) or len(value) > 1024 or re.search(r"[\x00-\x20\x7f]", value):
+        raise ValueError("Invalid ACS endpoint")
+    url = urlsplit(value)
+    if (url.scheme not in ("https", "http") or not url.hostname or url.username is not None
+            or url.password is not None or url.query or url.fragment
+            or url.hostname.endswith(".") or not 1 <= (url.port or (443 if url.scheme == "https" else 80)) <= 65535
+            or not re.fullmatch(r"(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*/?", url.path)
+            or any(part in (".", "..") for part in url.path.split("/"))):
+        raise ValueError("Invalid ACS endpoint")
+    try:
+        ipaddress.ip_address(url.hostname)
+    except ValueError:
+        if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?", url.hostname):
+            raise ValueError("Invalid ACS hostname")
+    return value.rstrip("/")
+
+
+def cpe_policy(policy):
+    value = policy.get("customer_router_support")
+    if not isinstance(value, dict) or value.get("enabled") is not True:
+        return None
+    urls = value.get("acs_urls")
+    if not isinstance(urls, list) or not 1 <= len(urls) <= 16:
+        raise ValueError("An approved ACS endpoint is required")
+    result = {**value, "acs_urls": [cpe_base_url(url) for url in urls]}
+    if type(value.get("allow_loopback_http", False)) is not bool:
+        raise ValueError("Invalid local ACS policy")
+    for raw in result["acs_urls"]:
+        url = urlsplit(raw)
+        if url.scheme == "http":
+            try:
+                allowed = ipaddress.ip_address(url.hostname).is_loopback
+            except ValueError:
+                allowed = False
+            if not allowed or value.get("allow_loopback_http") is not True:
+                raise ValueError("Unencrypted ACS requires explicitly approved loopback")
+    limits = {"max_jobs_per_cycle": (8, 1, 128), "concurrency": (2, 1, 8),
+              "request_timeout_seconds": (8, 1, 20), "task_timeout_ms": (4000, 500, 15000),
+              "reboot_verify_seconds": (20, 0, 90), "verify_interval_seconds": (2, 1, 10),
+              "max_inform_age_seconds": (300, 30, 3600), "max_cycle_seconds": (30, 5, 120)}
+    for key, (default, low, high) in limits.items():
+        number = value.get(key, default)
+        if type(number) is not int or not low <= number <= high:
+            raise ValueError("Invalid bounded ACS policy")
+        result[key] = number
+    if result["task_timeout_ms"] >= result["request_timeout_seconds"] * 1000:
+        raise ValueError("ACS task timeout must be shorter than HTTP timeout")
+    return result
+
+
+def cpe_endpoint_allowed(acs, policy):
+    url = cpe_base_url(acs.get("url"))
+    if url not in policy["acs_urls"]:
+        raise ValueError("ACS endpoint is not approved on this node")
+    for key in ("username", "password"):
+        value = acs.get(key)
+        if (not isinstance(value, str) or not 1 <= len(value) <= 512
+                or re.search(r"[\x00-\x1f\x7f]", value) or key == "username" and ":" in value):
+            raise ValueError("Protected ACS authentication is required")
+    return urlsplit(url)
+
+
+def cpe_request(acs, policy, method, suffix, payload=None):
+    """Send only to a locally approved endpoint; pin a checked DNS result and keep TLS SNI."""
+    url = cpe_endpoint_allowed(acs, policy)
+    port = url.port or (443 if url.scheme == "https" else 80)
+    resolved = socket.getaddrinfo(url.hostname, port, type=socket.SOCK_STREAM)
+    addresses = []
+    for family, _, _, _, address in resolved:
+        ip = ipaddress.ip_address(address[0])
+        effective = getattr(ip, "ipv4_mapped", None) or ip
+        if (effective.is_unspecified or effective.is_link_local or effective.is_multicast
+                or effective.is_reserved and not effective.is_loopback
+                or url.scheme == "http" and not effective.is_loopback):
+            raise ValueError("ACS DNS result is outside the allowed transport")
+        if family in (socket.AF_INET, socket.AF_INET6):
+            addresses.append(str(ip))
+    if not addresses:
+        raise ValueError("ACS address unavailable")
+    timeout = policy["request_timeout_seconds"]
+    if url.scheme == "https":
+        connection = http.client.HTTPSConnection(url.hostname, port, timeout=timeout,
+                                                 context=ssl.create_default_context())
+    else:
+        connection = http.client.HTTPConnection(url.hostname, port, timeout=timeout)
+    # HTTPSConnection still verifies the configured hostname, but cannot resolve it again.
+    connection._create_connection = lambda _address, timeout=timeout, source_address=None, **_: socket.create_connection(
+        (addresses[0], port), timeout=timeout, source_address=source_address)
+    headers = {"Accept": "application/json", "Authorization": "Basic " + base64.b64encode(
+        (acs["username"] + ":" + acs["password"]).encode()).decode()}
+    body = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+    if body is not None:
+        if len(body) > 4096:
+            raise ValueError("ACS request too large")
+        headers["Content-Type"] = "application/json"
+    try:
+        connection.request(method, url.path.rstrip("/") + suffix, body=body, headers=headers)
+        response = connection.getresponse()
+        raw = response.read(131073)
+        if len(raw) > 131072:
+            raise ValueError("ACS response too large")
+        if not 200 <= response.status < 300:
+            # No redirects, raw provider errors, authentication headers or task bodies in logs.
+            raise ValueError("ACS request was rejected")
+        return response.status, json.loads(raw) if raw else None
+    finally:
+        connection.close()
+
+
+def cpe_parameter(document, path):
+    current = document
+    for part in path.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return None
+        current = current[part]
+    return current
+
+
+def cpe_value(document, path):
+    value = cpe_parameter(document, path)
+    return value.get("_value") if isinstance(value, dict) else None
+
+
+def cpe_wifi_paths(value):
+    value = value if isinstance(value, dict) else {}
+    ssid, password = value.get("ssid_path", ""), value.get("password_path", "")
+    if not isinstance(ssid, str) or not isinstance(password, str):
+        raise ValueError("Invalid WiFi profile")
+    old = r"InternetGatewayDevice\.LANDevice\.[1-9][0-9]{0,3}\.WLANConfiguration\.[1-9][0-9]{0,3}"
+    modern = r"Device\.WiFi\."
+    if re.fullmatch(old + r"\.SSID", ssid):
+        base = ssid[:-5]
+        valid = re.fullmatch(re.escape(base) + r"\.PreSharedKey\.[1-9][0-9]{0,3}\.(?:KeyPassphrase|PreSharedKey)", password)
+    elif re.fullmatch(modern + r"SSID\.[1-9][0-9]{0,3}\.SSID", ssid):
+        valid = re.fullmatch(modern + r"AccessPoint\.[1-9][0-9]{0,3}\.Security\.(?:KeyPassphrase|PreSharedKey)", password)
+    else:
+        valid = False
+    if not valid:
+        raise ValueError("Unsupported WiFi parameter profile")
+    return ssid, password
+
+
+def cpe_timestamp(value):
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.timestamp() if parsed.tzinfo is not None else None
+    except ValueError:
+        return None
+
+
+def cpe_snapshot(cpe, policy, request=cpe_request, allow_stale=False, fresh_since=None):
+    device = cpe.get("device_id")
+    if not isinstance(device, str) or not 1 <= len(device) <= 512 or re.search(r"[\x00-\x1f\x7f]", device):
+        raise ValueError("Invalid ACS device mapping")
+    fields = ["_id", "_deviceId", "_lastInform"]
+    for root in ("Device", "InternetGatewayDevice"):
+        fields.extend(root + ".DeviceInfo." + name for name in
+                      ("SerialNumber", "Manufacturer", "ProductClass", "SoftwareVersion", "UpTime"))
+    wifi = cpe.get("wifi")
+    configured_wifi = isinstance(wifi, dict) and bool(wifi.get("ssid_path") or wifi.get("password_path"))
+    ssid_path, password_path = cpe_wifi_paths(wifi) if configured_wifi else ("", "")
+    if ssid_path:
+        # Request only writable metadata. Do not fetch the current SSID or WiFi password.
+        fields.extend((ssid_path + "._writable", password_path + "._writable"))
+    query = urlencode({"query": json.dumps({"_id": device}, separators=(",", ":")), "projection": ",".join(fields)})
+    status, result = request(cpe["acs"], policy, "GET", "/devices/?" + query)
+    if status != 200 or not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict) or result[0].get("_id") != device:
+        raise ValueError("Mapped ACS device is unavailable")
+    row = result[0]
+    identity = row.get("_deviceId") if isinstance(row.get("_deviceId"), dict) else {}
+    root = "Device" if cpe_value(row, "Device.DeviceInfo.SerialNumber") is not None else "InternetGatewayDevice"
+    cpe["_device_root"] = root
+    def field(name):
+        result = cpe_value(row, root + ".DeviceInfo." + name)
+        if result is None:
+            result = identity.get("_" + name)
+        return result
+    serial, manufacturer, product = field("SerialNumber"), field("Manufacturer"), field("ProductClass")
+    clean = lambda value: isinstance(value, str) and 0 < len(value) <= 160 and not re.search(r"[\x00-\x1f\x7f]", value)
+    def brand(value):
+        compact = re.sub(r"[^a-z0-9]", "", value.casefold()) if isinstance(value, str) else ""
+        if compact == "tplink" or compact.startswith("tplinktechnolog"):
+            return "tplink"
+        if compact == "tenda" or compact.startswith("shenzhentendatechnolog"):
+            return "tenda"
+        return ""
+    expected_brand = brand(cpe.get("expected_manufacturer"))
+    if (not clean(serial) or serial != cpe.get("expected_serial") or not clean(manufacturer)
+            or expected_brand not in ("tplink", "tenda") or brand(manufacturer) != expected_brand
+            or cpe.get("expected_product_class") and product != cpe["expected_product_class"]):
+        raise ValueError("ACS device identity does not match the approved customer mapping")
+    inform = cpe_timestamp(row.get("_lastInform"))
+    age = time.time() - inform if inform is not None else None
+    if not allow_stale and (age is None or age < -30 or age > policy["max_inform_age_seconds"]):
+        raise ValueError("No recent authenticated CPE contact")
+    if fresh_since is not None:
+        for name in ("SerialNumber", "Manufacturer"):
+            leaf = cpe_parameter(row, root + ".DeviceInfo." + name)
+            stamp = cpe_timestamp(leaf.get("_timestamp")) if isinstance(leaf, dict) else None
+            if stamp is None or not fresh_since - 2 <= stamp <= time.time() + 30:
+                raise ValueError("Fresh CPE identity response was not confirmed")
+    uptime = field("UpTime")
+    if type(uptime) is not int or not 0 <= uptime <= 0xffffffff:
+        uptime = None
+    sw = field("SoftwareVersion")
+    writable = lambda path: isinstance(cpe_parameter(row, path), dict) and cpe_parameter(row, path).get("_writable") is True
+    ssid_writable = bool(ssid_path and writable(ssid_path))
+    password_writable = bool(password_path and writable(password_path))
+    evidence = {"state": "verified", "serial": serial, "manufacturer": manufacturer,
+                "last_inform": row["_lastInform"], "wifi": {"ssid_path": ssid_path, "password_path": password_path,
+                "ssid_writable": ssid_writable, "password_writable": password_writable},
+                "capabilities": {"reboot": True, "wifi": ssid_writable and password_writable}}
+    if clean(product):
+        evidence["product_class"] = product
+    if clean(sw):
+        evidence["firmware"] = sw
+    if uptime is not None:
+        evidence["uptime"] = uptime
+    return evidence
+
+
+def cpe_cancel_task(cpe, policy, task_id, request):
+    """Cancel only the exact returned task for the exact mapped device; never retry a write."""
+    query = urlencode({"query": json.dumps({"_id": task_id, "device": cpe["device_id"]}, separators=(",", ":")),
+                       "projection": "_id,device,name"})
+    path = "/tasks/?" + query
+    status, tasks = request(cpe["acs"], policy, "GET", path)
+    if status != 200 or not isinstance(tasks, list) or len(tasks) != 1 or tasks[0].get("_id") != task_id or tasks[0].get("device") != cpe["device_id"]:
+        return False
+    request(cpe["acs"], policy, "DELETE", "/tasks/" + quote(task_id, safe=""))
+    status, remaining = request(cpe["acs"], policy, "GET", path)
+    return status == 200 and remaining == []
+
+
+def cpe_post_task(cpe, policy, task, request, expires_ms):
+    suffix = "/devices/" + quote(cpe["device_id"], safe="") + "/tasks?" + urlencode({
+        "timeout": policy["task_timeout_ms"], "connection_request": ""})
+    try:
+        expiry = datetime.fromtimestamp(expires_ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        status, result = request(cpe["acs"], policy, "POST", suffix, {**task, "expiry": expiry})
+    except (OSError, ValueError, TypeError, http.client.HTTPException):
+        return False, "ACS task outcome is uncertain; automatic retry is disabled", {"state": "uncertain"}
+    task_id = result.get("_id") if isinstance(result, dict) else None
+    valid_task = isinstance(task_id, str) and bool(re.fullmatch(r"[a-f0-9]{24}", task_id))
+    evidence = {"task_id": task_id} if valid_task else {}
+    if status == 202:
+        cancelled = False
+        if valid_task:
+            try:
+                cancelled = cpe_cancel_task(cpe, policy, task_id, request)
+            except (OSError, ValueError, TypeError, http.client.HTTPException):
+                pass
+        evidence["state"] = "pending_cancelled" if cancelled else "uncertain"
+        return False, ("ACS queued then cancelled; execution remains unconfirmed" if cancelled else
+                       "ACS task outcome is uncertain; inspect the tracked task before another action"), evidence
+    if status != 200:
+        return False, "ACS task execution was not confirmed", {**evidence, "state": "uncertain"}
+    return True, "CPE acknowledged task", evidence
+
+
+def cpe_authorized(job, policy, authorize):
+    approval = authorize(job)
+    if not isinstance(approval, dict) or approval.get("authorized") is not True:
+        raise ValueError("Customer support authorization was revoked")
+    expires = min(job["expires_ms"], approval.get("expires_ms", 0))
+    # Leave time to cancel a 202 before expiry. An ambiguous write is never reissued.
+    if expires - int(time.time() * 1000) <= policy["request_timeout_seconds"] * 4000:
+        raise ValueError("Insufficient support-session time for safe dispatch")
+    return expires
+
+
+def cpe_execute(job, policy, authorize, request=cpe_request, pause=time.sleep):
+    """An active user job only. The result contains evidence, never credentials or WiFi values."""
+    operation, cpe = job.get("operation"), job.get("cpe")
+    if operation not in CPE_OPERATIONS or not isinstance(cpe, dict):
+        raise ValueError("Unsupported customer router action")
+    cpe_endpoint_allowed(cpe.get("acs", {}), policy)
+    if type(job.get("expires_ms")) is not int or job["expires_ms"] <= int(time.time() * 1000):
+        raise ValueError("Customer support session expired")
+    # Cached identity chooses the exact mapped root; it does not authorize a write.
+    cpe_authorized(job, policy, authorize)
+    cpe_snapshot(cpe, policy, request, allow_stale=True)
+    expires = cpe_authorized(job, policy, authorize)
+    refreshed = time.time()
+    fresh, summary, receipt = cpe_post_task(cpe, policy, {"name": "getParameterValues", "parameterNames": [
+        cpe["_device_root"] + ".DeviceInfo." + name for name in
+        ("SerialNumber", "Manufacturer", "ProductClass", "SoftwareVersion", "UpTime")]}, request, expires)
+    if not fresh:
+        return False, summary, receipt
+    observed = cpe_snapshot(cpe, policy, request, fresh_since=refreshed)
+    if operation in ("cpe-inspect", "cpe-wifi") and observed["wifi"]["ssid_path"]:
+        # GenieACS built-in refresh requests only writable metadata for the two exact leaves.
+        # Do not use an invented getParameterNames NBI task or download password values.
+        expires = cpe_authorized(job, policy, authorize)
+        read, summary, receipt = cpe_post_task(cpe, policy, {"name": "provisions", "provisions": [
+            ["refresh", path, 1, False, "writable"] for path in
+            (observed["wifi"]["ssid_path"], observed["wifi"]["password_path"])]}, request, expires)
+        if not read:
+            return False, summary, receipt
+        observed = cpe_snapshot(cpe, policy, request, fresh_since=refreshed)
+    if operation == "cpe-inspect":
+        return True, "CPE identity and supported parameters verified", observed
+    task = {"name": "reboot"}
+    if operation == "cpe-wifi":
+        ssid_path, password_path = cpe_wifi_paths(cpe.get("wifi"))
+        wifi = cpe["wifi"]
+        if not observed["capabilities"]["wifi"]:
+            raise ValueError("Configured WiFi parameters are not writable")
+        values = []
+        if "ssid" in wifi:
+            value = wifi["ssid"]
+            if not isinstance(value, str) or not 1 <= len(value.encode()) <= 32 or re.search(r"[\x00-\x1f\x7f]", value):
+                raise ValueError("Invalid SSID")
+            values.append([ssid_path, value, "xsd:string"])
+        if "password" in wifi:
+            value = wifi["password"]
+            if not isinstance(value, str) or not (re.fullmatch(r"[\x20-\x7e]{8,63}", value) or re.fullmatch(r"[0-9a-fA-F]{64}", value)):
+                raise ValueError("Invalid WiFi password")
+            values.append([password_path, value, "xsd:string"])
+        if not values:
+            raise ValueError("No WiFi change requested")
+        task = {"name": "setParameterValues", "parameterValues": values}
+    expires = cpe_authorized(job, policy, authorize)
+    dispatched = time.time()
+    done, summary, receipt = cpe_post_task(cpe, policy, task, request, expires)
+    if not done:
+        return False, summary, receipt
+    evidence = {**observed, **receipt, "state": "acknowledged"}
+    if operation == "cpe-wifi":
+        return True, "CPE acknowledged WiFi change; password was not read back", evidence
+    deadline = min(dispatched + policy["reboot_verify_seconds"], expires / 1000)
+    uptime_requested = False
+    while time.time() + policy["request_timeout_seconds"] < deadline:
+        pause(policy["verify_interval_seconds"])
+        try:
+            after = cpe_snapshot(cpe, policy, request)
+        except (OSError, ValueError, TypeError, http.client.HTTPException):
+            continue
+        if cpe_timestamp(after["last_inform"]) > max(dispatched, cpe_timestamp(observed["last_inform"])) and not uptime_requested:
+            uptime_requested = True
+            # A normal Inform need not contain UpTime. Read it once after return; never reboot again.
+            try:
+                expires = cpe_authorized(job, policy, authorize)
+                read, _, _ = cpe_post_task(cpe, policy, {"name": "getParameterValues", "parameterNames": [
+                    cpe["_device_root"] + ".DeviceInfo.UpTime"]}, request, expires)
+                if read:
+                    after = cpe_snapshot(cpe, policy, request)
+            except (OSError, ValueError, TypeError, http.client.HTTPException):
+                pass
+        uptime = after.get("uptime")
+        elapsed = time.time() - dispatched
+        if (cpe_timestamp(after["last_inform"]) > max(dispatched, cpe_timestamp(observed["last_inform"])) and type(uptime) is int
+                and type(observed.get("uptime")) is int and uptime <= elapsed + 5
+                and uptime < observed["uptime"]):
+            return True, "Reboot acknowledged and CPE return verified", {**after, **receipt, "state": "verified",
+                "uptime_before": observed["uptime"], "last_inform_before": observed["last_inform"]}
+    return True, "Reboot acknowledged; CPE return has not yet been verified", evidence
+
+
+def cpe_receipts(state, submit):
+    for path in sorted(state.glob(CPE_RECEIPT_PREFIX + "*.json"))[:128]:
+        body = json.loads(path.read_text())
+        submit(body)
+        path.unlink()
+
+
+def drain_cpe(policy, state, submit):
+    try:
+        local = cpe_policy(policy)
+    except (ValueError, TypeError):
+        return False
+    if not local:
+        return False
+    cpe_receipts(state, submit)
+    first = submit({"op": "cpe-poll", "capability": "genieacs-v1"})
+    first_job = first.get("job")
+    if not first_job:
+        return False
+    limits = first.get("limits", {})
+    for key, high in (("concurrency", 10), ("batch_size", 10000)):
+        if type(limits.get(key)) is not int or not 1 <= limits[key] <= high:
+            raise ValueError("Valid ERP support limits are required")
+    budget = min(local["max_jobs_per_cycle"], limits["batch_size"])
+    concurrency = min(local["concurrency"], limits["concurrency"], budget)
+    started = time.monotonic()
+    claimed, lock, stopped = 1, threading.Lock(), threading.Event()
+    def run_job(job):
+        # No payload/secret is persisted. Only the terminal, sanitized receipt is durable.
+        try:
+            ok, summary, evidence = cpe_execute(job, local, lambda action: submit({
+                "op": "cpe-authorize", "id": action["id"], "lease": action["lease"]}))
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+            ok, summary, evidence = False, "Customer router action failed identity, policy or connectivity checks", {"state": "failed"}
+        body = {"op": "cpe-ack", "id": job["id"], "lease": job["lease"], "expires_ms": job["expires_ms"],
+                "ok": ok, "result": summary, "evidence": evidence}
+        if str(UUID(job["id"])) != job["id"]:
+            raise ValueError("Invalid CPE action identity")
+        path = state / (CPE_RECEIPT_PREFIX + job["id"] + ".json")
+        atomic(path, json.dumps(body, separators=(",", ":")).encode(), 0o600)
+        submit(body)
+        path.unlink()
+    def worker():
+        nonlocal claimed
+        while not stopped.is_set():
+            with lock:
+                if claimed >= budget or time.monotonic() - started >= local["max_cycle_seconds"]:
+                    return
+                claimed += 1
+            job = submit({"op": "cpe-poll", "capability": "genieacs-v1"}).get("job")
+            if not job:
+                stopped.set()
+                return
+            run_job(job)
+    def first_worker():
+        run_job(first_job)
+        worker()
+    def run_workers():
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures = [pool.submit(first_worker)] + [pool.submit(worker) for _ in range(concurrency - 1)]
+            for future in futures:
+                future.result()
+    with_host_heartbeat(run_workers, submit)
+    return not stopped.is_set()
+
+
 def available(policy):
     ops=["start","stop","restart","rotate-logs","clean-cache"]
     if policy.get("diagnostic_networks"):
@@ -246,6 +680,11 @@ def available(policy):
     ops.extend(op for op,unit in VAULT.items() if (UNITS/unit).is_file())
     if (UNITS/"jupiter-oracle-deploy-now.service").is_file():
         ops.append("deploy-now")
+    try:
+        if cpe_policy(policy):
+            ops.extend(CPE_OPERATIONS)
+    except (ValueError, TypeError):
+        pass
     return ops
 
 
@@ -304,9 +743,7 @@ def execute(job, policy, state):
     raise ValueError("Unknown local action")
 
 
-def run_claim(job, policy, state, submit):
-    if job["operation"] not in VAULT:
-        return execute(job, policy, state)
+def with_host_heartbeat(action, submit):
     stopped = threading.Event()
 
     def report_health():
@@ -319,10 +756,16 @@ def run_claim(job, policy, state, submit):
     worker = threading.Thread(target=report_health, daemon=True)
     worker.start()
     try:
-        return execute(job, policy, state)
+        return action()
     finally:
         stopped.set()
         worker.join(15)
+
+
+def run_claim(job, policy, state, submit):
+    if job["operation"] not in VAULT:
+        return execute(job, policy, state)
+    return with_host_heartbeat(lambda: execute(job, policy, state), submit)
 
 
 def forward_release_events(state, submit):
@@ -361,9 +804,9 @@ def cycle(cfg,state):
             receipt.unlink()
     job=submit({"op":"poll","capabilities":available(policy),"targets":installed_targets(policy),"metrics":host_health(),"version":agent_version()}).get("job")
     if not job:
-        return
+        return drain_cpe(policy, state, submit)
     if job["expires_ms"]<=int(time.time()*1000):
-        return
+        return drain_cpe(policy, state, submit)
     # Claims are single-delivery. Never execute a lost or ambiguous claim a second time.
     try:
         ok,summary=run_claim(job,policy,state,submit)
@@ -378,6 +821,7 @@ def cycle(cfg,state):
         os.replace(log,state/"actions.previous.log")
     with log.open("a") as out:
         print(job["id"],job["operation"],"passed" if ok else "failed",file=out)
+    return drain_cpe(policy, state, submit)
 
 
 def main():
@@ -401,11 +845,13 @@ def main():
         cfg=json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"])/"node.json").read_text())
         state=Path(os.environ["STATE_DIRECTORY"])
         while True:
+            busy = False
             try:
-                cycle(cfg,state)
+                busy = cycle(cfg,state)
             except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException,subprocess.SubprocessError):
                 print("ERP poll unavailable",file=sys.stderr,flush=True)
-            time.sleep(20)
+            # Drain an active, bounded backlog promptly; an empty queue retains idle pacing.
+            time.sleep(1 if busy else 20)
 
 
 if __name__=="__main__":

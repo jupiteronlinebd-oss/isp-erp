@@ -9,7 +9,7 @@ import {
   type AssertionWire,
 } from "./staff-webauthn.server";
 import { readNmsIngestBody } from "./nms-ingest-body.server.mjs";
-import { hostOperations, instanceProfiles, nodeServices, validAction } from "./collector-operations";
+import { cpeOperations, instanceProfiles, nodeCapabilities, nodeServices, validAction } from "./collector-operations";
 import { readMetrics } from "./nms-snmp-secret.server";
 import { parseCollection, collectionKeyPrefix } from "./mikrotik-collection.server";
 import nodeSource from "../../scripts/mikrotik/collector-node.py?raw";
@@ -234,7 +234,7 @@ async function adminAction(
                 .prepare(
                   `INSERT INTO collector_host_actions(tenant_id,id,node_id,operation,target,staff_id,created_ms,expires_ms)
       SELECT tenant_id,?,id,?,?,?,?,? FROM collector_hosts WHERE tenant_id=? AND id=? AND enabled=1 AND changes()=1
-      AND NOT EXISTS(SELECT 1 FROM collector_host_actions WHERE tenant_id=? AND node_id=? AND status IN ('pending','claimed') AND expires_ms>?)`,
+      AND NOT EXISTS(SELECT 1 FROM collector_host_actions WHERE tenant_id=? AND node_id=? AND status IN ('pending','claimed') AND operation NOT LIKE 'cpe-%' AND expires_ms>?)`,
                 )
                 .bind(
                   id,
@@ -376,7 +376,7 @@ export async function hostAdmin(request: Request, env: Env) {
       .bind(tenant),
     db
       .prepare(
-        "SELECT id,node_id,operation,target,CASE WHEN status IN ('pending','claimed') AND expires_ms<? THEN 'expired' ELSE status END AS status,result FROM collector_host_actions WHERE tenant_id=? ORDER BY created_ms DESC LIMIT 30",
+        "SELECT id,node_id,operation,target,CASE WHEN status IN ('pending','claimed') AND expires_ms<? THEN 'expired' ELSE status END AS status,result FROM collector_host_actions WHERE tenant_id=? AND operation NOT LIKE 'cpe-%' ORDER BY created_ms DESC LIMIT 30",
       )
       .bind(Date.now(), tenant),
     db.prepare("SELECT id,name FROM pops WHERE status='active' ORDER BY name"),
@@ -490,6 +490,13 @@ export async function hostMachine(request: Request, env: Env) {
     .bind(tenant, b.node, digest)
     .first<{ pop_id: number }>();
   if (!node) return fail(401, "Invalid node credential");
+  if (["cpe-poll", "cpe-authorize", "cpe-ack"].includes(String(b.op))) {
+    const support = await import("./customer-router-support.server");
+    const scope = { tenant, nodeId: b.node, popId: node.pop_id, tokenHash: digest };
+    if (b.op === "cpe-poll") return support.claimCpeSupportJob(env, scope, b);
+    if (b.op === "cpe-authorize") return support.authorizeCpeSupportJob(env, scope, b);
+    return support.ackCpeSupportJob(env, scope, b);
+  }
   if (b.op === "deploy-event") {
     if (tenant !== "owner_standalone") return fail(403, "Installation owner required");
     if (
@@ -540,14 +547,14 @@ export async function hostMachine(request: Request, env: Env) {
     const state = b.ok ? "passed" : "failed";
     const r = await db
       .prepare(
-        `UPDATE collector_host_actions SET status=?,result=? WHERE tenant_id=? AND node_id=? AND id=? AND status='claimed' AND lease=? AND expires_ms>? AND ${fence}`,
+        `UPDATE collector_host_actions SET status=?,result=? WHERE tenant_id=? AND node_id=? AND id=? AND status='claimed' AND lease=? AND expires_ms>? AND operation NOT LIKE 'cpe-%' AND ${fence}`,
       )
       .bind(state, b.result, tenant, b.node, b.id, b.lease, now, tenant, b.node, digest)
       .run();
     if (!r.meta.changes) {
       const exact = await db
         .prepare(
-          "SELECT 1 FROM collector_host_actions WHERE tenant_id=? AND node_id=? AND id=? AND lease=? AND status=? AND result=?",
+          "SELECT 1 FROM collector_host_actions WHERE tenant_id=? AND node_id=? AND id=? AND lease=? AND status=? AND result=? AND operation NOT LIKE 'cpe-%'",
         )
         .bind(tenant, b.node, b.id, b.lease, state, b.result)
         .first();
@@ -558,8 +565,8 @@ export async function hostMachine(request: Request, env: Env) {
   if (
     b.op !== "poll" ||
     !Array.isArray(b.capabilities) ||
-    b.capabilities.length > hostOperations.length ||
-    !b.capabilities.every((v) => hostOperations.some((op) => v === op))
+    b.capabilities.length > nodeCapabilities.length ||
+    !b.capabilities.every((v) => nodeCapabilities.some((op) => v === op))
   )
     return fail(400, "Invalid capability set");
   const caps = JSON.stringify([...new Set(b.capabilities)].sort()),
@@ -580,14 +587,14 @@ export async function hostMachine(request: Request, env: Env) {
       .bind(caps, targets, JSON.stringify(nodeMetrics(b.metrics,b.version)), tenant, b.node, digest, caps, targets),
     db
       .prepare(
-        "UPDATE collector_host_actions SET status='expired' WHERE tenant_id=? AND node_id=? AND status IN ('pending','claimed') AND expires_ms<=?",
+        "UPDATE collector_host_actions SET status='expired' WHERE tenant_id=? AND node_id=? AND status IN ('pending','claimed') AND operation NOT LIKE 'cpe-%' AND expires_ms<=?",
       )
       .bind(tenant, b.node, now),
     db
       .prepare(
         `UPDATE collector_host_actions SET status='claimed',lease=? WHERE tenant_id=? AND node_id=? AND id=(SELECT id FROM collector_host_actions WHERE tenant_id=? AND node_id=? AND status='pending' AND operation IN (SELECT value FROM json_each(?)) AND expires_ms>? ORDER BY created_ms LIMIT 1) AND ${fence} RETURNING id,operation,target,expires_ms`,
       )
-      .bind(lease, tenant, b.node, tenant, b.node, caps, now, tenant, b.node, digest),
+      .bind(lease, tenant, b.node, tenant, b.node, JSON.stringify(JSON.parse(caps).filter((op: string) => !cpeOperations.some((cpe) => cpe === op))), now, tenant, b.node, digest),
   ]);
   const job = claims.results[0];
   if (!job) return reply({ job: null });

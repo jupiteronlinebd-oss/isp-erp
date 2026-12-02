@@ -45,12 +45,16 @@ jobs:
           node scripts/test-billing-status-action.mjs
       - name: Render actual Client and Billing pages at desktop and phone widths
         run: node scripts/test-client-roster-browser.cjs
+      - name: Verify on-demand customer router controls on desktop and mobile
+        run: npm run test:customer-router-browser
       - name: Save synthetic-data visual review evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: client-roster-visual-review
-          path: artifacts/client-roster/
+          path: |
+            artifacts/client-roster/
+            artifacts/customer-router-support/
           if-no-files-found: warn
           retention-days: 7
   security-and-billing:
@@ -136,6 +140,8 @@ jobs:
           python-version: '3.13'
       - name: Install root test dependencies
         run: npm install --ignore-scripts --no-audit --no-fund
+      - name: On-demand CPE scope, queue and isolated native executor
+        run: npm run test:customer-router-support
       - name: Interactive Fiber GIS and standalone monitoring profiles
         run: |
           node scripts/test-fiber-gis.mjs

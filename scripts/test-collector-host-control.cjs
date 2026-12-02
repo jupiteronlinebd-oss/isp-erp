@@ -193,6 +193,31 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine({ ...ack, ok: false })).status, 409);
+  // The generic maintenance path must never claim or complete CPE support actions.
+  const cpeId = crypto.randomUUID(), cpeLease = crypto.randomUUID();
+  sql.prepare("INSERT INTO collector_host_actions(tenant_id,id,node_id,operation,target,staff_id,created_ms,expires_ms) VALUES(?,?,?,?,?,?,?,?)")
+    .run(tenant,cpeId,id,"cpe-reboot","1",1,Date.now(),Date.now()+600000);
+  const cpePoll = await machine({op:"poll",capabilities:["ping","cpe-inspect","cpe-reboot","cpe-wifi"]});
+  assert.equal((await cpePoll.json()).job,null);
+  assert.equal(sql.prepare("SELECT status FROM collector_host_actions WHERE id=?").get(cpeId).status,"pending");
+  sql.prepare("UPDATE collector_host_actions SET status='claimed',lease=? WHERE id=?").run(cpeLease,cpeId);
+  assert.equal((await machine({op:"ack",id:cpeId,lease:cpeLease,ok:true,result:"bypass"})).status,409);
+  let cpeCalls=0;
+  const cpeHandler=async (_env, scope, body)=>{
+    cpeCalls++;
+    assert.equal(scope.tenant,tenant);
+    assert.equal(scope.nodeId,id);
+    assert.equal(scope.popId,1);
+    assert.equal(scope.tokenHash,await digest(key));
+    return Response.json({accepted:true,operation:body.op});
+  };
+  mocks["./customer-router-support.server"]={claimCpeSupportJob:cpeHandler,authorizeCpeSupportJob:cpeHandler,ackCpeSupportJob:cpeHandler};
+  for(const op of ["cpe-poll","cpe-authorize","cpe-ack"]){
+    assert.equal((await machine({op})).status,200);
+  }
+  assert.equal(cpeCalls,3);
+  assert.equal((await machine({op:"cpe-poll"},"f".repeat(64))).status,401);
+  assert.equal(cpeCalls,3);
   const revoke = { op: "revoke", node: id, target: "host" };
   assert.equal((await confirm(revoke, await begin(revoke))).status, 200);
   assert.equal((await machine({ op: "identify" })).status, 401);

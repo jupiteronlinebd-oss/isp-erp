@@ -1,5 +1,6 @@
 export const nodeServices = ["collector", "chr", "messaging-bridge"] as const;
 export const instanceProfiles = ["radius", "syslog", "messaging"] as const;
+export const cpeOperations = ["cpe-inspect", "cpe-reboot", "cpe-wifi"] as const;
 export const hostOperations = [
   "start",
   "stop",
@@ -17,6 +18,7 @@ export const hostOperations = [
   "rotate-logs",
   "clean-cache",
 ] as const;
+export const nodeCapabilities = [...hostOperations, ...cpeOperations] as const;
 export type HostOperation = (typeof hostOperations)[number];
 export function validAction(op: string, target: string): boolean {
   if (["start", "stop", "restart"].includes(op)) return nodeServices.some((s) => s === target);
