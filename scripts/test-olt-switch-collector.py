@@ -541,7 +541,7 @@ class CollectorTests(unittest.TestCase):
                     self.assertEqual(receipt["result"], expected)
                     self.assertTrue(worker.receiver_text(receipt["result"]))
                 else:
-                    self.assertNotIn("result", receipt)
+                    self.assertIn(receipt["result"], {"Probe verification failed", "Collector could not verify operation"})
 
     def test_strict_collector_receipt_and_poll_json(self):
         cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector",
@@ -586,6 +586,83 @@ class CollectorTests(unittest.TestCase):
             calls = opener.return_value.open.call_args_list
             self.assertEqual(len(calls), 2)
             self.assertEqual(calls[0].args[0].data, calls[1].args[0].data)
+
+    def test_durable_telemetry_restart_before_poll(self):
+        p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
+        cfg = {**self.cfg, "batch_rows": 2, "telemetry_url": "https://erp.example/collector",
+               "device_id": "fixture", "token": "fixture-token"}
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state, cfg) as journal, \
+                    patch.object(worker, "post", return_value=p), \
+                    patch.object(worker, "unseal", return_value={"ro": self.secrets["rw"]}), \
+                    patch.object(worker, "verify_pinned_identity"), \
+                    patch.object(worker, "observation", return_value=({"oper_status": "online"}, [{"key":"1"}], [{"key":"2"}])), \
+                    patch.object(worker, "post_read_result", side_effect=[{"accepted": True}, TimeoutError()]) as send:
+                with self.assertRaises(TimeoutError):
+                    worker.cycle(cfg, journal)
+                original = journal._telemetry_record()["batches"]
+                self.assertEqual(journal._telemetry_record()["next"], 1)
+                self.assertEqual(send.call_args.kwargs, original[1])
+            with worker.ProbeReceiptJournal(state, cfg) as journal, \
+                    patch.object(worker, "post", side_effect=TimeoutError()) as poll, \
+                    patch.object(worker, "post_read_result", return_value={"accepted": True}) as send, \
+                    patch.object(worker, "observation") as observe:
+                with self.assertRaises(TimeoutError):
+                    worker.cycle(cfg, journal)
+                self.assertEqual([c.kwargs for c in send.call_args_list], original[1:])
+                self.assertIsNone(journal._telemetry_record())
+                poll.assert_called_once_with(cfg, "poll")
+                observe.assert_not_called()
+
+    def test_durable_telemetry_exact_replay_after_checkpoint_loss(self):
+        cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector",
+               "device_id": "fixture", "token": "fixture-token"}
+        batches = [{"revision":9,"sampled_at":123,"health":{"oper_status":"online"}},
+                   {"revision":9,"sampled_at":123,"onus":[{"key":"1"}]}]
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal:
+                journal.save_telemetry(batches)
+                with patch.object(worker,"post_read_result",return_value={"accepted":True}), \
+                        patch.object(journal,"_write",side_effect=OSError()):
+                    with self.assertRaises(OSError):
+                        journal.recover_telemetry(cfg)
+            with worker.ProbeReceiptJournal(state,cfg) as journal, \
+                    patch.object(worker,"post_read_result",return_value={"accepted":True}) as send:
+                journal.recover_telemetry(cfg)
+                self.assertEqual([c.kwargs for c in send.call_args_list],batches)
+                self.assertIsNone(journal._telemetry_record())
+
+    def test_durable_telemetry_rejection_and_scope(self):
+        cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector",
+               "device_id": "fixture", "token": "fixture-token"}
+        batches = [{"revision":9,"sampled_at":123,"health":{"oper_status":"online"}}]
+        for code in (400,401,403,409,413,422,429,503):
+            with self.subTest(code=code), worker.tempfile.TemporaryDirectory() as state:
+                with worker.ProbeReceiptJournal(state,cfg) as journal:
+                    journal.save_telemetry(batches)
+                    with patch.object(worker,"post_read_result",side_effect=worker.urllib.error.HTTPError("",code,"",{},None)):
+                        with self.assertRaises(worker.urllib.error.HTTPError):
+                            journal.recover_telemetry(cfg)
+                    self.assertEqual(journal._telemetry_record()["next"],0)
+                with worker.ProbeReceiptJournal(state,cfg) as journal, \
+                        patch.object(worker,"post_read_result",return_value={"accepted":True}) as send:
+                    if code in (429,503):
+                        journal.recover_telemetry(cfg)
+                        send.assert_called_once_with(cfg,"telemetry",**batches[0])
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            journal.recover_telemetry(cfg)
+                        send.assert_not_called()
+        with worker.tempfile.TemporaryDirectory() as state:
+            with worker.ProbeReceiptJournal(state,cfg) as journal:
+                journal.save_telemetry(batches)
+                with self.assertRaises(RuntimeError):
+                    journal.save_telemetry(batches)
+            changed={**cfg,"token":"different"}
+            with worker.ProbeReceiptJournal(state,changed) as journal, patch.object(worker,"post_read_result") as send:
+                with self.assertRaises(ValueError):
+                    journal.recover_telemetry(changed)
+                send.assert_not_called()
 
 if __name__=="__main__":
     unittest.main()

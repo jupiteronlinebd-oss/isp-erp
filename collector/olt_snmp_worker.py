@@ -112,7 +112,8 @@ def post_read_result(cfg, op, **payload):
 
 
 class ProbeReceiptJournal:
-    """One outstanding read-only receipt, scoped to the existing device grant."""
+    """Outstanding read-only receipts, scoped to the existing device grant."""
+    TELEMETRY_LIMIT = 8 * 1024 * 1024
     def __init__(self, directory, cfg):
         self.directory = Path(directory)
         self.scope = self.assignment(cfg)
@@ -153,17 +154,22 @@ class ProbeReceiptJournal:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
             raise ValueError("Unsafe probe receipt file")
 
-    def _record(self):
+    def _read_record(self, filename, limit):
         try:
-            fd = os.open("probe.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.dirfd)
+            fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.dirfd)
         except FileNotFoundError:
             return None
         with os.fdopen(fd, "rb") as handle:
             self._private_file(handle.fileno())
-            raw = handle.read(8193)
-        if len(raw) > 8192:
-            raise ValueError("Oversized probe receipt")
-        record = json.loads(raw)
+            raw = handle.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("Oversized collector receipt")
+        return json.loads(raw)
+
+    def _record(self):
+        record = self._read_record("probe.json", 8192)
+        if record is None:
+            return None
         if not isinstance(record, dict) or record.get("scope") != self.scope:
             raise ValueError("Probe receipt assignment changed; review required")
         receipt = record.get("receipt")
@@ -188,10 +194,10 @@ class ProbeReceiptJournal:
             return
         self._write({"scope": self.scope, "receipt": receipt})
 
-    def _write(self, record):
-        raw = json.dumps(record, separators=(",", ":")).encode()
-        if len(raw) > 8192:
-            raise ValueError("Oversized probe receipt")
+    def _write(self, record, filename="probe.json", limit=8192):
+        raw = json.dumps(record, separators=(",", ":"), allow_nan=False).encode()
+        if len(raw) > limit:
+            raise ValueError("Oversized collector receipt")
         # Use the already opened private directory, not a re-resolved path.
         name = ".probe-" + os.urandom(16).hex()
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.dirfd)
@@ -200,7 +206,7 @@ class ProbeReceiptJournal:
                 handle.write(raw)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(name, "probe.json", src_dir_fd=self.dirfd, dst_dir_fd=self.dirfd)
+            os.replace(name, filename, src_dir_fd=self.dirfd, dst_dir_fd=self.dirfd)
             os.fsync(self.dirfd)
         finally:
             try:
@@ -226,6 +232,68 @@ class ProbeReceiptJournal:
         if not isinstance(reply, dict) or reply.get("accepted") is not True:
             raise RuntimeError("Probe receipt not accepted")
         os.unlink("probe.json", dir_fd=self.dirfd)
+        os.fsync(self.dirfd)
+
+
+    def _telemetry_record(self):
+        record = self._read_record("telemetry.json", self.TELEMETRY_LIMIT)
+        if record is None:
+            return None
+        if (not isinstance(record, dict) or record.get("scope") != self.scope
+                or set(record) - {"scope", "batches", "next", "blocked"}
+                or ("blocked" in record and record["blocked"] is not True)):
+            raise ValueError("Telemetry receipt assignment or state changed; review required")
+        batches, index = record.get("batches"), record.get("next")
+        if (not isinstance(batches, list) or not batches or type(index) is not int
+                or not 0 <= index <= len(batches)):
+            raise ValueError("Invalid saved telemetry checkpoint")
+        for i, batch in enumerate(batches):
+            if (not isinstance(batch, dict) or type(batch.get("revision")) is not int
+                    or batch["revision"] < 0 or type(batch.get("sampled_at")) is not int
+                    or batch["sampled_at"] <= 0
+                    or (batch["revision"], batch["sampled_at"]) !=
+                       (batches[0]["revision"], batches[0]["sampled_at"])):
+                raise ValueError("Invalid saved telemetry sample")
+            fields = set(batch) - {"revision", "sampled_at"}
+            if i == 0:
+                valid = fields == {"health"} and isinstance(batch.get("health"), dict)
+            else:
+                valid = fields in ({"ports"}, {"onus"})
+                if valid:
+                    rows = batch[next(iter(fields))]
+                    valid = isinstance(rows, list) and 1 <= len(rows) <= 100 and all(isinstance(row, dict) for row in rows)
+            if not valid:
+                raise ValueError("Invalid saved telemetry batch")
+        return record
+
+    def save_telemetry(self, batches):
+        if self._telemetry_record() is not None:
+            raise RuntimeError("Unresolved telemetry receipt")
+        self._write({"scope": self.scope, "batches": batches, "next": 0},
+                    "telemetry.json", self.TELEMETRY_LIMIT)
+
+    def recover_telemetry(self, cfg):
+        if self.assignment(cfg) != self.scope:
+            raise ValueError("Telemetry receipt assignment changed; review required")
+        record = self._telemetry_record()
+        if record is None:
+            return
+        if record.get("blocked"):
+            raise RuntimeError("Telemetry receipt rejected; review required")
+        while record["next"] < len(record["batches"]):
+            try:
+                reply = post_read_result(cfg, "telemetry", **record["batches"][record["next"]])
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 401, 403, 409, 413, 422):
+                    self._write({**record, "blocked": True}, "telemetry.json", self.TELEMETRY_LIMIT)
+                raise
+            if not isinstance(reply, dict) or reply.get("accepted") is not True:
+                raise RuntimeError("Telemetry receipt not accepted")
+            # A crash before checkpoint persistence can replay only the same
+            # observation. The receiver must accept identical samples idempotently.
+            record["next"] += 1
+            self._write(record, "telemetry.json", self.TELEMETRY_LIMIT)
+        os.unlink("telemetry.json", dir_fd=self.dirfd)
         os.fsync(self.dirfd)
 
 
@@ -428,9 +496,19 @@ def execute(policy, cfg, credentials, journal=None):
     return True
 
 
+def deliver_telemetry(cfg, journal, batches):
+    if journal is None:
+        for batch in batches:
+            post_read_result(cfg, "telemetry", **batch)
+    else:
+        journal.save_telemetry(batches)
+        journal.recover_telemetry(cfg)
+
+
 def cycle(cfg, journal=None):
     if journal is not None:
         journal.recover(cfg)
+        journal.recover_telemetry(cfg)
     policy=post(cfg,"poll")
     target(policy,cfg)
     credentials=unseal(cfg,policy["envelope"])
@@ -443,17 +521,19 @@ def cycle(cfg, journal=None):
             try:
                 health,ports,onus=observation(policy,cfg,env)
             except (Unreachable,subprocess.TimeoutExpired):
-                post_read_result(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health={"oper_status":"offline"})
+                deliver_telemetry(cfg,journal,[{"revision":policy["revision"],"sampled_at":stamp,"health":{"oper_status":"offline"}}])
                 raise
             except (OSError,RuntimeError):
-                post_read_result(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health={"oper_status":"unknown"})
+                deliver_telemetry(cfg,journal,[{"revision":policy["revision"],"sampled_at":stamp,"health":{"oper_status":"unknown"}}])
                 raise
             verify_pinned_identity(policy, cfg, env)
-        post_read_result(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,health=health)
+        sample = {"revision":policy["revision"],"sampled_at":stamp}
+        batches = [{**sample,"health":health}]
         chunk=min(100,positive(cfg["batch_rows"]))
         for key,rows in (("ports",ports),("onus",onus)):
             for i in range(0,len(rows),chunk):
-                post_read_result(cfg,"telemetry",revision=policy["revision"],sampled_at=stamp,**{key:rows[i:i+chunk]})
+                batches.append({**sample,key:rows[i:i+chunk]})
+        deliver_telemetry(cfg,journal,batches)
     return positive(policy["interval"])
 
 
