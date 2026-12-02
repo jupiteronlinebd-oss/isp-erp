@@ -5,6 +5,7 @@ const ts=require('typescript');
 require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,f);
 const {mutate}=require('../app/lib/olt-switch-commands.server.ts');
 const {collector}=require('../app/lib/olt-switch-collector.server.ts');
+const {snmpTestWaitSeconds}=require('../app/lib/olt-switch.ts');
 const {ownDevice,inspect}=require('../app/lib/olt-switch-inventory.server.ts');
 const raw=new DatabaseSync(':memory:');
 const db={prepare(q){const st=raw.prepare(q);let params=[];return {bind(...p){params=p;return this},first(k){const r=st.get(...params);return k?r?.[k]??null:r??null},all(){return {results:st.all(...params)}},run(){return {meta:{changes:Number(st.run(...params).changes)}}},batchRun(){if(st.columns().length)return {success:true,...this.all(),meta:{changes:0}};return {success:true,...this.run(),results:[]}}}},async batch(items){raw.exec('BEGIN');try{const out=items.map(i=>i.batchRun());raw.exec('COMMIT');return out}catch(e){raw.exec('ROLLBACK');throw e}}};
@@ -74,6 +75,7 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  const raceInsert=raw.prepare("INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,status,requested_at,lease_until) VALUES(?,?,?,?,?,'probe',?,?,?)");
  raceInsert.run(s.tenant,id,'race-pending',s.actor.staffId,3,'pending',at,null);
  raceInsert.run(s.tenant,id,'race-expired',s.actor.staffId,2,'running',at,at-1);
+ raceInsert.run(s.tenant,id,'race-overdue',s.actor.staffId,2,'pending',at-snmpTestWaitSeconds-10,null);
  const raceSnapshot=()=>raw.prepare("SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? ORDER BY id").all(s.tenant,id);
  const beforeRace=raceSnapshot();
  for(const [column,value] of [['revision',3],['collector_hash','revoked-fixture'],['archived_at',at],['snmp_ro_enabled',0]]){
@@ -90,7 +92,27 @@ const status=n=>e=>e instanceof Response&&e.status===n;
   await assert.rejects(agent('poll'),status(409));
   assert.deepEqual(raceSnapshot(),beforeRace);
  } finally {raw.prepare('UPDATE network_olt_switches SET snmp_ro_community_enc=? WHERE id=?').run(savedCredential,id)}
- raw.prepare("DELETE FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id IN ('race-pending','race-expired')").run(s.tenant,id);
+ raw.prepare("DELETE FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id IN ('race-pending','race-expired','race-overdue')").run(s.tenant,id);
+ // A pending probe expires at the canonical deadline, before a lease or device poll.
+ // Freeze the synthetic clock to exercise the exact boundary without timing flakes.
+ const originalNow=Date.now;
+ try {
+  Date.now=()=>at*1000;
+  raceInsert.run(s.tenant,id,'probe-overdue',s.actor.staffId,2,'pending',at-snmpTestWaitSeconds-1,null);
+  raceInsert.run(s.tenant,id,'probe-boundary',s.actor.staffId,2,'pending',at-snmpTestWaitSeconds,null);
+  raceInsert.run(s.tenant,id,'probe-fresh',s.actor.staffId,2,'pending',at-snmpTestWaitSeconds+1,null);
+  const deadlinePoll=await agent('poll');
+  assert.equal(deadlinePoll.job.id,'probe-fresh');
+  for(const expiredId of ['probe-overdue','probe-boundary']){
+   const row=raw.prepare('SELECT status,lease,lease_until,result_text FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?').get(s.tenant,id,expiredId);
+   assert.equal(row.status,'cancelled');assert.equal(row.lease,null);assert.equal(row.lease_until,null);
+   assert.equal(row.result_text,'Device collector did not pick up the test before its deadline');
+  }
+  assert.deepEqual(await agent('ack',{id:deadlinePoll.job.id,lease:deadlinePoll.job.lease,status:'verified',result:'Fixture'}),{accepted:true});
+ } finally {
+  Date.now=originalNow;
+  raw.prepare("DELETE FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id IN ('probe-overdue','probe-boundary','probe-fresh')").run(s.tenant,id);
+ }
  const spec={revision:2,request_id:'unique-00112233',kind:'onu',key:'1.2',operation:'admin',value:'up'};
  await assert.rejects(mutate(env,s,id,'snmp-write',spec),status(403));
  assert.equal(raw.prepare('SELECT count(*) n FROM network_olt_operations').get().n,0);

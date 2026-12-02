@@ -1,7 +1,7 @@
 import {digestHex} from "./auth.server";
 import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
-import {objectIndex,type Device,type Profile} from "./olt-switch";
+import {objectIndex,snmpTestWaitSeconds,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
 type Input=Record<string,unknown>;
 type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
@@ -43,6 +43,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const results=await db.batch<Record<string,unknown>>([
  db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Settings changed' WHERE tenant_id=? AND device_id=? AND revision<>? AND operation='probe' AND status IN ('pending','running') AND "+valid).bind(t,id,d.revision,...scope),
  db.prepare("UPDATE network_olt_operations SET status='failed',result_text='Lease expired; verify device state' WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running' AND lease_until<? AND "+valid).bind(t,id,now,...scope),
+ db.prepare("UPDATE network_olt_operations SET status='cancelled',result_text='Device collector did not pick up the test before its deadline' WHERE tenant_id=? AND device_id=? AND revision=? AND operation='probe' AND status='pending' AND requested_at<=? AND "+valid).bind(t,id,d.revision,now-snmpTestWaitSeconds,...scope),
  db.prepare(`UPDATE network_olt_operations SET status='running',lease=?,lease_until=? WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND `+valid+`
  AND id=(SELECT id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND revision=? AND status='pending' AND operation='probe' AND ?=1
  ORDER BY requested_at,rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND operation='probe' AND status='running')
@@ -50,8 +51,8 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  db.prepare("SELECT "+valid+" AS authorized").bind(...scope)]);
  // Reject stale/revoked assignments even when no job was leased. Every
  // queue mutation above uses the same current authorization predicate.
- if(results.length!==4||results.some(r=>r.success!==true)||(results[3].results[0] as {authorized?:unknown}|undefined)?.authorized!==1)return unavailable(409,"Device settings changed.");
- const job=results[2].results[0];
+ if(results.length!==5||results.some(r=>r.success!==true)||(results[4].results[0] as {authorized?:unknown}|undefined)?.authorized!==1)return unavailable(409,"Device settings changed.");
+ const job=results[3].results[0];
  return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,envelope,job:job?{...job,lease}:null};
  }
  if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");

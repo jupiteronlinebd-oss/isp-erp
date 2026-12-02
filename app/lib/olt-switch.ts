@@ -7,6 +7,7 @@ export const fields={
 } as const;
 export type Binding={oid:string;scale?:number;values?:Record<string,string>};
 export type Profile=Partial<Record<keyof typeof fields,Binding>>;
+export const snmpTestWaitSeconds=150;
 export type Device={
  id:string;name:string;device_category:Category;branch_id:number|null;pop_id:number|null;host:string;snmp_port:number|null;snmp_version:string;polling_interval_sec:number|null;
  snmp_ro_enabled:number;snmp_rw_enabled:number;revision:number;high_temp_c:number|null;rx_warning_dbm:number|null;rx_critical_dbm:number|null;
