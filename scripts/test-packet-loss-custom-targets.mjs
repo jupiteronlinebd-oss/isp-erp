@@ -102,10 +102,10 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
     const setters={
       setLiveSamples:value=>{rows=value;},setLiveError:value=>{error=value;},setLiveLoaded:value=>{loaded=value;},
       setRows:value=>{rows=value;},setError:value=>{error=value;},setLoading:value=>{loaded=!value;},
-      setSummary:()=>{},setHourly:()=>{},setHourlyPeriod:()=>{},setMetadata:()=>{},setTotal:()=>{}
+      setSummary:()=>{},setHourly:()=>{},setHourlyPeriod:()=>{},setMetadata:()=>{},setTotal:()=>{},setHistoryResult:()=>{}
     };
     runInNewContext(stripTypeScriptTypes(source),{
-      ...setters,offset:0,target:"",from:"",to:"",URLSearchParams,
+      ...setters,offset:0,target:"",from:"",to:"",currentHistoryScope:"fixture",URLSearchParams,
       useEffect:fn=>{cleanup=fn();},setInterval:fn=>{tick=fn;return 1;},clearInterval:()=>{},
       fetch:()=>new Promise(resolve=>queued.push(resolve))
     });
@@ -134,6 +134,58 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
     older=tick();cleanup();queued[11](success(11));await older;
     assert.equal(rows[0].id,10,kind+" unmounted or changed filter must ignore pending response");
   }
+}
+
+// A report must never label rows from the previous filter/page with the new
+// filter's metadata or include them in the new PDF's integrity hash.
+{
+  const scopeLine=page.split("\n").find(line=>line.includes("const currentHistoryScope="));
+  const gateStart=page.indexOf(" const historyMatches=");
+  const gateEnd=page.indexOf("\nuseEffect",gateStart);
+  const effectEnd=page.indexOf("\n const toReceiptMs",gateEnd);
+  assert.ok(scopeLine&&gateStart>=0&&gateEnd>gateStart&&effectEnd>gateEnd);
+  const gates=(target,from,to,offset,historyResult,rows)=>runInNewContext(scopeLine+"\n"+page.slice(gateStart,gateEnd)+"\n({currentHistoryScope,historyMatches,canExportHistory})",{target,from,to,offset,historyResult,rows});
+  const a=["google","","",0], b=["facebook","","",0], rows=[{id:1}];
+  let result=null,storedRows=[],error="",cleanup;
+  const queued=[];
+  const start=(filters)=>{
+    const [target,from,to,offset]=filters;
+    const {currentHistoryScope}=gates(...filters,result,storedRows);
+    runInNewContext(stripTypeScriptTypes(page.slice(gateEnd,effectEnd)),{
+      offset,target,from,to,currentHistoryScope,URLSearchParams,
+      useEffect:fn=>{cleanup=fn();},setInterval:()=>1,clearInterval:()=>{},
+      fetch:()=>new Promise(resolve=>queued.push(resolve)),
+      setRows:value=>{storedRows=value;},setError:value=>{error=value;},
+      setHistoryResult:value=>{result=value;},setLoading:()=>{},setSummary:()=>{},
+      setHourly:()=>{},setHourlyPeriod:()=>{},setMetadata:()=>{},setTotal:()=>{}
+    });
+  };
+  const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
+  const success=rows=>({ok:true,json:async()=>({success:true,rows})});
+  const fail=()=>({ok:false,json:async()=>({success:false,error:"Fixture unavailable"})});
+  assert.equal(gates(...a,result,rows).canExportHistory,false);
+  start(a);queued[0](success(rows));await flush();
+  assert.equal(gates(...a,result,storedRows).historyMatches,true);
+  assert.equal(gates(...a,result,storedRows).canExportHistory,true);
+  for(const different of [b,["google","2026-11-01","",0],["google","","2026-11-02",0],["google","","",100]]){
+    assert.equal(gates(...different,result,storedRows).historyMatches,false);
+    assert.equal(gates(...different,result,storedRows).canExportHistory,false);
+  }
+  cleanup();start(b);queued[1](fail());await flush();
+  assert.equal(error,"Fixture unavailable");
+  assert.equal(gates(...b,result,storedRows).historyMatches,true);
+  assert.equal(gates(...b,result,storedRows).canExportHistory,false,"Failed read cannot authorize export of retained old rows");
+  cleanup();start(b);queued[2](success([]));await flush();
+  assert.equal(gates(...b,result,storedRows).canExportHistory,false,"Empty result cannot export");
+  cleanup();start(b);queued[3](success([{id:2}]));await flush();
+  assert.equal(gates(...b,result,storedRows).canExportHistory,true);
+  assert.equal(storedRows[0].id,2);
+  cleanup();start(a);cleanup();start(b);queued[5](success([{id:3}]));await flush();queued[4](success(rows));await flush();
+  assert.equal(storedRows[0].id,3);
+  assert.equal(gates(...b,result,storedRows).canExportHistory,true);
+  assert.ok(page.includes("onClick={exportPdf} disabled={!canExportHistory}"));
+  assert.ok(page.includes("const exportPdf=async()=>{if(!canExportHistory)return;"));
+  assert.ok(page.includes('{!historyMatches?<p role="status">'));
 }
 
 // SQLite requires integer LIMIT/OFFSET even when the HTTP query supplies a fraction.
