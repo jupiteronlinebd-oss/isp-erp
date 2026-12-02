@@ -242,7 +242,10 @@ async function adminAction(
                   a.target,
                   staff.staffId,
                   now,
-                  now + (a.op.startsWith("vault-") ? 7500000 : 120000),
+                  // ACS restart includes stop + cold startup health gates and heartbeat/ACK overhead.
+                  now + (a.op.startsWith("vault-") ? 7500000
+                    : a.target === "genieacs" && ["start", "stop", "restart"].includes(a.op) ? 750000
+                    : 120000),
                   tenant,
                   a.node,
                   tenant,

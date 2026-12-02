@@ -57,6 +57,13 @@ References:
 
 ## Installation and activation
 
+If no ACS exists, use the dedicated
+[`packages/genieacs-server`](../packages/genieacs-server/README.md) first-install
+package. It provisions persistent, authenticated MongoDB, direct-TLS CWMP and a
+loopback-only authenticated NBI proxy. It is a separate fixed service, not one
+of the ephemeral Container Hub profiles. The updated node advertises the
+`genieacs` lifecycle target only after that service is actually installed.
+
 1. Apply the additive `2026-12-02-customer-router-support.sql` migration through
    the existing reviewed release process, after the Collector host and customer
    inventory foundation is available. The feature remains OFF by default.
@@ -142,6 +149,12 @@ The effective concurrency is bounded by both ERP settings and local host policy.
 Busy queues can continue draining promptly, while idle nodes do no CPE polling.
 The execution window and actual device response times determine how much of a
 large batch completes; unexecuted/expired work must remain visible.
+
+TR-069 itself can still send periodic Inform messages. Account for and stagger
+that traffic when sizing the ACS; command concurrency does not eliminate it.
+CPE-to-ACS enrollment is separate from authenticated ACS-to-CPE connection-request
+reachability. Verify that path on the actual model before promising immediate
+restart; the executor does not leave a deferred restart queued indefinitely.
 
 ## Verification
 

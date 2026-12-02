@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "genieacs": {
+    "name": "genieacs",
+    "version": "1.2.16",
+    "tarball": "https://registry.npmjs.org/genieacs/-/genieacs-1.2.16.tgz",
+    "bytes": 783635,
+    "integrity": "sha512-dS2WybTLa3+jvJ/eR1UXuJDD8TCIIpGBS0LiHYPZlDrN7bWmjgVKx3NjQBmEl+rXTMncU43ECxNC3Es1ox2rHg==",
+    "sha256": "9b404aa81b94bff39158ebfde0c3b5c795a8eb307cd8e334f301a151c0056352",
+    "shasum": "b3eb453b6451c39f8f108eba95d674ccbf8b5229",
+    "verified_at": "2026-12-02T01:05:49.450041+00:00"
+  },
+  "node": {
+    "image": "docker.io/library/node:22.23.5-bookworm-slim",
+    "pinned_image": "docker.io/library/node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb",
+    "index_digest": "sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb",
+    "platforms": [
+      {
+        "os": "linux",
+        "architecture": "amd64",
+        "variant": null,
+        "digest": "sha256:d20a7b8b4184bf74fe77499b5460a3d69e582bc733d50287e40c3fe791764851"
+      },
+      {
+        "os": "linux",
+        "architecture": "arm64",
+        "variant": "v8",
+        "digest": "sha256:dbfc182a6fa77abdfded8170166d26879e4ed30401683c2e46f1acd5ba55805d"
+      }
+    ],
+    "verified_at": "2026-12-02T01:06:01.824151+00:00"
+  },
+  "mongo": {
+    "image": "docker.io/library/mongo:7.0.48-jammy",
+    "pinned_image": "docker.io/library/mongo@sha256:e0da75c955723fb6918111a60e3249079e5ea082c70038dcbc2f5fa32e29ab8c",
+    "index_digest": "sha256:e0da75c955723fb6918111a60e3249079e5ea082c70038dcbc2f5fa32e29ab8c",
+    "platforms": [
+      {
+        "os": "linux",
+        "architecture": "amd64",
+        "variant": null,
+        "digest": "sha256:b0a2eaadfed52aa4dab7b84d324f8d7ca3c6989793695aa9e05c81fe282642b0"
+      },
+      {
+        "os": "linux",
+        "architecture": "arm64",
+        "variant": "v8",
+        "digest": "sha256:73833ef4e14bb6838e0225c081ce83c38f6d9e604fc608929010ccd54a0a0818"
+      }
+    ],
+    "verified_at": "2026-12-02T01:06:01.823215+00:00"
+  },
+  "nginx": {
+    "image": "docker.io/library/nginx:1.30.8-trixie",
+    "pinned_image": "docker.io/library/nginx@sha256:755983e0e0e568e4c86297cc91485d7a6f9fb73e42d8a19cdba3eac9e8b8cfc9",
+    "index_digest": "sha256:755983e0e0e568e4c86297cc91485d7a6f9fb73e42d8a19cdba3eac9e8b8cfc9",
+    "platforms": [
+      {
+        "os": "linux",
+        "architecture": "amd64",
+        "variant": null,
+        "digest": "sha256:5fa52b9493ccae58b850274d6dcd64e4ec8cf6ab3d2db3120a3ea28aa01aef2a"
+      },
+      {
+        "os": "linux",
+        "architecture": "arm64",
+        "variant": "v8",
+        "digest": "sha256:5f00b1050bdfde3bca354d03619912a56b151ac332557cbd21256f89c2efd091"
+      }
+    ],
+    "verified_at": "2026-12-02T01:06:01.824639+00:00"
+  }
+}

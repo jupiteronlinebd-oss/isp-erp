@@ -31,7 +31,10 @@ APP = Path("/usr/local/lib/jupiter-collector-node")
 UNIT = "jupiter-collector-node.service"
 USER = "jupiter-collector-node"
 SERVICES = {"collector": "jupiterbd-oracle-host.service", "chr": "mikrotik-chr.service",
-            "messaging-bridge": "jupiter-collector-bridge.service"}
+            "messaging-bridge": "jupiter-collector-bridge.service", "genieacs": "jupiter-genieacs.service"}
+# ACS startup includes database/authentication health gates. A restart can spend
+# both the stack's 150-second stop budget and its 420-second start budget.
+GENIEACS_SERVICE_TIMEOUTS = {"start": 450, "stop": 180, "restart": 600}
 VAULT = {"vault-sync":"jupiter-collector-vault-backup.service","vault-restore-drill":"jupiter-collector-vault-restore.service"}
 PROFILES = ("syslog", "messaging", "radius")
 LIFECYCLE = ("create", "start", "stop", "remove")
@@ -702,7 +705,8 @@ def execute(job, policy, state):
         unit=SERVICES[target]
         if command([SYSTEMCTL,"show","-p","LoadState","--value",unit]).stdout.strip()!="loaded":
             raise ValueError("Service is not installed")
-        result=command([SYSTEMCTL,"--no-ask-password",op,unit])
+        timeout=GENIEACS_SERVICE_TIMEOUTS[op] if target=="genieacs" else 35
+        result=command([SYSTEMCTL,"--no-ask-password",op,unit],timeout=timeout)
         active=command([SYSTEMCTL,"is-active",unit]).stdout.strip()
         return result.returncode==0 and active==("inactive" if op=="stop" else "active"),"service state "+active
     if op.startswith("instance-") and target in PROFILES and target in policy.get("slots",[]):
@@ -763,7 +767,8 @@ def with_host_heartbeat(action, submit):
 
 
 def run_claim(job, policy, state, submit):
-    if job["operation"] not in VAULT:
+    long_service=job.get("target")=="genieacs" and job["operation"] in GENIEACS_SERVICE_TIMEOUTS
+    if job["operation"] not in VAULT and not long_service:
         return execute(job, policy, state)
     return with_host_heartbeat(lambda: execute(job, policy, state), submit)
 

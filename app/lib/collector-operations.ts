@@ -1,4 +1,4 @@
-export const nodeServices = ["collector", "chr", "messaging-bridge"] as const;
+export const nodeServices = ["collector", "chr", "messaging-bridge", "genieacs"] as const;
 export const instanceProfiles = ["radius", "syslog", "messaging"] as const;
 export const cpeOperations = ["cpe-inspect", "cpe-reboot", "cpe-wifi"] as const;
 export const hostOperations = [

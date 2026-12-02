@@ -68,6 +68,7 @@ class HostTests(unittest.TestCase):
             return types.SimpleNamespace(returncode=0,stdout="loaded" if argv[1]=="show" else "active")
         with patch.object(node,"command",side_effect=result) as call:
             self.assertEqual(node.execute({"operation":"restart","target":"chr"},{},Path(".")),(True,"service state active"))
+            self.assertEqual(call.call_args_list[1].kwargs,{"timeout":35})
             with self.assertRaises(ValueError):node.execute({"operation":"restart","target":"ssh"},{},Path("."))
             self.assertEqual(call.call_count,3)
 
@@ -83,6 +84,65 @@ class HostTests(unittest.TestCase):
             self.assertEqual(proof,vault.restore_sql(sql,root/"again.db"))
             sql.write_text("ATTACH DATABASE 'outside' AS external;\n")
             with self.assertRaises(Exception):vault.restore_sql(sql,root/"bad.db")
+
+    def test_genieacs_is_an_installed_service_not_an_arbitrary_container(self):
+        unit="jupiter-genieacs.service"
+        rules=node.rules()
+        grants=json.loads(rules.split("var allowed = ",1)[1].split(";\n",1)[0])
+        self.assertEqual(grants[unit],["start","stop","restart"])
+        self.assertNotIn("genieacs",node.PROFILES)
+        with patch.object(node,"command") as runner:
+            with self.assertRaises(ValueError):node.docker_slot("genieacs","create")
+            runner.assert_not_called()
+
+        def absent(argv,**_):
+            return types.SimpleNamespace(returncode=0,stdout="not-found")
+        with patch.object(node,"command",side_effect=absent) as runner:
+            self.assertNotIn("genieacs",node.installed_targets({}))
+            runner.reset_mock()
+            with self.assertRaisesRegex(ValueError,"not installed"):
+                node.execute({"operation":"start","target":"genieacs"},{},Path("."))
+            self.assertEqual(runner.call_count,1)
+            self.assertEqual(runner.call_args.args[0],[node.SYSTEMCTL,"show","-p","LoadState","--value",unit])
+
+        def loaded(argv,**_):
+            return types.SimpleNamespace(returncode=0,stdout="loaded" if argv[-1]==unit else "not-found")
+        with patch.object(node,"command",side_effect=loaded):
+            self.assertEqual(node.installed_targets({}),["genieacs"])
+
+        for op in ("start","stop","restart"):
+            active="inactive" if op=="stop" else "active"
+            def result(argv,**_):
+                self.assertEqual(argv[-1],unit)
+                return types.SimpleNamespace(returncode=0,stdout="loaded" if argv[1]=="show" else active)
+            with self.subTest(operation=op),patch.object(node,"command",side_effect=result) as runner:
+                self.assertEqual(node.execute({"operation":op,"target":"genieacs"},{},Path(".")),(True,"service state "+active))
+                self.assertEqual(runner.call_args_list[1].args[0],[node.SYSTEMCTL,"--no-ask-password",op,unit])
+                self.assertEqual(runner.call_args_list[1].kwargs,{"timeout":{"start":450,"stop":180,"restart":600}[op]})
+
+        with patch.object(node,"command",side_effect=[
+                types.SimpleNamespace(returncode=0,stdout="loaded"),
+                types.SimpleNamespace(returncode=1,stdout=""),
+                types.SimpleNamespace(returncode=3,stdout="failed")]):
+            self.assertEqual(node.execute({"operation":"start","target":"genieacs"},{},Path(".")),(False,"service state failed"))
+
+    def test_long_genieacs_lifecycle_reuses_heartbeat_without_extending_other_jobs(self):
+        submit=lambda _:None
+        jobs=[({"operation":op,"target":"genieacs"},True) for op in ("start","stop","restart")]
+        jobs.extend([({"operation":"vault-sync","target":"host"},True),
+                     ({"operation":"vault-restore-drill","target":"host"},True),
+                     ({"operation":"restart","target":"chr"},False),
+                     ({"operation":"start","target":"collector"},False),
+                     ({"operation":"start","target":"messaging-bridge"},False),
+                     ({"operation":"instance-create","target":"genieacs"},False),
+                     ({"operation":"deploy-now","target":"genieacs"},False)])
+        for job,long_running in jobs:
+            with self.subTest(job=job),patch.object(node,"execute",return_value=(True,"fixture")) as execute,\
+                    patch.object(node,"with_host_heartbeat",side_effect=lambda action,_submit:action()) as heartbeat:
+                self.assertEqual(node.run_claim(job,{},Path("."),submit),(True,"fixture"))
+                execute.assert_called_once_with(job,{},Path("."))
+                self.assertEqual(heartbeat.call_count,int(long_running))
+                if long_running:self.assertIs(heartbeat.call_args.args[1],submit)
 
     def test_slot_ownership_and_network(self):
         with tempfile.TemporaryDirectory() as tmp:

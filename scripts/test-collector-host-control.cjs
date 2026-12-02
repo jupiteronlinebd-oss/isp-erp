@@ -179,6 +179,8 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await admin({ ...ping, target: "2", phase: "challenge" })).status, 404);
   assert.equal((await admin({ ...ping, op: "restart", target: "chr", phase: "challenge" })).status, 409);
   assert.equal((await confirm(ping, await begin(ping))).status, 200);
+  const ordinaryLifetime = sql.prepare("SELECT expires_ms-created_ms AS lifetime FROM collector_host_actions WHERE operation='ping'").get();
+  assert.equal(ordinaryLifetime.lifetime, 120000);
   sql.exec("UPDATE collector_hosts SET last_seen_at=datetime('now','-5 minutes')");
   assert.equal((await machine({ op: "heartbeat", metrics: { cpu_percent: 12.5 } })).status, 200);
   assert.equal(
@@ -193,6 +195,51 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine(ack)).status, 200);
   assert.equal((await machine({ ...ack, ok: false })).status, 409);
+  // ACS lifecycle reuses the passkey-bound service lane; it is not a container install capability.
+  const { validAction, instanceProfiles } = mocks["./collector-operations"];
+  assert.equal(validAction("restart", "genieacs"), true);
+  assert.equal(validAction("instance-create", "genieacs"), false);
+  assert.equal(instanceProfiles.includes("genieacs"), false);
+  const acsIntent = { op: "restart", node: id, target: "genieacs" };
+  const acsPoll = (targets) => machine({ op: "poll", capabilities: ["start", "stop", "restart"], targets });
+  assert.equal((await acsPoll([])).status, 200);
+  assert.equal((await admin({ ...acsIntent, phase: "challenge" })).status, 409);
+  assert.equal((await acsPoll(["jupiter-genieacs.service"])).status, 400);
+  assert.equal((await acsPoll(["genieacs"])).status, 200);
+  const removedServiceChallenge = await begin(acsIntent);
+  await acsPoll([]);
+  assert.equal((await confirm(acsIntent, removedServiceChallenge)).status, 409);
+  await acsPoll(["genieacs"]);
+  boundTenant = "two";
+  assert.equal((await admin({ ...acsIntent, phase: "challenge" })).status, 404);
+  boundTenant = tenant;
+  const acsChallenge = await begin(acsIntent);
+  uv = false;
+  assert.equal((await confirm(acsIntent, acsChallenge)).status, 403);
+  uv = true;
+  const acsQueued = await confirm(acsIntent, acsChallenge);
+  assert.equal(acsQueued.status, 200);
+  const acsActionId = (await acsQueued.json()).id;
+  assert.equal(sql.prepare("SELECT expires_ms-created_ms AS lifetime FROM collector_host_actions WHERE id=?").get(acsActionId).lifetime,750000);
+  assert.equal((await confirm(acsIntent, acsChallenge)).status, 409);
+  const acsJob = (await (await acsPoll(["genieacs"])).json()).job;
+  assert.equal(acsJob.operation, "restart");
+  assert.equal(acsJob.target, "genieacs");
+  assert.equal((await (await acsPoll(["genieacs"])).json()).job, null);
+  assert.equal((await machine({ op: "ack", id: acsJob.id, lease: acsJob.lease, ok: true, result: "service state active" })).status, 200);
+  assert.equal(sql.prepare("SELECT status FROM collector_host_actions WHERE id=?").get(acsJob.id).status, "passed");
+  for (const operation of ["start", "stop"]) {
+    const intent = { ...acsIntent, op: operation };
+    const queued = await confirm(intent, await begin(intent));
+    assert.equal(queued.status, 200);
+    const queuedId = (await queued.json()).id;
+    const receipt = sql.prepare("SELECT created_ms,expires_ms FROM collector_host_actions WHERE id=?").get(queuedId);
+    assert.equal(receipt.expires_ms-receipt.created_ms,750000);
+    const claimed = (await (await acsPoll(["genieacs"])).json()).job;
+    assert.equal(claimed.id,queuedId);
+    assert.equal(claimed.expires_ms,receipt.expires_ms);
+    assert.equal((await machine({op:"ack",id:claimed.id,lease:claimed.lease,ok:true,result:"fixture completed"})).status,200);
+  }
   // The generic maintenance path must never claim or complete CPE support actions.
   const cpeId = crypto.randomUUID(), cpeLease = crypto.randomUUID();
   sql.prepare("INSERT INTO collector_host_actions(tenant_id,id,node_id,operation,target,staff_id,created_ms,expires_ms) VALUES(?,?,?,?,?,?,?,?)")
@@ -334,7 +381,7 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   objects.set(folder + "verified.sha256", "0".repeat(64));
   assert.equal((await download()).status, 409);
   console.log(
-    "PASS renewable enrollment, tenant/POP isolation, session/action-bound UV, busy heartbeat, single claim, ACK replay, revocation, immutable audit, one-time verified vault downloads and ingest evidence.",
+    "PASS renewable enrollment, tenant/POP isolation, session/action-bound UV, installed-only GenieACS lifecycle, busy heartbeat, single claim, ACK replay, revocation, immutable audit, one-time verified vault downloads and ingest evidence.",
   );
 })().catch((e) => {
   console.error(e);
