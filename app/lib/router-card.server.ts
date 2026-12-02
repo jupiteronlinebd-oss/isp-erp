@@ -7,6 +7,10 @@ type Source=Awaited<ReturnType<typeof workspacePolicy>>;
 type Health={mode:string;status:string;checked_at:string;public_ip:string|null;tunnel_ip:string|null;version:string|null};
 type Telemetry={version:string|null;cpu:number|null;total:number|null;free:number|null;uptime:string|null;seen:string};
 type Measurement=Partial<Telemetry>&{mode:string;checkedAt:string};
+// The agent poll writer deduplicates unchanged counts for five minutes. Allow
+// one 45-second agent liveness window for its next poll, independently of the
+// selected measurement interval; a live authenticated agent is still required.
+const ACTIVE_OBSERVATION_MAX_AGE_MS=(5*60+45)*1000;
 const ms=(s?:string|null)=>s?Date.parse(s.includes("T")?s:s.replace(" ","T")+"Z"):NaN;
 function newest(...dates:(string|null|undefined)[]){return dates.filter((s):s is string=>Number.isFinite(ms(s))&&ms(s)<=Date.now()).sort((a,b)=>ms(b)-ms(a))[0]??null}
 export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean):Promise<RouterCardData>{
@@ -58,7 +62,9 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
   let counts:SubscriberCounts|null=null;
   if(mayViewCounts&&monitoring&&policy.metrics.includes("active")){
     counts=collection.discovery&&row?.counts?JSON.parse(row.counts):{total:null,online:null,offline:null,disabled:null};
-    if(counts&&counts.total===null&&present("outbound_agent")&&fresh(row?.observed))counts.online=row?.active??null;
+    const observationAge=Date.now()-ms(row?.observed);
+    const agentSeen=legacy.find(l=>l.mode_key==="outbound_agent")?.last_seen_at??null;
+    if(counts&&counts.total===null&&present("outbound_agent")&&agentOnline(agentSeen)&&observationAge>=0&&observationAge<=ACTIVE_OBSERVATION_MAX_AGE_MS)counts.online=row?.active??null;
   }
   const online=Object.values(states).includes("Active")||fresh(seen)?true:seen||Object.values(states).includes("Offline")?false:null;
   return {states,online,seen:policy.metrics.includes("poll")?seen:null,metrics:data,counts};

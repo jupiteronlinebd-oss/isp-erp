@@ -15,7 +15,7 @@ const between = (start, end) => {
   return source.slice(i, j);
 };
 
-assert.ok(source.includes("agent_version") && source.includes("1.22"), "Current Router Agent version must be declared");
+assert.ok(source.includes("agent_version") && source.includes("1.23"), "Current Router Agent version must be declared");
 const upgrade = between("'  :if ([:len $scriptIds]=1) do={',", "'  } else={',");
 for (const marker of [
   "Existing Router Agent script endpoint did not match",
@@ -24,11 +24,11 @@ for (const marker of [
   "Existing Router Agent token format did not match",
   "Router Agent upgrade failed; previous script restored",
   "Agent source verification failed; original script restored",
-  "Router Agent updated to 1.22",
+  "Router Agent updated to 1.23",
 ]) assert.ok(upgrade.includes(marker), `Missing safe upgrade guard: ${marker}`);
 assert.ok(upgrade.includes("source=$newSource") && source.includes("installerSource(source)"), "Existing script must receive full current source, not token-only replacement");
 assert.ok(upgrade.includes("/system script set $scriptId source=$oldSource"), "Rollback must restore original source");
-for (const marker of ["/poll", "accounting_due", "/ack", "1.22"]) {
+for (const marker of ["/poll", "accounting_due", "/ack", "1.23"]) {
   assert.ok(upgrade.includes(marker), `Upgrade verification must check ${marker}`);
 }
 assert.ok(source.includes("Existing Router Agent scheduler was left unchanged."), "Preserve existing scheduler");
@@ -76,6 +76,7 @@ function decodedProgram(installer,name="newSource"){
   .map(line=>JSON.parse(line.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
 }
 const monitorProgram=decodedProgram(monitor),pppoeProgram=decodedProgram(pppoe);
+const standaloneProgram=decodedProgram(generators.buildMikrotikRouterAgentInstaller(controlToken,origin,null,"pppoe"));
 assert.equal(decodedProgram(both,"josPreparedMonitorSource"),monitorProgram,"Combined installer prepares the same monitor program once");
 assert.equal(decodedProgram(both,"josPreparedControlSource"),pppoeProgram,"Combined installer prepares the same control program once");
 assert.equal((both.match(/:local josPrepared(?:Monitor|Control)Source \(/g)||[]).length,2);
@@ -95,9 +96,11 @@ assert.ok(monitorProgram.indexOf('telemetry_clock_offset_invalid')<monitorProgra
 const snapshotLine=monitorProgram.split("\n").find(line=>line.startsWith(":local meta "));
 assert.ok(snapshotLine.startsWith(':local meta [:serialize to=json value={')&&snapshotLine.endsWith('options=json.no-string-conversion]'),"Snapshot metadata uses the typed serializer, not concatenated JSON");
 for(const field of ["identity","board_name","routeros_version","uptime"])
- assert.ok(snapshotLine.includes(field+'=[:tostr $'),"Snapshot string remains escaped text: "+field);
-for(const field of ["cpu_load=$cpu","free_memory=$free","total_memory=$total"])
+ assert.ok(snapshotLine.includes((field.includes("_")?JSON.stringify(field):field)+'=[:tostr $'),"Snapshot string remains escaped text: "+field);
+for(const field of ['"cpu_load"=$cpu','"free_memory"=$free','"total_memory"=$total'])
  assert.ok(snapshotLine.includes(field),"Snapshot measurement keeps its real numeric type: "+field);
+for(const field of ["event_id","event_type","board_name","routeros_version","cpu_load","free_memory","total_memory"])
+ assert.ok(snapshotLine.includes('"'+field+'"='),"Non-lowercase dictionary key follows RouterOS quoted-key syntax: "+field);
 assert.ok(monitorProgram.includes(':local token "'+monitorToken+'"'),"Existing independent telemetry credential is used only by its transport");
 assert.ok(monitorProgram.includes(':local controlToken "'+controlToken+'"'),"Discovery retains the canonical control credential");
 assert.ok(monitorProgram.includes('"Authorization: Bearer " . $controlToken'));
@@ -106,6 +109,40 @@ assert.ok(pppoeProgram.includes('value=($pollResult->"data") options=json.no-str
 assert.ok(pppoeProgram.includes(':serialize to=json value={results=$results} options=json.no-string-conversion'));
 assert.ok(pppoeProgram.includes('value=($ackResponse->"data") options=json.no-string-conversion'));
 assert.ok(pppoeProgram.includes('($ackAccepted+$ackFailed)!=[:len $results]'),"HTTP acceptance alone cannot certify every queued result");
+// Oracle CHR / RouterOS 7.24.5 demonstrated that ($rows,$dictionary) merges
+// dictionary keys: a single four-field ACK became an object with :len = 4.
+// Check the actual embedded programs, not a JS imitation of RouterOS arrays.
+function indexedRows(program,sites){
+ for(const [name,count] of Object.entries(sites)){
+  const append=':set ($'+name+'->[:len $'+name+']) ';
+  assert.equal(program.split(append).length-1,count,name+" keeps each dictionary as one nested row");
+  assert.ok(!program.includes(':set '+name+' ($'+name+','),name+" never concatenates dictionary keys");
+ }
+ assert.ok(!/:set (\w+) \(\$\1,\{/.test(program),"No remaining literal dictionary concatenation");
+}
+indexedRows(pppoeProgram,{activeRows:1,activeKickRows:1,capturedRows:1,results:1,inventoryPppoe:1,inventoryHotspot:1,inventoryProfiles:1,inventoryPools:1,inventoryQueues:1});
+indexedRows(standaloneProgram,{activeRows:1,activeKickRows:1,capturedRows:1,results:1,inventoryPppoe:1,inventoryHotspot:1,inventoryProfiles:1,inventoryPools:1,inventoryQueues:1,oltNeighbors:1,pingRows:1,discovered:2,pppoeBridgeRows:1});
+indexedRows(monitorProgram,{peers:1,leases:1,sessions:1,nets:2,queues:1,rules:1,discovered:2,pppoeBridgeRows:1});
+// RouterOS 7.24.5 also reproduced {event_id=...;event_type=...;cpu_load=0}
+// as [false,false,false]. Keys containing underscores must be quoted before
+// serialization; correct array nesting alone cannot preserve those fields.
+for(const [name,program] of [["control",pppoeProgram],["standalone control",standaloneProgram],["monitor",monitorProgram]]){
+ const bareKeys=[...program.matchAll(/[{;]\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*=/g)].map(match=>match[1]);
+ assert.deepEqual(bareKeys.filter(key=>!/^[a-z]+$/.test(key)),[],name+" contains no bare nonlowercase dictionary key");
+}
+for(const key of ["session_id","session_uptime","session_uptime_seconds","control_version","operation_token","profile_synced","profile_warning","ipam_binding"])
+ assert.ok(pppoeProgram.includes('"'+key+'"='),"Control wire field remains an explicit string key: "+key);
+for(const key of ["event_id","target_key","target_label","target_address","packet_loss"])
+ assert.ok(standaloneProgram.includes('"'+key+'"='),"Ping wire field remains an explicit string key: "+key);
+for(const program of [standaloneProgram,monitorProgram])for(const key of ["pppoe_bridge","pppoe_username","caller_id_mac","bridge_interface","vlan_id"])
+ assert.ok(program.includes('"'+key+'"='),"Discovery wire field remains an explicit string key: "+key);
+for(const marker of [':set ($byteCounters->$counterUser)',':set ($ipv6PrefixByUser->$ipv6Username)',':set ($ipv6AddressByUser->$ipv6NeighborUsername)',':set matching ($matching,$liveId)',':set finalActive ($finalActive,$activeId)',':local batchJson "["',':set batchJson ($batchJson . $recordJson)'])
+ assert.ok(pppoeProgram.includes(marker),"Dictionary lookups, scalar IDs and explicit accounting JSON remain unchanged: "+marker);
+assert.ok(pppoeProgram.includes(':local profileRows [/ppp profile print as-value'),"Native as-value profile rows already form a list");
+const referenceMonitor=monitorExports.buildMikrotikTelemetrySource(origin+"/api/network-ingest/23",monitorToken,"7");
+assert.ok(referenceMonitor.includes(':set peers ($peers,{')&&!referenceMonitor.includes(':set ($peers->[:len $peers])'),"Shared legacy/reference telemetry source is not rewritten");
+const changedBoundary=loadGenerator(source,{"./mikrotik-telemetry-source":{...monitorExports,buildMikrotikTelemetrySource:(...args)=>monitorExports.buildMikrotikTelemetrySource(...args).replace(':set peers ($peers,{',':set changedPeers ($peers,{')}});
+assert.throws(()=>changedBoundary.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken),/Canonical telemetry row boundary changed/,"Canonical adaptation must stop if the protected source contract changes");
 assert.ok(!pppoeProgram.includes('error=$commandError'),"Raw command diagnostics must not expose a password");
 const kickStart=pppoeProgram.indexOf(':if ($operation="kick") do={');
 const kickEnd=pppoeProgram.indexOf('  } else={\n  :onerror commandError',kickStart);
@@ -117,10 +154,10 @@ for(const marker of ['service]="pppoe"','session-id]]=$sessionId','[:len $matchi
 assert.ok(kickProgram.indexOf('[:len $matching]!=1')<kickProgram.indexOf('/ppp active remove $kickId'));
 assert.ok(kickProgram.indexOf('kick_not_verified')<kickProgram.indexOf('($result->"success") true'),"Kick needs post-removal evidence");
 assert.ok(!kickProgram.includes('enabled=')&&!kickProgram.includes('password='),"Kick ACK cannot certify permanent secret state");
-for(const marker of ['session_uptime_seconds=$sessionUptimeSeconds','[:typeof $sessionUptimeSeconds]!="num"','($sessionUptimeSeconds<3)','($sessionUptimeSeconds>315576000)','[:len $capturedRows]!=1','$kickId!=($captured->"id")','kick_snapshot_changed','kick_session_replaced'])
+for(const marker of ['"session_uptime_seconds"=$sessionUptimeSeconds','[:typeof $sessionUptimeSeconds]!="num"','($sessionUptimeSeconds<3)','($sessionUptimeSeconds>315576000)','[:len $capturedRows]!=1','$kickId!=($captured->"id")','kick_snapshot_changed','kick_session_replaced'])
  assert.ok(kickProgram.includes(marker),"Kick incarnation readback fence: "+marker);
 assert.ok(kickProgram.indexOf('kick_session_replaced')<kickProgram.indexOf('/ppp active remove $kickId'),"Uptime continuity is checked before the only removal");
-assert.ok(pppoeProgram.indexOf(':set activeKickRows')<pppoeProgram.indexOf(':local pollResult'),"The local session and router clocks are captured before the request");
+assert.ok(pppoeProgram.indexOf(':set ($activeKickRows->[:len $activeKickRows])')<pppoeProgram.indexOf(':local pollResult'),"The local session and router clocks are captured before the request");
 // Evaluate only the integer arithmetic emitted by the actual generator. This
 // checks the monotonic-time fence; it is not a RouterOS command interpreter.
 function integerExpression(expression,values){
@@ -170,16 +207,17 @@ assert.ok(pppoeProgram.indexOf(':local inventoryAllowed')<pppoeProgram.indexOf('
 assert.ok(inventoryProgram.includes('(($item->"service")="pppoe") || (($item->"service")="any")'));
 assert.ok(!/password|caller-id|caller_id/.test(inventoryProgram),"Read-only inventory excludes passwords and MAC values");
 assert.ok(inventoryProgram.includes('version=1;complete=true;pppoe=')&&inventoryProgram.includes('options=json.no-string-conversion'));
-assert.ok(pppoeProgram.includes('name=[:tostr $activeName];session_id='),"Complete active snapshot includes captured session identity");
-assert.ok(pppoeProgram.includes(':local activeUptime [/ppp active get $activeId uptime]')&&pppoeProgram.includes('session_uptime=[:tostr $activeUptime]'),"Session incarnation evidence carries the same captured RouterOS uptime as the local fence");
+assert.ok(pppoeProgram.includes('name=[:tostr $activeName];"session_id"='),"Complete active snapshot includes captured session identity");
+assert.ok(pppoeProgram.includes(':local activeUptime [/ppp active get $activeId uptime]')&&pppoeProgram.includes('"session_uptime"=[:tostr $activeUptime]'),"Session incarnation evidence carries the same captured RouterOS uptime as the local fence");
 const pollBodies=pppoeProgram.split("\n").filter(line=>/:(?:local|set) pollBody (?:\(|")/.test(line));
 assert.ok(pollBodies.length>=3&&pollBodies.every(line=>line.includes('pppoe_operations_version')),"Every normal and fallback poll declares the new typed operation capability");
+assert.ok(pollBodies.every(line=>line.includes('1.23')&&line.includes('pppoe_operations_version'+String.fromCharCode(92)+'":1')),"Every fallback identifies the fixed agent while preserving operation protocol version 1");
 const completeMarker=String.fromCharCode(92)+'"active_sessions_complete'+String.fromCharCode(92)+'":true';
 for(const body of pollBodies){
  assert.equal(body.includes(completeMarker),body.includes('$activeJson'),"Only a complete successfully read active list may prove absence");
  if(!body.includes('$activeJson'))assert.ok(!body.includes('active_sessions_complete'),"Heartbeat fallback cannot create a new session incarnation");
 }
-assert.ok(pppoeProgram.indexOf('session_uptime=')<pppoeProgram.indexOf(':local pollBody'),"All active reads finish before a complete list can be uploaded");
+assert.ok(pppoeProgram.indexOf('"session_uptime"=')<pppoeProgram.indexOf(':local pollBody'),"All active reads finish before a complete list can be uploaded");
 for(const identifier of ["username","sessionId","eventId","sampleTime","completeId"])
  assert.ok(pppoeProgram.includes(':serialize to=json value=$'+identifier+' options=json.no-string-conversion'),"Accounting identity remains a string: "+identifier);
 const compatibility=legacy.buildPppoeAgentTerminalInstaller(23,monitorToken,"fixture",origin);

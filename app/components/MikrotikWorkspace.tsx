@@ -4,6 +4,7 @@ import {NeighborTable} from "./NeighborTable";
 import {MikrotikRouterForm,routerJson} from "./MikrotikRouterForm";
 import MikrotikOneLineInstaller from "./MikrotikOneLineInstaller";
 import RouterSnmpInstallSettings from "./RouterSnmpInstallSettings";
+import {RouterCollectionSettings} from "./RouterCollectionSettings";
 import {useEffect,useRef,useState,type ReactNode} from "react";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
 import {metricLabels,transports,workspaceTabs,type SyncPolicy,type WorkspaceTab} from "../lib/mikrotik-workspace";
@@ -129,6 +130,7 @@ export function MikrotikWorkspace(props:Props){
     queueInstaller(null);void openInstaller(newInstallerId);
   },[newInstallerId,props.canManage,props.routers]);
   const [snmpId,editSnmp]=useState<number|null>(null);
+  const [collectionId,editCollection]=useState<number|null>(null);
   const [macBinding,editMacBinding]=useState<{routerId:number;row:ResultRow}|null>(null);
   const [moving,move]=useState(false),[page,setPage]=useState(0);
   const [routerId,choose]=useState<number|null>(null),[tab,setTab]=useState<WorkspaceTab>("routers"),[snapshot,cache]=useState<Record<number,Snapshot>>({});
@@ -147,6 +149,7 @@ export function MikrotikWorkspace(props:Props){
   const current=props.routers.find(r=>r.id===routerId&&r.is_active===1)?.id??props.routers.find(r=>r.is_active===1)?.id;
   const visible=routerId==null?props.routers:props.routers.filter(r=>r.id===routerId);
   const settings=current?snapshot[current]:null;
+  const collectionRouter=props.canManage?props.routers.find(r=>r.id===collectionId&&r.can_edit&&r.is_active===1):undefined;
   useEffect(()=>{
     const ctrl=new AbortController();let cancelled=false;
     cache({});loadFail("");
@@ -191,7 +194,7 @@ export function MikrotikWorkspace(props:Props){
       {routerId===r.id&&s&&(s.collection.ping||s.collection.graph)&&<RouterLiveReadings key={r.id} id={r.id} interval={s.policy.interval}/>}
       {s?.card?<RouterCardReadings data={s.card} modes={s.policy.routes.filter(m=>m.enabled).map(m=>({key:m.key,label:transports[m.key]}))} interval={s.policy.interval}/>:s&&<><div className="mk-w-pills">{s.policy.routes.filter(m=>m.enabled).map(m=>{const state=s.legacy.find(l=>l.mode_key===m.key),probe=s.health.find(h=>h.mode===m.key);
         return <span className="mk-w-pill" key={m.key}>{transports[m.key]} · {m.key==="api"&&s.collector?s.collector.state+" · "+localTime(s.collector.checked_at):probe?probe.status+" · "+localTime(probe.checked_at):state?.health_status?.replaceAll("_"," ")??"Unverified"}{m.key==="outbound_agent"&&r.router_agent_version?" · v"+r.router_agent_version:""}{state?.is_active_route?" · Active path":""}</span>})}</div>{details(r,s)}</>}
-      {props.canManage&&r.can_edit&&r.is_active===1&&<footer><button onClick={()=>setRecordForm(r.id)}>Edit router</button>{s?.rights.edit&&<><button onClick={()=>edit(r.id)}>Modes &amp; priorities</button>
+      {props.canManage&&r.can_edit&&r.is_active===1&&<footer><button onClick={()=>setRecordForm(r.id)}>Edit router</button><button data-menu-key="mikrotik-discovery-settings" onClick={()=>editCollection(r.id)}>Discovery &amp; Monitoring</button>{s?.rights.edit&&<><button onClick={()=>edit(r.id)}>Modes &amp; priorities</button>
         {s.rights.assign&&s.collection.monitoring&&s.policy.routes.some(m=>m.key==="snmp"&&m.enabled)&&<button onClick={()=>editSnmp(r.id)}>SNMP settings</button>}
         {s.policy.routes.some(m=>m.enabled)&&<button disabled={busy} onClick={()=>act(r.id,"test")}>Test connection</button>}
         {s.policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)&&<button onClick={()=>void openInstaller(r.id)}>1-Line Installer</button>}
@@ -223,6 +226,7 @@ export function MikrotikWorkspace(props:Props){
       setRecordForm(null);report("Router saved.");void props.onRefresh().then(()=>{refresh(n=>n+1);if(enrolled)queueInstaller(id)}).catch(()=>report("Router saved. Refresh to load its current status."));
     }}/>{typeof recordForm==="number"&&<button onClick={()=>{const id=recordForm;setRecordForm(null);props.onEdit(id)}}>Advanced connection settings</button>}</WorkspaceDialog>}
     {visibleInstall&&<WorkspaceDialog title="1-Line MikroTik Installer" close={closeInstaller}><RouterEnrollment pair={visibleInstall}/></WorkspaceDialog>}
+    {collectionRouter&&<WorkspaceDialog title="Discovery & Monitoring" close={()=>{editCollection(null);refresh(n=>n+1)}}><RouterCollectionSettings key={collectionRouter.id} kind="inventory" id={collectionRouter.id} name={collectionRouter.name} canManage/></WorkspaceDialog>}
     {macBinding&&<WorkspaceDialog title="PPPoE MAC binding" close={()=>editMacBinding(null)}><PppoeMacBindingForm row={macBinding.row} save={async callerId=>{
       const result=await post(macBinding.routerId,"pppoe-caller-id",{customer_id:macBinding.row.id,expected_version:macBinding.row.control_version??0,request_id:crypto.randomUUID(),caller_id:callerId});
       editMacBinding(null);report(result.message);refresh(n=>n+1);

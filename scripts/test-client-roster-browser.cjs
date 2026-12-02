@@ -221,6 +221,59 @@ async function checkRemoteIpLinks(page) {
   assert.equal(await rows.locator('a[data-menu-key="client-remote-ip"]:visible').count(),3);
   assert.equal(await rows.locator('svg[data-brand="whatsapp"]').count(),5,'Each permitted phone uses the real local WhatsApp icon');
 }
+async function assertConnectionFill(page,indicator,expected,message){
+  // The list pill animates its track color. Await the final computed color,
+  // rather than treating an intermediate animation frame as a wrong state.
+  await page.waitForFunction(({element,color})=>getComputedStyle(element).backgroundColor===color,
+    {element:await indicator.elementHandle(),color:expected},{timeout:3000});
+  assert.equal(await indicator.evaluate(element=>getComputedStyle(element).backgroundColor),expected,message);
+}
+async function assertPillGeometry(button,desired){
+  await button.evaluate(async element=>{await Promise.all(element.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));});
+  const shape=await button.evaluate(element=>{
+    const knob=element.querySelector('.connection-pill-knob'),label=element.querySelector('.connection-pill-label');
+    const box=element.getBoundingClientRect(),k=knob.getBoundingClientRect(),l=label.getBoundingClientRect();
+    const progress=element.querySelector('.connection-pill-progress')?.getBoundingClientRect();
+    return {direction:getComputedStyle(element).direction,text:label.textContent,checked:element.getAttribute('aria-checked'),
+      width:box.width,height:box.height,knobWidth:k.width,knobHeight:k.height,knobLeft:k.left-box.left,knobRight:k.right-box.left,
+      labelLeft:l.left-box.left,labelRight:l.right-box.left,knobColor:getComputedStyle(knob).backgroundColor,
+      state:element.dataset.connectionState,busy:element.getAttribute('aria-busy'),scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,
+      progress:progress?{left:progress.left-box.left,right:progress.right-box.left,top:progress.top-box.top,bottom:progress.bottom-box.top}:null,
+      mobile:matchMedia('(max-width:760px)').matches};
+  });
+  assert.equal(shape.direction,'ltr','The pill retains physical LTR direction even in an RTL container');
+  assert.equal(shape.text,desired.toUpperCase());assert.equal(shape.checked,String(desired==='on'));
+  assert.equal(shape.knobColor,'rgb(255, 255, 255)','The state knob stays white in both themes and pending state');
+  assert.equal(shape.knobWidth,shape.knobHeight,'The knob remains circular');
+  assert.equal(shape.width,shape.mobile?98:88);assert.equal(shape.height,shape.mobile?44:34);
+  assert.ok(shape.knobLeft>0&&shape.knobRight<shape.width,'The knob remains inside its track');
+  assert.ok(shape.scrollWidth<=shape.clientWidth+1,'The pill and its pending cue do not enlarge scrollable control width');
+  if(shape.state==='pending'){
+    assert.equal(shape.busy,'true');assert.ok(shape.progress,'Pending remains visibly indicated');
+    assert.ok(shape.progress.left>=0&&shape.progress.right<=shape.width&&shape.progress.top>=0&&shape.progress.bottom<=shape.height,'The pending dot stays inside the pill');
+  }
+  if(desired==='on')assert.ok(shape.labelRight<shape.knobLeft,'ON text stays on the physical left and white knob on the right');
+  else assert.ok(shape.knobRight<shape.labelLeft,'OFF white knob stays on the physical left and text on the right');
+}
+async function checkConnectionPills(page){
+  const rows=page.locator('table.client-roster-table tbody>tr'),container=page.locator('.customers-page');
+  const previousDirection=await container.getAttribute('dir');
+  const scroll=await page.evaluate(()=>({x:scrollX,y:scrollY}));
+  try{
+    for(const direction of ['ltr','rtl']){
+      await container.evaluate((element,value)=>element.setAttribute('dir',value),direction);
+      for(const [index,desired,state,fill] of [[0,'on','on','rgb(4, 120, 87)'],[1,'off','off','rgb(181, 61, 76)'],[2,'on','pending','rgb(100, 116, 139)']]){
+        const button=rows.nth(index).locator('button.connection-pill');
+        await button.scrollIntoViewIfNeeded();await rows.nth(index).locator(`button[data-connection-state="${state}"]`).waitFor();
+        await assertConnectionFill(page,button,fill,'Acknowledged ON/OFF uses green/red while a pending request remains neutral');
+        await assertPillGeometry(button,desired);
+      }
+    }
+  }finally{
+    await container.evaluate((element,value)=>value===null?element.removeAttribute('dir'):element.setAttribute('dir',value),previousDirection);
+    await page.evaluate(position=>scrollTo(position.x,position.y),scroll);await settleLayout(page);
+  }
+}
 async function checkDirectConnectionToggle(page,label){
   const row=page.locator('table.client-roster-table tbody>tr').first(),button=row.locator('button[role="switch"]');
   await button.scrollIntoViewIfNeeded();await row.locator('button[data-connection-state="on"]').waitFor();
@@ -231,7 +284,10 @@ async function checkDirectConnectionToggle(page,label){
   assert.equal(await page.locator('dialog[open]').count(),0,'A single Internet ON/OFF click never opens an application confirmation');
   assert.equal(requests.length,1,'One click submits one guarded router request');
   assert.deepEqual(requests[0].body,{customer_id:1,desired_state:'off',expected_version:7});
-  assert.equal(await button.locator('span').nth(1).evaluate(element=>getComputedStyle(element).backgroundColor),'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  const pill=await button.locator('.connection-pill-knob').count()===1;
+  const pendingIndicator=pill?button:button.locator('span').nth(1);
+  await assertConnectionFill(page,pendingIndicator,'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  if(pill){await assertPillGeometry(button,'off');assert.equal(await button.getAttribute('aria-busy'),'true','A queued list request remains accessible as pending');}
   assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
   await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
 }
@@ -710,7 +766,7 @@ async function main() {
         await dialog.getByRole('button',{name:'Router connection settings',exact:true}).click();
         await form.getByLabel('Router name',{exact:true}).waitFor();
         assert.equal(await form.getByLabel('Router name',{exact:true}).inputValue(),'DEMO Core-PPPoE');
-        assert.equal(await form.getByRole('checkbox',{name:'2-Script Agent',exact:true}).count(),1);
+        assert.equal(await form.getByRole('checkbox',{name:'Router Agent',exact:true}).count(),1);
         await form.getByRole('button',{name:'Cancel',exact:true}).click();
         if(width===1536&&theme==='light'){
           await page.goto(origin+'/?page=router-settings#https-router-setup');
@@ -816,6 +872,7 @@ async function main() {
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
         }
+        if(name==='customers')await checkConnectionPills(page);
         if(width===1440||width===390){
           await checkRemoteIpLinks(page);
           await checkMenus(page,name,label);

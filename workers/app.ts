@@ -640,12 +640,27 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   // Per-router abuse protection: supports the normal heartbeat cadence plus bounded device events.
   const rate=await env.DB.prepare("INSERT INTO network_ingest_rate_limits (router_id,window_started_at,request_count) VALUES (?,unixepoch(),1) ON CONFLICT(router_id) DO UPDATE SET request_count=CASE WHEN window_started_at<=unixepoch()-60 THEN 1 ELSE request_count+1 END,window_started_at=CASE WHEN window_started_at<=unixepoch()-60 THEN unixepoch() ELSE window_started_at END RETURNING request_count").bind(routerId).first<{request_count:number}>();
   if(Number(rate?.request_count||0)>180)return Response.json({success:false,error:"Router telemetry rate limit exceeded. Retry shortly."},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
+  // Diagnostics remain behind authentication and the existing per-router rate
+  // limit. Only fixed reason codes and field names may enter a warning/response.
+  const payloadErrors={
+    missing_request_body:"Request body is required.",
+    empty_request_body:"Invalid JSON.",
+    request_body_read_failed:"Unable to read request body.",
+    invalid_request_utf8:"Request body must be valid UTF-8.",
+    invalid_request_json:"Invalid JSON.",
+    invalid_event_envelope:"Invalid event_id, event_type, or timestamp."
+  } as const;
+  type PayloadField="body"|"event_id"|"event_type"|"timestamp";
+  const rejectPayload=(code:keyof typeof payloadErrors,fields:PayloadField[])=>{
+    console.warn("Router telemetry payload rejected",{routerId,code,fields});
+    return Response.json({success:false,error:payloadErrors[code],error_code:code,invalid_fields:fields},{status:400});
+  };
   const contentType=request.headers.get("Content-Type")||"";
   if(contentType.split(";")[0].trim().toLowerCase()!=="application/json")return Response.json({success:false,error:"Content-Type must be application/json."},{status:415});
   const maxBytes=ipamOnly?49152:8192;
   const declaredLength=Number(request.headers.get("Content-Length")||0);
   if(declaredLength>maxBytes)return Response.json({success:false,error:"Payload too large."},{status:413});
-  if(!request.body)return Response.json({success:false,error:"Request body is required."},{status:400});
+  if(!request.body)return rejectPayload("missing_request_body",["body"]);
   const reader=request.body.getReader();
   const chunks:Uint8Array[]=[];let totalBytes=0;
   try{
@@ -655,11 +670,12 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
       if(totalBytes>maxBytes){await reader.cancel();return Response.json({success:false,error:"Payload too large."},{status:413});}
       chunks.push(part.value);
     }
-  }catch{return Response.json({success:false,error:"Unable to read request body."},{status:400});}
+  }catch{return rejectPayload("request_body_read_failed",["body"]);}
+  if(totalBytes===0)return rejectPayload("empty_request_body",["body"]);
   const bytes=new Uint8Array(totalBytes);let offset=0;
   for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-  let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return Response.json({success:false,error:"Request body must be valid UTF-8."},{status:400});}
-  let body:any;try{body=JSON.parse(raw);}catch{return Response.json({success:false,error:"Invalid JSON."},{status:400});}
+  let raw:string;try{raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{return rejectPayload("invalid_request_utf8",["body"]);}
+  let body:any;try{body=JSON.parse(raw);}catch{return rejectPayload("invalid_request_json",["body"]);}
   let frozenSnapshot=false;
   if(!ipamOnly&&agent&&frozenIngressEnabled(env as FrozenIngestEnv,request)&&body?.event_type==="heartbeat"&&!Object.hasOwn(body,"event_id")){
     const normalized=await normalizeFrozenHeartbeat(env as FrozenIngestEnv,request,routerId,body);
@@ -670,8 +686,11 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
   const eventType=String(body?.event_type||"");
   const sourceTimestamp=typeof body?.timestamp==="string"?body.timestamp:"";
   const parsedTimestamp=Date.parse(sourceTimestamp);
-  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId)||!(ipamOnly?["ipam"]:["heartbeat","device_status","traffic_sample","router_snapshot","ping_sample","link_status"]).includes(eventType)||!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)
-    return Response.json({success:false,error:"Invalid event_id, event_type, or timestamp."},{status:400});
+  const envelopeFields:PayloadField[]=[];
+  if(!/^[A-Za-z0-9._:-]{8,100}$/.test(eventId))envelopeFields.push("event_id");
+  if(!(ipamOnly?["ipam"]:["heartbeat","device_status","traffic_sample","router_snapshot","ping_sample","link_status"]).includes(eventType))envelopeFields.push("event_type");
+  if(!Number.isFinite(parsedTimestamp)||Math.abs(Date.now()-parsedTimestamp)>5*60*1000)envelopeFields.push("timestamp");
+  if(envelopeFields.length)return rejectPayload("invalid_event_envelope",envelopeFields);
   if(ipamOnly){
     const result=await recordIpam(env.DB,routerId,body,parsedTimestamp,eventId,new Date(parsedTimestamp).toISOString());
     return result?Response.json({success:true,accepted:result.meta.changes>0,changed:result.changed}):Response.json({error:"IPAM is disabled or the sample is invalid."},{status:422});
@@ -699,13 +718,28 @@ async function handleNetworkIngest(request:Request,env:Env,routerId:number,ipamO
     if(!/^[^\u0000-\u001F\u007F]{1,64}$/.test(interfaceName)||!Number.isFinite(rxBps)||rxBps<0||rxBps>1000000000000||!Number.isFinite(txBps)||txBps<0||txBps>1000000000000)return Response.json({success:false,error:"traffic_sample requires interface_name and valid rx_bps/tx_bps."},{status:400});
     inserted=await env.DB.prepare("INSERT OR IGNORE INTO network_traffic_samples (router_id,event_id,interface_name,rx_bps,tx_bps,source_timestamp) VALUES (?,?,?,?,?,?)").bind(routerId,eventId,interfaceName,rxBps,txBps,isoTimestamp).run();
   }else if(eventType==="router_snapshot"){
-    const identity=typeof body?.identity==="string"?body.identity.trim().slice(0,64):"";
-    const board=typeof body?.board_name==="string"?body.board_name.trim().slice(0,80):"";
-    const version=typeof body?.routeros_version==="string"?body.routeros_version.trim().slice(0,40):"";
-    const uptime=typeof body?.uptime==="string"?body.uptime.trim().slice(0,80):"";
+    // RouterOS metadata is display text, not an executable identifier. Preserve
+    // printable Unicode and punctuation without truncating or hiding controls.
+    const metadata=(value:unknown,limit:number):string|null=>{
+      if(value==null)return "";
+      if(typeof value!=="string"||value.length>limit||/[\u0000-\u001F\u007F-\u009F\u2028\u2029\uD800-\uDFFF]/u.test(value))return null;
+      return value.trim();
+    };
+    const identity=metadata(body?.identity,64),board=metadata(body?.board_name,80);
+    const version=metadata(body?.routeros_version,40),uptime=metadata(body?.uptime,80);
     const cpu=Number(body?.cpu_load),free=Number(body?.free_memory),total=Number(body?.total_memory);
-    if((identity&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,64}$/.test(identity))||(board&&!/^[A-Za-z0-9 _.,:@()+_\/-]{1,80}$/.test(board))||(version&&!/^[A-Za-z0-9._+() -]{1,40}$/.test(version))||(uptime&&!/^[A-Za-z0-9 dhmsw:,.+-]{1,80}$/.test(uptime))||!Number.isFinite(cpu)||cpu<0||cpu>100||!Number.isSafeInteger(free)||free<0||!Number.isSafeInteger(total)||total<0||free>total)
-      return Response.json({success:false,error:"router_snapshot contains invalid metadata."},{status:400});
+    const invalidFields:string[]=[];
+    for(const [field,value] of [["identity",identity],["board_name",board],["routeros_version",version],["uptime",uptime]] as const){
+      if(value===null)invalidFields.push(field);
+    }
+    if(!Number.isFinite(cpu)||cpu<0||cpu>100)invalidFields.push("cpu_load");
+    if(!Number.isSafeInteger(free)||free<0||free>total)invalidFields.push("free_memory");
+    if(!Number.isSafeInteger(total)||total<0||free>total)invalidFields.push("total_memory");
+    if(invalidFields.length){
+      const code="invalid_router_snapshot_metadata";
+      console.warn("Router telemetry snapshot rejected",{routerId,code,fields:invalidFields});
+      return Response.json({success:false,error:"router_snapshot contains invalid metadata.",error_code:code,invalid_fields:invalidFields},{status:400});
+    }
     inserted=await env.DB.prepare("INSERT INTO network_router_telemetry (router_id,event_id,identity,board_name,routeros_version,uptime,cpu_load,free_memory,total_memory,source_timestamp,received_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(router_id) DO UPDATE SET event_id=excluded.event_id,identity=excluded.identity,board_name=excluded.board_name,routeros_version=excluded.routeros_version,uptime=excluded.uptime,cpu_load=excluded.cpu_load,free_memory=excluded.free_memory,total_memory=excluded.total_memory,source_timestamp=excluded.source_timestamp,received_at=datetime('now')"+(frozenSnapshot?" WHERE network_router_telemetry.source_timestamp<excluded.source_timestamp":"")).bind(routerId,eventId,identity||null,board||null,version||null,uptime||null,cpu,free,total,isoTimestamp).run();
   }else if(eventType==="ping_sample"){
     const target=String(body?.target_key||"").toLowerCase();

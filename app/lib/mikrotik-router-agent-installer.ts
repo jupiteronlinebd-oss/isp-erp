@@ -80,7 +80,7 @@ function discoveryLines():string[]{
     '      :set jbdNeighborOffset $stop',
     '      :foreach peer in=$chunk do={',
     '        :if ($n<60) do={',
-    '          :set discovered ($discovered,{source="lldp_mndp";address=[:tostr ($peer->"address")];mac=[:tostr ($peer->"mac-address")];identity=[:tostr ($peer->"identity")];platform=[:tostr ($peer->"platform")];interface=[:tostr ($peer->"interface")]})',
+    '          :set ($discovered->[:len $discovered]) {source="lldp_mndp";address=[:tostr ($peer->"address")];mac=[:tostr ($peer->"mac-address")];identity=[:tostr ($peer->"identity")];platform=[:tostr ($peer->"platform")];interface=[:tostr ($peer->"interface")]}',
     '          :set n ($n+1)',
     '        }',
     '      }',
@@ -97,7 +97,7 @@ function discoveryLines():string[]{
     '        :if ($a<60) do={',
     '          :local hw [:tostr ($arp->"mac-address")]',
     '          :if ([:len $hw]>0) do={',
-    '            :set discovered ($discovered,{source="arp";address=[:tostr ($arp->"address")];mac=$hw;identity="";platform="";interface=[:tostr ($arp->"interface")]})',
+    '            :set ($discovered->[:len $discovered]) {source="arp";address=[:tostr ($arp->"address")];mac=$hw;identity="";platform="";interface=[:tostr ($arp->"interface")]}',
     '            :set a ($a+1)',
     '          }',
     '        }',
@@ -122,12 +122,12 @@ function discoveryLines():string[]{
     '          :set bridgeInterface [:tostr [/interface bridge host get $bridgeHost on-interface]]',
     '          :set vlanId [:tostr [/interface bridge host get $bridgeHost vid]]',
     '        }',
-    '        :set pppoeBridgeRows ($pppoeBridgeRows,{pppoe_username=$pppName;caller_id_mac=$callerMac;bridge_interface=$bridgeInterface;vlan_id=$vlanId})',
+    '        :set ($pppoeBridgeRows->[:len $pppoeBridgeRows]) {"pppoe_username"=$pppName;"caller_id_mac"=$callerMac;"bridge_interface"=$bridgeInterface;"vlan_id"=$vlanId}',
     '      }',
     '  }',
     '  :set jbdBridgeOffset $end',
     '} do={ :log warning "Optional PPPoE bridge mapping read unavailable" }',
-    ':local discoveryBody [:serialize to=json value={records=$discovered;pppoe_bridge=$pppoeBridgeRows} options=json.no-string-conversion]',
+    ':local discoveryBody [:serialize to=json value={records=$discovered;"pppoe_bridge"=$pppoeBridgeRows} options=json.no-string-conversion]',
     '    :if ([:len $discoveryBody]<60000) do={',
     '      :onerror discoveryPostError in={ /tool fetch url=($api . "/discovery") http-method=post http-header-field=$headers http-data=$discoveryBody output=none check-certificate=yes } do={ :log warning ("Optional discovery upload failed: " . $discoveryPostError) }',
     '    }',
@@ -151,28 +151,28 @@ function inventoryLines():string[]{
   :foreach item in=[/ppp secret print as-value proplist=name,profile,disabled,service] do={
    :if ((($item->"service")="pppoe") || (($item->"service")="any")) do={
     :if (([:len $inventoryPppoe]>=500) || ([:typeof ($item->"disabled")]!="bool")) do={ :error "inventory_unverified" }
-    :set inventoryPppoe ($inventoryPppoe,{name=[:tostr ($item->"name")];profile=[:tostr ($item->"profile")];disabled=($item->"disabled");service=[:tostr ($item->"service")]})
+    :set ($inventoryPppoe->[:len $inventoryPppoe]) {name=[:tostr ($item->"name")];profile=[:tostr ($item->"profile")];disabled=($item->"disabled");service=[:tostr ($item->"service")]}
    }
   }
   :local inventoryHotspot [:toarray ""]
   :foreach item in=[/ip hotspot user print as-value proplist=name,profile,disabled] do={
    :if (([:len $inventoryHotspot]>=500) || ([:typeof ($item->"disabled")]!="bool")) do={ :error "inventory_unverified" }
-   :set inventoryHotspot ($inventoryHotspot,{name=[:tostr ($item->"name")];profile=[:tostr ($item->"profile")];disabled=($item->"disabled")})
+   :set ($inventoryHotspot->[:len $inventoryHotspot]) {name=[:tostr ($item->"name")];profile=[:tostr ($item->"profile")];disabled=($item->"disabled")}
   }
   :local inventoryProfiles [:toarray ""]
   :foreach item in=[/ppp profile print as-value proplist=name] do={
    :if ([:len $inventoryProfiles]>=500) do={ :error "inventory_limit" }
-   :set inventoryProfiles ($inventoryProfiles,{name=[:tostr ($item->"name")]})
+   :set ($inventoryProfiles->[:len $inventoryProfiles]) {name=[:tostr ($item->"name")]}
   }
   :local inventoryPools [:toarray ""]
   :foreach item in=[/ip pool print as-value proplist=name] do={
    :if ([:len $inventoryPools]>=500) do={ :error "inventory_limit" }
-   :set inventoryPools ($inventoryPools,{name=[:tostr ($item->"name")]})
+   :set ($inventoryPools->[:len $inventoryPools]) {name=[:tostr ($item->"name")]}
   }
   :local inventoryQueues [:toarray ""]
   :foreach item in=[/queue simple print as-value proplist=name] do={
    :if ([:len $inventoryQueues]>=500) do={ :error "inventory_limit" }
-   :set inventoryQueues ($inventoryQueues,{name=[:tostr ($item->"name")]})
+   :set ($inventoryQueues->[:len $inventoryQueues]) {name=[:tostr ($item->"name")]}
   }
   :local inventory {version=1;complete=true;pppoe=$inventoryPppoe;hotspot=$inventoryHotspot;profile=$inventoryProfiles;pool=$inventoryPools;queue=$inventoryQueues}
   :local inventoryJson [:serialize to=json value=$inventory options=json.no-string-conversion]
@@ -183,6 +183,8 @@ function inventoryLines():string[]{
 }
 
 function routerAgentSourceLines(token: string, api: string, includePing: boolean): string[] {
+  // Comma concatenation flattens a RouterOS dictionary into its parent array.
+  // Append row objects by index so JSON arrays and receipt counts retain rows.
   const lines = [
     ':if ([:len [/system script job find where script="jos-erp-router-agent"]] > 1) do={ :return }',
     ':local token "' + token + '"',
@@ -200,8 +202,8 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '    :local activeUptime [/ppp active get $activeId uptime]',
     '    :local activeClock [/system resource get uptime]',
     '    :if (([:typeof $activeUptime]!="time") || ([:typeof $activeClock]!="time")) do={ :error "pppoe_session_clock_invalid" }',
-    '    :set activeRows ($activeRows,{name=[:tostr $activeName];session_id=$activeSessionId;session_uptime=[:tostr $activeUptime]})',
-    '    :set activeKickRows ($activeKickRows,{name=[:tostr $activeName];session_id=$activeSessionId;id=$activeId;uptime=$activeUptime;clock=$activeClock})',
+    '    :set ($activeRows->[:len $activeRows]) {name=[:tostr $activeName];"session_id"=$activeSessionId;"session_uptime"=[:tostr $activeUptime]}',
+    '    :set ($activeKickRows->[:len $activeKickRows]) {name=[:tostr $activeName];"session_id"=$activeSessionId;id=$activeId;uptime=$activeUptime;clock=$activeClock}',
     '  }',
     '}',
     ':local activeJson [:serialize to=json value=$activeRows options=json.no-string-conversion]',
@@ -219,25 +221,25 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '      :local name [:tostr ($neighbor->"identity")]',
     '      :local port [:tostr ($neighbor->"interface")]',
     '      :local platform [:tostr ($neighbor->"platform")]',
-    '      :set oltNeighbors ($oltNeighbors,{address=$ip;mac=$hw;identity=$name;interface=$port;platform=$platform})',
+    '      :set ($oltNeighbors->[:len $oltNeighbors]) {address=$ip;mac=$hw;identity=$name;interface=$port;platform=$platform}',
     '      :set candidateCount ($candidateCount+1)',
     '    }',
     '  }',
     '} do={ :log warning "Optional JOS ERP OLT neighbor read unavailable" }',
     '}',
     ':local oltNeighborsJson [:serialize to=json value=$oltNeighbors options=json.no-string-conversion]',
-    ':local pollBody ("{\\"agent_version\\":\\"1.22\\",\\"ipam_binding_version\\":1,\\"pppoe_operations_version\\":1,\\"profiles\\":" . $profileJson . ",\\"active_sessions_complete\\":true,\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
+    ':local pollBody ("{\\"agent_version\\":\\"1.23\\",\\"ipam_binding_version\\":1,\\"pppoe_operations_version\\":1,\\"profiles\\":" . $profileJson . ",\\"active_sessions_complete\\":true,\\"active_sessions\\":" . $activeJson . ",\\"olt_neighbors\\":" . $oltNeighborsJson . "}")',
     ':local inventoryAllowed ([:len $pollBody]<=60000)',
     // RouterOS Fetch is limited to 64 KiB. Drop optional neighbor/profile
     // data BEFORE dropping the complete active PPPoE client snapshot. Sending a
     // partial active list would incorrectly mark missing users offline.
     ':if ([:len $pollBody] > 60000) do={',
-    '  :set pollBody ("{\\"agent_version\\":\\"1.22\\",\\"ipam_binding_version\\":1,\\"pppoe_operations_version\\":1,\\"profiles\\":" . $profileJson . ",\\"active_sessions_complete\\":true,\\"active_sessions\\":" . $activeJson . "}")',
+    '  :set pollBody ("{\\"agent_version\\":\\"1.23\\",\\"ipam_binding_version\\":1,\\"pppoe_operations_version\\":1,\\"profiles\\":" . $profileJson . ",\\"active_sessions_complete\\":true,\\"active_sessions\\":" . $activeJson . "}")',
     '  :if ([:len $pollBody] > 60000) do={',
-    '    :set pollBody ("{\\"agent_version\\":\\"1.22\\",\\"ipam_binding_version\\":1,\\"pppoe_operations_version\\":1,\\"active_sessions_complete\\":true,\\"active_sessions\\":" . $activeJson . "}")',
+    '    :set pollBody ("{\\"agent_version\\":\\"1.23\\",\\"ipam_binding_version\\":1,\\"pppoe_operations_version\\":1,\\"active_sessions_complete\\":true,\\"active_sessions\\":" . $activeJson . "}")',
     '    :if ([:len $pollBody] > 60000) do={',
     '      :log warning "JOS ERP Router Agent active session list exceeds safe request size; sending heartbeat only. No client offline state inferred."',
-    '      :set pollBody "{\\"agent_version\\":\\"1.22\\",\\"ipam_binding_version\\":1,\\"pppoe_operations_version\\":1}"',
+    '      :set pollBody "{\\"agent_version\\":\\"1.23\\",\\"ipam_binding_version\\":1,\\"pppoe_operations_version\\":1}"',
     '    }',
     '  }',
     '}',
@@ -265,7 +267,7 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '        :local pingStatus "offline"',
     '        :if ($pingReceived>0) do={ :set pingStatus "online" }',
     '        :local pingEventId ("agent-ping-" . $pingTime . "-" . $targetKey)',
-    '        :set pingRows ($pingRows,{event_id=$pingEventId;target_key=$targetKey;target_label=$targetName;target_address=$targetAddress;status=$pingStatus;packet_loss=$pingLoss;sent=3;received=$pingReceived})',
+    '        :set ($pingRows->[:len $pingRows]) {"event_id"=$pingEventId;"target_key"=$targetKey;"target_label"=$targetName;"target_address"=$targetAddress;status=$pingStatus;"packet_loss"=$pingLoss;sent=3;received=$pingReceived}',
     '      }',
     '    }',
     '    :if ([:len $pingRows]>0) do={',
@@ -300,11 +302,11 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '  :local callerRead false',
     '  :local callerObserved ""',
     '  :local callerChanged false',
-    '  :local result {id=$commandId;control_version=$controlVersion;success=false;username=$username;profile=$profile;profile_synced=false;profile_warning="";enabled=false;online=false;error="not applied"}',
+    '  :local result {id=$commandId;"control_version"=$controlVersion;success=false;username=$username;profile=$profile;"profile_synced"=false;"profile_warning"="";enabled=false;online=false;error="not applied"}',
     String.raw`  :if ($operation="kick") do={
     :local sessionId ($command->"session_id")
     :local sessionUptimeSeconds ($command->"session_uptime_seconds")
-    :set result {id=$commandId;operation="kick";operation_token=$operationToken;control_version=$controlVersion;username=$username;session_id=$sessionId;session_uptime_seconds=$sessionUptimeSeconds;success=false;kicked=false;error="pppoe_kick_unverified"}
+    :set result {id=$commandId;operation="kick";"operation_token"=$operationToken;"control_version"=$controlVersion;username=$username;"session_id"=$sessionId;"session_uptime_seconds"=$sessionUptimeSeconds;success=false;kicked=false;error="pppoe_kick_unverified"}
     :onerror kickError in={
       :if (([:typeof $commandId]!="num") || ([:typeof $controlVersion]!="num")) do={ :error "invalid_kick_identity" }
       :if (($commandId<1) || ($commandId>9007199254740991) || ($controlVersion<0) || ($controlVersion>9007199254740991)) do={ :error "invalid_kick_identity" }
@@ -313,7 +315,7 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
       :if (($sessionUptimeSeconds<3) || ($sessionUptimeSeconds>315576000)) do={ :error "invalid_kick_uptime" }
       :local capturedRows [:toarray ""]
       :foreach captured in=$activeKickRows do={
-        :if ((($captured->"name")=$username) && (($captured->"session_id")=$sessionId)) do={ :set capturedRows ($capturedRows,$captured) }
+        :if ((($captured->"name")=$username) && (($captured->"session_id")=$sessionId)) do={ :set ($capturedRows->[:len $capturedRows]) $captured }
       }
       :if ([:len $capturedRows]!=1) do={ :error "kick_snapshot_unavailable" }
       :local captured [:pick $capturedRows 0]
@@ -411,15 +413,15 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
     '    }',
     '    :if ($finalEnabled!=$enabled) do={ :error "Router PPPoE enabled state does not match requested state" }',
     '    :if (($enabled=false) && ([:len $finalActive]>0)) do={ :error "PPPoE session still active after disable" }',
-    '    :set result {id=$commandId;control_version=$controlVersion;success=true;username=$username;service=$finalService;profile=$finalProfile;profile_synced=$profileSynced;profile_warning=$profileWarning;enabled=$finalEnabled;online=([:len $finalActive]>0);error=""}',
-    '  } do={ :set result {id=$commandId;control_version=$controlVersion;success=false;username=$username;profile=$profile;profile_synced=$profileSynced;profile_warning=$profileWarning;enabled=false;online=false;error="pppoe_router_action_failed"} }',
+    '    :set result {id=$commandId;"control_version"=$controlVersion;success=true;username=$username;service=$finalService;profile=$finalProfile;"profile_synced"=$profileSynced;"profile_warning"=$profileWarning;enabled=$finalEnabled;online=([:len $finalActive]>0);error=""}',
+    '  } do={ :set result {id=$commandId;"control_version"=$controlVersion;success=false;username=$username;profile=$profile;"profile_synced"=$profileSynced;"profile_warning"=$profileWarning;enabled=false;online=false;error="pppoe_router_action_failed"} }',
     '    :if ($hasCallerId=true) do={',
     '      :set ($result->"operation") "sync"',
     '      :set ($result->"operation_token") $operationToken',
     '      :if ($callerRead=true) do={ :set ($result->"caller_id") $callerObserved }',
     '    }',
     '  }',
-    '  :set results ($results,$result)',
+    '  :set ($results->[:len $results]) $result',
     '}',
     ':if ([:len $results]>0) do={',
     '  :local ackBody [:serialize to=json value={results=$results} options=json.no-string-conversion]',
@@ -476,7 +478,7 @@ function routerAgentSourceLines(token: string, api: string, includePing: boolean
    }
    :set ($ack->"success") true
   } do={ :log warning "ERP fixed IP request could not be verified" }
-  :local responseBody [:serialize to=json value={ipam_binding=$ack} options=json.no-string-conversion]
+  :local responseBody [:serialize to=json value={"ipam_binding"=$ack} options=json.no-string-conversion]
   /tool fetch url=($api . "/ack") http-method=post http-header-field=$headers http-data=$responseBody output=none check-certificate=yes
  } do={ :log warning "ERP fixed IP acknowledgement unavailable" }
 }`,
@@ -616,8 +618,20 @@ function canonicalMonitorSource(endpoint:string,token:string):string {
 :if ([:len $gmtHours]=1) do={ :set gmtHours ("0" . $gmtHours) }
 :if ([:len $gmtMinutes]=1) do={ :set gmtMinutes ("0" . $gmtMinutes) }
 :local stamp ($isoDate . "T" . $t . $gmtSign . $gmtHours . ":" . $gmtMinutes)`;
- const snapshot=String.raw`:local meta [:serialize to=json value={event_id=("meta-" . $eventBase);event_type="router_snapshot";timestamp=[:tostr $stamp];identity=[:tostr $identity];board_name=[:tostr $board];routeros_version=[:tostr $version];uptime=[:tostr $uptime];cpu_load=$cpu;free_memory=$free;total_memory=$total} options=json.no-string-conversion]`;
- return lines.map(line=>line===stamp?clock:line===snapshots[0]?snapshot:line).join("\n");
+ const snapshot=String.raw`:local meta [:serialize to=json value={"event_id"=("meta-" . $eventBase);"event_type"="router_snapshot";timestamp=[:tostr $stamp];identity=[:tostr $identity];"board_name"=[:tostr $board];"routeros_version"=[:tostr $version];uptime=[:tostr $uptime];"cpu_load"=$cpu;"free_memory"=$free;"total_memory"=$total} options=json.no-string-conversion]`;
+ let canonical=lines.map(line=>line===stamp?clock:line===snapshots[0]?snapshot:line).join("\n");
+ // The shared v6/reference source stays unchanged. Only the canonical v7
+ // monitor inserts each IPAM row as an array element rather than merging keys.
+ for(const [name,expected] of Object.entries({peers:1,leases:1,sessions:1,nets:2,queues:1,rules:1})){
+  const append=new RegExp(':set '+name+' \\(\\$'+name+',(\\{[^\\n}]*\\})\\)','g');
+  let count=0;
+  canonical=canonical.replace(append,(_match,row:string)=>{
+   count++;
+   return ':set ($'+name+'->[:len $'+name+']) '+row;
+  });
+  if(count!==expected)throw Error("Canonical telemetry row boundary changed.");
+ }
+ return canonical;
 }
 
 function buildMikrotikTelemetryInstallerBlock(token: string, origin: string, routerId: number, controlToken:string): string {
@@ -727,11 +741,11 @@ export function buildMikrotikRouterAgentInstaller(token: string, origin: string,
     '      :error ("Router Agent upgrade failed; previous script restored: " . $upgradeError);',
     '    };',
     '    :local installedSource [/system script get $scriptId source];',
-    '    :if (([:typeof [:find $installedSource "1.22"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={',
+    '    :if (([:typeof [:find $installedSource "1.23"]]="nil") || ([:typeof [:find $installedSource "/poll"]]="nil") || ([:typeof [:find $installedSource "accounting_due"]]="nil") || ([:typeof [:find $installedSource "/ack"]]="nil")) do={',
     '      /system script set $scriptId source=$oldSource;',
     '      :error "Agent source verification failed; original script restored";',
     '    };',
-    '    :put "Router Agent updated to 1.22. Existing scheduler and other scripts unchanged.";',
+    '    :put "Router Agent updated to 1.23. Existing scheduler and other scripts unchanged.";',
     '  } else={',
     '    /system script add name=$scriptName policy=ftp,read,write,test,password source=$newSource;',
     '    :put "Added the separate Router Agent script; existing scripts were not changed.";',

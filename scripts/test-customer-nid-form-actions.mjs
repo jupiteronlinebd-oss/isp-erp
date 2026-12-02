@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import ts from 'typescript';
 import { stripTypeScriptTypes } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -140,8 +141,88 @@ const create=await route('customers.new.tsx');
 const edit=await route('customers.$customerId.edit.tsx');
 principal=actor();
 
+// Zone-only onboarding already retains exact configuration IDs in its creation
+// audit. Editing must recover that saved hierarchy without guessing or writing.
+{
+  const state=fixture();
+  state.sqlite.exec("INSERT INTO config_options(id,name,category,status,parent_id) VALUES(91,'Other zone','zone','active',NULL),(92,'Saved subzone','sub-zone','active',90),(93,'Other subzone','sub-zone','active',91),(94,'Saved box','box','active',93),(95,'Retired zone','zone','inactive',NULL)");
+  const audit=state.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'customer_created',?)");
+  audit.run(2,JSON.stringify({zone_id:91,sub_zone_id:93}));
+  let loaded=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(loaded.selectedZoneId,'','No audit must not choose the first configured Zone or another customer’s Zone');
+  const writes=state.writes;
+  audit.run(1,JSON.stringify({zone_id:90,sub_zone_id:92}));
+  loaded=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(loaded.selectedZoneId,90);assert.equal(loaded.selectedSubZoneId,92);
+  assert.equal(state.writes,writes,'Location preselection is read-only');
+  for(const saved of ['{invalid',JSON.stringify({zone_id:95}),JSON.stringify({zone_id:999}),JSON.stringify({zone_id:true}),JSON.stringify({zone_id:[90]})]){
+    audit.run(1,saved);loaded=await edit.loader(args(state,undefined,1,'GET'));
+    assert.equal(loaded.selectedZoneId,'','Malformed, inactive or absent exact IDs must not be guessed');
+    assert.equal(loaded.selectedSubZoneId,'');
+  }
+  audit.run(1,JSON.stringify({zone_id:'90',sub_zone_id:93}));
+  loaded=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(loaded.selectedZoneId,90);assert.equal(loaded.selectedSubZoneId,'','A different parent Zone cannot supply the Sub Zone');
+  state.sqlite.prepare('UPDATE customers SET box_id=94 WHERE id=1').run();
+  loaded=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(loaded.selectedZoneId,91);assert.equal(loaded.selectedSubZoneId,93,'The currently assigned box hierarchy remains authoritative over an older creation audit');
+  state.sqlite.close();
+}
+
 // #826: exercise the same configured entry layout on a real existing-record update.
 // Missing hidden values, a forged hidden input, documents, balance and identity must survive.
+// A saved location must survive the full Edit → save → reload lifecycle,
+// including explicit clearing, box removal and a failed atomic commit.
+{
+  const state=fixture();
+  state.sqlite.exec("INSERT INTO config_options(id,name,category,status,parent_id) VALUES(91,'Other zone','zone','active',NULL),(92,'Saved subzone','sub-zone','active',90),(93,'Other subzone','sub-zone','active',91),(94,'Saved box','box','active',93)");
+  state.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(1,'customer_created',?)").run(JSON.stringify({zone_id:90,sub_zone_id:92}));
+  const initial=await edit.loader(args(state,undefined,1,'GET'));
+  const parity=values=>form({intent:'entry-parity',entry_revision:String(initial.entryLayout.revision),...values});
+  const locationCount=()=>state.sqlite.prepare("SELECT COUNT(*) n FROM customer_audit_logs WHERE customer_id=1 AND action='location_updated'").get().n;
+  const latestLocation=()=>JSON.parse(state.sqlite.prepare("SELECT changes_json FROM customer_audit_logs WHERE customer_id=1 AND action='location_updated' ORDER BY id DESC LIMIT 1").get().changes_json);
+  const editZone=parity({zone:'91',sub_zone:'',box_id:''});
+  assertSaved(await call(edit.action,args(state,editZone)),'Zone-only Edit must save even when no customer columns change');
+  let reopened=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(reopened.selectedZoneId,91);assert.equal(reopened.selectedSubZoneId,'');assert.equal(row(state).box_id,null);
+  assert.equal(locationCount(),1);assert.equal(latestLocation().zone_id,91);
+  const writes=state.writes;
+  assertSaved(await call(edit.action,args(state,parity({zone:'91',sub_zone:'',box_id:''}))));
+  assert.equal(state.writes,writes,'An unchanged location is still a no-op');
+  assertSaved(await call(edit.action,args(state,parity({name:'Changed name only'}))));
+  assert.equal(locationCount(),1,'Omitted location fields retain the latest saved selection');
+  const hiddenFields=initial.entryLayout.fields.map(field=>['zone','sub_zone','box_id'].includes(field.id)?{...field,hidden:true}:field);
+  state.sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(hiddenFields));
+  assertSaved(await call(edit.action,args(state,parity({zone:'90',sub_zone:'92',box_id:'94'}))));
+  assert.equal(locationCount(),1,'Forged hidden fields cannot change the stored selection');assert.equal(row(state).box_id,null);
+  state.sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(initial.entryLayout.fields));
+  const beforeInvalid=state.writes;
+  assertFailure(await call(edit.action,args(state,parity({zone:'90',sub_zone:'93',box_id:''}))),'Mismatched Sub Zone');
+  assertFailure(await call(edit.action,args(state,parity({zone:'90',sub_zone:'92',box_id:'94'}))),'Mismatched Box');
+  assert.equal(state.writes,beforeInvalid,'Invalid hierarchy rejects before all writes');
+  assertFailure(await call(edit.action,args(state,parity({zone:'',sub_zone:'',box_id:''}))),'A populated required Zone cannot be cleared');
+  assert.equal(state.writes,beforeInvalid,'Required Zone validation is enforced on the server');
+  state.sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(initial.entryLayout.fields.map(field=>field.id==='zone'?{...field,rule:'optional'}:field)));
+  assertSaved(await call(edit.action,args(state,parity({zone:'',sub_zone:'',box_id:''}))));
+  reopened=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(reopened.selectedZoneId,'');assert.equal(reopened.selectedSubZoneId,'','Explicit null must shadow the creation audit');
+  assert.equal(latestLocation().zone_id,null);assert.equal(latestLocation().sub_zone_id,null);
+  assertSaved(await call(edit.action,args(state,form({box_id:'94'}))));
+  reopened=await edit.loader(args(state,undefined,1,'GET'));assert.equal(reopened.selectedZoneId,91);assert.equal(reopened.selectedSubZoneId,93);
+  assertSaved(await call(edit.action,args(state,form({box_id:''}))));
+  reopened=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(reopened.selectedZoneId,91);assert.equal(reopened.selectedSubZoneId,93,'Box-only removal retains its actual parents, not the original creation location');
+  const before=row(state),count=locationCount();
+  state.sqlite.exec("CREATE TRIGGER fixture_location_abort BEFORE INSERT ON customer_audit_logs WHEN NEW.action='location_updated' BEGIN SELECT RAISE(ABORT,'Fixture failed location commit'); END");
+  assertFailure(await call(edit.action,args(state,parity({name:'Must roll back',zone:'90',sub_zone:'92',box_id:''}))),'Failed location commit');
+  assert.deepEqual(row(state),before,'The customer update and saved location snapshot commit atomically');assert.equal(locationCount(),count);
+  state.sqlite.exec('DROP TRIGGER fixture_location_abort');
+  state.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(1,'location_updated',?)").run('{invalid');
+  reopened=await edit.loader(args(state,undefined,1,'GET'));
+  assert.equal(reopened.selectedZoneId,'','An invalid latest snapshot cannot silently revive an older saved location');
+  state.sqlite.close();
+}
+
 {
   const state=fixture();
   principal=actor(100,['*'],'admin');
@@ -487,6 +568,7 @@ for(const [who,id] of [[actor(100,[]),1],[null,1],[actor(),2]]) {
     assert.equal(state.puts.length,0);assert.equal(state.writes,0);assert.equal(state.deletes.length,0);
     assert.ok(!state.reads.some(sql=>/FROM customer_(?:document_history|kyc_documents|kyc_extended_documents)/.test(sql)),name+' must reject before private document reads');
     assert.ok(!state.reads.some(sql=>/SELECT \* FROM customers/.test(sql)),name+' must reject before reading the full profile');
+    assert.ok(!state.reads.some(sql=>/FROM customer_audit_logs/.test(sql)),name+' must reject before reading saved Zone audit data');
     state.sqlite.close();
   }
 }
@@ -548,4 +630,74 @@ principal=actor();
   state.sqlite.close();
 }
 
-console.log('PASS: customer form actions save independent NID sides, retain prior versions, validate before writes, enforce edit scope and preserve committed images on failure');
+// Run the actual edit component with retained hooks. Only transport and child
+// components are stubbed; the location value/option/callback logic is unchanged.
+{
+  const definition=await load('app/lib/customer-entry.ts',{real:true});if(definition.status!=='evaluated')await definition.evaluate();
+  const source=ts.transpileModule(fs.readFileSync('app/routes/customers.$customerId.edit.tsx','utf8'),{
+    fileName:'customers.$customerId.edit.tsx',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true
+  });assert.equal(source.diagnostics?.length||0,0);
+  const original={customer:{...profile,id:1,box_id:null,custom_form_data:'{}'},policy:null,inventory:null,
+    entryLayout:{revision:1,sections:[{id:'address',label:'Location'}],fields:['zone','sub_zone','box_id'].map(id=>({id,label:id,kind:'standard',section:'address',rule:'optional',hidden:false}))},
+    packages:[],boxes:[],zones:[],subZones:[],staff:[],configOptions:[],routerOptions:[],publishedSections:[],publishedValues:{},publishedRevision:'fixture',used:[],
+    selectedZoneId:'',selectedSubZoneId:'',kycDocuments:[],onboardingConsents:[],canToggle:false,canInternet:false,canManageLocations:false,canManageFields:false};
+  let data=original,cursor=0,tree,dirty=false;const slots=[],effects=[];
+  const react={Fragment:Symbol('Fragment'),useState(initial){const i=cursor++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;
+    return[slots[i],next=>{const value=typeof next==='function'?next(slots[i]):next;if(!Object.is(value,slots[i])){slots[i]=value;dirty=true;}}];},
+    useRef(initial){const i=cursor++;return slots[i]??=( {current:initial} );},
+    useEffect(effect,deps){const i=cursor++,previous=slots[i];if(!previous||deps.some((v,n)=>!Object.is(v,previous[n]))){slots[i]=deps;effects.push(effect);}}
+  };
+  const unexpected=()=>{throw Error('Unexpected edit UI transport/server call');};
+  const imports=new Proxy({}, {get:()=>unexpected});const exports={};const jsx=(type,props)=>({type,props});
+  vm.runInNewContext(source.outputText,{exports,console,Response,Request,URL,
+    require(name){
+      if(name==='react')return{...react,default:react};
+      if(name==='react/jsx-runtime')return{jsx,jsxs:jsx,Fragment:react.Fragment};
+      if(name==='react-router')return{Form:'form',Link:'a',useLoaderData:()=>data,useActionData:()=>undefined,useFetcher:()=>({state:'idle',submit:unexpected}),redirect:unexpected};
+      if(name==='../lib/use-ui-language')return{useUiLanguage:()=>({t:value=>value})};
+      if(name==='../lib/customer-entry')return definition.namespace;
+      return imports;
+    }
+  });
+  function render(next=data){data=next;for(let turn=0;turn<8;turn++){cursor=0;dirty=false;tree=exports.default();for(const effect of effects.splice(0))effect();if(!dirty)return;}throw Error('Edit UI failed to settle');}
+  function find(node,name){if(!node||typeof node!=='object')return null;if(node.type==='select'&&node.props?.name===name)return node;for(const child of [node.props?.children].flat(Infinity)){const found=find(child,name);if(found)return found;}return null;}
+  const selected=name=>find(tree,name)?.props.value;
+  const choose=(name,value)=>{const node=find(tree,name);assert.ok(node,'The actual edit form must render '+name);node.props.onChange({target:{value}});render();};
+  render();assert.equal(selected('zone'),'');
+  const loaded={...original,zones:[{id:90,name:'Saved zone'},{id:91,name:'Other zone'}],subZones:[{id:92,parent_id:90,name:'Saved subzone'},{id:93,parent_id:91,name:'Other subzone'}],boxes:[{id:94,sub_zone_id:92,name:'Saved box'}],selectedZoneId:90,selectedSubZoneId:92};
+  render(loaded);assert.equal(selected('zone'),'90');assert.equal(selected('sub_zone'),'92','Late loader/options must hydrate the saved selection');
+  choose('box_id','94');assert.equal(selected('box_id'),'94');
+  choose('zone','');assert.equal(selected('sub_zone'),'');assert.equal(selected('box_id'),'');
+  assert.equal(find(tree,'sub_zone').props.disabled,true,'Clearing Zone disables its child selector');
+  // A disabled select is omitted by real form submission. The visible field's
+  // hidden fallback must carry the intentional empty child to the action.
+  const successfulLocationControls=[];
+  function collect(node){
+    if(!node||typeof node!=='object')return;
+    if(['input','select'].includes(node.type)&&['zone','sub_zone','box_id'].includes(node.props?.name)&&!node.props.disabled)successfulLocationControls.push([node.props.name,node.props.value]);
+    for(const child of [node.props?.children].flat(Infinity))collect(child);
+  }
+  collect(tree);
+  assert.deepEqual(successfulLocationControls,[['zone',''],['sub_zone',''],['box_id','']],'Cleared dependent values must survive disabled-select omission');
+  const clearState=fixture();
+  clearState.sqlite.exec("INSERT INTO config_options(id,name,category,status,parent_id) VALUES(92,'Saved subzone','sub-zone','active',90)");
+  clearState.sqlite.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(1,'customer_created',?)").run(JSON.stringify({zone_id:90,sub_zone_id:92}));
+  const beforeClear=await edit.loader(args(clearState,undefined,1,'GET'));
+  assert.equal(beforeClear.selectedZoneId,90);assert.equal(beforeClear.selectedSubZoneId,92);
+  clearState.sqlite.prepare('UPDATE customer_entry_layout SET fields=? WHERE id=1').run(JSON.stringify(beforeClear.entryLayout.fields.map(field=>field.id==='zone'?{...field,rule:'optional'}:field)));
+  const clearBody=form({intent:'entry-parity',entry_revision:String(beforeClear.entryLayout.revision)});
+  for(const [name,value] of successfulLocationControls)clearBody.set(name,value);
+  assertSaved(await call(edit.action,args(clearState,clearBody)),'Actual component clear payload with omitted disabled selects');
+  const afterClear=await edit.loader(args(clearState,undefined,1,'GET'));
+  assert.equal(afterClear.selectedZoneId,'');assert.equal(afterClear.selectedSubZoneId,'','A populated saved child must stay cleared after reload');
+  clearState.sqlite.close();
+  choose('zone','91');assert.equal(selected('sub_zone'),'');assert.equal(selected('box_id'),'','Changing Zone clears dependent selections');
+  render({...loaded,zones:[...loaded.zones,{id:96,name:'Fresh option'}]});
+  assert.equal(selected('zone'),'91','A revalidation/options update must preserve the operator’s unsaved choice');
+  choose('sub_zone','93');assert.equal(selected('sub_zone'),'93');
+  render({...loaded,customer:{...original.customer,id:2},selectedZoneId:90,selectedSubZoneId:92});
+  assert.equal(selected('zone'),'90');assert.equal(selected('sub_zone'),'92','Another customer must not inherit this customer’s draft location');
+  render(loaded);assert.equal(selected('zone'),'90','Returning after identity change must not revive an old unsaved draft');
+}
+
+console.log('PASS: exact authorized saved Zone preselection, active hierarchy validation, async option hydration and identity-safe draft preservation; customer form actions retain NID versions, validate before writes and preserve committed images on failure');

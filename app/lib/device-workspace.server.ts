@@ -9,7 +9,7 @@ import {hardwareAllowed,type HardwareRight} from "./hardware-permissions";
 import {hasPermission,type AuthEnv,type StaffSession} from "./auth.server";
 import {encryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable,workspacePolicy} from "./mikrotik-workspace.server";
-import {allowed,commonDriver,commonModes,connectionMode,deviceModeAllowed,deviceModes,families,rightsKeys,type Family,type Inventory,type Device,type Mode,type Vendor} from "./device-workspace";
+import {allowed,commonDriver,commonModes,connectionMode,deviceModeAllowed,deviceModes,families,normalizeInventoryView,rightsKeys,type Family,type Inventory,type InventoryView,type Device,type Mode,type Vendor} from "./device-workspace";
 import {collectionFeatures,collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 
 type Env=AuthEnv&{NID_ENCRYPTION_KEY?:string};
@@ -36,12 +36,13 @@ export async function deviceWorkspaceVisible(env:Env,actor:StaffSession){
 function viewMode({cipher,...mode}:StoredMode,edit:boolean):Mode {
   return {...mode,host:edit?mode.host:"",port:edit?mode.port:"",username:edit?mode.username:"",profile:edit?mode.profile:undefined,hasSecret:edit&&!!cipher};
 }
-const scopedInventory=`SELECT d.id,d.name,lower(coalesce(d.device_type,d.type)) kind,coalesce(d.vendor,d.brand,'') brand,
+const scopedInventoryBase=`SELECT d.id,d.name,lower(coalesce(d.device_type,d.type)) kind,coalesce(d.vendor,d.brand,'') brand,
  d.branch_id,d.pop_id,coalesce(p.name,b.name,'') location,d.firmware_version,d.last_seen,m.config_json,m.role,m.vendor_key,m.revision
  FROM network_devices d JOIN reseller_wallet_installation i ON i.singleton=1 AND i.tenant_id=?
  LEFT JOIN network_workspace_devices m ON m.device_id=d.id LEFT JOIN branches b ON b.id=d.branch_id LEFT JOIN pops p ON p.id=d.pop_id
- WHERE (m.tenant_id IS NULL OR m.tenant_id=i.tenant_id) AND lower(coalesce(d.status,''))<>'archived'
+ WHERE (m.tenant_id IS NULL OR m.tenant_id=i.tenant_id)
  AND (lower(coalesce(d.device_type,d.type))<>'router' OR d.mikrotik_router_id IS NULL)`;
+const scopedInventory=scopedInventoryBase+" AND lower(coalesce(d.status,''))<>'archived'";
 function familyOf(row:InventoryRow,catalog:Vendor[]):Family|undefined{
   const mapped=catalog.find(v=>v.key===row.vendor_key)?.family;
   if(mapped)return mapped;
@@ -52,15 +53,21 @@ async function writeScope(env:Env,s:Scope,f:Family,place:Place,edit:boolean){
   if(!s.grant(f,"view",place)||!s.grant(f,edit?"edit":"add",place))return unavailable(403,"Location outside your permissions.");
   if(!s.access.head&&!await env.DB.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id IS ?) AND access_level IN ('write','full') UNION ALL SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=? AND pop_id=? AND ? IS NULL LIMIT 1").bind(s.actor.staffId,place.branch_id,place.pop_id,s.actor.staffId,place.pop_id,place.branch_id).first())return unavailable(403,"Location requires write access.");
 }
-export async function deviceInventory(env:Env,s:Scope):Promise<Inventory>{
+export async function deviceInventory(env:Env,s:Scope,view?:InventoryView):Promise<Inventory>{
+  if(view!==undefined&&normalizeInventoryView(view)!==view)return unavailable(400,"Unknown inventory view.");
   const db=env.DB,catalog=await vendors(db,s.tenant);
   if(!s.access.head&&!Object.keys(families).some(f=>s.grant(f as Family,"view")))return unavailable(403,"Device access required.");
+  const archived=view==="archived";
+  // Inventory visibility is a list filter. Omitted views retain the existing
+  // active device set used by command, collector and inspector endpoints.
+  const routerVisibility=view==="active"?" AND NOT EXISTS(SELECT 1 FROM erp_mikrotik_router_visibility v WHERE v.router_id=r.id AND v.is_hidden=1)"
+    :view==="hidden"?" AND EXISTS(SELECT 1 FROM erp_mikrotik_router_visibility v WHERE v.router_id=r.id AND v.is_hidden=1)":"";
   const [legacy,routers,branches,pops]=await Promise.all([
-    db.prepare(scopedInventory+" ORDER BY d.name").bind(s.tenant).all<InventoryRow>(),
+    view==="hidden"?Promise.resolve({results:[] as InventoryRow[]}):db.prepare((archived?scopedInventoryBase+" AND lower(coalesce(d.status,''))='archived'":scopedInventory)+" ORDER BY d.name").bind(s.tenant).all<InventoryRow>(),
     s.grant("mikrotik","view")?db.prepare(`SELECT r.id,r.name,r.branch_id,r.pop_id,coalesce(p.name,b.name,'') location,m.role,
-     (SELECT max(t.received_at) FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id WHERE n.mikrotik_router_id=r.id AND n.is_active=1) seen
+     ${archived?"NULL":"(SELECT max(t.received_at) FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id WHERE n.mikrotik_router_id=r.id AND n.is_active=1)"} seen
      FROM erp_mikrotik_routers r LEFT JOIN branches b ON b.id=r.branch_id LEFT JOIN pops p ON p.id=r.pop_id LEFT JOIN mikrotik_managed_routers m ON m.router_id=r.id
-     WHERE r.is_active=1 AND (m.tenant_id=? OR m.router_id IS NULL) ORDER BY r.name`).bind(s.tenant).all<Place&{id:number;name:string;location:string;role:string|null;seen:string|null}>():{results:[]},
+     WHERE ${archived?"coalesce(r.is_active,0)<>1":"r.is_active=1"} AND (m.tenant_id=? OR m.router_id IS NULL)${routerVisibility}${view?" AND EXISTS(SELECT 1 FROM reseller_wallet_installation i WHERE i.singleton=1 AND i.tenant_id=?)":""} ORDER BY r.name`).bind(...(view?[s.tenant,s.tenant]:[s.tenant])).all<Place&{id:number;name:string;location:string;role:string|null;seen:string|null}>():{results:[]},
     db.prepare("SELECT id,name FROM branches WHERE status='active' ORDER BY name").all<{id:number;name:string}>(),
     db.prepare("SELECT id,name,branch_id FROM pops WHERE status='active' ORDER BY name").all<{id:number;name:string;branch_id:number|null}>()
   ]);
@@ -69,12 +76,13 @@ export async function deviceInventory(env:Env,s:Scope):Promise<Inventory>{
     const family=familyOf(r,catalog);if(!family||!s.grant(family,"view",r))continue;
     const config:Config=r.config_json?JSON.parse(r.config_json):{modes:[],direction:"off",interval:null,retries:null};
     const vendor=catalog.find(v=>v.key===r.vendor_key);
-    const canEdit=s.grant(family,"edit",r)&&allowed(s.disabled,"action.edit")&&(s.access.head||!!await db.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id IS ?) AND access_level IN ('write','full') UNION ALL SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=? AND pop_id=? AND ? IS NULL").bind(s.actor.staffId,r.branch_id,r.pop_id,s.actor.staffId,r.pop_id,r.branch_id).first());
+    const canEdit=!archived&&s.grant(family,"edit",r)&&allowed(s.disabled,"action.edit")&&(s.access.head||!!await db.prepare("SELECT 1 FROM staff_branch_scopes WHERE staff_id=? AND branch_id=? AND (pop_id IS NULL OR pop_id IS ?) AND access_level IN ('write','full') UNION ALL SELECT 1 FROM staff_direct_pop_scopes WHERE staff_id=? AND pop_id=? AND ? IS NULL").bind(s.actor.staffId,r.branch_id,r.pop_id,s.actor.staffId,r.pop_id,r.branch_id).first());
     devices.push({id:r.id,name:r.name,family,vendor:vendor?.label||r.brand||r.kind,vendorKey:vendor?.key??null,role:r.role||r.kind,
       branch_id:r.branch_id,pop_id:r.pop_id,location:r.location,modes:config.modes.filter(m=>deviceModeAllowed(s.disabled,m.key)).map(m=>viewMode(m,canEdit)),
       collection:config.collection??collectionPreset(true),timeout:config.timeout??null,
-      interval:config.interval,retries:config.retries,direction:config.direction,revision:r.revision??0,seen:r.last_seen,online:null,canEdit,metrics:{"OS version":r.firmware_version}});
+      interval:archived?null:config.interval,retries:config.retries,direction:archived?"off":config.direction,revision:r.revision??0,seen:r.last_seen,online:null,canEdit,metrics:{"OS version":r.firmware_version}});
   }
+  if(!archived){
   const ids=JSON.stringify(devices.map(d=>d.id));
   const [samples,onus,pons]=await Promise.all([
     db.prepare(`SELECT device_id,metric_key,coalesce(metric_value,metric_text) value,source_timestamp FROM (SELECT *,row_number() OVER(PARTITION BY device_id,metric_key ORDER BY julianday(source_timestamp) DESC,id DESC) rank FROM nms_metric_samples WHERE entity_kind='device' AND device_id IN(SELECT value FROM json_each(?))) WHERE rank=1`).bind(ids).all<{device_id:number;metric_key:string;value:string|number|null;source_timestamp:string}>(),
@@ -87,8 +95,14 @@ export async function deviceInventory(env:Env,s:Scope):Promise<Inventory>{
     if(onu){d.metrics["ONUs online"]=onu.online;d.metrics["ONUs LOS"]=onu.los;if(!d.seen||Date.parse(onu.seen)>Date.parse(d.seen))d.seen=onu.seen}
     if(pon)d.metrics["Active PON ports"]=pon.active;
   }
+  }
   for(const r of routers.results){
     if(!s.grant("mikrotik","view",r))continue;
+    if(archived){
+      devices.push({id:r.id,name:r.name,family:"mikrotik",vendor:"MikroTik RouterOS",vendorKey:"mikrotik",role:r.role??"Router",branch_id:r.branch_id,pop_id:r.pop_id,location:r.location,
+        modes:[],interval:null,retries:null,direction:"off",revision:0,seen:null,online:null,canEdit:false,metrics:{}});
+      continue;
+    }
     const source=await workspacePolicy(db,s.tenant,r.id);
     const policy=effectiveRouterPolicy(source.policy,s.disabled);
     const collected=await routerCollection(db,"inventory",r.id);
@@ -96,9 +110,9 @@ export async function deviceInventory(env:Env,s:Scope):Promise<Inventory>{
     devices.push({id:r.id,name:r.name,family:"mikrotik",vendor:"MikroTik RouterOS",vendorKey:"mikrotik",role:r.role??"Router",branch_id:r.branch_id,pop_id:r.pop_id,location:r.location,
       collection:collected,modes:policy.routes.filter(m=>allowed(s.disabled,"mode."+m.key)).map(m=>({...m,username:"",host:"",port:"",verify:true})),interval:policy.interval,retries:policy.retries,direction:policy.pull?(policy.push?"both":"pull"):policy.push?"push":"off",revision:0,seen:card.seen,online:card.online,card,canEdit:s.grant("mikrotik","edit",r)&&allowed(s.disabled,"action.edit"),metrics:card.metrics});
   }
-  for(const d of devices){if(d.card)continue;const when=d.seen?Date.parse(d.seen.includes("T")?d.seen:d.seen.replace(" ","T")+"Z"):NaN;d.online=d.interval&&Number.isFinite(when)?Date.now()-when<=d.interval*1000:null}
+  for(const d of devices){if(archived||d.card)continue;const when=d.seen?Date.parse(d.seen.includes("T")?d.seen:d.seen.replace(" ","T")+"Z"):NaN;d.online=d.interval&&Number.isFinite(when)?Date.now()-when<=d.interval*1000:null}
   const canAdd=(Object.keys(families) as Family[]).filter(f=>s.grant(f,"view")&&s.grant(f,"add")&&allowed(s.disabled,"action.add"));
-  return {devices:devices.sort((a,b)=>a.name.localeCompare(b.name)),vendors:catalog.filter(v=>s.grant(v.family,"view")).map(v=>({...v,commonDrivers:(v.family==="switch"||v.family==="olt")?Object.fromEntries(commonModes.flatMap(k=>{const driver=commonDriver(v,k,s.disabled);return driver?[[k,driver]]:[]})):undefined,modes:v.modes.filter(m=>deviceModeAllowed(s.disabled,m))})),disabled:s.disabled,canAdmin:s.access.head,canClients:hasPermission(s.actor,"customers.view"),canUpdateClients:hasPermission(s.actor,"customers.update"),canAdd,roles:["Core","Gateway","Branch","POP","OLT"],
+  return {...(view?{inventoryView:view}:{}),devices:devices.sort((a,b)=>a.name.localeCompare(b.name)),vendors:catalog.filter(v=>s.grant(v.family,"view")).map(v=>({...v,commonDrivers:(v.family==="switch"||v.family==="olt")?Object.fromEntries(commonModes.flatMap(k=>{const driver=commonDriver(v,k,s.disabled);return driver?[[k,driver]]:[]})):undefined,modes:v.modes.filter(m=>deviceModeAllowed(s.disabled,m))})),disabled:s.disabled,canAdmin:s.access.head,canClients:hasPermission(s.actor,"customers.view"),canUpdateClients:hasPermission(s.actor,"customers.update"),canAdd,roles:["Core","Gateway","Branch","POP","OLT"],
     branches:branches.results.filter(b=>s.access.head||s.access.grants.some(g=>g.branch_id===b.id)),
     pops:pops.results.filter(p=>s.access.head||s.access.grants.some(g=>g.branch_id===p.branch_id&&(g.pop_id===null||g.pop_id===p.id)))};
 }
