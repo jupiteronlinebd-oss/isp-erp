@@ -25,7 +25,7 @@ const loadTelemetry = (specifier) => {
 runInNewContext(moduleJs, { exports, require: loadTelemetry, URL, Error }, { timeout: 3000 });
 
 const generated = exports.buildMikrotikRouterAgentInstaller(
-  "josmt_" + "a".repeat(64), "https://erp.jupiterbd.net");
+  "josmt_" + "a".repeat(64), "https://erp.example.invalid", null, "both", undefined, 7);
 assert.equal((generated.match(/source=\$newSource/g)||[]).length,2,"install and upgrade use the same program");
 const declaration=generated.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0];
 const program=declaration.split(" . "+String.fromCharCode(92,10)+"    ")
@@ -70,7 +70,7 @@ function verifySnapshotSafety(source) {
   assert.match(heartbeat,/"agent_version"="1\.24";"ipam_binding_version"=1;"pppoe_operations_version"=1/,"deferred heartbeat retains typed agent capabilities");
   assert.doesNotMatch(poll,/:set pollBody (?:\(|")/,"native serializer owns JSON escaping rather than hand-built embedded quotes");
 
-  const batchStart=source.indexOf(':local josUploadBatch do={'),batchEnd=source.indexOf(':return $reply',batchStart);
+  const batchStart=source.indexOf(':local josUploadBatch do={'),batchEnd=source.indexOf(':local profileRows ',batchStart);
   assert.ok(batchStart>=0&&batchEnd>batchStart);
   const batch=source.slice(batchStart,batchEnd);
   for(const expected of ['(($receipt->"phase")!="commit")','(($receipt->"generation")!=$generation)','(($receipt->"next_offset")!=$rowCount)','(($receipt->"complete")!=true)'])

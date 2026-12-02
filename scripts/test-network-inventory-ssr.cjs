@@ -512,7 +512,8 @@ async function verifyRouterCardRefresh() {
   const failed=f.enqueue();f.fireTimer();failed.resolve(Response.json({error:'unavailable'},{status:503}));await f.settle();assert.deepEqual(values(),['—','—','—','—'],'A failed refresh cannot keep calling cached counts live');
   const revoked=f.enqueue();f.fireTimer();revoked.resolve(Response.json({...card(0,0),counts:null}));await f.settle();
   assert.ok(!f.nodes().some(node=>node.props.className==='subscriber-summary'),'Current permission/metric policy can remove the account summary');
-  f.setProps({interval:null});await f.settle();assert.deepEqual(f.timerDelays(),[]);f.dispose();
+  f.setProps({interval:null});await f.settle();assert.deepEqual(f.timerDelays(),[30000],'An unconfigured legacy collection interval retains the existing thirty-second display refresh');
+  f.setProps({routerId:undefined});await f.settle();assert.deepEqual(f.timerDelays(),[],'A card without a scoped router cannot poll');f.dispose();
   const Component=loadLocalTypescript('app/components/RouterCardReadings.tsx').RouterCardReadings;
   const legacy=renderToStaticMarkup(React.createElement(Component,{data:{...seed,counts:{total:null,online:5001,offline:null,disabled:null},countsBasis:'sessions'},modes:[]}));
   assert.match(legacy,/>Active sessions</);assert.doesNotMatch(legacy,/>Active \/ Online</);
@@ -534,6 +535,48 @@ async function verifyRouterCardRefresh() {
     }
   }
   console.log('PASS actual router-card lifecycle: configured interval, bounded requests, summary refresh, stale router isolation, failed-read clearing and honest legacy session labels.');
+}
+
+async function verifyRouterWorkspaceHeaderRefresh() {
+  const stale={counts:null,states:{outbound_agent:'Offline'},metrics:{'Last Poll':'2026-01-01T00:00:00Z'},online:false,seen:'2026-01-01T00:00:00Z'};
+  // Deliberately distinct values prove that a numeric location/telemetry ID
+  // cannot masquerade as this inventory router's identity.
+  const router={id:7,name:'Synthetic identity router',is_active:1,can_edit:false,host:'fixture.invalid',branch_id:2,pop_id:null,branch_name:'2',telemetry_router_id:3,telemetry_online:0};
+  const snapshot={card:stale,policy:{routes:[{key:'outbound_agent',enabled:true}],tabs:['routers'],metrics:['poll'],push:false,pull:true,interval:30},
+    rights:{edit:false},collection:{ping:false,graph:false,monitoring:true,discovery:true},rows:[],health:[],legacy:[],packages:[],monitor:null,telemetry:null,collector:null,activeCount:null};
+  for(const kind of ['router','devices']){
+    const props=kind==='router'?{routers:[router],branches:[],pops:[],canAdd:false,canManage:false,recordForm:null,setRecordForm(){},onAdd(){},onEdit(){},onRecord(){},onRadius(){},onRefresh:async()=>{},filter:null}:
+      {data:{inventoryView:'active',devices:[{id:router.id,family:'mikrotik',name:router.name,vendor:'MikroTik',vendorKey:'mikrotik',role:'Router',branch_id:2,pop_id:null,location:'2',modes:[{key:'outbound_agent',enabled:true}],interval:30,retries:0,direction:'pull',revision:0,seen:stale.seen,online:false,card:stale,canEdit:false,metrics:stale.metrics}],vendors:[],disabled:[],canAdmin:false,canClients:false,canUpdateClients:false,canAdd:[],roles:[],branches:[],pops:[],canManageProfiles:false,canBackup:false}};
+    const parent=installerLifecycleFixture(kind==='router'?'app/components/MikrotikWorkspace.tsx':'app/routes/network-devices.tsx',kind==='router'?'MikrotikWorkspace':'DeviceWorkspace',props,{snapshot});
+    await parent.settle();
+    const readings=parent.nodes().find(node=>node.props.routerId===router.id&&node.props.data?.seen===stale.seen&&typeof node.props.renderHeader==='function');
+    assert.ok(readings,kind+' must delegate its header to the actual refreshing card');
+    assert.deepEqual(parent.timerDelays(),[],'The parent must not add a second card poll');
+    const child=installerLifecycleFixture('app/components/RouterCardReadings.tsx','RouterCardReadings',readings.props);
+    if(kind==='devices')child.setProps({interval:null});
+    const header=()=>child.nodes().find(node=>node.type==='header');
+    const headerHtml=()=>renderToStaticMarkup(header());
+    const headerStatus=()=>child.nodes().find(node=>node.type==='strong'&&['device-pill','mk-w-pill'].includes(node.props.className))?.props.children;
+    await child.settle();
+    assert.equal(headerStatus(),'Offline');assert.match(headerHtml(),/Router ID: #7/);assert.match(headerHtml(),/Location: 2/);
+    assert.doesNotMatch(headerHtml(),/Router · 2|Router ID: #3/);
+    assert.equal((headerHtml().match(/<header>/g)||[]).length,1,'One header remains in the article');
+    const active={...stale,online:true,states:{outbound_agent:'Active'},seen:'2026-01-01T00:01:00Z',metrics:{'Last Poll':'2026-01-01T00:01:00Z'}};
+    const next=child.enqueue();child.fireTimer();next.resolve(Response.json(active));await child.settle();
+    assert.equal(headerStatus(),'Online','The same response refreshes the parent header instead of leaving its initial Offline state');
+    assert.ok(child.nodes().some(node=>node.type==='time'&&node.props.dateTime===active.seen));
+    assert.ok(child.nodes().some(node=>node.props.className==='device-pill'&&node.props['data-status']==='Active'));
+    assert.equal(child.requests.length,1);assert.deepEqual(child.timerDelays(),[30000]);
+    const telemetryOnly=child.enqueue();child.fireTimer();telemetryOnly.resolve(Response.json({...active,states:{outbound_agent:'Offline'}}));await child.settle();
+    assert.equal(headerStatus(),'Online');
+    assert.ok(child.nodes().some(node=>node.type==='span'&&node.props.className==='device-pill'&&node.props['data-status']==='Offline'),'Overall telemetry presence does not claim an active control transport');
+    const failed=child.enqueue();child.fireTimer();failed.resolve(Response.json({error:'unavailable'},{status:503}));await child.settle();
+    assert.equal(headerStatus(),'Unverified','An unavailable read cannot keep a stale live header');
+    const malformed=child.enqueue();child.fireTimer();malformed.resolve(Response.json({...active,online:'true'}));await child.settle();
+    assert.equal(headerStatus(),'Unverified','Only a typed boolean can certify router presence');
+    child.dispose();parent.dispose();
+  }
+  console.log('PASS actual router workspace headers: one shared refresh, coherent status/Last Poll, explicit inventory ID/location, monitoring/control distinction and failed-read unknown state.');
 }
 
 async function verifyInventoryGenerationNavigation() {
@@ -1034,6 +1077,7 @@ verifyNetworkInventoryLoaderFailures().then(async () => {
   await verifyInstallerCredentialLifecycle();
   await verifyInstallerSnmpChoiceLifecycle();
   await verifyRouterCardRefresh();
+  await verifyRouterWorkspaceHeaderRefresh();
   await verifyInventoryGenerationNavigation();
   verifyAllDevicesInventoryViews();
 }).catch(error => { console.error(error); process.exitCode = 1; });

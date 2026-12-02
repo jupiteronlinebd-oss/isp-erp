@@ -71,7 +71,7 @@ assert.equal(source.split(dependency).length-1,1,"Canonical generator dependency
 source=source.replace(dependency,JSON.stringify(monitor));
 const {buildMikrotikRouterAgentInstaller}=await import(asModule(source));
 const {buildMikrotikFetchInstaller}=await import(asModule(readFileSync("app/lib/mikrotik-fetch-installer.ts","utf8")));
-const installer=buildMikrotikRouterAgentInstaller(config.controlToken,config.origin,7,"both",config.monitorToken);
+const installer=buildMikrotikRouterAgentInstaller(config.controlToken,config.origin,7,"both",config.monitorToken,7);
 function decoded(name){
  const marker=":local "+name+" (",end=");\n  :local "+name+"Checked";
  assert.equal(installer.split(marker).length-1,1,"Canonical prepared-source boundary changed");
@@ -107,12 +107,16 @@ process.stdout.write(JSON.stringify({
     # Execute the exact generated helper definitions, with synthetic rows only.
     # This is not an observation of a real active PPP session or a Kick test.
     unicode_probe = "CHR-é-বাংলা"
+    # Escaped quotes/backslashes and multi-byte text make a legal <255-character
+    # name substantially larger on the wire. The exact native uploader must
+    # split these rows without sending an over-budget candidate page.
+    dense_suffix = json.dumps('éবাংলা"\\' * 24, ensure_ascii=False).replace("$", r"\$")
     probe = helpers + '\n' + '\n'.join([
         f':if ([$josByteLength "{unicode_probe}"]!={len(unicode_probe.encode("utf-8"))}) do={{ :error "fixture_utf8_count" }}',
         ':local fixtureRows [:toarray ""]',
         ':for fixtureIndex from=1 to=5000 do={',
         ' :local fixtureName ("fixture-session-" . $fixtureIndex)',
-        ' :if ($fixtureIndex<=200) do={ :set fixtureName ($fixtureName . "' + 'x' * 220 + '") }',
+        ' :if ($fixtureIndex<=200) do={ :set fixtureName ($fixtureName . ' + dense_suffix + ') }',
         ' :set ($fixtureRows->[:len $fixtureRows]) {name=$fixtureName;"session_id"=("fixture-" . $fixtureIndex);"session_uptime"="00:05:00"}',
         '}',
         ':if ([:len $fixtureRows]!=5000) do={ :error "fixture_row_nesting" }',
@@ -122,6 +126,9 @@ process.stdout.write(JSON.stringify({
         f':local fixtureHeaders "Authorization: Bearer {control_token},Content-Type: application/json"',
         f':local fixtureReceipt [$josUploadBatch "{fixture_origin}/api/mikrotik/agent" $fixtureHeaders $fixtureRows $fixtureExpected "sessions" $josByteLength $fixtureSummary $fixtureProfiles]',
         ':if ((($fixtureReceipt->"success")!=true) || ([:len ($fixtureReceipt->"commands")]!=0)) do={ :error "fixture_session_commit" }',
+        f':local fixtureDeferred [$josUploadBatch "{fixture_origin}/api/mikrotik/agent" $fixtureHeaders $fixtureRows $fixtureExpected "sessions" $josByteLength $fixtureSummary $fixtureProfiles]',
+        ':local fixtureCooldown ($fixtureDeferred->"sync_batch_deferred")',
+        ':if ((($fixtureDeferred->"success")!=true) || (($fixtureCooldown->"stream")!="sessions") || (($fixtureCooldown->"reason")!="snapshot_not_due") || ([:typeof ($fixtureCooldown->"retry_after_seconds")]!="num") || (($fixtureCooldown->"retry_after_seconds")<1) || (($fixtureCooldown->"retry_after_seconds")>30) || ([:typeof ($fixtureDeferred->"sync_batch")]!="nothing") || ([:typeof ($fixtureDeferred->"commands")]!="nothing")) do={ :error "fixture_session_deferred" }',
         ':put "CANONICAL-NATIVE-5000-PASSED"',
     ])
     (directory / "canonical-native-probe.txt").write_text(probe)
@@ -143,6 +150,14 @@ events = []
 stream_started = threading.Event()
 
 
+class FixtureHttpStatus(Exception):
+    """An intentional protocol status, not a failed fixture assertion."""
+    def __init__(self, status, body):
+        super().__init__(body["error"])
+        self.status = status
+        self.body = body
+
+
 class CanonicalFixture:
     """Authenticated wire receipts only; actual Worker/D1 tests live separately."""
     def __init__(self):
@@ -160,6 +175,15 @@ class CanonicalFixture:
         self.hold_next_poll = False
         self.poll_entered = threading.Event()
         self.poll_release = threading.Event()
+        self.enforce_cooldown = False
+        self.deferred = []
+        self.legacy_not_due = 0
+        self.fixed_clock = None
+        self.installer_proofs = 0
+        self.installer_rejections = 0
+
+    def clock(self):
+        return time.monotonic() if self.fixed_clock is None else self.fixed_clock
 
     def queue(self, version, enabled, profile):
         with self.lock:
@@ -174,7 +198,7 @@ class CanonicalFixture:
     def poll_response(commands=None):
         return {"success": True, "router_id": 7, "commands": commands or [],
                 "ipam_binding": None, "accounting_due": "false", "ping_due": "false",
-                "collection": {"monitoring": False, "discovery": False, "ping": False, "graph": False}}
+                "collection": {"monitoring": False, "discovery": True, "ping": False, "graph": False}}
 
     @staticmethod
     def summary(value):
@@ -209,9 +233,22 @@ class CanonicalFixture:
             assert isinstance(expected, dict) and set(expected) == keys, "Exact typed expected counts"
             assert all(type(value) is int and value >= 0 for value in expected.values()), "Integer expected counts"
             assert sum(expected.values()) <= 50000, "Bounded batch rows"
+            assert "defer_if_not_due" not in request or request["defer_if_not_due"] is True, "Typed cooldown capability"
+            previous = next((item for item in reversed(self.completed) if item["stream"] == stream), None)
+            minimum = 300 if stream == "inventory" else 30
+            remaining = previous["started"] + minimum - self.clock() if previous else 0
+            if self.enforce_cooldown and remaining > 0:
+                if request.get("defer_if_not_due") is not True:
+                    self.legacy_not_due += 1
+                    raise FixtureHttpStatus(429, {"success": False, "error": "Complete snapshot is not due yet."})
+                deferred = {"version": 1, "stream": stream, "phase": "begin", "reason": "snapshot_not_due",
+                            "retry_after_seconds": min(minimum, max(1, int(remaining) + 1))}
+                self.deferred.append(deferred)
+                return {"success": True, "sync_batch_deferred": deferred}
             generation = str(uuid.uuid4())
             batch = {"generation": generation, "stream": stream, "expected": expected, "rows": [],
-                     "pages": {}, "bytes": 0, "complete": False, "summary": body.get("pppoe_summary")}
+                     "pages": {}, "bytes": 0, "complete": False, "summary": body.get("pppoe_summary"),
+                     "started": self.clock()}
             self.batches[generation] = batch
         else:
             generation = request.get("generation")
@@ -309,8 +346,16 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
         parsed = urlsplit(self.path)
         if parsed.path == "/api/mikrotik/install/7":
             try:
-                self.fixture_auth(control_token)
-                assert parse_qs(parsed.query) == {"part": ["both"], "snmp": ["0"]}, "Canonical installer selection"
+                if self.headers.get("Authorization") != "Bearer " + control_token:
+                    with canonical_fixture.lock:
+                        canonical_fixture.installer_rejections += 1
+                    self.fixture_response({"success": False, "error": "Installer credential is not authorized for this router."}, 401)
+                    return
+                query = parse_qs(parsed.query)
+                assert query in ({"part": ["both"], "snmp": ["0"]}, {"part": ["pppoe"], "snmp": ["0"]}), "Exact router installer or read-only ownership proof selection"
+                if query["part"] == ["pppoe"]:
+                    with canonical_fixture.lock:
+                        canonical_fixture.installer_proofs += 1
                 data = (served / "canonical-installer.rsc").read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain")
@@ -324,7 +369,7 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
             try:
                 self.fixture_auth(monitor_token)
                 self.fixture_response({"success": True, "targets": [], "ipam": False,
-                    "collection": {"monitoring": False, "ping": False, "graph": canonical_fixture.graph_enabled, "discovery": False}})
+                    "collection": {"monitoring": False, "ping": False, "graph": canonical_fixture.graph_enabled, "discovery": True}})
             except AssertionError as error:
                 self.fixture_failure(error)
             return
@@ -378,6 +423,8 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
                 else:
                     raise AssertionError("Unexpected canonical fixture endpoint")
                 self.fixture_response(response)
+            except FixtureHttpStatus as error:
+                self.fixture_response(error.body, error.status)
             except (AssertionError, ValueError, KeyError, TypeError) as error:
                 self.fixture_failure(error)
             return
@@ -427,6 +474,17 @@ def require_output(line, expected, timeout=90):
     result = command(line, timeout=timeout)
     if expected not in result:
         raise AssertionError(f"Expected {expected!r}. Guest returned {result[-900:]!r}")
+
+
+def require_rejection(line, timeout=90):
+    """Only explicitly negative native cases use this error-requiring runner."""
+    # Split the markers so a console echo of the input cannot satisfy either
+    # assertion. The outer handler must catch the real installer's failure.
+    wrapped = ':onerror fixtureRejected in={ ' + line + '; :put ("FIXTURE-" . "UNEXPECTED-SUCCESS") } do={ :put ("FIXTURE-" . "EXPECTED-REFUSAL") }'
+    guest.send(wrapped + "\r")
+    guest.expect(prompt, timeout=timeout)
+    result = ansi.sub("", guest.before).replace("\r", "")
+    assert "FIXTURE-EXPECTED-REFUSAL" in result and "FIXTURE-UNEXPECTED-SUCCESS" not in result, "Foreign installer input must throw before altering existing programs"
 
 
 try:
@@ -558,10 +616,36 @@ try:
         require_output(f':put ("fixture-script-count=" . [:len [/system script find where name="{name}"]])', "fixture-script-count=1")
         require_output(f':put ([:convert [/system script get [find where name="{name}"] source] from=raw transform=sha512 to=hex]="{canonical[digest_key]}")', "true")
     verify_intervals("15s", "30s")
+
+    # Valid-looking scripts from another enrollment must not be overwritten.
+    # The tampering below affects only this disposable guest's synthetic source;
+    # the exact original bytes and all schedulers must survive rejected imports.
+    command(f':global fixtureOriginalControlSource [/system script get [find where name="{agent_name}"] source]; :global fixtureOriginalMonitorSource [/system script get [find where name="{monitor_name}"] source]; :global fixtureSchedulerDigest [:convert [:serialize to=json value=[/system scheduler print as-value] options=json.no-string-conversion] from=raw transform=sha512 to=hex]')
+    foreign_control_token = "josmt_" + "e" * 64
+    command(f'{{ :global fixtureOriginalControlSource; :local at [:find $fixtureOriginalControlSource "{control_token}"]; :if ([:typeof $at]!="num") do={{ :error "fixture_control_token_marker" }}; /system script set [find where name="{agent_name}"] source=([:pick $fixtureOriginalControlSource 0 $at] . "{foreign_control_token}" . [:pick $fixtureOriginalControlSource ($at+{len(control_token)}) [:len $fixtureOriginalControlSource]]); :global fixtureForeignControlDigest [:convert [/system script get [find where name="{agent_name}"] source] from=raw transform=sha512 to=hex] }}')
+    require_rejection(canonical["command"], timeout=150)
+    require_output(f':global fixtureForeignControlDigest; :put ([:convert [/system script get [find where name="{agent_name}"] source] from=raw transform=sha512 to=hex]=$fixtureForeignControlDigest)', "true")
+    require_output(f':put ([:convert [/system script get [find where name="{monitor_name}"] source] from=raw transform=sha512 to=hex]="{canonical["monitorDigest"]}")', "true")
+    require_output(':global fixtureSchedulerDigest; :put ([:convert [:serialize to=json value=[/system scheduler print as-value] options=json.no-string-conversion] from=raw transform=sha512 to=hex]=$fixtureSchedulerDigest)', "true")
+    with canonical_fixture.lock:
+        assert canonical_fixture.installer_rejections == 1, "A foreign control token must reach the exact router's authenticated ownership proof and be denied"
+    command(f':global fixtureOriginalControlSource; /system script set [find where name="{agent_name}"] source=$fixtureOriginalControlSource')
+
+    expected_monitor_endpoint = fixture_origin + "/api/network-ingest/7"
+    foreign_monitor_endpoint = expected_monitor_endpoint + "0"
+    command(f'{{ :global fixtureOriginalMonitorSource; :local at [:find $fixtureOriginalMonitorSource "{expected_monitor_endpoint}"]; :if ([:typeof $at]!="num") do={{ :error "fixture_monitor_endpoint_marker" }}; /system script set [find where name="{monitor_name}"] source=([:pick $fixtureOriginalMonitorSource 0 $at] . "{foreign_monitor_endpoint}" . [:pick $fixtureOriginalMonitorSource ($at+{len(expected_monitor_endpoint)}) [:len $fixtureOriginalMonitorSource]]); :global fixtureForeignMonitorDigest [:convert [/system script get [find where name="{monitor_name}"] source] from=raw transform=sha512 to=hex] }}')
+    require_rejection(canonical["command"], timeout=150)
+    require_output(f':put ([:convert [/system script get [find where name="{agent_name}"] source] from=raw transform=sha512 to=hex]="{canonical["controlDigest"]}")', "true")
+    require_output(f':global fixtureForeignMonitorDigest; :put ([:convert [/system script get [find where name="{monitor_name}"] source] from=raw transform=sha512 to=hex]=$fixtureForeignMonitorDigest)', "true")
+    require_output(':global fixtureSchedulerDigest; :put ([:convert [:serialize to=json value=[/system scheduler print as-value] options=json.no-string-conversion] from=raw transform=sha512 to=hex]=$fixtureSchedulerDigest)', "true")
+    command(f':global fixtureOriginalMonitorSource; /system script set [find where name="{monitor_name}"] source=$fixtureOriginalMonitorSource')
     require_output(canonical["command"] + "; " + disable_schedulers,
                    "ERP installer applied; check device receipts in ERP", timeout=150)
     verify_intervals("15s", "30s")
     require_output(':put ("fixture-setup-files=" . [:len [/file find where name~"^jupiter-setup-7-"]])', "fixture-setup-files=0")
+    with canonical_fixture.lock:
+        assert canonical_fixture.installer_proofs >= 1, "A legitimate reinstall must verify the old credential at the exact router endpoint"
+    print("Native foreign-token and monitor-ID prefix-collision refusals preserved both script hashes and every scheduler", flush=True)
     print("Canonical1.24 real one-line TLS fetch/import/reinstall, source hashes and scheduler preservation passed", flush=True)
     checkpoint("canonical-install", "passed")
 
@@ -595,24 +679,96 @@ try:
     verified_logs = command('/log print without-paging where message="JOS ERP pppoe_ack_verified"')
     assert verified_logs.count("JOS ERP pppoe_ack_verified") >= 3, "Router must verify all three ACK receipts"
     print("Canonical new-secret verified default, Disable, Enable, typed ACKs and complete 601-secret inventory passed", flush=True)
+
+    # A reboot, reinstall under another user, or lost commit reply can leave a
+    # complete server snapshot without its local success clock. Exercise the
+    # real installed program against the negotiated server cooldown instead of
+    # assuming every native begin is always accepted by the fixture.
+    with canonical_fixture.lock:
+        canonical_fixture.enforce_cooldown = True
+        complete_inventory["started"] = time.monotonic()
+        batch_count_before = len(canonical_fixture.batches)
+        completed_count_before = len(canonical_fixture.completed)
+        pages_before = sum(len(batch["pages"]) for batch in canonical_fixture.batches.values())
+    legacy_request = {"agent_version": "1.24", "ipam_binding_version": 1, "pppoe_operations_version": 1,
+                      "sync_batch": {"version": 1, "stream": "inventory", "phase": "begin",
+                                     "expected": complete_inventory["expected"]}}
+    legacy_body = json.dumps(json.dumps(legacy_request, separators=(",", ":"))).replace("$", r"\$")
+    require_output(
+        f':onerror legacyError in={{ /tool fetch url="{fixture_origin}/api/mikrotik/agent/poll" '
+        f'http-method=post http-header-field="Authorization: Bearer {control_token},Content-Type: application/json" '
+        f'http-data={legacy_body} check-certificate=yes output=user as-value; :error "fixture_legacy_status_missing" }} '
+        'do={ :if ([:typeof [:find $legacyError "Status 429"]]="num") do={ :put "LEGACY-HTTP-429-VERIFIED" } '
+        'else={ :error "fixture_legacy_status_wrong" } }', "LEGACY-HTTP-429-VERIFIED")
+    command(':global josPppoeInventoryUptime; :set josPppoeInventoryUptime "fixture-lost-clock"; :global josPppoeInventoryAttempt; :set josPppoeInventoryAttempt "fixture-lost-clock"')
+    command(f"/system script run {agent_name}", timeout=180)
+    with canonical_fixture.lock:
+        assert not canonical_fixture.errors, canonical_fixture.errors
+        assert canonical_fixture.legacy_not_due == 1, "Old clients retain the bounded HTTP 429 contract"
+        inventory_deferred = [item for item in canonical_fixture.deferred if item["stream"] == "inventory"]
+        assert len(inventory_deferred) == 1, "The missing local clock must negotiate one typed inventory cooldown"
+        assert len(canonical_fixture.batches) == batch_count_before, "Deferral must not start a new generation"
+        assert len(canonical_fixture.completed) == completed_count_before, "Deferral must not invent a completed snapshot"
+        assert sum(len(batch["pages"]) for batch in canonical_fixture.batches.values()) == pages_before, "Deferral must upload no page"
+    require_output(':global josPppoeInventoryUptime; :put ("fixture-unconfirmed=" . ([:typeof $josPppoeInventoryUptime]!="time"))', "fixture-unconfirmed=true")
+    require_output(':global josPppoeInventoryRetryAt; :put ("fixture-retry-later=" . (([:typeof $josPppoeInventoryRetryAt]="time") && ($josPppoeInventoryRetryAt>[/system resource get uptime])))', "fixture-retry-later=true")
+    # Remove the one-minute attempt guard only in this disposable test. The
+    # independent server retry deadline must still suppress a repeated begin.
+    command(':global josPppoeInventoryAttempt; :set josPppoeInventoryAttempt "fixture-retry-test"')
+    command(f"/system script run {agent_name}", timeout=180)
+    with canonical_fixture.lock:
+        assert len([item for item in canonical_fixture.deferred if item["stream"] == "inventory"]) == 1, "Server retry deadline must prevent repeated begin requests"
+        assert len(canonical_fixture.completed) == completed_count_before, "Suppressed retry is not success"
+    require_output(':put ("fixture-batch-warnings=" . [:len [/log find where message~"^JOS ERP pppoe_inventory_batch_unavailable"]])', "fixture-batch-warnings=0")
+    print("Native negotiated inventory cooldown, legacy HTTP 429, unchanged success clock and retry suppression passed", flush=True)
+
+    # Extend the actual isolated router inventory beyond 5,000 secrets. Only
+    # fixture-owned, disabled accounts are added, with no real PPP sessions.
+    command(':for fixtureIndex from=601 to=5000 do={ /ppp secret add name=("fixture-bulk-" . $fixtureIndex) password="FIXTURE-ONLY-DISABLED" service=pppoe profile=default disabled=yes }', timeout=240)
+    require_output(':put ("fixture-secret-count=" . [/ppp secret print count-only])', "fixture-secret-count=5001")
+    # Expire both sides of the isolated cooldown deterministically; production
+    # code continues to use the actual server clock and router uptime.
+    with canonical_fixture.lock:
+        complete_inventory["started"] = time.monotonic() - 301
+    command(':global josPppoeInventoryRetryAt; :set josPppoeInventoryRetryAt ([/system resource get uptime]-1s); :global josPppoeInventoryAttempt; :set josPppoeInventoryAttempt "fixture-recapture"')
+    command(f"/system script run {agent_name}", timeout=360)
+    with canonical_fixture.lock:
+        assert not canonical_fixture.errors, canonical_fixture.errors
+        large_inventory = [batch for batch in canonical_fixture.completed if batch["stream"] == "inventory"][-1]
+        assert large_inventory is not complete_inventory, "Expired cooldown must permit a new complete inventory"
+        assert large_inventory["expected"]["pppoe"] == 5001, "All 5,001 actual synthetic PPP secrets must be captured"
+        assert len(large_inventory["pages"]) >= 26, "More than 5,000 rows must use bounded pages"
+        assert all(page["bytes"] < 48000 and 0 < page["length"] <= 200 for page in large_inventory["pages"].values()), "Every large inventory POST fits complete-envelope byte and row budgets"
+        large_secrets = {row["name"]: row for row in large_inventory["rows"] if row["kind"] == "pppoe"}
+        assert len(large_secrets) == 5001 and all(large_secrets[f"fixture-bulk-{number}"]["disabled"] is True for number in range(1, 5001)), "Large inventory preserves every unique disabled secret"
+        assert large_secrets[fixture_username]["disabled"] is False, "Bulk inventory preserves the verified enabled fixture customer"
+    require_output(':global josPppoeInventoryUptime; :put ("fixture-confirmed=" . ([:typeof $josPppoeInventoryUptime]="time"))', "fixture-confirmed=true")
+    print("Native complete 5,001-secret inventory with verified small POSTs and resumed success cadence passed", flush=True)
     checkpoint("inventory-601", "passed")
 
     # Reuse the exact helper prefix from the installed generator for a bounded
     # 5,000-row native session upload. These are synthetic protocol rows only;
     # the fixture returns no operations and cannot certify real session/Kick state.
     checkpoint("sessions-5000", "started")
+    # Hold the synthetic server clock inside its cooldown window. Native QEMU
+    # throughput varies by host; real server timing is tested by Worker/D1 tests.
+    with canonical_fixture.lock:
+        canonical_fixture.fixed_clock = time.monotonic()
     require_output(':put ([/tool fetch url=http://10.0.2.100/canonical-native-probe.txt dst-path=canonical-native-probe.txt as-value]->"status")', "finished")
     command('/system script add name=r5-canonical-native-fixture policy=ftp,read,test source=[/file get canonical-native-probe.txt contents]')
     require_output('/system script run r5-canonical-native-fixture', "CANONICAL-NATIVE-5000-PASSED", timeout=240)
     with canonical_fixture.lock:
+        canonical_fixture.fixed_clock = None
         assert not canonical_fixture.errors, canonical_fixture.errors
         sessions = [batch for batch in canonical_fixture.completed if batch["stream"] == "sessions"]
         assert len(sessions) == 1 and len(sessions[0]["rows"]) == 5000, "Native session helper completed every row"
-        assert len(sessions[0]["pages"]) >= 25 and sessions[0]["pages"][0]["length"] < 200, "Native byte guard halves the dense first page and completes the remaining pages"
+        assert len(sessions[0]["pages"]) >= 25 and sessions[0]["pages"][0]["length"] < 200, "Native byte budget splits the dense first page and completes the remaining pages"
         assert all(page["bytes"] < 48000 and page["length"] <= 200 for page in sessions[0]["pages"].values()), "Every native page fits its full-envelope byte/row budgets"
         assert sessions[0]["summary"] == {"version": 1, "complete": True, "total": 5000, "online": 5000, "disabled": 0}, "Session begin preserves typed synthetic summary"
         assert any(row.get("name") == "default" for row in sessions[0]["profiles"]), "Session commit preserves real profile details"
-    print("Native byte/function/array parsing and 5,000 synthetic session rows with adaptive verified pages passed; no live session/Kick claim", flush=True)
+        assert any('éবাংলা"\\' in row["name"] for row in sessions[0]["rows"]), "JSON escaping and UTF-8 survive native page serialization"
+        assert len([item for item in canonical_fixture.deferred if item["stream"] == "sessions"]) == 1, "Session helper returns a typed cooldown without a second complete generation"
+    print("Native byte/function/array parsing and 5,000 synthetic session rows with escaped UTF-8 pages and cooldown passed; no live session/Kick claim", flush=True)
     checkpoint("sessions-5000", "passed")
 
     checkpoint("canonical-overlap", "started")
@@ -621,7 +777,9 @@ try:
         canonical_fixture.hold_next_poll = True
     try:
         command(f':execute {{ /system script run {agent_name} }}')
-        assert canonical_fixture.poll_entered.wait(10), "First canonical invocation reached the held fixture poll"
+        # The enlarged native fixture now scans 5,001 real secrets before its
+        # poll; allow TCG guest CPU time without relaxing overlap prevention.
+        assert canonical_fixture.poll_entered.wait(60), "First canonical invocation reached the held fixture poll"
         command(f"/system script run {agent_name}", timeout=10)
         with canonical_fixture.lock:
             assert canonical_fixture.poll_calls == prior_polls + 1, "Overlapping invocation must return without a second HTTP request"

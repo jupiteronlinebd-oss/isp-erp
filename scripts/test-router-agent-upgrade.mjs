@@ -58,9 +58,11 @@ const monitorExports=loadGenerator(readFileSync(new URL("../app/lib/mikrotik-tel
 const generators=loadGenerator(source,{"./mikrotik-telemetry-source":monitorExports});
 const legacy=loadGenerator(readFileSync(new URL("../app/lib/mikrotik-pppoe-agent-template.ts",import.meta.url),"utf8"));
 const controlToken="josmt_"+"a".repeat(64),monitorToken="b".repeat(64),origin="https://erp.example.invalid";
-const both=generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"both",monitorToken);
-const monitor=generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken);
-const pppoe=generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"pppoe",monitorToken);
+const both=generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"both",monitorToken,7);
+const monitor=generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken,7);
+const pppoe=generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"pppoe",monitorToken,7);
+for(const invalidId of [undefined,null,0,-1,1.5,"7"])
+ assert.throws(()=>generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"both",monitorToken,invalidId),/authenticated inventory router ID/,"No generated installer may omit its authenticated inventory identity");
 const firstProgram=pppoe.indexOf('\n\n{\n  :local scriptName "jos-erp-router-agent";');
 assert.ok(firstProgram>0,"Control preflight precedes the canonical installer block");
 const preflight=pppoe.slice(0,firstProgram);
@@ -76,7 +78,7 @@ function decodedProgram(installer,name="newSource"){
   .map(line=>JSON.parse(line.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
 }
 const monitorProgram=decodedProgram(monitor),pppoeProgram=decodedProgram(pppoe);
-const standaloneProgram=decodedProgram(generators.buildMikrotikRouterAgentInstaller(controlToken,origin,null,"pppoe"));
+const standaloneProgram=decodedProgram(generators.buildMikrotikRouterAgentInstaller(controlToken,origin,null,"pppoe",controlToken,7));
 assert.equal(decodedProgram(both,"josPreparedMonitorSource"),monitorProgram,"Combined installer prepares the same monitor program once");
 assert.equal(decodedProgram(both,"josPreparedControlSource"),pppoeProgram,"Combined installer prepares the same control program once");
 assert.equal((both.match(/:local josPrepared(?:Monitor|Control)Source \(/g)||[]).length,2);
@@ -90,6 +92,25 @@ for(const marker of [":parse $josPreparedMonitorSource",":parse $josPreparedCont
  assert.ok(allPreflight.includes(marker),"Predictable second-script failures are checked before the first mutation: "+marker);
 assert.ok(both.includes(':local newSource $josPreparedMonitorSource;')&&both.includes(':local newSource $josPreparedControlSource;'),"Prepared sources remain available to their nested apply blocks");
 assert.ok(!monitorProgram.includes('"+06:00"'),"Canonical monitor uses the router's actual UTC offset");
+function installerBinding(program){
+ const mutation=/^\s*\/system (?:script|scheduler) (?:set|add|remove) /m.exec(program)?.index;
+ assert.ok(mutation>0);
+ const before=program.slice(0,mutation);
+ assert.ok(before.includes('/api/mikrotik/install/7?part=pppoe&snmp=0'),"Old-token ownership check uses the exact inventory ID");
+ assert.ok(before.includes('url=$credentialCheck http-method=get http-header-field=("Authorization: Bearer " . $oldToken) check-certificate=yes http-max-redirect-count=0 output=none'),"Existing credential must authenticate for this router before any script or scheduler write");
+ assert.ok(before.includes('Existing Router Agent credential is not authorized for this router and installation'),"Unverified old credential fails closed");
+ assert.ok(before.includes('[:find $oldSource $expectedApiDeclaration]'),"A different ERP origin cannot pass the existing control source preflight");
+}
+installerBinding(both);
+installerBinding(pppoe);
+assert.throws(()=>installerBinding(pppoe.replace('url=$credentialCheck http-method=get','url=$credentialCheck http-method=post')),/authenticate for this router/);
+const endpointLine=monitor.split('\n').find(line=>line.includes(':local expectedEndpoint '));
+const endpointLiteral=endpointLine.slice(endpointLine.indexOf('expectedEndpoint ')+17,-1);
+const exactEndpoint=JSON.parse(endpointLiteral.replaceAll(String.fromCharCode(92)+'$','$'));
+assert.equal(exactEndpoint,':local endpoint "'+origin+'/api/network-ingest/23"');
+assert.ok(monitorProgram.includes(exactEndpoint));
+assert.ok(!monitorProgram.replace('/api/network-ingest/23"','/api/network-ingest/230"').includes(exactEndpoint),"Telemetry ID prefixes cannot pass exact endpoint ownership");
+assert.ok(!monitorProgram.replace(origin,'https://another.example.invalid').includes(exactEndpoint),"Different tenant origins cannot pass exact endpoint ownership");
 for(const marker of ['[/system clock get gmt-offset]','[:typeof $gmtOffset]!="num"','($gmtOffset-4294967296)','($gmtOffset < -50400)','($gmtOffset>50400)','($gmtOffset%60)!=0','($gmtOffset/3600)','(($gmtOffset%3600)/60)','$gmtSign . $gmtHours . ":" . $gmtMinutes'])
  assert.ok(monitorProgram.includes(marker),"Validated RouterOS clock formatting: "+marker);
 assert.ok(monitorProgram.indexOf('telemetry_clock_offset_invalid')<monitorProgram.indexOf('/tool fetch'),"Invalid clock offset is rejected before telemetry is sent");
@@ -160,9 +181,9 @@ assert.ok(referenceMonitor.includes(':set peers ($peers,{')&&!referenceMonitor.i
 assert.ok(referenceMonitor.includes(':global jupiterTrafficRx 0')&&referenceMonitor.includes(':local trafficEvent (')&&!referenceMonitor.includes(':local trafficEvent [:serialize'),
  "The traffic correction is confined to the canonical adapter; frozen legacy/reference source remains unchanged");
 const changedBoundary=loadGenerator(source,{"./mikrotik-telemetry-source":{...monitorExports,buildMikrotikTelemetrySource:(...args)=>monitorExports.buildMikrotikTelemetrySource(...args).replace(':set peers ($peers,{',':set changedPeers ($peers,{')}});
-assert.throws(()=>changedBoundary.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken),/Canonical telemetry row boundary changed/,"Canonical adaptation must stop if the protected source contract changes");
+assert.throws(()=>changedBoundary.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken,7),/Canonical telemetry row boundary changed/,"Canonical adaptation must stop if the protected source contract changes");
 const changedTrafficBoundary=loadGenerator(source,{"./mikrotik-telemetry-source":{...monitorExports,buildMikrotikTelemetrySource:(...args)=>monitorExports.buildMikrotikTelemetrySource(...args).replace(':global jupiterTrafficRx 0',':global changedTrafficRx 0')}});
-assert.throws(()=>changedTrafficBoundary.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken),/Canonical traffic source boundary changed/,"Canonical traffic adaptation must stop on a changed source boundary");
+assert.throws(()=>changedTrafficBoundary.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken,7),/Canonical traffic source boundary changed/,"Canonical traffic adaptation must stop on a changed source boundary");
 assert.ok(!pppoeProgram.includes('error=$commandError'),"Raw command diagnostics must not expose a password");
 const kickStart=pppoeProgram.indexOf(':if ($operation="kick") do={');
 const kickEnd=pppoeProgram.indexOf('  } else={\n  :onerror commandError',kickStart);
@@ -243,7 +264,7 @@ assert.ok(pppoeProgram.includes(':local activeUptime [/ppp active get $activeId 
 const batchStart=pppoeProgram.indexOf(':local josUploadBatch do={');
 const batchEnd=pppoeProgram.indexOf(':local profileRows ',batchStart);
 const batchProgram=pppoeProgram.slice(batchStart,batchEnd);
-for(const marker of [':local batchRows $3',':local batchStream $5',':local byteLength $6',':local stop ($offset+200)','[:pick $batchRows $offset $stop]','[$byteLength $body]<48000','($offset+(($stop-$offset)/2))','pppoe_batch_row_too_large','($batchBytes>16777216)','($batchPages>1024)'])
+for(const marker of [':local batchRows $3',':local batchStream $5',':local byteLength $6',':local stop $offset','(($stop-$offset)<200)','($pageBytes+$rowBytes+1)>=48000','[:serialize to=json value=$nextRow options=json.no-string-conversion]','pppoe_batch_row_too_large','($batchBytes>16777216)','($batchPages>1024)'])
  assert.ok(batchProgram.includes(marker),"Byte-bounded native array page: "+marker);
 assert.ok(batchProgram.includes('from=json value=($downloaded->"data") options=json.no-string-conversion'));
 assert.ok(batchProgram.includes('[:typeof $generation]!="str"')&&batchProgram.includes('[:len $generation]!=36'));
@@ -251,6 +272,39 @@ for(const phase of ["begin","page","commit"])
  assert.ok(batchProgram.includes('($receipt->"phase")!="'+phase+'"'),"Receipt explicitly verifies "+phase);
 for(const marker of ['($receipt->"stream")!=$batchStream','($receipt->"generation")!=$generation','($receipt->"next_offset")!=$stop','($receipt->"next_offset")!=$rowCount','($receipt->"complete")!=true'])
  assert.ok(batchProgram.includes(marker),"A response alone cannot promote an incomplete/wrong generation: "+marker);
+function verifyBatchRetrySafety(program){
+ const transport=program.slice(program.indexOf(':local josUploadBatch do={'),program.indexOf(':local profileRows '));
+ assert.ok(transport.includes('"defer_if_not_due"=true'),"begin explicitly negotiates a typed cooldown response with a quoted RouterOS key");
+ for(const marker of ['($deferred->"version")!=1','($deferred->"stream")!=$batchStream','($deferred->"phase")!="begin"','($deferred->"reason")!="snapshot_not_due"','[:typeof $retrySeconds]!="num"','($retrySeconds<1) || ($retrySeconds>$maximumRetry)','[:typeof ($reply->"sync_batch")]!="nothing"','[:typeof ($reply->"commands")]!="nothing"'])
+  assert.ok(transport.includes(marker),"deferred reply must remain bounded, typed and separate from a receipt or command: "+marker);
+ const pageBudget=transport.indexOf('($pageBytes+$rowBytes+1)>=48000'),pageAppend=transport.indexOf(':set ($pageRows->[:len $pageRows]) $nextRow');
+ assert.ok(pageBudget>=0&&pageBudget<pageAppend,"UTF-8 envelope budget must be checked before appending each row");
+ assert.ok(transport.includes('(($stop-$offset)<200)'),"a page must never exceed 200 records");
+ const send=transport.indexOf(':set reply [$postBatch $batchApi $batchHeaders $body "page"]');
+ assert.ok(transport.lastIndexOf(':if ([$byteLength $body]>=48000)',send)>pageAppend,"final serialized page must be byte checked before HTTP POST");
+ assert.ok(!transport.includes('[:pick $batchRows $offset $stop]'),"do not serialize an unbounded candidate page before discovering its size");
+ for(const phase of ['begin','page','commit'])assert.ok(transport.includes('$body "'+phase+'"]'),"HTTP failures identify the exact batch phase");
+ assert.ok(transport.includes('("Status " . $status)')&&transport.includes('("http_" . $status)'),"native HTTP status becomes a fixed, credential-free diagnostic code");
+ assert.ok(transport.includes('http-max-redirect-count=0'),"batch bearer requests cannot follow redirects");
+ assert.ok(!/:log[^\n]*\$(?:requestError|downloaded|postHeaders|postBody)/.test(transport),"raw transport errors and request secrets are never logged");
+ const inventory=program.slice(program.indexOf(':local inventoryStage '),program.indexOf(':onerror accountingBlockError in={'));
+ const inventoryWait=inventory.slice(inventory.indexOf(':if ([:typeof $inventoryDeferred]="array")'),inventory.indexOf('  } else={',inventory.indexOf(':if ([:typeof $inventoryDeferred]="array")')));
+ assert.ok(inventoryWait.includes(':set josPppoeInventoryRetryAt')&&!inventoryWait.includes(':set josPppoeInventoryUptime'),"inventory deferral sets only a retry deadline, never successful completion");
+ assert.ok(inventory.includes('($inventoryReceipt->"sync_batch"->"complete")!=true'),"inventory completion clock requires an actual complete receipt");
+ assert.ok(inventory.includes('($josPppoeInventoryRetryAt-$inventoryNow)<=5m'),"inventory retry deadline is bounded after clock reset");
+ const sessions=program.slice(program.indexOf(':local basePoll '),program.indexOf(':local results [:toarray ""]'));
+ const sessionWait=sessions.slice(sessions.indexOf(':if ([:typeof $sessionsDeferred]="array")'),sessions.indexOf('   } else={',sessions.indexOf(':if ([:typeof $sessionsDeferred]="array")')));
+ assert.ok(sessionWait.includes(':set josPppoeSessionsRetryAt')&&!sessionWait.includes(':set josPppoeSessionsUptime')&&!sessionWait.includes(':set pollReceived true'),"session deferral cannot claim successful capture or allow operations");
+ assert.ok(sessions.includes('($response->"sync_batch"->"complete")!=true'),"session completion clock requires an actual complete receipt");
+ assert.ok(sessions.includes('($josPppoeSessionsRetryAt-$sessionsNow)<=30s'),"session retry deadline is bounded after clock reset");
+}
+verifyBatchRetrySafety(pppoeProgram);
+assert.throws(()=>verifyBatchRetrySafety(pppoeProgram.replace('"defer_if_not_due"=true','defer_if_not_due=true')),/quoted RouterOS key/);
+assert.throws(()=>verifyBatchRetrySafety(pppoeProgram.replace('($pageBytes+$rowBytes+1)>=48000','false')),/before appending each row/);
+assert.throws(()=>verifyBatchRetrySafety(pppoeProgram.replace('(($stop-$offset)<200)','(($stop-$offset)<5000)')),/200 records/);
+assert.throws(()=>verifyBatchRetrySafety(pppoeProgram.replace(':set josPppoeInventoryRetryAt ([/system resource get uptime]',':set josPppoeInventoryUptime ([/system resource get uptime]')),/never successful completion/);
+assert.throws(()=>verifyBatchRetrySafety(pppoeProgram.replace('($inventoryReceipt->"sync_batch"->"complete")!=true','false')),/actual complete receipt/);
+assert.throws(()=>verifyBatchRetrySafety(pppoeProgram.replace('($response->"sync_batch"->"complete")!=true','false')),/actual complete receipt/);
 const byteProgram=pppoeProgram.slice(pppoeProgram.indexOf(':local josByteLength do={'),batchStart);
 assert.ok(byteProgram.includes('[:pick $josText $josPos ($josPos+4096)]')&&byteProgram.includes('[:len [:convert $josPart from=raw to=hex]]/2'),"Byte measurement never doubles an unbounded body into one temporary string");
 const pollStart=pppoeProgram.indexOf(':local basePoll ');
@@ -290,13 +344,13 @@ assert.ok(compatibility.includes('[:typeof $josCustomerId] != "num"')&&compatibi
 assert.ok(!compatibility.includes('appliedText')&&!compatibility.includes('observedJson'));
 assert.ok(!compatibility.includes('/system scheduler add')&&!compatibility.includes('/system script set'));
 for(const invalidOrigin of ["http://erp.example.invalid","https://user:pass@erp.example.invalid","https://erp.example.invalid/path","https://erp.example.invalid/?key=x","https://erp.example.invalid/#x"]){
- assert.throws(()=>generators.buildMikrotikRouterAgentInstaller(controlToken,invalidOrigin,23,"both",monitorToken));
+ assert.throws(()=>generators.buildMikrotikRouterAgentInstaller(controlToken,invalidOrigin,23,"both",monitorToken,7));
  assert.throws(()=>legacy.buildPppoeAgentTerminalInstaller(23,monitorToken,"fixture",invalidOrigin));
 }
-assert.throws(()=>generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"both","invalid"));
+assert.throws(()=>generators.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"both","invalid",7));
 const escapedOrigin="https://erp$literal.invalid",escapedValue="https://erp"+String.fromCharCode(92)+"$literal.invalid";
 assert.ok(legacy.buildPppoeAgentTerminalInstaller(23,monitorToken,"fixture",escapedOrigin).includes(escapedValue));
-const escaped=generators.buildMikrotikRouterAgentInstaller(controlToken,escapedOrigin,23,"both",monitorToken);
+const escaped=generators.buildMikrotikRouterAgentInstaller(controlToken,escapedOrigin,23,"both",monitorToken,7);
 for(const name of ["josPreparedMonitorSource","josPreparedControlSource"]){
  const decoded=decodedProgram(escaped,name);
  assert.ok(decoded.includes(escapedValue),"Literal dollar survives both installer and program quoting layers");
