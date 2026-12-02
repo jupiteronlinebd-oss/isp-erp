@@ -229,17 +229,19 @@ async function assertConnectionFill(page,indicator,expected,message){
   assert.equal(await indicator.evaluate(element=>getComputedStyle(element).backgroundColor),expected,message);
 }
 async function assertPillGeometry(button,desired){
-  await button.evaluate(async element=>{await Promise.all(element.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));});
+  await button.evaluate(async element=>{await Promise.all(element.getAnimations({subtree:true}).filter(animation=>animation.effect?.getTiming().iterations!==Infinity).map(animation=>animation.finished.catch(()=>{})));});
   const shape=await button.evaluate(element=>{
     const knob=element.querySelector('.connection-pill-knob'),label=element.querySelector('.connection-pill-label');
     const box=element.getBoundingClientRect(),k=knob.getBoundingClientRect(),l=label.getBoundingClientRect();
-    const progress=element.querySelector('.connection-pill-progress')?.getBoundingClientRect();
+    const spinner=knob.querySelector('.connection-pill-progress'),progress=spinner?.getBoundingClientRect();
     return {direction:getComputedStyle(element).direction,text:label.textContent,checked:element.getAttribute('aria-checked'),
-      width:box.width,height:box.height,knobWidth:k.width,knobHeight:k.height,knobLeft:k.left-box.left,knobRight:k.right-box.left,
+      width:box.width,height:box.height,knobWidth:k.width,knobHeight:k.height,knobLeft:k.left-box.left,knobRight:k.right-box.left,knobTop:k.top-box.top,knobBottom:k.bottom-box.top,
       labelLeft:l.left-box.left,labelRight:l.right-box.left,knobColor:getComputedStyle(knob).backgroundColor,
       state:element.dataset.connectionState,busy:element.getAttribute('aria-busy'),scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,
-      progress:progress?{left:progress.left-box.left,right:progress.right-box.left,top:progress.top-box.top,bottom:progress.bottom-box.top}:null,
-      mobile:matchMedia('(max-width:760px)').matches};
+      progress:progress?{left:progress.left-box.left,right:progress.right-box.left,top:progress.top-box.top,bottom:progress.bottom-box.top,animation:getComputedStyle(spinner).animationName}:null,
+      pendingNodes:element.closest('.connection-list-control').querySelectorAll('.connection-list-pending').length,
+      renderedText:element.closest('.connection-list-control').textContent,
+      reducedMotion:matchMedia('(prefers-reduced-motion:reduce)').matches,mobile:matchMedia('(max-width:760px)').matches};
   });
   assert.equal(shape.direction,'ltr','The pill retains physical LTR direction even in an RTL container');
   assert.equal(shape.text,desired.toUpperCase());assert.equal(shape.checked,String(desired==='on'));
@@ -248,9 +250,14 @@ async function assertPillGeometry(button,desired){
   assert.equal(shape.width,shape.mobile?98:88);assert.equal(shape.height,shape.mobile?44:34);
   assert.ok(shape.knobLeft>0&&shape.knobRight<shape.width,'The knob remains inside its track');
   assert.ok(shape.scrollWidth<=shape.clientWidth+1,'The pill and its pending cue do not enlarge scrollable control width');
+  assert.equal(shape.pendingNodes,0,'The routine pending-text node is removed rather than CSS-hidden');
+  assert.doesNotMatch(shape.renderedText,/Requested (?:ON|OFF)|Pending Sync|not router-verified|Saving…/,'Routine pending text never appears below the list pill');
   if(shape.state==='pending'){
     assert.equal(shape.busy,'true');assert.ok(shape.progress,'Pending remains visibly indicated');
-    assert.ok(shape.progress.left>=0&&shape.progress.right<=shape.width&&shape.progress.top>=0&&shape.progress.bottom<=shape.height,'The pending dot stays inside the pill');
+    assert.ok(shape.progress.left>=shape.knobLeft&&shape.progress.right<=shape.knobRight&&shape.progress.top>=shape.knobTop&&shape.progress.bottom<=shape.knobBottom,'The spinner stays inside the knob and cannot overlap the ON/OFF label');
+    assert.equal(shape.progress.animation,shape.reducedMotion?'none':'connection-pill-spin','Reduced motion stops the spin while keeping the indicator');
+  }else{
+    assert.equal(shape.progress,null,'Acknowledged list states render no pending spinner');
   }
   if(desired==='on')assert.ok(shape.labelRight<shape.knobLeft,'ON text stays on the physical left and white knob on the right');
   else assert.ok(shape.knobRight<shape.labelLeft,'OFF white knob stays on the physical left and text on the right');
@@ -259,6 +266,7 @@ async function checkConnectionPills(page){
   const rows=page.locator('table.client-roster-table tbody>tr'),container=page.locator('.customers-page');
   const previousDirection=await container.getAttribute('dir');
   const scroll=await page.evaluate(()=>({x:scrollX,y:scrollY}));
+  const reducedMotion=await page.evaluate(()=>matchMedia('(prefers-reduced-motion:reduce)').matches);
   try{
     for(const direction of ['ltr','rtl']){
       await container.evaluate((element,value)=>element.setAttribute('dir',value),direction);
@@ -269,7 +277,10 @@ async function checkConnectionPills(page){
         await assertPillGeometry(button,desired);
       }
     }
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await assertPillGeometry(rows.nth(2).locator('button.connection-pill'),'on');
   }finally{
+    await page.emulateMedia({reducedMotion:reducedMotion?'reduce':'no-preference'});
     await container.evaluate((element,value)=>value===null?element.removeAttribute('dir'):element.setAttribute('dir',value),previousDirection);
     await page.evaluate(position=>scrollTo(position.x,position.y),scroll);await settleLayout(page);
   }
