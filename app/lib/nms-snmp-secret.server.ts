@@ -42,7 +42,7 @@ function grant(raw:string|null){
 function validIdentity(name:unknown,oid:unknown){
  return typeof name==="string"&&name.length>0&&name.length<=255&&name.trim()===name&&!/[\u0000-\u001f\u007f]/.test(name)&&typeof oid==="string"&&oid.length<=128&&/^1(?:\.\d+){3,}$/.test(oid);
 }
-function ipv4Mode(host:string){
+export function ipv4Mode(host:string){
  const p=host.split(".");if(p.length!==4||p.some(v=>!/^(0|[1-9]\d{0,2})$/.test(v)||Number(v)>255))return null;
  const [a,b,c]=p.map(Number);
  if(a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===100&&b>=64&&b<=127))return "private";

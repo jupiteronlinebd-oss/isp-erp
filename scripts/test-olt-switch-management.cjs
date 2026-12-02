@@ -251,5 +251,32 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  await assert.rejects(mutate(env,s,id,'delete',{revision:2}),status(409));await mutate(env,s,id,'delete',{revision:3});
  await assert.rejects(agent('poll'),status(403));
  assert.equal(raw.prepare('SELECT name FROM erp_mikrotik_routers WHERE id=12').get().name,'protected');
+
+ // Reconcile main's private / public DST NAT path and audited collector release
+ // without restoring legacy SNMP write authorization or modifying its history.
+ raw.exec("CREATE TABLE nms_audit_logs(actor_staff_id,action,entity_type,entity_id,after_json)");
+ const usm={user:"fixture",auth:"fixture-auth",priv:"fixture-priv",authProtocol:"MD5",privProtocol:"DES"};
+ const pub={...input,name:"Synthetic public path",host:"11.12.13.14",device_category:"SWITCH",snmp_access:"dst_nat",snmp_version:"3",snmp_port:18161,ro_credential:usm};
+ const nat=await mutate(env,s,undefined,"save",pub);
+ assert.equal((await ownDevice(db,s,nat.id)).snmp_access,"dst_nat");
+ await assert.rejects(mutate(env,s,nat.id,"enroll",{revision:1}),status(400));
+ await assert.rejects(mutate(env,s,nat.id,"snmp-write",{...spec,revision:1}),status(403));
+ await assert.rejects(mutate(env,s,undefined,"save",{...pub,host:"10.1.2.3"}),status(400));
+ await assert.rejects(mutate(env,s,undefined,"save",{...pub,host:"11.12.13.15",snmp_version:"2c",ro_credential:"fixture"}),status(400));
+ const local=await mutate(env,s,undefined,"save",{...input,name:"Release fixture",host:"release.invalid"});
+ const localEnrollment=await mutate(env,s,local.id,"enroll",{revision:1});
+ const localRequest=new Request(request.url,{headers:{authorization:"Bearer "+localEnrollment.token}});
+ await mutate(env,s,local.id,"test-snmp",{revision:2,request_id:"probe-release-001"});
+ raw.prepare("INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,status,requested_at) VALUES(?,?,?,?,?,'admin','running',?)").run(s.tenant,local.id,"legacy-uncertain",s.actor.staffId,2,at);
+ await assert.rejects(mutate(env,s,local.id,"release-collector",{revision:2,confirm:true}),status(409));
+ assert.equal((await ownDevice(db,s,local.id)).enrolled,true);
+ raw.prepare("UPDATE network_olt_operations SET status='failed' WHERE tenant_id=? AND device_id=? AND id=?").run(s.tenant,local.id,"legacy-uncertain");
+ await assert.rejects(mutate(env,s,local.id,"release-collector",{revision:2}),status(400));
+ await mutate(env,s,local.id,"release-collector",{revision:2,confirm:true});
+ assert.equal((await ownDevice(db,s,local.id)).enrolled,false);
+ assert.equal(raw.prepare("SELECT status FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?").get(s.tenant,local.id,"probe-release-001").status,"cancelled");
+ assert.equal(raw.prepare("SELECT count(*) n FROM nms_audit_logs WHERE entity_id=?").get(local.id).n,1);
+ await assert.rejects(collector(env,localRequest,{device_id:local.id,revision:2,op:"poll"}),status(403));
+ await assert.rejects(mutate(env,s,local.id,"release-collector",{revision:2,confirm:true}),status(409));
  console.log('PASS additive migration replay, scoped CRUD, immutable ERP router, encrypted credentials, collector enrollment and stale leases, legacy write denial, read-only probe and fail-closed SNMP mode');
 })().catch(e=>{console.error(e);process.exitCode=1});
