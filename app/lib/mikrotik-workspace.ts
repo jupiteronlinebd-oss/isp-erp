@@ -2,7 +2,7 @@ export const transports = {
   api: "API",
   api_ssl: "API-SSL",
   direct_rest: "HTTPS / REST",
-  outbound_agent: "2-Script Agent",
+  outbound_agent: "Router Agent",
   snmp: "SNMP (read-only)",
   tunnel_rest: "VPN / Tunnel",
 } as const;

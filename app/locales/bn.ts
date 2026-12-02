@@ -3729,7 +3729,7 @@ export const bn = {
   "Remove this inventory record?": "এই inventory record সরাবেন?",
   "Register physical devices and assign each device to its Branch and POP.": "ডিভাইস নিবন্ধন করে তার শাখা ও POP নির্বাচন করুন।",
   "No eligible router for Oracle configuration.": "ওরাকল সেটআপের জন্য উপযুক্ত রাউটার পাওয়া যায়নি।",
-  "Use the 2-Script Agent in the router connection modes for HTTPS / CGNAT.": "HTTPS / CGNAT সংযোগের জন্য রাউটারের সংযোগ মোডে 2-Script Agent নির্বাচন করুন।",
+  "Use Router Agent in the router connection modes for HTTPS / CGNAT.": "HTTPS / CGNAT সংযোগের জন্য রাউটারের সংযোগ মোডে Router Agent নির্বাচন করুন।",
   "Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured. Router assignments are managed in": "Physical device নিবন্ধন করে প্রতিটি device-কে Branch ও POP-এ বরাদ্দ করুন। Vendor connector কনফিগার না হওয়া পর্যন্ত live monitoring আলাদা থাকবে। Router assignment এখানে পরিচালিত হয়:",
   "Router-wise Discovery & Device Mapping": "Router অনুযায়ী Discovery ও Device Mapping",
   "OLT Settings & Monitoring": "OLT সেটিংস ও মনিটরিং",
@@ -4574,4 +4574,9 @@ export const bn = {
   "Refresh measurements": "পরিমাপ রিফ্রেশ করুন",
   "No verified optical measurements available.": "যাচাইকৃত অপটিক্যাল পরিমাপ পাওয়া যায়নি।",
   "Temperature, voltage and physical switch port are not provided by this source.": "এই উৎসে তাপমাত্রা, ভোল্টেজ ও ফিজিক্যাল সুইচ পোর্টের তথ্য নেই।",
+  "Generate 1-Line Installer": "১-লাইনের ইনস্টলার তৈরি করুন",
+  "Generating…": "তৈরি হচ্ছে…",
+  "Generate once, then copy one line into the RouterOS v7 terminal.": "একবার তৈরি করে এক লাইনের কমান্ডটি RouterOS v7 টার্মিনালে পেস্ট করুন।",
+  "Generating stages a new installer key. The current key stays valid until the router checks in.": "নতুন ইনস্টলার key প্রস্তুত হবে। রাউটার সংযুক্ত হওয়ার আগ পর্যন্ত বর্তমান key কার্যকর থাকবে।",
+  "Hiding clears this command. Generate again if you need a new copy.": "লুকালে এই কমান্ড মুছে যাবে। নতুন কপি প্রয়োজন হলে আবার তৈরি করুন।",
 } as const;

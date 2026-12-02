@@ -249,13 +249,12 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
   const [agentTokenResult,setAgentTokenResult]=useState<{routerId:number;routerName:string;token:string;epoch:number}|null>(null);
   const [agentTokenBusy,setAgentTokenBusy]=useState<number|null>(null);
   const [agentTokenError,setAgentTokenError]=useState("");
-  const [agentTokenCopied,setAgentTokenCopied]=useState(false);
   const agentTokenScope=JSON.stringify([canManage&&!routerLoadError,aux,scriptRouterId,savedRouters.filter(r=>r.can_edit&&r.is_active===1&&r.telemetry_router_id).map(r=>[r.id,r.telemetry_router_id]).sort((a,b)=>Number(a[0])-Number(b[0]))]);
   const agentTokenAccess=useRef({scope:agentTokenScope,epoch:0,mounted:true,allowed:false,routerId:scriptRouterId,rows:savedRouters});
   if(agentTokenAccess.current.scope!==agentTokenScope){agentTokenAccess.current.scope=agentTokenScope;agentTokenAccess.current.epoch++;}
   Object.assign(agentTokenAccess.current,{allowed:canManage&&!routerLoadError&&aux==="scripts",routerId:scriptRouterId,rows:savedRouters});
   const canStageAgent=(id:number)=>agentTokenAccess.current.mounted&&agentTokenAccess.current.allowed&&agentTokenAccess.current.routerId===id&&agentTokenAccess.current.rows.some(r=>r.id===id&&r.can_edit&&r.is_active===1&&r.telemetry_router_id);
-  function clearStagedInstaller(){agentTokenAccess.current.epoch++;setAgentTokenResult(null);setAgentTokenBusy(null);setAgentTokenError("");setAgentTokenCopied(false);}
+  function clearStagedInstaller(){agentTokenAccess.current.epoch++;setAgentTokenResult(null);setAgentTokenBusy(null);setAgentTokenError("");}
   useEffect(()=>{clearStagedInstaller();},[agentTokenScope]);
   useEffect(()=>{agentTokenAccess.current.mounted=true;return()=>{agentTokenAccess.current.mounted=false;};},[]);
   // A one-time staged key must disappear immediately when the user loses
@@ -279,11 +278,9 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
   const rotateRouterAgentToken=async(router:RouterRow)=>{
     if(!canStageAgent(router.id)||agentTokenBusy!==null)return;
     if(!Number.isSafeInteger(Number(router.telemetry_router_id))||Number(router.telemetry_router_id)<1){setAgentTokenError(t("First, link this router to its existing HTTPS telemetry registration. No token or script was changed."));return;}
-    const confirmed=window.confirm(`${t("Stage a new key and prepare the combined one-line installer for")} ${router.name}? ${t("It updates only jos-erp-router-agent and jos-erp-telemetry-heartbeat, keeps both existing schedules, and leaves Email-BKP untouched. Existing keys remain accepted until the new Router Agent checks in. Nothing changes on the router until you paste it into its terminal.")}`);
-    if(!confirmed)return;
     const epoch=++agentTokenAccess.current.epoch;
     const form=new FormData();form.set("router_id",String(router.id));form.set("action","rotate");
-    setAgentTokenBusy(router.id);setAgentTokenResult(null);setAgentTokenError("");setAgentTokenCopied(false);
+    setAgentTokenBusy(router.id);setAgentTokenResult(null);setAgentTokenError("");
     try{
       const response=await fetch("/api/mikrotik/agent/admin",{method:"POST",body:form,credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
       const payload=await response.json().catch(()=>({})) as {success?:boolean;router_id?:number;token?:string;message?:string;error?:string};
@@ -294,11 +291,6 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
       await reloadRouters().catch(()=>{});
     }catch(error){if(epoch===agentTokenAccess.current.epoch&&canStageAgent(router.id))setAgentTokenError(error instanceof Error?error.message:"Router Agent token rotation failed.");}
     finally{if(epoch===agentTokenAccess.current.epoch&&agentTokenAccess.current.mounted)setAgentTokenBusy(null);}
-  };
-  const copyStagedAgentToken=async()=>{
-    if(!stagedAgentToken)return;
-    try{await navigator.clipboard.writeText(stagedAgentToken.token);setAgentTokenCopied(true);setAgentTokenError("");}
-    catch{setAgentTokenError(t("Clipboard access was blocked. Select the token field and copy it manually."));}
   };
   useEffect(()=>{
     void reloadRouters().catch(()=>{});
@@ -534,7 +526,7 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
         <details className="nm-router-help"><summary>{t("Connection requirements")}</summary><p>{t("Direct ERP → RouterOS API over TLS (API-SSL). Credentials are encrypted before storage. Only a read-only system-resource check runs when you save. If only Oracle has access to the forwarded port, select Oracle instead.")}</p></details>
       </form>}
       </>}
-      {registrationTransport==="https-agent"&&<p>{t("Use the 2-Script Agent in the router connection modes for HTTPS / CGNAT.")}</p>}
+      {registrationTransport==="https-agent"&&<p>{t("Use Router Agent in the router connection modes for HTTPS / CGNAT.")}</p>}
       {(registrationTransport==="api"||(registrationTransport==="api-ssl"&&sslRoute==="oracle"))&&<div style={{display:"grid",gap:10}}>
         <h2 style={{fontSize:17,margin:0}}>{t("Router connection")}</h2>
         <p style={{fontSize:13,margin:0,color:"#475569"}}>{t(oracleTransport==="api"?"Plain API does not require a certificate, but sends credentials without encryption. Use only an independently verified protected private route. Never expose plain API publicly.":"Use the external TCP port, trusted TLS certificate and source-restricted DST-NAT. Oracle verifies the certificate and checks the RouterBOARD serial when provided.")}</p>
@@ -595,16 +587,19 @@ function MikroTikPage({ canAdd,routers, canEditTelemetry, routerLoadError, branc
       </footer></dialog>}
       {!canManage&&<p style={{fontSize:13,color:"#64748b"}}>{t("You have read-only access to MikroTik routers in your assigned Branch/POP scope.")}</p>}
     {aux==="scripts"&&canManage&&!routerLoadError&&<WorkspaceDialog title="1-Line MikroTik Installer" close={()=>{setAux(null);clearStagedInstaller();}}>
-      <p>Prepare PPPoE + Monitoring together, then review the saved read-only SNMP settings before copying the one-line command.</p>
-      {savedRouters.filter(r=>r.id===scriptRouterId&&r.can_edit&&r.is_active&&r.telemetry_router_id).map(r=><button key={r.id} type="button" disabled={agentTokenBusy!==null} onClick={()=>void rotateRouterAgentToken(r)}>Prepare installer for {r.name}</button>)}
+      {!stagedAgentToken&&savedRouters.filter(r=>r.id===scriptRouterId&&r.can_edit&&r.is_active&&r.telemetry_router_id).map(r=><div key={r.id} data-section-key="mikrotik-generate-installer" style={{display:"grid",gap:10}}>
+        <strong>{r.name}</strong>
+        <p>{t("Generate once, then copy one line into the RouterOS v7 terminal.")}</p>
+        <small>{t("Generating stages a new installer key. The current key stays valid until the router checks in.")}</small>
+        <button type="button" className="mk-w-primary" data-menu-key="mikrotik-generate-installer" disabled={agentTokenBusy!==null} onClick={()=>void rotateRouterAgentToken(r)}>{t(agentTokenBusy!==null?"Generating…":"Generate 1-Line Installer")}</button>
+      </div>)}
       {canManage&&!routerLoadError&&!routerAccessDenied&&frozenV7&&<FrozenV7ReviewPanel data={frozenV7}/>}
       {agentTokenError?<div role="alert" style={{marginTop:12,padding:11,border:"1px solid #fecaca",borderRadius:8,background:"#fff1f2",color:"#991b1b",fontSize:13}}>{agentTokenError}</div>:null}
       {stagedAgentToken?<div role="group" aria-label={t("One-time MikroTik Router Agent installer")} style={{display:"grid",gap:10,marginTop:14,padding:14,border:"1px solid var(--erp-border,#dbe5ef)",background:"var(--erp-surface-alt,#f6fafc)",color:"var(--erp-text,#203348)",borderRadius:10}}>
-        <strong style={{color:"var(--erp-text,#203348)"}}>{stagedAgentToken.routerName} · one-line MikroTik installer</strong>
+        <strong style={{color:"var(--erp-text,#203348)"}}>{stagedAgentToken.routerName}</strong>
         <MikrotikOneLineInstaller routerId={stagedAgentToken.routerId} token={stagedAgentToken.token}/>
         <button type="button" data-menu-key="mikrotik-hide-installer" onClick={clearStagedInstaller} style={{...button,padding:"8px 12px",background:"#64748b",justifySelf:"start"}}>{t("Hide installer")}</button>
-        <details style={{fontSize:12,color:"var(--erp-muted,#526477)"}}><summary style={{cursor:"pointer"}}>{t("Manual fallback: show token only")}</summary><div style={{display:"grid",gap:7,marginTop:8}}><input aria-label={t("One-time Router Agent token manual fallback")} readOnly autoComplete="off" spellCheck={false} value={stagedAgentToken.token} onFocus={event=>event.currentTarget.select()} style={{width:"100%",minWidth:0,height:42,border:"1px solid var(--erp-border,#cbd5e1)",borderRadius:8,padding:"0 11px",fontFamily:"monospace",fontSize:13,background:"var(--erp-card,#fff)",color:"inherit"}}/><button type="button" onClick={()=>void copyStagedAgentToken()} style={{...button,padding:"8px 12px",background:"#475569",justifySelf:"start"}}>{agentTokenCopied?"Copied":"Copy token"}</button></div></details>
-        <small style={{color:"var(--erp-muted,#526477)"}}>{t("Hiding clears the one-time installer and token from this screen. If you lose it before the router checks in, stage a fresh key; the current key remains valid meanwhile.")}</small>
+        <small style={{color:"var(--erp-muted,#526477)"}}>{t("Hiding clears this command. Generate again if you need a new copy.")}</small>
       </div>:null}
     </WorkspaceDialog>}
     {aux==="registration"&&canEditTelemetry&&canManage&&!routerLoadError&&<WorkspaceDialog title="HTTPS registration" close={()=>{setAux(null);window.history.replaceState(window.history.state,"",window.location.pathname+window.location.search);}}>

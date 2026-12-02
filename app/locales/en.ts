@@ -3698,7 +3698,7 @@ export const en = {
   "Remove this inventory record?": "Remove this inventory record?",
   "Register physical devices and assign each device to its Branch and POP.": "Register physical devices and assign each device to its Branch and POP.",
   "No eligible router for Oracle configuration.": "No eligible router for Oracle configuration.",
-  "Use the 2-Script Agent in the router connection modes for HTTPS / CGNAT.": "Use the 2-Script Agent in the router connection modes for HTTPS / CGNAT.",
+  "Use Router Agent in the router connection modes for HTTPS / CGNAT.": "Use Router Agent in the router connection modes for HTTPS / CGNAT.",
   "Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured. Router assignments are managed in": "Register physical devices and assign each device to its Branch and POP. Live monitoring is kept separate until a vendor connector is configured. Router assignments are managed in",
   "Router-wise Discovery & Device Mapping": "Router-wise Discovery & Device Mapping",
   "OLT Settings & Monitoring": "OLT Settings & Monitoring",
@@ -4334,4 +4334,9 @@ export const en = {
   "Refresh measurements": "Refresh measurements",
   "No verified optical measurements available.": "No verified optical measurements available.",
   "Temperature, voltage and physical switch port are not provided by this source.": "Temperature, voltage and physical switch port are not provided by this source.",
+  "Generate 1-Line Installer": "Generate 1-Line Installer",
+  "Generating…": "Generating…",
+  "Generate once, then copy one line into the RouterOS v7 terminal.": "Generate once, then copy one line into the RouterOS v7 terminal.",
+  "Generating stages a new installer key. The current key stays valid until the router checks in.": "Generating stages a new installer key. The current key stays valid until the router checks in.",
+  "Hiding clears this command. Generate again if you need a new copy.": "Hiding clears this command. Generate again if you need a new copy.",
 } as const;

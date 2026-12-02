@@ -5,7 +5,7 @@ type Mode={mode_key:"direct_rest"|"tunnel_rest"|"outbound_agent"; priority:numbe
   last_seen_at:string|null;last_error:string|null;is_active_route:number;username?:string;password?:string};
 type Maintenance={paused:number;revision:number;outage_delay_minutes:number|null};
 type SettingsResult={maintenance:Maintenance;success:boolean;modes:Mode[];error?:string};
-const labels={direct_rest:"HTTPS / REST",tunnel_rest:"VPN / Tunnel",outbound_agent:"2-Script Agent"};
+const labels={direct_rest:"HTTPS / REST",tunnel_rest:"VPN / Tunnel",outbound_agent:"Router Agent"};
 const url="/api/mikrotik/connection-modes";
 export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=true,compact=false,endpointsOnly=false}:{id:number;name:string;canManage:boolean;onInstall?:()=>void;autoProbe?:boolean;compact?:boolean;endpointsOnly?:boolean}){
   const {t}=useUiLanguage();
