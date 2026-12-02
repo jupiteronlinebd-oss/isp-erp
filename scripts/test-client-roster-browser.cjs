@@ -589,6 +589,7 @@ async function verifyClientFormParity(browser) {
   const {renderToStaticMarkup}=require('react-dom/server');
   let loaderData;
   const modules=new Map();
+  const importedStyles=new Map();
   const router={
     useLoaderData:()=>loaderData,useActionData:()=>undefined,
     useFetcher:()=>({state:'idle',data:undefined,submit(){throw Error('Unexpected submission');}}),
@@ -600,6 +601,10 @@ async function verifyClientFormParity(browser) {
     const absolute=path.resolve(repo,relative);
     if(modules.has(absolute))return modules.get(absolute);
     const exports={};modules.set(absolute,exports);
+    if(absolute.endsWith('.css')){
+      importedStyles.set(absolute,fs.readFileSync(absolute,'utf8'));
+      return exports;
+    }
     const code=ts.transpileModule(fs.readFileSync(absolute,'utf8'),{
       fileName:absolute,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}
     }).outputText;
@@ -632,7 +637,7 @@ async function verifyClientFormParity(browser) {
     customer:{id:1,name:'Fixture Customer',phone:'01700000000',mobile_number:'01700000001',client_code:'FIXTURE-1',username:'fixture-1',protocol_type:'pppoe',package_id:1,monthly_bill:850,box_id:30,billing_status:'active',client_type:'Regular',status:'active',client_profile:'Home',connection_date:'2026-11-01',expire_date:'2026-12-01',billing_start_month:'2026-11',billing_day:1,assigned_to:'Fixture employee',latitude:23.81,longitude:90.41,custom_form_data:JSON.stringify({[custom.id]:'Existing cabinet'})},
     selectedZoneId:10,selectedSubZoneId:20,staff:[{id:1,name:'Fixture employee'}],routerOptions:[],hasPppoeSecret:true,canViewSensitiveDocuments:false,canViewKyc:false,kycDocuments:[],onboardingConsents:[],nidBackAvailable:false,nidBackUnavailable:false,canToggle:false,canInternet:false};
   const editHtml=renderToStaticMarkup(React.createElement(edit));
-  const css=['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')).join('\n');
+  const css=[...['ui-customizer.css','jupiter-reference-ui.css','jupiter-brand.css','erp-responsive.css','client-list-shell.css'].map(name=>fs.readFileSync(path.join(repo,'app/styles',name),'utf8')),...importedStyles.values()].join('\n');
   for(const width of [1440,390,360])for(const theme of ['light','dark']){
     const snapshots={};
     for(const [mode,html] of [['add',addHtml],['edit',editHtml]]){
