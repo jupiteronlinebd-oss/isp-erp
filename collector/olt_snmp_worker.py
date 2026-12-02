@@ -55,17 +55,7 @@ def endpoint(config):
     return url.geturl()
 
 
-def response_json(resp, op):
-    # Poll includes a sealed grant and vendor profile; receipts are small.
-    limit = 1024 * 1024 if op == "poll" else 8192
-    raw = resp.read(limit + 1)
-    if len(raw) > limit:
-        raise ValueError("Oversized collector response")
-    # HTTPResponse.read(amt) may return an incomplete Content-Length body
-    # without raising. Treat that as transport loss, not a valid receipt.
-    remaining = getattr(resp, "length", None)
-    if isinstance(remaining, int) and remaining > 0:
-        raise http.client.IncompleteRead(raw, remaining)
+def strict_json(raw):
     def unique_object(pairs):
         result = {}
         for key, value in pairs:
@@ -80,6 +70,20 @@ def response_json(resp, op):
         return number
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
                       parse_float=finite_number, parse_constant=finite_number)
+
+
+def response_json(resp, op):
+    # Poll includes a sealed grant and vendor profile; receipts are small.
+    limit = 1024 * 1024 if op == "poll" else 8192
+    raw = resp.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Oversized collector response")
+    # HTTPResponse.read(amt) may return an incomplete Content-Length body
+    # without raising. Treat that as transport loss, not a valid receipt.
+    remaining = getattr(resp, "length", None)
+    if isinstance(remaining, int) and remaining > 0:
+        raise http.client.IncompleteRead(raw, remaining)
+    return strict_json(raw)
 
 
 def post(config, op, **data):
@@ -164,7 +168,7 @@ class ProbeReceiptJournal:
             raw = handle.read(limit + 1)
         if len(raw) > limit:
             raise ValueError("Oversized collector receipt")
-        return json.loads(raw)
+        return strict_json(raw)
 
     def _record(self):
         record = self._read_record("probe.json", 8192)
