@@ -89,6 +89,43 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   assert.equal(sites[0].sync_status,"pending");
 }
 
+// Overlapping history and live-evidence refreshes must never replace newer
+// evidence or errors with an older response from the same filter/effect.
+{
+  const liveBegin=page.indexOf(" useEffect(()=>{\n  let active=true",page.indexOf("const [liveLoaded,"));
+  const liveEnd=page.indexOf("\n const [rows,",liveBegin);
+  const historyBegin=page.indexOf("useEffect(()=>{let active=true");
+  const historyEnd=page.indexOf("\n const toReceiptMs",historyBegin);
+  assert.ok(liveBegin>=0&&liveEnd>liveBegin&&historyBegin>=0&&historyEnd>historyBegin);
+  for(const [source,kind] of [[page.slice(liveBegin,liveEnd),"live"],[page.slice(historyBegin,historyEnd),"history"]]){
+    const queued=[];let tick,cleanup,rows=[],error="",loaded=false;
+    const setters={
+      setLiveSamples:value=>{rows=value;},setLiveError:value=>{error=value;},setLiveLoaded:value=>{loaded=value;},
+      setRows:value=>{rows=value;},setError:value=>{error=value;},setLoading:value=>{loaded=!value;},
+      setSummary:()=>{},setHourly:()=>{},setHourlyPeriod:()=>{},setMetadata:()=>{},setTotal:()=>{}
+    };
+    runInNewContext(stripTypeScriptTypes(source),{
+      ...setters,offset:0,target:"",from:"",to:"",URLSearchParams,
+      useEffect:fn=>{cleanup=fn();},setInterval:fn=>{tick=fn;return 1;},clearInterval:()=>{},
+      fetch:()=>new Promise(resolve=>queued.push(resolve))
+    });
+    const success=id=>({ok:true,json:async()=>({success:true,rows:[{id}],pingSamples:[{id}]})});
+    const fail=()=>({ok:false,json:async()=>({success:false,error:"Fixture unavailable"})});
+    const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
+    let newer=tick();queued[1](success(2));await newer;queued[0](success(1));await flush();
+    assert.equal(rows[0].id,2,kind+" older success must not replace newer rows");
+    assert.equal(loaded,true);
+    let older=tick();newer=tick();queued[3](success(4));await newer;queued[2](fail());await older;
+    assert.equal(rows[0].id,4);assert.equal(error,"",kind+" stale failure must not replace newer success");
+    older=tick();newer=tick();queued[5](fail());await newer;queued[4](success(5));await older;
+    assert.equal(rows[0].id,4);assert.equal(error,"Fixture unavailable",kind+" stale success must not erase newer error");
+    newer=tick();queued[6](success(7));await newer;
+    assert.equal(rows[0].id,7);assert.equal(error,"");
+    older=tick();cleanup();queued[7](success(8));await older;
+    assert.equal(rows[0].id,7,kind+" unmounted or changed filter must ignore pending response");
+  }
+}
+
 // SQLite requires integer LIMIT/OFFSET even when the HTTP query supplies a fraction.
 // Evaluate the exact pagination declaration in the actual history handler.
 {

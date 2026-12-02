@@ -46,21 +46,22 @@ export default function PacketLossReport(){
  const [liveError,setLiveError]=useState("");
  const [liveLoaded,setLiveLoaded]=useState(false);
  useEffect(()=>{
-  let active=true;
+  let active=true,revision=0;
   const refresh=async()=>{
+   const current=++revision;
    try{
     const response=await fetch("/api/network-ingest/status",{headers:{Accept:"application/json"},cache:"no-store"});
     const data=await response.json() as any;
     if(!response.ok||!data.success)throw new Error(data.error||"Router ping evidence unavailable");
-    if(active){setLiveSamples(Array.isArray(data.pingSamples)?data.pingSamples:[]);setLiveError("");setLiveLoaded(true);}
-   }catch(e){if(active){setLiveError(e instanceof Error?e.message:"Unable to verify router samples");setLiveLoaded(true);}}
+    if(active&&current===revision){setLiveSamples(Array.isArray(data.pingSamples)?data.pingSamples:[]);setLiveError("");setLiveLoaded(true);}
+   }catch(e){if(active&&current===revision){setLiveError(e instanceof Error?e.message:"Unable to verify router samples");setLiveLoaded(true);}}
   };
   void refresh();
   const timer=setInterval(refresh,30000);
   return()=>{active=false;clearInterval(timer);};
  },[]);
  const [rows,setRows]=useState<RecordRow[]>([]),[summary,setSummary]=useState<Summary[]>([]),[hourly,setHourly]=useState<HourSlot[]>([]),[hourlyPeriod,setHourlyPeriod]=useState("last_7_days"),[metadata,setMetadata]=useState<MetadataCoverage>({records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0}),[total,setTotal]=useState(0),[offset,setOffset]=useState(0),[target,setTarget]=useState(""),[from,setFrom]=useState(""),[to,setTo]=useState(""),[error,setError]=useState(""),[loading,setLoading]=useState(true);
-useEffect(()=>{let active=true;async function load(){try{const params=new URLSearchParams({limit:"100",offset:String(offset)});if(target)params.set("target",target);if(from)params.set("from",from);if(to)params.set("to",to);const response=await fetch("/api/network-ingest/packet-loss?"+params,{headers:{Accept:"application/json"},cache:"no-store"});const data=await response.json() as any;if(!response.ok||!data.success)throw new Error(data.error||"Unable to load packet loss history");if(active){setRows(data.rows||[]);setSummary(data.summary||[]);setHourly(data.hourly||[]);setHourlyPeriod(data.hourlyPeriod||"last_7_days");setMetadata(data.metadata||{records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0});setTotal(data.total||0);setError("");}}catch(e:any){if(active)setError(e.message||"Unable to load history");}finally{if(active)setLoading(false);}}load();const timer=setInterval(load,30000);return()=>{active=false;clearInterval(timer)};},[offset,target,from,to]);
+useEffect(()=>{let active=true,revision=0;async function load(){const current=++revision;try{const params=new URLSearchParams({limit:"100",offset:String(offset)});if(target)params.set("target",target);if(from)params.set("from",from);if(to)params.set("to",to);const response=await fetch("/api/network-ingest/packet-loss?"+params,{headers:{Accept:"application/json"},cache:"no-store"});const data=await response.json() as any;if(!response.ok||!data.success)throw new Error(data.error||"Unable to load packet loss history");if(active&&current===revision){setRows(data.rows||[]);setSummary(data.summary||[]);setHourly(data.hourly||[]);setHourlyPeriod(data.hourlyPeriod||"last_7_days");setMetadata(data.metadata||{records:0,source_ips:0,gateway_ips:0,destination_ips:0,wan_interfaces:0});setTotal(data.total||0);setError("");}}catch(e:any){if(active&&current===revision)setError(e.message||"Unable to load history");}finally{if(active&&current===revision)setLoading(false);}}load();const timer=setInterval(load,30000);return()=>{active=false;clearInterval(timer)};},[offset,target,from,to]);
  const toReceiptMs=(input:unknown)=>{
   const raw=String(input||"").trim().replace(" ","T");
   if(!raw)return NaN;
