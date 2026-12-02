@@ -11,10 +11,10 @@ type HourSlot={hour:number;samples:number;loss_events:number;average_loss:number
 type MetadataCoverage={records:number;source_ips:number;gateway_ips:number;destination_ips:number;wan_interfaces:number};
 export default function PacketLossReport(){
  const [showAdd,setShowAdd]=useState(false),[editingSiteId,setEditingSiteId]=useState<number|null>(null),[siteName,setSiteName]=useState(""),[siteAddress,setSiteAddress]=useState(""),[savedSites,setSavedSites]=useState<SavedSite[]>([]),[siteMessage,setSiteMessage]=useState(""),[siteSaveError,setSiteSaveError]=useState(false),[saving,setSaving]=useState(false);
- // A poll started before a save or a newer refresh must not overwrite its result.
- const siteLoadRevision=useRef(0);
- const loadSites=async()=>{const revision=++siteLoadRevision.current;try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json() as any;if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");if(revision!==siteLoadRevision.current)return false;setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;}catch(error){if(revision!==siteLoadRevision.current)return false;setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;}};
- useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>{++siteLoadRevision.current;clearInterval(timer);}},[]);
+ // Accept the newest settled read, and fence reads started before a successful save or cleanup.
+ const siteLoadRevision=useRef(0),siteAppliedRevision=useRef(0);
+ const loadSites=async()=>{const revision=++siteLoadRevision.current;try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json() as any;if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");if(revision<=siteAppliedRevision.current)return false;siteAppliedRevision.current=revision;setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;}catch(error){if(revision<=siteAppliedRevision.current)return false;siteAppliedRevision.current=revision;setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;}};
+ useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>{siteAppliedRevision.current=++siteLoadRevision.current;clearInterval(timer);}},[]);
 
  const beginSiteEdit=(site:SavedSite)=>{setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
  const beginSiteAdd=()=>{setEditingSiteId(null);setSiteName("");setSiteAddress("");setSiteMessage("");setShowAdd(true);};
@@ -31,6 +31,7 @@ export default function PacketLossReport(){
    const data=await response.json() as any;
    if(!response.ok||!data.success)throw new Error(data.error||"Unable to save site");
    const saved:SavedSite=data.target;
+   siteAppliedRevision.current=siteLoadRevision.current;
    setSavedSites(prev=>[saved,...prev.filter(site=>site.id!==saved.id)]);
    if(isEdit)setTarget(saved.target_key);
    setSiteName("");setSiteAddress("");setEditingSiteId(null);

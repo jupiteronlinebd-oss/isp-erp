@@ -57,11 +57,11 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   const begin=page.indexOf(" const loadSites=");
   const end=page.indexOf("\n useEffect(()=>{loadSites()",begin);
   assert.ok(begin>=0&&end>begin,"Saved-site loader must be extracted from actual page");
-  assert.ok(page.includes("++siteLoadRevision.current;clearInterval(timer);"),"Cleanup invalidates outstanding reads");
-  const queued=[],siteLoadRevision={current:0};
+  assert.ok(page.includes("siteAppliedRevision.current=++siteLoadRevision.current;clearInterval(timer);"),"Cleanup invalidates outstanding reads");
+  const queued=[],siteLoadRevision={current:0},siteAppliedRevision={current:0};
   let sites=[],error=false,message="";
   const load=runInNewContext(stripTypeScriptTypes(page.slice(begin,end))+"\nloadSites;",{
-    fetch:()=>new Promise(resolve=>queued.push(resolve)),siteLoadRevision,
+    fetch:()=>new Promise(resolve=>queued.push(resolve)),siteLoadRevision,siteAppliedRevision,
     setSavedSites:value=>{sites=value;},setSiteSaveError:value=>{error=value;},
     setSiteMessage:value=>{message=value;}
   });
@@ -81,12 +81,32 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   queued[5](failure());assert.equal(await newer,false);
   queued[4](success([]));await older;
   assert.equal(error,true);assert.equal(message,"Fixture unavailable");assert.equal(sites.length,1);
-  older=load();siteLoadRevision.current++;
+  older=load();siteAppliedRevision.current=++siteLoadRevision.current;
   queued[6](success([]));await older;
   assert.equal(sites.length,1);assert.equal(error,true);
   newer=load();queued[7](success([{id:2,sync_status:"pending"}]));
   assert.equal(await newer,true);assert.equal(error,false);
   assert.equal(sites[0].sync_status,"pending");
+
+  // Slow polling must still show a valid settled response while a later GET is pending.
+  older=load();newer=load();queued[8](success([{id:3,sync_status:"pending"}]));
+  assert.equal(await older,true);assert.equal(sites[0].id,3);
+  queued[9](success([{id:3,sync_status:"synced"}]));
+  assert.equal(await newer,true);assert.equal(sites[0].sync_status,"synced");
+  older=load();newer=load();queued[10](failure());assert.equal(await older,false);
+  assert.equal(error,true);queued[11](success([{id:3,sync_status:"synced"}]));
+  assert.equal(await newer,true);assert.equal(error,false);
+  // A successful mutation fences every GET issued before the optimistic update.
+  const fence="siteAppliedRevision.current=siteLoadRevision.current;";
+  assert.ok(saveHandler.indexOf(fence)>=0);
+  assert.ok(saveHandler.indexOf(fence)<saveHandler.indexOf("setSavedSites(prev=>"));
+  older=load();siteAppliedRevision.current=siteLoadRevision.current;sites=[{id:4,sync_status:"pending"}];
+  newer=load();queued[12](success([]));assert.equal(await older,false);assert.equal(sites[0].id,4);
+  queued[13](success([{id:4,sync_status:"synced"}]));assert.equal(await newer,true);
+  assert.equal(sites[0].sync_status,"synced");
+  older=load();siteAppliedRevision.current=siteLoadRevision.current;newer=load();
+  queued[14](failure());assert.equal(await older,false);assert.equal(error,false);
+  queued[15](success([{id:4,sync_status:"synced"}]));assert.equal(await newer,true);
 }
 
 // Overlapping history and live-evidence refreshes must never replace newer
