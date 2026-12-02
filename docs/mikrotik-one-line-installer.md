@@ -64,9 +64,20 @@ JSON from invalid acknowledgement fields without returning submitted secrets.
 Authentication, scope, stale-revision, and payload limits retain their existing
 failure statuses. HTTP 200 is not substituted for invalid or unauthorized input.
 
+The desired-state request and legacy ACK handlers also had a separate false-409
+defect: they required `meta.changes === 1`, although D1 includes the audit
+trigger's additional write in that count. Both handlers now accept a positive
+count for their existing primary-key/version-guarded mutation; a zero or missing
+count still rejects a lost compare-and-swap. Their SQL authorization, mapping,
+version predicates, and atomic audit triggers are unchanged.
+Cloudflare documents the [D1 count as `sqlite3_total_changes()`](https://developers.cloudflare.com/api/resources/d1/),
+which [includes trigger writes](https://www.sqlite.org/c3ref/total_changes.html).
+
 The isolated actual-handler SQLite suite verifies OFF → ON → OFF and duplicate
-ACKs returning 200, with configuration state checked after every receipt. Failed
-application reports are accepted as failure evidence rather than marked synced.
+ACKs returning 200 using D1's per-statement, trigger-inclusive metadata, with
+configuration and audit state checked after every receipt. It also preserves
+stale/zero-write rejection and scheduled-transaction rollback. Failed application
+reports are accepted as failure evidence rather than marked synced.
 
 In the earlier read-only production audit, canonical `/api/mikrotik/agent/ack`
 requests returned 200, while observed 400s were on `/api/network-ingest/5`. No
