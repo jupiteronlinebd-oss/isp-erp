@@ -124,9 +124,9 @@ async function checkMenus(page, name, label) {
 async function checkMonitoringDetails(page) {
   const table=page.locator('table.client-roster-table');
   assert.equal(await table.locator('a[data-menu-key="client-monitoring-profile"]').count(),5);
-  assert.equal(await table.locator('.ocm-status[data-status="online"]').count(),3);
-  assert.equal(await table.locator('.ocm-status[data-status="offline"]').count(),1);
-  assert.equal(await table.locator('.ocm-status[data-status="unknown"]').count(),1);
+  assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge[data-connection-status="online"]').count(),3);
+  assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge[data-connection-status="offline"]').count(),1);
+  assert.equal(await table.locator('[data-roster-group="status"] .connection-status-badge[data-connection-status="unknown"]').count(),1);
   const row=table.locator('tbody>tr').first();
   assert.equal(await row.locator('a[data-menu-key="client-monitoring-profile"]').getAttribute('href'),'/customers/1?tab=monitoring#customer-profile-monitoring');
   const details=row.locator('.ocm-details');
@@ -262,8 +262,25 @@ async function assertPillGeometry(button,desired){
   if(desired==='on')assert.ok(shape.labelRight<shape.knobLeft,'ON text stays on the physical left and white knob on the right');
   else assert.ok(shape.knobRight<shape.labelLeft,'OFF white knob stays on the physical left and text on the right');
 }
-async function checkConnectionPills(page){
-  const rows=page.locator('table.client-roster-table tbody>tr'),container=page.locator('.customers-page');
+async function assertConnectionBadges(rows){
+  const badges=await rows.locator('.connection-status-badge').evaluateAll(nodes=>nodes.filter(node=>node.getBoundingClientRect().width>0).map(node=>{
+    const style=getComputedStyle(node);return {status:node.dataset.connectionStatus,text:node.textContent.trim().replace(/\s+/g,' '),role:node.getAttribute('role'),label:node.getAttribute('aria-label'),
+      font:style.fontSize,weight:style.fontWeight,whiteSpace:style.whiteSpace,color:style.color,
+      width:node.clientWidth,scrollWidth:node.scrollWidth,mobile:matchMedia('(max-width:760px)').matches,dark:node.closest('.j-shell').dataset.theme==='dark'};
+  }));
+  assert.ok(badges.length>=3,'The actual route renders the shared observed-state badges');
+  for(const badge of badges){
+    const text={online:'Online',offline:'Offline',unknown:'Unknown'}[badge.status];assert.ok(text);
+    assert.equal(badge.text,(badge.status==='online'?'● ':'○ ')+text);assert.equal(badge.role,'status');assert.equal(badge.label,'Actual connection: '+text);
+    assert.equal(badge.font,badge.mobile?'11px':'10px');assert.equal(badge.weight,'650');assert.equal(badge.whiteSpace,'nowrap');
+    assert.ok(badge.scrollWidth<=badge.width+1,'Observed-state text stays inside its badge');
+    const palette=badge.dark?{online:'rgb(134, 239, 172)',offline:'rgb(252, 165, 165)',unknown:'rgb(203, 213, 225)'}:{online:'rgb(22, 101, 52)',offline:'rgb(180, 35, 44)',unknown:'rgb(100, 116, 139)'};
+    assert.equal(badge.color,palette[badge.status],'The same readable status palette applies in all three route wrappers');
+  }
+}
+async function checkConnectionPills(page,rowsSelector='table.client-roster-table tbody>tr'){
+  const rows=page.locator(rowsSelector),container=page.locator('.j-content');
+  await assertConnectionBadges(rows);
   const previousDirection=await container.getAttribute('dir');
   const scroll=await page.evaluate(()=>({x:scrollX,y:scrollY}));
   const reducedMotion=await page.evaluate(()=>matchMedia('(prefers-reduced-motion:reduce)').matches);
@@ -295,10 +312,9 @@ async function checkDirectConnectionToggle(page,label){
   assert.equal(await page.locator('dialog[open]').count(),0,'A single Internet ON/OFF click never opens an application confirmation');
   assert.equal(requests.length,1,'One click submits one guarded router request');
   assert.deepEqual(requests[0].body,{customer_id:1,desired_state:'off',expected_version:7});
-  const pill=await button.locator('.connection-pill-knob').count()===1;
-  const pendingIndicator=pill?button:button.locator('span').nth(1);
-  await assertConnectionFill(page,pendingIndicator,'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
-  if(pill){await assertPillGeometry(button,'off');assert.equal(await button.getAttribute('aria-busy'),'true','A queued list request remains accessible as pending');}
+  assert.equal(await button.locator('.connection-pill-knob').count(),1,'All three list entry points use the shared white-knob pill');
+  await assertConnectionFill(page,button,'rgb(100, 116, 139)','A queued OFF request stays gray until the router acknowledges it');
+  await assertPillGeometry(button,'off');assert.equal(await button.getAttribute('aria-busy'),'true','A queued list request remains accessible as pending');
   assert.equal(await row.locator('.connection-sync-toast').count(),0,'Queue acceptance never claims MikroTik Sync Completed');
   await page.screenshot({path:path.join(output,label+'-connection-pending.png'),fullPage:false});page.off('dialog',listener);
 }
@@ -790,6 +806,9 @@ async function main() {
         await page.goto(origin+'/?page=network-control&theme='+theme);
         await page.locator('.ocm-compact-scroll tbody tr').first().waitFor();
         assert.equal(await page.locator('.ocm-compact-scroll tbody tr').count(),5);
+        // BEGIN owner-freeze: monitoring-compact-control-browser-check
+        await checkConnectionPills(page,'.ocm-compact-scroll tbody tr');
+        // END owner-freeze: monitoring-compact-control-browser-check
         assert.equal(await page.locator('.ocm-reference-panel input[name="q"]').count(),1);
         await page.locator('.ocm-reference-panel .ocm-column-menu summary').click();
         const menu=page.locator('.ocm-reference-panel .ocm-column-menu');
@@ -883,7 +902,9 @@ async function main() {
           assert.ok(palette.active,'Fixture NavLink must mark the actual current sidebar destination');
           assert.equal(palette.active.color,'rgb(255, 255, 255)');assert.match(palette.active.background,/18, 102, 237/);
         }
-        if(name==='customers')await checkConnectionPills(page);
+        // BEGIN owner-freeze: list-control-browser-check
+        await checkConnectionPills(page);
+        // END owner-freeze: list-control-browser-check
         if(width===1440||width===390){
           await checkRemoteIpLinks(page);
           await checkMenus(page,name,label);
@@ -900,7 +921,9 @@ async function main() {
           await page.screenshot({ path: path.join(output, label + '-optical.png'), fullPage: false });
           await network.getByRole('button', { name: 'Close', exact: true }).click();
         }
+        // BEGIN owner-freeze: list-control-direct-click-browser-check
         if(width===1440&&theme==='light')await checkDirectConnectionToggle(page,label);
+        // END owner-freeze: list-control-direct-click-browser-check
         if(width===1440)await checkActionDialogs(page,name,label);
         if (width === 390 || width === 360) {
           await page.locator('.billing-status-button.unpaid').first().click();
@@ -1359,7 +1382,7 @@ async function main() {
         assert.equal(measured.controlCount,permission==='read-only'?0:5,'Router controls follow their independent write permission');
         assert.equal(measured.billingStatusCount,0,'Hidden billing permission removes every collection and receipt control');
         assert.equal(measured.legacyReceiveCount,0);
-        assert.equal(await page.locator('.client-roster-table .ocm-status').count(),5,'Connection observations remain independent of payment access');
+        assert.equal(await page.locator('.client-roster-table [data-roster-group="status"] .connection-status-badge').count(),5,'Connection observations remain independent of payment access');
         assert.doesNotMatch(await page.locator('table.client-roster-table').innerText(),/\b(?:Paid|Due|Partial)\b|৳/,'The rendered roster does not disclose hidden financial fields');
         assert.equal(await page.locator('button[data-menu-key="client-optical-details"]').count(),permission==='read-only'?0:5);
         assert.equal(await page.locator('button[data-menu-key="client-bandwidth-details"]').count(),permission==='read-only'?0:5);

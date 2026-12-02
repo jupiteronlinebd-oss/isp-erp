@@ -6,7 +6,7 @@ import type {ActionFunctionArgs,LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,isSameOrigin,type AuthEnv} from "../lib/auth.server";
 import {hardwareAllowed} from "../lib/hardware-permissions";
 import {importAccess,processChunk} from "../lib/client-import.server";
-import {readNeighbors,currentObjects,discoverRouter,requireTab,routerAccess,saveWorkspacePolicy,unavailable,workspacePolicy,workspaceRows} from "../lib/mikrotik-workspace.server";
+import {readNeighbors,currentObjects,discoverRouter,requireTab,routerAccess,saveWorkspacePolicy,unavailable,workspacePolicy,workspacePage} from "../lib/mikrotik-workspace.server";
 import {orderedPaths,validPolicy,workspaceTabs,type WorkspaceTab} from "../lib/mikrotik-workspace";
 import {modesFor,routerFor,withRest,type CascadeEnv} from "../lib/mikrotik-cascade.server";
 import {withNativeApi} from "../lib/mikrotik-native.server";
@@ -45,6 +45,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   if((tab==="discovery"||tab==="unmapped")&&!collection.discovery)return unavailable(403,"Discovery is off.");
   const db=env.DB;
   if(tab==="routers"&&url.searchParams.get("readings")==="1")return response(await readRouterLiveReadings(db,id,collection));
+  if(tab==="routers"&&url.searchParams.get("card")==="1")return response(await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients));
   const telemetry=collection.monitoring?await db.prepare(`SELECT t.routeros_version,t.uptime,t.cpu_load,t.free_memory,t.total_memory,t.received_at
    FROM network_ingest_routers n JOIN network_router_telemetry t ON t.router_id=n.id
    WHERE n.mikrotik_router_id=? AND n.is_active=1 ORDER BY t.received_at DESC LIMIT 1`).bind(id).first():null;
@@ -60,7 +61,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
   }:null;
   const snmp=access.head&&mayWrite&&policy.routes.some(m=>m.enabled&&m.key==="snmp")?await snmpProfile(db,tenant,id):null;
   const page=Number(url.searchParams.get("page")??0);
-  const records=await workspaceRows(db,tenant,id,tab,access.head,page,rights.clients);
+  const {rows:records,...inventoryPage}=await workspacePage(db,tenant,id,tab,access.head,page,rights.clients,url.searchParams.has("generation")?url.searchParams.get("generation")||null:undefined);
   const agentOperations=tab==="clients"?await import("../../workers/lib/mikrotik-agent").then(m=>m.mikrotikOperationReadiness(db,id)):undefined;
   const neighbors=tab==="discovery"&&policy.neighbors!==false?await readNeighbors(db,tenant,id,page,policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)):null;
   const card=tab==="routers"?await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients):null;
@@ -68,7 +69,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
    telemetry:telemetry?Object.fromEntries(Object.entries(telemetry).filter(([key])=>({
      routeros_version:policy.metrics.includes("version"),uptime:policy.metrics.includes("uptime"),cpu_load:policy.metrics.includes("cpu"),
      total_memory:policy.metrics.includes("ram"),free_memory:policy.metrics.includes("ram"),received_at:policy.metrics.includes("poll")
-   } as Record<string,boolean>)[key])):null,rows:records.slice(0,250),hasMore:records.length>250,packages});
+  } as Record<string,boolean>)[key])):null,rows:records.slice(0,250),hasMore:records.length>250,packages,...inventoryPage});
  }catch(e){return fault(e)}
 }
 export async function action({request,context}:ActionFunctionArgs){

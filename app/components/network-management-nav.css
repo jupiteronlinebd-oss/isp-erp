@@ -235,7 +235,9 @@
 .j-shell .j-content .ocm-page .ocm-input{min-height:38px}
 .j-shell .j-content .ocm-page .ocm-compact-wrap table{font-size:14px;min-width:760px}
 .j-shell .j-content .ocm-page .ocm-compact-wrap :is(th,td){font-size:14px!important;line-height:1.45;padding:10px 12px!important}
-.j-shell .j-content .ocm-page .ocm-compact-wrap :is(small,.ocm-status,.ocm-rate,.ocm-observation,.ocm-optical-value){font-size:12px!important;line-height:1.45}
+/* BEGIN owner-freeze: connection-monitoring-typography-1 */
+.j-shell .j-content .ocm-page .ocm-compact-wrap :is(small:not(.connection-status-badge),.ocm-status,.ocm-rate,.ocm-observation,.ocm-optical-value){font-size:12px!important;line-height:1.45}
+/* END owner-freeze: connection-monitoring-typography-1 */
 .j-shell .j-content .ocm-page .ocm-compact-wrap .ocm-column-menu>div{max-width:calc(100vw - 32px)}
 @media(max-width:760px),(hover:none) and (pointer:coarse) and (orientation:portrait){
  .j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) h1{font-size:24px!important}
@@ -293,8 +295,12 @@
 .j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(th,legend),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(th,legend){font-weight:750!important}
 .j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td,label),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td,label){font-weight:600}
 .j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(td strong,td b,.roster-name,[data-tone],.ocm-status),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(td strong,td b){font-weight:750!important}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(button,.nm-primary a,.nm-secondary a,.ocm-btn,.ocm-tabs a),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-weight:700!important}
-.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(p,small),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,small){font-weight:500;line-height:1.55}
+/* BEGIN owner-freeze: connection-monitoring-typography-2 */
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(button:not(.connection-pill),.nm-primary a,.nm-secondary a,.ocm-btn,.ocm-tabs a),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) button:not([aria-label]){font-weight:700!important}
+/* END owner-freeze: connection-monitoring-typography-2 */
+/* BEGIN owner-freeze: connection-monitoring-typography-3 */
+.j-shell .j-content :is(.nm-workspace,.nm-router-setup,.ocm-reference-panel,.ipam-page) :is(p,small:not(.connection-status-badge)),.j-shell .j-content[data-network-page] > :is(main:not(.ocm-page,.ipam-page),div.nt-workspace,div[style*="max-width"]) :is(p,small){font-weight:500;line-height:1.55}
+/* END owner-freeze: connection-monitoring-typography-3 */
 .j-shell .j-content .nm-router-table td:not(:last-child)>div{font-weight:550}
 .j-shell .j-content .nm-router-dialog :is(.nm-router-fields label,.nm-router-oracle-form label,.nm-failover-settings fieldset label){font-weight:700!important}
 .j-shell .j-content .nm-router-dialog :is(.nm-router-fieldset legend,.nm-failover-settings fieldset>legend,.router-collection-panel h3,.nm-failover-settings h3){font-weight:800!important}

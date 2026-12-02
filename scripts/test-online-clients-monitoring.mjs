@@ -434,7 +434,13 @@ assert.equal((headers.match(/<th\b/g)||[]).length,9,'Monitoring uses the same ni
 assert.deepEqual([...headers.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
 for(const client of previewData.clients){
   const row=responsiveRows.find(html=>html.includes('data-client-id="'+client.id+'"'));
-  assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="ocm-status"'),'Identity and status in the same responsive row');
+  // BEGIN owner-freeze: monitoring-shared-control-test
+  assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="connection-actual-status connection-status-badge"'),'Identity and the shared observed-status badge remain in the same responsive row');
+  assert.match(row,/class="connection-pill"/,'Monitoring uses the same Client/Billing white-knob pill');
+  assert.doesNotMatch(row,/connection-sync-details|connection-list-pending/,'Monitoring does not restore routine captions under the shared control');
+  const glyph=client.live_status==='online'?'● ':'○ ';
+  assert.ok(row.includes('<span aria-hidden="true">'+glyph+'</span>'),'Observed badge uses a filled online dot and hollow offline/unknown dot');
+  // END owner-freeze: monitoring-shared-control-test
   assert.ok(row.includes('data-roster-group="package"')&&row.includes('Live PPPoE IP'),'Current network data stays in the responsive row');
   assert.equal((row.match(/class="ocm-rate"/g)||[]).length,1,'Download and upload share one compact row');
   assert.ok(row.includes('title="Download"')&&row.includes('title="Upload"')&&row.includes('class="ocm-traffic-meta"'),'Both named rate directions, freshness and graph remain available');
@@ -448,7 +454,8 @@ for(const client of previewData.clients){
   assert.equal((row.match(/role="switch"/g)||[]).length,1,'One permission-gated Internet switch per customer');
   assert.equal((row.match(/class="billing-status-action"/g)||[]).length,1,'One shared Paid/Due/Partial action beside the existing switch');
   assert.ok(row.includes('billing-status-button '+client.payment_status),'Real ledger status controls the shared button');
-  assert.ok(row.indexOf('class="billing-status-action"')<row.indexOf('class="ocm-status"'),'Actual connection status follows the payment button');
+  const statusCell=row.match(/<td[^>]*data-roster-group="status"[\s\S]*?<\/td>/)[0];
+  assert.ok(statusCell.indexOf('class="billing-status-action"')<statusCell.indexOf('class="connection-actual-status connection-status-badge"'),'Actual connection status follows the payment button');
   assert.ok(!row.includes('Receive Bill'),'No duplicate receive button');
 }
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes('Due ৳300'),'Pending payment remains Due in the actual SSR');

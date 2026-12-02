@@ -7,10 +7,12 @@ type Source=Awaited<ReturnType<typeof workspacePolicy>>;
 type Health={mode:string;status:string;checked_at:string;public_ip:string|null;tunnel_ip:string|null;version:string|null};
 type Telemetry={version:string|null;cpu:number|null;total:number|null;free:number|null;uptime:string|null;seen:string};
 type Measurement=Partial<Telemetry>&{mode:string;checkedAt:string};
+type AgentSummary={total_pppoe:number;active_pppoe:number;disabled_pppoe:number;observed_at:string};
 // The agent poll writer deduplicates unchanged counts for five minutes. Allow
 // one 45-second agent liveness window for its next poll, independently of the
 // selected measurement interval; a live authenticated agent is still required.
 const ACTIVE_OBSERVATION_MAX_AGE_MS=(5*60+45)*1000;
+const AGENT_SUMMARY_MAX_AGE_MS=120000;
 const ms=(s?:string|null)=>s?Date.parse(s.includes("T")?s:s.replace(" ","T")+"Z"):NaN;
 function newest(...dates:(string|null|undefined)[]){return dates.filter((s):s is string=>Number.isFinite(ms(s))&&ms(s)<=Date.now()).sort((a,b)=>ms(b)-ms(a))[0]??null}
 export async function readRouterCard(db:D1Database,tenant:string,id:number,source:Source,collection:CollectionPolicy,mayViewCounts:boolean):Promise<RouterCardData>{
@@ -60,12 +62,34 @@ export async function readRouterCard(db:D1Database,tenant:string,id:number,sourc
   if(monitoring&&policy.metrics.includes("uptime"))data.Uptime=a?.uptime??b?.uptime??null;
   if(policy.metrics.includes("poll"))data["Last Poll"]=seen;
   let counts:SubscriberCounts|null=null;
+  let countsBasis:RouterCardData["countsBasis"]="accounts";
   if(mayViewCounts&&monitoring&&policy.metrics.includes("active")){
-    counts=collection.discovery&&row?.counts?JSON.parse(row.counts):{total:null,online:null,offline:null,disabled:null};
+    counts=collection.discovery&&row?.counts?JSON.parse(row.counts) as SubscriberCounts:{total:null,online:null,offline:null,disabled:null};
     const observationAge=Date.now()-ms(row?.observed);
     const agentSeen=legacy.find(l=>l.mode_key==="outbound_agent")?.last_seen_at??null;
-    if(counts&&counts.total===null&&present("outbound_agent")&&agentOnline(agentSeen)&&observationAge>=0&&observationAge<=ACTIVE_OBSERVATION_MAX_AGE_MS)counts.online=row?.active??null;
+    if(row&&present("outbound_agent")&&agentOnline(agentSeen)){
+      // This bounded receipt is a measurement only. It never certifies an
+      // inventory page, a customer's offline state, or a session for Kick.
+      let summary:AgentSummary|null=null;
+      try{
+        summary=await db.prepare(`SELECT s.total_pppoe,s.active_pppoe,s.disabled_pppoe,s.observed_at
+          FROM mikrotik_agent_pppoe_summaries s JOIN mikrotik_router_agent_tokens a ON a.router_id=s.router_id
+          WHERE s.tenant_id=? AND s.router_id=? AND a.is_active=1
+            AND (s.token_hash=a.token_hash OR s.token_hash=a.pending_token_hash)`).bind(tenant,id).first<AgentSummary>();
+      }catch(error){
+        if(!(error instanceof Error)||!/no such table: (?:main\.)?mikrotik_agent_pppoe_summaries\b/i.test(error.message))throw error;
+      }
+      const age=Date.now()-ms(summary?.observed_at);
+      if(summary&&age>=0&&age<=AGENT_SUMMARY_MAX_AGE_MS&&
+        [summary.total_pppoe,summary.active_pppoe,summary.disabled_pppoe].every(n=>Number.isSafeInteger(n)&&n>=0)&&
+        summary.active_pppoe<=summary.total_pppoe&&summary.disabled_pppoe<=summary.total_pppoe&&
+        (Object.values(counts).some(value=>value===null)||ms(summary.observed_at)>=ms(row.collected))){
+        counts={total:summary.total_pppoe,online:summary.active_pppoe,offline:summary.total_pppoe-summary.active_pppoe,disabled:summary.disabled_pppoe};
+      }else if(counts.total===null&&observationAge>=0&&observationAge<=ACTIVE_OBSERVATION_MAX_AGE_MS&&row.active!==null){
+        counts.online=row.active;countsBasis="sessions";
+      }
+    }
   }
   const online=Object.values(states).includes("Active")||fresh(seen)?true:seen||Object.values(states).includes("Offline")?false:null;
-  return {states,online,seen:policy.metrics.includes("poll")?seen:null,metrics:data,counts};
+  return {states,online,seen:policy.metrics.includes("poll")?seen:null,metrics:data,counts,countsBasis};
 }

@@ -55,6 +55,7 @@ function fixture({intersection=true,hold=false,ignoreAbort=false,holdPost=false,
    if(name==="react")return react;
    if(name==="react/jsx-runtime")return{jsx,jsxs:jsx};
    if(name==="../lib/use-ui-language")return{useUiLanguage:()=>({t:x=>x})};
+   if(name.endsWith(".css"))return{};
    throw Error("Unexpected import "+name);
   }
  });
@@ -263,7 +264,7 @@ for(const desired of ["on","off"]){
  assert.equal(control(row).props["aria-checked"],desired==="on");
  assert.equal(segment(row,desired.toUpperCase()).props.className,"connection-pill-label");
  assert.ok(find(control(row),node=>node.props?.className==="connection-pill-knob"),"List pill retains the physical white knob");
- assert.equal(listVisibleText(row.tree),desired.toUpperCase()+" ● "+(desired==="on"?"Offline":"Online"),"Routine list rows contain only desired state and actual session badge");
+ assert.equal(listVisibleText(row.tree),desired.toUpperCase()+(desired==="on"?" ○ Offline":" ● Online"),"Routine list rows contain only desired state and actual session badge");
  assert.equal(find(row.tree,node=>node.type==="details"),null,"List presentation has no diagnostic subtext disclosure");
  assert.match(control(row).props["aria-label"],/Requested .* Synced/,"Router acknowledgement remains available to assistive technology");
  f.dispose();
@@ -273,7 +274,7 @@ assert.equal(control(row).props["aria-checked"],"mixed");assert.equal(control(ro
 assert.match(control(row).props["aria-label"],/desired state: Unknown; Actual connection: Unknown/);
 f.calls[0].resolve(listPayload("on","pending",{agent:{router_name:"Synthetic router",agent_online:1,command_status:"claimed"}}));await f.flush();
 assert.equal(control(row).props["data-connection-state"],"pending");assert.equal(control(row).props["aria-busy"],true);
-assert.equal(listVisibleText(row.tree),"ON ● Unknown","Pending queue details do not expand the default list row");
+assert.equal(listVisibleText(row.tree),"ON ○ Unknown","Pending queue details do not expand the default list row");
 const pendingKnob=find(control(row),node=>node.props?.className==="connection-pill-knob");
 assert.ok(find(pendingKnob,node=>node.props?.className==="connection-pill-progress"),"Pending spinner is contained inside the white knob");
 assert.equal(find(row.tree,node=>node.props?.className==="connection-list-pending"),null,"Routine pending text is not rendered, even as a CSS-hidden node");
@@ -303,7 +304,7 @@ for(const target of ["on","off"]){
  assert.equal(control(row).props["data-desired-state"],target);
  f.tick();await f.flush();
  f.calls.at(-1).resolve(listPayload(target,"pending",{data:{desired_state:target,sync_state:"pending",version:8},agent:{router_name:"Synthetic router",agent_online:1,command_status:"claimed"}}));await f.flush();
- assert.equal(listVisibleText(row.tree),target.toUpperCase()+" ● Offline","Routine pending is only the pill/spinner plus observed badge");
+ assert.equal(listVisibleText(row.tree),target.toUpperCase()+" ○ Offline","Routine pending is only the pill/spinner plus observed badge");
  assert.ok(spinner());assert.equal(control(row).props["aria-busy"],true);
  f.tick();await f.flush();
  f.calls.at(-1).resolve(listPayload(target,"synced",{data:{desired_state:target,sync_state:"synced",version:8}}));await f.flush();
@@ -335,7 +336,7 @@ for(const blocked of ["permission","mapping","username"]){
  control(row).props.onClick();await f.flush();assert.equal(f.calls.filter(call=>call.options.method==="POST").length,0);f.dispose();
 }
 // Physical geometry must be invariant under theme/global writing direction.
-const customerCss=fs.readFileSync("app/styles/customers.css","utf8");
+const customerCss=fs.readFileSync("app/components/customer-connection-control.css","utf8");
 assert.match(customerCss,/\.connection-pill\{[^}]*direction:ltr;writing-mode:horizontal-tb/);
 assert.match(customerCss,/\.connection-pill-knob\{[^}]*left:4px;[^}]*background:#fff/);
 assert.match(customerCss,/\.connection-pill-label\{[^}]*left:calc\(var\(--connection-pill-knob\) \+ 8px\);right:9px/);
@@ -343,7 +344,9 @@ assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-label\{l
 assert.match(customerCss,/\[data-desired-state="on"\] \.connection-pill-knob\{left:calc\(100% - var\(--connection-pill-knob\) - 4px\)\}/);
 assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)\{[^}]*\.connection-pill-knob\{transition:none\}/);
 assert.match(customerCss,/@media\(prefers-reduced-motion:reduce\)[^\n]*\.connection-pill-progress\{animation:none\}/,"Reduced motion keeps the pending ring while stopping its animation");
-assert.match(customerCss,/@media\(max-width:760px\)\{\.customers-page \.connection-pill\{[^}]*--connection-pill-height:44px/);
+assert.match(customerCss,/@media\(max-width:760px\)\{\.connection-list-control \.connection-pill\{[^}]*--connection-pill-height:44px/);
+assert.doesNotMatch(customerCss,/\.customers-page/,"The shared pill and badge must work without a Customer List-only ancestor");
+assert.match(customerCss,/\.j-shell\[data-theme="dark"\] \.connection-status-badge/);
 console.log("PASS actual customer list control: clean desired-state pill, independent dot badge, physical ON-right/OFF-left geometry, accessible pending/blocked state, visible failures and versioned guarded mutation.");
 if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
  const React=await import("react"),{renderToStaticMarkup}=await import("react-dom/server"),path=await import("node:path");
@@ -372,16 +375,31 @@ if(process.env.CUSTOMER_CONTROL_PREVIEW_DIR){
   const previewFixture=fixture({readPayloads:{1:fixtureValue}}),previewRow=previewFixture.mount({lazy:false,compact:true,presentation:"list",customerName:"Sample client",observedStatus:scenario.observed,allowed:scenario.allowed!==false});await previewFixture.flush();
   rendered.push({scenario,markup:renderToStaticMarkup(element(previewRow.tree))});previewFixture.dispose();
  }
- const css=["theme-tokens","jupiter-reference-ui","jupiter-brand","erp-responsive","client-list-shell","customers","client-roster"].map(name=>fs.readFileSync("app/styles/"+name+".css","utf8")).join("\n");
+ const literalRouteStyles=file=>{
+  const source=ts.createSourceFile(file,fs.readFileSync(file,"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),styles=[];
+  function visit(node){
+   if(ts.isVariableDeclaration(node)&&node.name.getText(source)==="monitoringStyles"&&node.initializer&&ts.isNoSubstitutionTemplateLiteral(node.initializer))styles.push(node.initializer.text);
+   if(ts.isJsxElement(node)&&node.openingElement.tagName.getText(source)==="style")for(const child of node.children)if(ts.isJsxExpression(child)&&child.expression&&ts.isNoSubstitutionTemplateLiteral(child.expression))styles.push(child.expression.text);
+   ts.forEachChild(node,visit);
+  }visit(source);assert.ok(styles.length,file+" must retain its actual route CSS");return styles.join("\n");
+ };
+ const css=["theme-tokens","jupiter-reference-ui","jupiter-brand","erp-responsive","client-list-shell","customers","client-roster"].map(name=>fs.readFileSync("app/styles/"+name+".css","utf8")).join("\n")+"\n"+
+  fs.readFileSync("app/components/network-management-nav.css","utf8")+"\n"+fs.readFileSync("app/components/customer-connection-control.css","utf8")+"\n"+
+  literalRouteStyles("app/routes/billing-list.tsx")+"\n"+literalRouteStyles("app/routes/network-online-clients.tsx");
  const rowMarkup=rendered.map(({scenario,markup})=>`<tr data-preview-case="${scenario.key}"><td data-roster-group="identity"><strong>${scenario.label}</strong><small class="preview-note">Synthetic client</small></td><td data-roster-group="control">${markup}</td></tr>`).join("");
+ const pages=[{name:"Client List",key:"clients",className:"customers-page",wrap:"customer-table-wrap client-roster-wrap",table:"customer-table client-roster-table"},
+  {name:"Billing List",key:"billing",className:"bl-page",wrap:"bl-wrap client-roster-wrap",table:"bl-table client-roster-table"},
+  {name:"Monitoring List",key:"monitoring",className:"ocm-page",wrap:"client-roster-wrap",table:"client-roster-table"}];
+ const escapeAttribute=value=>value.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
  fs.mkdirSync(process.env.CUSTOMER_CONTROL_PREVIEW_DIR,{recursive:true});
  for(const mode of ["light","dark"])for(const size of ["desktop","mobile"]){
-  const title=(mode==="light"?"Normal":"Dark")+" · "+size;
-  const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'">'+
-   '<title>Customer List controls — '+title+'</title><style>'+css+'\nbody{margin:0;font:14px/1.5 system-ui,sans-serif;background:#e8eef5}.preview-shell{display:block!important;min-height:100vh;background:var(--jos-canvas);color:var(--jos-ink)}.preview-shell>.j-main{display:block!important;margin:0!important;min-height:0!important}.preview-shell .j-content{box-sizing:border-box;padding:24px!important;max-width:900px!important;margin:auto!important}.preview-shell h1{font-size:22px;margin:0 0 5px}.preview-description{margin:0 0 22px;color:var(--jos-muted)}.preview-note{display:block;margin-top:5px;font-size:11px;color:var(--jos-muted)}.preview-shell [data-roster-group="identity"]{width:auto}.preview-shell fieldset{margin:0;padding:0;border:0;min-width:0}@media(max-width:760px){.preview-shell .j-content{padding:14px!important}}\n</style>'+
-   '<body><div class="j-shell preview-shell" data-theme="'+mode+'" data-list-page="clients" data-list-reference="true"><section class="j-main"><main class="j-content"><div class="customers-page"><h1>Client List · '+title+'</h1><p class="preview-description">Actual connection-control component and production table CSS. Synthetic states only; all controls are inert.</p><fieldset inert><div class="customer-table-wrap client-roster-wrap"><table class="customer-table client-roster-table"><thead><tr><th>Client / scenario</th><th data-roster-group="control">Internet</th></tr></thead><tbody>'+rowMarkup+'</tbody></table></div></fieldset></div></main></section></div></body></html>';
+  const title=(mode==="light"?"Normal":"Dark")+" · "+size,viewport=size==="mobile"?390:1280;
+  const inner='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'">'+
+   '<title>Shared list controls — '+title+'</title><style>'+css+'\nbody{margin:0;font:14px/1.5 system-ui,sans-serif;background:#e8eef5}.preview-shell{display:block!important;min-height:0;background:var(--jos-canvas);color:var(--jos-ink)}.preview-shell>.j-main{display:block!important;margin:0!important;min-height:0!important}.preview-shell .j-content{box-sizing:border-box;padding:24px!important;max-width:none!important;margin:auto!important}.preview-shell h1{font-size:22px;margin:0 0 5px}.preview-description{margin:0 0 22px;color:var(--jos-muted)}.preview-note{display:block;margin-top:5px;font-size:11px;color:var(--jos-muted)}.preview-shell [data-roster-group="identity"]{width:auto}.preview-shell fieldset{margin:0;padding:0;border:0;min-width:0}@media(max-width:760px){.preview-shell .j-content{padding:14px!important}}\n</style><body>'+
+   pages.map(page=>'<div class="j-shell preview-shell" data-theme="'+mode+'" data-list-page="'+page.key+'" data-list-reference="true"><section class="j-main"><main class="j-content"'+(page.key==='monitoring'?' data-network-page="online-clients"':'')+'><div class="'+page.className+'"><h1>'+page.name+' · '+title+'</h1><p class="preview-description">Actual shared connection-control component and production route/table CSS. Synthetic states only; all controls are inert.</p><fieldset inert><div class="'+page.wrap+'"><table class="'+page.table+'"><thead><tr><th>Client / scenario</th><th data-roster-group="control">Internet</th></tr></thead><tbody>'+rowMarkup+'</tbody></table></div></fieldset></div></main></section></div>').join('')+'</body></html>';
+  const html='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; frame-src \'self\' about:; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'"><title>Client, Billing and Monitoring controls — '+title+'</title><style>body{margin:0;padding:20px;background:#e8eef5;color:#172b43;font:14px/1.5 system-ui,sans-serif}h1{font-size:21px;margin:0 0 5px}p{margin:0 0 16px}iframe{display:block;border:1px solid #cbd5e1;border-radius:12px;background:white;width:'+viewport+'px;height:'+(size==='mobile'?4200:2050)+'px}</style><body><h1>Client, Billing and Monitoring · '+title+'</h1><p>Actual component; '+viewport+'px viewport. Synthetic/inert preview.</p><iframe title="Three actual list control contexts" sandbox="" srcdoc="'+escapeAttribute(inner)+'"></iframe></body></html>';
   assert.ok(!/<script\b|\b(?:href|src|action)="(?:https?:\/\/|\/api\/)/.test(html),'Preview must contain no executable scripts or active destinations');
-  const output=path.join(process.env.CUSTOMER_CONTROL_PREVIEW_DIR,'customer-controls-'+(mode==='light'?'normal':'dark')+'-'+size+'.html');fs.writeFileSync(output,html);console.log('Wrote actual customer control preview: '+output);
+  const output=path.join(process.env.CUSTOMER_CONTROL_PREVIEW_DIR,'list-controls-'+(mode==='light'?'normal':'dark')+'-'+size+'.html');fs.writeFileSync(output,html);console.log('Wrote actual Client/Billing/Monitoring control preview: '+output);
  }
 }
 f=fixture({hold:true});row=f.mount({lazy:false,compact:true,observedStatus:"offline"});await f.flush();

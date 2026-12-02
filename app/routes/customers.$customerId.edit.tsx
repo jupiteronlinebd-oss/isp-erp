@@ -79,6 +79,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   if (!customer) throw new Response("Customer not found", { status: 404 });
   await attachEntryValues(db,customer);
   const hasPppoeSecret = Boolean(customer.pppoe_secret_ciphertext);
+// BEGIN owner-freeze: customer-zone-loader
   const selectedBox = (boxes.results as any[]).find((b:any) => Number(b.id) === Number(customer.box_id));
   // Creation and edit snapshots retain exact IDs for Zone-only customers. An
   // explicitly cleared latest snapshot overrides the original creation audit.
@@ -86,6 +87,7 @@ export async function loader({ context, params, request }: LoaderFunctionArgs) {
   const savedZone=savedLocation?.zone_id?(zones.results as any[]).find(z=>Number(z.id)===savedLocation.zone_id):null;
   const savedSubZone=savedZone&&savedLocation?.sub_zone_id?(subZones.results as any[]).find(z=>Number(z.id)===savedLocation.sub_zone_id&&Number(z.parent_id)===savedLocation.zone_id):null;
   const selectedZoneId=selectedBox?.zone_id??savedZone?.id??"",selectedSubZoneId=selectedBox?.sub_zone_id??savedSubZone?.id??"";
+// END owner-freeze: customer-zone-loader
   const canViewKyc = Boolean(session && hasPermission(session,"customers.nid.view"));
   let nidBackAvailable = false;
   let nidBackUnavailable = false;
@@ -204,8 +206,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     const hidden=parityLayout?.fields.some(f=>f.id===key&&f.hidden);
     input[key] = String((hidden?current[key]:form.get(key)) ?? (parity?current[key]??"":"")).trim();
   }
+  // BEGIN owner-freeze: customer-zone-submission
   const locationSubmitted=(key:"zone"|"sub_zone"|"box_id")=>visible(key)&&form.has(key);
   if(!locationSubmitted("box_id"))input.box_id=String(current.box_id??"");
+  // END owner-freeze: customer-zone-submission
   const policy=await networkPolicy(db,{form,packageId:Number(input.package_id)});
   const routerField = policy?null:form.get("mikrotik_router_id");
   let nextRouterId:number|null=current.mikrotik_router_id==null?null:Number(current.mikrotik_router_id);
@@ -336,6 +340,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     monthlyBill = manualMonthlyBill;
   }
 
+// BEGIN owner-freeze: customer-zone-validation
   const boxId = input.box_id ? Number(input.box_id) : null;
   if (boxId !== null && (!Number.isSafeInteger(boxId) || boxId <= 0)) return { error: "Invalid Box." };
   let validBox:{id:number;zone_id:number;sub_zone_id:number}|null=null;
@@ -371,6 +376,7 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
   }
   const locationChanged=Boolean(previousLocation&&nextLocation&&(["zone_id","sub_zone_id","box_id"] as const).some(key=>previousLocation[key]!==nextLocation![key]));
 
+// END owner-freeze: customer-zone-validation
   const customPatch:Record<string,string|null>={};
   let customTable:"customers"|"customer_entry_values"|null=null;
   if(parityLayout){
@@ -491,7 +497,9 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     }
   }
   const changes: Record<string,{from:unknown,to:unknown}> = {};
+  // BEGIN owner-freeze: customer-zone-change
   if(locationChanged)changes.location={from:previousLocation,to:nextLocation};
+  // END owner-freeze: customer-zone-change
   if(binding)for(const key of ["pppoe_server","ip_pool"] as const){
     const previous=current[key]??null;
     if(previous!==binding[key])changes[key]={from:previous,to:binding[key]};
@@ -530,8 +538,10 @@ export async function action({ context, params, request }: ActionFunctionArgs) {
     ...fieldWrites(db,"customer",editorSession.staffId,publishedChanges,id),
     db.prepare("INSERT INTO customer_audit_logs (customer_id,action,changes_json) VALUES (?,'profile_updated',?)")
       .bind(id,JSON.stringify(changes)),
+// BEGIN owner-freeze: customer-zone-commit
     ...(locationChanged?[db.prepare("INSERT INTO customer_audit_logs(customer_id,action,changes_json) VALUES(?,'location_updated',?)")
       .bind(id,JSON.stringify({...nextLocation,actor_staff_id:editorSession.staffId}))]:[]),
+// END owner-freeze: customer-zone-commit
     ...(current.status !== "left" && input.status === "left" ? [db.prepare("INSERT INTO customer_left_history(customer_id,left_at,assigned_staff_id) SELECT ?,datetime('now'),(SELECT id FROM staff WHERE name=? LIMIT 1) WHERE NOT EXISTS(SELECT 1 FROM customer_left_history h WHERE h.customer_id=? AND h.recovery_status='nonrecovered')").bind(id,assignedNames[0] || "",id)] : []),
     ...(current.status === "left" && input.status === "active" ? [db.prepare("UPDATE customer_left_history SET recovery_status='recovered',recovered_at=datetime('now'),recovered_by_staff_id=?,updated_at=datetime('now') WHERE customer_id=? AND recovery_status='nonrecovered'").bind(editorSession?.staffId ?? null,id)] : []),
     ...(encryptedSecret ? [db.prepare("INSERT INTO customer_secret_audit_logs (customer_id,action) VALUES (?,?)").bind(id,current.pppoe_secret_ciphertext ? "secret_changed" : "secret_set")] : []),
@@ -790,6 +800,7 @@ export default function EditCustomerPage() {
   const [quickSubZoneName,setQuickSubZoneName]=useState("");
   const [quickBoxName,setQuickBoxName]=useState("");
   const [kycBusy,setKycBusy]=useState(false);
+// BEGIN owner-freeze: customer-zone-draft
   const [locationDraft,setLocationDraft]=useState<{customerId:number;zone:string;subZone:string;box:string}|null>(null);
   const currentLocation=locationDraft?.customerId===Number(c.id)?locationDraft:null;
   const zoneId=currentLocation?.zone??String(selectedZoneId??"");
@@ -799,6 +810,7 @@ export default function EditCustomerPage() {
   const changeLocation=(zone:string,subZone:string,box:string)=>setLocationDraft({customerId:Number(c.id),zone,subZone,box});
   const filteredSubZones=(subZones as any[]).filter(x=>String(x.parent_id)===zoneId);
   const filteredBoxes=(boxes as any[]).filter(x=>String(x.sub_zone_id)===subZoneId);
+// END owner-freeze: customer-zone-draft
   const [selectedPackageId,setSelectedPackageId]=useState(String(c.package_id??""));
   const [monthlyBill,setMonthlyBill]=useState(String(c.monthly_bill??0));
   const [protocol,setProtocol]=useState(String(c.protocol_type??""));
@@ -847,6 +859,7 @@ export default function EditCustomerPage() {
     location:<CustomerMapPicker label={label("location")} initialLatitude={c.latitude} initialLongitude={c.longitude}/>,
     package_server:<label className="client-form-field"><span className="jos-field-caption">{label("package_server")}</span><input readOnly style={control} value={selectedPackage?.server_name||c.server_name||""}/></label>,
     protocol_type:<label className="client-form-field"><span className="jos-field-caption">{label("protocol_type")}</span><select name="protocol_type" value={protocol} onChange={e=>setProtocol(e.currentTarget.value)} style={control}><option value="">{t("Select Protocol")}</option>{[...new Set(["pppoe","ipoe","static-ip","hotspot","dhcp",...(protocol?[protocol]:[])])].map(v=><option key={v} value={v}>{({pppoe:"PPPoE",ipoe:"IPoE","static-ip":"Static IP",hotspot:"Hotspot",dhcp:"DHCP"} as Record<string,string>)[v]||v}</option>)}</select></label>,
+// BEGIN owner-freeze: customer-zone-fields
     zone:<div className="client-form-stack">
           <Input required={required("zone")} label={label("zone")} name="zone"><select required={required("zone")} name="zone" value={zoneId} onChange={e=>changeLocation(e.target.value,"","")} style={control}><option value="">{t("Select Zone")}</option>{zones.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}</select></Input>
           {canManageLocations && <details><summary style={{fontSize:11,color:"#21465e",fontWeight:700,cursor:"pointer"}}>＋ Add Zone</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickZoneName} onChange={e=>{setQuickZoneName(e.target.value);setQuickTarget("");}} maxLength={120} placeholder="New Zone name" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("zone");if(quickZoneName.trim())locationFetcher.submit({intent:"quick-add-location",category:"zone",location_name:quickZoneName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px"}}>Add</button></div>{quickTarget==="zone" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
@@ -859,6 +872,7 @@ export default function EditCustomerPage() {
           <Input required={required("box_id")} label={label("box_id")} name="box_id"><select required={required("box_id")} name="box_id" value={boxId} onChange={e=>changeLocation(zoneId,subZoneId,e.target.value)} disabled={!subZoneId} style={control}><option value="">{t("Select Box")}</option>{filteredBoxes.map((x:any)=><option key={x.id} value={x.id}>{x.name}</option>)}{boxId&&!filteredBoxes.some((x:any)=>String(x.id)===boxId)&&<option value={boxId}>{boxId}</option>}</select></Input>{!subZoneId&&<input type="hidden" name="box_id" value={boxId}/>}
           {canManageLocations && <details><summary style={{fontSize:11,color:subZoneId?"#21465e":"#94a3b8",fontWeight:700,cursor:subZoneId?"pointer":"not-allowed"}}>＋ Add Box</summary><div style={{display:"flex",gap:5,marginTop:6}}><input value={quickBoxName} onChange={e=>{setQuickBoxName(e.target.value);setQuickTarget("");}} disabled={!subZoneId} maxLength={120} placeholder="New Box name" style={{...control,minHeight:34,padding:7}}/><button type="button" disabled={!subZoneId||locationFetcher.state!=="idle"} onClick={()=>{setQuickTarget("box");if(quickBoxName.trim())locationFetcher.submit({intent:"quick-add-location",category:"box",parent_id:subZoneId,location_name:quickBoxName.trim()},{method:"post"});}} style={{background:"#21465e",color:"#fff",border:0,borderRadius:8,padding:"0 10px",opacity:subZoneId?1:.5}}>Add</button></div>{quickTarget==="box" && locationFetcher.state==="idle" && locationFetcher.data?.error && <small className="client-field-error" role="alert">{locationFetcher.data.error}</small>}</details>}
         </div>,
+// END owner-freeze: customer-zone-fields
     connection_type:select("connection_type",choices("connection-type",["Fiber","Wireless","Ethernet","Other"],c.connection_type)),
     cable_requirement_m:fieldNode("cable_requirement_m","number"),
     fiber_code:fieldNode("fiber_code"),
