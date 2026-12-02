@@ -255,6 +255,21 @@ export async function workspaceRows(db:D1Database,tenant:string,id:number,tab:Wo
   return [];
 }
 
+/** A page belongs to one completed inventory generation. A replacement between
+ * requests or during a read must restart pagination, never mix generations. */
+export async function workspacePage(db:D1Database,tenant:string,id:number,tab:WorkspaceTab,head:boolean,page=0,showSecrets=false,expectedGeneration?:string|null){
+  if(!Number.isSafeInteger(page)||page<0||page>1000000)return unavailable(400,"Invalid page.");
+  if(expectedGeneration!==undefined&&expectedGeneration!==null&&
+    (typeof expectedGeneration!=="string"||!expectedGeneration||expectedGeneration.length>128||/[\u0000-\u001f]/.test(expectedGeneration)))return unavailable(400,"Invalid inventory generation.");
+  if(tab!=="discovery"&&tab!=="unmapped")return {rows:await workspaceRows(db,tenant,id,tab,head,page,showSecrets)};
+  const generation=()=>db.prepare("SELECT generation FROM mikrotik_sync_snapshots WHERE tenant_id=? AND router_id=?").bind(tenant,id).first<string>("generation");
+  const before=await generation();
+  if(expectedGeneration!==undefined&&before!==expectedGeneration)return {rows:[],inventoryGeneration:before,inventoryChanged:true};
+  const rows=await workspaceRows(db,tenant,id,tab,head,page,showSecrets);
+  const after=await generation();
+  return before===after?{rows,inventoryGeneration:before,inventoryChanged:false}:{rows:[],inventoryGeneration:after,inventoryChanged:true};
+}
+
 
 // Discovery only runs for routers explicitly opted into a stored interval.
 // A lease prevents concurrent cron/agent wakeups from duplicating a collection.

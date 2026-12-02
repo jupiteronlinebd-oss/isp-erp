@@ -5,7 +5,7 @@ const ts=require("typescript");
 require.extensions[".ts"]=(m,file)=>m._compile(ts.transpileModule(readFileSync(file,"utf8"),{
  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText,file);
 const {orderedPaths,legacyPolicy,validPolicy}=require("../app/lib/mikrotik-workspace.ts");
-const {workspacePolicy,saveWorkspacePolicy,workspaceRows,tenantForWorkspace,discoverRouter}=require("../app/lib/mikrotik-workspace.server.ts");
+const {workspacePolicy,saveWorkspacePolicy,workspaceRows,workspacePage,tenantForWorkspace,discoverRouter}=require("../app/lib/mikrotik-workspace.server.ts");
 const {encryptRouterPassword}=require("../app/lib/mikrotik-credentials.server.ts");
 const {dispatchPppoe}=require("../app/lib/mikrotik-cascade.server.ts");
 const sql=new DatabaseSync(":memory:");
@@ -74,6 +74,37 @@ const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"ab".
  global.fetch=async()=>Response.json({}, {status:503});
  await assert.rejects(discoverRouter(env,tenant,1,{...p,routes:p.routes.filter(x=>x.key!=="api_ssl")}),e=>e.status===409);
  assert.equal(sql.prepare("SELECT generation FROM mikrotik_sync_snapshots").get().generation,generation);
+ // The same bounded reader serves large completed generations. Pages never
+ // aggregate incomplete ingest rows or combine two promoted generations.
+ const largeGeneration=crypto.randomUUID(),largeNames=Array.from({length:5000},(_,i)=>"subscriber-"+String(i).padStart(5,"0"));
+ const insertObject=sql.prepare("INSERT INTO mikrotik_sync_objects(tenant_id,router_id,generation,kind,name,profile,disabled) VALUES(?,1,?,'pppoe',?,'Home',0)");
+ sql.exec("BEGIN");for(const name of largeNames)insertObject.run(tenant,largeGeneration,name);
+ sql.prepare("UPDATE mikrotik_sync_snapshots SET generation=? WHERE tenant_id=? AND router_id=1").run(largeGeneration,tenant);sql.exec("COMMIT");
+ const allNames=[];
+ for(let page=0;page<20;page++){
+  const result=await workspacePage(db,tenant,1,"discovery",true,page,true,page?largeGeneration:undefined);
+  assert.equal(result.inventoryGeneration,largeGeneration);assert.equal(result.inventoryChanged,false);
+  assert.equal(result.rows.length,page===19?250:251,"Only one bounded page plus its hasMore sentinel is read");
+  allNames.push(...result.rows.slice(0,250).map(row=>row.name));
+ }
+ assert.deepEqual(allNames,largeNames);assert.equal(new Set(allNames).size,5000);
+ assert.deepEqual((await workspacePage(db,tenant,1,"unmapped",true,19,false,largeGeneration)).rows.map(row=>row.name),largeNames.slice(4750));
+ assert.deepEqual((await workspacePage(db,"another",1,"discovery",true,0,true)).rows,[]);
+ await assert.rejects(workspacePage(db,tenant,1,"discovery",true,-1,true),e=>e.status===400);
+ await assert.rejects(workspacePage(db,tenant,1,"discovery",true,0,true,"x".repeat(129)),e=>e.status===400);
+ const nextGeneration=crypto.randomUUID();insertObject.run(tenant,nextGeneration,"newly-discovered");
+ sql.prepare("UPDATE mikrotik_sync_snapshots SET generation=? WHERE tenant_id=? AND router_id=1").run(nextGeneration,tenant);
+ const replaced=await workspacePage(db,tenant,1,"discovery",true,1,true,largeGeneration);
+ assert.equal(replaced.inventoryChanged,true);assert.equal(replaced.inventoryGeneration,nextGeneration);assert.deepEqual(replaced.rows,[]);
+ assert.deepEqual((await workspacePage(db,tenant,1,"discovery",true,0,true)).rows.map(row=>row.name),["newly-discovered"]);
+ let raced=false;const racedGeneration=crypto.randomUUID(),racingDb={...db,prepare(query){
+  const statement=db.prepare(query),first=statement.first;
+  statement.first=function(key){const result=first.call(this,key);if(!raced&&query.startsWith("SELECT generation FROM mikrotik_sync_snapshots")){
+    raced=true;sql.prepare("UPDATE mikrotik_sync_snapshots SET generation=? WHERE tenant_id=? AND router_id=1").run(racedGeneration,tenant);
+  }return result;};return statement;
+ }};
+ const racedPage=await workspacePage(racingDb,tenant,1,"discovery",true,0,true,nextGeneration);
+ assert.equal(racedPage.inventoryChanged,true);assert.deepEqual(racedPage.rows,[],"A promotion during the page read cannot be labeled as the old generation");
  const routes=sql.prepare("SELECT * FROM mikrotik_router_connection_modes").all();
  const router=sql.prepare("SELECT * FROM erp_mikrotik_routers").get();
  calls=[];global.fetch=async(url,req)=>{calls.push(new URL(url).hostname);if(req.method==="PATCH")throw Error("response lost");
@@ -84,5 +115,5 @@ const env={DB:db,PAYMENT_POLICY_MODE:"owner_standalone",NID_ENCRYPTION_KEY:"ab".
  sql.prepare("UPDATE reseller_wallet_installation SET tenant_id='different'").run();
  await assert.rejects(tenantForWorkspace(env),e=>e.status===403);
  assert(validPolicy(legacyPolicy([],false)));
- console.log("PASS six selectable transports, priority fallback, read-only capability filtering, revision conflicts, D1 migration replay, tenant and location boundaries, preserved tokens, snapshots and ambiguous write handling.");
+ console.log("PASS six selectable transports, priority fallback, read-only capability filtering, revision conflicts, D1 migration replay, tenant and location boundaries, 5000-object pagination and generation replacement/race isolation, preserved tokens, snapshots and ambiguous write handling.");
 })().catch(e=>{console.error(e);process.exitCode=1});

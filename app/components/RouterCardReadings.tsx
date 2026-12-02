@@ -1,13 +1,41 @@
 import type {RouterCardData} from "../lib/router-card";
+import {useEffect,useState} from "react";
 
-export function RouterCardReadings({data,modes,interval}:{data:RouterCardData;modes:{key:string;label:string}[];interval?:number|null}){
-  const summary=data.counts;
+export function RouterCardReadings({data,modes,interval,routerId}:{data:RouterCardData;modes:{key:string;label:string}[];interval?:number|null;routerId?:number}){
+  const [live,setLive]=useState<{seed:RouterCardData;routerId:number;data:RouterCardData}|null>(null);
+  const current=live?.seed===data&&live.routerId===routerId?live.data:data;
+  useEffect(()=>{
+    if(!routerId||!interval||interval<1)return;
+    const controller=new AbortController();let stopped=false,timer:ReturnType<typeof setTimeout>;
+    const refresh=async()=>{
+      try{
+        const response=await fetch("/api/mikrotik/workspace?tab=routers&card=1&router_id="+routerId,{credentials:"same-origin",cache:"no-store",signal:controller.signal});
+        if(!response.ok)throw Error("Router card unavailable.");
+        const next=await response.json() as RouterCardData;
+        if(!next||typeof next!=="object"||!next.states||!next.metrics||
+          !Object.values(next.states).every(value=>["Active","Standby","Offline"].includes(value))||
+          !Object.values(next.metrics).every(value=>value===null||typeof value==="string"||typeof value==="number")||
+          next.counts!==null&&(!next.counts||!["total","online","offline","disabled"].every(key=>{
+            const value=next.counts![key as keyof NonNullable<RouterCardData["counts"]>];return value===null||Number.isSafeInteger(value)&&value>=0;
+          })))throw Error("Invalid router card.");
+        if(!stopped)setLive({seed:data,routerId,data:next});
+      }catch{
+        if(!stopped)setLive(previous=>{
+          const known=previous?.seed===data&&previous.routerId===routerId?previous.data:data;
+          return {seed:data,routerId,data:{...known,counts:known.counts?{total:null,online:null,offline:null,disabled:null}:null}};
+        });
+      }finally{if(!stopped)timer=setTimeout(refresh,interval*1000);}
+    };
+    timer=setTimeout(refresh,interval*1000);
+    return()=>{stopped=true;controller.abort();clearTimeout(timer);};
+  },[data,routerId,interval]);
+  const summary=current.counts;
   return <>
     <div className="device-mode-list" aria-label="Connection modes in priority order">{modes.map((mode,index)=>{
-      const status=data.states[mode.key]??"Standby";
+      const status=current.states[mode.key]??"Standby";
       return <span className="device-pill" data-status={status} key={mode.key} title={"Priority "+(index+1)}><i aria-hidden="true"/>{mode.label}<span>{status}</span></span>;
     })}</div>
-    {summary&&<dl className="subscriber-summary" aria-label="PPPoE accounts">{([["Total PPPoE","total"],["Active / Online","online"],["Offline","offline"],["Disabled","disabled"]] as const).map(([label,key])=><div key={key} title={key==="disabled"?"Disabled accounts are included in the total.":undefined}><dt>{label}</dt><dd>{summary[key]?.toLocaleString()??"—"}</dd></div>)}</dl>}
-    <dl className="device-metrics">{Object.entries(data.metrics).map(([key,v])=><div key={key}><dt>{key}</dt><dd>{key==="Last Poll"&&typeof v==="string"?<time dateTime={v.includes("T")?v:v.replace(" ","T")+"Z"}>{v.replace("T"," ").replace(/(?:\.\d+)?Z$/,"")} UTC</time>:v??"—"}{key==="Last Poll"&&interval&&<small>{interval}s interval</small>}</dd></div>)}</dl>
+    {summary&&<dl className="subscriber-summary" aria-label="PPPoE accounts">{([["Total PPPoE","total"],[current.countsBasis==="sessions"?"Active sessions":"Active / Online","online"],["Offline","offline"],["Disabled","disabled"]] as const).map(([label,key])=><div key={key} title={key==="disabled"?"Disabled accounts are included in the total.":key==="online"&&current.countsBasis==="sessions"?"Active sessions may include multiple sessions per account and RADIUS users.":undefined}><dt>{label}</dt><dd>{summary[key]?.toLocaleString()??"—"}</dd></div>)}</dl>}
+    <dl className="device-metrics">{Object.entries(current.metrics).map(([key,v])=><div key={key}><dt>{key}</dt><dd>{key==="Last Poll"&&typeof v==="string"?<time dateTime={v.includes("T")?v:v.replace(" ","T")+"Z"}>{v.replace("T"," ").replace(/(?:\.\d+)?Z$/,"")} UTC</time>:v??"—"}{key==="Last Poll"&&interval&&<small>{interval}s interval</small>}</dd></div>)}</dl>
   </>;
 }

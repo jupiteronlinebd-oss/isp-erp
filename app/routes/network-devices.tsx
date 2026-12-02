@@ -1,7 +1,7 @@
 import {canManageCollector} from "../lib/collector-profiles.server";
 import {RouterCardReadings} from "../components/RouterCardReadings";
 import {AddVendorProfile} from "../components/AddVendorProfile";
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import {useLoaderData,useNavigation,useRevalidator,useSearchParams,type LoaderFunctionArgs} from "react-router";
 import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
 import {deviceContext,deviceInventory} from "../lib/device-workspace.server";
@@ -29,7 +29,7 @@ export async function loader({request,context}:LoaderFunctionArgs){
       frozenIngressEnabled(backupEnv,request)&&!!backupEnv.BACKUPS&&/^[a-f0-9]{64}$/i.test(backupEnv.BACKUP_ENCRYPTION_KEY||"")};
 }
 type Row={id?:number;name:string;kind?:string;status?:string;package_name?:string;details?:string;disabled?:number};
-type Records={rows:Row[];hasMore:boolean;neighbors?:NeighborPage;rights?:{create:boolean;edit:boolean;profiles:boolean;update:boolean};policy?:{push:boolean;pull:boolean};packages?:{id:number;name:string}[]};
+type Records={rows:Row[];hasMore:boolean;inventoryGeneration?:string|null;inventoryChanged?:boolean;neighbors?:NeighborPage;rights?:{create:boolean;edit:boolean;profiles:boolean;update:boolean};policy?:{push:boolean;pull:boolean};packages?:{id:number;name:string}[]};
 const identity=(d:Device)=>d.family+"-"+d.id;
 const send=<T,>(url:string,body:unknown)=>routerJson<T>(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
 export default function Devices(){
@@ -48,7 +48,8 @@ export function DeviceWorkspace({data,oracle=false,onInventoryViewChange,invento
  const [form,edit]=useState<Device|"new"|null>(null),[settings,configure]=useState<string[]|null>(null),[notice,report]=useState(""),[busy,pending]=useState(false);
  const [vendorOpen,openVendor]=useState(false);
  const [collectionId,editCollection]=useState<number|null>(null);
- const [batch,refresh]=useState(0),[result,records]=useState<Records|null>(null),[page,setPage]=useState(0),[link,setLink]=useState<Row|null>(null),[client,setClient]=useState("");
+ const [batch,refresh]=useState(0),[recordPage,records]=useState<{scope:string;page:number;data:Records}|null>(null),[page,setPage]=useState(0),[link,setLink]=useState<Row|null>(null),[client,setClient]=useState("");
+ const inventoryGeneration=useRef<{scope:string;generation:string|null|undefined}|null>(null);
  const [checked,check]=useState<Row[]>([]);
  const archived=data.inventoryView==="archived";
  const operational=!archived&&!inventoryPending;
@@ -57,6 +58,7 @@ export function DeviceWorkspace({data,oracle=false,onInventoryViewChange,invento
  const current=shown.find(d=>identity(d)===selected)??shown[0];
  const visibleTabs=(Object.keys(tabs) as Tab[]).filter(k=>permitted("tab."+k)&&(!["clients","unmapped"].includes(k)||data.canClients));
  const view=archived?(visibleTabs.includes("setup")?"setup":undefined):visibleTabs.includes(tab)?tab:visibleTabs[0];
+ const pageScope=(current?identity(current):"")+":"+view,result=recordPage?.scope===pageScope&&recordPage.page===page?recordPage.data:null;
  useEffect(()=>{
    if(!data.canBackup||!operational){setBackupData(null);return;}
    const controller=new AbortController();
@@ -69,7 +71,21 @@ export function DeviceWorkspace({data,oracle=false,onInventoryViewChange,invento
    records(null);if(!operational||!current||!view||view==="setup")return;
    const ctrl=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
    const url=current.family==="mikrotik"?"/api/mikrotik/workspace?router_id="+current.id+"&tab="+view:"/api/network/devices?id="+current.id+"&family="+current.family+"&tab="+view;
-   const load=async()=>{try{const next=await routerJson<Records>(url+"&page="+page,{signal:ctrl.signal});if(!ctrl.signal.aborted)records(next)}catch(e){if(!ctrl.signal.aborted)report(e instanceof Error?e.message:"Data unavailable.")}
+   const paged=current.family==="mikrotik"&&(view==="discovery"||view==="unmapped"),scope=identity(current)+":"+view;
+   if(inventoryGeneration.current?.scope!==scope){inventoryGeneration.current={scope,generation:undefined};if(page){setPage(0);return;}}
+   const load=async()=>{try{
+     const generation=paged?inventoryGeneration.current?.generation:undefined;
+     let next=await routerJson<Records>(url+"&page="+page+(generation!==undefined?"&generation="+encodeURIComponent(generation??""):""),{signal:ctrl.signal});
+     if(ctrl.signal.aborted)return;
+     if(next.inventoryChanged){
+       inventoryGeneration.current={scope,generation:undefined};records(null);check([]);setLink(null);report("Inventory refreshed. Showing the first page.");
+       if(page){setPage(0);return;}
+       next=await routerJson<Records>(url+"&page=0",{signal:ctrl.signal});
+       if(ctrl.signal.aborted)return;
+       if(next.inventoryChanged)throw Error("Inventory is updating. Please retry shortly.");
+     }
+     inventoryGeneration.current={scope,generation:next.inventoryGeneration};records({scope,page,data:next});
+   }catch(e){if(!ctrl.signal.aborted){records(null);report(e instanceof Error?e.message:"Data unavailable.");}}
      finally{if(!ctrl.signal.aborted&&current.interval)timer=setTimeout(load,current.interval*1000)}};
    void load();return()=>{ctrl.abort();clearTimeout(timer)};
  },[current?.id,current?.family,current?.interval,view,page,batch,operational]);
@@ -102,7 +118,7 @@ export function DeviceWorkspace({data,oracle=false,onInventoryViewChange,invento
  {operational&&vendorOpen&&<WorkspaceDialog title="Add Vendor Profile" close={()=>openVendor(false)}><AddVendorProfile vendors={data.vendors} close={()=>openVendor(false)} saved={name=>{openVendor(false);report(name+" added to the device vendor list.");void revalidate.revalidate()}}/></WorkspaceDialog>}
  {inventoryPending?<p role="status">{tr("Loading inventory…","ইনভেন্টরি লোড হচ্ছে…")}</p>:view==="setup"?<div className="mk-w-grid">{!shown.length&&<p>{tr("No devices in this inventory view.","এই ইনভেন্টরি তালিকায় কোনো ডিভাইস নেই।")}</p>}{shown.map(d=><article key={identity(d)}>
  <header><div><h3>{d.name}</h3><small>{[d.vendor,d.role,d.location].filter(Boolean).join(" · ")}</small></div><strong className="device-pill" data-status={archived?"Archived":d.online===true?"Active":d.online===false?"Offline":"Standby"}>{archived?tr("Archived","আর্কাইভ করা"):d.online===null?"Unverified":d.online?"Online":"Offline"}</strong></header>
- {!archived&&d.card?<RouterCardReadings data={d.card} modes={d.modes.filter(m=>m.enabled).map(m=>({key:m.key,label:deviceModes[m.key]}))} interval={d.interval}/>:<><div className="mk-w-modes">{d.modes.filter(x=>x.enabled).map((m,i)=><span key={m.key} className="mk-w-pill">{i+1}. {deviceModes[m.key]}</span>)}</div>
+ {!archived&&d.card?<RouterCardReadings routerId={d.id} data={d.card} modes={d.modes.filter(m=>m.enabled).map(m=>({key:m.key,label:deviceModes[m.key]}))} interval={d.interval}/>:<><div className="mk-w-modes">{d.modes.filter(x=>x.enabled).map((m,i)=><span key={m.key} className="mk-w-pill">{i+1}. {deviceModes[m.key]}</span>)}</div>
  <dl>{Object.entries(d.metrics).map(([k,val])=><div key={k}><dt>{k}</dt><dd>{val??"—"}</dd></div>)}<div><dt>Last observation</dt><dd>{d.seen??"—"}</dd></div><div><dt>Polling interval</dt><dd>{d.interval?d.interval+" s":"—"}</dd></div></dl></>}
  <footer>{showAction("probe",d)&&<button disabled={busy} onClick={()=>void run(()=>operation(d,"probe"))}>Test Connection</button>}
  {operational&&d.canEdit&&(d.family==="switch"||d.family==="olt")&&<a href={"/network/olt-switch?device=inventory%3A"+d.id}>SNMP polling &amp; live test</a>}{operational&&oracle&&d.canEdit&&(d.family==="switch"||d.family==="olt")&&<a href={"/network/nms?device_id="+d.id+"#nms-devices"}>Oracle SNMP connection settings</a>}

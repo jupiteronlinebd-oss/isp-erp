@@ -8,16 +8,102 @@ import re
 import secrets
 import shutil
 import ssl
+import subprocess
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
+import uuid
 
 import pexpect
+
+
+# Fixture-only credentials and the existing isolated guest-forward address.
+# The factory image copy and restrict=on NIC below never reach a real router or ERP.
+fixture_origin = "https://10.0.2.100"
+control_token = "josmt_" + "c" * 64
+monitor_token = "d" * 64
+fixture_username = "fixture-canonical-client"
+
+
+def generate_canonical_fixture(directory):
+    """Use the real generators without requiring npm in the standalone CHR lane."""
+    program = r'''
+import assert from "node:assert/strict";
+import {readFileSync,writeFileSync} from "node:fs";
+import {join} from "node:path";
+import {stripTypeScriptTypes} from "node:module";
+import {createHash,webcrypto} from "node:crypto";
+globalThis.crypto ??= webcrypto;
+const config=JSON.parse(process.argv[2]);
+const asModule=source=>"data:text/javascript;base64,"+Buffer.from(stripTypeScriptTypes(source)).toString("base64");
+const monitor=asModule(readFileSync("app/lib/mikrotik-telemetry-source.ts","utf8"));
+let source=readFileSync("app/lib/mikrotik-router-agent-installer.ts","utf8");
+const dependency='"./mikrotik-telemetry-source"';
+assert.equal(source.split(dependency).length-1,1,"Canonical generator dependency changed");
+source=source.replace(dependency,JSON.stringify(monitor));
+const {buildMikrotikRouterAgentInstaller}=await import(asModule(source));
+const {buildMikrotikFetchInstaller}=await import(asModule(readFileSync("app/lib/mikrotik-fetch-installer.ts","utf8")));
+const installer=buildMikrotikRouterAgentInstaller(config.controlToken,config.origin,7,"both",config.monitorToken);
+function decoded(name){
+ const marker=":local "+name+" (",end=");\n  :local "+name+"Checked";
+ assert.equal(installer.split(marker).length-1,1,"Canonical prepared-source boundary changed");
+ const declaration=installer.split(marker)[1].split(end)[0];
+ assert.ok(installer.split(marker)[1].includes(end),"Canonical parse boundary changed");
+ return declaration.split(" . "+String.fromCharCode(92,10)+"    ")
+  .map(line=>JSON.parse(line.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
+}
+const control=decoded("josPreparedControlSource"),telemetry=decoded("josPreparedMonitorSource");
+assert.ok(control.includes('"agent_version"="1.24"'),"Fixture must execute the current canonical agent");
+for(const [file,body] of [["canonical-installer.rsc",installer],["canonical-control.txt",control],["canonical-monitor.txt",telemetry]]){
+ assert.ok(!body.includes("erp.jupiterbd.net"),"Canonical fixture must use only its isolated HTTPS origin");
+ writeFileSync(join(config.directory,file),body);
+}
+process.stdout.write(JSON.stringify({
+ command:buildMikrotikFetchInstaller(7,config.controlToken,config.origin,"both",false),
+ controlDigest:createHash("sha512").update(control).digest("hex"),
+ monitorDigest:createHash("sha512").update(telemetry).digest("hex")
+}));
+'''
+    config = {"directory": str(directory), "origin": fixture_origin,
+              "controlToken": control_token, "monitorToken": monitor_token}
+    generated = subprocess.run(
+        ["node", "--no-warnings", "--input-type=module", "-", json.dumps(config)],
+        input=program, text=True, capture_output=True, timeout=30, check=True,
+    )
+    result = json.loads(generated.stdout)
+    control = (directory / "canonical-control.txt").read_text()
+    start = ':local josByteLength do={'
+    end = ':local profileRows [:toarray ""]'
+    assert control.count(start) == 1 and control.count(end) == 1, "Native helper boundary changed"
+    helpers = control[control.index(start):control.index(end)]
+    # Execute the exact generated helper definitions, with synthetic rows only.
+    # This is not an observation of a real active PPP session or a Kick test.
+    unicode_probe = "CHR-é-বাংলা"
+    probe = helpers + '\n' + '\n'.join([
+        f':if ([$josByteLength "{unicode_probe}"]!={len(unicode_probe.encode("utf-8"))}) do={{ :error "fixture_utf8_count" }}',
+        ':local fixtureRows [:toarray ""]',
+        ':for fixtureIndex from=1 to=5000 do={',
+        ' :local fixtureName ("fixture-session-" . $fixtureIndex)',
+        ' :if ($fixtureIndex<=200) do={ :set fixtureName ($fixtureName . "' + 'x' * 220 + '") }',
+        ' :set ($fixtureRows->[:len $fixtureRows]) {name=$fixtureName;"session_id"=("fixture-" . $fixtureIndex);"session_uptime"="00:05:00"}',
+        '}',
+        ':if ([:len $fixtureRows]!=5000) do={ :error "fixture_row_nesting" }',
+        ':local fixtureProfiles [/ppp profile print as-value proplist=name,rate-limit,local-address,remote-address]',
+        ':local fixtureSummary {version=1;complete=true;total=5000;online=5000;disabled=0}',
+        f':local fixtureHeaders "Authorization: Bearer {control_token},Content-Type: application/json"',
+        f':local fixtureReceipt [$josUploadBatch "{fixture_origin}/api/mikrotik/agent" $fixtureHeaders $fixtureRows {{sessions=5000}} "sessions" $josByteLength $fixtureSummary $fixtureProfiles]',
+        ':if ((($fixtureReceipt->"success")!=true) || ([:len ($fixtureReceipt->"commands")]!=0)) do={ :error "fixture_session_commit" }',
+        ':put "CANONICAL-NATIVE-5000-PASSED"',
+    ])
+    (directory / "canonical-native-probe.txt").write_text(probe)
+    return result
 
 
 workspace = Path(sys.argv[1]).resolve()
 served = workspace / "downloads"
 served.mkdir(exist_ok=True)
+canonical = generate_canonical_fixture(served)
 source = Path("public/downloads/JOS-R5-monitor-update.rsc")
 shutil.copyfile(source, served / "update.rsc")
 shutil.copyfile(workspace / "ca.crt", served / "ca.crt")
@@ -29,8 +115,190 @@ events = []
 stream_started = threading.Event()
 
 
+class CanonicalFixture:
+    """Authenticated wire receipts only; actual Worker/D1 tests live separately."""
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.errors = []
+        self.pending = []
+        self.delivered = {}
+        self.acks = []
+        self.polls = []
+        self.poll_calls = 0
+        self.batches = {}
+        self.completed = []
+        self.monitor_events = []
+        self.hold_next_poll = False
+        self.poll_entered = threading.Event()
+        self.poll_release = threading.Event()
+
+    def queue(self, version, enabled, profile):
+        with self.lock:
+            assert not self.pending, "Fixture command must finish before the next command"
+            self.pending.append({"id": 900000 + version, "customer_id": 900001,
+                                 "control_version": version, "operation": "sync",
+                                 "username": fixture_username, "password": "FIXTURE-ONLY-NOT-A-CUSTOMER-KEY",
+                                 "service": "pppoe", "profile": profile, "profile_warning": "",
+                                 "enabled": enabled, "force_password": False})
+
+    @staticmethod
+    def poll_response(commands=None):
+        return {"success": True, "router_id": 7, "commands": commands or [],
+                "ipam_binding": None, "accounting_due": "false", "ping_due": "false",
+                "collection": {"monitoring": False, "discovery": False, "ping": False, "graph": False}}
+
+    @staticmethod
+    def summary(value):
+        assert isinstance(value, dict), "Summary must be an object"
+        assert value.get("version") == 1 and value.get("complete") is True, "Summary completion marker"
+        assert all(type(value.get(key)) is int and 0 <= value[key] <= 10000000
+                   for key in ("total", "online", "disabled")), "Typed summary counts"
+        assert value["online"] <= value["total"] and value["disabled"] <= value["total"], "Summary count bounds"
+
+    def poll(self, body, raw_size):
+        assert body.get("agent_version") == "1.24", "Canonical agent version"
+        assert body.get("ipam_binding_version") == 1 and body.get("pppoe_operations_version") == 1, "Protocol versions"
+        if "pppoe_summary" in body:
+            self.summary(body["pppoe_summary"])
+        if "sync_batch" not in body:
+            assert body.get("active_sessions_complete") is True, "The empty real fixture session list must be complete"
+            assert body.get("active_sessions") == [], "No real active PPP session exists in this fixture"
+            assert isinstance(body.get("pppoe_summary"), dict), "Real secret summary was not captured"
+            self.polls.append(body)
+            commands, self.pending = self.pending, []
+            for item in commands:
+                self.delivered[item["id"]] = item
+            return self.poll_response(commands)
+        request = body["sync_batch"]
+        assert isinstance(request, dict) and request.get("version") == 1, "Typed batch envelope"
+        stream, phase = request.get("stream"), request.get("phase")
+        assert stream in ("inventory", "sessions") and phase in ("begin", "page", "commit"), "Known batch stage"
+        assert not any(key in body for key in ("active_sessions", "active_sessions_complete", "inventory")), "No mixed authority"
+        if phase == "begin":
+            expected = request.get("expected")
+            keys = {"sessions"} if stream == "sessions" else {"pppoe", "hotspot", "profile", "pool", "queue"}
+            assert isinstance(expected, dict) and set(expected) == keys, "Exact typed expected counts"
+            assert all(type(value) is int and value >= 0 for value in expected.values()), "Integer expected counts"
+            assert sum(expected.values()) <= 50000, "Bounded batch rows"
+            generation = str(uuid.uuid4())
+            batch = {"generation": generation, "stream": stream, "expected": expected, "rows": [],
+                     "pages": {}, "bytes": 0, "complete": False, "summary": body.get("pppoe_summary")}
+            self.batches[generation] = batch
+        else:
+            generation = request.get("generation")
+            assert isinstance(generation, str) and generation in self.batches, "Known fixture generation"
+            batch = self.batches[generation]
+            assert batch["stream"] == stream and not batch["complete"], "No cross-stream or completed-page reuse"
+            if phase == "page":
+                rows, offset = request.get("rows"), request.get("offset")
+                assert isinstance(rows, list) and 0 < len(rows) <= 200, "Native bounded row array"
+                assert type(offset) is int and offset >= 0, "Integer page offset"
+                digest = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+                if offset in batch["pages"]:
+                    assert batch["pages"][offset]["digest"] == digest, "Conflicting page replay"
+                else:
+                    assert offset == len(batch["rows"]), "Sequential page offsets"
+                    assert offset + len(rows) <= sum(batch["expected"].values()), "Expected row count exceeded"
+                    for row in rows:
+                        assert isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"], "Object row names"
+                        if stream == "sessions":
+                            assert isinstance(row.get("session_id"), str) and row["session_id"], "String session identity"
+                            assert isinstance(row.get("session_uptime"), str), "String captured uptime"
+                        else:
+                            assert row.get("kind") in batch["expected"], "Inventory family"
+                            assert "password" not in row, "Inventory must not contain credentials"
+                            if row["kind"] in ("pppoe", "hotspot"):
+                                assert type(row.get("disabled")) is bool and isinstance(row.get("profile"), str), "Typed account row"
+                    batch["rows"].extend(rows)
+                    batch["bytes"] += raw_size
+                    batch["pages"][offset] = {"digest": digest, "length": len(rows), "bytes": raw_size}
+                    assert batch["bytes"] <= 16777216 and len(batch["pages"]) <= 1024, "Bounded total staging"
+            else:
+                assert len(batch["rows"]) == sum(batch["expected"].values()), "No partial snapshot commit"
+                if stream == "inventory":
+                    counts = dict.fromkeys(batch["expected"], 0)
+                    identities = set()
+                    for row in batch["rows"]:
+                        counts[row["kind"]] += 1
+                        identities.add((row["kind"], row["name"]))
+                    assert counts == batch["expected"] and len(identities) == len(batch["rows"]), "Complete unique inventory"
+                else:
+                    assert len({row["session_id"] for row in batch["rows"]}) == len(batch["rows"]), "Complete unique session rows"
+                    assert isinstance(body.get("profiles"), list) and body["profiles"], "Session commit preserves profile details"
+                    batch["profiles"] = body["profiles"]
+                batch["complete"] = True
+                self.completed.append(batch)
+        next_offset = (request["offset"] + len(request["rows"])) if phase == "page" else len(batch["rows"])
+        response = {"success": True, "sync_batch": {"version": 1, "stream": stream, "phase": phase,
+                    "generation": generation, "next_offset": next_offset, "complete": batch["complete"]}}
+        if phase == "commit" and stream == "sessions":
+            response.update(self.poll_response())
+        return response
+
+    def ack(self, body):
+        results = body.get("results")
+        assert isinstance(results, list) and len(results) == 1, "ACK must preserve its single nested result"
+        result = results[0]
+        assert isinstance(result, dict) and type(result.get("id")) is int, "Typed ACK identity"
+        expected = self.delivered.get(result["id"])
+        assert expected is not None, "ACK matches the issued fixture command"
+        assert type(result.get("control_version")) is int and result["control_version"] == expected["control_version"], "Exact ACK version"
+        assert result.get("username") == fixture_username and result.get("success") is True, "Successful actual router action"
+        assert result.get("enabled") is expected["enabled"] and result.get("online") is False, "Typed observed state"
+        assert result.get("service") == "pppoe" and result.get("profile") == "default" and result.get("error") == "", "Actual secret readback"
+        if expected["control_version"] == 1:
+            assert result.get("profile_synced") is False and result.get("profile_warning") == "pppoe_profile_default_fallback", "Truthful verified-default warning"
+        else:
+            assert result.get("profile_synced") is True and result.get("profile_warning") == "", "Known default profile readback"
+        self.acks.append(result)
+        return {"success": True, "accepted": len(results), "failed": 0}
+
+
+canonical_fixture = CanonicalFixture()
+
+
 class FixtureServer(http.server.SimpleHTTPRequestHandler):
+    def fixture_response(self, value, status=200):
+        data = json.dumps(value, separators=(",", ":")).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def fixture_auth(self, token):
+        assert self.headers.get("Authorization") == "Bearer " + token, "Fixture bearer authentication"
+
+    def fixture_failure(self, error):
+        # Test assertion messages contain fixed field names only, never bodies/keys.
+        with canonical_fixture.lock:
+            canonical_fixture.errors.append(str(error)[:200])
+        self.fixture_response({"success": False, "error": "fixture_protocol_rejected"}, 400)
+
     def do_GET(self):
+        parsed = urlsplit(self.path)
+        if parsed.path == "/api/mikrotik/install/7":
+            try:
+                self.fixture_auth(control_token)
+                assert parse_qs(parsed.query) == {"part": ["both"], "snmp": ["0"]}, "Canonical installer selection"
+                data = (served / "canonical-installer.rsc").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (AssertionError, ValueError) as error:
+                self.fixture_failure(error)
+            return
+        if parsed.path == "/api/network-ingest/7/ping-targets":
+            try:
+                self.fixture_auth(monitor_token)
+                self.fixture_response({"success": True, "targets": [], "ipam": False,
+                    "collection": {"monitoring": False, "ping": False, "graph": False, "discovery": False}})
+            except AssertionError as error:
+                self.fixture_failure(error)
+            return
         if self.path != "/traffic-stream":
             return super().do_GET()
         chunk = bytes(4096)
@@ -48,6 +316,36 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
             time.sleep(0.1)
 
     def do_POST(self):
+        if self.path.startswith("/api/"):
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                assert 0 < size < 48000, "Full native request byte budget"
+                self.fixture_auth(monitor_token if self.path == "/api/network-ingest/7" else control_token)
+                body = json.loads(self.rfile.read(size))
+                assert isinstance(body, dict), "Native envelope must be a JSON object"
+                if self.path == "/api/mikrotik/agent/poll":
+                    with canonical_fixture.lock:
+                        canonical_fixture.poll_calls += 1
+                        held = canonical_fixture.hold_next_poll
+                        canonical_fixture.hold_next_poll = False
+                    if held:
+                        canonical_fixture.poll_entered.set()
+                        assert canonical_fixture.poll_release.wait(20), "Overlap fixture wait timed out"
+                    with canonical_fixture.lock:
+                        response = canonical_fixture.poll(body, size)
+                elif self.path == "/api/mikrotik/agent/ack":
+                    with canonical_fixture.lock:
+                        response = canonical_fixture.ack(body)
+                elif self.path == "/api/network-ingest/7":
+                    assert isinstance(body.get("event_type"), str), "Typed telemetry envelope"
+                    canonical_fixture.monitor_events.append(body)
+                    response = {"success": True}
+                else:
+                    raise AssertionError("Unexpected canonical fixture endpoint")
+                self.fixture_response(response)
+            except (AssertionError, ValueError, KeyError, TypeError) as error:
+                self.fixture_failure(error)
+            return
         if self.path != "/fixture-events":
             self.send_error(404)
             return
@@ -79,9 +377,9 @@ errors = re.compile(r"(?im)^(?:script error:|syntax error|failure:|expected end 
 ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
-def command(line):
+def command(line, timeout=90):
     guest.send(line + "\r")
-    guest.expect(prompt)
+    guest.expect(prompt, timeout=timeout)
     result = ansi.sub("", guest.before).replace("\r", "")
     match = errors.search(result)
     if match:
@@ -90,8 +388,8 @@ def command(line):
     return result
 
 
-def require_output(line, expected):
-    result = command(line)
+def require_output(line, expected, timeout=90):
+    result = command(line, timeout=timeout)
     if expected not in result:
         raise AssertionError(f"Expected {expected!r}. Guest returned {result[-900:]!r}")
 
@@ -199,10 +497,106 @@ try:
     require_output(digest, "true")
     verify_intervals("15s", "30s")
     print("Install, repeat import, and restoration of source and both original intervals passed")
+
+    # The names below were created above in this disposable guest. Its original
+    # fake agent (:put 1) intentionally is not an upgradeable canonical writer.
+    # Remove only these owned fixtures after their restoration assertions pass.
+    for name in (agent_name, monitor_name, "r5-test"):
+        command(f'/system scheduler remove [find where name="{name}"]')
+    for name in (agent_name, monitor_name, "r5-fixture"):
+        command(f'/system script remove [find where name="{name}"]')
+    require_output(':put ("fixture-secret-count=" . [/ppp secret print count-only])', "fixture-secret-count=0")
+    require_output(':put ("fixture-default-count=" . [:len [/ppp profile find where name="default"]])', "fixture-default-count=1")
+    command(':for fixtureIndex from=1 to=600 do={ /ppp secret add name=("fixture-bulk-" . $fixtureIndex) password="FIXTURE-ONLY-DISABLED" service=pppoe profile=default disabled=yes }', timeout=120)
+    require_output(':put ("fixture-secret-count=" . [/ppp secret print count-only])', "fixture-secret-count=600")
+
+    disable_schedulers = "; ".join(
+        f'/system scheduler disable [find where name="{name}"]' for name in (agent_name, monitor_name))
+    # Execute the real one-line fetch/import/delete command. The receiver checks
+    # its bearer and part/snmp query, and TLS uses the already trusted fixture CA.
+    require_output(canonical["command"] + "; " + disable_schedulers,
+                   "ERP installer applied; check device receipts in ERP", timeout=150)
+    for name, digest_key in ((agent_name, "controlDigest"), (monitor_name, "monitorDigest")):
+        require_output(f':put ("fixture-script-count=" . [:len [/system script find where name="{name}"]])', "fixture-script-count=1")
+        require_output(f':put ([:convert [/system script get [find where name="{name}"] source] from=raw transform=sha512 to=hex]="{canonical[digest_key]}")', "true")
+    verify_intervals("15s", "30s")
+    require_output(canonical["command"] + "; " + disable_schedulers,
+                   "ERP installer applied; check device receipts in ERP", timeout=150)
+    verify_intervals("15s", "30s")
+    require_output(':put ("fixture-setup-files=" . [:len [/file find where name~"^jupiter-setup-7-"]])', "fixture-setup-files=0")
+    print("Canonical1.24 real one-line TLS fetch/import/reinstall, source hashes and scheduler preservation passed", flush=True)
+
+    # Native /ppp secret mutations are restricted to the synthetic name. There
+    # is no active PPP session in this guest, so these checks make no Kick claim.
+    command(':global josPppoeInventoryUptime; :set josPppoeInventoryUptime "fixture-recapture"; :global josPppoeInventoryAttempt; :set josPppoeInventoryAttempt "fixture-recapture"')
+    for version, enabled, profile in ((1, True, "fixture-missing-profile"), (2, False, "default"), (3, True, "default")):
+        canonical_fixture.queue(version, enabled, profile)
+        command(f"/system script run {agent_name}", timeout=150)
+        with canonical_fixture.lock:
+            assert not canonical_fixture.errors, canonical_fixture.errors
+            assert len(canonical_fixture.acks) == version, "Every router action needs its typed HTTP ACK"
+            assert canonical_fixture.acks[-1]["control_version"] == version, "Ordered fixture ACK versions"
+        require_output(f':put [/ppp secret get [find where name="{fixture_username}"] disabled]', "false" if enabled else "true")
+        require_output(f':put [/ppp secret get [find where name="{fixture_username}"] profile]', "default")
+    with canonical_fixture.lock:
+        inventory = [batch for batch in canonical_fixture.completed if batch["stream"] == "inventory"]
+        assert inventory, "Real >500-secret inventory must commit through bounded native pages"
+        complete_inventory = inventory[-1]
+        assert complete_inventory["expected"]["pppoe"] == 601, "All seeded and created secrets were captured"
+        assert len(complete_inventory["pages"]) >= 4, "No legacy 500-row truncation"
+        secrets_by_name = {row["name"]: row for row in complete_inventory["rows"] if row["kind"] == "pppoe"}
+        assert all(secrets_by_name[f"fixture-bulk-{number}"]["disabled"] is True for number in range(1, 601)), "Every seeded secret retained its disabled state"
+        assert secrets_by_name[fixture_username]["disabled"] is False, "Inventory runs after successful Create ACK"
+        assert any(poll["pppoe_summary"] == {"version": 1, "complete": True, "total": 601, "online": 0, "disabled": 601}
+                   for poll in canonical_fixture.polls), "Real summary preserves Total/Active/Disabled semantics after Disable"
+    verified_logs = command('/log print without-paging where message="JOS ERP pppoe_ack_verified"')
+    assert verified_logs.count("JOS ERP pppoe_ack_verified") >= 3, "Router must verify all three ACK receipts"
+    print("Canonical new-secret verified default, Disable, Enable, typed ACKs and complete 601-secret inventory passed", flush=True)
+
+    # Reuse the exact helper prefix from the installed generator for a bounded
+    # 5,000-row native session upload. These are synthetic protocol rows only;
+    # the fixture returns no operations and cannot certify real session/Kick state.
+    require_output(':put ([/tool fetch url=http://10.0.2.100/canonical-native-probe.txt dst-path=canonical-native-probe.txt as-value]->"status")', "finished")
+    command('/system script add name=r5-canonical-native-fixture policy=ftp,read,test source=[/file get canonical-native-probe.txt contents]')
+    require_output('/system script run r5-canonical-native-fixture', "CANONICAL-NATIVE-5000-PASSED", timeout=240)
+    with canonical_fixture.lock:
+        assert not canonical_fixture.errors, canonical_fixture.errors
+        sessions = [batch for batch in canonical_fixture.completed if batch["stream"] == "sessions"]
+        assert len(sessions) == 1 and len(sessions[0]["rows"]) == 5000, "Native session helper completed every row"
+        assert len(sessions[0]["pages"]) >= 25 and sessions[0]["pages"][0]["length"] < 200, "Native byte guard halves the dense first page and completes the remaining pages"
+        assert all(page["bytes"] < 48000 and page["length"] <= 200 for page in sessions[0]["pages"].values()), "Every native page fits its full-envelope byte/row budgets"
+        assert sessions[0]["summary"] == {"version": 1, "complete": True, "total": 5000, "online": 5000, "disabled": 0}, "Session begin preserves typed synthetic summary"
+        assert any(row.get("name") == "default" for row in sessions[0]["profiles"]), "Session commit preserves real profile details"
+    print("Native byte/function/array parsing and 5,000 synthetic session rows with adaptive verified pages passed; no live session/Kick claim", flush=True)
+
+    with canonical_fixture.lock:
+        prior_polls = canonical_fixture.poll_calls
+        canonical_fixture.hold_next_poll = True
+    try:
+        command(f':execute {{ /system script run {agent_name} }}')
+        assert canonical_fixture.poll_entered.wait(10), "First canonical invocation reached the held fixture poll"
+        command(f"/system script run {agent_name}", timeout=10)
+        with canonical_fixture.lock:
+            assert canonical_fixture.poll_calls == prior_polls + 1, "Overlapping invocation must return without a second HTTP request"
+    finally:
+        canonical_fixture.poll_release.set()
+    for _ in range(40):
+        state = command(f':put ("fixture-agent-jobs=" . [:len [/system script job find where script="{agent_name}"]])')
+        if "fixture-agent-jobs=0" in state:
+            break
+        time.sleep(0.25)
+    else:
+        raise AssertionError("Owned canonical fixture job did not finish")
+    command(f"/system script run {monitor_name}", timeout=60)
+    with canonical_fixture.lock:
+        assert not canonical_fixture.errors, canonical_fixture.errors
+        assert canonical_fixture.monitor_events, "The installed monitoring script must reach its authenticated fixture"
+    print("Canonical overlap return and independently authenticated monitoring execution passed", flush=True)
 except pexpect.ExceptionPexpect:
     print("Last guest output:", ansi.sub("", guest.before or "")[-700:], file=sys.stderr)
     raise
 finally:
+    canonical_fixture.poll_release.set()
     guest.close(force=True)
     server.shutdown()
     tls_server.shutdown()
