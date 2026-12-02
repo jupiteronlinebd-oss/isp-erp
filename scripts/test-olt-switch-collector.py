@@ -559,6 +559,37 @@ class CollectorTests(unittest.TestCase):
                 else:
                     self.assertIn(receipt["result"], {"Probe verification failed", "Collector could not verify operation"})
 
+    def test_durable_journal_rejects_ambiguous_or_nonfinite_json(self):
+        cfg = {**self.cfg, "telemetry_url":"https://erp.example/collector",
+               "device_id":"fixture", "token":"fixture-token"}
+        receipt = {"revision":9,"id":"j","lease":"l","status":"verified","result":"fixture"}
+        batches = [{"revision":9,"sampled_at":123,"health":{"oper_status":"online"}}]
+        for filename, recover, valid in (
+            ("probe.json", "recover", {"receipt":receipt}),
+            ("telemetry.json", "recover_telemetry", {"batches":batches,"next":0}),
+        ):
+            with self.subTest(filename=filename), worker.tempfile.TemporaryDirectory() as state:
+                with worker.ProbeReceiptJournal(state,cfg) as journal, \
+                        patch.object(worker,"post_read_result",return_value={"accepted":True}) as send:
+                    path = pathlib.Path(state)/filename
+                    raw = worker.json.dumps({"scope":journal.scope,**valid}).encode()
+                    for suffix in (b',"scope":"'+journal.scope.encode()+b'"',
+                                   b',"extra":{"id":"a","i\\u0064":"b"}',
+                                   b',"extra":NaN', b',"extra":Infinity', b',"extra":1e999',
+                                   b',"extra":"\xff"'):
+                        # Corrupt even otherwise replayable receipts; preserve them for review.
+                        malformed = raw[:-1]+suffix+b'}'
+                        path.write_bytes(malformed)
+                        path.chmod(0o600)
+                        with self.assertRaises(ValueError):
+                            getattr(journal,recover)(cfg)
+                        self.assertEqual(path.read_bytes(),malformed)
+                        send.assert_not_called()
+                    path.write_bytes(raw)
+                    getattr(journal,recover)(cfg)
+                    send.assert_called_once()
+                    self.assertFalse(path.exists())
+
     def test_strict_collector_receipt_and_poll_json(self):
         cfg = {**self.cfg, "telemetry_url": "https://erp.example/collector",
                "device_id": "fixture", "token": "fixture-token"}
