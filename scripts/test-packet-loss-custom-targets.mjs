@@ -121,8 +121,18 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
     assert.equal(rows[0].id,4);assert.equal(error,"Fixture unavailable",kind+" stale success must not erase newer error");
     newer=tick();queued[6](success(7));await newer;
     assert.equal(rows[0].id,7);assert.equal(error,"");
-    older=tick();cleanup();queued[7](success(8));await older;
-    assert.equal(rows[0].id,7,kind+" unmounted or changed filter must ignore pending response");
+    // A response taking longer than the polling interval is still usable
+    // until a newer response settles. Otherwise every poll can starve.
+    older=tick();newer=tick();queued[7](success(8));await older;
+    assert.equal(rows[0].id,8,kind+" slow successful response must not starve while newer request is pending");
+    queued[8](success(9));await newer;
+    assert.equal(rows[0].id,9);
+    older=tick();newer=tick();queued[9](fail());await older;
+    assert.equal(error,"Fixture unavailable",kind+" slow failed response must surface while newer request is pending");
+    queued[10](success(10));await newer;
+    assert.equal(rows[0].id,10);assert.equal(error,"");
+    older=tick();cleanup();queued[11](success(11));await older;
+    assert.equal(rows[0].id,10,kind+" unmounted or changed filter must ignore pending response");
   }
 }
 
