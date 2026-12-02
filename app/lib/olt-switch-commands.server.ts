@@ -83,9 +83,10 @@ export async function mutate(env:OltEnv,s:Scope,id:string|undefined,op:string,b:
  const request=b.request_id;
  if(typeof request!=="string"||!/^[-a-zA-Z0-9]{12,80}$/.test(request))return fail("A request ID is required.");
  const result=await db.prepare(`INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,target_kind,target_key,desired,requested_at)
- SELECT tenant_id,id,?,?,revision,?,?,?,?,unixepoch() FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL
+ SELECT tenant_id,id,?,?,revision,?,?,?,?,unixepoch() FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND archived_at IS NULL AND collector_hash IS NOT NULL AND snmp_ro_enabled=1
  ON CONFLICT(tenant_id,device_id,id) DO NOTHING`).bind(request,s.actor.staffId,String(operation),kind as string|null,key as string|null,null,s.tenant,id,old.revision).run();
- const job=await db.prepare("SELECT id,status,operation,target_kind,target_key,desired,actor_id FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?").bind(s.tenant,id,request).first();
+ // A request ID belongs to the exact authorized device revision. Never report an old receipt as a new test.
+ const job=await db.prepare(`SELECT j.id,j.status,j.operation,j.target_kind,j.target_key,j.desired,j.actor_id,j.revision FROM network_olt_operations j JOIN network_olt_switches d ON d.tenant_id=j.tenant_id AND d.id=j.device_id AND d.revision=j.revision AND d.archived_at IS NULL AND d.collector_hash IS NOT NULL AND d.snmp_ro_enabled=1 WHERE j.tenant_id=? AND j.device_id=? AND j.id=? AND j.revision=?`).bind(s.tenant,id,request,old.revision).first();
  if(!job||job.actor_id!==s.actor.staffId||job.operation!==operation||job.target_kind!==kind||job.target_key!==key||job.desired!==null)return unavailable(409,"Request changed.");
  return {id:job.id,status:job.status,queued:!!result.meta.changes};
 }

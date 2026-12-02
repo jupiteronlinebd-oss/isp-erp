@@ -178,6 +178,31 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  assert.deepEqual(await agent('ack',probeAck),{accepted:true});
  const probeRow=()=>raw.prepare("SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?").get(s.tenant,id,probe.id);
  const firstReceipt=probeRow();
+ // A repeated request is idempotent only within the exact device revision.
+ assert.deepEqual(await mutate(env,s,id,'test-snmp',{revision:2,request_id:probe.id}),{id:probe.id,status:'verified',queued:false});
+ try {
+  raw.prepare('UPDATE network_olt_switches SET revision=3 WHERE id=?').run(id);
+  await assert.rejects(mutate(env,s,id,'test-snmp',{revision:3,request_id:probe.id}),status(409));
+  assert.deepEqual(probeRow(),firstReceipt);
+ } finally {raw.prepare('UPDATE network_olt_switches SET revision=2 WHERE id=?').run(id)}
+ // A concurrent revision change after enqueue must not return a stale success.
+ const originalPrepare=db.prepare;
+ const raceRequest='probe-revision-race';
+ try {
+  db.prepare=function(q){
+   const statement=originalPrepare.call(db,q);
+   if(q.includes('INSERT INTO network_olt_operations')){
+    const run=statement.run;
+    statement.run=function(){const out=run.call(this);raw.prepare('UPDATE network_olt_switches SET revision=3 WHERE id=?').run(id);return out};
+   }
+   return statement;
+  };
+  await assert.rejects(mutate(env,s,id,'test-snmp',{revision:2,request_id:raceRequest}),status(409));
+ } finally {
+  db.prepare=originalPrepare;
+  raw.prepare('UPDATE network_olt_switches SET revision=2 WHERE id=?').run(id);
+  raw.prepare('DELETE FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?').run(s.tenant,id,raceRequest);
+ }
  assert.deepEqual(await agent('ack',probeAck),{accepted:true});
  assert.deepEqual(probeRow(),firstReceipt);
  raw.prepare("UPDATE network_olt_operations SET lease_until=? WHERE tenant_id=? AND device_id=? AND id=?").run(at-1,s.tenant,id,probe.id);
