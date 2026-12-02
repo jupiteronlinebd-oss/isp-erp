@@ -1,11 +1,12 @@
 import { installationTenant } from "./installation-identity.server";
 import type { PaymentPolicyEnv } from "./payment-tenant-policy.server";
 import type { UiNavigation } from "./ui-types";
+import { defaultMenu } from "./ui-catalog";
 import {
-  canonicalMenu,
   canonicalRoute,
   menuAliases,
   menuNodes,
+  networkMenu,
   type MenuAliases,
 } from "./sidebar-menu";
 
@@ -56,7 +57,7 @@ export function menuState(
   aliases: MenuAliases = {},
 ): MenuState {
   return {
-    navigation: { ...navigation, items: canonicalMenu(navigation.items) },
+    navigation: { ...navigation, items: networkMenu(navigation.items,defaultMenu()) },
     aliases: menuAliases(navigation.items, aliases),
   };
 }

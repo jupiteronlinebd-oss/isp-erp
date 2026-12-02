@@ -41,6 +41,7 @@ function localModule(name){
  const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const exports={};
  runInNewContext(js,{exports,require(specifier){
+   if(specifier==="./collector-policy.server")return localModule("collector-policy.server");
    assert.equal(specifier,"./mikrotik-collection");
    return localModule("mikrotik-collection");
  }});

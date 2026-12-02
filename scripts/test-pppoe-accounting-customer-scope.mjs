@@ -14,8 +14,10 @@ const transpile = source => ts.transpileModule(source, {
 }).outputText;
 const collection = {};
 const collectionModel = {};
+const collectorPolicy = {};
 runInNewContext(transpile(read("app/lib/mikrotik-collection.ts")), {exports:collectionModel});
-runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection,require:n=>{assert.equal(n,"./mikrotik-collection");return collectionModel;}});
+runInNewContext(transpile(read("app/lib/collector-policy.server.ts")), {exports:collectorPolicy,Response});
+runInNewContext(transpile(read("app/lib/mikrotik-collection.server.ts")), {exports:collection,require:n=>{if(n==="./collector-policy.server")return collectorPolicy;assert.equal(n,"./mikrotik-collection");return collectionModel;}});
 const grace = {};
 runInNewContext(transpile(read("app/lib/customer-grace.ts")), { exports: grace });
 const workspace = {}, tenantPolicy = {};

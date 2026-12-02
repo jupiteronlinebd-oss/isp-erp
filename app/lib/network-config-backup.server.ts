@@ -5,6 +5,8 @@ import {deviceContext} from "./device-workspace.server";
 import {vendors} from "./network-vendors.server";
 import {type Family} from "./device-workspace";
 import {unavailable} from "./mikrotik-workspace.server";
+import {automaticBackupGuard,scheduleExecutionSql} from "./network-backup-schedule-policy.server";
+import {collectionDeviceSql} from "./collector-policy.server";
 import {writeVerifiedBackupChunk,readVerifiedBackupCiphertext,decryptVerifiedBackupChunk,type BackupObjectReceipt} from "../../workers/lib/backup-crypto";
 
 export type NetworkBackupEnv=AuthEnv & {BACKUPS?:R2Bucket;BACKUP_ENCRYPTION_KEY?:string};
@@ -118,7 +120,8 @@ export async function networkBackupBoard(env:NetworkBackupEnv,actor:StaffSession
   history:history.filter(q=>devices.some(d=>d.id===q.device_id)).map(q=>({...q,canUpload:canCapture&&q.source_kind==="manual"&&q.requested_by===actor.staffId&&q.status==="pending"&&q.expires_ms>Date.now(),
    canCancel:canCapture&&["pending","leased"].includes(q.status),canDownload:hasPermission(actor,"backup.network.download")&&!s.disabled.includes("action.export")&&q.status==="completed"}))};
 }
-export async function networkBackupAction(env:NetworkBackupEnv,actor:StaffSession,v:Record<string,unknown>){
+export async function networkBackupAction(env:NetworkBackupEnv,actor:StaffSession,v:Record<string,unknown>,scheduledRunId?:string){
+ if(scheduledRunId!==undefined&&(!uuid(scheduledRunId)||v.intent!=="network-request"||v.request_id!==scheduledRunId))return unavailable(400,"Invalid scheduled capture request.");
  if(v.tenant_id!==undefined)return unavailable(400,"Tenant comes from the authenticated installation.");
  permission(actor,"backup.manage");await enabled(env);const s=await deviceContext(env,actor),db=env.DB;
  if(v.intent==="network-profile"||v.intent==="network-budget"){
@@ -167,9 +170,10 @@ export async function networkBackupAction(env:NetworkBackupEnv,actor:StaffSessio
  SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM network_config_backup_limits l WHERE l.tenant_id=? AND l.budget_bytes>=?
   +(SELECT coalesce(sum(reserved_bytes),0) FROM network_config_backup_requests WHERE tenant_id=l.tenant_id))
  AND EXISTS(SELECT 1 FROM network_config_backup_profiles WHERE tenant_id=? AND vendor_key=? AND revision=? AND enabled=1)
- AND NOT EXISTS(SELECT 1 FROM network_config_backup_requests WHERE tenant_id=? AND device_id=? AND requested_ms>?)`)
+ AND NOT EXISTS(SELECT 1 FROM network_config_backup_requests WHERE tenant_id=? AND device_id=? AND requested_ms>?)
+ ${scheduledRunId?"AND "+scheduleExecutionSql("device","?","?","?"):""}`)
  .bind(v.request_id,s.tenant,d.id,d.vendor_key,profile.revision,snapshot,profile.source_kind,d.branch_id,d.pop_id,actor.staffId,now,now+15*60000,profile.max_bytes+28,
-  s.tenant,profile.max_bytes+28,s.tenant,d.vendor_key,profile.revision,s.tenant,d.id,now-5*60000),
+  s.tenant,profile.max_bytes+28,s.tenant,d.vendor_key,profile.revision,s.tenant,d.id,now-5*60000,...(scheduledRunId?[scheduledRunId,s.tenant,d.id]:[])),
  audit(db,actor.staffId,"network.backup.requested",v.request_id,{tenant:s.tenant,device:d.id,vendor:d.vendor_key,source:profile.source_kind})]);
  if(!r.meta.changes)return unavailable(409,"A capture is pending, the five-minute capture interval has not passed, or the explicit storage budget is exhausted.");
  return ok({success:true,id:v.request_id,message:profile.source_kind==="manual"?"Capture reserved. Upload the device's exported configuration within 15 minutes.":"Capture queued for an assigned collector advertising this profile's adapter."});
@@ -194,8 +198,9 @@ async function writeCapture(env:NetworkBackupEnv,q:Capture,content:unknown,colle
   return ok({success:true,id:q.id,message:"This exact configuration was already captured."});
  }
  const store=storage(env),db=env.DB,now=Date.now(),leaseHash=collector?await digestHex(collector.lease):crypto.randomUUID();
+ const automatic=await automaticBackupGuard(db,"device","q.id","q.tenant_id","q.device_id",collector?collectionDeviceSql("collector","q.agent_id"):"1");
  const claim=await db.prepare(`UPDATE network_config_backup_requests AS q SET status='receiving',lease_hash=?
- WHERE tenant_id=? AND id=? AND status=? AND expires_ms>=? AND ${profileFence}
+ WHERE tenant_id=? AND id=? AND status=? AND expires_ms>=? AND ${profileFence} AND ${automatic}
  ${collector?`AND agent_id=? AND lease_hash=? AND lease_until_ms>=? AND ${agentFence}`:"AND source_kind='manual' AND requested_by=?"}`)
  .bind(leaseHash,q.tenant_id,q.id,collector?"leased":"pending",now,...(collector?[collector.agentId,leaseHash,now,collector.agentId,collector.tokenHash]:[q.requested_by])).run();
  if(!claim.meta.changes)return unavailable(409,"Capture expired, changed, or was already claimed.");
@@ -218,16 +223,18 @@ async function writeCapture(env:NetworkBackupEnv,q:Capture,content:unknown,colle
 export async function collectorNetworkBackup(env:NetworkBackupEnv,identity:BackupCollector,v:Record<string,unknown>){
  await enabled(env);storage(env);const db=env.DB,now=Date.now();
  if(v.op==="backup_poll"){
+  if(!Number.isSafeInteger(identity.agentId)||identity.agentId<1)return unavailable(403,"Collector identity unavailable.");
   if(!Array.isArray(v.adapters)||v.adapters.length>16||!v.adapters.every(x=>typeof x==="string"&&/^[a-z][a-z0-9_-]{2,63}$/.test(x)))return unavailable(400,"Declare supported configuration export adapters.");
   await expire(db,identity.tenant);
+  const automatic=await automaticBackupGuard(db,"device","q.id","q.tenant_id","q.device_id",collectionDeviceSql("collector",String(identity.agentId)));
   const pending=await db.prepare(`SELECT q.* FROM network_config_backup_requests q WHERE q.tenant_id=? AND q.device_id=? AND q.source_kind='collector'
-   AND q.status='pending' AND q.expires_ms>=? AND ${profileFence}
+   AND q.status='pending' AND q.expires_ms>=? AND ${profileFence} AND ${automatic}
    AND json_extract(q.profile_json,'$.adapter_key') IN (SELECT value FROM json_each(?)) ORDER BY q.requested_ms LIMIT 1`)
    .bind(identity.tenant,identity.deviceId,now,JSON.stringify(v.adapters)).first<Capture>();
   if(!pending)return ok({task:null});await stillAuthorized(env,pending);
   const lease=crypto.randomUUID(),leaseHash=await digestHex(lease),until=Math.min(pending.expires_ms,now+120000);
   const r=await db.prepare(`UPDATE network_config_backup_requests AS q SET status='leased',agent_id=?,lease_hash=?,lease_until_ms=?
-   WHERE tenant_id=? AND id=? AND device_id=? AND status='pending' AND expires_ms>=? AND ${profileFence} AND ${agentFence}`)
+   WHERE tenant_id=? AND id=? AND device_id=? AND status='pending' AND expires_ms>=? AND ${profileFence} AND ${agentFence} AND ${automatic}`)
    .bind(identity.agentId,leaseHash,until,identity.tenant,pending.id,identity.deviceId,now,identity.agentId,identity.tokenHash).run();
   if(!r.meta.changes)return ok({task:null});
   const profile=JSON.parse(pending.profile_json) as Profile;

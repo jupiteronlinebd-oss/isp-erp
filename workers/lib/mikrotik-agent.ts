@@ -3,7 +3,7 @@ import {validPolicy,type SyncPolicy} from "../../app/lib/mikrotik-workspace";
 import {paymentPortalTenant,type PaymentPolicyEnv} from "../../app/lib/payment-tenant-policy.server";
 import {routerMaintenance} from "../../app/lib/router-maintenance.server";
 import {claimAddressBinding,acknowledgeAddressBinding} from "../../app/lib/ipam-router-binding.server";
-import {parseCollection,inventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
+import {parseCollection,effectiveInventoryCollectionSql as inventoryCollectionSql} from "../../app/lib/mikrotik-collection.server";
 import { modesFor } from "../../app/lib/mikrotik-cascade.server";
 import { recordBridgeObservations } from "../../app/lib/onu-bridge.server";
 import { customerGraceSql } from "../../app/lib/customer-grace";

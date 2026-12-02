@@ -5,7 +5,7 @@ import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
 import {collectionFromForm} from "../app/lib/mikrotik-collection";
-import {collectionKeyPrefix,validCollection,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
+import {collectionKeyPrefix,validCollection,collectionPreset,routerCollection,effectiveInventoryCollectionSql as inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
@@ -1696,9 +1696,12 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if(event.cron==="5 18 * * *")await syncTenantPackage(env).catch(()=>console.warn("Tenant package refresh unavailable"));
     if(await installationGate(env))return;
+    const collectorAutomation=()=>import("../app/lib/collector-automation.server")
+      .then(({runCollectorAutomations})=>runCollectorAutomations(env,event.scheduledTime))
+      .catch(()=>console.warn("Collector automation queue unavailable"));
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       if(!await monitoringInstallation(env as MonitoringEnvironment))return;
-      if(event.cron==="*/5 * * * *")await detectNmsDeviceOutages(env.DB);
+      if(event.cron==="*/5 * * * *"){ctx.waitUntil(collectorAutomation());await detectNmsDeviceOutages(env.DB);}
       if(event.cron==="0 2 * * *")await rollupNmsMetrics(env.DB);
       return;
     }
@@ -1739,6 +1742,7 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(collectorAutomation());
       ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));
       ctx.waitUntil(import("../app/lib/support-delivery.server").then(({deliverSupportNotifications})=>deliverSupportNotifications(env)).catch(()=>console.warn("Support notification queue unavailable")));
       ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));

@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { digestHex, safeSecretEqual, type AuthEnv } from "../lib/auth.server";
 import { readNmsIngestBody } from "../lib/nms-ingest-body.server.mjs";
+import { collectionPermitted } from "../lib/collector-policy.server";
 import { deliverNmsAlerts, evaluateNmsAlerts } from "../../workers/lib/nms-alerts";
 const json=(data:unknown,status=200)=>Response.json(data,{status,headers:{"Cache-Control":"no-store"}});
 const validStamp=(v:unknown)=>typeof v==="string"&&Number.isFinite(Date.parse(v));
@@ -18,7 +19,7 @@ export async function action({request,context}:ActionFunctionArgs){
  if(!agent||Number(agent.is_active)!==1||!safeSecretEqual(tokenHash,String(agent.token_hash)))return json({success:false,error:"Invalid agent token"},401);
  const parsed=await readNmsIngestBody(request);
  if(!parsed.ok)return json({success:false,error:parsed.reason==="too_large"?"Payload too large":"Malformed JSON"},parsed.reason==="too_large"?413:400);
- const body:any=parsed.body;
+ const ingestEvent=async(body:any):Promise<Response>=>{
  const eventId=key(body?.event_id,160),type=key(body?.event_type,30),stamp=body?.timestamp,deviceId=Number(body?.device_id);
  if(!eventId||!validStamp(stamp)||!Number.isSafeInteger(deviceId)||deviceId<1||!["heartbeat","inventory","metric","onu_snapshot","pppoe_snapshot","alert"].includes(type||""))return json({success:false,error:"Invalid event envelope"},400);
  const mapped=await env.DB.prepare("SELECT 1 FROM nms_agent_device_map WHERE agent_id=? AND device_id=?").bind(agent.id,deviceId).first();if(!mapped)return json({success:false,error:"Device is not assigned to this agent"},403);
@@ -35,6 +36,9 @@ export async function action({request,context}:ActionFunctionArgs){
      ? json({success:true,duplicate:true,receipt})
      : json({success:false,error:"Event ID conflict"},409);
  if (existingEvent) return replayResponse(existingEvent);
+ // Keep uncommitted samples in the collector spool while collection is paused.
+ if(!await collectionPermitted(env.DB,[["collector",agent.id],["device",deviceId]]))
+   return json({success:false,paused:true,error:"Collection is paused; retain this event for retry"},503);
  const metrics=Array.isArray(body.metrics)?body.metrics.slice(0,120):[];
  const statements: D1PreparedStatement[] = [env.DB.prepare(
    "INSERT INTO nms_ingest_events(event_id,agent_id,event_type,source_timestamp,payload_hash) VALUES(?,?,?,?,?)"
@@ -86,5 +90,31 @@ export async function action({request,context}:ActionFunctionArgs){
   if(context.cloudflare.ctx)context.cloudflare.ctx.waitUntil(analysis);else await analysis;
  }
  return json({success:true,accepted_metrics:statements.length - 1,receipt});
+ };
+ const body:any=parsed.body;
+ if(body && typeof body==="object" && !Array.isArray(body) && Object.hasOwn(body,"events")){
+   // A batch reduces HTTP/auth overhead; each event retains its own atomic
+   // receipt. Partial success never authorizes discarding uncommitted events.
+   if(Object.keys(body).some(k=>k!=="events") || !Array.isArray(body.events) ||
+      body.events.length<1 || body.events.length>16 ||
+      body.events.some((event:any)=>!event || typeof event!=="object" || Array.isArray(event) || Object.hasOwn(event,"events")))
+     return json({success:false,error:"Batch requires 1 to 16 event objects"},400);
+   // The batch shares the single-event observation budget. Sixteen envelopes
+   // must not multiply the bounded per-request DB work by sixteen.
+   for(const [field,limit] of [["metrics",120],["interfaces",256],["onus",512]] as const){
+     const count=body.events.reduce((total:number,event:any)=>total+(Array.isArray(event[field])?event[field].length:0),0);
+     if(count>limit)return json({success:false,error:`Batch exceeds the total ${field} limit of ${limit}`},413);
+   }
+   const results:{index:number;status:number;result:Record<string,unknown>}[]=[];
+   for(const [index,event] of body.events.entries()){
+     let response:Response;
+     try{response=await ingestEvent(event);}
+     catch{response=json({success:false,error:"Observation processing unavailable; retain this event for retry"},503);}
+     results.push({index,status:response.status,result:await response.json() as Record<string,unknown>});
+   }
+   const accepted=results.filter(row=>row.status===200 && row.result.success===true && row.result.receipt).length;
+   return json({success:accepted===results.length,batch:true,accepted_events:accepted,results},accepted===results.length?200:207);
+ }
+ return ingestEvent(body);
 }
 

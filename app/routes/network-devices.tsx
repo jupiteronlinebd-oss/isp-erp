@@ -3,7 +3,7 @@ import {RouterCardReadings} from "../components/RouterCardReadings";
 import {AddVendorProfile} from "../components/AddVendorProfile";
 import {useEffect,useState} from "react";
 import {useLoaderData,useRevalidator,type LoaderFunctionArgs} from "react-router";
-import {getStaffSession,type AuthEnv} from "../lib/auth.server";
+import {getStaffSession,hasPermission,type AuthEnv} from "../lib/auth.server";
 import {deviceContext,deviceInventory} from "../lib/device-workspace.server";
 import {allowed,deviceModes,families,rightsKeys,tabs,type Device,type Family,type Inventory,type Tab} from "../lib/device-workspace";
 import {NeighborTable} from "../components/NeighborTable";
@@ -11,12 +11,21 @@ import type {NeighborPage} from "../lib/mikrotik-neighbors";
 import {WorkspaceDialog} from "../components/MikrotikWorkspace";
 import {DeviceForm} from "../components/DeviceForm";
 import {routerJson} from "../components/MikrotikRouterForm";
+import {NetworkBackupRequest} from "../components/NetworkConfigBackups";
+import type {networkBackupBoard} from "../lib/network-config-backup.server";
+import {frozenIngressEnabled,type FrozenIngestEnv} from "../../workers/lib/mikrotik-frozen-ingest";
+import {useUiLanguage} from "../lib/use-ui-language";
 import "../components/mikrotik-workspace.css";
 
 export async function loader({request,context}:LoaderFunctionArgs){
   const env=context.cloudflare.env as AuthEnv,actor=await getStaffSession(env,request);
   if(!actor)throw new Response("Sign in required.",{status:401});
-  return {...await deviceInventory(env,await deviceContext(env,actor)),canManageProfiles:canManageCollector(env,actor)};
+  const inventory=await deviceInventory(env,await deviceContext(env,actor));
+  const canBackup=hasPermission(actor,"backup.view")&&hasPermission(actor,"backup.manage");
+  const backupEnv=env as FrozenIngestEnv;
+  return {...inventory,canManageProfiles:canManageCollector(env,actor),canBackup,
+    canRouterBackup:canBackup&&inventory.canAdmin&&["admin","super_admin"].includes(actor.role)&&hasPermission(actor,"network.mikrotik.manage")&&
+      frozenIngressEnabled(backupEnv,request)&&!!backupEnv.BACKUPS&&/^[a-f0-9]{64}$/i.test(backupEnv.BACKUP_ENCRYPTION_KEY||"")};
 }
 type Row={id?:number;name:string;kind?:string;status?:string;package_name?:string;details?:string;disabled?:number};
 type Records={rows:Row[];hasMore:boolean;neighbors?:NeighborPage;rights?:{create:boolean;edit:boolean;profiles:boolean;update:boolean};policy?:{push:boolean;pull:boolean};packages?:{id:number;name:string}[]};
@@ -25,8 +34,10 @@ const send=<T,>(url:string,body:unknown)=>routerJson<T>(url,{method:"POST",heade
 export default function Devices(){
  return <DeviceWorkspace data={useLoaderData<typeof loader>()}/>;
 }
-export function DeviceWorkspace({data,oracle=false}:{data:Inventory & {canManageProfiles:boolean};oracle?:boolean}){
+export function DeviceWorkspace({data,oracle=false}:{data:Inventory & {canManageProfiles:boolean;canBackup?:boolean;canRouterBackup?:boolean};oracle?:boolean}){
  const revalidate=useRevalidator();
+ const {language}=useUiLanguage(),tr=(en:string,bn:string)=>language==="bn"?bn:en;
+ const [backupData,setBackupData]=useState<Awaited<ReturnType<typeof networkBackupBoard>>|null>(null),[backupDevice,setBackupDevice]=useState<Device|null>(null);
  const [filter,setFilter]=useState<Family|"all">("all"),[selected,select]=useState(""),[tab,openTab]=useState<Tab>("setup");
  const [form,edit]=useState<Device|"new"|null>(null),[settings,configure]=useState<string[]|null>(null),[notice,report]=useState(""),[busy,pending]=useState(false);
  const [vendorOpen,openVendor]=useState(false);
@@ -37,6 +48,13 @@ export function DeviceWorkspace({data,oracle=false}:{data:Inventory & {canManage
  const current=shown.find(d=>identity(d)===selected)??shown[0];
  const visibleTabs=(Object.keys(tabs) as Tab[]).filter(k=>permitted("tab."+k)&&(!["clients","unmapped"].includes(k)||data.canClients));
  const view=visibleTabs.includes(tab)?tab:visibleTabs[0];
+ useEffect(()=>{
+   if(!data.canBackup){setBackupData(null);return;}
+   const controller=new AbortController();
+   void routerJson<Awaited<ReturnType<typeof networkBackupBoard>>>("/api/backup-settings?view=network",{signal:controller.signal,cache:"no-store"})
+     .then(board=>{if(!controller.signal.aborted)setBackupData(board);}).catch(()=>{if(!controller.signal.aborted)setBackupData(null);});
+   return()=>controller.abort();
+ },[data.canBackup,batch]);
  useEffect(()=>{check([]);setPage(0);setLink(null)},[current?.id,current?.family,view]);
  useEffect(()=>{
    records(null);if(!current||!view||view==="setup")return;
@@ -52,9 +70,12 @@ export function DeviceWorkspace({data,oracle=false}:{data:Inventory & {canManage
  }
  function choose(d:Device,k:Tab){select(identity(d));openTab(k);setPage(0);report("")}
  const showAction=(key:string,d:Device)=>d.canEdit&&permitted("action."+key)&&(key!=="sync"||d.collection?.discovery!==false);
+ const canQuickBackup=(d:Device)=>data.canBackup&&d.canEdit&&permitted("action.export")&&(d.family==="mikrotik"
+   ?data.canRouterBackup&&d.modes.some(m=>m.enabled&&m.key==="outbound_agent")
+   :backupData?.available&&backupData.enabled&&backupData.storageReady&&backupData.devices.some(x=>x.id===d.id&&x.family===d.family&&x.canCapture)&&backupData.profiles.some(p=>p.vendor_key===d.vendorKey&&p.enabled));
  const selectedRows=(r:Row)=>checked.some(x=>x.name===r.name&&x.kind===r.kind&&x.id===r.id);
  const setDone=()=>{edit(null);report("Device saved.");void revalidate.revalidate();refresh(n=>n+1)};
- return <section className="mk-workspace"><header className="mk-w-head"><h1>Network &amp; Device Management</h1><div>
+ return <section className="mk-workspace" data-erp-style="network.all-devices"><header className="mk-w-head"><h1>{tr("All Devices","সব ডিভাইস")}</h1><div>
  {data.canManageProfiles&&view==="setup"&&permitted("action.vendor_profiles")&&data.vendors.some(v=>["switch","olt"].includes(v.family))&&<button onClick={()=>openVendor(true)}>+ Add Vendor Profile</button>} {data.canAdmin&&<button onClick={()=>configure([...data.disabled])}>Visibility settings</button>} {view==="setup"&&data.canAdd.length>0&&<button className="mk-w-primary" onClick={()=>edit("new")}>+ Add Device</button>}
  {view==="setup"&&permitted("action.sync")&&shown.some(d=>showAction("sync",d))&&<button disabled={busy} onClick={()=>void run(async()=>{const messages=[];for(const d of shown.filter(d=>showAction("sync",d)&&["pull","both"].includes(d.direction))){try{messages.push(d.name+" · "+await operation(d,"sync"))}catch(e){messages.push(d.name+" · "+(e instanceof Error?e.message:"Failed"))}}return messages.join(" / ")})}>Sync All Now</button>}</div></header>
  <div className="mk-w-split"><aside aria-label="Device filter"><h2>Devices</h2>{(["all",...Object.keys(families)] as ("all"|Family)[]).filter(k=>k==="all"||data.vendors.some(v=>v.family===k)).map(k=><button key={k} aria-pressed={filter===k} onClick={()=>{setFilter(k);select("");report("")}}>{k==="all"?"All devices":families[k]}</button>)}
@@ -70,7 +91,7 @@ export function DeviceWorkspace({data,oracle=false}:{data:Inventory & {canManage
  <footer>{showAction("probe",d)&&<button disabled={busy} onClick={()=>void run(()=>operation(d,"probe"))}>Test Connection</button>}
  {d.canEdit&&(d.family==="switch"||d.family==="olt")&&<a href={"/network/olt-switch?device=inventory%3A"+d.id}>SNMP polling &amp; live test</a>}{oracle&&d.canEdit&&(d.family==="switch"||d.family==="olt")&&<a href={"/network/nms?device_id="+d.id+"#nms-devices"}>Oracle SNMP connection settings</a>}
  {d.family==="mikrotik"&&showAction("installer",d)&&d.modes.some(m=>m.enabled&&m.key==="outbound_agent")&&<a href={"/modules/mikrotik?router_id="+d.id+"&installer=1"}>2-Script Installer</a>}
- {visibleTabs.includes("discovery")&&<button onClick={()=>choose(d,"discovery")}>Auto-Discovery</button>}{showAction("edit",d)&&<button onClick={()=>edit(d)}>Edit</button>}{showAction("sync",d)&&<button className="mk-w-primary" disabled={busy} onClick={()=>void run(()=>operation(d,"sync"))}>Sync Now</button>}</footer></article>)}</div>:
+ {visibleTabs.includes("discovery")&&<button onClick={()=>choose(d,"discovery")}>Auto-Discovery</button>}{showAction("edit",d)&&<button onClick={()=>edit(d)}>Edit</button>}{canQuickBackup(d)&&<button data-menu-key="backup.network.quick" disabled={busy} onClick={()=>setBackupDevice(d)}>{tr("Backup","ব্যাকআপ")}</button>}{showAction("sync",d)&&<button className="mk-w-primary" disabled={busy} onClick={()=>void run(()=>operation(d,"sync"))}>Sync Now</button>}</footer></article>)}</div>:
  current&&view?<><div className="mk-w-toolbar"><h2>{tabs[view]} · {current.name}</h2>
  {view==="discovery"&&showAction("sync",current)&&<button disabled={busy} onClick={()=>void run(()=>operation(current,"sync"))}>Sync inventory</button>}
  {current.family==="mikrotik"&&view==="clients"&&showAction("export",current)&&result?.rights?.update&&result.policy?.push&&<button disabled={!checked.length||busy} onClick={()=>void run(()=>operation(current,"export",{ids:checked.map(r=>r.id)}))}>Export selected</button>}
@@ -84,6 +105,7 @@ export function DeviceWorkspace({data,oracle=false}:{data:Inventory & {canManage
  {view==="unmapped"&&current.family==="mikrotik"&&result.rights?.update&&result.policy?.push&&[r.disabled?"enable":"disable","remove"].filter(k=>showAction(k,current)).map(k=><button key={k} disabled={busy} onClick={()=>{if(k!=="remove"||window.confirm("Remove "+r.name+" from "+current.name+"?"))void run(()=>operation(current,k,{kind:r.kind,names:[r.name]}))}}>{k}</button>)}</td></tr>)}</tbody></table>{!result.rows.length&&<p>No records on this page.</p>}</div>
  {(page>0||result.hasMore||result.neighbors?.hasMore)&&<footer><button disabled={!page} onClick={()=>setPage(page-1)}>Previous</button><span>Page {page+1}</span><button disabled={!result.hasMore&&!result.neighbors?.hasMore} onClick={()=>setPage(page+1)}>Next</button></footer>}</>:!notice&&<p>Loading device records…</p>}</>:<p>No device available for this view.</p>}</main></div>
  {form!==null&&<WorkspaceDialog title={form==="new"?"Add Device":"Edit Device"} close={()=>edit(null)}><DeviceForm data={data} device={form==="new"?null:form} close={()=>edit(null)} saved={setDone}/></WorkspaceDialog>}
+ {backupDevice&&<WorkspaceDialog title={tr("Device backup","ডিভাইস ব্যাকআপ")} close={()=>setBackupDevice(null)}><NetworkBackupRequest data={backupData} device={backupDevice} canRouterExport={data.canRouterBackup} onRequested={()=>refresh(n=>n+1)}/></WorkspaceDialog>}
  {link&&current&&<WorkspaceDialog title={"Link "+link.name+" to ERP"} close={()=>setLink(null)}><form onSubmit={e=>{e.preventDefault();void run(async()=>{const msg=await operation(current,"map",{subject:link.id,username:client});setLink(null);return msg})}}><label>Client PPPoE username<input value={client} onChange={e=>setClient(e.target.value)} required/></label><button disabled={busy}>Save mapping</button></form></WorkspaceDialog>}
  {settings&&<WorkspaceDialog title="Workspace visibility" close={()=>configure(null)}><fieldset><legend>Visible for this installation</legend>{rightsKeys.map(k=><label key={k}><input type="checkbox" checked={!settings.includes(k)} onChange={e=>configure(e.target.checked?settings.filter(x=>x!==k):[...settings,k])}/>{k}</label>)}</fieldset><button disabled={busy} onClick={()=>void run(async()=>{const r=await send<{message:string}>("/api/network/devices",{op:"visibility",disabled:settings});configure(null);return r.message})}>Save visibility</button></WorkspaceDialog>}
  </section>;

@@ -20,7 +20,8 @@ const design=load("app/lib/bill-receive-design.ts");
 const contract=load("app/lib/ui-contract.ts",{"./bill-receive-design":design,"./ui-schema.generated.js":validConfig,"./ui-catalog":catalog});
 const auth={hashPassword:async()=>({passwordHash:"fixture-hash",passwordSalt:"fixture-salt",iterations:100000}),isSameOrigin:req=>req.headers.get("Origin")===new URL(req.url).origin,safeSecretEqual:(a,b)=>a===b};
 const packageSync=load("app/lib/tenant-package-sync.server.ts",{"./installation-identity.server":{},"../server/license/verifier":verifier});
-const install=load("app/lib/tenant-installation.server.ts",{"./tenant-package-sync.server":packageSync,"./auth.server":auth,"./payment-tenant-policy.server":identity,"./ui-catalog":catalog,"./ui-contract":contract,"./tenant-localization":locale,"../server/license/verifier":verifier});
+const collectorPolicy=load("app/lib/collector-policy.server.ts");
+const install=load("app/lib/tenant-installation.server.ts",{"./tenant-package-sync.server":packageSync,"./auth.server":auth,"./payment-tenant-policy.server":identity,"./ui-catalog":catalog,"./ui-contract":contract,"./tenant-localization":locale,"../server/license/verifier":verifier,"./collector-policy.server":collectorPolicy});
 const route=load("app/routes/api.bootstrap-admin.tsx",{"../lib/auth.server":auth,"../lib/tenant-installation.server":install});
 const key=await webcrypto.subtle.generateKey("Ed25519",true,["sign","verify"]);
 const publicKey=Buffer.from(await webcrypto.subtle.exportKey("raw",key.publicKey)).toString("base64url");
@@ -30,6 +31,7 @@ async function sign(claims){const bytes=Buffer.from(JSON.stringify(claims)),sign
 const body={setupToken:secret,license:await sign(claims),organization_name:"Fixture ISP",name:"Initial Admin",email:"admin@example.test",phone:"+447700900123",password:"fixture-password-only",localization:locale.suggestTenantLocalization("US")};
 function fixture(id="tenant-a"){
  const sql=new DatabaseSync(":memory:");
+ sql.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP)");
  sql.exec("PRAGMA foreign_keys=ON;CREATE TABLE staff(id INTEGER PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,phone TEXT,role TEXT,is_active INTEGER);CREATE TABLE erp_audit_logs(actor_staff_id INTEGER,action TEXT,module TEXT,entity_type TEXT,entity_id TEXT,before_json TEXT,after_json TEXT);"+["customers","invoices","payments","payment_merchant_accounts","network_ingest_routers","erp_mikrotik_routers","packages","pop_funding","customer_network_devices","roles","permissions","role_permissions"].filter(t=>t!=="permissions"&&t!=="pop_funding").map(t=>"CREATE TABLE "+t+"(id INTEGER PRIMARY KEY);").join("")+"CREATE TABLE permissions(id INTEGER PRIMARY KEY,permission_key TEXT UNIQUE,module TEXT,action TEXT,description TEXT);CREATE TABLE pop_funding(id INTEGER PRIMARY KEY,entry_type TEXT);");
  for(const path of ["migrations/0001_staff_auth.sql","migrations/0153_erp_ui_customizer.sql","migrations/2026-11-29-tenant-localization-settings.sql","migrations/2026-11-29-tenant-installation-state.sql"])sql.exec(read(path));
  const stmt=(query,args=[])=>({bind(...v){return stmt(query,v);},async first(){return sql.prepare(query).get(...args)??null;},runSync(){const r=sql.prepare(query).run(...args);return {success:true,meta:{changes:Number(r.changes)}};}});
@@ -48,11 +50,11 @@ assert.equal((await perform(a,{...body,license:await sign({...claims,expires_at:
 assert.equal((await perform(b)).status,403);
 assert.equal((await perform(a,{...body,localization:{...body.localization,timezone:"Wrong/Zone"}})).status,400);
 assert.equal((await perform(a,body,"https://wrong.example.test")).status,403);
-assert.equal(count(a,"staff"),0);assert.equal(count(b,"staff"),0);
+assert.equal(count(a,"staff"),0);assert.equal(count(b,"staff"),0);assert.equal(count(a,"settings"),0);assert.equal(count(b,"settings"),0);
 const occupied=fixture();occupied.sql.exec("INSERT INTO customers VALUES(1)");
 assert.equal((await perform(occupied)).status,409);assert.equal(count(occupied,"customers"),1);assert.equal(count(occupied,"staff"),0);
 const rollback=fixture();rollback.sql.exec("CREATE TRIGGER fixture_abort BEFORE INSERT ON erp_ui_revisions BEGIN SELECT RAISE(ABORT,'synthetic failure'); END");
-assert.equal((await perform(rollback)).status,503);for(const table of ["staff","staff_auth","auth_bootstrap","tenant_installation_state","tenant_localization_settings","erp_ui_revisions"])assert.equal(count(rollback,table),0,table);
+assert.equal((await perform(rollback)).status,503);for(const table of ["staff","staff_auth","auth_bootstrap","tenant_installation_state","tenant_localization_settings","erp_ui_revisions","settings"])assert.equal(count(rollback,table),0,table);
 const results=await Promise.all([perform(a),perform(a)]);
 assert.deepEqual(results.map(r=>r.status).sort(),[201,409]);
 assert.equal(results.find(r=>r.status===201).headers.has("Set-Cookie"),false);
@@ -63,8 +65,20 @@ assert.equal(a.sql.prepare("SELECT tenant_id FROM tenant_localization_settings")
 assert.equal(a.sql.prepare("SELECT json_extract(config_json,'$.branding.companyName') brand FROM erp_ui_revisions").get().brand,"Fixture ISP");
 assert.equal(a.sql.prepare("SELECT json_extract(config_json,'$.branding.logoMode') mode FROM erp_ui_revisions").get().mode,"hidden");
 assert.equal(a.sql.prepare("SELECT revision_id FROM erp_ui_publication").get().revision_id,1);
+const installedControl=a.sql.prepare("SELECT value FROM settings WHERE key=?").get(collectorPolicy.collectorControlKey).value;
+assert.equal(installedControl,JSON.stringify(collectorPolicy.collectorControlDefaults()));
+assert.equal(count(a,"settings"),1,"Concurrent installation seeds one durable collector policy");
 assert.equal(await install.installationReady(a.env,new Request(origin+"/install")),false);
+const explicitOff=JSON.stringify({...collectorPolicy.collectorControlDefaults(),enabled:false,offline_after_seconds:300});
+a.sql.prepare("UPDATE settings SET value=? WHERE key=?").run(explicitOff,collectorPolicy.collectorControlKey);
 assert.equal((await perform(a)).status,409);
+assert.equal(a.sql.prepare("SELECT value FROM settings WHERE key=?").get(collectorPolicy.collectorControlKey).value,explicitOff,"Duplicate setup cannot reset a saved OFF policy");
+const preseeded=fixture();
+preseeded.sql.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run(collectorPolicy.collectorControlKey,explicitOff);
+preseeded.sql.exec("INSERT INTO settings(key,value) VALUES('fixture.unrelated','preserved')");
+assert.equal((await perform(preseeded)).status,201,"Explicit preseeded policy remains eligible for fresh installation");
+assert.equal(preseeded.sql.prepare("SELECT value FROM settings WHERE key=?").get(collectorPolicy.collectorControlKey).value,explicitOff,"Fresh installation must preserve explicit OFF byte-for-byte");
+assert.equal(preseeded.sql.prepare("SELECT value FROM settings WHERE key='fixture.unrelated'").get().value,"preserved");
 assert.equal(count(b,"staff"),0);
 const audit=JSON.stringify(a.sql.prepare("SELECT * FROM erp_audit_logs").all());
 assert.equal(audit.includes(secret)||audit.includes(body.password)||audit.includes(body.license),false);
@@ -107,7 +121,7 @@ assert.equal((await support.handleSupportDiagnostics(supportEnv,diagnostics())).
 assert.equal(JSON.stringify(a.sql.prepare("SELECT * FROM erp_audit_logs").all()).includes(grant.token),false);
 control.close();
 for(const f of [a,b,occupied,rollback])f.sql.close();
-console.log("PASS isolated first installation: signed tenant/domain/expiry, authorization, empty DB, atomic setup/rollback, canonical branding, concurrent claim lock, no auto-login");
+console.log("PASS isolated first installation: signed tenant/domain/expiry, authorization, empty DB, atomic setup/rollback, durable collector defaults preserving OFF, canonical branding, concurrent claim lock, no auto-login");
 
 const {signPackage}=await import("../apps/control-plane/isp-licenses.mjs");
 const encodedPrivate=Buffer.from(await webcrypto.subtle.exportKey("pkcs8",key.privateKey)).toString("base64");

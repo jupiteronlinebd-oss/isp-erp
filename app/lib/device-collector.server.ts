@@ -4,6 +4,7 @@ import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
 import {collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 import {modeOrder,type Mode} from "./device-workspace";
 import {readBackupJson,collectorNetworkBackup} from "./network-config-backup.server";
+import {collectionPermitted} from "./collector-policy.server";
 
 export async function collectorTasks(request:Request,env:AuthEnv){
   const headers={"Cache-Control":"no-store"};
@@ -37,6 +38,8 @@ export async function collectorTasks(request:Request,env:AuthEnv){
       if(!result.meta.changes)return unavailable(409,"Lease expired or already acknowledged.");return Response.json({ok:true},{headers});
     }
     if(body.op!=="poll"||!Array.isArray(body.modes)||!body.modes.every((m:unknown)=>typeof m==="string"))return unavailable(400,"Declare supported read transports.");
+    if(!await collectionPermitted(db,[["collector",agent.id],["device",id]]))
+      return Response.json({task:null,collect:false,paused:true,collection:collectionPreset(false)},{headers});
     const ordered=modeOrder(config.modes,body.modes,disabled);
     const collection=config.collection??collectionPreset(true);
     if(!ordered.length)return Response.json({task:null,collect:false,collection},{headers});

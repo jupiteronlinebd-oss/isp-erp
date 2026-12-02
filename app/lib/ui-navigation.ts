@@ -1,4 +1,4 @@
-export type NavItem = { to: string; label: string; icon?: string; catalogIndex?:number; end?: boolean; children?: NavItem[] };
+export type NavItem = { to: string; label: string; bn?:string; menuKey?:string; icon?: string; catalogIndex?:number; end?: boolean; children?: NavItem[] };
 
 export const mikrotikDestinations = [
   {to:"/modules/mikrotik", label:"Router Agent Create / Manage"},
@@ -11,32 +11,43 @@ export const mikrotikMenuItems=mikrotikDestinations.filter(link=>"catalogIndex" 
 
 type NetworkLink = {key:string;to:string;label:string;bn:string};
 export const networkSections:{key:string;label:string;bn:string;items:NetworkLink[]}[]=[
-  {key:"nav0.4.devices",label:"Devices",bn:"ডিভাইস",items:[
-    {key:"nav0.4.4",to:"/modules/mikrotik",label:"MikroTik routers",bn:"MikroTik রাউটার"},
-    {key:"nav0.4.5",to:"/modules/olts",label:"OLT devices",bn:"OLT ডিভাইস"},
-    {key:"nav0.4.6",to:"/modules/switches",label:"Switch inventory",bn:"সুইচ তালিকা"},
-    {key:"nav0.4.5.7",to:"/network/olt-switch",label:"Ports & ONU inspector",bn:"পোর্ট ও ONU পরিদর্শন"}
+  {key:"nav0.4.graphs",label:"Graphs",bn:"গ্রাফ",items:[
+    {key:"nav0.4.1.0",to:"/network/traffic-graphs",label:"Traffic graphs",bn:"ট্রাফিক গ্রাফ"},
+    {key:"nav0.4.1",to:"/network/traffic-analytics",label:"Traffic analytics",bn:"ট্রাফিক বিশ্লেষণ"},
+    {key:"nav0.4.3",to:"/network/online-clients",label:"Online clients & ONUs",bn:"অনলাইন গ্রাহক ও ONU"}
   ]},
-  {key:"nav0.4.discovery",label:"Discovery & Maps",bn:"ডিসকভারি ও ম্যাপ",items:[
-    {key:"nav0.4.5.3",to:"/network/olt-router-discovery",label:"Discover OLTs & switches",bn:"OLT ও সুইচ শনাক্তকরণ"},
-    {key:"nav0.4.0",to:"/network",label:"Network diagram",bn:"নেটওয়ার্ক ডায়াগ্রাম"},
-    {key:"nav0.4.5.3.0",to:"/network/router-topology",label:"Router topology",bn:"রাউটার টপোলজি"},
-    {key:"nav0.4.5.5",to:"/network#olt-topology-details",label:"PON, splitter & ONU map",bn:"PON, স্প্লিটার ও ONU ম্যাপ"}
+  {key:"nav0.4.ping",label:"Ping",bn:"পিং",items:[
+    {key:"nav0.4.4.2",to:"/network/packet-loss",label:"Packet loss & ping targets",bn:"প্যাকেট লস ও পিং টার্গেট"}
   ]},
   {key:"nav0.4.monitoring",label:"Monitoring",bn:"মনিটরিং",items:[
-    {key:"nav0.4.3",to:"/network/online-clients",label:"Online clients & ONUs",bn:"অনলাইন গ্রাহক ও ONU"},
-    {key:"nav0.4.4.2",to:"/network/packet-loss",label:"Packet loss & ping targets",bn:"প্যাকেট লস ও পিং টার্গেট"},
-    {key:"nav0.4.1",to:"/network/traffic-analytics",label:"Traffic analytics",bn:"ট্রাফিক বিশ্লেষণ"},
-    {key:"nav0.4.1.0",to:"/network/traffic-graphs",label:"Traffic graphs",bn:"ট্রাফিক গ্রাফ"},
     {key:"nav0.4.5.1",to:"/network/olt-dashboard",label:"OLT status",bn:"OLT-এর অবস্থা"},
     {key:"nav0.4.5.2",to:"/network/olt-snmp-monitoring",label:"OLT optical signals",bn:"OLT অপটিক্যাল সিগন্যাল"},
     {key:"nav0.4.5.0",to:"/network/nms",label:"FTTH network monitoring",bn:"FTTH নেটওয়ার্ক মনিটরিং"}
   ]},
-  {key:"nav0.4.settings",label:"Settings",bn:"সেটিংস",items:[
-    {key:"nav0.4.2",to:"/network/ip-management",label:"IP management",bn:"IP ব্যবস্থাপনা"},
-    {key:"ubuntu-collector",to:"/network/collector/ubuntu",label:"Collector & Nodes",bn:"কালেক্টর ও নোড"},
-    {key:"link.settings-upstream-failover",to:"/settings/upstream-failover",label:"Upstream failover",bn:"আপস্ট্রিম ফেইলওভার"}
+  {key:"nav0.4.maps",label:"FTTH GIS Map",bn:"FTTH GIS ম্যাপ",items:[
+    {key:"nav0.4.5.5",to:"/network#olt-topology-details",label:"PON, splitter & ONU map",bn:"PON, স্প্লিটার ও ONU ম্যাপ"},
+    {key:"nav0.4.0",to:"/network",label:"Network diagram",bn:"নেটওয়ার্ক ডায়াগ্রাম"},
+    {key:"nav0.4.5.3.0",to:"/network/router-topology",label:"Router topology",bn:"রাউটার টপোলজি"}
+  ]},
+  {key:"nav0.4.devices",label:"All Devices",bn:"সব ডিভাইস",items:[
+    {key:"nav0.4.7",to:"/network/devices",label:"All devices",bn:"সব ডিভাইস"},
+    {key:"nav0.4.4",to:"/modules/mikrotik",label:"MikroTik routers",bn:"MikroTik রাউটার"},
+    {key:"nav0.4.6",to:"/modules/switches",label:"Switch inventory",bn:"সুইচ তালিকা"},
+    {key:"nav0.4.5",to:"/modules/olts",label:"OLT devices",bn:"OLT ডিভাইস"},
+    {key:"nav0.4.5.7",to:"/network/olt-switch",label:"Ports & ONU inspector",bn:"পোর্ট ও ONU পরিদর্শন"},
+    {key:"nav0.4.5.3",to:"/network/olt-router-discovery",label:"Discovery",bn:"ডিসকভারি"}
   ]}
+];
+// Network engines live in Settings; their operating views stay in the five workspaces.
+export const networkEngineSettings:NetworkLink[]=[
+  {key:"ubuntu-collector",to:"/network/collector/ubuntu",label:"Collector",bn:"কালেক্টর"},
+  {key:"vendor-mib",to:"/network/collector",label:"Vendor MIB",bn:"ভেন্ডর MIB"}
+];
+// Context links retain their existing menu identities and policies; Collector
+// renders them inside its relevant views rather than adding sidebar entries.
+export const networkContextualLinks:NetworkLink[]=[
+  {key:"nav0.4.2",to:"/network/ip-management",label:"IP management",bn:"IP ব্যবস্থাপনা"},
+  {key:"link.settings-upstream-failover",to:"/settings/upstream-failover",label:"Upstream failover",bn:"আপস্ট্রিম ফেইলওভার"}
 ];
 
 export const navGroups: { title: string; items: NavItem[] }[] = [
@@ -133,7 +144,7 @@ export const navGroups: { title: string; items: NavItem[] }[] = [
       {to:"/security-geofence",label:"Employee Geo Security"},
       {to:"/settings/list-layout/clients",label:"Client List Settings",catalogIndex:30},
       {to:"/settings/list-layout/billing",label:"Billing List Settings",catalogIndex:31},
-
+      ...networkEngineSettings.map(link=>({...link,menuKey:link.key})),
     ] },
 
 

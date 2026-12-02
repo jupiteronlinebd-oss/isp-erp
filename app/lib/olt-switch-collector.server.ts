@@ -3,6 +3,7 @@ import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
 import {objectIndex,probeDefaults,snmpTestWaitSeconds,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
+import {collectionPermitted,type CollectionKind} from "./collector-policy.server";
 type Input=Record<string,unknown>;
 type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
 const seconds=()=>Math.floor(Date.now()/1000);
@@ -34,6 +35,11 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  if(!interval||!d.snmp_port||!(d.snmp_ro_enabled||d.snmp_rw_enabled))return unavailable(409,"Device collection disabled.");
  const now=seconds(),scope=[t,id,d.revision,hash];
  const valid="EXISTS(SELECT 1 FROM network_olt_switches WHERE tenant_id=? AND id=? AND revision=? AND collector_hash=? AND archived_at IS NULL)";
+ if(b.op==="poll"||b.op==="telemetry"){
+   const identities:[CollectionKind,string|number][]=[["inspector",id]];
+   if(/^inventory:[1-9]\d*$/.test(id))identities.push(["device",Number(id.slice(10))]);
+   if(!await collectionPermitted(db,identities))return unavailable(409,"Collection is paused for this ISP or device.");
+ }
  if(b.op==="poll"){
  const lease=crypto.randomUUID();
  const results=await db.batch<Record<string,unknown>>([

@@ -2,6 +2,7 @@ import {Link,NavLink, useLocation} from "react-router";
 import {canonicalRoute,isRetiredSidebarRoute} from "../lib/sidebar-menu";
 import {destinations,iconText,label,routeKey,type StaffUi} from "../lib/ui-catalog";
 import type {UiNavItem,UiPaint,UiTheme} from "../lib/ui-types";
+import {networkSections} from "../lib/ui-navigation";
 type Lang="en"|"bn";
 const shadows={none:"none",soft:"0 2px 8px #14273d15",medium:"0 5px 16px #14273d24",deep:"0 10px 30px #14273d35"};
 export function paintStyle(p:UiPaint){return {background:p.fill==="inherit"?undefined:p.fill==="solid"?p.color:"linear-gradient("+p.angle+"deg,"+p.color+","+p.gradientEnd+")",borderColor:p.border,borderRadius:p.radius,boxShadow:shadows[p.shadow]};}
@@ -15,11 +16,20 @@ export function PublishedMenu({items,lang}:{items:UiNavItem[];lang:Lang}){
  const current=canonicalRoute(destinations[fragment]?fragment:routeKey(location.pathname.replace(/\/$/,"")||"/"));
  function containsCurrent(node:UiNavItem):boolean {
    if(!node.visible)return false;
-   if(node.routeKey==="modules-mikrotik"&&current==="modules-mikrotik-telemetry-setup")return true;
+   if(node.routeKey==="modules-mikrotik"&&["modules-mikrotik-telemetry-setup","modules-mikrotik-telemetry-live"].includes(current))return true;
    return node.routeKey===current || node.children.some(containsCurrent);
  }
  function render(n:UiNavItem):React.ReactElement[] {
  if(!n.visible)return [];
+ if(networkSections.some(section=>section.key===n.key)){
+   const first=(nodes:UiNavItem[]):UiNavItem|undefined=>{
+     for(const child of nodes){if(!child.visible)continue;if(child.routeKey&&!isRetiredSidebarRoute(child.routeKey)&&destinations[child.routeKey])return child;const nested=first(child.children);if(nested)return nested;}
+   };
+   const entry=first(n.children),href=entry?.routeKey&&destinations[entry.routeKey]?.path;
+   if(!href)return [];
+   const active=containsCurrent(n);
+   return [<Link key={n.key} data-menu-key={n.key} data-network-section={n.key} className={active?"active":undefined} aria-current={active?"page":undefined} to={href}><span className="j-nav-icon" aria-hidden="true">{iconText[n.icon]||"◦"}</span>{n.label[lang]||n.label.en}</Link>];
+ }
  const children=n.children.flatMap(render);
  if(isRetiredSidebarRoute(n.routeKey))return children;
  const path=n.routeKey&&destinations[n.routeKey]?.path,route=path==="/settings/customizer"?path+"?tab=menu":path,name=n.label[lang]||n.label.en;

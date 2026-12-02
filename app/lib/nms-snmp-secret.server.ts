@@ -1,4 +1,5 @@
 import {digestHex,safeSecretEqual,type AuthEnv} from "./auth.server";
+import {collectionAllowedSql,collectionPermitted} from "./collector-policy.server";
 
 const encoder=new TextEncoder();
 function decodeKey(secret?:string):Uint8Array<ArrayBuffer>{
@@ -229,6 +230,8 @@ export async function oracleSyncMachine(request:Request,env:OracleSyncEnv){
  if(!Number.isSafeInteger(id)||id<1)return noStore({success:false,error:"Device ID required"},400);
  const key=grantKey(id),raw=await setting(env.DB,key),g=grant(raw);
  if(!g||g.generation!==reg.generation)return noStore({success:false,error:"Device not authorized"},403);
+ if(request.method==="GET"&&!await collectionPermitted(env.DB,[["device",id]]))
+   return noStore({success:false,paused:true,error:"Collection is paused for this ISP or device."},409);
  const r=await rowFor(env.DB,id),c=await candidateOrNull(env,r,g.expected_sys_name,g.expected_sys_object_id,g.authorization_nonce);
  if(!c||c.revision!==g.revision)return noStore({success:false,error:"Saved settings changed or unsupported; reauthorize in ERP"},409);
  if(request.method==="GET"){
@@ -348,7 +351,7 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
    if(bundleRequest)return noStore({success:true,bundle});
    const cursorText=url.searchParams.get("cursor")??"0",cursor=Number(cursorText),reportedVersion=url.searchParams.get("controller_version");
    if(!/^\d{1,16}$/.test(cursorText)||!Number.isSafeInteger(cursor)||cursor<0||(reportedVersion!==null&&!hashPattern.test(reportedVersion)))return noStore({success:false,error:"Invalid host manifest cursor or version"},400);
-   const page=await env.DB.prepare("SELECT r.id,t.id AS telemetry_router_id,r.branch_id,r.pop_id,s.value AS grant_value FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.id=(SELECT min(t2.id) FROM network_ingest_routers t2 WHERE t2.mikrotik_router_id=r.id AND t2.is_active=1) JOIN settings s ON s.key=?||r.id WHERE r.is_active=1 AND r.id>? ORDER BY r.id LIMIT 51")
+   const page=await env.DB.prepare(`SELECT r.id,t.id AS telemetry_router_id,r.branch_id,r.pop_id,s.value AS grant_value FROM erp_mikrotik_routers r JOIN network_ingest_routers t ON t.id=(SELECT min(t2.id) FROM network_ingest_routers t2 WHERE t2.mikrotik_router_id=r.id AND t2.is_active=1) JOIN settings s ON s.key=?||r.id WHERE r.is_active=1 AND (${collectionAllowedSql("inventory","r.id")}) AND r.id>? ORDER BY r.id LIMIT 51`)
      .bind("nms.oracle.sync.router.v1.",cursor).all<RouterLink&{grant_value:string}>();
    const scanned=(page.results||[]).slice(0,50),routers=scanned.flatMap(row=>{
      const g=routerGrant(row.grant_value);
@@ -382,6 +385,8 @@ export async function oracleRouterMachine(request:Request,env:OracleSyncEnv){
  const receipt={success:true,router_id:id,telemetry_router_id:row.telemetry_router_id,revision:g.revision,result:g.last_result,reason:g.reason,verified_at:g.verified_at,collection_active:false,erp_ingest_verified:false};
  if(request.method==="GET"){
    if(g.last_result!=="pending")return noStore(receipt);
+   if(!await collectionPermitted(env.DB,[["inventory",id]]))
+     return noStore({success:false,paused:true,error:"Collection is paused for this ISP or router."},409);
    let credential:any;
    try{credential=await decryptNmsSnmpCredential(g.ciphertext,env.NID_ENCRYPTION_KEY)}catch{return noStore({success:false,error:"Oracle credential unavailable"},503)}
    if(!routerCredential(credential?.username,128)||!routerCredential(credential?.password,256))return noStore({success:false,error:"Oracle credential unavailable"},503);
