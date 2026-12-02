@@ -56,7 +56,8 @@ function verifySnapshotSafety(source) {
   assert.ok(stages[1].includes(':set ($pollPayload->"profiles") $profileRows'),"first fallback preserves profiles with complete sessions");
   assert.ok(!stages[2].includes('profiles'),"second fallback drops optional profiles before sessions");
   assert.ok(poll.includes(':if ([$josByteLength $pollBody]>=48000) do={ :set useSessionBatch true }'),"oversize complete sessions switch to batching rather than a partial inline list");
-  assert.ok(poll.includes(':set response [$josUploadBatch $api $headers $activeRows {sessions=[:len $activeRows]} "sessions" $josByteLength $pppoeSummary $profileRows]'),"batch path supplies the actual full list and expected count");
+  assert.ok(poll.includes(':local sessionExpected {sessions=[:len $activeRows]}'),"batch expected count comes from the actual full session list");
+  assert.ok(poll.includes(':set response [$josUploadBatch $api $headers $activeRows $sessionExpected "sessions" $josByteLength $pppoeSummary $profileRows]'),"batch path passes the typed count map through a RouterOS-valid function argument");
   assert.ok(poll.includes(':if (($activeComplete=false) || ($useSessionBatch=true))'),"incomplete or uncompleted batched reads enter the deferred heartbeat path");
   const heartbeatStart=stages[3].indexOf(':set pollPayload {');
   assert.ok(heartbeatStart>=0);
@@ -79,6 +80,8 @@ function verifySnapshotSafety(source) {
 verifySnapshotSafety(program);
 assert.throws(()=>verifySnapshotSafety(program.replaceAll(':set ($pollPayload->"active_sessions_complete") true',':set ($pollPayload->"active_sessions_complete") false')),/completeness evidence/);
 assert.throws(()=>verifySnapshotSafety(program.replace('"defer_operations"=true','"defer_operations"=false')),/defers exact-session operations/);
+assert.throws(()=>verifySnapshotSafety(program.replace(':local sessionExpected {sessions=[:len $activeRows]}',':local sessionExpected {sessions=0}')),/actual full session list/);
+assert.throws(()=>verifySnapshotSafety(program.replace('$activeRows $sessionExpected "sessions"','$activeRows {sessions=[:len $activeRows]} "sessions"')),/RouterOS-valid function argument/);
 assert.throws(()=>verifySnapshotSafety(program.replace('(($receipt->"complete")!=true)','(($receipt->"complete")!=false)')),/completed batch must verify receipt/);
 
 const page = readFileSync(new URL("../app/routes/customers.$customerId.tsx", import.meta.url), "utf8");

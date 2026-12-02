@@ -333,7 +333,8 @@ function sessionPollLines(includePing:boolean):string[]{
  }
  :if ($sessionDue=true) do={
   :onerror sessionBatchError in={
-   :set response [$josUploadBatch $api $headers $activeRows {sessions=[:len $activeRows]} "sessions" $josByteLength $pppoeSummary $profileRows]
+   :local sessionExpected {sessions=[:len $activeRows]}
+   :set response [$josUploadBatch $api $headers $activeRows $sessionExpected "sessions" $josByteLength $pppoeSummary $profileRows]
    :set josPppoeSessionsUptime $sessionsNow
    :set pollReceived true
   } do={ :log warning "JOS ERP pppoe_sessions_batch_unavailable" }
