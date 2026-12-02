@@ -2,8 +2,8 @@ import {collectionFromForm} from "../lib/mikrotik-collection";
 import {CollectionPresetField,RouterCollectionSettings} from "./RouterCollectionSettings";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
-import {useCallback,useEffect,useMemo,useRef,useState} from "react";
-import {buildPppoeAgentTerminalInstaller,PPPOE_AGENT_SCHEDULER_HOOK} from "../lib/mikrotik-pppoe-agent-template";
+import {useCallback,useEffect,useRef,useState} from "react";
+import {PPPOE_AGENT_SCHEDULER_HOOK} from "../lib/mikrotik-pppoe-agent-template";
 import MikrotikOneLineInstaller from "./MikrotikOneLineInstaller";
 
 type Router={id:number;name:string;is_active:number};
@@ -58,11 +58,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
  const agent=(payload?.agents||[]).find(a=>String(a.router_id)===selected);
  const agentTelemetry=(payload?.telemetry_routers||[]).find(r=>r.id===agent?.router_id);
  useEffect(()=>{setWebhookName(agent?.webhook_name||"JOS-ERP");setInventoryId("");setNewKey("");setKeyRouter(0);},[agent?.router_id]);
- const installer=useMemo(()=>{
-  if(!newKey||Number(selected)!==keyRouter)return "";
-  try{return buildPppoeAgentTerminalInstaller(Number(selected),newKey,webhookName,window.location.origin);}
-  catch{return "";}
- },[newKey,keyRouter,selected,webhookName]);
+ const stagedLegacyKey=canManage&&agent?.is_active===1&&agent.router_id===keyRouter&&Number(selected)===keyRouter?newKey:"";
  const perform=async(operation:"create"|"rotate")=>{
   if(!agent||!canManage)return;
   if(operation==="rotate"&&!window.confirm("Rotate the PPPoE Agent key for "+agent.router_name+"? The old agent key stops working immediately. You must install the new one-time agent script on that router. The HTTPS telemetry key, existing telemetry sender and scheduler are unchanged."))return;
@@ -71,7 +67,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
    const j=await read(await fetch("/api/mikrotik/pppoe-agents",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({router_id:agent.router_id,webhook_name:webhookName.trim(),operation})}));
    setNewKey(String(j.token||""));setKeyRouter(agent.router_id);
    await refresh();
-   setNotice(operation==="rotate"?"PPPoE Agent key rotated; its old key no longer works. Install the new one-time script after checking it.":"PPPoE Agent key created. Copy the one-time Terminal installer.");
+   setNotice(operation==="rotate"?"PPPoE Agent key rotated; its old key no longer works. Use the one-line installer after checking it.":"PPPoE Agent key created. Copy the one-line installer.");
   }catch(e){setError(e instanceof Error?e.message:"Agent action failed");}
   finally{setBusy(false);}
  };
@@ -250,12 +246,9 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
        <button type="button" style={action} disabled={busy||!inventoryId} onClick={()=>void linkExisting()}>Link Exact Router</button>
       </div>:<p style={{fontSize:12}}>An administrator must link the HTTPS router to the correct existing inventory record.</p>}
     </div>:null}
-    {installer?<div style={{background:"#f8fafc",border:"1px solid #dbe5ef",padding:13,borderRadius:9,display:"grid",gap:9}}>
-      <MikrotikOneLineInstaller routerId={Number(selected)} token={newKey} legacy/>
-      <details><summary>Advanced: legacy source and sender hook</summary>
-      <div style={{display:"flex",flexWrap:"wrap",gap:8,justifyContent:"space-between",alignItems:"center"}}><strong style={{fontSize:13}}>One-time Terminal Installer (RouterOS 7.24+)</strong><button style={action} type="button" onClick={()=>void copy(installer)}>Copy Terminal Installer</button></div>
-      <p style={{fontSize:12,margin:0}}>This safely creates <code>jupiterbd-erp-pppoe-agent</code> without replacing an existing script or scheduler. If an older agent already exists, it intentionally refuses to overwrite it.</p>
-      <textarea readOnly aria-label="One-time MikroTik terminal installer" value={installer} rows={7} style={{width:"100%",boxSizing:"border-box",resize:"vertical",fontSize:11,fontFamily:"monospace",border:"1px solid #cbd5e1",borderRadius:7,padding:9,background:"#0f172a",color:"#e2e8f0"}}/>
+    {stagedLegacyKey?<div style={{background:"var(--erp-surface-alt,#f6fafc)",border:"1px solid var(--erp-border,#dbe5ef)",padding:13,borderRadius:9,display:"grid",gap:9}}>
+      <MikrotikOneLineInstaller routerId={Number(selected)} token={stagedLegacyKey} legacy/>
+      <details><summary>Existing sender hook (legacy compatibility)</summary>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}><strong style={{fontSize:12}}>Existing 30s sender hook:</strong><code>{PPPOE_AGENT_SCHEDULER_HOOK}</code><button type="button" style={action} onClick={()=>void copy(PPPOE_AGENT_SCHEDULER_HOOK)}>Copy Hook</button></div>
       <p style={{fontSize:12,color:"#92400e",margin:0}}>Production safety: verify script execution on a test PPPoE account, then add the hook to the existing scheduled sender script. No new Scheduler. Keys and installer disappear from this page after a reload.</p>
       </details>

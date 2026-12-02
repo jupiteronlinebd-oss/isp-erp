@@ -2,7 +2,6 @@ import {RouterLiveReadings} from "./RouterLiveReadings";
 import {RouterCardReadings} from "./RouterCardReadings";
 import {NeighborTable} from "./NeighborTable";
 import {MikrotikRouterForm,routerJson} from "./MikrotikRouterForm";
-import {buildMikrotikRouterAgentInstaller} from "../lib/mikrotik-router-agent-installer";
 import MikrotikOneLineInstaller from "./MikrotikOneLineInstaller";
 import RouterSnmpInstallSettings from "./RouterSnmpInstallSettings";
 import {useEffect,useRef,useState,type ReactNode} from "react";
@@ -99,13 +98,36 @@ function details(r:Router,s:Snapshot){
 }
 export function MikrotikWorkspace(props:Props){
   const {recordForm=null,setRecordForm}=props;
-  const [install,setInstall]=useState<{id:number;agent:string;monitor:string;telemetryId:number}|null>(null);
+  const [install,setInstall]=useState<{id:number;agent:string;monitor:string;telemetryId:number;epoch:number}|null>(null);
+  const [newInstallerId,queueInstaller]=useState<number|null>(null);
+  const installerScope=JSON.stringify([props.canManage,props.routers.filter(r=>r.can_edit&&r.is_active===1).map(r=>[r.id,r.telemetry_router_id??null]).sort((a,b)=>Number(a[0])-Number(b[0]))]);
+  const installerAccess=useRef({scope:installerScope,epoch:0,mounted:true,props});
+  if(installerAccess.current.scope!==installerScope){installerAccess.current.scope=installerScope;installerAccess.current.epoch++;}
+  installerAccess.current.props=props;
+  const installerAllowed=(id:number)=>installerAccess.current.mounted&&installerAccess.current.props.canManage&&installerAccess.current.props.routers.some(r=>r.id===id&&r.can_edit&&r.is_active===1);
+  const visibleInstall=install&&install.epoch===installerAccess.current.epoch&&installerAllowed(install.id)?install:null;
+  function closeInstaller(){installerAccess.current.epoch++;setInstall(null);queueInstaller(null);}
+  useEffect(()=>{if(install&&!visibleInstall)setInstall(null);},[install,visibleInstall]);
+  useEffect(()=>{installerAccess.current.mounted=true;return()=>{installerAccess.current.mounted=false;};},[]);
   async function openInstaller(id:number){
+    if(!installerAllowed(id))return;
+    const epoch=++installerAccess.current.epoch;setInstall(null);
     try{
       const pair=await routerJson<{agent:string;monitor:string;telemetryId:number}>("/api/mikrotik/routers/"+id+"/installer",{method:"POST"});
-      setInstall({id,...pair});
-    }catch(e){if(e instanceof Error&&e.message==="This router uses its existing installer credentials.")props.onScripts(id);else report(e instanceof Error?e.message:"Installer unavailable.")}
+      if(epoch!==installerAccess.current.epoch||!installerAllowed(id))return;
+      setInstall({id,...pair,epoch});
+    }catch(e){
+      if(epoch!==installerAccess.current.epoch||!installerAllowed(id))return;
+      if(e instanceof Error&&e.message==="This router uses its existing installer credentials.")installerAccess.current.props.onScripts(id);else report(e instanceof Error?e.message:"Installer unavailable.");
+    }
   }
+  // A newly saved router must reach the current scoped list before enrollment opens.
+  useEffect(()=>{
+    if(newInstallerId===null)return;
+    if(!props.canManage){queueInstaller(null);return;}
+    if(!props.routers.some(r=>r.id===newInstallerId))return;
+    queueInstaller(null);void openInstaller(newInstallerId);
+  },[newInstallerId,props.canManage,props.routers]);
   const [snmpId,editSnmp]=useState<number|null>(null);
   const [macBinding,editMacBinding]=useState<{routerId:number;row:ResultRow}|null>(null);
   const [moving,move]=useState(false),[page,setPage]=useState(0);
@@ -198,9 +220,9 @@ export function MikrotikWorkspace(props:Props){
         {active.rights.update&&active.policy.push&&<>{r.disabled!=null&&<button disabled={busy} onClick={()=>act(current,r.disabled?"enable":"disable",{names:[r.name],kind:r.kind})}>{r.disabled?"Enable":"Disable"}</button>}
         <button disabled={busy} onClick={()=>{if(window.confirm("Remove "+r.name+" from "+props.routers.find(r=>r.id===current)?.name+"?"))act(current,"remove",{names:[r.name],kind:r.kind})}}>Remove</button></>}</>}</td></tr>})}</tbody></table></div>:<p>No records on this page.</p>}{(page>0||active.hasMore||active.neighbors?.hasMore)&&<nav aria-label="Record pages"><button disabled={page===0||busy} onClick={()=>setPage(n=>n-1)}>Previous</button><span>Page {page+1}</span><button disabled={(!active.hasMore&&!active.neighbors?.hasMore)||busy} onClick={()=>setPage(n=>n+1)}>Next</button></nav>}</>:<p role="status">Loading router workspace…</p>}</main></div>
     {recordForm!==null&&props.canManage&&(recordForm==="add"?props.canAdd:props.routers.some(r=>r.id===recordForm&&r.can_edit&&r.is_active))&&<WorkspaceDialog title={recordForm==="add"?"Add Router":"Edit Router"} close={()=>setRecordForm(null)}><MikrotikRouterForm id={recordForm==="add"?null:recordForm} branches={props.branches} pops={props.pops} close={()=>setRecordForm(null)} saved={(id,enrolled)=>{
-      setRecordForm(null);report("Router saved.");void props.onRefresh().then(()=>{refresh(n=>n+1);if(enrolled)void openInstaller(id)}).catch(()=>report("Router saved. Refresh to load its current status."));
+      setRecordForm(null);report("Router saved.");void props.onRefresh().then(()=>{refresh(n=>n+1);if(enrolled)queueInstaller(id)}).catch(()=>report("Router saved. Refresh to load its current status."));
     }}/>{typeof recordForm==="number"&&<button onClick={()=>{const id=recordForm;setRecordForm(null);props.onEdit(id)}}>Advanced connection settings</button>}</WorkspaceDialog>}
-    {install&&<WorkspaceDialog title="1-Line MikroTik Installer" close={()=>setInstall(null)}><RouterEnrollment pair={install}/></WorkspaceDialog>}
+    {visibleInstall&&<WorkspaceDialog title="1-Line MikroTik Installer" close={closeInstaller}><RouterEnrollment pair={visibleInstall}/></WorkspaceDialog>}
     {macBinding&&<WorkspaceDialog title="PPPoE MAC binding" close={()=>editMacBinding(null)}><PppoeMacBindingForm row={macBinding.row} save={async callerId=>{
       const result=await post(macBinding.routerId,"pppoe-caller-id",{customer_id:macBinding.row.id,expected_version:macBinding.row.control_version??0,request_id:crypto.randomUUID(),caller_id:callerId});
       editMacBinding(null);report(result.message);refresh(n=>n+1);
@@ -226,11 +248,7 @@ function PppoeMacBindingForm({row,save}:{row:ResultRow;save:(callerId:string)=>P
 }
 
 function RouterEnrollment({pair}:{pair:{id:number;agent:string;monitor:string;telemetryId:number}}){
-  const [selected,show]=useState<"pppoe"|"monitor"|null>(null);
-  const script=selected?buildMikrotikRouterAgentInstaller(pair.agent,window.location.origin,pair.telemetryId,selected,pair.monitor):"";
-  return <><MikrotikOneLineInstaller routerId={pair.id} token={pair.agent}/><details><summary>Advanced: individual script downloads</summary><p>Each transport keeps its assigned router credential.</p><button onClick={()=>show("pppoe")}>PPPoE Management installer</button><button onClick={()=>show("monitor")}>NMS monitoring installer</button>
-    {selected&&<><label>{selected==="monitor"?"RouterOS v7 monitoring installer":"RouterOS PPPoE terminal installer"}<textarea readOnly rows={10} value={script}/></label>
-    <button onClick={()=>{const link=document.createElement("a"),url=URL.createObjectURL(new Blob([script],{type:"text/plain"}));link.href=url;link.download=selected==="monitor"?"nms-monitor-installer.rsc":"pppoe-installer.rsc";link.click();setTimeout(()=>URL.revokeObjectURL(url),0)}}>Download script</button></>}</details></>
+  return <MikrotikOneLineInstaller routerId={pair.id} token={pair.agent}/>;
 }
 type AccountingRow={router_id:number;accounting_enabled:number;session_enabled:number;usage_enabled:number;flow_enabled:number;nat_enabled:number;dns_enabled:number;sampling_interval_seconds:number;retention_days:number};
 export function RouterAccountingForm({id,name}:{id:number;name:string}){

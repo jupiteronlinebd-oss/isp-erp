@@ -88,7 +88,7 @@ export function RouterFailoverSettings({id,name,canManage,onInstall,autoProbe=tr
           {state.last_checked_at&&<small>{t("Last checked")} · {state.last_checked_at} UTC</small>}
         </>}
         {m.mode_key==="outbound_agent"&&<small>{t("Last seen")} · {state.last_seen_at?state.last_seen_at+" UTC":t("Never")}</small>}
-        {m.mode_key==="outbound_agent"&&!!state.enabled&&canManage&&onInstall&&<button type="button" onClick={onInstall}>{t("Set up two router scripts")}</button>}
+        {m.mode_key==="outbound_agent"&&!!state.enabled&&canManage&&onInstall&&<button type="button" onClick={onInstall}>{t("1-Line Installer")}</button>}
         {!!state.last_error&&<small>{state.last_error}</small>}
       </fieldset>;
     })}

@@ -44,7 +44,7 @@ async function main(){
   const generated=await import('../app/lib/ui-schema.generated.js');
   const contract=compile('app/lib/ui-contract.ts',{'./ui-schema.generated.js':{...generated,__esModule:true},'./ui-catalog':catalog,'./bill-receive-design':bill});
   const sidebar=compile('app/lib/sidebar-menu.ts');
-  const store=compile('app/lib/sidebar-store.server.ts',{'./sidebar-menu':sidebar,'./installation-identity.server':{installationTenant:async()=> 'bill-receive-fixture'}});
+  const store=compile('app/lib/sidebar-store.server.ts',{'./sidebar-menu':sidebar,'./ui-catalog':catalog,'./installation-identity.server':{installationTenant:async()=> 'bill-receive-fixture'}});
   const service=compile('app/lib/ui-settings.server.ts',{'./sidebar-menu':sidebar,'./sidebar-store.server':store,'./auth.server':auth,'./ui-navigation':{mikrotikMenuItems:[]},'./ui-catalog':catalog,
     './ui-contract':contract,'./bill-receive-design':bill});
   const save=(id,op,config,base=null,version=0,origin='https://erp.example',restore)=> service.persist({DB},new Request('https://erp.example/api/ui-settings',

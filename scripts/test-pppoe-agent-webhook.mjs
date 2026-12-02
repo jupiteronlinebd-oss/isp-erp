@@ -53,17 +53,28 @@ for(const [id,token] of tokens){
  const hash=Buffer.from(await webcrypto.subtle.digest("SHA-256",Buffer.from(token))).toString("hex");
  sql.prepare("INSERT INTO mikrotik_pppoe_agents(router_id,webhook_name,token_hash,created_by_staff_id) VALUES(?,'fixture',?,1)").run(id,hash);
 }
-let beforeAckWrite=null;
+let beforeAckWrite=null,beforeRequestWrite=null;
+const writes=[];
+const totalChanges=()=>Number(sql.prepare("SELECT total_changes() AS n").get().n);
 const statement=(query,args=[])=>({
  bind(...next){return statement(query,next);},
  async first(){return sql.prepare(query).get(...args)??null;},
  async all(){return {results:sql.prepare(query).all(...args)};},
  async run(){return this.runSync();},
  runSync(){
+  if(beforeRequestWrite&&query.startsWith("UPDATE customer_connection_control SET desired_state=")){
+   const change=beforeRequestWrite;beforeRequestWrite=null;change();
+  }
   if(beforeAckWrite&&query.startsWith("UPDATE customer_connection_control SET sync_state=")){
    const change=beforeAckWrite;beforeAckWrite=null;change();
   }
-  return {success:true,meta:{changes:Number(sql.prepare(query).run(...args).changes)}};
+  // D1 reports the statement's total_changes delta, including audit-trigger
+  // writes. The synthetic concurrent mutation above is a separate operation:
+  // its changes must not be attributed to this statement's metadata.
+  const before=totalChanges(),direct=sql.prepare(query).run(...args);
+  const changes=totalChanges()-before;
+  writes.push({query,changes,directChanges:Number(direct.changes)});
+  return {success:true,meta:{changes}};
  }
 });
 const DB={prepare:statement,async batch(statements){sql.exec("BEGIN");try{const result=statements.map(s=>s.runSync());sql.exec("COMMIT");return result;}catch(error){sql.exec("ROLLBACK");throw error;}}};
@@ -86,18 +97,38 @@ const credentialHashes=()=>JSON.stringify(sql.prepare("SELECT router_id,token_ha
 const originalData=preserved(),originalCredentials=credentialHashes();
 let version=0;
 async function requestState(desired){
+ const previous=current(),auditCount=audits().length,writeCount=writes.length;
  const result=await queue.requestConnection(DB,1,desired,1,version);
- assert.equal(result.status,200);const data=await result.json();version=data.version;
- assert.equal(data.sync_state,"pending");return {customer_id:1,version,desired_state:desired,applied:true,observed_state:desired,error:""};
+ assert.equal(result.status,200,`Request ${desired} must accept one control write plus its audit trigger; committed version=${current()?.version}, audits=${audits().length}, D1 changes=${writes.at(-1)?.changes}`);const data=await result.json();version=data.version;
+ assert.equal(data.sync_state,"pending");assert.equal(data.desired_state,desired);
+ assert.equal(version,(previous?.version||0)+1);
+ assert.equal(current().desired_state,desired);assert.equal(current().sync_state,"pending");
+ assert.equal(writes.length,writeCount+1);
+ assert.equal(writes.at(-1).directChanges,1);assert.equal(writes.at(-1).changes,2);
+ assert.equal(audits().length,auditCount+1);
+ const audit=audits().at(-1);
+ assert.equal(audit.action,"requested");assert.equal(audit.version,version);assert.equal(audit.actor_staff_id,1);
+ assert.equal(audit.previous_desired_state,previous?.desired_state??null);assert.equal(audit.desired_state,desired);
+ return {customer_id:1,version,desired_state:desired,applied:true,observed_state:desired,error:""};
 }
 // Actual command pull and acknowledgement across OFF → ON → OFF, with no
 // dependence on active-session telemetry to prove the configured state.
 for(const desired of ["off","on","off"]){
- const ack=await requestState(desired),pull=await http(undefined,{method:"GET"});
+ const ack=await requestState(desired),requestedSnapshot=controlSnapshot(),requestWrites=writes.length;
+ const retried=await queue.requestConnection(DB,1,desired,1,version);
+ assert.equal(retried.status,200);assert.equal((await retried.json()).version,version);
+ assert.equal(writes.length,requestWrites);assert.equal(controlSnapshot(),requestedSnapshot);
+ const staleRequest=await queue.requestConnection(DB,1,desired,1,version-1);
+ assert.equal(staleRequest.status,409);assert.equal(writes.length,requestWrites);assert.equal(controlSnapshot(),requestedSnapshot);
+ const pull=await http(undefined,{method:"GET"});
  assert.equal(pull.status,200);
  assert.deepEqual(pull.body.commands,[{customer_id:1,desired_state:desired,version,pppoe_username:"fixture_pppoe"}]);
+ const auditCount=audits().length;
  const accepted=await http(ack);assert.equal(accepted.status,200);assert.equal(accepted.body.sync_state,"synced");
  assert.equal(current().last_synced_state,desired);assert.equal(current().last_attempt_router_id,20);
+ assert.equal(writes.at(-1).directChanges,1);assert.equal(writes.at(-1).changes,2);
+ assert.equal(audits().length,auditCount+1);assert.equal(audits().at(-1).action,"synced");
+ assert.equal(audits().at(-1).version,version);assert.equal(audits().at(-1).router_id,20);
  const snapshot=controlSnapshot(),duplicate=await http(ack);
  assert.equal(duplicate.status,200);assert.equal(duplicate.body.already_acknowledged,true);assert.equal(controlSnapshot(),snapshot);
  assert.deepEqual((await http(undefined,{method:"GET"})).body.commands,[]);
@@ -150,7 +181,11 @@ assert.equal((await http(good)).status,409);sql.exec("UPDATE customers SET usern
 for(const observed of [null,undefined]){
  const failed={...good,applied:false,error:"no_exact_pppoe_secret"};
  if(observed===undefined)delete failed.observed_state;else failed.observed_state=observed;
+ const auditCount=audits().length,retryCount=current().retry_count;
  const result=await http(failed);assert.equal(result.status,200);assert.equal(result.body.success,true);assert.equal(result.body.sync_state,"failed");
+ assert.equal(writes.at(-1).directChanges,1);assert.equal(writes.at(-1).changes,2);
+ assert.equal(audits().length,auditCount+1);assert.equal(audits().at(-1).action,"failed");
+ assert.equal(current().retry_count,retryCount+1);
  assert.equal(current().last_synced_state,"off");assert.equal(current().last_error,"no_exact_pppoe_secret");assert.ok(current().next_retry_at);
  assert.deepEqual((await http(undefined,{method:"GET"})).body.commands,[]);
 }
@@ -174,12 +209,15 @@ const races=[
 ];
 for(const [change,restore] of races){
  const snapshot=controlSnapshot();beforeAckWrite=change;
- const rejected=await http(raceAck);assert.equal(rejected.status,409);assert.equal(beforeAckWrite,null);assert.equal(controlSnapshot(),snapshot);restore();
+ const rejected=await http(raceAck);assert.equal(rejected.status,409);assert.equal(beforeAckWrite,null);assert.equal(controlSnapshot(),snapshot);
+ assert.equal(writes.at(-1).directChanges,0);assert.equal(writes.at(-1).changes,0);restore();
 }
 const beforeVersionRace=audits().length;
 beforeAckWrite=()=>sql.exec("UPDATE customer_connection_control SET version=version+1,desired_state='on',sync_state='pending' WHERE customer_id=1");
 assert.equal((await http(raceAck)).status,409);assert.equal(current().desired_state,"on");assert.equal(current().sync_state,"pending");
 assert.equal(audits().length,beforeVersionRace+1);assert.equal(audits().at(-1).action,"requested");
+ assert.equal(writes.at(-1).directChanges,0);assert.equal(writes.at(-1).changes,0,
+  "A concurrent revision and its audit must not inflate the rejected ACK statement's metadata");
 // The final mapping fence preserves both existing fallback paths.
 version=current().version;
 for(const deviceOnly of [false,true]){
@@ -190,6 +228,51 @@ for(const deviceOnly of [false,true]){
  assert.equal((await http(ack)).body.sync_state,"synced");
  sql.exec("UPDATE customers SET mikrotik_router_id=5,package_id=1 WHERE id=1;DELETE FROM customer_network_devices");
 }
+// A competing request commits outside this statement's metadata window.
+// Even with that trigger write, the stale compare-and-swap must remain 409.
+const desiredAfterRace=current().desired_state==="on"?"off":"on",requestRaceVersion=current().version,requestRaceAudits=audits().length;
+beforeRequestWrite=()=>sql.prepare("UPDATE customer_connection_control SET desired_state=?,sync_state='pending',version=version+1 WHERE customer_id=1").run(desiredAfterRace);
+const requestRace=await queue.requestConnection(DB,1,desiredAfterRace,1,requestRaceVersion);
+assert.equal(requestRace.status,409);assert.equal(beforeRequestWrite,null);
+assert.equal(current().version,requestRaceVersion+1);assert.equal(current().desired_state,desiredAfterRace);
+assert.equal(audits().length,requestRaceAudits+1);assert.equal(audits().at(-1).action,"requested");
+assert.equal(writes.at(-1).directChanges,0);assert.equal(writes.at(-1).changes,0);
 assert.equal(preserved(),originalData);assert.equal(credentialHashes(),originalCredentials);
+
+// The optional scheduled transaction uses the same helper and real triggers.
+// Its follow-up retains SQLite changes()=1, which excludes trigger writes even
+// though D1's per-statement metadata includes them. Denial and rollback must
+// leave neither a request audit nor an accepted transaction receipt behind.
+sql.exec(`INSERT INTO customers VALUES(2,'fixture_scheduled',1,5,NULL,'active',0,'2999-12-31');
+ CREATE TABLE fixture_connection_receipts(customer_id INTEGER REFERENCES customers(id),version INTEGER,accepted INTEGER CHECK(accepted=1),PRIMARY KEY(customer_id,version));`);
+const scheduledState=()=>sql.prepare("SELECT * FROM customer_connection_control WHERE customer_id=2").get()??null;
+const scheduledAudits=()=>sql.prepare("SELECT * FROM customer_connection_control_audit WHERE customer_id=2 ORDER BY id").all();
+const receipts=()=>sql.prepare("SELECT * FROM fixture_connection_receipts ORDER BY customer_id,version").all();
+const scheduledSnapshot=()=>JSON.stringify([scheduledState(),scheduledAudits(),receipts()]);
+const scheduledPreserved=preserved();
+const transaction=(allowed,fail=false)=>({condition:"?=1",bindings:[allowed?1:0],afterAccepted:next=>[
+ DB.prepare("INSERT INTO fixture_connection_receipts(customer_id,version,accepted) SELECT 2,?,? WHERE changes()=1").bind(next,fail?0:1)
+]});
+for(const [expected,desired] of [[0,"off"],[1,"on"]]){
+ const before=scheduledSnapshot(),writeCount=writes.length;
+ const denied=await queue.requestConnection(DB,2,desired,1,expected,transaction(false));
+ assert.equal(denied.status,409);assert.equal(scheduledSnapshot(),before);
+ assert.deepEqual(writes.slice(writeCount).map(w=>w.changes),[0,0]);
+ const accepted=await queue.requestConnection(DB,2,desired,1,expected,transaction(true));
+ assert.equal(accepted.status,200);assert.equal((await accepted.json()).version,expected+1);
+ assert.equal(scheduledState().desired_state,desired);assert.equal(scheduledState().sync_state,"pending");
+ assert.equal(scheduledAudits().length,expected+1);assert.equal(scheduledAudits().at(-1).action,"requested");
+ assert.equal(receipts().length,expected+1);
+ assert.deepEqual(writes.slice(-2).map(w=>({direct:w.directChanges,metadata:w.changes})),[{direct:1,metadata:2},{direct:1,metadata:1}]);
+ const snapshot=scheduledSnapshot(),retryWrites=writes.length;
+ const duplicate=await queue.requestConnection(DB,2,desired,1,expected+1,transaction(true));
+ assert.equal(duplicate.status,409);assert.equal(scheduledSnapshot(),snapshot);assert.equal(writes.length,retryWrites);
+ const stale=await queue.requestConnection(DB,2,desired,1,expected,transaction(true));
+ assert.equal(stale.status,409);assert.equal(scheduledSnapshot(),snapshot);assert.equal(writes.length,retryWrites);
+}
+const rollbackSnapshot=scheduledSnapshot();
+await assert.rejects(queue.requestConnection(DB,2,"off",1,2,transaction(true,true)),/CHECK constraint failed/);
+assert.equal(scheduledSnapshot(),rollbackSnapshot,"A failing follow-up rolls back the request, trigger audit and receipt together");
+assert.equal(preserved(),scheduledPreserved);assert.equal(credentialHashes(),originalCredentials);
 sql.close();
-console.log("PASS actual PPPoE webhook: OFF/ON/OFF; typed ACK diagnostics; auth/mapping/version guards; duplicate and failed evidence; final username/router race fences; credentials and billing preserved");
+console.log("PASS actual PPPoE webhook: D1 trigger-inclusive statement metadata; first OFF/ON/OFF request+ACK/audits; retries, duplicates, stale and zero-write races; typed diagnostics and mapping guards; atomic scheduled accept/deny/rollback; credentials and billing preserved");

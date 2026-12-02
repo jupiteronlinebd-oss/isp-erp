@@ -85,7 +85,8 @@ export async function requestConnection(db:D1Database,customerId:number,desired:
    : db.prepare("INSERT OR IGNORE INTO customer_connection_control(customer_id,desired_state,sync_state,version,requested_pppoe_username,requested_by_staff_id) VALUES(? ,?,'pending',1,?,?)")
      .bind(customerId,desired,requestedPppoe,actor);
  const result=transaction?(await db.batch([command,...transaction.afterAccepted(next)]))[0]:await command.run();
- if(Number(result.meta?.changes)!==1)
+ // D1 counts audit-trigger writes too; the customer PK/version guard limits the target to one row.
+ if(!(Number(result.meta?.changes)>0))
   return json({success:false,error:"Concurrent request; refresh and retry"},409);
  // The database trigger writes requested audit in the same SQLite transaction.
  return json({success:true,desired_state:desired,sync_state:"pending",version:next});
@@ -153,7 +154,8 @@ export async function acknowledgeConnectionCommand(db:D1Database,routerId:number
   "UPDATE customer_connection_control SET sync_state=?,last_attempt_at=datetime('now'),last_attempt_router_id=?,last_error=?,last_synced_at=CASE WHEN ?=1 THEN datetime('now') ELSE last_synced_at END,last_synced_state=CASE WHEN ?=1 THEN desired_state ELSE last_synced_state END,retry_count=CASE WHEN ?=1 THEN 0 ELSE retry_count+1 END,next_retry_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now','+60 seconds') END WHERE customer_id=? AND version=? AND desired_state=? AND sync_state IN ('pending','failed') AND EXISTS(SELECT 1 FROM customers c LEFT JOIN packages p ON p.id=c.package_id JOIN erp_mikrotik_routers mr ON mr.id=COALESCE(NULLIF(c.mikrotik_router_id,0),NULLIF(p.mikrotik_router_id,0),(SELECT MIN(d.router_id) FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired')) AND mr.is_active=1 JOIN network_ingest_routers ir ON ir.mikrotik_router_id=mr.id AND ir.is_active=1 AND ir.id=? WHERE c.id=customer_connection_control.customer_id AND c.archived_at IS NULL AND trim(c.username)=customer_connection_control.requested_pppoe_username AND NOT EXISTS(SELECT 1 FROM customer_network_devices d WHERE d.customer_id=c.id AND d.router_id IS NOT NULL AND d.status!='retired' AND d.router_id<>mr.id))"
  ).bind(newState,routerId,detail,applied?1:0,applied?1:0,applied?1:0,applied?1:0,customerId,current.version,current.desired_state,routerId);
  const result=await write.run();
- if(Number(result.meta?.changes)!==1)return json({success:false,error:"Concurrent command replaced"},409);
+ // D1 includes the ACK audit trigger; zero or missing changes still reject a lost compare-and-swap.
+ if(!(Number(result.meta?.changes)>0))return json({success:false,error:"Concurrent command replaced"},409);
  // Sync/failure audit is transactionally inserted by the update trigger.
  return json({success:true,sync_state:newState,version:current.version});
 }
