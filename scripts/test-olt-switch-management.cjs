@@ -5,7 +5,7 @@ const ts=require('typescript');
 require.extensions['.ts']=(m,f)=>m._compile(ts.transpileModule(fs.readFileSync(f,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,f);
 const {mutate}=require('../app/lib/olt-switch-commands.server.ts');
 const {collector}=require('../app/lib/olt-switch-collector.server.ts');
-const {snmpTestWaitSeconds}=require('../app/lib/olt-switch.ts');
+const {snmpTestWaitSeconds,probeDefaults}=require('../app/lib/olt-switch.ts');
 const {ownDevice,inspect}=require('../app/lib/olt-switch-inventory.server.ts');
 const raw=new DatabaseSync(':memory:');
 const db={prepare(q){const st=raw.prepare(q);let params=[];return {bind(...p){params=p;return this},first(k){const r=st.get(...params);return k?r?.[k]??null:r??null},all(){return {results:st.all(...params)}},run(){return {meta:{changes:Number(st.run(...params).changes)}}},batchRun(){if(st.columns().length)return {success:true,...this.all(),meta:{changes:0}};return {success:true,...this.run(),results:[]}}}},async batch(items){raw.exec('BEGIN');try{const out=items.map(i=>i.batchRun());raw.exec('COMMIT');return out}catch(e){raw.exec('ROLLBACK');throw e}}};
@@ -31,7 +31,7 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  const {token}=await mutate(env,s,id,'enroll',{revision:1}),request=new Request('https://erp.example/api/collector/olt-telemetry',{headers:{authorization:'Bearer '+token}});
  const agent=(op,extra={})=>collector(env,request,{device_id:id,revision:2,op,...extra});
  await assert.rejects(collector(env,new Request(request.url),{device_id:id,op:'poll'}),status(401));
- const config=await agent('poll');assert.equal(config.port,5161);assert.ok(!JSON.stringify(config).includes('fixture-read'));
+ const config=await agent('poll');assert.equal(config.port,5161);assert.equal(Object.hasOwn(config,'probe_profile'),false);assert.ok(!JSON.stringify(config).includes('fixture-read'));
  const rawKey=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('olt-collector/v1:'+token));
  const key=await crypto.subtle.importKey('raw',rawKey,'AES-GCM',false,['decrypt']);
  const decoded=await crypto.subtle.decrypt({name:'AES-GCM',iv:Buffer.from(config.envelope.iv,'hex'),additionalData:Buffer.from(id)},key,Buffer.from(config.envelope.cipher,'hex'));
@@ -128,7 +128,19 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  assert.equal((await inspect(env,s,id)).connected_onus[0].admin_status,'down');
  // Expired historical write lease is not altered by read-only polling.
  raw.prepare("UPDATE network_olt_operations SET lease_until=? WHERE id=?").run(at-1,spec.request_id);
- await mutate(env,s,id,'test-snmp',{revision:2,request_id:'probe-00112233'});const probe=(await agent('poll')).job;
+ // Explicit connectivity probes may use standard OIDs without changing the saved polling profile.
+ const savedProfile=raw.prepare('SELECT oid_profile FROM network_olt_switches WHERE id=?').get(id).oid_profile;
+ let probe;
+ try {
+  raw.prepare('UPDATE network_olt_switches SET oid_profile=? WHERE id=?').run('{}',id);
+  await mutate(env,s,id,'test-snmp',{revision:2,request_id:'probe-00112233'});
+  const probePolicy=await agent('poll');
+  assert.deepEqual(probePolicy.profile,{});
+  assert.deepEqual(probePolicy.probe_profile,probeDefaults);
+  probe=probePolicy.job;
+  assert.equal(probe.operation,'probe');
+  assert.equal(raw.prepare('SELECT oid_profile FROM network_olt_switches WHERE id=?').get(id).oid_profile,'{}');
+ } finally {raw.prepare('UPDATE network_olt_switches SET oid_profile=? WHERE id=?').run(savedProfile,id)}
  const probeAck={id:probe.id,lease:probe.lease,status:'verified',result:'Fixture · 12 days'};
  assert.deepEqual(await agent('ack',probeAck),{accepted:true});
  const probeRow=()=>raw.prepare("SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?").get(s.tenant,id,probe.id);

@@ -1,7 +1,7 @@
 import {digestHex} from "./auth.server";
 import {decryptNmsSnmpCredential} from "./nms-snmp-secret.server";
 import {tenantForWorkspace,unavailable} from "./mikrotik-workspace.server";
-import {objectIndex,snmpTestWaitSeconds,type Device,type Profile} from "./olt-switch";
+import {objectIndex,probeDefaults,snmpTestWaitSeconds,type Device,type Profile} from "./olt-switch";
 import type {OltEnv} from "./olt-switch-inventory.server";
 type Input=Record<string,unknown>;
 type Target=Device&{oid_profile:string;snmp_ro_community_enc:string|null;snmp_rw_community_enc:string|null};
@@ -53,7 +53,7 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  // queue mutation above uses the same current authorization predicate.
  if(results.length!==5||results.some(r=>r.success!==true)||(results[4].results[0] as {authorized?:unknown}|undefined)?.authorized!==1)return unavailable(409,"Device settings changed.");
  const job=results[3].results[0];
- return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,envelope,job:job?{...job,lease}:null};
+ return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,...(job?.operation==="probe"?{probe_profile:{...probeDefaults,...profile}}:{}),envelope,job:job?{...job,lease}:null};
  }
  if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");
  // A legacy collector may still request authorization; never grant it.

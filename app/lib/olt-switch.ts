@@ -7,6 +7,11 @@ export const fields={
 } as const;
 export type Binding={oid:string;scale?:number;values?:Record<string,string>};
 export type Profile=Partial<Record<keyof typeof fields,Binding>>;
+// SNMPv2-MIB scalars used by an explicit read-only connectivity test.
+export const probeDefaults:Profile={
+ "health.description":{oid:"1.3.6.1.2.1.1.1.0"},
+ "health.uptime":{oid:"1.3.6.1.2.1.1.3.0"},
+};
 export const snmpTestWaitSeconds=150;
 export type Device={
  id:string;name:string;device_category:Category;branch_id:number|null;pop_id:number|null;host:string;snmp_port:number|null;snmp_version:string;polling_interval_sec:number|null;

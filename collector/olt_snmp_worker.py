@@ -277,7 +277,8 @@ def execute(policy, cfg, credentials):
     try:
         with private_session(policy["version"], credentials["ro"]) as env:
             verify_pinned_identity(policy, cfg, env)
-            desc, uptime = (read_oid(policy, cfg, env, policy["profile"]["health." + k]["oid"])
+            probe_profile = policy.get("probe_profile", policy["profile"])
+            desc, uptime = (read_oid(policy, cfg, env, probe_profile["health." + k]["oid"])
                             for k in ("description", "uptime"))
             if desc is None or uptime is None:
                 raise RuntimeError("Probe verification failed")

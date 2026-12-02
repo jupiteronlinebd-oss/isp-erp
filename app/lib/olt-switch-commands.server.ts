@@ -80,7 +80,6 @@ export async function mutate(env:OltEnv,s:Scope,id:string|undefined,op:string,b:
  if(op!=="test-snmp")return unavailable(404,"Unknown operation.");
  const operation="probe",kind=null,key=null;
  if(!old.enrolled||!old.snmp_ro_enabled)return unavailable(409,"Required collector or read-only SNMP mode is off.");
- if(!old.profile?.["health.description"]||!old.profile["health.uptime"])return fail("Configure sysDescr and sysUpTime in the profile.");
  const request=b.request_id;
  if(typeof request!=="string"||!/^[-a-zA-Z0-9]{12,80}$/.test(request))return fail("A request ID is required.");
  const result=await db.prepare(`INSERT INTO network_olt_operations(tenant_id,device_id,id,actor_id,revision,operation,target_kind,target_key,desired,requested_at)

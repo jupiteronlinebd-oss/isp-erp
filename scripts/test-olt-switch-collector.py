@@ -79,6 +79,22 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual(post.call_args.kwargs["lease"], "l")
                 self.assertEqual(post.call_args.kwargs["revision"], 9)
 
+    def test_explicit_probe_defaults_do_not_enable_recurring_observations(self):
+        defaults = {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
+                    "health.uptime": {"oid": "1.3.6.1.2.1.1.3.0"}}
+        p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
+             "profile": {}, "probe_profile": defaults, "envelope": {}, "interval": 30}
+        with patch.object(worker, "post", return_value=p) as post, \
+                patch.object(worker, "unseal", return_value={"ro": self.secrets["rw"]}), \
+                patch.object(worker, "read_oid", side_effect=["fixture olt", "Fixture", "12 days", "fixture olt"]), \
+                patch.object(worker, "observation") as observation:
+            self.assertEqual(worker.cycle(self.cfg), 30)
+            observation.assert_not_called()
+            self.assertEqual(post.call_count, 2)
+            self.assertEqual(post.call_args.args[1], "ack")
+            self.assertEqual(post.call_args.kwargs["status"], "verified")
+            self.assertEqual(post.call_args.kwargs["result"], "Fixture · 12 days")
+
     def test_pinned_identity_blocks_unverified_observations(self):
         p = {**self.policy, "job": None, "envelope": {}, "interval": 30}
         cfg = {**self.cfg, "batch_rows": 100}
