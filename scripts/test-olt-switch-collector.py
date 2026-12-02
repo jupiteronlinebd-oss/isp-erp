@@ -79,6 +79,39 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual(post.call_args.kwargs["lease"], "l")
                 self.assertEqual(post.call_args.kwargs["revision"], 9)
 
+    def test_probe_failure_diagnostics_are_allowlisted_without_raw_stderr(self):
+        p = {**self.policy, "job": {**self.policy["job"], "operation": "probe"},
+             "profile": {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
+                         "health.uptime": {"oid": "1.3.6.1.2.1.1.3.0"}}}
+        secrets = {"ro": self.secrets["rw"]}
+        for stderr, expected in (
+            ("Timeout: fixture-secret", "SNMP timeout"),
+            ("Authentication failure fixture-secret", "SNMP authentication failed"),
+            ("Unknown user fixture-secret", "Unknown SNMPv3 user"),
+            ("Decryption error fixture-secret", "SNMP decryption failed"),
+            ("Authorization error fixture-secret", "Device denied SNMP access"),
+            ("raw fixture-secret", "SNMP transport failed"),
+        ):
+            with self.subTest(stderr=stderr), patch.object(worker.subprocess, "run") as transport, \
+                    patch.object(worker, "post_read_result") as post:
+                transport.return_value.returncode = 1
+                transport.return_value.stderr = stderr
+                self.assertTrue(worker.execute(p, self.cfg, secrets))
+                transport.assert_called_once()
+                post.assert_called_once_with(self.cfg, "ack", revision=9, id="j", lease="l",
+                                             status="failed", result=expected)
+        for exc, expected in (
+            (RuntimeError("fixture-secret"), "Collector could not verify operation"),
+            (worker.subprocess.TimeoutExpired("fixture-secret", 4), "SNMP timeout"),
+            (ValueError("Device endpoint differs from approved local assignment"),
+             "Device endpoint differs from approved local assignment"),
+        ):
+            with self.subTest(exc=type(exc).__name__), patch.object(worker, "read_oid", side_effect=exc), \
+                    patch.object(worker, "post_read_result") as post:
+                self.assertTrue(worker.execute(p, self.cfg, secrets))
+                post.assert_called_once_with(self.cfg, "ack", revision=9, id="j", lease="l",
+                                             status="failed", result=expected)
+
     def test_explicit_probe_defaults_do_not_enable_recurring_observations(self):
         defaults = {"health.description": {"oid": "1.3.6.1.2.1.1.1.0"},
                     "health.uptime": {"oid": "1.3.6.1.2.1.1.3.0"}}

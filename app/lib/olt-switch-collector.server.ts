@@ -63,7 +63,8 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  const job=await db.prepare("SELECT operation FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=? AND lease=? AND revision=?").bind(t,id,b.id,b.lease,d.revision).first<{operation:string}>();
  if(!job)return unavailable(409,"Lease expired.");
  if(job.operation!=="probe")return unavailable(403,"SNMP is read-only; verify any historical write independently.");
- const report=b.status==="failed"?"Collector could not verify operation":str(b.result,240);
+ const reasons=["SNMP timeout","SNMP authentication failed","SNMP decryption failed","Unknown SNMPv3 user","SNMP transport failed","Device denied SNMP access","Probe verification failed","Device endpoint differs from approved local assignment"];
+ const report=b.status==="failed"?(typeof b.result==="string"&&reasons.includes(b.result)?b.result:"Collector could not verify operation"):str(b.result,240);
  if(b.status==="verified"&&!report)return fail();
  // Keep the original lease on terminal read-only probes as a receipt binding.
  // An identical normalized ACK can recover a lost reply, including after

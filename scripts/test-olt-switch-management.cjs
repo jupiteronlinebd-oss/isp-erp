@@ -161,6 +161,25 @@ const status=n=>e=>e instanceof Response&&e.status===n;
  } finally {db.batch=originalBatch;raw.prepare('UPDATE network_olt_switches SET revision=2 WHERE id=?').run(id)}
  assert.deepEqual(probeRow(),expiredReceipt);
  assert.equal(raw.prepare("SELECT status FROM network_olt_operations WHERE id=?").get(spec.request_id).status,"running");
+ // Preserve the main branch's safe connectivity diagnostics without accepting
+ // raw credential/transport details, or rewriting an immutable terminal ACK.
+ for(const [request_id,result,expected] of [
+  ['probe-failure-01','SNMP authentication failed','SNMP authentication failed'],
+  ['probe-failure-02','raw fixture-secret','Collector could not verify operation'],
+  ['probe-failure-03',['SNMP timeout'],'Collector could not verify operation'],
+ ]) {
+  await mutate(env,s,id,'test-snmp',{revision:2,request_id});
+  const failure=(await agent('poll')).job;
+  assert.equal(failure.id,request_id);
+  const receipt={id:failure.id,lease:failure.lease,status:'failed',result};
+  assert.deepEqual(await agent('ack',receipt),{accepted:true});
+  const row=()=>raw.prepare('SELECT * FROM network_olt_operations WHERE tenant_id=? AND device_id=? AND id=?').get(s.tenant,id,request_id);
+  const stored=row();
+  assert.equal(stored.result_text,expected);
+  assert.deepEqual(await agent('ack',receipt),{accepted:true});
+  await assert.rejects(agent('ack',{...receipt,result:'Device denied SNMP access'}),status(409));
+  assert.deepEqual(row(),stored);
+ }
  const fullBatch={sampled_at:at+2,onus:Array.from({length:100},(_,i)=>({key:'9.'+i,rx_power_dbm:-20}))};
  assert.deepEqual(await agent('telemetry',fullBatch),{accepted:true});
  const beforeReplay=beforeEqual();
