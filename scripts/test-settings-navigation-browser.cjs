@@ -10,6 +10,7 @@ async function run() {
       import {createRoot} from "react-dom/client";
       import {MemoryRouter,useLocation} from "react-router";
       import {PublishedMenu} from "./app/components/PublishedUi";
+      import {NetworkWorkspaceNav} from "./app/components/NetworkManagementNav";
       import {UnifiedSearchBar} from "./app/components/UnifiedSearchBar";
       import {CollectorSetupGuide} from "./app/components/CollectorSetupGuide";
       import {UiLanguageContext} from "./app/lib/ui-language-context";
@@ -20,14 +21,14 @@ async function run() {
         return <div className="j-shell" data-theme={window.fixture.mode}>
           <nav className="j-nav"><PublishedMenu items={defaultMenu()} lang={window.fixture.lang}/></nav>
           <header><UnifiedSearchBar aria-label="Global lookup"/></header>
-          <main><output>{pathname}</output><UnifiedSearchBar aria-label="Page lookup"/></main>
+          <main><output>{pathname}</output><NetworkWorkspaceNav items={defaultMenu()} allowed={()=>true} role="super_admin" permissions={["*"]} lang={window.fixture.lang}/><UnifiedSearchBar aria-label="Page lookup"/></main>
         </div>;
       }
       createRoot(document.getElementById("app")).render(<MemoryRouter initialEntries={["/modules/reports"]}><Shell/></MemoryRouter>);
     `},
-    bundle: true, write: false, platform: "browser", jsx: "automatic", define: {"process.env.NODE_ENV": '"production"'}
+    bundle: true, write: false, platform: "browser", jsx: "automatic", loader:{".css":"empty"}, define: {"process.env.NODE_ENV": '"production"'}
   }).outputFiles[0].text;
-  const css = ["theme-tokens","settings-workspace","unified-search"].map(name => fs.readFileSync("app/styles/"+name+".css","utf8")).join("\n");
+  const css = ["theme-tokens","settings-workspace","unified-search"].map(name => fs.readFileSync("app/styles/"+name+".css","utf8")).join("\n")+"\n"+fs.readFileSync("app/components/network-management-nav.css","utf8");
   const browser = await chromium.launch({headless:true});
   try {
     for (const [width,lang,mode] of [[390,"bn","dark"],[900,"en","light"],[1920,"en","dark"]]) {
@@ -60,21 +61,42 @@ async function run() {
       assert.equal(styles[0][0],"40px");
       const network=page.locator('details:has(> summary[data-menu-key="nav0.4"])');
       await network.locator(':scope > summary').click();
-      const groups=network.locator(':scope > .j-subnav > details > summary');
-      assert.deepEqual(await groups.evaluateAll(nodes=>nodes.map(n=>n.lastChild.textContent)),
-        lang==="bn"?["ডিভাইস","ডিসকভারি ও ম্যাপ","মনিটরিং","সেটিংস"]:["Devices","Discovery & Maps","Monitoring","Settings"]);
-      assert.equal(await network.locator('a').count(),18);
-      await network.locator('summary[data-menu-key="nav0.4.discovery"]').click();
-      const discovery=network.locator('a[href="/network/olt-router-discovery"]');
+      const networkLinks=network.locator(':scope > .j-subnav > a[data-network-section]');
+      assert.deepEqual(await networkLinks.evaluateAll(nodes=>nodes.map(n=>[n.getAttribute("href"),n.lastChild.textContent])),
+        lang==="bn"?[
+          ["/network/traffic-graphs","গ্রাফ"],["/network/packet-loss","পিং"],
+          ["/network/olt-dashboard","মনিটরিং"],["/network#olt-topology-details","FTTH GIS ম্যাপ"],
+          ["/network/devices","সব ডিভাইস"]
+        ]:[
+          ["/network/traffic-graphs","Graphs"],["/network/packet-loss","Ping"],
+          ["/network/olt-dashboard","Monitoring"],["/network#olt-topology-details","FTTH GIS Map"],
+          ["/network/devices","All Devices"]
+        ]);
+      assert.equal(await network.locator('a').count(),5);
+      assert.equal(await network.locator(':scope > .j-subnav > details').count(),0);
+      const engineLinks='a[href="/network/collector/ubuntu"],a[href="/network/collector"]';
+      assert.equal(await network.locator(engineLinks).count(),0);
+      assert.deepEqual(await settings.locator(engineLinks).evaluateAll(nodes=>nodes.map(n=>[n.getAttribute("href"),n.lastChild.textContent])),
+        lang==="bn"?[["/network/collector/ubuntu","কালেক্টর"],["/network/collector","ভেন্ডর MIB"]]
+          :[["/network/collector/ubuntu","Collector"],["/network/collector","Vendor MIB"]]);
+      const devices=network.locator('a[href="/network/devices"]');
+      await devices.click();
+      await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/network/devices");
+      assert.equal(await devices.getAttribute("aria-current"),"page");
+      const deviceWorkspace=page.locator('[data-network-workspace="nav0.4.devices"]');
+      const discovery=deviceWorkspace.locator('a[href="/network/olt-router-discovery"]');
       await discovery.click();
       await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/network/olt-router-discovery");
       assert.equal(await discovery.getAttribute("aria-current"),"page");
-      await network.locator('summary[data-menu-key="nav0.4.monitoring"]').click();
-      assert.equal(await network.locator('a[href="/modules/mikrotik/telemetry/live"],a[href="/network/devices"]').count(),0);
-      const ping=page.locator('a[href="/network/packet-loss"]');
+      assert.equal(await deviceWorkspace.locator('a[aria-current="page"]').count(),1);
+      assert.equal(await devices.getAttribute("aria-current"),"page");
+      assert.equal(await network.locator('a[href="/modules/mikrotik/telemetry/live"],a[href="/modules/mikrotik/telemetry/setup"],a[href="/network/olt-router-discovery"]').count(),0);
+      const ping=network.locator('a[href="/network/packet-loss"]');
       await ping.click();
       await page.waitForFunction(()=>document.querySelector("output")?.textContent==="/network/packet-loss");
       assert.equal(await ping.getAttribute("aria-current"),"page");
+      assert.equal(await network.locator('a[aria-current="page"]').count(),1);
+      assert.equal(await page.locator('[data-network-workspace="nav0.4.ping"] a[href="/network/packet-loss"]').getAttribute("aria-current"),"page");
       const links=await page.locator(".j-nav a").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("href")));
       assert.equal(links.length,new Set(links).size);
       await page.close();
