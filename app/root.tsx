@@ -120,6 +120,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       return !!(config.portal_enabled||config.app_enabled);
     }).catch(()=>false);
   }
+  if(!showNocDesk&&(isAdmin||hasPermission(session,"network.view")||hasPermission(session,"network.manage"))){
+    showNocDesk=await import("./lib/customer-router-support.server").then(async support=>!!(await support.readCustomerRouterSupportSettings(env)).enabled).catch(()=>false);
+  }
   const devicesVisible=await import("./lib/device-workspace.server").then(m=>m.deviceWorkspaceVisible(env,session)).catch(()=>false);
   const mikrotikVisible=await import("./lib/enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace"));
   const hardware=await import("./lib/hardware-permissions.server").then(m=>m.hardwareAccess(env.DB,session)).then(a=>(Object.keys(hardwareRights) as HardwareRight[]).filter(r=>(mikrotikVisible||!r.startsWith("mikrotik."))&&hardwareAllowed(a,r))).catch(()=>[] as HardwareRight[]);

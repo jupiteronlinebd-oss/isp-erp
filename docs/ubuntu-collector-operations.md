@@ -18,6 +18,13 @@ In **Switch/OLT → SNMP polling settings & live test**, the LAN/VPN path uses t
 
 ## Continuous SNMP reads on the installed host
 
+For an optional customer-router TR-069 server, see the dedicated
+[`GenieACS first-install package`](../packages/genieacs-server/README.md).
+Once provisioned with the updated node agent, its named `genieacs` service is
+managed by the existing passkey-protected Start/Stop/Restart controls. It is not
+an ephemeral Container Hub slot and cannot be installed by the generic instance
+creation action. Systemd state and actual ACS/router readiness are distinct.
+
 Open **Ubuntu Collector → Live Inspector & Controls**, select the switch or OLT, and open **Oracle Ubuntu · continuous SNMP read**. An installation Super Admin with device edit access can reuse the saved v2c or v3 authPriv read credential for a switch or OLT. Enter the device's management IPv4 and UDP port reachable through the host's permitted private LAN or CHR/VPN, plus its independently verified sysName and sysObjectID. Choose **Start Oracle polling**. A device with a separately enrolled inspector collector keeps that assignment.
 
 The installed Oracle service fetches the ERP bundle on its existing cycle. It checks device identity and reads uptime. The inspector shows the last verified reading and retries a failed read on a later cycle. **Stop Oracle polling** revokes the assignment. A changed inspector revision or replaced host registration requires review. Previously accepted data has its own timestamp. Host service and CHR operations remain under **VPS nodes**.

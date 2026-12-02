@@ -17,6 +17,8 @@
     "typecheck": "npm run typegen && react-router typegen && tsc --noEmit",
     "test:appearance": "node --experimental-vm-modules scripts/test-erp-appearance-studio.mjs",
     "test:client-bulk-import": "node scripts/test-client-bulk-import.mjs && node scripts/test-client-import-browser.mjs",
+    "test:customer-router-support": "node scripts/test-customer-router-support.mjs && node scripts/test-customer-router-access.mjs && python3 scripts/test-customer-router-executor.py && python3 scripts/test-collector-node.py && node scripts/test-collector-host-control.cjs && node scripts/test-support-assistant.mjs && npm run test:genieacs-server",
+    "test:customer-router-browser": "node scripts/test-customer-router-browser.cjs",
     "test:hrm-weekly-off": "node scripts/test-hrm-weekly-off.mjs && python3 scripts/test-hrm-weekly-off-migration.py && node scripts/test-hrm-absence.mjs && npm run test:hrm-device-status && node scripts/test-hrm-punch-state.mjs && npm run test:hrm-private-staff && python3 scripts/test-hrm-staff-security-migrations.py",
     "test:hrm-device-status": "node scripts/test-hrm-device-status.mjs && python3 scripts/test-hrm-device-migration.py",
     "test:hrm-private-staff": "node scripts/test-hrm-private-staff.mjs && python3 scripts/test-hrm-employee-migrations.py",
@@ -24,7 +26,8 @@
     "test:hrm-staff-audit": "node scripts/test-hrm-erp-route-audit.mjs && python3 scripts/test-hrm-security-archive-migration.py",
     "prebuild": "node scripts/copy-ocr-assets.mjs && npm run test:payment-logo",
     "test:payment-logo": "node scripts/test-payment-logo-security.mjs",
-    "test:portable": "node scripts/test-portable-runtime.mjs"
+    "test:portable": "node scripts/test-portable-runtime.mjs",
+    "test:genieacs-server": "python3 scripts/test-genieacs-server.py && node --test scripts/test-genieacs-runtime.cjs"
   },
   "dependencies": {
     "@react-router/node": "^7.2.0",

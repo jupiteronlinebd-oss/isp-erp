@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "cwmp_bind": "127.0.0.1",
+  "cwmp_port": 7547,
+  "nbi_port": 7557,
+  "cwmp_workers": 1,
+  "nbi_workers": 1,
+  "mongo_memory_mb": 1024,
+  "service_memory_mb": 256,
+  "minimum_free_memory_mb": 2048,
+  "minimum_free_disk_mb": 8192,
+  "deployment_id": "b9949115-2f56-4e76-ae34-d5b162116346",
+  "erp_origin": "https://erp.example.invalid",
+  "acs_url": "https://acs.example.invalid:7547",
+  "tls_cert": "/etc/ssl/acs/fullchain.pem",
+  "tls_key": "/etc/ssl/acs/privkey.pem"
+}

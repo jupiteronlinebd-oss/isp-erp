@@ -344,13 +344,14 @@ export default function CollectorHosts() {
                   nodeServices
                     .filter((service) => installed.includes(service))
                     .map((service) => (
-                      <fieldset key={service}>
+                      <fieldset key={service} data-section-key={`collector-service-${service}`}>
                         <legend>
                           {t(
                             {
                               chr: "MikroTik CHR",
                               collector: "Ubuntu collector service",
                               "messaging-bridge": "WhatsApp / SMS bridge",
+                              genieacs: "GenieACS · TR-069 server",
                             }[service],
                           )}
                         </legend>

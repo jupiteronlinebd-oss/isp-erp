@@ -3,6 +3,7 @@ import { Form, Link, useActionData, useLoaderData } from "react-router";
 import { getStaffSession,isSameOrigin } from "../lib/auth.server";
 import { assistantConfig,supportTenant,supportError,type SupportEnv } from "../lib/support-assistant.server";
 import { useUiLanguage } from "../lib/use-ui-language";
+import { CustomerRouterSupportSettings } from "../components/CustomerRouterSupport";
 
 async function administrator(env:SupportEnv,request:Request) {
   const user=await getStaffSession(env,request,false,{throwOnError:true});
@@ -40,7 +41,7 @@ export default function NetworkConnectors(){
   const {config:c,technicians,bindings}=useLoaderData<typeof loader>(),saved=useActionData<typeof action>();
   const {language}=useUiLanguage(),bn=language==="bn";
   return <main className="support-workspace"><nav aria-label="Settings"><Link to="/settings">Settings</Link> / <Link to="/settings/network-connectors" aria-current="page">Network &amp; Connectors</Link></nav>
-    <h1>Network &amp; Connectors</h1><Form method="post"><fieldset><legend>WiFi Password Change</legend>
+    <h1>Network &amp; Connectors</h1><CustomerRouterSupportSettings/><Form method="post"><fieldset><legend>WiFi Password Change</legend>
       <p>{bn?"প্রথমে GenieACS, তারপর ONU/CPE। কোনোটিতে সহায়তা না পেলে রাউটার গাইড ও টেকনিশিয়ানের টিকিট চালু থাকে।":"Try GenieACS, then ONU/CPE. Unsupported or unconfigured devices use the router guide and technician ticket."}</p>
       <label><input type="checkbox" name="acs" disabled={!bindings.acs} defaultChecked={!!c.acs_enabled&&bindings.acs}/> ACS / TR-069 (GenieACS) {bindings.acs?"":"· "+(bn?"সংযোগ স্থাপন করা হয়নি":"Adapter unconfigured")}</label>
       <label><input type="checkbox" name="cpe" disabled={!bindings.cpe} defaultChecked={!!c.cpe_enabled&&bindings.cpe}/> ONU / CPE Management API {bindings.cpe?"":"· "+(bn?"সংযোগ স্থাপন করা হয়নি":"Adapter unconfigured")}</label>

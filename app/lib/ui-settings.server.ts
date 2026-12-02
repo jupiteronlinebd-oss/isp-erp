@@ -57,7 +57,7 @@ export async function staffProjection(db:D1Database,staff:StaffSession,{revision
    if(staff.role==="admin"||staff.role==="super_admin")return true;
    // This page's loader authorizes any permitted graph category; the Worker
    // intentionally has no single permission for it.
-   if(path==="/support/noc")return staff.role==="technician"||hasPermission(staff,"tickets.manage");
+   if(path==="/support/noc")return staff.role==="technician"||hasPermission(staff,"tickets.manage")||hasPermission(staff,"network.view")||hasPermission(staff,"network.manage");
    if(path==="/network/olt-switch")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
    if(path==="/network/traffic-graphs")return ["mikrotik","olt","switch"].some(type=>hasPermission(staff,"network."+type+".view"));
    const p=permissionFor?.(path,"GET");
