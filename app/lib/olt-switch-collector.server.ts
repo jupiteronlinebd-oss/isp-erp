@@ -65,7 +65,10 @@ export async function collector(env:OltEnv,req:Request,b:Input){
  // queue mutation above uses the same current authorization predicate.
  if(results.length!==5||results.some(r=>r.success!==true)||(results[4].results[0] as {authorized?:unknown}|undefined)?.authorized!==1)return unavailable(409,"Device settings changed.");
  const job=results[3].results[0];
- return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile,...(job?.operation==="probe"?{probe_profile:{...probeDefaults,...profile}}:{}),envelope,job:job?{...job,lease}:null};
+ // Keep the original probe profile contract for installed legacy collectors.
+ // Updated collectors use telemetry_profile to avoid treating probe-only defaults as recurring observations.
+ const probeProfile=job?.operation==="probe"?{...probeDefaults,...profile}:null;
+ return {interval,revision:d.revision,host:d.host,port:d.snmp_port,version:d.snmp_version,profile:probeProfile??profile,...(probeProfile?{probe_profile:probeProfile,telemetry_profile:profile}:{}),envelope,job:job?{...job,lease}:null};
  }
  if(b.revision!==d.revision)return unavailable(409,"Device settings changed.");
  // A legacy collector may still request authorization; never grant it.

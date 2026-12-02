@@ -168,8 +168,9 @@ const status=n=>e=>e instanceof Response&&e.status===n;
   raw.prepare('UPDATE network_olt_switches SET oid_profile=? WHERE id=?').run('{}',id);
   await mutate(env,s,id,'test-snmp',{revision:2,request_id:'probe-00112233'});
   const probePolicy=await agent('poll');
-  assert.deepEqual(probePolicy.profile,{});
+  assert.deepEqual(probePolicy.profile,probeDefaults); // Installed collectors still read this field.
   assert.deepEqual(probePolicy.probe_profile,probeDefaults);
+  assert.deepEqual(probePolicy.telemetry_profile,{});
   probe=probePolicy.job;
   assert.equal(probe.operation,'probe');
   assert.equal(raw.prepare('SELECT oid_profile FROM network_olt_switches WHERE id=?').get(id).oid_profile,'{}');

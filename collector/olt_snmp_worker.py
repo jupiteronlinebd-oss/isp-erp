@@ -514,12 +514,13 @@ def cycle(cfg, journal=None):
     credentials=unseal(cfg,policy["envelope"])
     if policy.get("job"):
         execute(policy,cfg,credentials,journal)
-    if credentials.get("ro") is not None and policy["profile"]:
+    telemetry_profile=policy.get("telemetry_profile",policy["profile"])
+    if credentials.get("ro") is not None and telemetry_profile:
         stamp=int(time.time())
         with private_session(policy["version"],credentials["ro"]) as env:
             verify_pinned_identity(policy, cfg, env)
             try:
-                health,ports,onus=observation(policy,cfg,env)
+                health,ports,onus=observation({**policy,"profile":telemetry_profile},cfg,env)
             except (Unreachable,subprocess.TimeoutExpired):
                 deliver_telemetry(cfg,journal,[{"revision":policy["revision"],"sampled_at":stamp,"health":{"oper_status":"offline"}}])
                 raise
