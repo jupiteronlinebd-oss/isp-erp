@@ -43,8 +43,10 @@ jobs:
         run: |
           node scripts/test-client-roster-ui.cjs
           node scripts/test-billing-status-action.mjs
-      - name: Render actual Client and Billing pages at desktop and phone widths
-        run: node scripts/test-client-roster-browser.cjs
+      - name: Render Client, Billing and Monitoring lists and private photo zoom
+        run: |
+          node scripts/test-client-roster-browser.cjs
+          node scripts/test-roster-photo-browser.cjs
       - name: Save synthetic-data visual review evidence
         if: always()
         uses: actions/upload-artifact@v4

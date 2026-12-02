@@ -115,6 +115,8 @@ sqlite.exec(`
   (3,101,2,9999,0,0,'completed'),(4,101,1,9000,0,0,'failed'),(5,101,1,9000,0,0,'rejected'),
   (6,102,1,100,0,0,'COMPLETED'),(7,103,1,900,0,0,'completed'),(8,104,1,1110,0,0,'completed'),
   (9,301,3,300,0,0,'pending'),(10,401,4,400,0,20,'completed');
+ ALTER TABLE customers ADD COLUMN customer_photo_key TEXT;
+ UPDATE customers SET customer_photo_key='customers/private-fixture-photo-key' WHERE id IN (1,2);
  ALTER TABLE customers ADD COLUMN expire_date TEXT;
  ALTER TABLE payments ADD COLUMN payment_method TEXT;
  ALTER TABLE payments ADD COLUMN payment_date TEXT;
@@ -308,6 +310,72 @@ assert.equal(data.observations.get(1).download_bps,200_000);
 data=await read([1,2],false);
 assert.equal(data.observations.get(2).live_pppoe_ip,null,'Recheck scope even with a foreign ID supplied internally');
 assert.equal(data.observations.get(1).allocated_ip,null);
+// Explicit source field policy must protect loader JSON, filters and summary
+// aggregates, not only the optional modal button. Exercise actual fresh
+// accounting so an empty fixture cannot hide an IP/rate disclosure regression.
+for(const list of ['clients','billing'])for(const label of ['Server','M.Status / Last Seen'])for(const policy of ['saved','published']){
+ const field='c'+columnNames[list].indexOf(label),resource=list+'.'+field;
+ const grant=policy==='saved'?'fixture.network.read':'ui.resource.column.'+resource+'.view';
+ if(policy==='saved'){
+  const items=plain(initialItems(list));items.find(item=>item.id===field).permission=grant;
+  sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ }else{
+  sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables:[{key:list,columns:[{key:field,label:{en:label,bn:label},visible:true}]}]}));
+  sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+  sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ }
+ principal=actor(100,'staff',['customers.view','network.nms.view']);queries=[];
+ const denied=await call();
+ assert.equal(denied.canViewNetwork,false,list+' '+label+' '+policy+' blocks accounting');
+ assert.ok(denied.clients.every(client=>!('network' in client)),'Denied observations are absent from serialized loader rows');
+ assert.ok(queries.every(query=>!query.sql.includes('network_pppoe_sessions')&&!query.sql.includes('network_pppoe_usage_samples')),'Denied fields do not trigger accounting reads');
+ if(label==='Server'){
+  assert.equal(denied.canViewServer,false);assert.deepEqual(plain(denied.options.servers),[]);
+  assert.ok(denied.clients.every(client=>!('server_name' in client)),'Denied server labels are not projected');
+  await assert.rejects(call('?server=North+server'),error=>error.status===403,'Denied server filter fails closed');
+ }else{
+  assert.equal(denied.canViewConnection,false);
+  assert.equal(denied.stats.total,2);assert.equal(denied.stats.online,null);assert.equal(denied.stats.offline,null);assert.equal(denied.stats.unknown,null);
+  assert.ok(denied.clients.every(client=>['live_status','last_checked_at','online_since','offline_since'].every(key=>!(key in client))),'Denied connection evidence is not projected');
+  await assert.rejects(call('?status=online'),error=>error.status===403,'Denied status filter cannot infer connection counts');
+ }
+ assert.equal(denied.clients.find(client=>client.id===1).roster_has_photo,true,'Authorized portrait remains available beside denied network fields');
+ assert.ok(!JSON.stringify(denied).includes('private-fixture-photo-key'),'Private R2 keys never enter the loader payload');
+ principal.permissions.push(grant);
+ const allowed=await call();assert.equal(allowed.canViewNetwork,true);
+ assert.equal(allowed.clients.find(client=>client.id===1).network.live_pppoe_ip,'192.0.2.1');
+ assert.equal(allowed.clients.find(client=>client.id===1).network.download_bps,200000);
+ sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+ sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+}
+principal=actor(100);
+assert.equal((await call()).clients.find(client=>client.id===1).network.live_pppoe_ip,'192.0.2.1','Default read-only customers.view monitoring retains approved basic observations');
+console.log('PASS monitoring source field grants: 8 saved/published denial cases; serialized observations, source options, filters and counts; read-only defaults preserved.');
+// Photo presence inherits Customer Name grants from both source layouts.
+// A hidden identity must not cause even a private-photo metadata query.
+for(const list of ['clients','billing'])for(const policy of ['saved','published']){
+ const field='c'+columnNames[list].indexOf('Customer Name'),resource=list+'.'+field;
+ const grant=policy==='saved'?'fixture.identity.read':'ui.resource.column.'+resource+'.view';
+ if(policy==='saved'){
+  const items=plain(initialItems(list));items.find(item=>item.id===field).permission=grant;
+  sqlite.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run('staff_list_layout_v1:'+list,JSON.stringify({version:2,revision:1,items}));
+ }else{
+  sqlite.prepare('INSERT OR REPLACE INTO erp_ui_revisions VALUES(1,?)').run(JSON.stringify({tables:[{key:list,columns:[{key:field,label:{en:'Customer Name',bn:'Customer Name'},visible:true}]}]}));
+  sqlite.exec('INSERT OR REPLACE INTO erp_ui_publication VALUES(1,1)');
+  sqlite.prepare('INSERT INTO erp_ui_capabilities VALUES(?,?,?)').run(resource,'column','view');
+ }
+ principal=actor(100);queries=[];const denied=await call();
+ assert.ok(denied.clients.every(client=>client.roster_has_photo===false),list+' '+policy+' identity denial suppresses photo flags');
+ assert.ok(queries.every(query=>!query.sql.includes('customer_photo_key')),'Denied identity does not query photo presence');
+ principal.permissions.push(grant);queries=[];const allowed=await call();
+ assert.equal(allowed.clients.find(client=>client.id===1).roster_has_photo,true,'Re-grant restores only scoped available photo metadata');
+ assert.equal(allowed.clients.find(client=>client.id===3).roster_has_photo,false,'Customers without a stored photo keep fallback');
+ assert.ok(!JSON.stringify(allowed).includes('private-fixture-photo-key'),'Re-grant never exposes the R2 object key');
+ sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:'+list);
+ sqlite.exec('DELETE FROM erp_ui_publication; DELETE FROM erp_ui_capabilities;');
+}
+console.log('PASS monitoring portraits: 4 saved/published identity denial cases skip photo lookup and clear photo flags.');
+
 // Search uses the same current-session identity as the display, across all
 // pages; MAC is the PPPoE caller ID, not a guessed ONU or router port.
 sqlite.prepare("UPDATE network_pppoe_sessions SET caller_id=? WHERE customer_id=1").run('AA-BB-CC-DD-EE-FF');
@@ -434,7 +502,7 @@ assert.equal((headers.match(/<th\b/g)||[]).length,9,'Monitoring uses the same ni
 assert.deepEqual([...headers.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
 for(const client of previewData.clients){
   const row=responsiveRows.find(html=>html.includes('data-client-id="'+client.id+'"'));
-  assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="ocm-status"'),'Identity and status in the same responsive row');
+  assert.ok(row.includes('class="ocm-identity"')&&row.includes('class="roster-photo-presence"'),'Identity and status in the same responsive row');
   assert.ok(row.includes('data-roster-group="package"')&&row.includes('Live PPPoE IP'),'Current network data stays in the responsive row');
   assert.equal((row.match(/class="ocm-rate"/g)||[]).length,1,'Download and upload share one compact row');
   assert.ok(row.includes('title="Download"')&&row.includes('title="Upload"')&&row.includes('class="ocm-traffic-meta"'),'Both named rate directions, freshness and graph remain available');
@@ -448,7 +516,10 @@ for(const client of previewData.clients){
   assert.equal((row.match(/role="switch"/g)||[]).length,1,'One permission-gated Internet switch per customer');
   assert.equal((row.match(/class="billing-status-action"/g)||[]).length,1,'One shared Paid/Due/Partial action beside the existing switch');
   assert.ok(row.includes('billing-status-button '+client.payment_status),'Real ledger status controls the shared button');
-  assert.ok(row.indexOf('class="billing-status-action"')<row.indexOf('class="ocm-status"'),'Actual connection status follows the payment button');
+  assert.equal((row.match(/class="roster-presence-dot /g)||[]).length,1,'One accessible connection symbol appears below the customer portrait');
+  assert.match(row,/class="roster-photo-presence"><span class="roster-presence-dot [^"]+" role="img" aria-label="(?:Online|Offline|Unknown)"/,'Presence remains labeled outside the photo button');
+  assert.ok(!row.includes('class="ocm-status"'),'Connection state is not duplicated next to the billing status');
+  assert.ok(row.includes('data-roster-group="details"'),'The existing row has a compact mobile Details disclosure');
   assert.ok(!row.includes('Receive Bill'),'No duplicate receive button');
 }
 assert.ok(responsiveRows.find(row=>row.includes('data-client-id="3"')).includes('Due ৳300'),'Pending payment remains Due in the actual SSR');
@@ -492,6 +563,14 @@ assert.ok(!restricted.includes('href="/network/accounting"'));
 assert.ok(!restricted.includes('role="switch"'),'Read-only staff never mount Internet command controls');
 assert.ok(!restricted.includes('class="billing-status-action"')&&!restricted.includes('Due ৳')&&!restricted.includes('Partial ৳'),'Financial visibility guard suppresses stale loader values too');
 assert.ok(!restricted.includes('class="ocm-expiry ')&&!restricted.includes('data-payment-method='),'Hidden financial group never reintroduces receipt or expiry metadata');
+for(const networkView of [false,true]){
+ routeData={...previewData,networkView,canViewServer:false,canViewConnection:false,canViewNetwork:false,canNetworkDetails:false,canSearchMac:false,canReadCompactOptical:false,canViewAllocatedIp:false};
+ const hiddenNetwork=renderPage();
+ assert.ok(!hiddenNetwork.includes('192.0.2.1')&&!hiddenNetwork.includes('192.0.2.99'),'Stale browser rows cannot redisplay denied live or allocated addresses');
+ assert.ok(!hiddenNetwork.includes('North server')&&!hiddenNetwork.includes('name="server"'),'Denied server labels and filters stay hidden in either view');
+ assert.ok(!hiddenNetwork.includes('name="status"')&&!hiddenNetwork.includes('client-monitoring-status-online'),'Denied connection filters and totals stay hidden');
+ assert.ok(!hiddenNetwork.includes('class="roster-presence-dot ')&&!hiddenNetwork.includes('class="ocm-rate"'),'Denied connection state and speeds stay hidden despite cached rows');
+}
 routeData={...previewData,canViewExpiry:false,canViewPaymentMetadata:false};
 const hiddenMetadata=renderPage();
 assert.ok(!hiddenMetadata.includes('class="ocm-expiry ')&&!hiddenMetadata.includes('data-payment-method='),'Individual metadata gates also protect stale browser loader fields');

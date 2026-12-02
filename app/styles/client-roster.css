@@ -46,7 +46,7 @@
     calc() cell widths can fall back to equal columns in fixed table layout. */
  .client-roster-table [data-roster-list="billing"][data-roster-group="payment"]{width:220px}
  .client-roster-table [data-roster-list="billing"][data-roster-group="network"]{width:110px}
- .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-avatar{width:30px;height:30px;font-size:11px}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-avatar{width:40px;height:40px;font-size:13px}
  .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-identity{gap:7px}
  .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-identity a{font-size:12px;line-height:1.25}
  .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] :is([data-list-col="c0"],[data-list-col="c1"])>.roster-field-value{display:flex;align-items:center;gap:2px;line-height:16px;min-width:0}
@@ -59,7 +59,7 @@
     Saved custom labels/layouts keep their field label. */
  .client-roster-table [data-roster-list="billing"][data-roster-order="default"][data-roster-group="payment"]>.roster-group-content>[data-list-col="c10"]>.roster-field-label{display:none}
 }
-.roster-name{font-size:12px;font-weight:750;line-height:1.25;color:var(--roster-ink)!important}.roster-identity{display:flex;align-items:center;gap:7px;min-width:0}.roster-avatar{position:relative;display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;border-radius:50%;background:linear-gradient(145deg,#dcecff,#c6defe);color:#1452a5;font-weight:800;font-size:11px}.roster-presence-dot{position:absolute;right:-1px;bottom:0;width:8px;height:8px;border:2px solid var(--roster-paper);border-radius:50%;background:#8b98a8}.roster-presence-dot.online{background:#15934a}.roster-presence-dot.offline{background:#e84c5c}
+.roster-name{font-size:12px;font-weight:750;line-height:1.25;color:var(--roster-ink)!important}.roster-identity{display:flex;align-items:center;gap:7px;min-width:0}.roster-avatar{position:relative;display:grid;place-items:center;flex:0 0 40px;width:40px;height:40px;border-radius:50%;background:linear-gradient(145deg,#dcecff,#c6defe);color:#1452a5;font-weight:800;font-size:11px}.roster-presence-dot{position:absolute;right:-1px;bottom:0;width:8px;height:8px;border:2px solid var(--roster-paper);border-radius:50%;background:#8b98a8}.roster-presence-dot.online{background:#15934a}.roster-presence-dot.offline{background:#e84c5c}
 .roster-code{font-size:10px;color:var(--roster-muted);font-variant-numeric:tabular-nums}.roster-package{display:inline-block;font-size:10px;font-weight:700;padding:2px 7px;background:color-mix(in srgb,var(--roster-paper),#2872ed 10%);color:var(--roster-ink);border-radius:20px}.roster-traffic{font-size:10px;line-height:1.4;color:var(--roster-muted);margin-top:4px}.roster-traffic.is-fresh{color:#138148}.roster-expiry{display:inline-flex;gap:4px;font-size:10px;color:#15803d}.roster-expiry.expired{color:#c52c48}
 .roster-extra{position:relative;margin-top:1px;font-size:10px}.roster-extra>summary{display:inline-flex;gap:4px;cursor:pointer;color:var(--roster-muted);font-size:9px;list-style:none}.roster-extra>summary:after{content:'⌄'}.roster-extra>div{position:absolute;z-index:30;top:100%;left:0;min-width:200px;max-width:min(300px,85vw);padding:10px;background:var(--roster-paper);border:1px solid var(--roster-edge);border-radius:9px;box-shadow:0 8px 30px #16315b20;display:grid;gap:7px}.roster-extra[open]>summary{color:#1764ed}
 .roster-sort{position:relative}.roster-sort>summary{cursor:pointer;list-style:none;display:flex;gap:4px;align-items:center;justify-content:space-between}.roster-sort nav{position:absolute;top:100%;left:0;z-index:40;display:grid;gap:5px;min-width:150px;padding:10px;background:var(--roster-paper);border:1px solid var(--roster-edge);border-radius:9px;box-shadow:0 8px 30px #16315b20}.roster-sort nav a{padding:5px;color:var(--roster-ink)}
@@ -89,7 +89,7 @@
 @media(min-width:1600px){.j-shell .j-content .client-roster-wrap .client-roster-table :is(th,td){font-size:12px;padding:7px 6px}.roster-name{font-size:13px}}
 @media(max-width:1200px){.roster-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}
  .j-shell .j-content .client-roster-wrap{border:0;background:transparent;overflow:visible}.j-shell .j-content .client-roster-wrap table.client-roster-table:is(.customer-table,.bl-table),.client-roster-wrap table.client-roster-table{display:block!important;table-layout:auto;width:100%!important;max-width:100%;min-width:0!important}.client-roster-table thead{display:none}.client-roster-table tbody{display:grid;gap:10px;width:100%;max-width:100%;min-width:0}.client-roster-table tbody>tr{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:10px 12px;padding:13px;background:var(--roster-paper);border:1px solid var(--roster-edge);border-radius:12px;width:100%;max-width:100%;min-width:0}
- .j-shell .j-content .client-roster-wrap .client-roster-table tbody td,.client-roster-table tbody td{display:block;width:auto!important;max-width:100%;min-width:0!important;padding:0!important;border:0!important;font-size:12px;background:transparent!important;line-height:1.4}.client-roster-table td.roster-group:before{content:attr(data-roster-label);display:block;font-size:9px;font-weight:700;color:var(--roster-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.25px}.client-roster-table td[data-roster-group="identity"]{grid-column:1/-1;padding-right:24px!important}.client-roster-table td[data-roster-group="identity"]:before{display:none}.client-roster-table td.roster-select{position:absolute;right:13px;top:15px}.client-roster-table input[type="checkbox"]{width:18px;height:18px}.roster-name{font-size:14px}.roster-avatar{width:34px;height:34px;flex-basis:34px;font-size:12px}.roster-code{font-size:11px}.roster-field-label{font-size:10px}.roster-group-content{gap:3px}.roster-package{font-size:11px}.roster-traffic,.roster-expiry{font-size:11px}
+ .j-shell .j-content .client-roster-wrap .client-roster-table tbody td,.client-roster-table tbody td{display:block;width:auto!important;max-width:100%;min-width:0!important;padding:0!important;border:0!important;font-size:12px;background:transparent!important;line-height:1.4}.client-roster-table td.roster-group:before{content:attr(data-roster-label);display:block;font-size:9px;font-weight:700;color:var(--roster-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.25px}.client-roster-table td[data-roster-group="identity"]{grid-column:1/-1;padding-right:24px!important}.client-roster-table td[data-roster-group="identity"]:before{display:none}.client-roster-table td.roster-select{position:absolute;right:13px;top:15px}.client-roster-table input[type="checkbox"]{width:18px;height:18px}.roster-name{font-size:14px}.roster-avatar{width:40px;height:40px;flex-basis:40px;font-size:13px}.roster-code{font-size:11px}.roster-field-label{font-size:10px}.roster-group-content{gap:3px}.roster-package{font-size:11px}.roster-traffic,.roster-expiry{font-size:11px}
  .client-roster-table td[data-roster-group="control"]{grid-column:1;min-height:70px;padding-top:8px!important;border-top:1px solid var(--roster-edge)!important}.client-roster-table td[data-roster-group="actions"]{grid-column:1/-1;padding-top:8px!important;border-top:1px solid var(--roster-edge)!important}.client-roster-table td[data-roster-group="custom"]{grid-column:1/-1}.client-roster-table td[colspan]{grid-column:1/-1;text-align:center}.j-shell .j-content .client-roster-table .list-row-tools{display:flex;gap:8px;flex-wrap:wrap}.j-shell .j-content .client-roster-table .list-row-tools>*{flex:1 1 120px}.j-shell .j-content .client-roster-table .list-row-tools :is(a,button,summary){min-height:36px;font-size:11px!important;display:flex;align-items:center;justify-content:center}.j-shell .j-content .client-roster-table [data-roster-group="control"] button[role="switch"]{width:100px;min-height:36px;height:36px!important}.j-shell .j-content .client-roster-table .billing-status-button{min-height:38px}.roster-extra>div{position:static;min-width:0;max-width:none;box-shadow:none;margin-top:5px}.roster-extra>summary{font-size:10px;min-height:22px;align-items:center}
  .j-shell .j-content .roster-menu-panel>:is(a,button){min-height:40px!important;justify-content:flex-start!important}
  .client-roster-table .bl-copy{width:22px;min-height:22px}
@@ -159,3 +159,84 @@
 .client-diagnostic-footer button:first-child{background:var(--jos-action,#1769c6);color:var(--jos-action-text,#fff);border-color:transparent}
 .ocm-reference-client .client-network-trigger[data-menu-key="client-network-diagnostics"]{font-size:13px;font-weight:700;white-space:normal;line-height:1.4}
 @media(max-width:600px){.j-shell .client-diagnostics-dialog[open]{width:calc(100vw - 16px);max-height:94dvh}.client-diagnostics-dialog .roster-action-body{padding:12px}.client-diagnostics-dialog header strong{font-size:20px}.client-diagnostic-card{padding:10px}.client-diagnostics-dialog .client-network-rates{font-size:14px}.client-diagnostic-footer button{min-height:44px}.client-diagnostics-dialog .client-diagnostic-card dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Private portraits and same-page zoom use the existing scoped photo route.
+   Keep the connection observation below the image and outside the button. */
+.roster-photo{display:inline-flex;flex:none;flex-direction:column;align-items:center;gap:3px;max-width:100%}
+.roster-photo-presence{display:flex;justify-content:center;min-height:10px;line-height:1}
+.roster-photo-presence:has(>[data-list-col][style*="display: none"]){display:none}
+.roster-photo-presence .roster-presence-dot{position:static;display:block;width:10px;height:10px;box-sizing:border-box;border:1px solid var(--roster-paper);border-radius:50%;outline:1px solid color-mix(in srgb,var(--roster-ink),transparent 70%)}
+.roster-photo-trigger{border:0;padding:0;cursor:zoom-in;isolation:isolate}
+.roster-photo-trigger > img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;pointer-events:none}
+.roster-photo-trigger:focus-visible{outline:2px solid var(--jos-action,#174e90);outline-offset:3px}
+.roster-photo-dialog{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:fit-content;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:12px;border:1px solid var(--jos-line,#dce5f1);border-radius:14px;background:var(--jos-paper,#fff);color:var(--jos-ink,#142440);overflow:auto}
+.roster-photo-dialog::backdrop{background:rgba(9,17,31,.76)}
+.roster-photo-dialog>section{display:grid;gap:10px;min-width:0;justify-items:center}
+.roster-photo-title{display:block;max-width:100%;font-size:14px;line-height:1.4;text-align:center;overflow-wrap:anywhere}
+.roster-photo-dialog [role="status"]{margin:0;padding:12px;border-radius:8px;background:var(--jos-wash,#edf4ff)}
+.roster-photo-stage{position:relative;width:min(460px,calc(100vw - 62px),max(80px,calc(100dvh - 170px)));aspect-ratio:1;justify-self:center;border-radius:50%;overflow:hidden;background:var(--jos-wash,#edf4ff);touch-action:none;outline:none}
+.roster-photo-stage:focus-visible{outline:2px solid var(--jos-action,#174e90);outline-offset:3px}
+.roster-photo-dialog .roster-photo-full{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;transform-origin:center}
+.roster-photo-controls{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
+.roster-photo-controls button{min-width:44px;min-height:44px;padding:4px 10px;border:1px solid var(--jos-line,#728198);border-radius:8px;background:var(--jos-wash,#edf4ff);color:var(--jos-ink,#142440);font:inherit;font-weight:750;cursor:pointer}
+.roster-photo-controls button:disabled{opacity:.52;cursor:default}
+.roster-sync-result{margin:8px 0;font-size:13px;font-weight:600;color:var(--jos-ink,#142440)}
+.roster-sync-result[data-state="error"]{color:var(--connection-negative,#b4232c)}
+.roster-sync-result[data-state="success"]{color:var(--connection-positive,#15803d)}
+
+/* Put the larger portrait beside the original three identity lines; adding a
+   photo must not add another vertical block to every desktop row. */
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content{display:grid;grid-template-columns:40px minmax(0,1fr);column-gap:7px;row-gap:1px;align-items:center}
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content>[data-list-col="c2"],
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content>[data-list-col="c2"]>.roster-field-value,
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"] .roster-identity{display:contents}
+/* The flattened field has no paint box; retain its saved paper on the visible
+   identity content, while keeping the photo and metadata in the same grid. */
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content>[data-list-col="c2"][data-list-paper] :is(.roster-name,.roster-photo,.roster-optical-link,.bl-optical-link){background:var(--list-background)}
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"] .roster-photo{grid-column:1;grid-row:1/span 3;align-self:start}
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"] .roster-name{grid-column:2;grid-row:1}
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content>[data-list-col="c1"]{grid-column:2;grid-row:2}
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content>[data-list-col="c0"]{grid-column:2;grid-row:3}
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"] :is(.roster-optical-link,.bl-optical-link),
+.client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content>.roster-extra{grid-column:1/-1;grid-row:auto}
+@media(min-width:1201px){.client-roster-table [data-roster-list="billing"][data-roster-group="identity"]{width:190px}}
+
+/* The approved compact summary retains live speed/graph, payment, expiry,
+   ON/OFF and Action. Details reveals the same mounted optional fields. */
+.roster-mobile-details-cell,.roster-mobile-expand{display:none}
+@media screen and (max-width:600px){
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand){gap:6px 9px;padding:9px 10px;border-radius:10px}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand[aria-expanded="false"])>td:is([data-roster-group="contact"],[data-roster-group="network"],[data-roster-group="custom"]){display:none!important}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand[aria-expanded="false"]) :is(.roster-optical-link,.bl-optical-link,.ocm-optical,.roster-extra){display:none!important}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand[aria-expanded="false"]) [data-roster-list="billing"][data-roster-group="payment"] [data-list-col="c16"],
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand[aria-expanded="false"]) :is(.ocm-payment-date,.ocm-payment-main .payment-method-badge){display:none!important}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand)>.roster-group:before{margin-bottom:2px;font-size:9px}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand) .roster-group-content{gap:2px}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand):not(:has([data-roster-order="custom"]))>td[data-roster-group="identity"]{order:0;padding-right:22px!important}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand):not(:has([data-roster-order="custom"]))>td[data-roster-group="package"]{order:1}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand):not(:has([data-roster-order="custom"]))>td[data-roster-group="payment"]{order:2}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand):not(:has([data-roster-order="custom"]))>td[data-roster-group="control"]{order:3;grid-column:1;min-height:0;padding-top:4px!important}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand):not(:has([data-roster-order="custom"]))>td[data-roster-group="status"]{order:4}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand):not(:has([data-roster-order="custom"]))>td[data-roster-group="actions"]{order:5;grid-column:1;padding-top:4px!important}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand)>td[data-roster-group="actions"]:before{display:none}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand):not(:has([data-roster-order="custom"]))>td.roster-mobile-details-cell{display:block;order:6;grid-column:2;padding-top:4px!important;border-top:1px solid var(--roster-edge)!important}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand):not(:has([data-roster-order="custom"]))>td:is([data-roster-group="contact"],[data-roster-group="network"],[data-roster-group="custom"]){order:7}
+ .j-shell .j-content .client-roster-table .roster-mobile-expand{display:flex;align-items:center;justify-content:center;gap:5px;width:100%;min-height:36px;padding:5px 7px;border:1px solid var(--roster-edge);border-radius:7px;background:var(--roster-paper);color:var(--jos-action,#1266ed);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+ .j-shell .j-content .client-roster-table .roster-mobile-expand:focus-visible{outline:2px solid var(--jos-action,#1266ed);outline-offset:2px}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand) .list-row-tools{gap:3px}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand) .list-row-tools>*{flex-basis:auto}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand) .list-row-tools :is(a,button,summary){min-height:36px!important;padding:4px 7px!important}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand[aria-expanded="false"]) .connection-actual-status{display:none}
+ .j-shell .j-content .client-roster-table tbody>tr:has(.roster-mobile-expand) .client-traffic-sparkline{height:18px}
+}
+@media print{.client-roster-table .roster-mobile-details-cell{display:none!important}}
+@media screen and (min-width:1600px){
+ .client-roster-table [data-roster-list="billing"][data-roster-order="default"][data-roster-group="identity"]{width:300px}
+ .client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content{grid-template-columns:40px minmax(0,1fr) minmax(0,1fr)}
+ .client-roster-table [data-roster-order="default"][data-roster-group="identity"] .roster-photo{grid-row:1/span 2}
+ .client-roster-table [data-roster-order="default"][data-roster-group="identity"] .roster-name{grid-column:2/-1}
+ .client-roster-table [data-roster-order="default"][data-roster-group="identity"]>.roster-group-content>[data-list-col="c0"]{grid-column:3;grid-row:2}
+}
+@media screen and (max-width:600px){
+ .j-shell .j-content .client-roster-table tbody>tr:has([data-roster-order="custom"])>td.roster-mobile-details-cell{display:block;grid-column:1/-1;padding-top:4px!important;border-top:1px solid var(--roster-edge)!important}
+}
