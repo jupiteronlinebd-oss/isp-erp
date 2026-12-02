@@ -27,7 +27,9 @@ monitor_token = "d" * 64
 fixture_username = "fixture-canonical-client"
 checkpoint_phases = frozenset({"legacy-monitor", "canonical-install", "canonical-create-default",
                                "canonical-disable", "canonical-enable", "inventory-601",
-                               "sessions-5000", "canonical-overlap", "canonical-monitor-graph"})
+                               "sessions-5000", "canonical-overlap", "canonical-monitor-graph",
+                               "canonical-cleanup", "canonical-seed-600", "canonical-initial-import",
+                               "canonical-foreign-token", "canonical-monitor-prefix", "canonical-reinstall"})
 active_checkpoint = None
 
 
@@ -171,6 +173,7 @@ class CanonicalFixture:
         self.batches = {}
         self.completed = []
         self.monitor_events = []
+        self.discovery_events = []
         self.graph_enabled = False
         self.hold_next_poll = False
         self.poll_entered = threading.Event()
@@ -319,6 +322,28 @@ class CanonicalFixture:
         self.acks.append(result)
         return {"success": True, "accepted": len(results), "failed": 0}
 
+    def discovery(self, body):
+        """The real optional endpoint accepts typed passive observations only."""
+        assert set(body) == {"records", "pppoe_bridge"}, "Exact native discovery envelope"
+        records, bridges = body["records"], body["pppoe_bridge"]
+        assert isinstance(records, list) and len(records) <= 128, "Bounded native discovery records"
+        assert isinstance(bridges, list) and len(bridges) <= 40, "Bounded native bridge observations"
+        fields = {"source", "address", "mac", "identity", "platform", "interface"}
+        identities = set()
+        for row in records:
+            assert isinstance(row, dict) and set(row) == fields, "Exact passive discovery fields"
+            assert all(isinstance(row[key], str) for key in fields), "String discovery fields"
+            assert row["source"] in {"arp", "lldp_mndp"}, "Known passive discovery source"
+            assert all(not re.search(r"[\x00-\x1f\x7f]", row[key]) for key in fields), "No control characters in discovery fields"
+            address = row["address"].split(".")
+            valid_address = len(address) == 4 and all(part.isascii() and part.isdigit() and 0 <= int(part) <= 255 for part in address)
+            valid_mac = re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", row["mac"])
+            assert valid_address or valid_mac, "A real passive IP or MAC observation is required"
+            identities.add((row["source"], row["mac"].upper() if valid_mac else row["address"], row["interface"]))
+        assert bridges == [], "The isolated guest has no actual active PPP session to invent bridge observations for"
+        self.discovery_events.append(body)
+        return {"success": True, "accepted": len(identities), "skipped": False, "accepted_pppoe_bridge": 0}
+
 
 canonical_fixture = CanonicalFixture()
 
@@ -410,6 +435,10 @@ class FixtureServer(http.server.SimpleHTTPRequestHandler):
                 elif self.path == "/api/mikrotik/agent/ack":
                     with canonical_fixture.lock:
                         response = canonical_fixture.ack(body)
+                elif self.path == "/api/mikrotik/agent/discovery":
+                    assert "application/json" in self.headers.get("Content-Type", "").lower(), "Discovery requires JSON"
+                    with canonical_fixture.lock:
+                        response = canonical_fixture.discovery(body)
                 elif self.path == "/api/network-ingest/7":
                     assert isinstance(body.get("event_type"), str), "Typed telemetry envelope"
                     if body["event_type"] == "traffic_sample":
@@ -457,16 +486,76 @@ guest = pexpect.spawn("qemu-system-x86_64", [
 prompt = r"\[admin@[^\]\r\n]+\]\s*>"
 errors = re.compile(r"(?im)^(?:script error:|syntax error|failure:|expected end of command|bad command name|input does not match|error:|.*\berror\(s\) in import file)")
 ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+maximum_serial_bytes = 240
+serial_file_count = 0
+observed_serial_bytes = 0
 
 
-def command(line, timeout=90):
-    guest.send(line + "\r")
-    guest.expect(prompt, timeout=timeout)
-    result = ansi.sub("", guest.before).replace("\r", "")
+def check_console_errors(result):
     match = errors.search(result)
     if match:
         start = result.rfind("#line", 0, match.start())
         raise AssertionError(repr(result[max(0, start, match.start() - 650):match.end() + 500]))
+
+
+def serial_roundtrip(line, deadline):
+    """Never paste a long program into RouterOS's emulated serial console."""
+    global observed_serial_bytes
+    size = len(line.encode("utf-8"))
+    assert size <= maximum_serial_bytes and "\n" not in line and "\r" not in line, "Short, single-line serial transport only"
+    observed_serial_bytes = max(observed_serial_bytes, size)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise pexpect.TIMEOUT("Native fixture command deadline expired")
+    guest.send(line + "\r")
+    guest.expect(prompt, timeout=remaining)
+    return ansi.sub("", guest.before).replace("\r", "")
+
+
+def execute_console(line, timeout=90):
+    """Keep each caller's deadline and program scope while avoiding UART paste limits."""
+    global serial_file_count
+    deadline = time.monotonic() + timeout
+    if len(line.encode("utf-8")) <= maximum_serial_bytes and "\n" not in line and "\r" not in line:
+        return serial_roundtrip(line, deadline)
+    serial_file_count += 1
+    filename = f"fixture-console-{serial_file_count:05d}.rsc"
+    source_path = served / filename
+    # The complete, unchanged source is closed before the isolated HTTP server
+    # can receive its fetch. No source body, key, or arbitrary path enters UART.
+    source_path.write_text(line + "\n", encoding="utf-8")
+    console_ready = False
+    completed = False
+    try:
+        fetched = serial_roundtrip(
+            f':put ([/tool fetch url=http://10.0.2.100/{filename} dst-path={filename} as-value]->"status")', deadline)
+        console_ready = True
+        check_console_errors(fetched)
+        assert "finished" in fetched, "Fixture source transfer must finish before import"
+        console_ready = False
+        result = serial_roundtrip(f"/import file-name={filename}", deadline)
+        console_ready = True
+        completed = True
+        return result
+    finally:
+        try:
+            # A lost prompt is a failed test, never permission to recover/login
+            # or send more commands into an unknown console state.
+            if console_ready:
+                try:
+                    removed = serial_roundtrip(f'/file remove [find where name="{filename}"]', deadline)
+                    check_console_errors(removed)
+                except BaseException:
+                    if completed:
+                        raise
+                    print("Fixture-only file cleanup unavailable after failed command", file=sys.stderr, flush=True)
+        finally:
+            source_path.unlink(missing_ok=True)
+
+
+def command(line, timeout=90):
+    result = execute_console(line, timeout=timeout)
+    check_console_errors(result)
     return result
 
 
@@ -481,9 +570,7 @@ def require_rejection(line, timeout=90):
     # Split the markers so a console echo of the input cannot satisfy either
     # assertion. The outer handler must catch the real installer's failure.
     wrapped = ':onerror fixtureRejected in={ ' + line + '; :put ("FIXTURE-" . "UNEXPECTED-SUCCESS") } do={ :put ("FIXTURE-" . "EXPECTED-REFUSAL") }'
-    guest.send(wrapped + "\r")
-    guest.expect(prompt, timeout=timeout)
-    result = ansi.sub("", guest.before).replace("\r", "")
+    result = execute_console(wrapped, timeout=timeout)
     assert "FIXTURE-EXPECTED-REFUSAL" in result and "FIXTURE-UNEXPECTED-SUCCESS" not in result, "Foreign installer input must throw before altering existing programs"
 
 
@@ -597,19 +684,24 @@ try:
     # fake agent (:put 1) intentionally is not an upgradeable canonical writer.
     # Remove only these owned fixtures after their restoration assertions pass.
     checkpoint("canonical-install", "started")
+    checkpoint("canonical-cleanup", "started")
     for name in (agent_name, monitor_name, "r5-test"):
         command(f'/system scheduler remove [find where name="{name}"]')
     for name in (agent_name, monitor_name, "r5-fixture"):
         command(f'/system script remove [find where name="{name}"]')
     require_output(':put ("fixture-secret-count=" . [/ppp secret print count-only])', "fixture-secret-count=0")
     require_output(':put ("fixture-default-count=" . [:len [/ppp profile find where name="default"]])', "fixture-default-count=1")
+    checkpoint("canonical-cleanup", "passed")
+    checkpoint("canonical-seed-600", "started")
     command(':for fixtureIndex from=1 to=600 do={ /ppp secret add name=("fixture-bulk-" . $fixtureIndex) password="FIXTURE-ONLY-DISABLED" service=pppoe profile=default disabled=yes }', timeout=120)
     require_output(':put ("fixture-secret-count=" . [/ppp secret print count-only])', "fixture-secret-count=600")
+    checkpoint("canonical-seed-600", "passed")
 
     disable_schedulers = "; ".join(
         f'/system scheduler disable [find where name="{name}"]' for name in (agent_name, monitor_name))
     # Execute the real one-line fetch/import/delete command. The receiver checks
     # its bearer and part/snmp query, and TLS uses the already trusted fixture CA.
+    checkpoint("canonical-initial-import", "started")
     require_output(canonical["command"] + "; " + disable_schedulers,
                    "ERP installer applied; check device receipts in ERP", timeout=150)
     for name, digest_key in ((agent_name, "controlDigest"), (monitor_name, "monitorDigest")):
@@ -621,6 +713,8 @@ try:
     # The tampering below affects only this disposable guest's synthetic source;
     # the exact original bytes and all schedulers must survive rejected imports.
     command(f':global fixtureOriginalControlSource [/system script get [find where name="{agent_name}"] source]; :global fixtureOriginalMonitorSource [/system script get [find where name="{monitor_name}"] source]; :global fixtureSchedulerDigest [:convert [:serialize to=json value=[/system scheduler print as-value] options=json.no-string-conversion] from=raw transform=sha512 to=hex]')
+    checkpoint("canonical-initial-import", "passed")
+    checkpoint("canonical-foreign-token", "started")
     foreign_control_token = "josmt_" + "e" * 64
     command(f'{{ :global fixtureOriginalControlSource; :local at [:find $fixtureOriginalControlSource "{control_token}"]; :if ([:typeof $at]!="num") do={{ :error "fixture_control_token_marker" }}; /system script set [find where name="{agent_name}"] source=([:pick $fixtureOriginalControlSource 0 $at] . "{foreign_control_token}" . [:pick $fixtureOriginalControlSource ($at+{len(control_token)}) [:len $fixtureOriginalControlSource]]); :global fixtureForeignControlDigest [:convert [/system script get [find where name="{agent_name}"] source] from=raw transform=sha512 to=hex] }}')
     require_rejection(canonical["command"], timeout=150)
@@ -630,7 +724,9 @@ try:
     with canonical_fixture.lock:
         assert canonical_fixture.installer_rejections == 1, "A foreign control token must reach the exact router's authenticated ownership proof and be denied"
     command(f':global fixtureOriginalControlSource; /system script set [find where name="{agent_name}"] source=$fixtureOriginalControlSource')
+    checkpoint("canonical-foreign-token", "passed")
 
+    checkpoint("canonical-monitor-prefix", "started")
     expected_monitor_endpoint = fixture_origin + "/api/network-ingest/7"
     foreign_monitor_endpoint = expected_monitor_endpoint + "0"
     command(f'{{ :global fixtureOriginalMonitorSource; :local at [:find $fixtureOriginalMonitorSource "{expected_monitor_endpoint}"]; :if ([:typeof $at]!="num") do={{ :error "fixture_monitor_endpoint_marker" }}; /system script set [find where name="{monitor_name}"] source=([:pick $fixtureOriginalMonitorSource 0 $at] . "{foreign_monitor_endpoint}" . [:pick $fixtureOriginalMonitorSource ($at+{len(expected_monitor_endpoint)}) [:len $fixtureOriginalMonitorSource]]); :global fixtureForeignMonitorDigest [:convert [/system script get [find where name="{monitor_name}"] source] from=raw transform=sha512 to=hex] }}')
@@ -639,6 +735,8 @@ try:
     require_output(f':global fixtureForeignMonitorDigest; :put ([:convert [/system script get [find where name="{monitor_name}"] source] from=raw transform=sha512 to=hex]=$fixtureForeignMonitorDigest)', "true")
     require_output(':global fixtureSchedulerDigest; :put ([:convert [:serialize to=json value=[/system scheduler print as-value] options=json.no-string-conversion] from=raw transform=sha512 to=hex]=$fixtureSchedulerDigest)', "true")
     command(f':global fixtureOriginalMonitorSource; /system script set [find where name="{monitor_name}"] source=$fixtureOriginalMonitorSource')
+    checkpoint("canonical-monitor-prefix", "passed")
+    checkpoint("canonical-reinstall", "started")
     require_output(canonical["command"] + "; " + disable_schedulers,
                    "ERP installer applied; check device receipts in ERP", timeout=150)
     verify_intervals("15s", "30s")
@@ -647,6 +745,7 @@ try:
         assert canonical_fixture.installer_proofs >= 1, "A legitimate reinstall must verify the old credential at the exact router endpoint"
     print("Native foreign-token and monitor-ID prefix-collision refusals preserved both script hashes and every scheduler", flush=True)
     print("Canonical1.24 real one-line TLS fetch/import/reinstall, source hashes and scheduler preservation passed", flush=True)
+    checkpoint("canonical-reinstall", "passed")
     checkpoint("canonical-install", "passed")
 
     # Native /ppp secret mutations are restricted to the synthetic name. There
@@ -808,6 +907,9 @@ try:
         assert len(traffic) > earlier_traffic, "The actual canonical graph:true callback must emit a typed traffic sample"
         assert traffic[-1]["rx_bps"] > 0 or traffic[-1]["tx_bps"] > 0, "Known fixture traffic must not be replaced by fabricated all-zero rates"
     print("Canonical overlap return and independently authenticated graph:true monitoring with real typed Ethernet rates passed", flush=True)
+    require_output(':put ("fixture-console-files=" . [:len [/file find where name~"^fixture-console-"]])', "fixture-console-files=0")
+    assert serial_file_count > 0 and observed_serial_bytes <= maximum_serial_bytes, "Long native programs use bounded fixture-file transport"
+    print(f"Serial-safe fixture transport passed: {serial_file_count} file-backed programs; maximum UART command {observed_serial_bytes} bytes", flush=True)
     checkpoint("canonical-monitor-graph", "passed")
 except pexpect.ExceptionPexpect:
     checkpoint(active_checkpoint, "failed")
