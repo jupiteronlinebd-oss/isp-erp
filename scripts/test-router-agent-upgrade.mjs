@@ -101,6 +101,22 @@ for(const field of ['"cpu_load"=$cpu','"free_memory"=$free','"total_memory"=$tot
  assert.ok(snapshotLine.includes(field),"Snapshot measurement keeps its real numeric type: "+field);
 for(const field of ["event_id","event_type","board_name","routeros_version","cpu_load","free_memory","total_memory"])
  assert.ok(snapshotLine.includes('"'+field+'"='),"Non-lowercase dictionary key follows RouterOS quoted-key syntax: "+field);
+const trafficLine=monitorProgram.split("\n").find(line=>line.trimStart().startsWith(":local trafficEvent "));
+assert.ok(trafficLine.trimStart().startsWith(':local trafficEvent [:serialize to=json value={')&&trafficLine.endsWith('options=json.no-string-conversion]'),
+ "Aggregate rates use native typed JSON so absent values cannot leave empty numeric literals");
+for(const field of ['"event_id"=("traffic-" . $eventBase)','"event_type"="traffic_sample"','"interface_name"="aggregate"','"rx_bps"=$trafficRx','"tx_bps"=$trafficTx'])
+ assert.ok(trafficLine.includes(field),"Aggregate traffic wire field remains explicit and typed: "+field);
+const trafficRead=monitorProgram.slice(monitorProgram.indexOf(':global jupiterTrafficRx ""'),monitorProgram.indexOf(trafficLine));
+for(const marker of [':global jupiterTrafficRx ""',':global jupiterTrafficTx ""',
+ ':local sampleRx $"rx-bits-per-second"',':local sampleTx $"tx-bits-per-second"',
+ ':set sampleRx $"received-bits-per-second"',':set sampleTx $"sent-bits-per-second"',
+ '[:typeof $trafficRx]="num"','[:typeof $trafficTx]="num"',
+ '($trafficRx>=0)','($trafficTx>=0)','($trafficRx<=1000000000000)','($trafficTx<=1000000000000)',
+ ':if ($trafficValid=true) do={'])
+ assert.ok(trafficRead.includes(marker),"Traffic is sent only after an available bounded numeric pair: "+marker);
+assert.ok(!monitorProgram.includes(':global jupiterTrafficRx 0')&&!monitorProgram.includes(':global jupiterTrafficTx 0'),
+ "An unavailable callback must not fabricate a zero-rate sample");
+assert.ok(monitorProgram.includes('} else={ :log warning "JOS ERP traffic_sample_unavailable" }'),"Missing rates leave a gap with a bounded diagnostic");
 assert.ok(monitorProgram.includes(':local token "'+monitorToken+'"'),"Existing independent telemetry credential is used only by its transport");
 assert.ok(monitorProgram.includes(':local controlToken "'+controlToken+'"'),"Discovery retains the canonical control credential");
 assert.ok(monitorProgram.includes('"Authorization: Bearer " . $controlToken'));
@@ -141,8 +157,12 @@ for(const marker of [':set ($byteCounters->$counterUser)',':set ($ipv6PrefixByUs
 assert.ok(pppoeProgram.includes(':set profileRows [/ppp profile print as-value'),"Native as-value profile rows already form a list");
 const referenceMonitor=monitorExports.buildMikrotikTelemetrySource(origin+"/api/network-ingest/23",monitorToken,"7");
 assert.ok(referenceMonitor.includes(':set peers ($peers,{')&&!referenceMonitor.includes(':set ($peers->[:len $peers])'),"Shared legacy/reference telemetry source is not rewritten");
+assert.ok(referenceMonitor.includes(':global jupiterTrafficRx 0')&&referenceMonitor.includes(':local trafficEvent (')&&!referenceMonitor.includes(':local trafficEvent [:serialize'),
+ "The traffic correction is confined to the canonical adapter; frozen legacy/reference source remains unchanged");
 const changedBoundary=loadGenerator(source,{"./mikrotik-telemetry-source":{...monitorExports,buildMikrotikTelemetrySource:(...args)=>monitorExports.buildMikrotikTelemetrySource(...args).replace(':set peers ($peers,{',':set changedPeers ($peers,{')}});
 assert.throws(()=>changedBoundary.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken),/Canonical telemetry row boundary changed/,"Canonical adaptation must stop if the protected source contract changes");
+const changedTrafficBoundary=loadGenerator(source,{"./mikrotik-telemetry-source":{...monitorExports,buildMikrotikTelemetrySource:(...args)=>monitorExports.buildMikrotikTelemetrySource(...args).replace(':global jupiterTrafficRx 0',':global changedTrafficRx 0')}});
+assert.throws(()=>changedTrafficBoundary.buildMikrotikRouterAgentInstaller(controlToken,origin,23,"monitor",monitorToken),/Canonical traffic source boundary changed/,"Canonical traffic adaptation must stop on a changed source boundary");
 assert.ok(!pppoeProgram.includes('error=$commandError'),"Raw command diagnostics must not expose a password");
 const kickStart=pppoeProgram.indexOf(':if ($operation="kick") do={');
 const kickEnd=pppoeProgram.indexOf('  } else={\n  :onerror commandError',kickStart);

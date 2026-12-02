@@ -44,7 +44,7 @@
 @media(min-width:1201px){
  /* Reserve actual table-column widths for the two payment lines. Percentage
     calc() cell widths can fall back to equal columns in fixed table layout. */
- .client-roster-table [data-roster-list="billing"][data-roster-group="payment"]{width:220px}
+ .client-roster-table [data-roster-list="billing"][data-roster-group="payment"]{width:232px}
  .client-roster-table [data-roster-list="billing"][data-roster-group="network"]{width:110px}
  .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-avatar{width:30px;height:30px;font-size:11px}
  .client-roster-table [data-roster-list="billing"][data-roster-group="identity"] .bl-identity{gap:7px}

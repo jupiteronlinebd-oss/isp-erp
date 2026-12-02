@@ -72,6 +72,7 @@ sql.exec(`PRAGMA foreign_keys=ON;
  CREATE TABLE mikrotik_router_connection_modes(router_id INTEGER,mode_key TEXT,enabled INTEGER,is_active_route INTEGER);
  CREATE TABLE router_maintenance_policies(tenant_id TEXT,router_id INTEGER,paused INTEGER);
  CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY AUTOINCREMENT,router_id INTEGER,customer_id INTEGER,operation TEXT CHECK(operation='sync'),status TEXT DEFAULT 'pending' CHECK(status IN('pending','claimed','completed','failed')),force_password INTEGER DEFAULT 0,attempt_count INTEGER DEFAULT 0,requested_at TEXT DEFAULT (datetime('now')),claimed_at TEXT,completed_at TEXT,last_error TEXT);
+ CREATE UNIQUE INDEX idx_mikrotik_agent_one_open_command ON mikrotik_agent_commands(router_id,customer_id) WHERE status IN ('pending','claimed');
  CREATE TABLE customer_audit_logs(id INTEGER PRIMARY KEY,customer_id INTEGER,actor_staff_id INTEGER,action TEXT,changes_json TEXT);
  CREATE TABLE customer_connection_state(customer_id INTEGER PRIMARY KEY,connection_status TEXT,status_source TEXT,offline_since TEXT,last_online_at TEXT,last_checked_at TEXT,last_session_id TEXT,updated_at TEXT,online_since TEXT);
  CREATE TABLE network_ingest_routers(id INTEGER PRIMARY KEY,mikrotik_router_id INTEGER,is_active INTEGER);
@@ -356,7 +357,11 @@ assert.equal(state(firstPlain).status,"claimed","A flattened dictionary cannot f
 const oneReceipt=await http("ack",{results:[flattened]});
 assert.equal(oneReceipt.status,200);assert.deepEqual(oneReceipt.body,{success:true,accepted:1,failed:0});assert.equal(state(firstPlain).status,"completed");
 assert.deepEqual((await http("ack",{results:[flattened]})).body,{success:true,accepted:0,failed:0},"An already completed ordinary command is not newly acknowledged");
-const thirdPlain=plainCommand(101);
+// The legacy four-field ACK intentionally lacks username/profile evidence, so
+// reconciliation has queued the current state. Claim that real follow-up rather
+// than creating a second open command forbidden by the production index.
+const thirdPlain=(await poll()).body.commands.find(command=>command.customer_id===101)?.id;
+assert.ok(thirdPlain,"legacy ACK reconciliation remains deliverable");
 const twoResults=[{id:thirdPlain,enabled:false,online:false,success:true,username:"array-one",profile:"0010"},{id:secondPlain,enabled:true,online:false,success:true,username:"array-two",profile:"0010"}];
 const twoReceipt=await http("ack",{results:twoResults});
 assert.equal(twoReceipt.status,200);assert.deepEqual(twoReceipt.body,{success:true,accepted:2,failed:0});
@@ -591,6 +596,44 @@ assert.match(state(failedFallbackId).last_error,/pppoe_router_action_failed/);
 assert.equal(sql.prepare("SELECT last_command_id FROM customer_mikrotik_agent_state WHERE customer_id=7000").get().last_command_id,fallbackCommand.id,"failed default add/readback cannot become a successful observed profile change");
 assert.ok(maxBatchStatements<20,"large snapshots use a bounded number of set-based SQL statements, not one prepared statement per customer");
 
+// Production enforces one open command per router/customer. Repeated historical
+// profile failures must not make an authenticated poll collide with that index,
+// replace current work, or revive older commands after a newer one completes.
+for(const id of [8001,8002,8003,8004,8005])insertCustomer.run(id,"profile-recovery-"+id);
+const profileError="Selected PPPoE profile is not in the latest profile sync";
+const historical=(customer,status="failed",error=profileError)=>Number(sql.prepare("INSERT INTO mikrotik_agent_commands(router_id,customer_id,operation,status,attempt_count,completed_at,last_error) VALUES(5,?,'sync',?,1,datetime('now'),?)").run(customer,status,error).lastInsertRowid);
+const repeatedHistory=Array.from({length:10},()=>historical(8001));
+const busyHistory=historical(8002),busyCurrent=historical(8002,"pending",null);
+const completedHistory=historical(8003),completedCurrent=historical(8003,"completed",null);
+const unrelatedHistory=historical(8004),unrelatedCurrent=historical(8004,"failed","pppoe_router_action_failed");
+const olderClaim=historical(8005,"claimed",null),newerFailed=historical(8005);
+sql.prepare("UPDATE mikrotik_agent_commands SET claimed_at=datetime('now'),completed_at=NULL WHERE id=?").run(olderClaim);
+const recoveryRows=()=>native(sql.prepare("SELECT id,customer_id,status,claimed_at,completed_at,last_error FROM mikrotik_agent_commands WHERE customer_id BETWEEN 8001 AND 8005 ORDER BY id").all());
+const beforeRecovery=recoveryRows();
+sql.prepare("INSERT INTO router_maintenance_policies(tenant_id,router_id,paused) VALUES(?,5,1)").run(tenant);
+assert.equal((await http("poll",{agent_version:"1.24"},"Bearer invalid")).status,401);
+assert.deepEqual(recoveryRows(),beforeRecovery,"unauthenticated requests cannot recover history");
+assert.equal((await poll({agent_version:"1.3"})).status,200);
+assert.deepEqual(recoveryRows(),beforeRecovery,"old agents cannot recover profile-warning commands");
+const recoveryPoll=await poll({agent_version:"1.24"});
+assert.equal(recoveryPoll.status,200,"ten failed profile commands must not violate the real unique queue index");
+assert.equal(recoveryPoll.body.commands.length,0,"paused router does not dispatch recovered work");
+const recoveredId=repeatedHistory.at(-1);
+assert.equal(state(recoveredId).status,"pending");
+for(const id of repeatedHistory.slice(0,-1))assert.equal(state(id).status,"failed","only the latest command can recover");
+for(const id of [busyHistory,completedHistory,unrelatedHistory])assert.equal(state(id).status,"failed","newer current or terminal work supersedes old failures");
+assert.equal(state(busyCurrent).status,"pending");assert.equal(state(completedCurrent).status,"completed");
+assert.equal(state(unrelatedCurrent).last_error,"pppoe_router_action_failed");
+assert.equal(state(olderClaim).status,"claimed");assert.equal(state(newerFailed).status,"failed","an older in-flight command also prevents recovery from creating another open command");
+const recoveredRows=recoveryRows();assert.equal((await poll({agent_version:"1.24"})).status,200);assert.deepEqual(recoveryRows(),recoveredRows,"repeated polls do not revive additional history");
+sql.prepare("DELETE FROM router_maintenance_policies WHERE tenant_id=? AND router_id=5").run(tenant);
+const recoveredCommand=(await poll({agent_version:"1.24"})).body.commands[0];
+assert.equal(recoveredCommand.id,recoveredId);assert.equal((await ack(receipt(recoveredCommand))).body.accepted,1);
+const currentCommand=(await poll({agent_version:"1.24"})).body.commands[0];assert.equal(currentCommand.id,busyCurrent);assert.equal((await ack(receipt(currentCommand))).body.accepted,1);
+assert.equal((await poll({agent_version:"1.24"})).body.commands.length,0,"successful latest receipts cannot replay superseded failures");
+for(const id of [...repeatedHistory.slice(0,-1),busyHistory,completedHistory,unrelatedHistory,newerFailed])assert.equal(state(id).status,"failed");
+
 console.log("PASS canonical Router Agent operations: strict explicit MAC/unbind, exact one-shot kick, atomic receipts, duplicate/stale/token/scope fences, old-agent compatibility, zero/one/multiple nested ACK/session/inventory rows, flattened-dictionary rejection and pause CAS; RouterOS execution remains unverified");
 console.log("PASS Agent batch protocol: 5,201 accounts/5,100 sessions, typed display-only summary, bounded byte/row pages, idempotent retries, complete atomic publication, rollback, stale/tenant/token/pause fences, and no partial-page offline or Kick authority");
 console.log("PASS batch races and fallback: token rotation, transaction-time policy/collection fences, newer ACK preservation, current mapping/incarnation continuity, exact fresh-uptime Kick receipt, capability-preserving deferral, and truthful verified-default profile ACK");
+console.log("PASS profile recovery: real one-open-command index, ten failed historical commands, authenticated capability gate, current pending/terminal preservation, and no replay after verified completion");

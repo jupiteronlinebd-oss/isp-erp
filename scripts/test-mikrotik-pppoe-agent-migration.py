@@ -240,7 +240,8 @@ optional_receipts = '${operationMetadata?"AND NOT EXISTS(SELECT 1 FROM mikrotik_
 assert optional_receipts in recovery_sql
 recovery_sql = recovery_sql.replace(optional_receipts, "AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id)")
 with sqlite3.connect(":memory:") as recovery:
-    recovery.execute("CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY, router_id INTEGER, status TEXT, claimed_at TEXT, completed_at TEXT, last_error TEXT)")
+    recovery.execute("CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY, router_id INTEGER, customer_id INTEGER NOT NULL, status TEXT, claimed_at TEXT, completed_at TEXT, last_error TEXT)")
+    recovery.execute("CREATE UNIQUE INDEX idx_mikrotik_agent_one_open_command ON mikrotik_agent_commands(router_id,customer_id) WHERE status IN ('pending','claimed')")
     recovery.execute("CREATE TABLE mikrotik_agent_command_metadata(command_id INTEGER PRIMARY KEY)")
     samples = [
         (1, 7, "failed", prefixes[0].upper() + " from router"),
@@ -254,7 +255,11 @@ with sqlite3.connect(":memory:") as recovery:
         (9, 7, "failed", ""),
         (10, 7, "failed", prefixes[0]),
     ]
-    recovery.executemany("INSERT INTO mikrotik_agent_commands VALUES(?,?,?,'claimed','completed',?)", samples)
+    # Each prefix case is an independent customer; use the real customer key
+    # and one-open-command constraint required by the production recovery SQL.
+    recovery.executemany("INSERT INTO mikrotik_agent_commands VALUES(?,?,?,?,'claimed','completed',?)",
+                         [(row_id, router_id, row_id, status, error)
+                          for row_id, router_id, status, error in samples])
     recovery.execute("INSERT INTO mikrotik_agent_command_metadata VALUES(10)")
     recovery.execute(recovery_sql, (7,))
     assert recovery.execute("SELECT id FROM mikrotik_agent_commands WHERE status='pending' ORDER BY id").fetchall() == [(1,), (2,), (8,)]
