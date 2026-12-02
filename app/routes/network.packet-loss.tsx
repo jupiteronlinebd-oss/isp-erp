@@ -12,15 +12,15 @@ type MetadataCoverage={records:number;source_ips:number;gateway_ips:number;desti
 export default function PacketLossReport(){
  const [showAdd,setShowAdd]=useState(false),[editingSiteId,setEditingSiteId]=useState<number|null>(null),[siteName,setSiteName]=useState(""),[siteAddress,setSiteAddress]=useState(""),[savedSites,setSavedSites]=useState<SavedSite[]>([]),[siteMessage,setSiteMessage]=useState(""),[siteSaveError,setSiteSaveError]=useState(false),[saving,setSaving]=useState(false);
  // Accept the newest settled read, and fence reads started before a successful save or cleanup.
- const siteLoadRevision=useRef(0),siteAppliedRevision=useRef(0);
- const loadSites=async()=>{const revision=++siteLoadRevision.current;try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json() as any;if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");if(revision<=siteAppliedRevision.current)return false;siteAppliedRevision.current=revision;setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;}catch(error){if(revision<=siteAppliedRevision.current)return false;siteAppliedRevision.current=revision;setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;}};
+ const siteLoadRevision=useRef(0),siteAppliedRevision=useRef(0),siteMutationFailed=useRef(false);
+ const loadSites=async()=>{const revision=++siteLoadRevision.current;try{const response=await fetch("/api/network-ingest/ping-targets",{cache:"no-store"});const data=await response.json() as any;if(!response.ok||!data.success)throw new Error(data.error||"Unable to load saved sites");if(!Array.isArray(data.targets))throw new Error("Invalid saved sites response");if(revision<=siteAppliedRevision.current)return false;siteAppliedRevision.current=revision;setSavedSites(data.targets);if(!siteMutationFailed.current){setSiteSaveError(false);setSiteMessage("");}return true;}catch(error){if(revision<=siteAppliedRevision.current)return false;siteAppliedRevision.current=revision;if(!siteMutationFailed.current){setSiteSaveError(true);setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");}return false;}};
  useEffect(()=>{loadSites();const timer=setInterval(loadSites,30000);return()=>{siteAppliedRevision.current=++siteLoadRevision.current;clearInterval(timer);}},[]);
 
- const beginSiteEdit=(site:SavedSite)=>{setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
- const beginSiteAdd=()=>{setEditingSiteId(null);setSiteName("");setSiteAddress("");setSiteMessage("");setShowAdd(true);};
+ const beginSiteEdit=(site:SavedSite)=>{siteMutationFailed.current=false;setEditingSiteId(site.id);setSiteName(site.name);setSiteAddress(site.address);setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
+ const beginSiteAdd=()=>{siteMutationFailed.current=false;setEditingSiteId(null);setSiteName("");setSiteAddress("");setSiteMessage("");setSiteSaveError(false);setShowAdd(true);};
  const addSite=async()=>{
   if(saving)return;
-  setSaving(true);setSiteMessage("");setSiteSaveError(false);
+  siteMutationFailed.current=false;setSaving(true);setSiteMessage("");setSiteSaveError(false);
   try{
    const isEdit=editingSiteId!==null;
    const response=await fetch("/api/network-ingest/ping-targets",{
@@ -39,7 +39,7 @@ export default function PacketLossReport(){
    // GET must keep its error visible instead of being overwritten by a toast.
    const reloaded=await loadSites();
    if(reloaded)setSiteMessage(isEdit?"Site updated. Router sync is pending until acknowledged. Existing ping history is preserved.":"Site saved. Router sync is pending until acknowledged.");
-  }catch(e:any){setSiteSaveError(true);setSiteMessage(e.message||"Save failed");}
+  }catch(e:any){siteMutationFailed.current=true;setSiteSaveError(true);setSiteMessage(e.message||"Save failed");}
   finally{setSaving(false);}
  };
  // Recent built-in ping samples include 0% loss; historical coverage below does not.
@@ -138,7 +138,7 @@ useEffect(()=>{let active=true,revision=0,appliedRevision=0;async function load(
  {showAdd?<section style={{padding:14,border:"1px solid #cbd5e1",borderRadius:10,marginBottom:16,background:"#f8fafc"}}>
   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
    <strong>{editingSiteId!==null?"Edit Ping Site":"Add Ping Site"}</strong>
-   <button type="button" onClick={()=>{setShowAdd(false);setSiteMessage("");setEditingSiteId(null);}} disabled={saving}><UiText value={"Close"} /></button>
+   <button type="button" onClick={()=>{siteMutationFailed.current=false;setShowAdd(false);setSiteMessage("");setSiteSaveError(false);setEditingSiteId(null);}} disabled={saving}><UiText value={"Close"} /></button>
   </div>
   <p style={{fontSize:12}}>{editingSiteId!==null?"Edit the saved name or destination. Previous ping records and Event IDs remain unchanged; edits need a fresh router acknowledgment.":"Enter a domain, IPv4, or IPv6 address. Saving is immediate; router sync remains pending until confirmed."}</p>
   <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>

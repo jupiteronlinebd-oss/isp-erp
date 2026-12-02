@@ -43,8 +43,8 @@ assert.ok(page.includes('Router sync is pending until acknowledged'));
 // A successful POST/PATCH does not prove that the updated list can be read.
 // Keep successful feedback visible only after the GET confirmation succeeds;
 // if GET fails, retain its error and retry instruction instead of a false toast.
-assert.ok(page.includes('setSavedSites(data.targets);setSiteSaveError(false);setSiteMessage("");return true;'));
-assert.ok(page.includes('setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");return false;'));
+assert.ok(page.includes('setSavedSites(data.targets);if(!siteMutationFailed.current){setSiteSaveError(false);setSiteMessage("");}return true;'));
+assert.ok(page.includes('setSiteMessage(error instanceof Error?error.message:"Unable to load saved sites");}return false;'));
 const saveStart=page.indexOf("const addSite=async()=>");
 const saveEnd=page.indexOf("// Recent built-in ping samples", saveStart);
 const saveHandler=page.slice(saveStart,saveEnd);
@@ -58,10 +58,10 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   const end=page.indexOf("\n useEffect(()=>{loadSites()",begin);
   assert.ok(begin>=0&&end>begin,"Saved-site loader must be extracted from actual page");
   assert.ok(page.includes("siteAppliedRevision.current=++siteLoadRevision.current;clearInterval(timer);"),"Cleanup invalidates outstanding reads");
-  const queued=[],siteLoadRevision={current:0},siteAppliedRevision={current:0};
+  const queued=[],siteLoadRevision={current:0},siteAppliedRevision={current:0},siteMutationFailed={current:false};
   let sites=[],error=false,message="";
   const load=runInNewContext(stripTypeScriptTypes(page.slice(begin,end))+"\nloadSites;",{
-    fetch:()=>new Promise(resolve=>queued.push(resolve)),siteLoadRevision,siteAppliedRevision,
+    fetch:()=>new Promise(resolve=>queued.push(resolve)),siteLoadRevision,siteAppliedRevision,siteMutationFailed,
     setSavedSites:value=>{sites=value;},setSiteSaveError:value=>{error=value;},
     setSiteMessage:value=>{message=value;}
   });
@@ -107,6 +107,38 @@ assert.ok(saveHandler.indexOf("const reloaded=await loadSites();") < saveHandler
   older=load();siteAppliedRevision.current=siteLoadRevision.current;newer=load();
   queued[14](failure());assert.equal(await older,false);assert.equal(error,false);
   queued[15](success([{id:4,sync_status:"synced"}]));assert.equal(await newer,true);
+}
+
+// A background GET must not erase or replace a failed POST/PATCH message.
+{
+  const begin=page.indexOf(" const loadSites=");
+  const end=page.indexOf("\n useEffect(()=>{loadSites()",begin);
+  const editBegin=page.indexOf(" const beginSiteEdit=");
+  const saveEnd=page.indexOf(" // Recent built-in ping samples",editBegin);
+  assert.ok(begin>=0&&end>begin&&editBegin>=0&&saveEnd>editBegin);
+  for(const editingSiteId of [null,5]){
+    const queued=[],siteLoadRevision={current:0},siteAppliedRevision={current:0},siteMutationFailed={current:false};
+    let sites=[],error=false,message="";
+    const {loadSites,addSite,beginSiteAdd}=runInNewContext(stripTypeScriptTypes(page.slice(begin,end)+"\n"+page.slice(editBegin,saveEnd))+"\n({loadSites,addSite,beginSiteAdd})",{
+      fetch:()=>new Promise(resolve=>queued.push(resolve)),siteLoadRevision,siteAppliedRevision,siteMutationFailed,
+      editingSiteId,siteName:"Fixture",siteAddress:"fixture.example.test",saving:false,
+      setSavedSites:value=>{sites=typeof value==="function"?value(sites):value;},
+      setSiteSaveError:value=>{error=value;},setSiteMessage:value=>{message=value;},
+      setSaving:()=>{},setEditingSiteId:()=>{},setSiteName:()=>{},setSiteAddress:()=>{},setShowAdd:()=>{},setTarget:()=>{}
+    });
+    const success=targets=>({ok:true,json:async()=>({success:true,targets})});
+    const fail=error=>({ok:false,json:async()=>({success:false,error})});
+    const initial=loadSites();const save=addSite();
+    queued[1](fail("Address already exists"));await save;
+    assert.equal(error,true);assert.equal(message,"Address already exists");
+    queued[0](success([{id:5}]));await initial;
+    assert.equal(sites[0].id,5);assert.equal(error,true);assert.equal(message,"Address already exists");
+    const poll=loadSites();queued[2](fail("Read unavailable"));await poll;
+    assert.equal(error,true);assert.equal(message,"Address already exists");
+    beginSiteAdd();assert.equal(error,false);assert.equal(message,"");
+    const later=loadSites();queued[3](fail("Read unavailable"));await later;
+    assert.equal(error,true);assert.equal(message,"Read unavailable");
+  }
 }
 
 // Overlapping history and live-evidence refreshes must never replace newer
