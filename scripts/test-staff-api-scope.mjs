@@ -70,8 +70,8 @@ async function load(filename) {
   }
   if (path.basename(absolute) === 'customers._index.tsx') {
     // Evaluate the actual page loader and data imports without rendering JSX.
-    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server)";/.test(line));
-    assert.equal(imports.length,9,'Load the page data dependencies from source');
+    const imports=original.split('\n').filter(line=>/^import .* from "\.\.\/lib\/(db|customer-presence-summary|customer-branch-scope.server|online-client-monitoring.server|auth.server|sms|list-layout|list-layout.server|ui-table.server|roster-customer-photo.server)";/.test(line));
+    assert.equal(imports.length,10,'Load the page data dependencies from source');
     original=imports.join('\n')+'\n'+loaderDeclaration(original);
   }
   const source = stripTypeScriptTypes(original,{mode:'strip'});
@@ -129,11 +129,12 @@ sqlite.exec(`
     server_name='router-'||id,protocol_type='protocol-'||id,mikrotik_profile='profile-'||id,
     client_type='type-'||id,connection_type='connection-'||id;
 `);
-let writes=0;
+sqlite.exec("ALTER TABLE customers ADD COLUMN customer_photo_key TEXT; UPDATE customers SET customer_photo_key='customers/fixture/private-photo.jpg' WHERE id IN (1,3,6); UPDATE customers SET customer_photo_key='legacy-unscoped.jpg' WHERE id=7");
+let writes=0,photoReads=0;
 function statement(sql,args=[]) {
   return { sql,args, bind(...values){return statement(sql,values);},
     async first(){return sqlite.prepare(sql).get(...args) ?? null;},
-    async all(){return {results:sqlite.prepare(sql).all(...args)};},
+    async all(){if(sql.includes('customer_photo_key'))photoReads++;return {results:sqlite.prepare(sql).all(...args)};},
     async run(){const result=sqlite.prepare(sql).run(...args);writes++;return {success:true,meta:{changes:Number(result.changes),last_row_id:Number(result.lastInsertRowid)}};}
   };
 }
@@ -158,6 +159,8 @@ for(const [staff,expected] of [[100,[1,7,9]],[101,[1,2,7,9]],[200,[3]],[900,[]]]
   principal=actor(staff);
   const directory=await customerPage.loader(args('/customers?limit=50'));
   assert.deepEqual(ids(directory.data),expected,'HTML directory loader must share API row scope');
+  assert.deepEqual(ids(directory.data.filter(row=>row.roster_has_photo)),expected.filter(id=>[1,3].includes(id)),'Only permitted visible customer photos are advertised');
+  assert.ok(directory.data.every(row=>!('customer_photo_key' in row)),'The client directory returns no private photo storage keys');
   assert.equal(directory.total,expected.length,'HTML directory total scope');
   for(const counter of ['active','due','newThisMonth'])assert.equal(directory.stats[counter],expected.length,'HTML directory '+counter+' KPI scope');
   assert.equal(directory.stats.presence.total,expected.length,'HTML directory presence scope');
@@ -193,6 +196,13 @@ assert.equal((await customerPage.loader(args('/customers?q=Customer%203'))).tota
 const clientLayoutModule=await load('app/lib/list-layout.ts');
 if(clientLayoutModule.status!=='evaluated')await clientLayoutModule.evaluate();
 const setDeniedClientColumn=id=>sqlite.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run('staff_list_layout_v1:clients',JSON.stringify({version:2,revision:1,items:clientLayoutModule.namespace.initialItems('clients').map(item=>item.id===id?{...item,permission:'settings.private'}:item)}));
+setDeniedClientColumn('c2');
+const photoReadsBefore=photoReads;
+const hiddenIdentity=await customerPage.loader(args('/customers'));
+assert.ok(hiddenIdentity.data.every(row=>row.roster_has_photo===false),'Hidden customer identity does not expose photo presence');
+assert.equal(photoReads,photoReadsBefore,'Denied customer identity skips private photo metadata reads');
+sqlite.prepare('DELETE FROM settings WHERE key=?').run('staff_list_layout_v1:clients');
+console.log('PASS actual Client loader photo flags: Branch/POP scope, valid stored keys, object-key redaction, and no lookup for denied identity.');
 for(const id of ['c13','c15']){
   setDeniedClientColumn(id);
   const denied=await customerPage.loader(args('/customers'));

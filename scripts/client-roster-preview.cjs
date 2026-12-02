@@ -43,6 +43,7 @@ async function savedRosterStates(fixtureSource) {
       const items=JSON.parse(JSON.stringify(layoutModule.initialItems(list)));
       Object.assign(items.find(item=>item.id==='profile'),{place:'row-button',display:'both',symbol:'◆'});
       if(!videoRows)Object.assign(items.find(item=>item.id==='c1'),{label:'Subscriber ID',text:'#174b85',background:'#e4efff'});
+      if(variant==='legacy')Object.assign(items.find(item=>item.id==='c2'),{text:'#4c205a',background:'#f2dfef'});
       if(variant==='video')for(const item of items)if(['row','row-button'].includes(item.place)&&!['profile','edit','monitor','grace-date','receive'].includes(item.id))item.enabled=false;
       if(variant==='custom-v4'){
         for(const item of items)if(['row','row-button'].includes(item.place)){item.place='row';item.enabled=[...layoutModule.rosterActionIds,'receive'].includes(item.id)&&item.id!=='laser';}
@@ -187,7 +188,13 @@ async function buildPreview(outputDirectory = path.join(repo, 'artifacts/client-
 import * as ReactDOM from 'react-dom';
 import * as ReactDOMClient from 'react-dom/client';
 import * as baseJsx from 'react/jsx-runtime';
-const remap=(type,props)=>type==='img'&&props?.src?.startsWith('/jupiter-logo.svg')?{...props,src:${JSON.stringify(logo)}}:props;
+const previewPortrait='data:image/svg+xml;base64,'+btoa('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><rect width="160" height="160" fill="#c4e6ee"/><circle cx="80" cy="60" r="32" fill="#256a87"/><path d="M20 160a60 60 0 0 1 120 0" fill="#256a87"/></svg>');
+const remap=(type,props)=>{
+ if(type!=='img')return props;
+ if(props?.src?.startsWith('/jupiter-logo.svg'))return {...props,src:${JSON.stringify(logo)}};
+ if(window.__offlineRosterPreview&&props?.src?.startsWith('/api/customer-documents/'))return {...props,src:['/api/customer-documents/1/photo','/api/customer-documents/5/photo'].includes(props.src)?previewPortrait:'data:image/png;base64,unavailable'};
+ return props;
+};
 const jsxRuntime={...baseJsx,jsx:(type,props,key)=>baseJsx.jsx(type,remap(type,props),key),jsxs:(type,props,key)=>baseJsx.jsxs(type,remap(type,props),key)};
 const styleText=${JSON.stringify(styles.map(item => item.css).join('\n'))};
 const serverBoundary=new Proxy({},{get:(_target,key)=>key==='__esModule'?false:()=>{throw Error('Server boundary invoked in visual fixture: '+String(key))}});
@@ -207,7 +214,7 @@ ReactDOMClient.createRoot(document).render(React.createElement(Root.Layout,null,
   fs.writeFileSync(path.join(outputDirectory, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script src="./app.js"></script></body></html>');
   const inlineScript = fs.readFileSync(path.join(outputDirectory, 'app.js'), 'utf8').replace(/<\/script/gi, '<\\/script');
   for (const page of ['customers', 'billing', 'monitoring','scheduler','router-settings','network-control']) fs.writeFileSync(path.join(outputDirectory, `jupiter-${page}-preview.html`),
-    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JupiterBD ${page} — actual UI, fixture data</title></head><body><script>window.__previewPage=${JSON.stringify(page)};\n${inlineScript}</script></body></html>`);
+    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JupiterBD ${page} — actual UI, fixture data</title></head><body><script>window.__previewPage=${JSON.stringify(page)};window.__offlineRosterPreview=true;\n${inlineScript}</script></body></html>`);
   return { directory: outputDirectory, modules: modules.size, styles: styles.map(item => item.id) };
 }
 module.exports = { buildPreview, savedRosterStates };

@@ -4334,4 +4334,10 @@ export const en = {
   "Refresh measurements": "Refresh measurements",
   "No verified optical measurements available.": "No verified optical measurements available.",
   "Temperature, voltage and physical switch port are not provided by this source.": "Temperature, voltage and physical switch port are not provided by this source.",
+  "Syncing selected client status…": "Syncing selected client status…",
+  "Unavailable routers": "Unavailable routers",
+  "Router unavailable": "Router unavailable",
+  "Show details": "Show details",
+  "Hide details": "Hide details",
+  "Less": "Less",
 } as const;

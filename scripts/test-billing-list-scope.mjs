@@ -16,6 +16,9 @@ let smsReads = 0;
 const context = vm.createContext({ Response, Request, URL, Date, Intl, console });
 const scopeSource = fs.readFileSync('app/lib/customer-branch-scope.server.ts', 'utf8');
 vm.runInContext(scopeSource.replace('export const', 'const') + '\nglobalThis.STAFF_CUSTOMER_SCOPE_SQL=STAFF_CUSTOMER_SCOPE_SQL;', context);
+// Use the real photo presence helper inside the isolated loader context.
+const photoScopeSource = fs.readFileSync('app/lib/roster-customer-photo.server.ts', 'utf8');
+vm.runInContext(stripTypeScriptTypes(photoScopeSource.slice(photoScopeSource.indexOf('export async function scopedRosterPhotoIds')), {mode:'strip'}).replace('export async function','async function')+'\nglobalThis.scopedRosterPhotoIds=scopedRosterPhotoIds;',context);
 context.getStaffSession = async () => {
   if (authOutage) throw new Error('Fixture private session-store outage');
   return principal;
@@ -131,6 +134,7 @@ const expectedSummary = ids => ({
 sqlite.exec("ALTER TABLE payments ADD COLUMN advance_amount REAL NOT NULL DEFAULT 0; ALTER TABLE payments ADD COLUMN payment_method TEXT; ALTER TABLE payments ADD COLUMN approved_at TEXT; UPDATE payments SET amount=amount-100,advance_amount=100 WHERE id=3");
 sqlite.exec("UPDATE payments SET payment_method=CASE WHEN id=3 THEN 'bkash' WHEN id=9 THEN 'nagad' WHEN id=12 THEN 'bank_transfer' ELSE 'cash' END,approved_at=CASE WHEN payment_status='completed' THEN payment_date ELSE NULL END; UPDATE payments SET payment_method='bkash' WHERE id=101");
 const north = [1, 3, 9, 12, 13, 14];
+sqlite.exec("ALTER TABLE customers ADD COLUMN customer_photo_key TEXT; UPDATE customers SET customer_photo_key='customers/fixture/photo.jpg' WHERE id IN (1,2,6,12); UPDATE customers SET customer_photo_key='legacy-unscoped.jpg' WHERE id=9");
 for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 14]], [101, [...north, 4].sort((a, b) => a - b), [100, 101, 110, 111], [1, 4, 14]], [200, [2], [200], [2]], [900, [], [], []]]) {
   principal = actor(staffId);
   const data = await call('?limit=all');
@@ -156,6 +160,29 @@ for (const [staffId, ids, staffIds, auditIds] of [[100, north, [100, 110], [1, 1
   }
 }
 assert.equal(smsReads, 0, 'Read-only billing staff cannot access notification credentials');
+// Presence is a scoped boolean, not a private object path. Billing-only staff
+// and denied identity fields must not even query private photo metadata.
+principal=actor(100);
+let photoReadStart=executed.length;
+const billingOnlyPhotos=await call();
+assert.ok(billingOnlyPhotos.rows.every(row=>row.roster_has_photo===false));
+assert.ok(!executed.slice(photoReadStart).some(sql=>sql.includes('customer_photo_key')),'Billing-only access does not look up customer photos');
+principal=actor(100,['billing.view','customers.view']);
+const scopedPhotos=await call();
+assert.deepEqual(sortedIds(scopedPhotos.rows.filter(row=>row.roster_has_photo)),[1,12],'Only current Branch/POP rows with scoped photo keys are advertised');
+assert.ok(scopedPhotos.rows.every(row=>!('customer_photo_key' in row)),'Photo object keys are never serialized to the Billing list');
+const photoLayout=context.readListLayout;
+context.readListLayout=async()=>({revision:1,items:[{id:'c2',place:'column',permission:'identity.secret',resourcePermission:''}]});
+photoReadStart=executed.length;
+const deniedPhotoIdentity=await call();
+assert.ok(deniedPhotoIdentity.rows.every(row=>row.roster_has_photo===false));
+assert.ok(!executed.slice(photoReadStart).some(sql=>sql.includes('customer_photo_key')),'Denied identity fields do not look up photo metadata');
+context.readListLayout=photoLayout;
+failure='customer_photo_key';
+const unavailablePhotos=await call();
+assert.ok(unavailablePhotos.rows.every(row=>row.roster_has_photo===false),'Unavailable photo metadata keeps the initials fallback');
+failure='';
+console.log('PASS Billing photo metadata: customer-view/identity permissions, Branch/POP scope, private key redaction, and unavailable-photo fallback.');
 principal = actor(100, ['*']);
 assert.deepEqual(sortedIds((await call()).rows), north, 'Wildcard permissions do not bypass Branch/POP restrictions');
 principal = actor(100);
@@ -398,6 +425,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('app/components/ListColumn
     if(name.endsWith('/ClientNetworkDetails'))return networkComponents;
     if(name.endsWith('/BrandIcon'))return brandComponents;
     if(name.endsWith('/CustomerBillsPanel'))return {CustomerBillsPanel:()=>null};
+    if(name==='./CustomerImagePreview')return {CustomerImagePreview:({children})=>React.createElement('span',null,children)};
     if(name.endsWith('/CustomerBillingSettings'))return {CustomerBillingSettings:({triggerProps,children,label,expiry})=>React.createElement('button',{...triggerProps,type:'button','aria-haspopup':'dialog'},children||label||expiry)};
     if(name.endsWith('/customer-updates'))return {subscribeCustomerUpdates:()=>()=>{}};
     if(name.endsWith('/BillingStatusAction'))return {};
@@ -500,7 +528,9 @@ const presenceHtml=(row={},items=presenceFields,allowed=true)=>{
 };
 const onlineHtml=presenceHtml();
 assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18"/);
-assert.match(onlineHtml,/<small class="bl-observed-status is-online" data-list-col="c18">Online<\/small>/);
+assert.match(onlineHtml,/<span class="roster-presence-dot online" data-list-col="c18" role="img" aria-label="Online" title="Online"/);
+assert.equal((onlineHtml.match(/class="roster-presence-dot /g)||[]).length,1,'Observed presence appears once below the photo');
+assert.doesNotMatch(onlineHtml,/class="bl-observed-status/,'Connection presence is not repeated beside the payment status');
 assert.match(onlineHtml,/data-observed-control="online"/);assert.match(onlineHtml,/data-observed-duration="online"/);
 assert.equal((onlineHtml.match(/data-network-mode="optical"/g)||[]).length,1,'Optical detail trigger is rendered once');
 assert.match(onlineHtml,/<div data-list-col="c17"><div data-list-col="c18"><div class="bl-live-rates">/,'Traffic under Package retains both original source-field visibility hooks');
@@ -513,12 +543,12 @@ assert.doesNotMatch(staleIpHtml,/192\.0\.2\.199|198\.51\.100\.199|data-menu-key=
 assert.match(staleIpHtml,/data-ip-state="stale"[^>]*>client1<\/span>/,'Unavailable Remote IP retains the plain PPPoE username');
 const offlineHtml=presenceHtml({connection_status:'offline',expire_date:'2000-01-01'});
 assert.match(offlineHtml,/<span class="roster-presence-dot offline"/);
-assert.match(offlineHtml,/<small class="bl-observed-status is-offline" data-list-col="c18">Offline<\/small>/);
+assert.match(offlineHtml,/<span class="roster-presence-dot offline" data-list-col="c18" role="img" aria-label="Offline" title="Offline"/);
 assert.match(offlineHtml,/data-observed-control="offline"/);assert.match(offlineHtml,/data-observed-duration="offline"/);
 assert.match(offlineHtml,/<span class="bl-expiry is-expired">2000-01-01 · Expired/);
 for(const last_checked_at of ['',new Date(Date.now()-360_000).toISOString(),new Date(Date.now()+60_000).toISOString()]){
   const unknownHtml=presenceHtml({last_checked_at});
-  assert.match(unknownHtml,/<small class="bl-observed-status is-unknown" data-list-col="c18">Unknown<\/small>/);
+  assert.match(unknownHtml,/<span class="roster-presence-dot unknown" data-list-col="c18" role="img" aria-label="Unknown" title="Unknown"/);
   assert.doesNotMatch(unknownHtml,/<span class="roster-presence-dot online"/);
   assert.match(unknownHtml,/data-observed-control="unknown"/);assert.match(unknownHtml,/data-observed-duration="unknown"/);
 }
@@ -547,17 +577,26 @@ const groupedHtml=renderToStaticMarkup(React.createElement(pageExports.default))
 const rosterHtml=groupedHtml.match(/<table id="billing-list-table"[\s\S]*?<\/table>/)[0];
 const rosterHead=rosterHtml.match(/<thead>[\s\S]*?<\/thead>/)[0];
 assert.equal((rosterHead.match(/<th\b/g)||[]).length,9,'Actual Billing renderer supplies nine columns for authorized staff');
-assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),['identity','contact','package','payment','network','control','status','actions']);
+const referenceGroups=['identity','contact','package','payment','network','control','status','actions'];
+assert.deepEqual([...rosterHead.matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),referenceGroups);
 assert.ok(rosterHead.includes('Package &amp; Live Bandwidth'));
 const groupedRows=rosterHtml.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>[\s\S]*?<\/tr>/g)||[];
 assert.equal(groupedRows.length,pageData.rows.length);
 for(const row of groupedRows){
- assert.equal((row.match(/<td\b/g)||[]).length,9,'Same grouped fields in every actual row');
+ const rowCells=[...row.matchAll(/<td\b[^>]*>[\s\S]*?<\/td>/g)].map(match=>match[0]);
+ const detailsCells=rowCells.filter(cell=>/^<td\b[^>]*class="[^"]*\broster-mobile-details-cell\b/.test(cell));
+ const fieldCells=rowCells.filter(cell=>!detailsCells.includes(cell));
+ assert.equal(fieldCells.length,9,'Every actual row retains exactly the nine reference data/selection/action columns');
+ assert.deepEqual([...fieldCells.join('').matchAll(/data-roster-group="([^"]+)"/g)].map(match=>match[1]),referenceGroups,'Visible desktop row groups match the header in the same order');
+ assert.equal(detailsCells.length,1,'Each row has one dedicated mobile disclosure cell');
+ assert.equal((detailsCells[0].match(/data-menu-key="client-row-details"/g)||[]).length,1,'Each mobile row has exactly one summary toggle');
+ assert.match(detailsCells[0],/<button\b[^>]*data-menu-key="client-row-details"[^>]*aria-expanded="false"/,'Mobile details start collapsed');
+ assert.doesNotMatch(detailsCells[0],/data-list-col=/,'The mobile disclosure does not duplicate customer fields');
  assert.ok(/data-control-details="true"[\s\S]*?class="bl-control-duration"/.test(row),'Duration is available inside the control disclosure, not another default row line');
  assert.deepEqual([...row.matchAll(/data-roster-action="([^"]+)"/g)].map(match=>match[1]),['profile','extend-date','message','package-scheduler','status-scheduler','history','laser','edit']);
 }
 renderActualGroups=false;pageData=originalPageData;principal=savedRenderingActor;context.readListLayout=savedRenderingLayout;
-console.log('PASS actual Billing grouping: nine reference columns, real loader rows, exact shared Action menu, and secondary duration without duplicate markup.');
+console.log('PASS actual Billing grouping: nine matching reference columns, one collapsed mobile disclosure, real loader rows, exact shared Action menu, and secondary duration without duplicate fields.');
 
 const before = reads;
 principal = null; await assert.rejects(call(), error => error.status === 401); assert.equal(reads, before);

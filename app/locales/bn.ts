@@ -4574,4 +4574,10 @@ export const bn = {
   "Refresh measurements": "পরিমাপ রিফ্রেশ করুন",
   "No verified optical measurements available.": "যাচাইকৃত অপটিক্যাল পরিমাপ পাওয়া যায়নি।",
   "Temperature, voltage and physical switch port are not provided by this source.": "এই উৎসে তাপমাত্রা, ভোল্টেজ ও ফিজিক্যাল সুইচ পোর্টের তথ্য নেই।",
+  "Syncing selected client status…": "নির্বাচিত গ্রাহকদের সংযোগের অবস্থা সিঙ্ক হচ্ছে…",
+  "Unavailable routers": "সংযোগ পাওয়া যায়নি এমন রাউটার",
+  "Router unavailable": "রাউটারের সঙ্গে সংযোগ পাওয়া যাচ্ছে না",
+  "Show details": "বিস্তারিত দেখুন",
+  "Hide details": "বিস্তারিত লুকান",
+  "Less": "সংক্ষিপ্ত",
 } as const;

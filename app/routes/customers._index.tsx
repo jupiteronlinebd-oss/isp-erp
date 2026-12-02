@@ -1,7 +1,8 @@
 import { UnifiedSearchBar } from "../components/UnifiedSearchBar";
+import { scopedRosterPhotoIds } from "../lib/roster-customer-photo.server";
 import { CustomerBillingSettings } from "../components/CustomerBillingSettings";
 import { bulkActions, columnNames } from "../lib/list-layout";
-import { ListColumns, ListActions, GroupedListCells, type ListGroup } from "../components/ListColumns";
+import { ListColumns, ListActions, GroupedListCells, RosterCustomerPhoto, type ListGroup } from "../components/ListColumns";
 import {mergeTable,tableSettings} from "../lib/ui-table.server";
 import { listForStaff, readListLayout } from "../lib/list-layout.server";
 const customerRemainingDays = (value: string | null | undefined): string => {
@@ -24,7 +25,7 @@ import { BillingStatusAction } from "../components/BillingStatusAction";
 import { CustomerStatusToggle } from "../components/customer-status-toggle";
 import { useUiLanguage } from "../lib/use-ui-language";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "../styles/customers.css";
 import { Form, Link, useLoaderData, useNavigate, useRevalidator } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
@@ -99,9 +100,10 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     db, customerRows.map((row: any) => Number(row.id)),
     { staffId: session.staffId, allBranches: adminScope }, false, Date.now(), true,
   ) : null;
+  const photoIds = mayReadColumn("Customer Name") ? await scopedRosterPhotoIds(db, customerRows.map((row:any)=>Number(row.id)), session.staffId, adminScope) : new Set<number>();
   const data = customerRows.map((row: any) => {
     const observation = observations?.observations.get(Number(row.id));
-    return { ...row, live_traffic: observation ? {
+    return { ...row, roster_has_photo:photoIds.has(Number(row.id)), live_traffic: observation ? {
       live_pppoe_ip: observation.ip_state==="live"?observation.live_pppoe_ip:null, ip_state:observation.ip_state,
       download_bps: observation.download_bps, upload_bps: observation.upload_bps,
       sampled_at: observation.rate_sampled_at, is_fresh: Boolean(observation.rate_sampled_at),
@@ -202,7 +204,7 @@ const clientGroups:ListGroup[]=[
  {id:"payment",label:"Payment & Expiry",columns:[12,15,11],labels:[12,15],secondary:[13,14,16,17,21]},
  {id:"network",label:"Router / OLT / ONU",columns:[18],secondary:[9,10]},
  {id:"control",label:"ON / OFF",columns:[23]},
- {id:"status",label:"Status",columns:[22,20],secondary:[19]},
+ {id:"status",label:"Status",columns:[22],secondary:[20,19]},
  {id:"actions",label:"Action",columns:[24]},
 ];
 function whatsAppUrl(value:string){const digits=String(value).replace(/\D/g,"");const number=/^01\d{9}$/.test(digits)?"88"+digits:digits;return /^\d{8,15}$/.test(number)?"https://wa.me/"+number:null;}
@@ -240,6 +242,8 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   const [bulkValue, setBulkValue] = useState("inactive");
   const [bulkBusy, setBulkBusy] = useState(false);
   const [statusSyncBusy, setStatusSyncBusy] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{kind:"success"|"error";message:string}|null>(null);
+  const syncLock = useRef(false);
   const [bulkMessage, setBulkMessage] = useState("");
   const [bulkDistrict, setBulkDistrict] = useState("");
   const [bulkUpazila, setBulkUpazila] = useState("");
@@ -377,17 +381,19 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
   };
   const downloadInvoicesDisabled = !selected.length || !canBillingView;
   const syncSelected = async () => {
-    if (!selected.length || !canSync || statusSyncBusy) return;
-    if (!window.confirm(t("Read and sync live PPPoE status for {count} selected customers from their assigned MikroTik routers? Router configuration will not change.").replace("{count}",String(selected.length)))) return;
+    if (!selected.length || !canSync || syncLock.current) return;
+    syncLock.current = true;
     setStatusSyncBusy(true);
+    setSyncNotice(null);
     try {
       const response = await fetch("/api/mikrotik/sync-selected-clients",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:selected})});
       const result = await response.json() as {success?:boolean;error?:string;message?:string;synced?:number;online?:number;offline?:number;unmapped?:number;failed_routers?:number};
       if (!response.ok || !result.success) throw new Error(result.error||result.message||t("MikroTik status sync failed"));
-      window.alert(`${result.message||`${result.synced||0} ${t("client status(es) synced")}`}\n${t("Online")}: ${result.online||0} · ${t("Offline")}: ${result.offline||0} · ${t("Unmapped")}: ${result.unmapped||0}`);
-      setSelected([]); window.location.reload();
-    } catch (error) { window.alert(error instanceof Error?error.message:t("MikroTik status sync failed")); }
-    finally { setStatusSyncBusy(false); }
+      setSyncNotice({kind:"success",message:`${result.message||`${result.synced||0} ${t("client status(es) synced")}`} · ${t("Online")}: ${result.online||0} · ${t("Offline")}: ${result.offline||0} · ${t("Unmapped")}: ${result.unmapped||0}${result.failed_routers?` · ${t("Unavailable routers")}: ${result.failed_routers}`:""}`});
+      setSelected([]);
+      void revalidator.revalidate();
+    } catch (error) { setSyncNotice({kind:"error",message:error instanceof Error?error.message:t("MikroTik status sync failed")}); }
+    finally { syncLock.current = false; setStatusSyncBusy(false); }
   };
 
   return (
@@ -417,6 +423,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
         </div>
       </div>
 
+      {(statusSyncBusy||syncNotice)&&<p className="roster-sync-result" data-menu-key="clients-sync-status" data-state={statusSyncBusy?"busy":syncNotice?.kind} role={syncNotice?.kind==="error"?"alert":"status"} aria-live={syncNotice?.kind==="error"?"assertive":"polite"} aria-atomic="true">{statusSyncBusy?t("Syncing selected client status…"):syncNotice?.message}</p>}
       <section className="roster-kpis" aria-label={t("Customer Summary")}>
         <Link className="roster-kpi" to="/customers"><span className="roster-kpi-icon" aria-hidden="true">♙</span><span><strong>{stats.presence.available?stats.presence.total.toLocaleString("en-BD"):"—"}</strong><small>{t("Total Clients")}</small></span></Link>
         {canFilterConnection&&<Link className="roster-kpi" to="/customers?connection_status=online"><span className="roster-kpi-icon" aria-hidden="true">◉</span><span><strong>{stats.presence.available?stats.presence.online?.toLocaleString("en-BD")||"—":"—"}</strong><small>{t("Online Clients")}</small></span></Link>}
@@ -548,7 +555,7 @@ const { listView, data, search, status, page, total, totalPages, stats, canBulk,
                     <GroupedListCells groups={clientGroups} list="clients" view={listView} row={customer}>
                     <td><CopyClientValue label={t("Code")} value={customer.client_code}/></td>
                     <td><CopyClientValue label="PPP" value={customer.username} remote={canShowNetworkDetails?{ip:customer.live_traffic?.live_pppoe_ip,state:customer.live_traffic?.ip_state}:undefined}/></td>
-                    <td><div className="roster-identity"><span className="roster-avatar" aria-hidden="true">{String(customer.name||"?").trim().split(/\s+/).slice(0,2).map((n:string)=>n[0]).join("")}{sourceFieldVisible("c20")&&<i className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20"/>}</span><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
+                    <td><div className="roster-identity"><RosterCustomerPhoto id={Number(customer.id)} name={customer.name} hasPhoto={customer.roster_has_photo}>{sourceFieldVisible("c20")&&<span className={"roster-presence-dot "+String(customer.connection_status||"unknown")} data-list-col="c20" role="img" aria-label={localizedKnownStatus(customer.connection_status||"unknown")} title={localizedKnownStatus(customer.connection_status||"unknown")}/>}</RosterCustomerPhoto><Link className="roster-name" to={`/customers/${customer.id}`}>{customer.name||t("Customer")}</Link></div>{canShowNetworkDetails&&<div className="roster-optical-link" data-list-col="c18"><div data-list-col="c19"><ClientNetworkDetails customerId={Number(customer.id)} allowed={canShowNetworkDetails} mode="optical"/></div></div>}</td>
                     <td><div className="roster-phone">{customer.mobile_number||customer.phone||"—"}{whatsAppUrl(customer.mobile_number||customer.phone||"")&&<a href={whatsAppUrl(customer.mobile_number||customer.phone)!} target="_blank" rel="noopener noreferrer" aria-label={t("Open WhatsApp")} title={t("Open WhatsApp")}><BrandIcon brand="whatsapp"/></a>}</div></td>
                     <td><span className="roster-code">⌖ {[customer.zone_name,customer.sub_zone_name,customer.box_name].filter(Boolean).join(" · ")||t("Not assigned")}</span></td>
                     <td>{customer.client_type||"—"}</td>

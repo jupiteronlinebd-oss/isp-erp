@@ -1,3 +1,4 @@
+import { CustomerImagePreview } from "./CustomerImagePreview";
 import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { Link } from "react-router";
 import { createPortal } from "react-dom";
@@ -11,6 +12,28 @@ import { CustomerBillsPanel } from "./CustomerBillsPanel";
 import { CustomerBillingSettings } from "./CustomerBillingSettings";
 import { subscribeCustomerUpdates } from "../lib/customer-updates";
 import "../styles/client-roster.css";
+
+export function RosterCustomerPhoto({id,name,hasPhoto,className="roster-avatar",children}:{id:number;name?:string;hasPhoto?:boolean;className?:string;children?:ReactNode}){
+ const {language}=useUiLanguage(),bn=language==="bn";
+ const [unavailable,setUnavailable]=useState(false);
+ const permitted=Boolean(hasPhoto&&Number.isSafeInteger(id)&&id>0),label=bn?"ক্লায়েন্টের ছবি":"Customer photo";
+ const fallback=className.includes("roster-avatar")?(String(name||"?").trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join("").toUpperCase()||"?"):(Array.from(String(name||"?").trim())[0]||"?");
+ useEffect(()=>{setUnavailable(false);},[id,hasPhoto]);
+ const src="/api/customer-documents/"+id+"/photo";
+ return <span className="roster-photo" data-customer-number={id}>
+  {!permitted||unavailable?<span className={className} aria-hidden="true">{fallback}</span>:<CustomerImagePreview key={id} src={src} label={label+": "+(name||id)} className={className+" roster-photo-trigger"} customerNumber={id}>
+   <span aria-hidden="true">{fallback}</span><img src={src} loading="lazy" decoding="async" alt="" onError={()=>setUnavailable(true)}/>
+  </CustomerImagePreview>}
+  {children&&<span className="roster-photo-presence">{children}</span>}
+ </span>;
+}
+
+/** Reveal the existing row fields on small screens, without mounting a second
+ * set of connection, collection or customer controls. */
+export function RosterRowDetails({name}:{name?:string}){
+ const {t}=useUiLanguage(),[expanded,setExpanded]=useState(false);
+ return <td className="roster-mobile-details-cell" data-roster-group="details"><button type="button" className="roster-mobile-expand" data-menu-key="client-row-details" aria-expanded={expanded} aria-label={(expanded?t("Hide details"):t("Show details"))+(name?": "+name:"")} onClick={()=>setExpanded(value=>!value)}>{expanded?t("Less"):t("Details")} <span aria-hidden="true">{expanded?"⌃":"⌄"}</span></button></td>;
+}
 
 export type ListView=ListLayout & {canManage:boolean};
 export type ListCommands=Record<string,ReactElement<any>|undefined|false>;
@@ -78,7 +101,7 @@ export function GroupedListCells({list,view,row,children,groups}:{list:ListName;
         {secondary.length>0&&<details className="roster-extra"><summary>{t("Details")}</summary><div>{secondary.map(item=>renderField(item,true))}</div></details>}
       </div>
     </td>;
-  })}</>;
+  })}{row&&<RosterRowDetails name={row.name}/>}</>;
 }
 
 export function ListColumns({list,view}:{list:ListName;view:ListView}) {
