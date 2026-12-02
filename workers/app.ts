@@ -5,7 +5,7 @@ import {syncTenantPackage} from "../app/lib/tenant-package-sync.server";
 import {compactIpamReceipts,runIpamRetention} from "../app/lib/retention-cleanup";
 import {ipamEnabled,recordIpam} from "../app/lib/ipam.server";
 import {collectionFromForm} from "../app/lib/mikrotik-collection";
-import {collectionKeyPrefix,validCollection,collectionPreset,routerCollection,inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
+import {collectionKeyPrefix,validCollection,collectionPreset,routerCollection,effectiveInventoryCollectionSql as inventoryCollectionSql,parseCollection} from "../app/lib/mikrotik-collection.server";
 import { createRequestHandler } from "react-router";
 import { connect } from "cloudflare:sockets";
 import {routerCommand,RouterSentenceReader} from "../app/lib/mikrotik-wire.server";
@@ -1515,6 +1515,11 @@ export default {
     const publicPingTargetPull = path.match(/^\/api\/network-ingest\/(\d+)\/ping-targets$/);
      const publicConnectionControl = path.match(/^\/api\/network-ingest\/(\d+)\/connection-commands$/);
     const publicPppoeAgent = path.match(/^\/api\/mikrotik\/pppoe-agents\/(\d+)\/commands$/);
+    const publicMikrotikInstaller = path.match(/^\/api\/mikrotik\/install\/(\d+)$/);
+    if(publicMikrotikInstaller){
+      const {handleMikrotikInstaller}=await import("../app/lib/mikrotik-installer.server");
+      return securityHeaders(await handleMikrotikInstaller(request,env,Number(publicMikrotikInstaller[1])));
+    }
     if(path==="/api/mikrotik/tasks/poll"||path==="/api/mikrotik/tasks/ack"){
       const poll=path.endsWith("/poll");
       if(!await import("../app/lib/enterprise-controls.server").then(m=>m.featureEnabled(env,"mikrotik_workspace")))return securityHeaders(new Response(null,{status:404}));
@@ -1656,6 +1661,13 @@ export default {
     if (path === "/api/customer-connection-control") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handleStaffConnectionControl(request,env,staffSession)); }
      if (path === "/api/client/location") return securityHeaders(await handleClientLocationUpdate(request,env));
     if (path === "/api/mikrotik/pppoe-agents") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required"},{status:401})); return securityHeaders(await handlePppoeAgentSetup(request,env,staffSession)); }
+    const routerSnmpInstallPath=path.match(/^\/api\/mikrotik\/routers\/(\d+)\/snmp-install$/);
+    if(routerSnmpInstallPath){
+      const staffSession=await getStaffSession(env as AuthEnv,request);
+      if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401}));
+      const {handleRouterSnmpInstallSettings}=await import("../app/lib/mikrotik-snmp-installer.server");
+      return securityHeaders(await handleRouterSnmpInstallSettings(request,env,staffSession,Number(routerSnmpInstallPath[1])));
+    }
     if (path === "/api/mikrotik/agent/admin") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); if(!hasPermission(staffSession,"network.mikrotik.manage"))return securityHeaders(Response.json({success:false,error:"MikroTik management permission required."},{status:403})); return securityHeaders(await handleMikrotikAgentAdmin(request,env,staffSession)); }
     if (path === "/api/mikrotik/sync-selected-clients") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikSelectedClientSync(request,env,staffSession)); }
     if (path === "/api/mikrotik/ppp-profiles") { const staffSession=await getStaffSession(env as AuthEnv,request); if(!staffSession)return securityHeaders(Response.json({success:false,error:"Authentication required."},{status:401})); return securityHeaders(await handleMikrotikPppProfiles(request,env,staffSession)); }
@@ -1700,9 +1712,12 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if(event.cron==="5 18 * * *")await syncTenantPackage(env).catch(()=>console.warn("Tenant package refresh unavailable"));
     if(await installationGate(env))return;
+    const collectorAutomation=()=>import("../app/lib/collector-automation.server")
+      .then(({runCollectorAutomations})=>runCollectorAutomations(env,event.scheduledTime))
+      .catch(()=>console.warn("Collector automation queue unavailable"));
     if((env as MonitoringEnvironment).ISP_PRODUCT_MODE==="monitoring"){
       if(!await monitoringInstallation(env as MonitoringEnvironment))return;
-      if(event.cron==="*/5 * * * *")await detectNmsDeviceOutages(env.DB);
+      if(event.cron==="*/5 * * * *"){ctx.waitUntil(collectorAutomation());await detectNmsDeviceOutages(env.DB);}
       if(event.cron==="0 2 * * *")await rollupNmsMetrics(env.DB);
       return;
     }
@@ -1743,6 +1758,7 @@ export default {
       return;
     }
     if (event.cron === "*/5 * * * *") {
+      ctx.waitUntil(collectorAutomation());
       ctx.waitUntil(runDueDiscovery(env).catch(()=>console.warn("Scheduled MikroTik discovery unavailable")));
       ctx.waitUntil(import("../app/lib/support-delivery.server").then(({deliverSupportNotifications})=>deliverSupportNotifications(env)).catch(()=>console.warn("Support notification queue unavailable")));
       ctx.waitUntil(compactIpamReceipts(env.DB).catch(error=>console.error("IPAM compaction unavailable",error)));

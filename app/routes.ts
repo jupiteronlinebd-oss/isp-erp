@@ -80,6 +80,7 @@ export default [
   route("api/collector/hosts","routes/api.collector-hosts.ts"),
   route("api/collector/node","routes/api.collector-node.ts"),
   route("api/collector/evidence","routes/api.collector-evidence.ts"),
+  route("api/collector/automation","routes/api.collector-automation.ts"),
   route("downloads/collector-node.py","routes/collector-node-installer.ts"),
   route("network/olt-switch","routes/network-olt-switch.tsx"),
   route("api/olt-switches/*","routes/api.olt-switches.ts"),

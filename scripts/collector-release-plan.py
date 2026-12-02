@@ -1,12 +1,29 @@
 #!/usr/bin/env python3
 """Print the reviewed SQL still needed by an isolated SQLite copy of the ERP."""
+import hashlib
 import re
 import sqlite3
 import sys
 from pathlib import Path
 
 MIGRATIONS=Path(__file__).resolve().parents[1]/"migrations"
-RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql")
+RELEASE=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql",
+         "2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql")
+# These are the two owner-reviewed additions to the installed release bundle.
+# No glob, pending-directory scan or arbitrary migration input expands this set.
+REVIEWED_SHA256={
+    "2026-12-02-collector-automation.sql":"f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea",
+    "2026-12-02-mikrotik-agent-operations.sql":"692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd",
+}
+PREREQUISITES={
+    "2026-12-02-collector-automation.sql":{
+        "staff":("id",),
+        "nms_alert_events":("id","rule_id","entity_kind","entity_key","resolved_at"),
+    },
+    "2026-12-02-mikrotik-agent-operations.sql":{
+        "staff":("id",),"customers":("id",),"erp_mikrotik_routers":("id",),"mikrotik_agent_commands":("id",),
+    },
+}
 TOKENS=re.compile(r"""'(?:''|[^'])*'|"(?:""|[^"])*"|\[([^\]]+)\]|[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[^\s]""")
 CREATE=re.compile(r"CREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX|TRIGGER)\s+IF\s+NOT\s+EXISTS\s+([a-z_0-9]+)",re.I)
 COLUMN="staff_passkey_required"
@@ -18,8 +35,13 @@ def norm(sql):
             del tokens[i-2:i+1]
     return tokens
 def statements(name):
+    if name not in RELEASE:
+        raise ValueError("Unreviewed release migration "+name)
+    source=(MIGRATIONS/name).read_bytes()
+    if name in REVIEWED_SHA256 and hashlib.sha256(source).hexdigest()!=REVIEWED_SHA256[name]:
+        raise ValueError("Reviewed migration digest differs: "+name)
     buffer=[]
-    for line in (MIGRATIONS/name).read_text(encoding="utf-8").splitlines(keepends=True):
+    for line in source.decode("utf-8").splitlines(keepends=True):
         if line.lstrip().startswith("--"):
             continue
         buffer.append(line)
@@ -29,10 +51,29 @@ def statements(name):
             buffer.clear()
     if "".join(buffer).strip():
         raise ValueError("Incomplete source migration "+name)
+
+def check_prerequisites(cx,file):
+    for table,required in PREREQUISITES.get(file,{}).items():
+        kind=cx.execute("SELECT type FROM sqlite_schema WHERE name=? COLLATE NOCASE",(table,)).fetchone()
+        columns=cx.execute("PRAGMA table_info("+table+")").fetchall()
+        present={column[1] for column in columns}
+        primary=[column[1] for column in columns if column[5]]
+        if not kind or kind[0]!="table" or not set(required)<=present or primary!=["id"]:
+            raise ValueError("Missing or incompatible migration prerequisite: "+table)
+    if file=="2026-12-02-collector-automation.sql" and not cx.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name='nms_collector_host_open_alert' COLLATE NOCASE").fetchone():
+        # Match SQLite UNIQUE's null semantics. Never delete or merge prior
+        # alerts to make the new index fit an unexpected production database.
+        if cx.execute("SELECT 1 FROM nms_alert_events WHERE entity_kind='collector_host' AND resolved_at IS NULL "
+                      "AND rule_id IS NOT NULL AND entity_key IS NOT NULL "
+                      "GROUP BY rule_id,entity_kind,entity_key HAVING count(*)>1 LIMIT 1").fetchone():
+            raise ValueError("Conflicting unresolved collector-host alerts prevent the reviewed unique index")
+
 def plan_statements(cx):
     output=[]
     for file in RELEASE:
         pending=[]
+        check_prerequisites(cx,file)
         for stmt in statements(file):
             m=CREATE.match(stmt)
             if m:

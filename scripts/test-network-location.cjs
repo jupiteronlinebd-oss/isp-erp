@@ -12,7 +12,8 @@ function compiled(source, globals = {}) {
   return exports;
 }
 const collectionModel=compiled(read('app/lib/mikrotik-collection.ts'));
-const controls=compiled(read('app/lib/mikrotik-collection.server.ts'),{require:key=>{assert.equal(key,'./mikrotik-collection');return collectionModel;}});
+const collectorPolicy=compiled(read('app/lib/collector-policy.server.ts'));
+const controls=compiled(read('app/lib/mikrotik-collection.server.ts'),{require:key=>{if(key==='./collector-policy.server')return collectorPolicy;assert.equal(key,'./mikrotik-collection');return collectionModel;}});
 const {registerScopedHttpsRouter, listTelemetryRegistrations} = compiled(read('app/lib/mikrotik-telemetry-registrations.server.ts'),{require:()=>controls});
 const {recordNetworkDiscovery} = compiled(read('app/lib/network-discovery.server.ts'));
 database.exec(`

@@ -1,10 +1,15 @@
-"""Exercise the installed supervisor against fake Git, systemd, Wrangler and health receipts."""
+"""Exercise release orchestration and the reviewed SQL gates without live services."""
+import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS=Path(__file__).resolve().parent
 SHA="1"*40
@@ -112,6 +117,177 @@ class DeployTests(unittest.TestCase):
             fcntl.flock(lock,fcntl.LOCK_EX)
             self.assertEqual(self.invoke().returncode,0)
             self.assertFalse((self.root/"calls").exists())
+
+class ReviewedMigrationTests(unittest.TestCase):
+    ORIGINAL=("2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql",
+              "2026-12-09-collector-host-control.sql")
+    ADDITIONS=("2026-12-02-collector-automation.sql","2026-12-02-mikrotik-agent-operations.sql")
+    TOOLS=("scripts/collector-release-plan.py","scripts/mikrotik/collector-vault.py",
+           "scripts/oracle-deploy/migrate.py")
+    DATABASE="11111111-1111-1111-1111-111111111111"
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.repo=self.root/"source"
+        (self.repo/"migrations").mkdir(parents=True)
+        self.git("init","--quiet")
+        for name in self.ORIGINAL:
+            shutil.copyfile(SCRIPTS.parent/"migrations"/name,self.repo/"migrations"/name)
+        for name in self.TOOLS:
+            target=self.repo/name
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(SCRIPTS.parent/name,target)
+        self.live=self.commit()
+        for name in self.ADDITIONS:
+            shutil.copyfile(SCRIPTS.parent/"migrations"/name,self.repo/"migrations"/name)
+        self.candidate=self.commit()
+        self.config=self.repo/"build/server/wrangler.json"
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(json.dumps({"name":"isp-erp","main":"index.js","no_bundle":True,
+            "d1_databases":[{"binding":"DB","database_id":self.DATABASE}],
+            "vars":{"STAFF_SESSION_D1_MODE":"authoritative","STAFF_WEBAUTHN_ORIGIN":"https://erp.jupiterbd.net"}}))
+        spec=importlib.util.spec_from_file_location("oracle_preflight_fixture",SCRIPTS/"oracle-deploy/preflight.py")
+        self.preflight=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.preflight)
+        self.db=sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.row_factory=sqlite3.Row
+        self.db.executescript("""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE d1_migrations(name TEXT PRIMARY KEY);
+            CREATE TABLE staff(id INTEGER PRIMARY KEY);
+            CREATE TABLE pops(id INTEGER PRIMARY KEY);
+            CREATE TABLE customers(id INTEGER PRIMARY KEY);
+            CREATE TABLE erp_mikrotik_routers(id INTEGER PRIMARY KEY);
+            CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY);
+            CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY);
+            CREATE TABLE nms_alert_events(id INTEGER PRIMARY KEY,rule_id INTEGER,entity_kind TEXT,entity_key TEXT,resolved_at TEXT);
+        """)
+        for table in ("network_router_ping_samples","network_traffic_samples","network_router_link_events","network_accounting_events"):
+            self.db.execute("CREATE TABLE "+table+"(router_id INTEGER,received_at TEXT)")
+        self.apply(self.ORIGINAL)
+        self.reads=[]
+
+    def git(self,*args):
+        return subprocess.check_output(["git","-c","core.hooksPath="+str(self.root/"no-hooks"),
+            "-c","commit.gpgsign=false","-c","user.name=Release fixture","-c","user.email=fixture@example.invalid",
+            "-C",str(self.repo),*args],text=True,stderr=subprocess.PIPE).strip()
+
+    def commit(self):
+        self.git("add","migrations","scripts")
+        self.git("commit","--quiet","--no-gpg-sign","-m","fixture revision")
+        return self.git("rev-parse","HEAD")
+
+    def apply(self,names):
+        for name in names:
+            self.db.executescript((SCRIPTS.parent/"migrations"/name).read_text())
+            self.db.execute("INSERT INTO d1_migrations(name) VALUES(?)",(name,))
+
+    def request(self,path,sql=None):
+        if sql is None:
+            self.assertEqual(path,"/workers/scripts/isp-erp/settings")
+            return {"bindings":[{"name":"DB","id":self.DATABASE}]}
+        self.assertEqual(path,"/d1/database/"+self.DATABASE+"/query")
+        self.assertTrue(sql.startswith("SELECT "),"Preflight must remain read-only")
+        self.reads.append(sql)
+        return [{"results":[dict(row) for row in self.db.execute(sql)]}]
+
+    def invoke(self,before=False,live=None,candidate=None):
+        argv=["preflight.py",str(self.config),live or self.live,candidate or self.candidate]
+        if before:
+            argv.append("--before-migrations")
+        with patch.object(sys,"argv",argv),patch.object(self.preflight,"request",self.request):
+            self.preflight.main()
+
+    def test_exact_additions_allowed_only_before_schema_service(self):
+        self.assertEqual(self.preflight.REVIEWED,self.ORIGINAL+self.ADDITIONS)
+        self.invoke(before=True)
+        with self.assertRaisesRegex(ValueError,"Unapplied migrations"):
+            self.invoke()
+        self.apply(self.ADDITIONS)
+        self.invoke()
+        self.assertTrue(any("mikrotik_agent_command_metadata" in sql for sql in self.reads))
+        self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(),[])
+
+    def test_unreviewed_pending_sql_is_not_admitted(self):
+        (self.repo/"migrations/2099-01-01-unreviewed.sql").write_text("CREATE TABLE outside_review(id INTEGER);\n")
+        self.candidate=self.commit()
+        with self.assertRaisesRegex(ValueError,"Unapplied migrations:.*2099-01-01-unreviewed.sql"):
+            self.invoke(before=True)
+
+    def test_changed_reviewed_bytes_rejected_even_with_ledger(self):
+        self.apply(self.ADDITIONS)
+        for name in self.ADDITIONS:
+            with self.subTest(name=name):
+                path=self.repo/"migrations"/name
+                original=path.read_bytes()
+                path.write_bytes(original+b"\n-- changed after approval\n")
+                candidate=self.commit()
+                with self.assertRaisesRegex(ValueError,"Reviewed migration digest differs: "+name):
+                    self.invoke(before=True,candidate=candidate)
+                path.write_bytes(original)
+                self.commit()
+
+    def test_historical_sql_change_is_still_rejected(self):
+        path=self.repo/"migrations"/self.ORIGINAL[0]
+        path.write_text(path.read_text()+"\n-- unexpected historical edit\n")
+        self.candidate=self.commit()
+        with self.assertRaisesRegex(ValueError,"Changed historical SQL requires migration review"):
+            self.invoke(before=True)
+
+    def test_ledger_does_not_replace_schema_probe(self):
+        self.db.executemany("INSERT INTO d1_migrations(name) VALUES(?)",((n,) for n in self.ADDITIONS))
+        with self.assertRaisesRegex(sqlite3.OperationalError,"no such table: network_config_backup_schedules"):
+            self.invoke()
+
+    def test_binding_login_and_ancestry_gates_remain(self):
+        cfg=json.loads(self.config.read_text())
+        cfg["d1_databases"][0]["database_id"]="22222222-2222-2222-2222-222222222222"
+        self.config.write_text(json.dumps(cfg))
+        with self.assertRaisesRegex(ValueError,"D1 binding differs"):
+            self.invoke(before=True)
+        cfg["d1_databases"][0]["database_id"]=self.DATABASE
+        cfg["vars"]["STAFF_SESSION_D1_MODE"]="off"
+        self.config.write_text(json.dumps(cfg))
+        with self.assertRaisesRegex(ValueError,"Validate production staff login/passkey binding"):
+            self.invoke(before=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke(before=True,live=self.candidate,candidate=self.live)
+
+    def test_installer_checks_pins_then_installs_only_fixed_bundle(self):
+        installer=(SCRIPTS/"oracle-deploy/install.sh").read_text()
+        begin=installer.index("verify_reviewed_release_sql() {")
+        function=installer[begin:installer.index("\n}\n",begin)+3]
+        begin=installer.index("for file in scripts/collector-release-plan.py")
+        bundle_loop=installer[begin:installer.index("\ndone\n",begin)+6]
+        self.assertLess(installer.index("\nverify_reviewed_release_sql\n"),installer.index('install -d -m 0755 "$lib"'))
+        (self.repo/"migrations/2099-01-01-unreviewed.sql").write_text("CREATE TABLE not_installed(id INTEGER);\n")
+        candidate=self.commit()
+        bundle=self.root/"installed-schema"
+        script="set -Eeuo pipefail\nrepo=$1\nsha=$2\nbundle=$3\n"+function+"\nverify_reviewed_release_sql\n"+bundle_loop
+        def install(revision):
+            return subprocess.run([shutil.which("bash") or r"C:\Program Files\Git\bin\bash.exe","-c",script,"fixture",
+                                   self.repo.as_posix(),revision,bundle.as_posix()],capture_output=True,timeout=15)
+        result=install(candidate)
+        self.assertEqual(result.returncode,0,result.stderr)
+        expected=set(self.TOOLS)|{"migrations/"+n for n in self.ORIGINAL+self.ADDITIONS}
+        self.assertEqual({p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file()},expected)
+        for name in expected:
+            self.assertEqual((bundle/name).read_bytes(),(self.repo/name).read_bytes())
+        shutil.rmtree(bundle)
+        for name in self.ADDITIONS:
+            with self.subTest(name=name):
+                path=self.repo/"migrations"/name
+                original=path.read_bytes()
+                path.write_bytes(original+b"\n-- changed\n")
+                result=install(self.commit())
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn(b"Reviewed migration digest differs",result.stderr)
+                self.assertFalse(bundle.exists(),"Rejected SQL must not replace the installed bundle")
+                path.write_bytes(original)
+                self.commit()
 
 if __name__=="__main__":
     unittest.main()

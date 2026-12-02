@@ -1,4 +1,4 @@
-"""Apply only the three installed, reviewed migrations for the qualified Oracle release."""
+"""Apply only the five installed, reviewed migrations for the qualified Oracle release."""
 from contextlib import closing
 import datetime
 import hashlib
@@ -168,7 +168,7 @@ def migrate(db, state, credentials, sha):
         record(state / "applied.json", prior)
         pending.unlink()
     if not remaining:
-        print("D1 ledger and all three migration definitions verified")
+        print("D1 ledger and all five migration definitions verified")
         return
     denied = state / "access-denied.json"
     credential_id = hashlib.sha256(db.cfg["d1_token"].encode()).hexdigest()

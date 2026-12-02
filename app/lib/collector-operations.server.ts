@@ -9,12 +9,18 @@ import {
   type AssertionWire,
 } from "./staff-webauthn.server";
 import { readNmsIngestBody } from "./nms-ingest-body.server.mjs";
-import { hostOperations, instanceProfiles, nodeServices, validAction } from "./collector-operations";
+import { hostOperations, hostCapabilities, instanceProfiles, nodeServices, validAction } from "./collector-operations";
 import { readMetrics } from "./nms-snmp-secret.server";
 import { parseCollection, collectionKeyPrefix } from "./mikrotik-collection.server";
+import {
+  collectorControlKey, collectorDevicePrefix, collectionKinds, collectorScope,
+  readCollectorControl, validCollectorControl, selectCollectorNode, type CollectorNodeState, type CollectionKind,
+} from "./collector-policy.server";
 import nodeSource from "../../scripts/mikrotik/collector-node.py?raw";
 import healthSource from "../../scripts/mikrotik/oracle-host-health.py?raw";
-const agentSource = nodeSource.replace("# INSERT_SHARED_HOST_SENSORS", () => healthSource);
+import inspectorSource from "../../scripts/mikrotik/oracle-inspector-snmp.py?raw";
+const agentSource = nodeSource.replace("# INSERT_SHARED_HOST_SENSORS", () => healthSource)
+  .replace("# INSERT_SHARED_SNMP_OBSERVER", () => inspectorSource);
 
 type Env = CatalogEnv & {
   STAFF_WEBAUTHN_ORIGIN?: string;
@@ -291,9 +297,66 @@ async function adminAction(
     state: a.op === "pair" ? "paired" : a.op === "revoke" ? "revoked" : "pending",
   });
 }
+async function saveCollectionSettings(env: Env, tenant: string, staff: StaffSession, input: Record<string, unknown>) {
+  collectorScope(tenant, input.isp);
+  if (input.tenant_id !== undefined) return fail(400, "ISP identity comes from the authenticated installation.");
+  const expected = input.expected;
+  if (expected !== null && (typeof expected !== "string" || expected.length > 2048))
+    return fail(400, "The current settings revision is required.");
+  const db = env.DB;
+  let key: string, value: string, guard = "1", args: (string | number)[] = [], identity = "installation";
+  if (input.op === "collection-settings") {
+    if (!validCollectorControl(input.settings)) return fail(400, "Invalid collection settings.");
+    const ids = [input.settings.primary_node_id, input.settings.backup_node_id].filter((id): id is string => id !== null);
+    let previous: unknown;
+    try { previous = expected === null ? null : JSON.parse(expected); } catch { /* CAS below rejects an invalid revision */ }
+    const retained = validCollectorControl(previous) ? [previous.primary_node_id, previous.backup_node_id].filter(Boolean) : [];
+    // A saved preference cannot authorize an unenrolled or another tenant's host.
+    if (ids.length) {
+      guard = "(SELECT count(*) FROM collector_hosts WHERE tenant_id=? AND id IN (SELECT value FROM json_each(?)) AND (id IN (SELECT value FROM json_each(?)) OR (enabled=1 AND token_hash IS NOT NULL AND CASE WHEN json_valid(capabilities) THEN EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value='inspector-snmp-read') ELSE 0 END)))=? AND (SELECT count(DISTINCT pop_id) FROM collector_hosts WHERE tenant_id=? AND id IN (SELECT value FROM json_each(?)))=1";
+      args = [tenant, JSON.stringify(ids), JSON.stringify(retained), ids.length, tenant, JSON.stringify(ids)];
+    }
+    key = collectorControlKey;
+    value = JSON.stringify(input.settings);
+  } else {
+    if (!collectionKinds.some(kind => kind === input.kind) || typeof input.enabled !== "boolean")
+      return fail(400, "Invalid collection target.");
+    const kind = input.kind as CollectionKind;
+    if (kind === "inspector") {
+      if (typeof input.id !== "string" || !/^[a-zA-Z0-9:_-]{1,100}$/.test(input.id)) return fail(400, "Invalid device.");
+      guard = "EXISTS(SELECT 1 FROM network_olt_switches WHERE id=? AND tenant_id=? AND archived_at IS NULL)";
+      args = [input.id, tenant];
+    } else {
+      if (!Number.isSafeInteger(input.id) || Number(input.id) < 1) return fail(400, "Invalid device.");
+      args = [Number(input.id)];
+      if (kind === "inventory") guard = "EXISTS(SELECT 1 FROM erp_mikrotik_routers WHERE id=? AND is_active=1)";
+      if (kind === "telemetry") guard = "EXISTS(SELECT 1 FROM network_ingest_routers WHERE id=? AND is_active=1 AND mikrotik_router_id IS NULL)";
+      if (kind === "collector") guard = "EXISTS(SELECT 1 FROM nms_agent_registrations WHERE id=? AND is_active=1)";
+      if (kind === "device") {
+        guard = "EXISTS(SELECT 1 FROM network_devices d LEFT JOIN network_workspace_devices w ON w.device_id=d.id WHERE d.id=? AND (w.tenant_id IS NULL OR w.tenant_id=?) AND lower(coalesce(d.status,'')) NOT IN ('archived','retired','decommissioned'))";
+        args.push(tenant);
+      }
+    }
+    identity = kind + "." + input.id;
+    key = collectorDevicePrefix + identity;
+    value = input.enabled ? "1" : "0";
+    if (expected !== null && expected !== "0" && expected !== "1") return fail(400, "Invalid device revision.");
+  }
+  const [write] = await db.batch([
+    db.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE (SELECT value FROM settings WHERE key=?) IS ? AND " + guard +
+      " ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP")
+      .bind(key, value, key, expected, ...args),
+    db.prepare("INSERT INTO collector_host_audit(tenant_id,node_id,actor_id,event) SELECT ?,'collection',?,? WHERE changes()=1")
+      .bind(tenant, staff.staffId, JSON.stringify({ operation: input.op, target: identity, before: expected, after: value })),
+  ]);
+  if (!write.meta.changes) return fail(409, "The device or settings changed. Refresh before saving.");
+  return reply({ success: true, version: value, configured_enabled: input.enabled, control: input.op === "collection-settings" ? { ...input.settings as object, version: value } : undefined });
+}
+
 export async function hostAdmin(request: Request, env: Env) {
   const staff = await requireCollectorOperator(env, request),
     tenant = await installationTenant(env);
+  const scope = collectorScope(tenant, new URL(request.url).searchParams.get("isp"));
   if (request.method === "POST") {
     if (!isSameOrigin(request)) return fail(403, "Origin mismatch");
     if (request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded")) {
@@ -364,16 +427,21 @@ export async function hostAdmin(request: Request, env: Env) {
         },
       });
     }
-    return adminAction(env, request, staff, tenant, await payload(request));
+    const input = await payload(request);
+    collectorScope(tenant, input.isp);
+    if (input.tenant_id !== undefined) return fail(400, "ISP identity comes from the authenticated installation.");
+    if (input.op === "collection-settings" || input.op === "collection-device")
+      return saveCollectionSettings(env, tenant, staff, input);
+    return adminAction(env, request, staff, tenant, input);
   }
   if (request.method !== "GET") return fail(405, "Unsupported method");
-  const db = env.DB;
-  const [nodes, jobs, pops, devices, releases] = await db.batch([
+  const db = env.DB, control = await readCollectorControl(db);
+  const [nodes, jobs, pops, devices, releases] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
-        "SELECT id,name,pop_id,enabled,last_seen_at,json_extract(metrics,'$.agent_version') AS version,capabilities,targets,CASE WHEN last_seen_at>=datetime('now','-3 minutes') THEN metrics END AS metrics,last_seen_at>=datetime('now','-3 minutes') AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
+        "SELECT id,name,pop_id,enabled,token_hash IS NOT NULL AS enrolled,last_seen_at,json_extract(metrics,'$.agent_version') AS version,capabilities,targets,CASE WHEN last_seen_at>=datetime('now',?) THEN metrics END AS metrics,last_seen_at>=datetime('now',?) AS online FROM collector_hosts WHERE tenant_id=? ORDER BY name",
       )
-      .bind(tenant),
+      .bind("-" + control.offline_after_seconds + " seconds", "-" + control.offline_after_seconds + " seconds", tenant),
     db
       .prepare(
         "SELECT id,node_id,operation,target,CASE WHEN status IN ('pending','claimed') AND expires_ms<? THEN 'expired' ELSE status END AS status,result FROM collector_host_actions WHERE tenant_id=? ORDER BY created_ms DESC LIMIT 30",
@@ -389,7 +457,14 @@ export async function hostAdmin(request: Request, env: Env) {
       )
       .bind(tenant),
   ]);
+  const routing = selectCollectorNode(control, nodes.results as CollectorNodeState[]);
+  const enrolled = nodes.results.filter(node => node.enabled === 1 && node.enrolled === 1).length;
   return reply({
+    scope,
+    control: { ...control, ...routing },
+    health: { enrollment_required: enrolled === 0, enrolled, online: nodes.results.filter(node => node.enabled === 1 && node.enrolled === 1 && node.online === 1).length },
+    reports: { btrc_href: "/reports/btrc-ip-log", dis_href: "/reports/btrc-dis" },
+    settings_links: { alerts: "/network/nms?tab=alerts", retention: "/btrc/log-control", backup: "/backup-settings", notifications: "/settings/sms-management" },
     nodes: nodes.results,
     actions: jobs.results,
     releases: releases.results,
@@ -401,6 +476,8 @@ export async function hostAdmin(request: Request, env: Env) {
 }
 export async function collectionEvidence(request: Request, env: Env) {
   await requireCollectorOperator(env, request);
+  const tenant = await installationTenant(env), scope = collectorScope(tenant, new URL(request.url).searchParams.get("isp"));
+  const control = await readCollectorControl(env.DB);
   const samples = [
     "network_ingest_events",
     "network_router_ping_samples",
@@ -420,35 +497,96 @@ export async function collectionEvidence(request: Request, env: Env) {
     kind: string;
     enabled: number;
     policy: string | null;
+    control_id: number;
+    control_kind: "inventory" | "telemetry";
+    control_version: string | null;
     collection_active: number;
     last_ingest_at: string | null;
+    agent_name?: string;
+    router_name?: string | null;
+    router_device_id?: number | null;
   }>([
     env.DB.prepare(
       `SELECT t.id,t.name,'router' AS kind,t.is_active AND coalesce(m.is_active,1) AS enabled,COALESCE(si.value,st.value) AS policy,
+      coalesce(m.id,t.id) AS control_id,CASE WHEN m.id IS NULL THEN 'telemetry' ELSE 'inventory' END AS control_kind,cs.value AS control_version,
       NULLIF(max(coalesce(rt.received_at,''),${latest}),'') AS last_ingest_at
       FROM network_ingest_routers t LEFT JOIN erp_mikrotik_routers m ON m.id=t.mikrotik_router_id
       LEFT JOIN network_router_telemetry rt ON rt.router_id=t.id LEFT JOIN settings si ON si.key=?||m.id LEFT JOIN settings st ON st.key=?||t.id
-      UNION ALL SELECT m.id,m.name,'inventory',m.is_active,si.value,NULL FROM erp_mikrotik_routers m LEFT JOIN settings si ON si.key=?||m.id
+      LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}'||CASE WHEN m.id IS NULL THEN 'telemetry.'||t.id ELSE 'inventory.'||m.id END
+      UNION ALL SELECT m.id,m.name,'inventory',m.is_active,si.value,m.id,'inventory',cs.value,NULL FROM erp_mikrotik_routers m LEFT JOIN settings si ON si.key=?||m.id
+      LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}inventory.'||m.id
       WHERE NOT EXISTS(SELECT 1 FROM network_ingest_routers t WHERE t.mikrotik_router_id=m.id) ORDER BY 2,1`,
     ).bind(
       collectionKeyPrefix + "inventory.",
       collectionKeyPrefix + "telemetry.",
       collectionKeyPrefix + "inventory.",
     ),
-    env.DB.prepare(`SELECT a.id,a.agent_name AS name,a.is_active AS collection_active,
+    env.DB.prepare(`SELECT a.id,coalesce(nullif(d.name,''),a.agent_name) AS name,a.agent_name,d.name AS router_name,a.router_device_id,
+      a.is_active AS collection_active,cs.value AS control_version,
       (SELECT e.received_at FROM nms_ingest_events e WHERE e.agent_id=a.id AND e.rejected_reason IS NULL ORDER BY e.received_at DESC LIMIT 1) AS last_ingest_at
-      FROM nms_agent_registrations a ORDER BY a.agent_name,a.id`),
+      FROM nms_agent_registrations a LEFT JOIN network_devices d ON d.id=a.router_device_id
+      LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}collector.'||a.id ORDER BY name,a.id`),
   ]);
+  // Legacy OLT/Switch installations do not all have the newer workspace tables.
+  // Read optional inventories only when their existing schema is present.
+  const tables = new Set((await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('network_devices','network_workspace_devices','nms_metric_samples','network_olt_switches')")
+    .all<{ name: string }>()).results.map(row => row.name));
+  type ExtraProfile = { id: string | number; name: string; kind: "device" | "inspector"; hardware_kind: string; enabled: number;
+    policy: string | null; control_version: string | null; last_ingest_at: string | null; last_sample_at: string | null };
+  const inventoryQueries: D1PreparedStatement[] = [];
+  if (tables.has("network_devices") && tables.has("network_workspace_devices")) {
+    const lastIngest = tables.has("nms_metric_samples") ? "(SELECT max(received_at) FROM nms_metric_samples WHERE device_id=d.id)" : "NULL";
+    inventoryQueries.push(env.DB.prepare(`SELECT d.id,d.name,'device' AS kind,lower(coalesce(d.device_type,d.type)) AS hardware_kind,
+      lower(coalesce(d.status,'')) NOT IN ('inactive','disabled','archived','retired','decommissioned') AS enabled,
+      CASE WHEN w.config_json IS NULL THEN NULL WHEN json_valid(w.config_json) THEN json_extract(w.config_json,'$.collection') ELSE '{}' END AS policy,
+      cs.value AS control_version,${lastIngest} AS last_ingest_at,NULL AS last_sample_at
+      FROM network_devices d LEFT JOIN network_workspace_devices w ON w.device_id=d.id
+      LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}device.'||d.id
+      WHERE (w.tenant_id IS NULL OR w.tenant_id=?) AND lower(coalesce(d.device_type,d.type)) IN ('olt','switch')
+      AND lower(coalesce(d.status,'')) NOT IN ('archived','retired','decommissioned') ORDER BY d.name,d.id`).bind(tenant));
+  }
+  if (tables.has("network_olt_switches")) {
+    inventoryQueries.push(env.DB.prepare(`SELECT d.id,d.name,'inspector' AS kind,lower(d.device_category) AS hardware_kind,
+      d.snmp_ro_enabled AS enabled,NULL AS policy,cs.value AS control_version,
+      CASE WHEN json_valid(gs.value) THEN CASE WHEN json_extract(gs.value,'$.revision')=d.revision
+        AND json_extract(gs.value,'$.generation')=(SELECT CASE WHEN json_valid(value) THEN json_extract(value,'$.generation') END FROM settings WHERE key='nms.oracle.sync.registration.v1')
+        THEN datetime(json_extract(gs.value,'$.lastRead'),'unixepoch') END END AS last_ingest_at,
+      datetime(d.last_sample,'unixepoch') AS last_sample_at
+      FROM network_olt_switches d LEFT JOIN settings cs ON cs.key='${collectorDevicePrefix}inspector.'||d.id
+      LEFT JOIN settings gs ON gs.key='nms.oracle.inspector.'||d.tenant_id||'.'||d.id
+      WHERE d.tenant_id=? AND d.archived_at IS NULL AND d.id NOT LIKE 'inventory:%' ORDER BY d.name,d.id`).bind(tenant));
+  }
+  const extraProfiles = inventoryQueries.length ? (await env.DB.batch<ExtraProfile>(inventoryQueries)).flatMap(result => result.results) : [];
   return reply({
+    scope, master_enabled: control.enabled,
     profiles: [
       ...routers.results.map((r) => ({
         kind: r.kind,
         id: r.id,
         name: r.name,
-        collection_active: !!r.enabled && Object.values(parseCollection(r.policy)).some(Boolean),
+        enabled: !!r.enabled,
+        control_kind: r.control_kind,
+        control_id: r.control_id,
+        control_version: r.control_version,
+        configured_enabled: r.control_version === null || r.control_version === "1",
+        can_toggle: !!r.enabled,
+        identity_key: (r.control_kind === "inventory" ? "mikrotik:" : "telemetry:") + r.control_id,
+        policy: parseCollection(r.policy), version: r.policy,
+        edit_href: r.control_kind === "inventory" ? "/modules/mikrotik?router_id=" + r.control_id : "/network/collector/ubuntu?controls=devices",
+        collection_active: control.enabled && (r.control_version === null || r.control_version === "1") && !!r.enabled && Object.values(parseCollection(r.policy)).some(Boolean),
         last_ingest_at: r.last_ingest_at,
       })),
-      ...agents.results.map((r) => ({ ...r, kind: "collector", collection_active: !!r.collection_active })),
+      ...agents.results.map((r) => ({ ...r, kind: "collector", control_kind: "collector", control_id: r.id,
+        identity_key: "collector:" + r.id, enabled: !!r.collection_active, can_toggle: !!r.collection_active,
+        configured_enabled: r.control_version === null || r.control_version === "1",
+        edit_href: "/network/nms?tab=agents", collection_active: control.enabled && (r.control_version === null || r.control_version === "1") && !!r.collection_active })),
+      ...extraProfiles.map(row => ({ ...row, control_kind: row.kind, control_id: row.id,
+        identity_key: row.kind + ":" + row.id, enabled: !!row.enabled, can_toggle: !!row.enabled,
+        configured_enabled: row.control_version === null || row.control_version === "1",
+        policy: parseCollection(row.policy),
+        collection_active: control.enabled && !!row.enabled && (row.control_version === null || row.control_version === "1") && Object.values(parseCollection(row.policy)).some(Boolean),
+        edit_href: row.kind === "inspector" ? "/network/olt-switch?device=" + encodeURIComponent(row.id) : "/network/devices?device=" + row.id,
+      })),
     ],
   });
 }
@@ -490,6 +628,17 @@ export async function hostMachine(request: Request, env: Env) {
     .bind(tenant, b.node, digest)
     .first<{ pop_id: number }>();
   if (!node) return fail(401, "Invalid node credential");
+  if (b.op === "inspector-poll" || b.op === "inspector-ack") {
+    const registration = await db.prepare("SELECT value FROM settings WHERE key='nms.oracle.sync.registration.v1'").first<{ value: string }>();
+    let generation: unknown;
+    try { generation = JSON.parse(registration?.value ?? "null")?.generation; } catch { /* unavailable registration */ }
+    if (!registration || typeof generation !== "string" || !hex.test(generation))
+      return b.op === "inspector-ack" ? fail(409, "Read enrollment changed") : reply({ task: null, setup_required: true });
+    const body = { ...b, op: b.op === "inspector-poll" ? "poll" : "ack" };
+    const delegated = new Request(request.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const { pollInspector } = await import("./oracle-inspector.server");
+    return pollInspector(delegated, env, registration.value, generation, { id: b.node, tenant, pop_id: node.pop_id, token_hash: digest });
+  }
   if (b.op === "deploy-event") {
     if (tenant !== "owner_standalone") return fail(403, "Installation owner required");
     if (
@@ -558,8 +707,8 @@ export async function hostMachine(request: Request, env: Env) {
   if (
     b.op !== "poll" ||
     !Array.isArray(b.capabilities) ||
-    b.capabilities.length > hostOperations.length ||
-    !b.capabilities.every((v) => hostOperations.some((op) => v === op))
+    b.capabilities.length > hostCapabilities.length ||
+    !b.capabilities.every((v) => hostCapabilities.some((op) => v === op))
   )
     return fail(400, "Invalid capability set");
   const caps = JSON.stringify([...new Set(b.capabilities)].sort()),

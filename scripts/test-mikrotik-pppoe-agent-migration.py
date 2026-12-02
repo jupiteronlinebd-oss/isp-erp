@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Isolated schema and record-preservation test for the separate PPPoE agent registry."""
 import pathlib
+import re
 import sqlite3
+import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 migration = (ROOT / "migrations" / "0120_mikrotik_pppoe_agents.sql").read_text(encoding="utf-8")
@@ -77,7 +79,9 @@ assert '/system scheduler add' not in installer, "Agent installer must not add a
 assert '/system script set' not in installer, "Agent installer must not overwrite script"
 assert 'PPPOE_AGENT_SCHEDULER_HOOK' in panel
 assert 'Generate Agent Key' in panel and 'Rotate Agent Key' in panel
-assert 'Copy Terminal Installer' in panel
+assert re.search(r'<MikrotikOneLineInstaller\b[^>]*\blegacy\s*/>', panel)
+assert 'Copy Terminal Installer' not in panel
+assert 'buildPppoeAgentTerminalInstaller' not in panel
 assert 'existing_ingest_router_id:agent.router_id' in panel
 assert 'mikrotik_router_id:Number(inventoryId)' in panel
 assert '/api/mikrotik/pppoe-agents' in worker
@@ -152,7 +156,7 @@ assert "rt.last_seen_at>=datetime('now','-120 seconds')" in handler
 assert "LEFT JOIN mikrotik_router_agent_tokens rt ON rt.router_id=r.id" in handler
 assert 'r.router_agent_version' in workspace and 'r.router_agent_last_seen_at' in workspace
 assert 'r.router_agent_online' in workspace
-assert 'onScripts={id=>{setScriptRouterId(id);setAgentTokenResult(null)' in page
+assert 'onScripts={id=>{clearStagedInstaller();setScriptRouterId(id);setAux("scripts")}' in page
 assert "telemetry_last_seen_at" in handler
 assert "n.mikrotik_router_id=r.id AND n.is_active=1" in handler
 assert "datetime('now','-120 seconds')" in handler
@@ -206,7 +210,7 @@ assert "agent_online" in panel
 assert "Never checked in" in panel and "Offline / last check-in stale" in panel
 assert "Authenticated heartbeat online" in panel and "Last authenticated agent check-in" in panel
 assert "HTTPS Telemetry:" in panel and "PPPoE customer mapping still required for automatic ON/OFF" in panel and "PPPoE commands remain Pending" in panel
-assert "Copy Terminal Installer" in panel
+assert "Existing sender hook (legacy compatibility)" in panel
 assert "No router script is installed automatically." in panel
 assert "Rotating invalidates" in panel
 assert "UPDATE network_ingest_credentials" not in agent
@@ -230,8 +234,14 @@ assert "WHERE router_id=? AND status='failed' AND" in router_agent
 # Extract the exact production UPDATE, preserving router and failed-status guards.
 recovery_sql = router_agent.split("UPDATE mikrotik_agent_commands\n      SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL", 1)[1].split("`)", 1)[0]
 recovery_sql = "UPDATE mikrotik_agent_commands\n      SET status='pending',claimed_at=NULL,completed_at=NULL,last_error=NULL" + recovery_sql
+# Render the real optional-schema branch; the canonical runtime suite below
+# additionally checks that typed jobs stay terminal after this recovery pass.
+optional_receipts = '${operationMetadata?"AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id)":""}'
+assert optional_receipts in recovery_sql
+recovery_sql = recovery_sql.replace(optional_receipts, "AND NOT EXISTS(SELECT 1 FROM mikrotik_agent_command_metadata m WHERE m.command_id=mikrotik_agent_commands.id)")
 with sqlite3.connect(":memory:") as recovery:
     recovery.execute("CREATE TABLE mikrotik_agent_commands(id INTEGER PRIMARY KEY, router_id INTEGER, status TEXT, claimed_at TEXT, completed_at TEXT, last_error TEXT)")
+    recovery.execute("CREATE TABLE mikrotik_agent_command_metadata(command_id INTEGER PRIMARY KEY)")
     samples = [
         (1, 7, "failed", prefixes[0].upper() + " from router"),
         (2, 7, "failed", prefixes[1]),
@@ -242,8 +252,10 @@ with sqlite3.connect(":memory:") as recovery:
         (7, 7, "failed", "different error"),
         (8, 7, "failed", prefixes[1] + " " + "x" * 60000),
         (9, 7, "failed", ""),
+        (10, 7, "failed", prefixes[0]),
     ]
     recovery.executemany("INSERT INTO mikrotik_agent_commands VALUES(?,?,?,'claimed','completed',?)", samples)
+    recovery.execute("INSERT INTO mikrotik_agent_command_metadata VALUES(10)")
     recovery.execute(recovery_sql, (7,))
     assert recovery.execute("SELECT id FROM mikrotik_agent_commands WHERE status='pending' ORDER BY id").fetchall() == [(1,), (2,), (8,)]
     assert recovery.execute("SELECT COUNT(*) FROM mikrotik_agent_commands WHERE status='pending' AND claimed_at IS NULL AND completed_at IS NULL AND last_error IS NULL").fetchone()[0] == 3
@@ -258,7 +270,7 @@ print("PASS: legacy API-SSL placeholder and PPPoE Agent status independently dia
 
 
 # Router setup remains user-controlled and preserves existing scripts and schedulers.
-assert "Copy Terminal Installer" in panel
+assert 'token={stagedLegacyKey} legacy' in panel
 assert "verify script execution on a test PPPoE account" in panel
 assert "No new Scheduler." in panel
 assert "Do not add a second scheduler." in panel
@@ -267,3 +279,8 @@ assert "UPDATE network_ingest_credentials" not in agent
 assert "/system scheduler add" not in installer
 assert "/system script set" not in installer
 print("PASS: PPPoE installation stays manual, preserves existing scripts/schedulers, and requires rotation approval")
+
+# Exercise the actual TypeScript HTTP parser/ACK handler with isolated SQLite,
+# in addition to the migration and generated-source guard assertions above.
+subprocess.run(["node", "scripts/test-pppoe-agent-webhook.mjs"], cwd=ROOT, check=True)
+subprocess.run(["node", "scripts/test-mikrotik-agent-operations.mjs"], cwd=ROOT, check=True)

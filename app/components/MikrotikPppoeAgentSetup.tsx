@@ -2,15 +2,16 @@ import {collectionFromForm} from "../lib/mikrotik-collection";
 import {CollectionPresetField,RouterCollectionSettings} from "./RouterCollectionSettings";
 import {useUiLanguage} from "../lib/use-ui-language";
 import {NetworkLocationFields,type NetworkLocationOptions} from "./NetworkLocationFields";
-import {useCallback,useEffect,useMemo,useRef,useState} from "react";
-import {buildPppoeAgentTerminalInstaller,PPPOE_AGENT_SCHEDULER_HOOK} from "../lib/mikrotik-pppoe-agent-template";
+import {useCallback,useEffect,useRef,useState} from "react";
+import {PPPOE_AGENT_SCHEDULER_HOOK} from "../lib/mikrotik-pppoe-agent-template";
+import MikrotikOneLineInstaller from "./MikrotikOneLineInstaller";
 
 type Router={id:number;name:string;is_active:number};
 type Agent={router_id:number;router_name:string;is_active:number;webhook_name:string|null;rotated_at:string|null;last_seen_at:string|null;agent_online:number;configured:number;telemetry_router_id:number;linked_inventory_router_id:number|null};
 type SetupResult={success?:boolean;agents?:Agent[];telemetry_routers?:{id:number;name:string;is_active:number;mikrotik_router_id:number|null;last_seen_at:string|null;telemetry_online:number}[];unlinked_telemetry?:{id:number;name:string}[];can_link?:boolean;error?:string};
-const shell:React.CSSProperties={padding:18,border:"1px solid #dbe5ef",borderRadius:12,background:"#fff"};
-const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid #cbd5e1",borderRadius:8,background:"#fff",minWidth:0};
-const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid #b6c7d8",fontWeight:700,background:"#f6fafc",cursor:"pointer"};
+const shell:React.CSSProperties={padding:18,border:"1px solid var(--erp-border,#dbe5ef)",borderRadius:12,background:"var(--erp-card,#fff)",color:"var(--erp-text,#203348)"};
+const input:React.CSSProperties={width:"100%",padding:"10px 12px",border:"1px solid var(--erp-border,#cbd5e1)",borderRadius:8,background:"var(--erp-card,#fff)",color:"inherit",minWidth:0};
+const action:React.CSSProperties={padding:"10px 13px",borderRadius:8,border:"1px solid var(--erp-border,#b6c7d8)",fontWeight:700,background:"var(--erp-surface-alt,#f6fafc)",color:"inherit",cursor:"pointer"};
 const read=async(r:Response)=>{const j=await r.json().catch(()=>({})) as Record<string,any>;if(!r.ok||!j.success)throw new Error(String(j.error||"Request failed (HTTP "+r.status+")"));return j;};
 
 export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops,onRegistrationChanged}:NetworkLocationOptions & {routers:Router[];canManage:boolean;onRegistrationChanged:()=>Promise<void>}){
@@ -57,11 +58,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
  const agent=(payload?.agents||[]).find(a=>String(a.router_id)===selected);
  const agentTelemetry=(payload?.telemetry_routers||[]).find(r=>r.id===agent?.router_id);
  useEffect(()=>{setWebhookName(agent?.webhook_name||"JOS-ERP");setInventoryId("");setNewKey("");setKeyRouter(0);},[agent?.router_id]);
- const installer=useMemo(()=>{
-  if(!newKey||Number(selected)!==keyRouter)return "";
-  try{return buildPppoeAgentTerminalInstaller(Number(selected),newKey,webhookName);}
-  catch{return "";}
- },[newKey,keyRouter,selected,webhookName]);
+ const stagedLegacyKey=canManage&&agent?.is_active===1&&agent.router_id===keyRouter&&Number(selected)===keyRouter?newKey:"";
  const perform=async(operation:"create"|"rotate")=>{
   if(!agent||!canManage)return;
   if(operation==="rotate"&&!window.confirm("Rotate the PPPoE Agent key for "+agent.router_name+"? The old agent key stops working immediately. You must install the new one-time agent script on that router. The HTTPS telemetry key, existing telemetry sender and scheduler are unchanged."))return;
@@ -70,7 +67,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
    const j=await read(await fetch("/api/mikrotik/pppoe-agents",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify({router_id:agent.router_id,webhook_name:webhookName.trim(),operation})}));
    setNewKey(String(j.token||""));setKeyRouter(agent.router_id);
    await refresh();
-   setNotice(operation==="rotate"?"PPPoE Agent key rotated; its old key no longer works. Install the new one-time script after checking it.":"PPPoE Agent key created. Copy the one-time Terminal installer.");
+   setNotice(operation==="rotate"?"PPPoE Agent key rotated; its old key no longer works. Use the one-line installer after checking it.":"PPPoE Agent key created. Copy the one-line installer.");
   }catch(e){setError(e instanceof Error?e.message:"Agent action failed");}
   finally{setBusy(false);}
  };
@@ -216,6 +213,7 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
      <RouterCollectionSettings kind="telemetry" id={agent.router_id} name={agent.router_name} canManage={canManage}/>
    </details>}
    {agent?<div style={{marginTop:14,display:"grid",gap:10}}>
+    {canManage&&agent.linked_inventory_router_id&&<a data-menu-key="mikrotik-full-agent-installer" href={"/modules/mikrotik?router_id="+agent.linked_inventory_router_id+"&installer=1"}>Full PPPoE + Monitoring + SNMP one-line setup</a>}
     <div style={{display:"flex",flexWrap:"wrap",gap:12,fontSize:12,color:"#425466"}}>
       <span><b>Agent key:</b> {agent.configured?"Stored as hash; not proof of connection":"Not provisioned"}</span>
       <span><b>HTTPS router:</b> #{agent.telemetry_router_id}</span><span><b>PPPoE inventory mapping:</b> {agent.linked_inventory_router_id?"Linked #"+agent.linked_inventory_router_id:"Not linked"}</span>
@@ -248,12 +246,12 @@ export default function MikrotikPppoeAgentSetup({routers,canManage,branches,pops
        <button type="button" style={action} disabled={busy||!inventoryId} onClick={()=>void linkExisting()}>Link Exact Router</button>
       </div>:<p style={{fontSize:12}}>An administrator must link the HTTPS router to the correct existing inventory record.</p>}
     </div>:null}
-    {installer?<div style={{background:"#f8fafc",border:"1px solid #dbe5ef",padding:13,borderRadius:9,display:"grid",gap:9}}>
-      <div style={{display:"flex",flexWrap:"wrap",gap:8,justifyContent:"space-between",alignItems:"center"}}><strong style={{fontSize:13}}>One-time Terminal Installer (RouterOS 7.24+)</strong><button style={action} type="button" onClick={()=>void copy(installer)}>Copy Terminal Installer</button></div>
-      <p style={{fontSize:12,margin:0}}>This safely creates <code>jupiterbd-erp-pppoe-agent</code> without replacing an existing script or scheduler. If an older agent already exists, it intentionally refuses to overwrite it.</p>
-      <textarea readOnly aria-label="One-time MikroTik terminal installer" value={installer} rows={7} style={{width:"100%",boxSizing:"border-box",resize:"vertical",fontSize:11,fontFamily:"monospace",border:"1px solid #cbd5e1",borderRadius:7,padding:9,background:"#0f172a",color:"#e2e8f0"}}/>
+    {stagedLegacyKey?<div style={{background:"var(--erp-surface-alt,#f6fafc)",border:"1px solid var(--erp-border,#dbe5ef)",padding:13,borderRadius:9,display:"grid",gap:9}}>
+      <MikrotikOneLineInstaller routerId={Number(selected)} token={stagedLegacyKey} legacy/>
+      <details><summary>Existing sender hook (legacy compatibility)</summary>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}><strong style={{fontSize:12}}>Existing 30s sender hook:</strong><code>{PPPOE_AGENT_SCHEDULER_HOOK}</code><button type="button" style={action} onClick={()=>void copy(PPPOE_AGENT_SCHEDULER_HOOK)}>Copy Hook</button></div>
       <p style={{fontSize:12,color:"#92400e",margin:0}}>Production safety: verify script execution on a test PPPoE account, then add the hook to the existing scheduled sender script. No new Scheduler. Keys and installer disappear from this page after a reload.</p>
+      </details>
     </div>:null}
    </div>:null}
  </section>;

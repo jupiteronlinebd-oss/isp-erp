@@ -30,7 +30,9 @@ assert.equal((generated.match(/source=\$newSource/g)||[]).length,2,"install and 
 const declaration=generated.split(":local newSource (")[1].split(");\n  :local checkedProgram")[0];
 const program=declaration.split(" . "+String.fromCharCode(92,10)+"    ")
   .map(line=>JSON.parse(line.replaceAll(String.fromCharCode(92)+"$","$"))).join("");
-const fallback=program.split(/\r?\n/).filter(line=>line.includes(":set pollBody"));
+// Inventory can extend an otherwise complete poll. Only literal replacement
+// bodies below are the three snapshot fallback levels.
+const fallback=program.split(/\r?\n/).filter(line=>/:set pollBody (?:\(|")/.test(line));
 assert.equal(fallback.length,3,"the shared program retains all three snapshot fallbacks");
 assert.ok(fallback[0].includes('"profiles"') === false, "RouterOS should have escaped JSON keys, not nested bare quotes");
 assert.ok(fallback[0].includes('profiles') && fallback[0].includes('active_sessions'),
@@ -39,6 +41,10 @@ assert.ok(fallback[1].includes("active_sessions") && !fallback[1].includes("prof
   "second fallback must keep active sessions before optional profiles");
 assert.ok(!fallback[2].includes("active_sessions") && !fallback[2].includes("profiles"),
   "final heartbeat-only fallback must not send incomplete active session lists");
+assert.ok(fallback[0].includes("active_sessions_complete")&&fallback[1].includes("active_sessions_complete"),
+  "Full active-list fallback levels retain explicit completeness evidence");
+assert.ok(!fallback[2].includes("active_sessions_complete"),
+  "Heartbeat-only fallback cannot prove session absence or authorize a reused-ID kick");
 assert.ok(generated.includes("active session list exceeds safe request size"),
   "oversize snapshot must be explicitly logged on RouterOS");
 assert.ok(!fallback.some(x => x.includes("profiles") && !x.includes("active_sessions")),
@@ -73,12 +79,13 @@ const monitorExports={};
 const monitorCode=ts.transpileModule(adminHelper+"\n"+worker.slice(monitorStart,monitorEnd)+"\nexports.handle=handleNetworkMonitoring;",{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
 }).outputText;
-const collectionExports={}, collectionModel={};
+const collectionExports={}, collectionModel={}, collectorPolicy={};
 runInNewContext(ts.transpileModule(readFileSync(new URL("../app/lib/mikrotik-collection.ts",import.meta.url),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:collectionModel});
+runInNewContext(ts.transpileModule(readFileSync(new URL("../app/lib/collector-policy.server.ts",import.meta.url),"utf8"),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports:collectorPolicy,Response});
 const collectionSource=readFileSync(new URL("../app/lib/mikrotik-collection.server.ts",import.meta.url),"utf8");
 runInNewContext(ts.transpileModule(collectionSource,{
   compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}
-}).outputText,{exports:collectionExports,require:n=>{assert.equal(n,"./mikrotik-collection");return collectionModel;}});
+}).outputText,{exports:collectionExports,require:n=>{if(n==="./collector-policy.server")return collectorPolicy;assert.equal(n,"./mikrotik-collection");return collectionModel;}});
 let allFailed=false, collection=null, probes=0;
 const devices=[1,2,3].map(id=>({id,name:"Fixture switch "+id,ip_address:"192.0.2."+id,type:"switch",device_type:"switch",branch_id:1,pop_id:1}));
 const monitorDb={prepare(sql){return {async all(){return {results:sql.includes("FROM erp_mikrotik_routers")

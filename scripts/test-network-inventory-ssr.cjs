@@ -19,7 +19,11 @@ function loadLocalTypescript(filename) {
   if (localModules.has(absolute)) return localModules.get(absolute);
   const values = {};
   localModules.set(absolute, values);
-  const javascript = ts.transpileModule(fs.readFileSync(absolute, 'utf8'), {
+  // Expose the real enrollment child only in this isolated test module.
+  // Its production export surface and implementation stay unchanged.
+  const fixtureExports = absolute === path.resolve('app/components/MikrotikWorkspace.tsx')
+    ? '\nexport { RouterEnrollment as FixtureRouterEnrollment };\n' : '';
+  const javascript = ts.transpileModule(fs.readFileSync(absolute, 'utf8') + fixtureExports, {
     fileName: absolute,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
@@ -77,7 +81,7 @@ assert.match(source, /const savedRouters=routerAccessDenied\?\[\]:routerRows\.so
   'A new MikroTik loader snapshot must synchronously supersede cached API inventory');
 assert.match(source, /setRouterRows\(\{source:routers,rows:Array\.isArray\(payload\.data\)\?payload\.data:\[\]\}\)/,
   'Router refresh must be scoped to the loader snapshot that initiated it');
-assert.match(source, /\},\[routers\]\);\s*const buildStagedAgentInstaller=/,
+assert.match(source, /\},\[routers\]\);\s*const saveMetadata=/,
   'Periodic router refresh must attach to the current loader snapshot');
 assert.match(source, /const stagedAgentToken=canManage&&!routerLoadError&&savedRouters\.some\(/,
   'Staged Router Agent keys must be hidden as soon as manage/scope validity is lost');
@@ -105,9 +109,10 @@ const output = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 const exported = {};
+let routeRequire;
 vm.runInNewContext(output, {
   exports: exported,
-  require(specifier) {
+  require: routeRequire = function(specifier) {
     if (specifier === 'react' || specifier === 'react/jsx-runtime') return require(specifier);
     if (specifier === 'react-router') return { useParams: () => routeParams, useLoaderData: () => routeData };
     if (specifier === '../lib/sms' || specifier === '~/lib/sms' || specifier === '../lib/sms-vault.server') return smsFixture;
@@ -118,6 +123,7 @@ vm.runInNewContext(output, {
     if (specifier.startsWith("../lib/hardware-permissions")) return loadLocalTypescript("app/lib/"+specifier.split("/").at(-1)+".ts");
     if (specifier === '../lib/mikrotik-workspace.server') return {tenantForWorkspace:async()=>"test-installation"};
     if (specifier === '../components/DeviceForm') return loadLocalTypescript('app/components/DeviceForm.tsx');
+    if (specifier === '../components/MikrotikOneLineInstaller') return loadLocalTypescript('app/components/MikrotikOneLineInstaller.tsx');
     if (specifier === '../components/MikrotikWorkspace') return loadLocalTypescript('app/components/MikrotikWorkspace.tsx');
     if (specifier === '../components/RouterCollectionSettings') return loadLocalTypescript('app/components/RouterCollectionSettings.tsx');
     if (specifier === '../components/OracleSetupCard') return loadLocalTypescript('app/components/OracleSetupCard.tsx');
@@ -193,6 +199,194 @@ assert.match(oracleSetupHtml, /id="mikrotik-oracle-setup"/);
 assert.match(oracleSetupHtml, /name="oracle-setup-download"/);
 assert.match(oracleSetupHtml, /name="oracle-setup-status"/);
 console.log('PASS actual Oracle setup SSR: renders the central setup card without browser globals, HTTP or installer execution.');
+
+// Exercise the actual enrollment subtree, including the shared one-line UI.
+// Server rendering must neither reveal a prepared credential nor run setup.
+const {FixtureRouterEnrollment} = loadLocalTypescript('app/components/MikrotikWorkspace.tsx');
+const oneLineInstaller = loadLocalTypescript('app/components/MikrotikOneLineInstaller.tsx').default;
+const fixturePair = {id:7,telemetryId:23,agent:'josmt_'+'a'.repeat(64),monitor:'b'.repeat(64)};
+const enrollmentHtml = renderToStaticMarkup(React.createElement(FixtureRouterEnrollment,{pair:fixturePair}));
+const assertOneInstaller = html => {
+  assert.equal((html.match(/aria-label="One-line MikroTik terminal command"/g)||[]).length,1,
+    'The enrollment dialog offers one terminal command');
+  assert.equal((html.match(/>Copy one-line installer<\/button>/g)||[]).length,1,
+    'The enrollment dialog offers one installer copy action');
+  assert.doesNotMatch(html, /<select\b|PPPoE only|Monitoring only|Advanced: individual|Advanced: full source|PPPoE Management installer|NMS monitoring installer|jos_monitor\.rsc|jos_pppoe\.rsc|Copy full installer source|Copy Terminal Installer/,
+    'Individual and duplicate full-source installers must not appear beside the combined path');
+  assert.match(html, /<button\b[^>]*disabled=""[^>]*>Copy one-line installer<\/button>/,
+    'SSR cannot offer a command before the browser origin and saved SNMP state are available');
+  assert.ok(!html.includes(fixturePair.agent)&&!html.includes(fixturePair.monitor),
+    'SSR must not render either prepared device credential');
+};
+assertOneInstaller(enrollmentHtml);
+assert.match(enrollmentHtml, /Apply saved read-only SNMP settings/);
+assert.match(enrollmentHtml, /data-section-key="router-snmp-install"/,
+  'The combined installer retains the real saved-profile/source settings child');
+const legacyInstallerHtml = renderToStaticMarkup(React.createElement(oneLineInstaller,{routerId:23,token:fixturePair.monitor,legacy:true}));
+assertOneInstaller(legacyInstallerHtml);
+assert.match(legacyInstallerHtml,/Legacy PPPoE ON\/OFF installer/);
+assert.doesNotMatch(legacyInstallerHtml,/data-section-key="router-snmp-install"/,
+  'Compatibility mode does not advertise full-agent SNMP provisioning');
+assert.doesNotMatch(source,/Advanced: full source and individual downloads|One-time two-script MikroTik installer|jos_monitor\.rsc|jos_pppoe\.rsc|Copy full installer source/,
+  'The separate staged-key dialog must use the same combined installer');
+assert.match(source,/<MikrotikOneLineInstaller routerId=\{stagedAgentToken\.routerId\} token=\{stagedAgentToken\.token\}/);
+assert.match(source,/Hide installer/,'Operators can still clear a staged one-time credential');
+console.log('PASS actual unified installer SSR: one enrollment command/copy path, saved SNMP child, explicit legacy compatibility and no duplicate script downloads.');
+if (process.env.DEVICE_PREVIEW_DIR) {
+  const {themeVariables} = loadLocalTypescript('app/components/PublishedUi.tsx');
+  const {defaultUi} = loadLocalTypescript('app/lib/ui-catalog.ts');
+  const theme = defaultUi().theme;
+  const sections = ['light','dark'].map(mode => renderToStaticMarkup(React.createElement('section',{
+    className:'mk-workspace preview-case','data-theme':mode,style:themeVariables(theme,mode),
+  },React.createElement('h2',null,mode==='light'?'Normal appearance':'Dark appearance'),
+  React.createElement('div',{className:'mk-w-modal'},React.createElement('fieldset',{disabled:true},
+    React.createElement(FixtureRouterEnrollment,{pair:fixturePair})))))).join('\n');
+  const css = ['app/styles/theme-tokens.css','app/components/mikrotik-workspace.css']
+    .map(file=>fs.readFileSync(file,'utf8')).join('\n');
+  const preview = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'">'+
+    '<title>Unified MikroTik installer — synthetic UI preview</title><style>'+css+
+    '\nbody{margin:0;padding:24px;font:15px/1.5 system-ui,sans-serif;background:#e9eef5;color:#203348}header{max-width:1100px;margin:0 auto 20px}.preview-grid{max-width:1100px;margin:auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}.preview-case{padding:16px;border-radius:12px;background:var(--erp-background,#f4f8fb)}.preview-case>h2{margin-bottom:14px}.preview-case fieldset{border:0;padding:0;margin:0;min-width:0}@media(max-width:850px){.preview-grid{grid-template-columns:1fr}body{padding:14px}}</style>'+
+    '<header><h1>One combined MikroTik installer</h1><p>Synthetic static preview of the actual enrollment component. Each panel shows the same setup path in a different appearance.</p>'+
+    '<p>The saved SNMP profile is not fetched here, so its initial loading state and disabled copy button are expected. All controls are disabled. No scripts, active endpoints or device operations are included.</p></header>'+
+    '<main class="preview-grid">'+sections+'</main></html>';
+  assert.ok(!preview.includes(fixturePair.agent)&&!preview.includes(fixturePair.monitor));
+  fs.mkdirSync(process.env.DEVICE_PREVIEW_DIR,{recursive:true});
+  const outputPath=path.join(process.env.DEVICE_PREVIEW_DIR,'one-line-installer.html');
+  fs.writeFileSync(outputPath,preview);
+  console.log('Wrote actual unified installer SSR preview: '+outputPath);
+}
+
+// Exercise real component callbacks and rerenders with deferred, synthetic
+// transports. Hook state is retained; no access decision is reimplemented here.
+const lifecyclePrograms = new Map();
+function installerLifecycleFixture(file,exportName,initialProps) {
+  let props=initialProps,cursor=0,tree,dirty=true,inComponent=false;
+  const slots=[],effects=[],pending=[],requests=[],fallbacks=[],intervals=new Map();
+  const changed=(old,deps)=>!old||!deps||deps.some((v,i)=>!Object.is(v,old.deps?.[i]));
+  const react={...React,
+    useState(initial) {
+      if(!inComponent)return React.useState(initial);
+      const i=cursor++;if(!slots[i])slots[i]={value:typeof initial==='function'?initial():initial};
+      return [slots[i].value,value=>{const next=typeof value==='function'?value(slots[i].value):value;if(!Object.is(next,slots[i].value)){slots[i].value=next;dirty=true;}}];
+    },
+    useRef(initial) {
+      if(!inComponent)return React.useRef(initial);
+      const i=cursor++;if(!slots[i])slots[i]={ref:{current:initial}};return slots[i].ref;
+    },
+    useEffect(fn,deps) {
+      if(!inComponent)return React.useEffect(fn,deps);
+      const i=cursor++,old=slots[i];if(changed(old,deps)){slots[i]={deps};effects.push(()=>{old?.cleanup?.();slots[i].cleanup=fn();});}
+    },
+  };
+  const enqueue=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});const result={promise,resolve,reject};pending.push(result);return result;};
+  const take=(url,init)=>{requests.push({url,method:init?.method||'GET'});assert.ok(pending.length,'An installer request must have an explicit synthetic reply');return pending.shift().promise;};
+  const snapshot={policy:{routes:[{key:'outbound_agent',enabled:true}],tabs:['routers'],metrics:[],push:false,pull:false},rights:{edit:true},collection:{ping:false,graph:false,monitoring:false,discovery:false},rows:[],health:[],legacy:[],packages:[],monitor:null,telemetry:null,collector:null,activeCount:null};
+  const mockFetch=async(url,init)=>{
+    if(url==='/api/mikrotik/routers'&&!init?.method)return Response.json({success:true,data:props.routers});
+    if(String(url).startsWith('/api/mikrotik/workspace?'))return Response.json(snapshot);
+    if(url==='/api/mikrotik/agent/admin'&&init?.method==='POST')return take(url,init);
+    throw Error('Unexpected lifecycle request: '+url);
+  };
+  const loaded={};
+  if(!lifecyclePrograms.has(file)){
+    const suffix=exportName==='FixtureMikroTikPage'?'\nexport { MikroTikPage as FixtureMikroTikPage };\n':'';
+    lifecyclePrograms.set(file,ts.transpileModule(fs.readFileSync(file,'utf8')+suffix,{
+      fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},
+    }).outputText);
+  }
+  vm.runInNewContext(lifecyclePrograms.get(file),{
+    exports:loaded,Response,Request,FormData,URL,URLSearchParams,AbortController,structuredClone,console,Error,
+    fetch:mockFetch,
+    window:{location:{origin:'https://fixture.invalid',search:'',hash:'',pathname:'/modules/mikrotik'},
+      confirm:()=>true,addEventListener(){},removeEventListener(){},
+      setInterval(fn){const id=intervals.size+1;intervals.set(id,fn);return id;},clearInterval:id=>intervals.delete(id)},
+    require(specifier){
+      if(specifier==='react')return react;
+      if(specifier==='react/jsx-runtime')return require(specifier);
+      if(specifier==='../lib/use-ui-language')return {useUiLanguage:()=>({t:value=>value})};
+      if(file==='app/routes/module-placeholder.tsx')return routeRequire(specifier);
+      if(specifier.endsWith('.css'))return {};
+      if(specifier==='./MikrotikRouterForm')return {...loadLocalTypescript('app/components/MikrotikRouterForm.tsx'),routerJson:take};
+      const base=path.resolve(path.dirname(file),specifier);
+      const target=[base+'.ts',base+'.tsx'].find(fs.existsSync);
+      assert.ok(target,'Lifecycle fixture dependency must exist: '+specifier);return loadLocalTypescript(target);
+    },
+  },{filename:file+'.lifecycle'});
+  const Component=loaded[exportName];
+  function render(){cursor=0;dirty=false;inComponent=true;try{tree=Component(props);}finally{inComponent=false;}return tree;}
+  function nodes(value,result=[]){if(Array.isArray(value)){for(const item of value)nodes(item,result);}else if(value&&typeof value==='object'&&value.props){result.push(value);nodes(value.props.children,result);}return result;}
+  const text=value=>Array.isArray(value)?value.map(text).join(''):value?.props?text(value.props.children):typeof value==='string'||typeof value==='number'?String(value):'';
+  const settle=async()=>{for(let i=0;i<30;i++){if(dirty)render();while(effects.length)effects.shift()();await Promise.resolve();}if(dirty)render();};
+  const button=label=>{const found=nodes(tree).find(n=>n.type==='button'&&text(n.props.children).startsWith(label));assert.ok(found,'Missing lifecycle button: '+label);return found;};
+  render();
+  return {enqueue,settle,button,requests,fallbacks,nodes:()=>nodes(tree),setProps(next){props={...props,...next};return render();},
+    dialog:()=>nodes(tree).find(n=>n.props.title==='1-Line MikroTik Installer'),
+    hasCredential:()=>nodes(tree).some(n=>n.props.pair?.agent===fixturePair.agent||n.props.token===fixturePair.agent),
+    close(){const dialog=this.dialog();assert.ok(dialog,'Expected an open installer dialog');dialog.props.close();},
+    dispose(){for(const slot of slots)slot?.cleanup?.();},
+  };
+}
+
+async function verifyInstallerCredentialLifecycle() {
+  const router={id:7,name:'Synthetic router',is_active:1,can_edit:true,telemetry_router_id:23,host:'fixture.invalid',port:0,username:'router-agent',branch_id:null,pop_id:null,telemetry_online:0};
+  const base={routers:[router],branches:[],pops:[],canAdd:true,canManage:true,canEditTelemetry:true,routerLoadError:false,recordForm:null,setRecordForm(){},onAdd(){},onEdit(){},onRecord(){},onRadius(){},onRefresh:async()=>{},filter:null};
+  const variants=[{canManage:false},{routers:[{...router,can_edit:false}]},{routers:[{...router,is_active:0}]},{routers:[]}];
+  for(const kind of ['canonical','staged']){
+    const make=()=>{let f;f=installerLifecycleFixture(kind==='canonical'?'app/components/MikrotikWorkspace.tsx':'app/routes/module-placeholder.tsx',
+      kind==='canonical'?'MikrotikWorkspace':'FixtureMikroTikPage',{...base,onScripts:id=>f.fallbacks.push(id)});return f;};
+    const open=async f=>{
+      if(kind==='canonical')f.button('1-Line Installer').props.onClick();
+      else{
+        const workspace=f.nodes().find(n=>typeof n.props.onScripts==='function');assert.ok(workspace);
+        workspace.props.onScripts(router.id);await f.settle();
+        f.button('Prepare installer for').props.onClick();
+      }
+      await f.settle();
+    };
+    const reply=()=>kind==='canonical'?{agent:fixturePair.agent,monitor:fixturePair.monitor,telemetryId:23}:Response.json({success:true,router_id:7,token:fixturePair.agent});
+    for(const denied of variants){
+      const f=make();await f.settle();const request=f.enqueue();await open(f);request.resolve(reply());await f.settle();
+      assert.ok(f.hasCredential(),kind+' authorized installer must receive its own credential');
+      f.setProps(denied);assert.equal(f.hasCredential(),false,kind+' hides cached credentials in the same render as access loss');
+      await f.settle();f.setProps(base);await f.settle();
+      assert.equal(f.hasCredential(),false,kind+' must not revive an old credential when access returns');f.dispose();
+    }
+    const late=make();await late.settle();const pending=late.enqueue();await open(late);
+    assert.equal(late.requests.length,1,kind+' late-response case must actually start the installer request');
+    late.setProps({canManage:false});await late.settle();late.setProps(base);await late.settle();
+    pending.resolve(reply());await late.settle();
+    assert.equal(late.hasCredential(),false,kind+' late success after revoke/restore must be discarded');late.dispose();
+
+    const closed=make();await closed.settle();const first=closed.enqueue();await open(closed);first.resolve(reply());await closed.settle();
+    const close=closed.dialog().props.close,second=closed.enqueue();await open(closed);close();await closed.settle();
+    assert.equal(closed.requests.length,2,kind+' close case must have a second installer request in flight');
+    second.resolve(reply());await closed.settle();
+    assert.equal(closed.hasCredential(),false,kind+' late result cannot reopen an explicitly closed installer');closed.dispose();
+
+    if(kind==='canonical'){
+      const allowed=make();await allowed.settle();const legacy=allowed.enqueue();await open(allowed);
+      legacy.reject(Error('This router uses its existing installer credentials.'));await allowed.settle();
+      assert.deepEqual(allowed.fallbacks,[7],'The legitimate existing-credential fallback remains available');allowed.dispose();
+      const old=make();await old.settle();const pending=old.enqueue();await open(old);
+      old.setProps({canManage:false});await old.settle();old.setProps(base);await old.settle();
+      pending.reject(Error('This router uses its existing installer credentials.'));await old.settle();
+      assert.equal(old.fallbacks.length,0,'A late compatibility fallback cannot reopen setup after revoke/restore');old.dispose();
+
+      const created=make();created.setProps({recordForm:'add'});await created.settle();
+      const form=created.nodes().find(n=>n.props.id===null&&typeof n.props.saved==='function');
+      assert.ok(form,'The real new-router form exposes its saved callback');
+      const enrollment=created.enqueue();form.props.saved(8,true);await created.settle();
+      assert.equal(created.requests.length,0,'A new installer waits for the scoped router list to contain the saved router');
+      created.setProps({recordForm:null,routers:[router,{...router,id:8,name:'New synthetic router',telemetry_router_id:24}]});await created.settle();
+      assert.equal(created.requests.length,1);assert.equal(created.requests[0].url,'/api/mikrotik/routers/8/installer');
+      enrollment.resolve({agent:fixturePair.agent,monitor:fixturePair.monitor,telemetryId:24});await created.settle();
+      assert.ok(created.nodes().some(n=>n.props.pair?.id===8&&n.props.pair.telemetryId===24),
+        'New enrollment still opens for the correct newly committed scoped row');created.dispose();
+    }
+  }
+  console.log('PASS actual installer lifecycle: immediate cached-key hiding, active/editable/router scope, revoke/restore, deferred success/fallback, close invalidation and new-row enrollment.');
+}
 
 // Render the actual Traffic Graph child as well. Its parent having a language
 // hook cannot provide a lexical `t` binding to this separate component. Export
@@ -327,12 +521,14 @@ async function verifyNetworkInventoryLoaderFailures() {
     const html=renderToStaticMarkup(React.createElement(RouterCollectionSettings,{id:2,kind,name:'Router',canManage:true}));
     assert.doesNotMatch(html,/href="[^"]*telemetry/);
   }
-  const {navGroups,networkSections,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
+  const {navGroups,networkSections,networkEngineSettings,mikrotikDestinations}=loadLocalTypescript('app/lib/ui-navigation.ts');
   const network=navGroups[0].items.find(item=>item.to==='/network');
   assert.equal(network.label,'Network');
-  assert.deepEqual(Array.from(networkSections,section=>section.label),['Devices','Discovery & Maps','Monitoring','Settings']);
-  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[4,4,7,3]);
-  assert.equal(new Set(network.children.map(item=>item.to)).size,18);
+  assert.deepEqual(Array.from(networkSections,section=>section.label),['Graphs','Ping','Monitoring','FTTH GIS Map','All Devices']);
+  assert.deepEqual(Array.from(networkSections,section=>section.items.length),[3,1,3,3,6]);
+  assert.equal(new Set(network.children.map(item=>item.to)).size,16);
+  assert.deepEqual(Array.from(networkEngineSettings,item=>item.label),['Collector','Vendor MIB']);
+  assert.ok(networkEngineSettings.every(engine=>navGroups[0].items.find(item=>item.label==='Settings').children.some(item=>item.to===engine.to)));
   assert.ok(!navGroups.some(group=>group.items.some(item=>item.label==='Monitoring')),'Customer Monitoring must not create a global sidebar group');
   assert.ok(!network.children.some(item=>item.to==='/network/accounting'),'Do not inject customer Usage & Sessions into the global Network menu');
   assert.ok(!network.children.some(item=>item.to==='/network/packet-loss/targets'));
@@ -426,7 +622,7 @@ async function verifyGlobalNetworkNavigation() {
   assert.ok(network.children.every(section=>section.routeKey===null && section.children.every(link=>link.routeKey && !link.children.length)));
   const routes=allNodes.map(item=>item.routeKey).filter(Boolean);
   assert.equal(new Set(routes).size,routes.length,'Each default sidebar destination appears once');
-  // A published pre-grouping layout must keep its names and order across upgrades.
+  // Owner-requested regrouping preserves published names, identities and access.
   const prior=(suffix,name,children=[])=>({...node('nav0.4.'+suffix),label:label(name),children});
   const builtIn={...network,routeKey:'network',children:[
     prior('0','Network Diagram'),prior('1','Network Traffic Analytics',[prior('1.0','Traffic Graph')]),
@@ -510,17 +706,17 @@ async function verifyGlobalNetworkNavigation() {
     assert.ok(!hasRoute(pingLocked,'/network/packet-loss')&&hasRoute(pingLocked,'/modules/mikrotik'));
   }
   for(const order of [[0,2,4,5,6,1,3],[0,1,2,3,4,5,6]]){
-    const original=legacy(order),[shown]=await project(configFor([original]));
+    const original=legacy(order),shownTree=await project(configFor([original])),[shown]=shownTree;
     assert.equal(shown.label.en,'Network');
     assert.equal(shown.label.bn,label('Network').bn);
-    assert.deepEqual(childKeys(shown),expectedKeys(original),'Unique destinations keep their saved ordering');
-    for(const saved of uniqueChildren(original))assert.equal(JSON.stringify(shown.children.find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
+    assert.deepEqual(childKeys(shown),Array.from(network.children,section=>section.key),'Exactly five operating workspaces');
+    for(const saved of uniqueChildren(original))assert.equal(JSON.stringify(flatten(shownTree).find(child=>child.key===saved.key).label),JSON.stringify(saved.label));
     assert.ok(!hasRoute([shown],'/network/accounting'),'Published layouts do not gain a Usage & Sessions link');
   }
   const withExtra=legacy();
   withExtra.children.splice(2,0,item('saved-extra','/my-profile'));
   const [withExtraShown]=await project(configFor([withExtra]));
-  assert.deepEqual(childKeys(withExtraShown),expectedKeys(withExtra),'Custom children keep their position among retained destinations');
+  assert.ok(flatten([withExtraShown]).some(n=>n.key==='saved-extra'&&n.routeKey==='my-profile'),'Custom children remain available inside the workspace');
   for(const customize of [
     group=>{group.label=label('Our operations');},
     group=>{group.children.reverse();},
@@ -528,17 +724,18 @@ async function verifyGlobalNetworkNavigation() {
   ]){
     const original=legacy();customize(original);
     const [shown]=await project(configFor([original]));
-    assert.deepEqual(childKeys(shown),expectedKeys(original),'Customized ordering must be preserved');
+    assert.deepEqual(childKeys(shown),Array.from(network.children,section=>section.key),'The requested workspace structure applies to customized menu order');
     assert.equal(JSON.stringify(shown.label),JSON.stringify(original.label));
   }
   const unfamiliar=legacy();unfamiliar.key='saved-network';
   const [unfamiliarShown]=await project(configFor([unfamiliar]));
   assert.equal(unfamiliarShown.label.en,'Network');
-  assert.deepEqual(childKeys(unfamiliarShown),expectedKeys(unfamiliar),'Unrecognized published groups retain their order');
+  assert.equal(unfamiliarShown.key,'saved-network','A customized root retains its identity');
+  assert.deepEqual(childKeys(unfamiliarShown),Array.from(network.children,section=>section.key));
 
   assert.equal((await project(configFor([legacy()]),staff(['network.view']),[capability('menu','nav0.4')])).length,0);
   const hiddenGroup=legacy();hiddenGroup.visible=false;
-  assert.equal((await project(configFor([hiddenGroup]))).length,0);
+  const hiddenProjection=await project(configFor([hiddenGroup]));assert.equal(hiddenProjection.length,0,JSON.stringify(hiddenProjection));
 
   for(const permissions of [[],['network.view'],['network.olt.manage'],['customers.view'],['network.mikrotik.view'],['network.olt.view'],['network.switch.view'],['*']]){
     loaderSession=staff(permissions);
@@ -558,12 +755,13 @@ async function verifyGlobalNetworkNavigation() {
   assert.ok(html.includes('data-menu-key="nav0.4"')&&html.includes('Network'));
   assert.ok(!html.includes('href="/network/accounting"'));
   assert.ok(!html.includes('href="/modules/mikrotik/telemetry/setup"'));
-  console.log('PASS global Network navigation: original menu and identities, unchanged saved ordering and labels, hidden entries, graph permissions, immutable published config and actual published-menu SSR.');
+  console.log('PASS global Network navigation: five workspaces, preserved destination identities and labels, custom entries, hidden entries, graph permissions, immutable published config and actual published-menu SSR.');
 }
 
 verifyNetworkInventoryLoaderFailures().then(async () => {
   console.log('PASS OLT/Switch loader: normal, missing devices, synchronous prepare failure, Branch/POP failures, MikroTik read-only fallback, RBAC, 401 and unavailable SSR.');
   await verifyGlobalNetworkNavigation();
+  await verifyInstallerCredentialLifecycle();
 }).catch(error => { console.error(error); process.exitCode = 1; });
 
  // The exact-ID API edit is separate from the old metadata / add registration path.

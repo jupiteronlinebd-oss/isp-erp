@@ -5,6 +5,7 @@ import {defaultUi} from "./ui-catalog";
 import {validateUi} from "./ui-contract";
 import {localizationKeys,validateTenantLocalization} from "./tenant-localization";
 import {verifyLicense} from "../server/license/verifier";
+import {collectorControlDefaults,collectorControlKey} from "./collector-policy.server";
 
 export type InstallationEnv=PaymentPolicyEnv & {ERP_INSTALL_MODE?:string;ERP_INSTALL_ORIGIN?:string;ERP_LICENSE_PUBLIC_KEY?:string};
 const noStore={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"};
@@ -100,17 +101,24 @@ export async function completeTenantInstallation(env:InstallationEnv,request:Req
   // within that transaction. Every dependent insert is fenced by the claim.
   // No existing row is updated, no credentials or license are logged.
   const quota=packageWrite(env.DB,ctx.tenantId,license.claims,licenseToken);
-  const result=await env.DB.batch([
+  // Store the shared safe defaults only for the winning installation claim.
+  // A preseeded policy (including explicit OFF) is kept byte-for-byte. This
+  // preference does not create a host, enrollment, POP or cloud resource.
+  const collectorDefaults=env.DB.prepare("INSERT INTO settings(key,value) SELECT ?,? WHERE "+owns+" ON CONFLICT(key) DO NOTHING")
+   .bind(collectorControlKey,JSON.stringify(collectorControlDefaults()),ctx.tenantId,claim);
+  const statements=[
    env.DB.prepare("INSERT INTO tenant_installation_state(tenant_id,claim_id,signed_license,completed_at_ms) SELECT ?,?,?,? WHERE "+emptyGuard+" ON CONFLICT(tenant_id) DO NOTHING").bind(ctx.tenantId,claim,licenseToken,now),
    env.DB.prepare("INSERT INTO auth_bootstrap(id,completed_at) SELECT 1,datetime('now') WHERE "+owns).bind(ctx.tenantId,claim),
    env.DB.prepare("INSERT INTO staff(name,email,phone,role,is_active) SELECT ?,?,?,'super_admin',1 WHERE "+owns).bind(name,email,phone||null,ctx.tenantId,claim),
    env.DB.prepare("INSERT INTO staff_auth(staff_id,password_hash,password_salt,iterations) SELECT "+staffId+",?,?,? WHERE "+owns).bind(email,hashed.passwordHash,hashed.passwordSalt,hashed.iterations,ctx.tenantId,claim),
    env.DB.prepare("INSERT INTO tenant_localization_settings(tenant_id,"+cols+",revision,change_id,updated_by,updated_at_ms) SELECT "+Array(values.length+1).fill("?").join(",")+",1,?,"+staffId+",? WHERE "+owns).bind(ctx.tenantId,...values,claim,email,now,ctx.tenantId,claim),
+   collectorDefaults,
    env.DB.prepare("INSERT INTO erp_ui_revisions(parent_id,request_id,operation,actor_id,config_json) SELECT NULL,?,'publish',"+staffId+",? WHERE "+owns).bind(claim,email,brandJson,ctx.tenantId,claim),
    env.DB.prepare("INSERT INTO erp_audit_logs(actor_staff_id,action,module,entity_type,entity_id,after_json) SELECT "+staffId+",'installation.complete','settings','tenant_installation',?,? WHERE "+owns).bind(email,ctx.tenantId,JSON.stringify({license_id:license.claims.license_id,setup_mode:"isolated-d1-v1"}),ctx.tenantId,claim)
    ,...(quota?[quota]:[])
-  ]);
-  if(result.length!==(quota?8:7)||!result.every(r=>r.success&&Number(r.meta?.changes)===1))return reply(false,"Installation is locked or needs recovery review.",409);
+  ];
+  const result=await env.DB.batch(statements);
+  if(result.length!==statements.length||!result.every((r,index)=>r.success&&(Number(r.meta?.changes)===1||statements[index]===collectorDefaults&&Number(r.meta?.changes)===0)))return reply(false,"Installation is locked or needs recovery review.",409);
   // No automatic login/session bypass; use the existing verified login flow.
   return reply(true,"Administrator and installation profile created. Sign in using the normal login page.",201);
  }catch{return reply(false,"Installation could not be completed. Verify the isolated database and migration history.",503);}

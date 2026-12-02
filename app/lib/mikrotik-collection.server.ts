@@ -1,6 +1,7 @@
 import {collectionFeatures,collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 export {collectionFeatures,collectionPreset,type CollectionPolicy} from "./mikrotik-collection";
 import type {StaffSession} from "./auth.server";
+import {collectorMasterSql, collectionDeviceSql, collectionAllowedSql} from "./collector-policy.server";
 
 export type RouterKind="inventory"|"telemetry";
 export const collectionKeyPrefix="network.mikrotik.collection.";
@@ -24,7 +25,9 @@ function routerSource(kind:RouterKind){
     :telemetryFrom+" WHERE t.id=? AND t.is_active=1 AND (m.id IS NULL OR m.is_active=1)";
 }
 export async function routerCollection(db:D1Database,kind:RouterKind,id:number):Promise<CollectionPolicy>{
-  const row=await db.prepare(`SELECT ${settingSql} AS value FROM ${routerSource(kind)}`).bind(id).first<{value:string|null}>();
+  const row=await db.prepare(`SELECT CASE WHEN (${collectorMasterSql}) AND
+    CASE WHEN m.id IS NULL THEN (${collectionDeviceSql("telemetry","t.id")}) ELSE (${collectionDeviceSql("inventory","m.id")}) END
+    THEN ${settingSql} ELSE '${JSON.stringify(collectionPreset(false))}' END AS value FROM ${routerSource(kind)}`).bind(id).first<{value:string|null}>();
   return row?parseCollection(row.value):collectionPreset(false);
 }
 
@@ -32,6 +35,10 @@ export async function routerCollection(db:D1Database,kind:RouterKind,id:number):
 export const inventoryCollectionSql=`coalesce((SELECT value FROM settings WHERE key='${collectionKeyPrefix}inventory.'||r.id),
   (SELECT s.value FROM network_ingest_routers ir JOIN settings s ON s.key='${collectionKeyPrefix}telemetry.'||ir.id
    WHERE ir.mikrotik_router_id=r.id))`;
+// Machine and monitoring reads use the effective policy; editors keep the raw
+// version above so a pause/resume never overwrites an operator's saved choices.
+export const effectiveInventoryCollectionSql=`CASE WHEN ${collectionAllowedSql("inventory","r.id")}
+  THEN ${inventoryCollectionSql} ELSE '${JSON.stringify(collectionPreset(false))}' END`;
 
 export async function manageRouterCollection(db:D1Database,session:StaffSession,kind:RouterKind,id:number,
   change?:{expected:string|null;policy:CollectionPolicy}):Promise<Response>{

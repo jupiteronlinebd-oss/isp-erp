@@ -26,8 +26,75 @@ else:
     node=load("collector-node")
     vault=load("collector-vault")
 sensors=load("oracle-host-health")
+assembled=types.ModuleType("assembled_collector_node")
+assembled.__file__=str(ROOT/"collector-node.py")
+source=(ROOT/"collector-node.py").read_text().replace("# INSERT_SHARED_HOST_SENSORS",(ROOT/"oracle-host-health.py").read_text(),1)
+source=source.replace("# INSERT_SHARED_SNMP_OBSERVER",(ROOT/"oracle-inspector-snmp.py").read_text(),1)
+exec(compile(source,assembled.__file__,"exec"),assembled.__dict__)
 
 class HostTests(unittest.TestCase):
+    def test_assembled_read_capability_respects_service_and_network_policy(self):
+        self.assertTrue(callable(assembled.observe))
+        with patch.object(assembled,"command",return_value=types.SimpleNamespace(stdout="active")):
+            self.assertFalse(assembled.read_ready({}))
+            self.assertTrue(assembled.read_ready({"diagnostic_networks":["10.2.0.0/24"]}))
+            self.assertTrue(assembled.read_ready({"allow_public_snmp_v3":True}))
+            self.assertIn("inspector-snmp-read",assembled.available({"diagnostic_networks":["10.2.0.0/24"]}))
+        with patch.object(assembled,"command",return_value=types.SimpleNamespace(stdout="inactive")):
+            self.assertFalse(assembled.read_ready({"diagnostic_networks":["10.2.0.0/24"]}))
+            self.assertNotIn("inspector-snmp-read",assembled.available({"diagnostic_networks":["10.2.0.0/24"]}))
+        self.assertNotIn(assembled.UNIT,assembled.rules())
+
+    def test_bounded_read_cycle_submits_only_fenced_read_results(self):
+        sent=[]
+        policy={"diagnostic_networks":["10.2.0.0/24"]}
+        def submit(body):
+            sent.append(body)
+            return {"task":{"device":"synthetic","lease":"lease-"+str(len(sent)),"expires_ms":int(assembled.time.time()*1000)+60000,"community":"never-persist"}} if body["op"]=="inspector-poll" else {"accepted":True}
+        observation={"result":"read","sysName":"fixture","sysObject":"1.3.6.1.4.1.99","ticks":23,"community":"never-forward"}
+        with patch.object(assembled,"read_ready",return_value=True),patch.object(assembled,"observe",return_value=observation) as observe:
+            assembled.read_cycle(policy,submit)
+        self.assertEqual(observe.call_count,4)
+        self.assertEqual([body["op"] for body in sent],["inspector-poll","inspector-ack"]*4)
+        self.assertNotIn("community",json.dumps(sent))
+        self.assertEqual(sent[1]["lease"],"lease-1")
+        self.assertEqual(sent[1]["ticks"],23)
+        # A stale lease is discarded without re-executing or replaying its ACK.
+        calls=[]
+        def stale(body):
+            calls.append(body)
+            if body["op"]=="inspector-ack":raise assembled.ERPRequestError(409)
+            return {"task":{"device":"synthetic","lease":"stale","expires_ms":int(assembled.time.time()*1000)+60000}}
+        with patch.object(assembled,"read_ready",return_value=True),patch.object(assembled,"observe",return_value=observation) as observe:
+            assembled.read_cycle(policy,stale)
+        self.assertEqual(observe.call_count,1);self.assertEqual(len(calls),2)
+
+    def test_public_snmpv3_requires_explicit_local_permission(self):
+        task={"access":"dst_nat","host":"11.12.13.14","port":18161,"version":"3"}
+        self.assertEqual(assembled.observe(task,["10.2.0.0/24"]),{"result":"host_policy"})
+        with patch.object(assembled,"read_v3",return_value={"result":"read"}) as read:
+            self.assertEqual(assembled.observe(task,[],True),{"result":"read"})
+            self.assertEqual(read.call_args.args[2],18161)
+            self.assertEqual(assembled.observe({**task,"version":"2c","community":"blocked"},[],True),{"result":"host_policy"})
+            self.assertEqual(read.call_count,1)
+
+    def test_management_cycle_is_independent_of_read_timeouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)
+            (state/"policy.json").write_text("{}")
+            with patch.object(assembled,"ETC",state),patch.object(assembled,"forward_release_events"),patch.object(assembled,"available",return_value=[]),patch.object(assembled,"installed_targets",return_value=[]),patch.object(assembled,"host_health",return_value={}),patch.object(assembled,"agent_version",return_value="a"*64),patch.object(assembled,"read_cycle",side_effect=AssertionError("read work blocks management")) as reads,patch.object(assembled,"rpc",return_value={"job":None}) as rpc:
+                assembled.cycle({"key":"synthetic"},state)
+            reads.assert_not_called();self.assertEqual(rpc.call_count,1)
+            self.assertEqual(rpc.call_args.args[2]["op"],"poll")
+
+    def test_auth_and_overload_backoff_preserves_credentials(self):
+        for status in (401,403,429,500,502,503,504):
+            error=node.ERPRequestError(status)
+            self.assertEqual(str(error),"ERP request rejected: "+str(status))
+            self.assertEqual([node.poll_delay(error,n) for n in range(1,7)],[30,60,120,240,300,300])
+        self.assertEqual(node.poll_delay(),20)
+        self.assertEqual(node.poll_delay(ValueError("local failure"),10),20)
+
     def test_port_check_uses_registered_address_and_port(self):
         local={"diagnostic_networks":["10.12.0.0/24"]}
         job={"operation":"port-check","target":"1","address":"10.12.0.7","port":8443}

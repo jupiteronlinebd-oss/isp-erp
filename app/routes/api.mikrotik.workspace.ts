@@ -61,9 +61,10 @@ export async function loader({request,context}:LoaderFunctionArgs){
   const snmp=access.head&&mayWrite&&policy.routes.some(m=>m.enabled&&m.key==="snmp")?await snmpProfile(db,tenant,id):null;
   const page=Number(url.searchParams.get("page")??0);
   const records=await workspaceRows(db,tenant,id,tab,access.head,page,rights.clients);
+  const agentOperations=tab==="clients"?await import("../../workers/lib/mikrotik-agent").then(m=>m.mikrotikOperationReadiness(db,id)):undefined;
   const neighbors=tab==="discovery"&&policy.neighbors!==false?await readNeighbors(db,tenant,id,page,policy.routes.some(m=>m.key==="outbound_agent"&&m.enabled)):null;
   const card=tab==="routers"?await readRouterCard(db,tenant,id,{policy,revision,legacy},collection,rights.clients):null;
-  return response({card,neighbors,policy,revision,health,snmp,monitor,collector:collector?.transport==="api"?collector:null,activeCount:observation,legacy:legacy.filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled)),rights,collection,
+  return response({card,neighbors,policy,revision,health,snmp,monitor,agentOperations,collector:collector?.transport==="api"?collector:null,activeCount:observation,legacy:legacy.filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled)),rights,collection,
    telemetry:telemetry?Object.fromEntries(Object.entries(telemetry).filter(([key])=>({
      routeros_version:policy.metrics.includes("version"),uptime:policy.metrics.includes("uptime"),cpu_load:policy.metrics.includes("cpu"),
      total_memory:policy.metrics.includes("ram"),free_memory:policy.metrics.includes("ram"),received_at:policy.metrics.includes("poll")
@@ -83,7 +84,7 @@ export async function action({request,context}:ActionFunctionArgs){
   const {policy:stored}=await workspacePolicy(db,tenant,id);
   const policy=effectiveRouterPolicy(stored,off);
   const mode=String(data.op);
-  const actionName:Record<string,string>={save:"edit","snmp-settings":"edit",test:"probe",discover:"sync",assign:"map"};
+  const actionName:Record<string,string>={save:"edit","snmp-settings":"edit",test:"probe",discover:"sync",assign:"map","pppoe-caller-id":"edit","pppoe-kick":"edit"};
   if(off.includes("family.mikrotik")||off.includes("action."+(actionName[mode]??mode)))return unavailable(403,"Action disabled.");
   if(data.tenant_id!==undefined)return unavailable(400,"Tenant identity is set by the installation.");
   const profiles=hardwareAllowed(access,"mikrotik.profiles",router.branch_id,router.pop_id);
@@ -99,6 +100,12 @@ export async function action({request,context}:ActionFunctionArgs){
   }
   const paused=(await routerMaintenance(db,id)).paused;
   if(paused)return unavailable(409,"Router is in maintenance mode.");
+  if(mode==="pppoe-caller-id"||mode==="pppoe-kick"){
+    requireTab(policy,"clients");
+    if(!policy.push||!policy.routes.some(route=>route.key==="outbound_agent"&&route.enabled)||!hasPermission(staff,"customers.view")||!hasPermission(staff,"customers.update"))
+      return unavailable(403,"Current client update permission and the outbound agent route are required.");
+    return await import("../../workers/lib/mikrotik-agent").then(m=>m.enqueueMikrotikAgentOperation(env,staff,tenant,id,data));
+  }
   if(mode==="test"){
     const row=await routerFor(db,id);if(!row)return unavailable(409,"Router unavailable.");
     const modes=(await modesFor(db,id)).filter(m=>policy.routes.some(r=>r.key===m.mode_key&&r.enabled));
@@ -198,6 +205,8 @@ export async function action({request,context}:ActionFunctionArgs){
   if(mode==="cancel"||mode==="retry"){
     if(!hasPermission(staff,"customers.update"))return unavailable(403,"Client update permission required.");
     const retry=mode==="retry";
+    if(retry&&await import("../../workers/lib/mikrotik-agent").then(m=>m.mikrotikOperationMetadataSchema(db))&&await db.prepare("SELECT 1 FROM mikrotik_agent_command_metadata WHERE command_id=? AND tenant_id=? AND router_id=?").bind(data.id,tenant,id).first())
+      return unavailable(409,"Typed operations are never replayed. Inspect the receipt and current session before making a new request.");
     const [write]=await db.batch([
       db.prepare(`UPDATE mikrotik_agent_commands SET status=?,last_error=?,completed_at=CASE WHEN ?=1 THEN NULL ELSE datetime('now') END,claimed_at=NULL
        WHERE router_id=? AND id=? AND status=? AND customer_id IN (${member}) AND NOT EXISTS

@@ -67,6 +67,7 @@ const mocks = {
     },
   },
   "../../scripts/mikrotik/oracle-host-health.py?raw": { default: "fixture" },
+  "../../scripts/mikrotik/oracle-inspector-snmp.py?raw": { default: "fixture" },
   "../../scripts/mikrotik/collector-node.py?raw": { default: "fixture" },
 };
 function compile(name) {
@@ -89,6 +90,7 @@ sql.exec(
   "PRAGMA foreign_keys=ON; CREATE TABLE pops(id INTEGER PRIMARY KEY,status TEXT,name TEXT); INSERT INTO pops VALUES(1,'active','One'),(2,'active','Two'); CREATE TABLE staff(id INTEGER PRIMARY KEY); INSERT INTO staff VALUES(1); CREATE TABLE staff_auth(staff_id INTEGER PRIMARY KEY,password_hash TEXT); CREATE TABLE hrm_staff_account_controls(staff_id INTEGER PRIMARY KEY,staff_passkey_required INTEGER); INSERT INTO hrm_staff_account_controls VALUES(1,1); CREATE TABLE staff_passkey_credentials(tenant_id,staff_id,credential_id,sign_count); INSERT INTO staff_passkey_credentials VALUES('one',1,'test',0); CREATE TABLE staff_auth_session_records(tenant_id,staff_id,session_digest,revoked_at_ms,expires_at_ms); CREATE TABLE network_devices(id INTEGER PRIMARY KEY,pop_id,status,name,management_host,ip_address); INSERT INTO network_devices VALUES(1,1,'active','A','192.0.2.1',NULL),(2,2,'active','B','192.0.2.2',NULL);",
 );
 const ddl = read("migrations/2026-12-09-collector-host-control.sql");
+sql.exec("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT)");
 for (const table of [
   "network_router_ping_samples",
   "network_traffic_samples",
@@ -120,6 +122,7 @@ async function call(fn, body, bearer, otherHeaders = {}) {
 (async () => {
   mocks["./nms-ingest-body.server.mjs"] = await import("../app/lib/nms-ingest-body.server.mjs");
   mocks["./mikrotik-collection"] = compile("mikrotik-collection");
+  mocks["./collector-policy.server"] = compile("collector-policy.server");
   mocks["./mikrotik-collection.server"] = compile("mikrotik-collection.server");
   mocks["./collector-operations"] = compile("collector-operations");
   mocks["./nms-snmp-secret.server"] = compile("nms-snmp-secret.server");
@@ -232,7 +235,7 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   assert.throws(() => sql.exec("DELETE FROM collector_host_audit"), /immutable/);
   assert.throws(() => sql.exec("UPDATE collector_host_audit SET event='edit'"), /immutable/);
   sql.exec(
-    "CREATE TABLE network_ingest_routers(id,name,is_active,mikrotik_router_id,last_seen_at); CREATE TABLE erp_mikrotik_routers(id,is_active,name); CREATE TABLE settings(key,value); CREATE TABLE network_router_telemetry(router_id,received_at); CREATE TABLE network_ingest_events(router_id,received_at); CREATE TABLE nms_agent_registrations(id,agent_name,is_active); CREATE TABLE nms_ingest_events(agent_id,rejected_reason,received_at); INSERT INTO network_ingest_routers VALUES(1,'new',1,NULL,'2099-01-01'),(2,'retired',0,NULL,NULL); INSERT INTO nms_agent_registrations VALUES(1,'agent',1); INSERT INTO nms_ingest_events VALUES(1,'invalid','2099-01-01');",
+    "CREATE TABLE network_ingest_routers(id,name,is_active,mikrotik_router_id,last_seen_at); CREATE TABLE erp_mikrotik_routers(id,is_active,name); CREATE TABLE network_router_telemetry(router_id,received_at); CREATE TABLE network_ingest_events(router_id,received_at); CREATE TABLE nms_agent_registrations(id,agent_name,is_active,router_device_id); CREATE TABLE nms_ingest_events(agent_id,rejected_reason,received_at); INSERT INTO network_ingest_routers VALUES(1,'new',1,NULL,'2099-01-01'),(2,'retired',0,NULL,NULL); INSERT INTO nms_agent_registrations VALUES(1,'agent',1,1); INSERT INTO nms_ingest_events VALUES(1,'invalid','2099-01-01');",
   );
   const evidence = async () =>
     (await (await collectionEvidence(new Request(origin), { DB: db })).json()).profiles;
@@ -247,6 +250,89 @@ async function call(fn, body, bearer, otherHeaders = {}) {
   rows = await evidence();
   assert.equal(rows[0].last_ingest_at, "2026-11-27");
   assert.equal(rows[2].last_ingest_at, "2026-11-28");
+  sql.exec("INSERT INTO nms_agent_registrations VALUES(2,'agent',1,2)");
+  const mappedAgents = (await evidence()).filter(row => row.kind === "collector");
+  assert.deepEqual(mappedAgents.map(row => [row.name,row.agent_name,row.router_device_id]), [["A","agent",1],["B","agent",2]]);
+  assert.equal(new Set(mappedAgents.map(row => row.identity_key)).size,2);
+  // Master/device pause gates the actual read policy and preserves saved feature choices.
+  const policy = mocks["./collector-policy.server"], routersPolicy = mocks["./mikrotik-collection.server"];
+  const defaults = policy.collectorControlDefaults(), controlKey = policy.collectorControlKey;
+  assert.equal(await policy.collectionPermitted(db), true);
+  const settings = (body) => admin({ op: "collection-settings", isp: tenant, ...body });
+  assert.equal((await settings({ settings: defaults })).status, 400);
+  assert.equal((await settings({ settings: defaults, expected: null, isp: "other" })).status, 403);
+  assert.equal((await settings({ settings: defaults, expected: null, tenant_id: "other" })).status, 400);
+  assert.equal((await settings({ settings: { ...defaults, primary_node_id: bootstrapId }, expected: null })).status, 409);
+  assert.equal(await policy.collectionPermitted(db), true);
+  const off = { ...defaults, enabled: false };
+  const disabled = await settings({ settings: off, expected: null });
+  assert.equal(disabled.status, 200, await disabled.clone().text());
+  const offVersion = (await disabled.json()).version;
+  assert.equal(await policy.collectionPermitted(db), false);
+  assert.equal((await evidence())[0].collection_active, false);
+  assert.deepEqual(await routersPolicy.routerCollection(db, "telemetry", 1), mocks["./mikrotik-collection"].collectionPreset(false));
+  assert.equal((await settings({ settings: defaults, expected: null })).status, 409);
+  assert.equal((await settings({ settings: defaults, expected: offVersion })).status, 200);
+  const custom = { discovery: false, ping: true, graph: false, monitoring: true };
+  sql.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run("network.mikrotik.collection.telemetry.1", JSON.stringify(custom));
+  const deviceSwitch = (body) => admin({ op: "collection-device", kind: "telemetry", id: 1, isp: tenant, ...body });
+  assert.equal((await deviceSwitch({ enabled: false, expected: null })).status, 200);
+  assert.equal((await evidence())[0].configured_enabled, false);
+  assert.equal((await evidence())[0].last_ingest_at, "2026-11-27");
+  assert.equal(await policy.collectionPermitted(db, [["telemetry", 1]]), false);
+  assert.deepEqual(await routersPolicy.routerCollection(db, "telemetry", 1), mocks["./mikrotik-collection"].collectionPreset(false));
+  assert.equal((await deviceSwitch({ enabled: true, expected: null })).status, 409);
+  assert.equal((await deviceSwitch({ enabled: true, expected: "0" })).status, 200);
+  assert.deepEqual(await routersPolicy.routerCollection(db, "telemetry", 1), custom);
+  assert.equal((await deviceSwitch({ id: 2, enabled: true, expected: null })).status, 409);
+  assert.equal(sql.prepare("SELECT value FROM settings WHERE key=?").get("network.mikrotik.collection.telemetry.1").value, JSON.stringify(custom));
+  for (const broken of ["invalid", "{}", '{"enabled":true}', ...[
+    { ...defaults, enabled: "yes" }, { ...defaults, extra: true },
+    { ...defaults, primary_node_id: "not-a-uuid" },
+    { ...defaults, primary_node_id: bootstrapId, backup_node_id: bootstrapId },
+    { ...defaults, failover_enabled: true }, { ...defaults, offline_after_seconds: 59 },
+  ].map(value => JSON.stringify(value))]) {
+    sql.prepare("UPDATE settings SET value=? WHERE key=?").run(broken, controlKey);
+    assert.equal(await policy.collectionPermitted(db), false);
+    assert.equal((await policy.readCollectorControl(db)).enabled, false);
+  }
+  sql.prepare("UPDATE settings SET value=? WHERE key=?").run(JSON.stringify(defaults), controlKey);
+  let foreign;
+  try { foreign = await collectionEvidence(new Request(origin + "/?isp=other"), { DB: db }); } catch (e) { foreign = e; }
+  assert.equal(foreign.status, 403);
+  const localBoard = await (await hostAdmin(new Request(origin + "/?isp=all"), { DB: db })).json();
+  assert.equal(localBoard.scope.multiTenant, false);
+  assert.equal(localBoard.scope.options.length, 1);
+  assert.equal(localBoard.health.enrollment_required, true);
+  assert.equal(localBoard.control.automatic_handover_available, false);
+  assert.equal(localBoard.control.selection_only, false);
+  const primaryId = crypto.randomUUID(), backupId = crypto.randomUUID();
+  for (const [id,name,key] of [[primaryId,"Primary","e".repeat(64)],[backupId,"Backup","f".repeat(64)]])
+    sql.prepare("INSERT INTO collector_hosts(tenant_id,id,name,pop_id,enrollment_until,created_by,token_hash,capabilities) VALUES(?,?,?,1,0,1,?,'[\"inspector-snmp-read\"]')").run(tenant,id,name,key);
+  const assigned = { ...defaults, primary_node_id: primaryId, backup_node_id: backupId, failover_enabled: true };
+  const assignment = await settings({settings:assigned,expected:JSON.stringify(defaults)});
+  assert.equal(assignment.status,200);
+  const assignedVersion = (await assignment.json()).version;
+  sql.prepare("UPDATE collector_hosts SET capabilities='[]' WHERE id=?").run(primaryId);
+  const pausedAssigned = await settings({settings:{...assigned,enabled:false},expected:assignedVersion});
+  assert.equal(pausedAssigned.status,200); // pausing remains possible after a worker stops
+  sql.prepare("UPDATE collector_hosts SET enabled=0,token_hash=NULL WHERE id=?").run(primaryId);
+  const pausedVersion = (await pausedAssigned.json()).version;
+  assert.equal((await settings({settings:{...assigned,enabled:false},expected:pausedVersion})).status,200);
+  // First-boot provisioning uses the validated network while keeping secrets private.
+  const guideCode = ts.transpileModule(read("app/components/CollectorSetupGuide.tsx"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const guideModule = {exports:{}};
+  Function("module","exports","require",guideCode)(guideModule,guideModule.exports,id => id === "../lib/use-ui-language" ? {} : require(id));
+  const cloud = guideModule.exports.cloudConfig(origin,"a".repeat(64),"b".repeat(64),null,
+    {id:primaryId,enrollment:"c".repeat(64),installer_sha256:"d".repeat(64)},["10.22.0.0/24"]);
+  const files = JSON.parse(cloud.split("\n").find(line => line.startsWith("write_files: ")).slice(13));
+  const localPolicy = files.find(file => file.path === "/etc/jupiter-collector-node/policy.json");
+  assert.deepEqual(JSON.parse(localPolicy.content),{diagnostic_networks:["10.22.0.0/24"],slots:[],allow_public_snmp_v3:false});
+  assert.equal(localPolicy.owner,"root:root");assert.equal(localPolicy.permissions,"0644");
+  assert.ok(!localPolicy.content.includes("c".repeat(64)));
+  assert.ok(files.filter(file => file.path !== localPolicy.path).every(file => file.permissions === "0600"));
   const dbId = crypto.randomUUID(),
     day = "2026-12-01",
     secret = "9".repeat(64),

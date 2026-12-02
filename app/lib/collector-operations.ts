@@ -18,6 +18,7 @@ export const hostOperations = [
   "clean-cache",
 ] as const;
 export type HostOperation = (typeof hostOperations)[number];
+export const hostCapabilities = [...hostOperations, "inspector-snmp-read"] as const;
 export function validAction(op: string, target: string): boolean {
   if (["start", "stop", "restart"].includes(op)) return nodeServices.some((s) => s === target);
   if (["ping", "traceroute", "port-check"].includes(op)) return /^[1-9]\d{0,9}$/.test(target);

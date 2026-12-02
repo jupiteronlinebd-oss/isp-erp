@@ -1,4 +1,7 @@
-import {defaultMenu,destinations} from "../lib/ui-catalog";
+import {Link,useLocation} from "react-router";
+import {defaultMenu,destinations,routeKey} from "../lib/ui-catalog";
+import {canonicalRoute,menuNodes} from "../lib/sidebar-menu";
+import {networkSections} from "../lib/ui-navigation";
 import type {UiNavItem} from "../lib/ui-types";
 import {PublishedMenu} from "./PublishedUi";
 import "./network-management-nav.css";
@@ -26,10 +29,11 @@ export function isNetworkManagementPath(pathname:string){
   return pathname.startsWith("/network/")||pathname==="/network"||pathname.startsWith("/modules/mikrotik")||
     ["/modules/olts","/modules/switches","/modules/network"].includes(pathname);
 }
-export function NetworkManagementNav({allowed,role,permissions,lang}:{allowed:(path:string)=>boolean;role:string|null|undefined;permissions:readonly string[];lang:"en"|"bn"}){
-  if(!role)return null;
+type NavigationProps={allowed:(path:string)=>boolean;role:string|null|undefined;permissions:readonly string[];lang:"en"|"bn"};
+export function networkMenuForStaff({allowed,role,permissions}:Omit<NavigationProps,"lang">):UiNavItem[]{
+  if(!role)return [];
   const network=defaultMenu().find(item=>item.key==="nav0.4");
-  if(!network)return null;
+  if(!network)return [];
   const admin=role==="admin"||role==="super_admin"||permissions.includes("*");
   function project(item:UiNavItem):UiNavItem[] {
     const path=item.routeKey&&destinations[item.routeKey]?.path;
@@ -38,5 +42,30 @@ export function NetworkManagementNav({allowed,role,permissions,lang}:{allowed:(p
     const children=item.children.flatMap(project);
     return canVisit||children.length?[{...item,routeKey:canVisit?item.routeKey:null,children}]:[];
   }
-  return <PublishedMenu items={project(network)} lang={lang}/>;
+  return project(network);
+}
+export function NetworkManagementNav(props:NavigationProps){
+  return <PublishedMenu items={networkMenuForStaff(props)} lang={props.lang}/>;
+}
+
+// One reusable subtab bar wraps the existing route content. No router/device
+// loader or transport is replaced when its navigation group changes.
+export function NetworkWorkspaceNav({items,...props}:NavigationProps&{items?:UiNavItem[]}){
+  const location=useLocation();
+  const fragment=routeKey(location.pathname+location.hash);
+  let current=canonicalRoute(destinations[fragment]?fragment:routeKey(location.pathname.replace(/\/$/,"")||"/"));
+  if(["modules-mikrotik-telemetry-setup","modules-mikrotik-telemetry-live"].includes(current))current="modules-mikrotik";
+  if(/^\/network\/switch\/[^/]+$/.test(location.pathname))current="modules-switches";
+  const network=menuNodes(items??networkMenuForStaff(props)).find(item=>item.key==="nav0.4"||item.children.some(child=>networkSections.some(s=>s.key===child.key)));
+  const sections=network?.children.filter(n=>n.visible&&networkSections.some(s=>s.key===n.key))??[];
+  const section=sections.find(n=>menuNodes(n.children).some(child=>child.visible&&child.routeKey===current));
+  if(!section)return null;
+  const links=menuNodes(section.children).filter(n=>n.visible&&n.routeKey&&destinations[n.routeKey]&&props.allowed(destinations[n.routeKey].path));
+  if(!links.length)return null;
+  return <section className="nm-workspace" data-erp-style="network.workspace" data-network-workspace={section.key}>
+    <header className="nm-workspace-header"><div className="nm-workspace-copy"><div className="nm-workspace-eyebrow">{props.lang==="bn"?"নেটওয়ার্ক":"Network"}</div><strong>{section.label[props.lang]||section.label.en}</strong></div></header>
+    <nav className="nm-primary" aria-label={props.lang==="bn"?"নেটওয়ার্ক কাজের ট্যাব":"Network workspace tabs"}>
+      {links.map(n=><Link key={n.key} data-menu-key={n.key} data-erp-style={"network.tab."+n.key} className={n.routeKey===current?"nm-primary-active":undefined} aria-current={n.routeKey===current?"page":undefined} to={destinations[n.routeKey!].path}>{n.label[props.lang]||n.label.en}</Link>)}
+    </nav>
+  </section>;
 }

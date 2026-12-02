@@ -319,3 +319,5 @@
 @media (max-width:980px),(hover:none) and (pointer:coarse) and (orientation:portrait){
   .j-shell .j-content .nm-router-setup button{min-height:44px}
 }
+.nm-workspace[data-network-workspace] .nm-primary a{min-height:44px;font-size:14px;line-height:1.45}
+.nm-workspace[data-network-workspace] .nm-primary{max-width:100%;overscroll-behavior-inline:contain}

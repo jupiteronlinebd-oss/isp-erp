@@ -78,11 +78,14 @@ const source = stripTypeScriptTypes(ingestRoute)
   .replace(/^import .*$/gm, "")
   .replace("export async function action", "return async function action");
 const alertCalls = [];
-const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", source)(
+const {collectionPermitted}=new Function(stripTypeScriptTypes(readFileSync("app/lib/collector-policy.server.ts","utf8")).replace(/^export /gm,"")+"\nreturn {collectionPermitted};")();
+let collectionEnabled=true;
+const action = new Function("digestHex", "safeSecretEqual", "readNmsIngestBody", "evaluateNmsAlerts", "collectionPermitted", source)(
   value => createHash("sha256").update(value).digest("hex"),
   (a, b) => a === b,
   readNmsIngestBody,
   async (_db, _deviceId, metrics, onus) => { alertCalls.push({metrics, onus}); },
+  collectionPermitted,
 );
 let savedEvent;
 let failBatch = true;
@@ -95,6 +98,7 @@ const DB = {
         return {
           sql, params,
           async first() {
+            if (sql.endsWith(" AS enabled")) return {enabled:collectionEnabled?1:0};
             if (sql.includes("token_hash=?")) return { id: 1, token_hash: params[0], is_active: 1 };
             if (sql.includes("nms_agent_device_map")) return { authorized: true };
             if (sql.includes("FROM nms_ingest_events")) return savedEvent;
@@ -159,6 +163,7 @@ console.log("PASS: NMS ingest retries failed storage and rejects conflicting eve
 const { DatabaseSync } = await import("node:sqlite");
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec(`
+ CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
  CREATE TABLE staff(id INTEGER PRIMARY KEY);
  CREATE TABLE branches(id INTEGER PRIMARY KEY);
  CREATE TABLE pops(id INTEGER PRIMARY KEY);
@@ -238,5 +243,70 @@ const wrongAgent=await snapshot("s4",t4,400,1,"online",macA,tokenB);
 assert.equal(wrongAgent.status,409);
 assert.equal((await wrongAgent.json()).receipt,undefined);
 assert.deepEqual(state(),newest);
-sqlite.close();
 console.log("PASS: late/equal NMS snapshot ACK preserves latest state, previous snapshot, rate baseline, alert inputs and manual mapping");
+
+// Exercise batching against the same real SQLite schema. Each independently
+// committed receipt is required before a sender can remove an event from its spool.
+const event=(id,device=1)=>({event_id:id,event_type:"metric",device_id:device,timestamp:t4,
+ metrics:[{entity_kind:"device",entity_key:"fixture",metric_key:"load",value:12}]});
+const sendBatch=(events,token=tokenA,db=actual)=>action({
+ context:{cloudflare:{env:{DB:db}}},
+ request:new Request("https://example.test/api/nms/ingest",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({events})})
+});
+const countEvents=()=>sqlite.prepare("SELECT count(*) AS n FROM nms_ingest_events").get().n;
+let count=countEvents();
+for(const invalid of [[],Array.from({length:17},(_,i)=>event("oversize-"+i)),[{events:[event("nested")]}],[null]]){
+ assert.equal((await sendBatch(invalid)).status,400);
+ assert.equal(countEvents(),count,"invalid batch envelope creates no event receipts");
+}
+for(const [field,limit] of [["metrics",120],["interfaces",256],["onus",512]]){
+ const oversized=[{...event("budget-a-"+field),[field]:Array.from({length:limit/2},()=>({}))},
+  {...event("budget-b-"+field),[field]:Array.from({length:limit/2+1},()=>({}))}];
+ const rejected=await sendBatch(oversized);
+ assert.equal(rejected.status,413);
+ assert.match((await rejected.json()).error,new RegExp(field));
+ assert.equal(countEvents(),count,"aggregate work budget rejects before committing any event");
+}
+assert.equal((await sendBatch([event("no-auth")],"c".repeat(64))).status,401);
+assert.equal(countEvents(),count);
+const firstEvents=[event("batch-1"),event("batch-2")];
+const firstResponse=await sendBatch(firstEvents);assert.equal(firstResponse.status,200);
+const firstBatch=await firstResponse.json();
+assert.equal(firstBatch.accepted_events,2);assert.equal(firstBatch.results.length,2);
+for(const [i,row] of firstBatch.results.entries()){
+ assert.equal(row.index,i);assert.equal(row.status,200);
+ assert.deepEqual(row.result.receipt,{version:1,scope:"event_commit",event_id:firstEvents[i].event_id,device_id:1,payload_hash:hash(JSON.stringify(firstEvents[i]))});
+}
+assert.equal(countEvents(),count+2);count+=2;
+const repeated=await (await sendBatch(firstEvents)).json();
+assert.ok(repeated.results.every(row=>row.result.duplicate===true));assert.equal(countEvents(),count);
+const mixed=await sendBatch([event("batch-3"),event("wrong-device",999),{...event("batch-1"),metrics:[]}]);
+assert.equal(mixed.status,207);
+const partial=await mixed.json();assert.equal(partial.success,false);assert.equal(partial.accepted_events,1);
+assert.deepEqual(partial.results.map(row=>row.status),[200,403,409]);
+assert.ok(partial.results[0].result.receipt);
+assert.equal(partial.results[1].result.receipt,undefined);assert.equal(partial.results[2].result.receipt,undefined);
+assert.equal(countEvents(),++count);
+const faultDb={...actual,batch:async statements=>{
+ // Fault the exact receipt write before the database transaction starts.
+ if(statements[0].fixtureEventId==="batch-storage-fail")throw Error("Fixture storage unavailable");
+ return actual.batch(statements);
+},prepare(sql){const prepared=actual.prepare(sql);return {bind(...params){const stmt=prepared.bind(...params);return {...stmt,fixtureEventId:sql.startsWith("INSERT INTO nms_ingest_events")?params[0]:undefined};}};}};
+const interrupted=await sendBatch([event("batch-4"),event("batch-storage-fail")],tokenA,faultDb);
+assert.equal(interrupted.status,207);
+const failure=await interrupted.json();assert.deepEqual(failure.results.map(row=>row.status),[200,503]);
+assert.equal(failure.results[1].result.receipt,undefined);assert.equal(countEvents(),++count);
+const retry=await (await sendBatch([event("batch-4"),event("batch-storage-fail")])).json();
+assert.equal(retry.accepted_events,2);assert.equal(retry.results[0].result.duplicate,true);assert.equal(countEvents(),++count);
+// A paused device keeps new records unacknowledged, while existing receipts
+// remain retrievable, so reconnect/replay does not lose already stored data.
+sqlite.prepare("INSERT INTO settings(key,value) VALUES(?,?)").run("network.collector.device.device.1","0");
+const paused=await sendBatch([event("batch-paused"),event("batch-1")]);assert.equal(paused.status,207);
+const pauseResult=await paused.json();assert.deepEqual(pauseResult.results.map(row=>row.status),[503,200]);
+assert.equal(pauseResult.results[0].result.receipt,undefined);assert.equal(pauseResult.results[0].result.paused,true);
+assert.equal(pauseResult.results[1].result.duplicate,true);assert.equal(countEvents(),count);
+sqlite.prepare("UPDATE settings SET value='1' WHERE key=?").run("network.collector.device.device.1");
+assert.equal((await sendBatch([event("batch-paused")])).status,200);assert.equal(countEvents(),++count);
+assert.equal((await sendBatch([event("batch-1")],tokenB)).status,207,"another collector cannot claim this collector's existing receipt");
+sqlite.close();
+console.log("PASS: bounded telemetry batches, per-event receipts, scope checks, retry after partial storage failure and collection pause");

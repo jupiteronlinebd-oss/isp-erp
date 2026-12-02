@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read release prerequisites from the actual Worker and D1 before publishing."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,18 @@ import re
 import subprocess
 import sys
 from urllib.request import Request, urlopen
+
+REVIEWED = (
+    "2026-11-29-staff-session-d1-authority.sql",
+    "2026-11-29-staff-passkey-recovery.sql",
+    "2026-12-09-collector-host-control.sql",
+    "2026-12-02-collector-automation.sql",
+    "2026-12-02-mikrotik-agent-operations.sql",
+)
+REVIEWED_SHA256 = {
+    "2026-12-02-collector-automation.sql": "f03b7d3ed99e8f86b9e56be8c62513e7a723a928d2e253626b0e292a0caaefea",
+    "2026-12-02-mikrotik-agent-operations.sql": "692ca298c050a524828bed775535e6fc5ce91c859fb39a67fee731aaab7943bd",
+}
 
 def request(path, sql=None):
     account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
@@ -32,7 +45,7 @@ def main():
     if db != bindings["DB"]["id"] or not re.fullmatch(r"[a-f0-9-]{36}",db):
         raise ValueError("D1 binding differs from the live installation")
     rows = request("/d1/database/"+db+"/query","SELECT name FROM d1_migrations")[0]
-    reviewed = {"2026-11-29-staff-session-d1-authority.sql","2026-11-29-staff-passkey-recovery.sql","2026-12-09-collector-host-control.sql"}
+    reviewed = set(REVIEWED)
     required = set(reviewed)
     checkout=Path(sys.argv[1]).resolve().parents[2]
     old,new=sys.argv[2:4]
@@ -40,6 +53,12 @@ def main():
         raise ValueError("Unverified live or candidate revision")
     git=["git","-c","safe.directory="+str(checkout),"-C",str(checkout)]
     subprocess.run([*git,"merge-base","--is-ancestor",old,new],check=True)
+    # These are the two separately reviewed additions to the installed bundle.
+    # Check committed bytes even when a ledger row already exists.
+    for name, digest in REVIEWED_SHA256.items():
+        source = subprocess.check_output([*git,"cat-file","blob",new+":migrations/"+name])
+        if hashlib.sha256(source).hexdigest() != digest:
+            raise ValueError("Reviewed migration digest differs: " + name)
     changes=subprocess.check_output([*git,"diff","--no-ext-diff","--no-renames","--name-status",old,new,
                                      "--","migrations/*.sql"],text=True)
     for change in changes.splitlines():
@@ -57,6 +76,8 @@ def main():
     if not before:
         request("/d1/database/"+db+"/query",
                 "SELECT c.token_hash,a.seq,j.expires_ms,h.challenge_hash,v.token_hash,s.staff_passkey_required FROM collector_hosts c,collector_host_audit a,collector_host_actions j,collector_maintenance_challenges h,collector_vault_downloads v,hrm_staff_account_controls s LIMIT 0")
+        request("/d1/database/"+db+"/query",
+                "SELECT s.revision,r.capture_id,h.rule_ids,d.status,o.session_incarnation,a.uptime_seconds FROM network_config_backup_schedules s,network_config_backup_schedule_runs r,collector_host_alert_settings h,collector_host_alert_deliveries d,mikrotik_agent_command_metadata o,mikrotik_agent_session_observations a LIMIT 0")
 
 if __name__ == "__main__":
     main()
